@@ -3,7 +3,7 @@
 // the .tsx files so those export only components.
 
 import { useEffect, useRef, type RefObject } from 'react';
-import type { KioskBreakSummary } from '../kiosk-api';
+import type { KioskBreakSummary, KioskBreakType } from '../kiosk-api';
 import { durationShort, durationWords, formatClock, formatWeekday, siteDateKey, t } from './i18n';
 import { PAGE_TILES, type ActionResult, type PendingAction, type Session, type WorkerState } from './state';
 
@@ -59,6 +59,19 @@ export function shortShiftLength(state: WorkerState, serverNow: number | null): 
   const start = isoMs(state.session.data.worker.active_shift?.clocked_in_at);
   if (start === null || serverNow === null) return durationShort(0);
   return durationShort((serverNow - start) / 1000);
+}
+
+/** The meal question's eyebrow length, "34 min" or "1 h 15 min" past an hour, never "75 minutes" (4.9). */
+export function mealLength(state: WorkerState, serverNow: number | null): string {
+  const start = isoMs(state.session.data.worker.active_break?.started_at);
+  if (start === null || serverNow === null) return durationShort(0);
+  return durationShort((serverNow - start) / 1000);
+}
+
+/** The break tiles in the spec's order, rest then meal, whatever order the server sends (4.8). */
+export const BREAK_TILE_ORDER: readonly KioskBreakType[] = ['paid_rest', 'unpaid_meal'];
+export function breakTiles(types: readonly KioskBreakType[]): KioskBreakType[] {
+  return BREAK_TILE_ORDER.filter((type) => types.includes(type));
 }
 
 /** "What will be saved" (4.10): it only repeats what the worker chose. */

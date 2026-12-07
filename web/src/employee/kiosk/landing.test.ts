@@ -58,11 +58,14 @@ export const LANDING_MAP: LandingTransition[] = [
   { id: 'backToWork(meal)→mealQuestion', from: 'worker', to: 'mealQuestion', trigger: '[data-kiosk-action="endBreak"]', spot: 'A', allowed: [], owner: 'W3', guardCovered: PHONES },
   { id: 'goHome(meal)→mealQuestion', from: 'worker', to: 'mealQuestion', trigger: '[data-kiosk-action="endBreakOut"]', spot: 'A', allowed: [], owner: 'W3', guardCovered: PHONES },
   { id: 'stillWorking→actions', from: 'shiftCheck', to: 'worker', trigger: '[data-kiosk-answer="still_working"]', spot: 'Q', allowed: [], guardCovered: SHORT_PHONE },
-  { id: 'stillWorking(long break)→breakCheck', from: 'shiftCheck', to: 'breakCheck', trigger: '[data-kiosk-answer="still_working"]', spot: 'Q', allowed: [], owner: 'W3' },
+  { id: 'stillWorking(long break)→breakCheck', from: 'shiftCheck', to: 'breakCheck', trigger: '[data-kiosk-answer="still_working"]', spot: 'Q', allowed: [], owner: 'W3', guardCovered: PHONES },
   { id: 'stillOnBreak→actions', from: 'breakCheck', to: 'worker', trigger: '[data-kiosk-answer="still_on_break"]', spot: 'Q', allowed: [] },
   { id: 'forgotBreak→actions', from: 'breakCheck', to: 'worker', trigger: '[data-kiosk-answer="forgot_break_end"]', spot: 'Q', allowed: [] },
   { id: 'goBack(short)→actions', from: 'shortCheck', to: 'worker', trigger: '[data-kiosk-answer="back"]', spot: 'Q', allowed: [] },
   { id: 'back(breakType)→actions', from: 'breakType', to: 'worker', trigger: '[data-band="B"] .k-slot-l button', spot: 'B:l', allowed: [], owner: 'W3' },
+  { id: 'back(mealQuestion)→actions', from: 'mealQuestion', to: 'worker', trigger: '[data-kiosk-back]', spot: 'B:l', allowed: [], owner: 'W3' },
+  { id: 'chainedStillOnBreak→actions', from: 'breakCheck', to: 'worker', trigger: '[data-chained] [data-kiosk-answer="still_on_break"]', spot: 'Q:chained', allowed: [], owner: 'W3', guardCovered: ['375x667+40%'] },
+  { id: 'chainedForgotBreak→actions', from: 'breakCheck', to: 'worker', trigger: '[data-chained] [data-kiosk-answer="forgot_break_end"]', spot: 'Q:chained', allowed: [], owner: 'W3', guardCovered: SHORT_PHONE },
   { id: 'moreJobs→page 2', from: 'worker', to: 'worker', trigger: '[data-kiosk-page="next"]', spot: 'A:pager-r', allowed: ['[data-kiosk-page="prev"]'] },
   // Every countdown trigger: the ring takes the action zone; Cancel and "now" sit in the safe zone (4.10).
   { id: 'clockIn→countdown', from: 'worker', to: 'countdown', trigger: '[data-kiosk-action="clockIn"]', spot: 'A', allowed: [] },
@@ -77,12 +80,16 @@ export const LANDING_MAP: LandingTransition[] = [
   { id: 'forgotOut(on break)→countdown', from: 'shiftCheck', to: 'countdown', trigger: '[data-kiosk-answer="forgot_clock_out"]', spot: 'Q', allowed: [], guardCovered: ['390x844+40%'] },
   { id: 'mealAnswer→countdown', from: 'mealQuestion', to: 'countdown', trigger: '[data-kiosk-answer="no-work"]', spot: 'Q', allowed: [], owner: 'W3' },
   { id: 'breakTile→countdown', from: 'breakType', to: 'countdown', trigger: '[data-kiosk-answer="paid_rest"]', spot: 'Q', allowed: [], owner: 'W3' },
+  { id: 'mealTile→countdown', from: 'breakType', to: 'countdown', trigger: '[data-kiosk-answer="unpaid_meal"]', spot: 'Q', allowed: [], owner: 'W3' },
+  { id: 'mealAnswer(go home)→countdown', from: 'mealQuestion', to: 'countdown', trigger: '[data-kiosk-answer="some-work"]', spot: 'Q', allowed: [], owner: 'W3', guardCovered: ['390x844+40%'] },
+  { id: 'goHome(long break)→countdown', from: 'worker', to: 'countdown', trigger: '[data-kiosk-action="endBreakOut"]', spot: 'A', allowed: [] },
   { id: 'cancel→actions', from: 'countdown', to: 'worker', trigger: '[data-kiosk-cancel]', spot: 'safe', allowed: [] },
   { id: 'now→success', from: 'countdown', to: 'success', trigger: '[data-kiosk-now]', spot: 'safe', allowed: [] },
   { id: 'now→saveFailed', from: 'countdown', to: 'saveFailed', trigger: '[data-kiosk-now]', spot: 'safe', allowed: [] },
   { id: 'done→idle', from: 'success', to: 'idle', trigger: '[data-kiosk-done]', spot: 'B:full', allowed: [], guardCovered: ['375x667+40%'] },
   { id: 'newShift→actions', from: 'success', to: 'worker', trigger: '[data-kiosk-new-shift]', spot: 'B:l', allowed: [] },
   { id: 'exit→idle', from: 'worker', to: 'idle', trigger: EXIT, spot: 'B:r', allowed: [] },
+  { id: 'exit(mealQuestion)→idle', from: 'mealQuestion', to: 'idle', trigger: EXIT, spot: 'B:r', allowed: [], owner: 'W3' },
   { id: 'notMe→idle', from: 'worker', to: 'idle', trigger: '.k-hdr-btn', spot: 'header', allowed: [] },
   { id: 'failedExit→idle', from: 'saveFailed', to: 'idle', trigger: EXIT, spot: 'B:full', allowed: [] },
   { id: 'unconfirmedExit→idle', from: 'unconfirmed', to: 'idle', trigger: EXIT, spot: 'B:full', allowed: [] },
@@ -112,7 +119,8 @@ const OVERLAPS: Record<Spot, Spot[]> = {
   'A:pager-l': ['A:pager-l', 'idle:keypad'],
   'A:pager-r': ['A:pager-r', 'idle:keypad'],
   Q: ['Q', 'idle:keypad'],
-  // The chained long-break check puts its one row where no first answer was (W3 keeps that promise).
+  // The chained long-break check puts its one row where no first answer was: the lower slot on tablets,
+  // lifted on phones; at 375×667 the question text leaves no free row and the landing guard covers it.
   'Q:chained': ['Q:chained'],
   'B:l': ['B:l', 'B:full', 'idle:continue'],
   'B:r': ['B:r', 'B:full', 'idle:continue'],
@@ -247,6 +255,9 @@ const DRIVERS: Record<string, Driver> = {
   'forgotBreak→actions': { worker: W.longBreak, reach: signedIn },
   'goBack(short)→actions': { worker: W.short, reach: counting('[data-kiosk-action="clockOut"]') },
   'back(breakType)→actions': { worker: W.working, reach: counting('[data-kiosk-action="startBreak"]') },
+  'back(mealQuestion)→actions': { worker: W.meal, reach: counting('[data-kiosk-action="endBreak"]') },
+  'chainedStillOnBreak→actions': { worker: W.staleLongBreak, reach: counting('[data-kiosk-answer="still_working"]') },
+  'chainedForgotBreak→actions': { worker: W.staleLongBreak, reach: counting('[data-kiosk-answer="still_working"]') },
   'moreJobs→page 2': { worker: W.out, reach: signedIn },
   'clockIn→countdown': { worker: W.outOne, reach: signedIn },
   'tile→countdown': { worker: W.out, reach: signedIn },
@@ -260,12 +271,16 @@ const DRIVERS: Record<string, Driver> = {
   'forgotOut(on break)→countdown': { worker: W.staleLongBreak, reach: signedIn },
   'mealAnswer→countdown': { worker: W.meal, reach: counting('[data-kiosk-action="endBreak"]') },
   'breakTile→countdown': { worker: W.working, reach: counting('[data-kiosk-action="startBreak"]') },
+  'mealTile→countdown': { worker: W.working, reach: counting('[data-kiosk-action="startBreak"]') },
+  'mealAnswer(go home)→countdown': { worker: W.meal, reach: counting('[data-kiosk-action="endBreakOut"]') },
+  'goHome(long break)→countdown': { worker: W.longBreak, reach: counting('[data-kiosk-answer="still_on_break"]') },
   'cancel→actions': { worker: W.working, reach: counting('[data-kiosk-action="clockOut"]') },
   'now→success': { worker: W.working, reach: counting('[data-kiosk-action="clockOut"]') },
   'now→saveFailed': { worker: W.working, network: 'down', reach: counting('[data-kiosk-action="clockOut"]') },
   'done→idle': { worker: W.working, reach: async () => { await counting('[data-kiosk-action="clockOut"]')(); await click('[data-kiosk-now]'); } },
   'newShift→actions': { worker: W.stale, reach: async () => { await counting('[data-kiosk-answer="forgot_clock_out"]')(); await click('[data-kiosk-now]'); } },
   'exit→idle': { worker: W.working, reach: signedIn },
+  'exit(mealQuestion)→idle': { worker: W.meal, reach: counting('[data-kiosk-action="endBreak"]') },
   'notMe→idle': { worker: W.working, reach: signedIn },
   'failedExit→idle': { worker: W.working, network: 'down', reach: async () => { await counting('[data-kiosk-action="clockOut"]')(); await click('[data-kiosk-now]'); } },
   'unconfirmedExit→idle': {
@@ -294,9 +309,9 @@ describe('the landing map (4.22, 12 #8)', () => {
     vi.restoreAllMocks();
   });
 
-  it('has a driver for every transition, and lists every countdown trigger W2 renders', () => {
+  it('has a driver for every transition, and lists every countdown trigger W2 and W3 render', () => {
     expect(Object.keys(DRIVERS).sort()).toEqual(LANDING_MAP.map((t) => t.id).sort());
-    expect(LANDING_MAP.filter((t) => t.to === 'countdown').length).toBeGreaterThanOrEqual(12);
+    expect(LANDING_MAP.filter((t) => t.to === 'countdown').length).toBeGreaterThanOrEqual(15);
   });
 
   it.each(LANDING_MAP.map((t) => [t.id, t] as const))('%s: the tap lands on nothing but an allowed control', async (_id, transition) => {

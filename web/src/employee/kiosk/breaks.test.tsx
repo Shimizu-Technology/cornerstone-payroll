@@ -1,0 +1,648 @@
+// @vitest-environment jsdom
+// W3 component tests (kiosk spec 11.2 #6, #7, #17, #18, #20; 12 #7, #20): the break tiles,
+// the meal question, the long-break check and the chained check, through the real KioskScreen.
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { KioskScreen } from '../kiosk';
+import {
+  KIOSK_DEVICE_TOKEN_STORAGE_KEY,
+  kioskApi,
+  KioskApiError,
+  type KioskBreakEndResponse,
+  type KioskBreakOpenCheck,
+  type KioskBreakStartResponse,
+  type KioskBreakSummary,
+  type KioskBreakType,
+  type KioskSessionResponse,
+  type KioskShiftSummary,
+  type KioskWorker,
+} from '../kiosk-api';
+import { INPUT_LOCK_MS } from './tapGuard';
+
+const FAKE_TIMERS: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] };
+const TZ = 'Pacific/Guam';
+const NOW = '2026-12-07T09:00:00+10:00';
+
+const device = {
+  id: '10', name: 'Counter Tablet', company_name: 'Harbor Finch Kitchen', site_id: '5', site_name: 'Kitchen Main',
+  timezone: TZ, paired_at: '2026-12-01T08:00:00+10:00', expires_at: '2027-01-04T08:00:00+10:00',
+};
+
+function shift(clockedInAt: string, over: Partial<KioskShiftSummary> = {}): KioskShiftSummary {
+  return {
+    id: '201', status: 'working', timezone: TZ, clocked_in_at: clockedInAt, clocked_out_at: null,
+    clock_in_work_date: clockedInAt.slice(0, 10), clock_out_work_date: null, workweek_started_on: '2026-12-06',
+    crosses_midnight: false, worked_seconds: null, open_check: { state: 'ok' }, ...over,
+  };
+}
+
+const STALE = { open_check: { state: 'stale' as const, reason: 'elapsed' as const, open_seconds: 93_480, occurrence: null } };
+const LONG: KioskBreakOpenCheck = { state: 'long', open_seconds: 16_500, threshold_seconds: 5_400 };
+const LONG_REVIEW = [{ id: '1', exception_type: 'long_break_review' }];
+
+function session(worker: Partial<KioskWorker> = {}): KioskSessionResponse {
+  return {
+    session_token: 'ses-luis',
+    expires_at: '2026-12-07T09:02:00+10:00',
+    ttl_seconds: 120,
+    timezone: TZ,
+    server_now: NOW,
+    local_date: '2026-12-07',
+    site: { id: '5', name: 'Kitchen Main', timezone: TZ },
+    worker: {
+      display_name: 'Luis R.',
+      status: 'working',
+      active_shift: shift('2026-12-07T05:00:00+10:00'),
+      active_break: null,
+      last_action_problem: null,
+      assignment_version: 3,
+      allowed_work_categories: [],
+      break_types: ['paid_rest', 'unpaid_meal'],
+      ...worker,
+    },
+    session_max_expires_at: '2026-12-07T09:15:00+10:00',
+    commit_grant: { token: 'grant-luis', expires_at: '2026-12-07T09:20:00+10:00' },
+  };
+}
+
+/** On a break that started at `startedAt` (site time), with the server's open_check. */
+function onBreak(type: KioskBreakType, startedAt: string, over: Partial<KioskWorker> = {}, check: KioskBreakOpenCheck = { state: 'ok' }): Partial<KioskWorker> {
+  return {
+    status: 'on_break',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    active_break: { id: '88', break_type: type, started_at: startedAt, open_check: check },
+    ...over,
+  };
+}
+
+function startResult(type: KioskBreakType): KioskBreakStartResponse {
+  return {
+    action: 'break_start', action_key: 'k', saved: true, status: 'on_break', timezone: TZ, site: { id: '5', name: 'Kitchen Main' },
+    break: { id: '90', break_type: type, started_at: '2026-12-07T09:00:07+10:00' }, shift: shift('2026-12-07T05:00:00+10:00'),
+  };
+}
+
+function endResult(brk: Partial<KioskBreakSummary>, over: Partial<KioskBreakEndResponse> = {}): KioskBreakEndResponse {
+  const clockOut = over.action === 'break_end_clock_out';
+  return {
+    action: 'break_end', action_key: 'k', saved: true, status: clockOut ? 'completed' : 'working', timezone: TZ, site: { id: '5', name: 'Kitchen Main' },
+    break: { id: '88', break_type: 'unpaid_meal', started_at: '2026-12-07T08:26:00+10:00', ended_at: '2026-12-07T09:00:07+10:00', duration_seconds: 2_047, ...brk },
+    shift: clockOut
+      ? shift('2026-12-07T05:00:00+10:00', { status: 'completed', clocked_out_at: '2026-12-07T09:00:07+10:00', worked_seconds: 12_360 })
+      : shift('2026-12-07T05:00:00+10:00'),
+    ...over,
+  };
+}
+
+async function flush(ms = 0) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+}
+
+/** Waits out the forward lock, then clicks (the keyboard and assistive-technology path). */
+async function tap(name: string | RegExp) {
+  await flush(INPUT_LOCK_MS);
+  fireEvent.click(screen.getByRole('button', { name }));
+  await flush();
+}
+
+const heading = (name: string | RegExp) => screen.queryByRole('heading', { name });
+const greeting = () => heading('Hi, Luis R.');
+const screenName = () => document.querySelector('main')?.getAttribute('data-kiosk-screen');
+const bandOf = (el: Element) => el.closest('[data-band]')?.getAttribute('data-band') ?? null;
+
+let api: {
+  start: MockInstance<typeof kioskApi.startSession>;
+  status: MockInstance<typeof kioskApi.status>;
+  startBreak: MockInstance<typeof kioskApi.startBreak>;
+  endBreak: MockInstance<typeof kioskApi.endBreak>;
+  clockOut: MockInstance<typeof kioskApi.clockOut>;
+  intent: MockInstance<typeof kioskApi.sendIntent>;
+  cancel: MockInstance<typeof kioskApi.cancelIntent>;
+};
+const punches = () => api.startBreak.mock.calls.length + api.endBreak.mock.calls.length + api.clockOut.mock.calls.length;
+
+async function boot(companyTypes: KioskBreakType[] = ['paid_rest', 'unpaid_meal']) {
+  vi.useFakeTimers(FAKE_TIMERS);
+  window.localStorage.setItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY, 'dev-1');
+  api = {
+    status: vi.spyOn(kioskApi, 'status').mockResolvedValue({
+      device, timezone: TZ, server_now: NOW, local_date: '2026-12-07',
+      identification: { mode: 'pin_only', pin_length: 6 }, break_types: companyTypes, lock: { state: 'open' },
+      renew_by: device.expires_at, phone_clock_allowed: true,
+    }),
+    start: vi.spyOn(kioskApi, 'startSession'),
+    startBreak: vi.spyOn(kioskApi, 'startBreak'),
+    endBreak: vi.spyOn(kioskApi, 'endBreak'),
+    clockOut: vi.spyOn(kioskApi, 'clockOut'),
+    intent: vi.spyOn(kioskApi, 'sendIntent').mockResolvedValue({}),
+    cancel: vi.spyOn(kioskApi, 'cancelIntent').mockResolvedValue({}),
+  };
+  vi.spyOn(kioskApi, 'endSession').mockResolvedValue({ ended: true });
+  vi.spyOn(kioskApi, 'reportFailed').mockResolvedValue({});
+  render(<KioskScreen />);
+  await flush();
+}
+
+async function signIn(res: KioskSessionResponse = session()) {
+  api.start.mockResolvedValueOnce(res);
+  for (const digit of '246813') {
+    fireEvent.click(screen.getByRole('button', { name: digit }));
+    vi.advanceTimersByTime(200);
+  }
+  await tap('Continue');
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  vi.restoreAllMocks();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  window.localStorage.clear();
+});
+
+// Any pictographic emoji at all (UI-05: Lucide-style SVG only).
+const EMOJI = /\p{Extended_Pictographic}/u;
+
+describe('break type (4.8, 11.2 #6)', () => {
+  it('two allowed types show the tiles with the revision 5 pay words, in band Q, with Back and Exit in band B', async () => {
+    await boot();
+    await signIn();
+    await tap('Start break');
+    expect(screenName()).toBe('breakType');
+    expect(heading('Which break are you taking?')).toBeTruthy();
+    const rest = screen.getByRole('button', { name: 'Rest break, A short break · paid' });
+    const meal = screen.getByRole('button', { name: 'Meal break, For your meal · paid if under 30 minutes or you do any work' });
+    // Rest first, then meal; both forward-locked, both in band Q, each with its own SVG icon.
+    expect(rest.compareDocumentPosition(meal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    for (const tile of [rest, meal]) {
+      expect(tile.getAttribute('data-lock')).toBe('fwd');
+      expect(bandOf(tile)).toBe('Q');
+    }
+    expect(rest.querySelector('svg[data-icon="cup"]')).toBeTruthy();
+    expect(meal.querySelector('svg[data-icon="meal"]')).toBeTruthy();
+    const back = screen.getByRole('button', { name: 'Back' });
+    expect(back.closest('.k-slot-l')).toBeTruthy();
+    expect(back.hasAttribute('data-lock')).toBe(false);
+    expect(screen.getByRole('button', { name: 'Exit Change nothing' }).closest('.k-slot-r')).toBeTruthy();
+    expect(document.querySelector('.kiosk')?.textContent).not.toMatch(EMOJI);
+    expect(punches()).toBe(0);
+  });
+
+  it('shows rest then meal whatever order the server sends, and never offers an on-duty meal', async () => {
+    await boot();
+    await signIn(session({ break_types: ['on_duty_meal', 'unpaid_meal', 'paid_rest'] }));
+    await tap('Start break');
+    const tiles = [...document.querySelectorAll('[data-band="Q"] [data-kiosk-answer]')].map((el) => el.getAttribute('data-kiosk-answer'));
+    expect(tiles).toEqual(['paid_rest', 'unpaid_meal']);
+  });
+
+  it('the meal tile counts down, commits unpaid_meal once, and success states the meal rule', async () => {
+    await boot();
+    api.startBreak.mockResolvedValue(startResult('unpaid_meal'));
+    await signIn();
+    await tap('Start break');
+    await tap(/^Meal break,/);
+    expect(heading('Starting your break')).toBeTruthy();
+    expect(document.querySelector('.k-cd-detail-top')?.textContent).toBe('Meal break · unpaid if 30 minutes or more');
+    expect(screen.getByRole('button', { name: "Cancel, Don't start a break" })).toBeTruthy();
+    expect(api.startBreak).not.toHaveBeenCalled();
+    await flush(5_000);
+    expect(api.startBreak).toHaveBeenCalledTimes(1);
+    expect(api.startBreak.mock.calls[0][2]).toMatchObject({ breakType: 'unpaid_meal', shiftId: '201' });
+    expect(heading('Your break started')).toBeTruthy();
+    expect(screen.getByText("Meal break · unpaid if 30 minutes or more. Sign in again when you're back.")).toBeTruthy();
+  });
+
+  it('the rest tile, then Cancel: back to the actions with "Canceled. Nothing was saved." and no break started', async () => {
+    await boot();
+    await signIn();
+    await tap('Start break');
+    await tap(/^Rest break,/);
+    expect(document.querySelector('.k-cd-detail-top')?.textContent).toBe('Rest break · paid');
+    fireEvent.click(screen.getByRole('button', { name: "Cancel, Don't start a break" }));
+    await flush();
+    expect(greeting()).toBeTruthy();
+    expect(screen.getByText('Canceled. Nothing was saved.')).toBeTruthy();
+    expect(api.cancel).toHaveBeenCalledTimes(1);
+    await flush(6_000);
+    expect(punches()).toBe(0);
+  });
+
+  it('Back returns to the actions; Exit leaves with "Nothing was changed."; neither sends anything', async () => {
+    await boot();
+    await signIn();
+    await tap('Start break');
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await flush();
+    expect(greeting()).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Start break' })).toBeTruthy();
+    await tap('Start break');
+    fireEvent.click(screen.getByRole('button', { name: 'Exit Change nothing' }));
+    await flush();
+    expect(heading('Enter your PIN')).toBeTruthy();
+    expect(screen.getByText('Nothing was changed.')).toBeTruthy();
+    expect(punches()).toBe(0);
+    expect(api.intent).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, KioskBreakType[] | undefined, KioskBreakType[], KioskBreakType]>([
+    ['only a meal allowed', ['unpaid_meal'], ['paid_rest', 'unpaid_meal'], 'unpaid_meal'],
+    ['a rest break and an on-duty meal (not offered here)', ['paid_rest', 'on_duty_meal'], ['paid_rest', 'unpaid_meal'], 'paid_rest'],
+    ['no worker list: the company allows only rest breaks', undefined, ['paid_rest'], 'paid_rest'],
+  ])('one allowed type (%s): Start break goes straight to the countdown with that type', async (_name, workerTypes, companyTypes, type) => {
+    await boot(companyTypes);
+    api.startBreak.mockResolvedValue(startResult(type));
+    await signIn(session({ break_types: workerTypes }));
+    await tap('Start break');
+    expect(heading('Which break are you taking?')).toBeNull();
+    expect(heading('Starting your break')).toBeTruthy();
+    await tap('Start break now');
+    expect(api.startBreak.mock.calls[0][2]).toMatchObject({ breakType: type });
+  });
+
+  it('no allowed types: there is no Start break', async () => {
+    await boot([]);
+    await signIn(session({ break_types: [] }));
+    expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Start break' })).toBeNull();
+  });
+});
+
+describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
+  it('a meal under 29:00 (28:58 at the tap) ends without the question, sends fully_relieved omitted, and success says paid (under 30 minutes)', async () => {
+    await boot();
+    api.endBreak.mockResolvedValue(endResult({ started_at: '2026-12-07T08:31:03+10:00', duration_seconds: 1_746, fully_relieved: null, qualifying_unpaid_meal: false, paid: true }));
+    // The server clock runs on from sign-in, so 28:57 there is 28:58 when the forward lock lets the tap through.
+    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:31:03+10:00')));
+    await tap('Back to work, End my break');
+    expect(heading('Did you do any work on your break?')).toBeNull();
+    expect(heading('Ending your break')).toBeTruthy();
+    await tap('End break now');
+    expect(api.endBreak).toHaveBeenCalledTimes(1);
+    expect(api.endBreak.mock.calls[0][2]).toMatchObject({ breakId: '88', shiftId: '201' });
+    // Undefined here means the wire body has no fully_relieved key (kiosk-api.ts endBreak).
+    expect(api.endBreak.mock.calls[0][2].fullyRelieved).toBeUndefined();
+    expect(screen.getByText('Meal break: 29 min · paid (under 30 minutes)')).toBeTruthy();
+  });
+
+  it('a meal of 29:00 or more asks: the not-ended line first, the eyebrow, the question as the headline, the rule right under it', async () => {
+    await boot();
+    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:31:00+10:00')));
+    await tap('Back to work, End my break');
+    expect(screenName()).toBe('mealQuestion');
+    const info = document.querySelector('[data-kiosk-zone="info"]') as HTMLElement;
+    const lines = [...info.children].map((el) => el.textContent);
+    expect(lines).toEqual([
+      'Your break has NOT ended yet. Answer to end it.',
+      'Meal break · 29 min',
+      'Did you do any work on your break?',
+      'If you did any work on your break, the break is paid.',
+      'Work means any task, even a short one.',
+    ]);
+    expect(info.querySelector('h1')?.textContent).toBe('Did you do any work on your break?');
+    // Two neutral, equal answers: same classes, no icon, accessible name exactly the label, in band Q.
+    const no = screen.getByRole('button', { name: 'No, I did no work' });
+    const yes = screen.getByRole('button', { name: 'Yes, I did some work' });
+    expect(no.className).toBe(yes.className);
+    for (const answer of [no, yes]) {
+      expect(answer.querySelector('svg')).toBeNull();
+      expect(answer.getAttribute('data-lock')).toBe('fwd');
+      expect(bandOf(answer)).toBe('Q');
+    }
+    expect(screen.getByRole('button', { name: 'Back' }).closest('.k-slot-l')).toBeTruthy();
+    expect(document.querySelector('.kiosk')?.textContent).not.toMatch(EMOJI);
+    expect(punches()).toBe(0);
+  });
+
+  it('names the length in hours and minutes past an hour, never "75 minutes"', async () => {
+    await boot();
+    await signIn(session(onBreak('unpaid_meal', '2026-12-07T07:45:00+10:00')));
+    await tap('Back to work, End my break');
+    expect(screen.getByText('Meal break · 1 h 15 min')).toBeTruthy();
+  });
+
+  it('"No, I did no work" sends fully_relieved: true; success states the server\'s unpaid result', async () => {
+    await boot();
+    api.endBreak.mockResolvedValue(endResult({ fully_relieved: true, qualifying_unpaid_meal: true, paid: false }));
+    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00')));
+    await tap('Back to work, End my break');
+    await tap('No, I did no work');
+    expect(heading('Ending your break')).toBeTruthy();
+    expect(document.querySelector('.k-cd-detail-top')?.textContent).toBe('Meal break: 34 min · You did no work');
+    await tap('End break now');
+    expect(api.endBreak.mock.calls[0][2]).toMatchObject({ fullyRelieved: true, breakId: '88' });
+    expect(api.endBreak.mock.calls[0][2].clockOut).toBeFalsy();
+    expect(heading('Your break ended')).toBeTruthy();
+    expect(screen.getByText('Meal break: 34 min · unpaid')).toBeTruthy();
+  });
+
+  it('"Yes, I did some work" sends fully_relieved: false; success says paid because you did some work', async () => {
+    await boot();
+    api.endBreak.mockResolvedValue(endResult({ fully_relieved: false, qualifying_unpaid_meal: false, paid: true }));
+    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00')));
+    await tap('Back to work, End my break');
+    await tap('Yes, I did some work');
+    expect(document.querySelector('.k-cd-detail-top')?.textContent).toBe('Meal break: 34 min · You did some work');
+    await tap('End break now');
+    expect(api.endBreak.mock.calls[0][2]).toMatchObject({ fullyRelieved: false });
+    expect(screen.getByText('Meal break: 34 min · paid because you did some work')).toBeTruthy();
+  });
+
+  it('Go home asks the same question, then saves the break end and the clock-out in one request (12 #7)', async () => {
+    await boot();
+    api.endBreak.mockResolvedValue(endResult({ fully_relieved: true, qualifying_unpaid_meal: true, paid: false }, { action: 'break_end_clock_out' }));
+    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00')));
+    await tap('Go home, End my break and clock out');
+    expect(heading('Did you do any work on your break?')).toBeTruthy();
+    await tap('No, I did no work');
+    expect(heading('Ending your break and clocking you out')).toBeTruthy();
+    expect(screen.getByRole('button', { name: "Cancel, Don't end my break or clock out" })).toBeTruthy();
+    expect(document.querySelector('.k-cd-detail-top')?.textContent).toBe('Meal break: 34 min, then clock out · You did no work');
+    await tap('End break and clock out now');
+    expect(api.endBreak).toHaveBeenCalledTimes(1);
+    expect(api.clockOut).not.toHaveBeenCalled();
+    expect(api.endBreak.mock.calls[0][2]).toMatchObject({ clockOut: true, fullyRelieved: true, breakId: '88', shiftId: '201' });
+    expect(heading("You're clocked out")).toBeTruthy();
+    expect(screen.getByText('Luis R. · Paid time this shift: 3 h 26 min')).toBeTruthy();
+    expect(screen.getByText('Meal break: 34 min · unpaid')).toBeTruthy();
+  });
+
+  it('Go home, then Cancel in the count: back to the on-break actions, nothing saved; Go home asks again', async () => {
+    await boot();
+    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00')));
+    await tap('Go home, End my break and clock out');
+    await tap('Yes, I did some work');
+    fireEvent.click(screen.getByRole('button', { name: "Cancel, Don't end my break or clock out" }));
+    await flush();
+    expect(greeting()).toBeTruthy();
+    expect(screen.getByText('Canceled. Nothing was saved.')).toBeTruthy();
+    expect(screen.getByText("You're still on your meal break.")).toBeTruthy();
+    await tap('Go home, End my break and clock out');
+    expect(heading('Did you do any work on your break?')).toBeTruthy();
+    await flush(6_000);
+    expect(punches()).toBe(0);
+  });
+
+  it('a retry that crossed 30:00 is refused with meal_relief_required: the over-30 line replaces the eyebrow, and the answer goes out with a new key', async () => {
+    await boot();
+    api.endBreak
+      .mockRejectedValueOnce(new KioskApiError('raw', 422, 'meal_relief_required'))
+      .mockResolvedValueOnce(endResult({ fully_relieved: true, qualifying_unpaid_meal: true, paid: false, duration_seconds: 1_812 }));
+    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:31:05+10:00')));
+    await tap('Back to work, End my break');
+    await tap('End break now');
+    expect(screenName()).toBe('mealQuestion');
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toBe('Your break just passed 30 minutes, so we need to ask.');
+    expect(screen.queryByText(/^Meal break · /)).toBeNull();
+    expect(screen.queryByText('raw')).toBeNull();
+    expect(screen.getByText('Your break has NOT ended yet. Answer to end it.')).toBeTruthy();
+    await tap('No, I did no work');
+    await tap('End break now');
+    const [first, second] = api.endBreak.mock.calls.map(([, , params]) => params);
+    expect(first.fullyRelieved).toBeUndefined();
+    expect(second).toMatchObject({ fullyRelieved: true });
+    expect(second.actionKey).not.toBe(first.actionKey);
+    expect(screen.getByText('Meal break: 30 min · unpaid')).toBeTruthy();
+  });
+
+  it('Back returns to the on-break actions without ending the break; Exit says the break did NOT end', async () => {
+    await boot();
+    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00')));
+    await tap('Back to work, End my break');
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await flush();
+    expect(greeting()).toBeTruthy();
+    expect(screen.getByText("You're on a meal break")).toBeTruthy();
+    await tap('Back to work, End my break');
+    fireEvent.click(screen.getByRole('button', { name: 'Exit Change nothing' }));
+    await flush();
+    expect(screen.getByText('Your break did NOT end.')).toBeTruthy();
+    expect(screen.getByText("You're still on your meal break. Sign in to end it.")).toBeTruthy();
+    expect(punches()).toBe(0);
+  });
+
+  it('Still here on the meal question says the break has NOT ended', async () => {
+    await boot();
+    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00')));
+    await tap('Back to work, End my break');
+    await flush(45_000);
+    expect(screen.getByRole('alertdialog').textContent).toContain('Your break has NOT ended yet. Answer the question to end it.');
+  });
+
+  it.each<[string, Partial<KioskWorker>]>([
+    ['a rest break of 25 min', onBreak('paid_rest', '2026-12-07T08:35:00+10:00')],
+    ['an on-duty meal of 45 min', onBreak('on_duty_meal', '2026-12-07T08:15:00+10:00')],
+  ])('never asks for %s', async (_name, worker) => {
+    await boot();
+    await signIn(session(worker));
+    await tap('Back to work, End my break');
+    expect(heading('Did you do any work on your break?')).toBeNull();
+    expect(heading('Ending your break')).toBeTruthy();
+  });
+});
+
+describe('long-break check (4.19, 11.2 #17, #18, 12 #20)', () => {
+  const longMeal = () => onBreak('unpaid_meal', '2026-12-07T04:25:00+10:00', {}, LONG);
+
+  it('states the time as a fact and asks a true yes/no question with Yes and No answers in band Q', async () => {
+    await boot();
+    await signIn(session(longMeal()));
+    expect(screenName()).toBe('breakCheck');
+    expect(screen.getByText('Please check')).toBeTruthy();
+    expect(screen.getByText('Your meal break started at 4:25 AM. That was 4 hours 35 minutes ago.')).toBeTruthy();
+    expect(heading('Are you still on your break?')).toBeTruthy();
+    expect(screen.getByText('Tap No if you came back earlier and forgot to end your break. Your manager will fix the time.')).toBeTruthy();
+    for (const name of ['Yes, still on break', 'No, I forgot to end it']) expect(bandOf(screen.getByRole('button', { name }))).toBe('Q');
+    // Not chained: this check opened straight from sign-in.
+    expect(document.querySelector('[data-band="Q"]')?.hasAttribute('data-chained')).toBe(false);
+  });
+
+  it('"No, I forgot to end it" → Back to work: no meal question, break_check forgot_break_end, no fully_relieved, paid for now (#17)', async () => {
+    await boot();
+    api.endBreak.mockResolvedValue(endResult({ started_at: '2026-12-07T04:25:00+10:00', duration_seconds: 16_507, paid: true, fully_relieved: null }, {
+      review_exceptions: LONG_REVIEW,
+    }));
+    await signIn(session(longMeal()));
+    await tap('No, I forgot to end it');
+    expect(greeting()).toBeTruthy();
+    expect(screen.getByText('Your manager will fix your break time.')).toBeTruthy();
+    expect(screen.getByText('Now choose: back to work, or go home.')).toBeTruthy();
+    await tap('Back to work, End my break');
+    expect(heading('Did you do any work on your break?')).toBeNull();
+    expect(screen.getByText('Meal break ends now. Your manager will fix the time.')).toBeTruthy();
+    await tap('End break now');
+    expect(api.endBreak.mock.calls[0][2]).toMatchObject({ breakCheck: 'forgot_break_end', breakId: '88' });
+    expect(api.endBreak.mock.calls[0][2].fullyRelieved).toBeUndefined();
+    expect(screen.getByText('Meal break: paid for now. Your manager will check the time.')).toBeTruthy();
+    // The recorded end is the report time, so no length is stated.
+    expect(screen.queryByText(/4 h 35 min/)).toBeNull();
+  });
+
+  it('"Yes, still on break" → Go home: no meal question, one request with break_check still_on_break, "4 h 35 min · paid for now" (#18)', async () => {
+    await boot();
+    api.endBreak.mockResolvedValue(endResult({ started_at: '2026-12-07T04:25:00+10:00', duration_seconds: 16_507, paid: true, fully_relieved: null }, {
+      action: 'break_end_clock_out',
+      review_exceptions: LONG_REVIEW,
+    }));
+    await signIn(session(longMeal()));
+    await tap('Yes, still on break');
+    expect(screen.getByText('Your manager will check this break.')).toBeTruthy();
+    expect(screen.getByText('It is longer than usual, so it stays paid for now. Now choose: back to work, or go home.')).toBeTruthy();
+    await tap('Go home, End my break and clock out');
+    expect(heading('Did you do any work on your break?')).toBeNull();
+    expect(heading('Ending your break and clocking you out')).toBeTruthy();
+    expect(screen.getByText('This break is longer than usual, so your manager will check it. It stays paid for now.')).toBeTruthy();
+    await tap('End break and clock out now');
+    expect(api.endBreak).toHaveBeenCalledTimes(1);
+    expect(api.endBreak.mock.calls[0][2]).toMatchObject({ clockOut: true, breakCheck: 'still_on_break' });
+    expect(api.endBreak.mock.calls[0][2].fullyRelieved).toBeUndefined();
+    expect(screen.getByText('Meal break: 4 h 35 min · paid for now. Your manager will check it.')).toBeTruthy();
+  });
+
+  it('a long rest break names the rest break in the fact', async () => {
+    await boot();
+    await signIn(session(onBreak('paid_rest', '2026-12-07T08:10:00+10:00', {}, { state: 'long', open_seconds: 3_000, threshold_seconds: 1_800 })));
+    expect(screen.getByText('Your rest break started at 8:10 AM. That was 50 minutes ago.')).toBeTruthy();
+  });
+
+  it('a meal that crossed its limit while on the question saves paid with its review, and success says paid for now', async () => {
+    await boot();
+    api.endBreak.mockResolvedValue(endResult({ duration_seconds: 5_460, paid: true, fully_relieved: null, qualifying_unpaid_meal: false }, {
+      review_exceptions: LONG_REVIEW,
+    }));
+    await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00')));
+    await tap('Back to work, End my break');
+    await tap('No, I did no work');
+    await tap('End break now');
+    expect(screen.getByText('Meal break: 1 h 31 min · paid for now. Your manager will check it.')).toBeTruthy();
+    expect(screen.queryByText(/unpaid/)).toBeNull();
+  });
+});
+
+describe('the chained check (4.20, 4.22)', () => {
+  const staleLong = () => ({ ...onBreak('unpaid_meal', '2026-12-07T04:25:00+10:00', {}, LONG), active_shift: shift('2026-12-06T07:02:00+10:00', STALE) });
+
+  it('"Yes, still working" on a long break opens the long-break check in the chained layout', async () => {
+    await boot();
+    await signIn(session(staleLong()));
+    expect(heading('Are you still working?')).toBeTruthy();
+    expect(screen.getByText('You clocked in on Sunday at 7:02 AM. That was 25 hours 58 minutes ago.')).toBeTruthy();
+    await tap('Yes, still working');
+    expect(heading('Are you still on your break?')).toBeTruthy();
+    const band = document.querySelector('[data-band="Q"]') as HTMLElement;
+    expect(band.hasAttribute('data-chained')).toBe(true);
+    expect(band.classList.contains('k-chained')).toBe(true);
+    expect(document.querySelector('main')?.classList.contains('k-wk-chained')).toBe(true);
+    expect([...band.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Yes, still on break', 'No, I forgot to end it']);
+    expect(punches()).toBe(0);
+  });
+
+  it('chained "Yes, still on break" → Back to work sends both check answers and no meal answer', async () => {
+    await boot();
+    api.endBreak.mockResolvedValue(endResult({ started_at: '2026-12-07T04:25:00+10:00', duration_seconds: 16_507, paid: true }, {
+      review_exceptions: LONG_REVIEW,
+    }));
+    await signIn(session(staleLong()));
+    await tap('Yes, still working');
+    await tap('Yes, still on break');
+    expect(screen.getByText('Your manager will check this break.')).toBeTruthy();
+    await tap('Back to work, End my break');
+    expect(heading('Did you do any work on your break?')).toBeNull();
+    await tap('End break now');
+    expect(api.endBreak.mock.calls[0][2]).toMatchObject({ shiftCheck: 'still_working', breakCheck: 'still_on_break' });
+    expect(api.endBreak.mock.calls[0][2].fullyRelieved).toBeUndefined();
+    expect(screen.getByText('Meal break: 4 h 35 min · paid for now. Your manager will check it.')).toBeTruthy();
+  });
+
+  it('chained "No, I forgot to end it" → Go home, Cancel, then Go home again keeps both answers', async () => {
+    await boot();
+    api.endBreak.mockResolvedValue(endResult({ paid: true }, { action: 'break_end_clock_out' }));
+    await signIn(session(staleLong()));
+    await tap('Yes, still working');
+    await tap('No, I forgot to end it');
+    await tap('Go home, End my break and clock out');
+    expect(screen.getByText('Meal break ends now. Your manager will fix the time.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: "Cancel, Don't end my break or clock out" }));
+    await flush();
+    expect(screen.getByText('Canceled. Nothing was saved.')).toBeTruthy();
+    await tap('Go home, End my break and clock out');
+    expect(heading('Did you do any work on your break?')).toBeNull();
+    await tap('End break and clock out now');
+    expect(api.endBreak).toHaveBeenCalledTimes(1);
+    expect(api.endBreak.mock.calls[0][2]).toMatchObject({ clockOut: true, shiftCheck: 'still_working', breakCheck: 'forgot_break_end' });
+    expect(screen.getByText('Meal break: paid for now. Your manager will check the time.')).toBeTruthy();
+  });
+
+  it('Exit on the chained check changes nothing', async () => {
+    await boot();
+    await signIn(session(staleLong()));
+    await tap('Yes, still working');
+    fireEvent.click(screen.getByRole('button', { name: 'Exit Change nothing' }));
+    await flush();
+    expect(heading('Enter your PIN')).toBeTruthy();
+    expect(punches()).toBe(0);
+  });
+});
+
+describe('W3 tap safety (4.22, 11.2 #20)', () => {
+  // jsdom has no layout: every control gets the same box, so a repeated tap at the same
+  // point is the worst case, where whatever the new screen shows sits under the finger.
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 200, bottom: 100, width: 200, height: 100, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+  });
+
+  function pointerTap(el: Element) {
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 60, clientY: 40, pointerId: 1 }));
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 60, clientY: 40, pointerId: 1 }));
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+  }
+
+  function underFinger(): Element {
+    return document.querySelector('[data-lock="fwd"]:not(:disabled)') ?? document.querySelector('.kiosk button:not(:disabled)') ?? document.body;
+  }
+
+  const meal = () => session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00'));
+  const staleLong = () => session({ ...onBreak('unpaid_meal', '2026-12-07T04:25:00+10:00', {}, LONG), active_shift: shift('2026-12-06T07:02:00+10:00', STALE) });
+  const longMeal = () => session(onBreak('unpaid_meal', '2026-12-07T04:25:00+10:00', {}, LONG));
+
+  type Case = { name: string; setup: () => Promise<void>; trigger: () => Element; screen: string };
+  const cases: Case[] = [
+    { name: 'Go home (meal of 34 min) → meal question', setup: () => signIn(meal()), trigger: () => screen.getByRole('button', { name: 'Go home, End my break and clock out' }), screen: 'mealQuestion' },
+    { name: 'the meal tile → countdown', setup: async () => { await signIn(); await tap('Start break'); }, trigger: () => screen.getByRole('button', { name: /^Meal break,/ }), screen: 'countdown' },
+    { name: '"No, I did no work" → countdown', setup: async () => { await signIn(meal()); await tap('Back to work, End my break'); }, trigger: () => screen.getByRole('button', { name: 'No, I did no work' }), screen: 'countdown' },
+    { name: 'Back on the meal question → actions', setup: async () => { await signIn(meal()); await tap('Back to work, End my break'); }, trigger: () => screen.getByRole('button', { name: 'Back' }), screen: 'worker' },
+    { name: '"Yes, still working" on a long break → chained check', setup: () => signIn(staleLong()), trigger: () => screen.getByRole('button', { name: 'Yes, still working' }), screen: 'breakCheck' },
+    { name: 'chained "No, I forgot to end it" → actions', setup: async () => { await signIn(staleLong()); await tap('Yes, still working'); }, trigger: () => screen.getByRole('button', { name: 'No, I forgot to end it' }), screen: 'worker' },
+    { name: '"Yes, still on break" → actions', setup: () => signIn(longMeal()), trigger: () => screen.getByRole('button', { name: 'Yes, still on break' }), screen: 'worker' },
+  ];
+
+  for (const c of cases) {
+    it.each([200, 500, 1_000, 1_200, 1_500])(`${c.name}: a second and third tap %i ms apart change nothing`, async (gap) => {
+      await boot();
+      await c.setup();
+      await flush(INPUT_LOCK_MS);
+      const before = punches();
+      pointerTap(c.trigger());
+      await flush();
+      expect(screenName()).toBe(c.screen);
+      const title = () => document.querySelector('main h1')?.textContent;
+      const first = title();
+      for (let i = 0; i < 2; i += 1) {
+        await flush(gap);
+        pointerTap(underFinger());
+        await flush();
+        expect(screenName()).toBe(c.screen);
+      }
+      expect(title()).toBe(first);
+      // No tap reached Cancel or "now": nothing was sent, and the count is still the first tap's.
+      expect(punches()).toBe(before);
+    });
+  }
+});
