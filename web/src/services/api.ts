@@ -5702,6 +5702,68 @@ export const clientPortalThreadsApi = {
     api.post<{ data: ClientPortalMessage }>(`/client/portal_threads/${threadId}/messages`, data),
 };
 
+export type ClientTeamAccessRequestType = 'add_user' | 'remove_user' | 'change_role';
+
+export interface ClientTeamAccessMember {
+  id: number;
+  name: string;
+  email: string;
+  access_level: ClientAccessLevel;
+  access_level_label: 'Manager' | 'View-only';
+  status: 'active' | 'invited';
+  status_label: 'Active' | 'Invited';
+  last_sign_in_at: string | null;
+  is_current_user: boolean;
+}
+
+export interface ClientTeamAccessResponse {
+  company: {
+    id: number;
+    name: string;
+  };
+  members: ClientTeamAccessMember[];
+  counts: {
+    total: number;
+    managers: number;
+    viewers: number;
+    active: number;
+    invited: number;
+  };
+}
+
+export interface ClientTeamAccessChangeRequestPayload {
+  request_type: ClientTeamAccessRequestType;
+  target_user_id?: number;
+  target_name?: string;
+  target_email?: string;
+  requested_role?: ClientAccessLevel;
+  notes?: string;
+  idempotency_key: string;
+}
+
+export interface ClientTeamAccessChangeRequestResponse {
+  thread_id: number;
+  message_id: number;
+  thread: ClientPortalThread;
+  message: ClientPortalMessage;
+  request: {
+    request_type: ClientTeamAccessRequestType;
+    target_user_id: number | null;
+    target_name: string;
+    target_email: string;
+    current_role: ClientAccessLevel | null;
+    requested_role: ClientAccessLevel | null;
+    notes: string | null;
+  };
+}
+
+export const clientTeamAccessApi = {
+  get: (): Promise<ClientTeamAccessResponse> =>
+    api.get<ClientTeamAccessResponse>('/client/team_access'),
+  createChangeRequest: (data: ClientTeamAccessChangeRequestPayload): Promise<ClientTeamAccessChangeRequestResponse> =>
+    api.post<ClientTeamAccessChangeRequestResponse>('/client/team_access/change_requests', data),
+};
+
 export const adminClientDocumentsApi = {
   list: (params?: { category?: string; employee_id?: number; uploaded_by_id?: number; search?: string; attachable?: boolean } & BoundedListParams) =>
     api.get<{ data: ClientDocument[]; meta: BoundedListMeta & { employee_linked_count?: number; unique_uploaders_count?: number } }>('/admin/client_documents', params),

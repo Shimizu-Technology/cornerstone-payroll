@@ -79,6 +79,7 @@ const ClientReports = lazy(() => import('@/pages/client/ClientReports').then((mo
 const ClientDocuments = lazy(() => import('@/pages/client/ClientDocuments').then((module) => ({ default: module.ClientDocuments })));
 const EmployeeContactChangesToConfirm = lazy(() => import('@/pages/EmployeeContactChangesToConfirm').then((module) => ({ default: module.EmployeeContactChangesToConfirm })));
 const ClientChangeRequests = lazy(() => import('@/pages/client/ClientChangeRequests').then((module) => ({ default: module.ClientChangeRequests })));
+const ClientTeamAccess = lazy(() => import('@/pages/client/ClientTeamAccess').then((module) => ({ default: module.ClientTeamAccess })));
 const Form500Page = lazy(() => import('@/pages/Form500Page').then((module) => ({ default: module.Form500Page })));
 const AdminClientDocumentsPage = lazy(() => import('@/pages/AdminClientDocumentsPage').then((module) => ({ default: module.AdminClientDocumentsPage })));
 const AdminClientMessagesPage = lazy(() => import('@/pages/AdminClientMessagesPage').then((module) => ({ default: module.AdminClientMessagesPage })));
@@ -431,6 +432,8 @@ function AppRoutes() {
         <Route path="/app/remittance-queue" element={<StaffOnlyRoute><RemittanceQueue /></StaffOnlyRoute>} />
         <Route path="/app/sign-in-as" element={<CapabilityRoute capability="start_view_as"><StartSupportView /></CapabilityRoute>} />
         <Route path="/support-access" element={<ClientOnlyRoute><SupportAccessLogs /></ClientOnlyRoute>} />
+        <Route path="/team-access" element={<ClientOnlyRoute><ClientTeamAccess /></ClientOnlyRoute>} />
+        <Route path="/client/team-access" element={<ClientOnlyRoute><ClientTeamAccess /></ClientOnlyRoute>} />
         <Route path="/messages" element={<ClientOnlyRoute><ClientMessages /></ClientOnlyRoute>} />
         <Route path="/payroll-files" element={<PayrollFilesRoute><PayrollPeriodsList audience="client" /></PayrollFilesRoute>} />
         <Route path="/payroll-files/:ref" element={<PayrollFilesRoute><PayrollPeriodPage audience="client" /></PayrollFilesRoute>} />
