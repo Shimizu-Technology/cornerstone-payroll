@@ -8,6 +8,8 @@ module TimekeepingCutoffManagerActions
   extend ActiveSupport::Concern
 
   included do
+    include RecentVerification
+
     prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
     before_action :require_cutoff_enabled!
     before_action :require_cutoff_viewer!
@@ -21,7 +23,7 @@ module TimekeepingCutoffManagerActions
   end
 
   def acknowledge
-    return render_cutoff_view_as_forbidden if Current.view_as_grant.present?
+    return render_cutoff_impersonated if impersonated_session?
 
     skip_default_audit_log!
     input = request.request_parameters
@@ -54,7 +56,12 @@ module TimekeepingCutoffManagerActions
     render json: { code: error.code, error: error.message }, status: error.status
   end
 
-  def render_cutoff_view_as_forbidden
-    render json: { code: "cutoff_forbidden", error: "Support view sessions cannot change or acknowledge the cutoff." }, status: :forbidden
+  # View as and Clerk "act" (sign in as) sessions are someone else's hands:
+  # they can read the cutoff but never change or acknowledge it for the person.
+  def render_cutoff_impersonated
+    render json: {
+      code: "cutoff_forbidden",
+      error: "Exit View as or Sign in as before changing or acknowledging the cutoff."
+    }, status: :forbidden
   end
 end

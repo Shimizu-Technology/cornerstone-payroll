@@ -72,8 +72,8 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
     end
   end
 
-  def staff_headers(user, target: company)
-    bearer(user.clerk_id).merge("X-Company-Id" => target.id.to_s, "X-Organization-Id" => target.organization_id.to_s,
+  def staff_headers(user, target: company, act: nil)
+    bearer(user.clerk_id, **(act ? { act: act } : {})).merge("X-Company-Id" => target.id.to_s, "X-Organization-Id" => target.organization_id.to_s,
       "CONTENT_TYPE" => "application/json")
   end
 
@@ -94,8 +94,10 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
       headers: staff_headers(user)
   end
 
-  def kiosk_ready!
-    device_token = nil
+  # Pairs a tablet for the company's identification mode and returns its device token. @kiosk_sign_in
+  # holds what the worker types: a PIN assigned by the system in PIN-only mode, a worker number and
+  # PIN otherwise.
+  def kiosk_ready!(mode: "pin_only")
     TenantScope.with_company(company.id) do
       assignments = Timekeeping::Assignments.new
       auth = ->(_locked) { org_admin }
@@ -107,14 +109,23 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
         params: { site_ids: [ site.id ], primary_site_id: site.id, work_category_ids: [ category.id ] }, authorize: auth)
       @site_id = site.id
     end
+    put "/api/v1/admin/timekeeping_kiosks/settings", params: { identification_mode: mode }.to_json, headers: staff_headers(org_admin)
+    expect(response).to have_http_status(:ok), response.body
     post "/api/v1/admin/timekeeping_kiosks", params: { site_id: @site_id, name: "Line Tablet" }.to_json, headers: staff_headers(org_admin)
     expect(response).to have_http_status(:created), response.body
     post "/api/v1/kiosk/pair", params: { pairing_code: response.parsed_body.fetch("pairing_code") }.to_json,
       headers: { "CONTENT_TYPE" => "application/json" }
     device_token = response.parsed_body.fetch("device_token")
-    put "/api/v1/admin/timekeeping_kiosks/workers/#{employee.id}/credential",
-      params: { worker_code: "W201", pin: "2468" }.to_json, headers: staff_headers(org_admin)
-    expect(response).to have_http_status(:ok), response.body
+    if mode == "pin_only"
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee.id}/pin", params: {}.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      @kiosk_sign_in = { pin: response.parsed_body.fetch("pin") }
+    else
+      put "/api/v1/admin/timekeeping_kiosks/workers/#{employee.id}/credential",
+        params: { worker_code: "W201", pin: "2468" }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      @kiosk_sign_in = { worker_code: "W201", pin: "2468" }
+    end
     device_token
   end
 
@@ -159,7 +170,6 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
       expect(response.parsed_body["cutoff"]).not_to include("window", "history", "can_change")
       change!(manager, "lock_now")
       expect(response).to have_http_status(:forbidden)
-      expect(response.parsed_body["code"]).to eq("cutoff_forbidden")
 
       get "/api/v1/supervisor/timekeeping_cutoff", headers: staff_headers(supervisor)
       expect(response).to have_http_status(:ok), response.body
@@ -178,6 +188,49 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
       expect(TenantScope.with_company(company.id) { TimekeepingCutoffEvent.count }).to eq(0)
     end
 
+    it "answers who may change the cutoff before it reads the payload" do
+      expect(StaffRolePolicy.capability_for(controller_path: "api/v1/admin/timekeeping_cutoffs", action_name: "change"))
+        .to eq(:manage_time_tracking_lock)
+      bad = { pay_period_id: "x", lock_action: "bogus", reason: "", request_id: "nope", expected_notice_version: "later" }.to_json
+
+      [ manager, supervisor ].each do |user|
+        post "/api/v1/admin/timekeeping_cutoff/changes", params: bad, headers: staff_headers(user)
+        expect(response).to have_http_status(:forbidden), "#{user.role}: #{response.body}"
+      end
+      post "/api/v1/admin/timekeeping_cutoff/changes", params: bad, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(TenantScope.with_company(company.id) { TimekeepingCutoffEvent.count }).to eq(0)
+    end
+
+    it "refuses a View as or Sign in as session on every change and acknowledgment, and still lets it read" do
+      impersonator = { "sub" => "user_support" }
+      get "/api/v1/admin/timekeeping_cutoff", headers: staff_headers(org_admin, act: impersonator)
+      expect(response).to have_http_status(:ok)
+      notice = response.parsed_body.fetch("notice")
+
+      post "/api/v1/admin/timekeeping_cutoff/changes",
+        params: { pay_period_id: pay_period.id, lock_action: "change", cutoff_at: guam.local(2026, 12, 18, 9, 0).iso8601, reason: "Holiday",
+                  request_id: SecureRandom.uuid, expected_notice_version: 0 }.to_json,
+        headers: staff_headers(org_admin, act: impersonator)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("cutoff_forbidden")
+
+      { "/api/v1/admin/timekeeping_cutoff/acknowledge" => org_admin, "/api/v1/supervisor/timekeeping_cutoff/acknowledge" => supervisor }.each do |path, user|
+        post path, params: { notice_id: notice["notice_id"], stage: notice["stage"] }.to_json, headers: staff_headers(user, act: impersonator)
+        expect(response).to have_http_status(:forbidden), "#{path}: #{response.body}"
+        expect(response.parsed_body["code"]).to eq("cutoff_forbidden")
+      end
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingCutoffEvent.count).to eq(0)
+        expect(TimekeepingCutoffAcknowledgement.count).to eq(0)
+      end
+
+      # The same person signed in as themselves can.
+      post "/api/v1/admin/timekeeping_cutoff/acknowledge",
+        params: { notice_id: notice["notice_id"], stage: notice["stage"] }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok)
+    end
+
     it "is dark for demo companies without the switch and for real companies" do
       get "/api/v1/admin/timekeeping_cutoff", headers: staff_headers(org_admin, target: dark_demo)
       expect(response).to have_http_status(:not_found)
@@ -188,9 +241,15 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
   end
 
   describe "kiosk and phone workers" do
-    it "carries one acknowledgment across kiosk and phone and never blocks a punch" do
-      device_token = kiosk_ready!
-      kiosk_post("/api/v1/kiosk/sessions", device_token, { worker_code: "W201", pin: "2468" })
+    %w[pin_only worker_code_and_pin].each do |mode|
+      it "carries one acknowledgment across kiosk and phone and never blocks a punch with #{mode} sign-in" do
+        kiosk_and_phone_acknowledgment!(mode)
+      end
+    end
+
+    def kiosk_and_phone_acknowledgment!(mode)
+      device_token = kiosk_ready!(mode: mode)
+      kiosk_post("/api/v1/kiosk/sessions", device_token, @kiosk_sign_in)
       expect(response).to have_http_status(:created), response.body
       session_token = response.parsed_body.fetch("session_token")
       notice = response.parsed_body.fetch("cutoff_notice")
@@ -232,6 +291,30 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
         .to contain_exactly("kiosk", "phone")
     end
 
+    it "rechecks the worker under lock before a phone acknowledgment is written" do
+      get "/api/v1/employee/clock/cutoff_notice", headers: phone_headers
+      notice = response.parsed_body.fetch("cutoff_notice")
+      ack = { notice_id: notice["notice_id"], stage: notice["stage"] }.to_json
+
+      # Still eligible when the request authenticated, no longer once the locks are held.
+      allow(Timekeeping::PhoneClock).to receive(:can_clock?).and_return(true, false)
+      post "/api/v1/employee/clock/cutoff_notice/acknowledge", params: ack, headers: phone_headers
+      expect(response).to have_http_status(:not_found)
+      expect(response.headers["Cache-Control"]).to include("no-store")
+
+      allow(Timekeeping::PhoneClock).to receive(:can_clock?).and_call_original
+      allow(EmployeeLinks::SessionFence).to receive(:fenced_for_locked_user?).and_return(true)
+      post "/api/v1/employee/clock/cutoff_notice/acknowledge", params: ack, headers: phone_headers
+      expect(response).to have_http_status(:unauthorized)
+      expect(response.parsed_body["code"]).to eq(EmployeeLinks::SessionFence::SIGN_IN_AGAIN.fetch(:code))
+      expect(TenantScope.with_company(company.id) { TimekeepingCutoffAcknowledgement.count }).to eq(0)
+
+      allow(EmployeeLinks::SessionFence).to receive(:fenced_for_locked_user?).and_call_original
+      post "/api/v1/employee/clock/cutoff_notice/acknowledge", params: ack, headers: phone_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(TenantScope.with_company(company.id) { TimekeepingCutoffAcknowledgement.count }).to eq(1)
+    end
+
     it "refuses a kiosk acknowledgment without a live worker session" do
       device_token = kiosk_ready!
       kiosk_post("/api/v1/kiosk/cutoff_notice/acknowledge", device_token, { notice_id: "1.0.1", stage: "24h" })
@@ -246,7 +329,7 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
         ModuleSwitch.turn_off!(company, Timekeeping::Cutoff::SWITCH_KEY, actor: org_admin, expected_id: switch.id, reason: "Pause")
       end
       device_token = kiosk_ready!
-      kiosk_post("/api/v1/kiosk/sessions", device_token, { worker_code: "W201", pin: "2468" })
+      kiosk_post("/api/v1/kiosk/sessions", device_token, @kiosk_sign_in)
       expect(response).to have_http_status(:created), response.body
       expect(response.parsed_body).not_to have_key("cutoff_notice")
 

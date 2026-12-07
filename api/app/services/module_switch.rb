@@ -57,7 +57,7 @@ module ModuleSwitch
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
   DEMO_ONLY_KEYS = %w[timekeeping.phone_clock timekeeping.cutoff_controls].freeze
-  DEMO_ONLY_KEY_BLOCKER = "Phone clock is available for demo companies only during Phase 1."
+  DEMO_ONLY_KEY_BLOCKER = "This timekeeping module is available for demo companies only during Phase 1."
   DEMO_SETUP_REASON = "Demo company setup"
   DEMO_ONLY_ACTIVATION_ERROR = "Demo activation is allowed only for demo companies"
   NEW_SHAPE_DEMO_ONLY_KEYS = [ FILING_CORRECTIONS_AND_NOTICES_KEY ].freeze

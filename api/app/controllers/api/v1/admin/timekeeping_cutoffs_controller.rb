@@ -9,8 +9,10 @@ module Api
       class TimekeepingCutoffsController < BaseController
         include TimekeepingCutoffManagerActions
 
+        before_action :require_cutoff_manager!, only: :change
+
         def change
-          return render_cutoff_view_as_forbidden if Current.view_as_grant.present?
+          return render_cutoff_impersonated if impersonated_session?
 
           skip_default_audit_log!
           input = request.request_parameters
@@ -30,6 +32,14 @@ module Api
         end
 
         private
+
+        # Before the payload is read: someone who may not change the cutoff
+        # gets a 403 whatever they sent.
+        def require_cutoff_manager!
+          return if Timekeeping::CutoffControl.can_manage?(user: current_user, company: current_company)
+
+          render json: { code: "cutoff_forbidden", error: StaffRolePolicy.error_message(:manage_time_tracking_lock) }, status: :forbidden
+        end
 
         def cutoff_surface
           "staff"

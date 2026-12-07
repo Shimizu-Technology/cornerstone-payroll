@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -10,6 +10,8 @@ import {
   formatCutoffPeriod,
   formatCutoffTime,
   newCutoffRequestId,
+  toZonedLocalInput,
+  zonedLocalToIso,
   type CutoffAction,
   type CutoffNotice,
   type CutoffWorkspace,
@@ -32,11 +34,6 @@ function errorMessage(error: unknown): string {
   return error instanceof Error && error.message ? error.message : 'Something went wrong. Refresh and try again.';
 }
 
-/** "2026-12-18T09:00:00+10:00" -> "2026-12-18T09:00" for a datetime-local input. */
-function toLocalInput(iso: string): string {
-  return iso.slice(0, 16);
-}
-
 /**
  * The active timekeeping cutoff on shift review (p3.06, #879). Everyone who reviews shifts sees
  * the cutoff, how many shifts in their scope still need approval, and the notice to acknowledge.
@@ -52,10 +49,26 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState('');
 
+  // The newest load wins: a slower, older answer (or one that lands after unmount) never overwrites it.
+  const loadSeq = useRef(0);
+  const isMounted = useRef(false);
+  useEffect(() => {
+    isMounted.current = true;
+    return () => { isMounted.current = false; };
+  }, []);
+  const mounted = () => isMounted.current;
+
+  // One id per attempt. A manual retry of the same draft resends it, so the server replays the
+  // first result instead of making a second change; editing the draft or a success starts a new one.
+  const requestId = useRef<string | null>(null);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
-      setWorkspace(await cutoffApi.get());
+      const next = await cutoffApi.get();
+      if (isMounted.current && loadSeq.current === seq) setWorkspace(next);
     } catch (err) {
+      if (!isMounted.current || loadSeq.current !== seq) return;
       // Switched off or not visible to this viewer: show nothing.
       if (err instanceof ApiError && (err.status === 404 || err.status === 403)) setWorkspace(null);
       else setError(errorMessage(err));
@@ -67,6 +80,14 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
   if (!workspace?.enabled) return error ? <Alert tone="error">{error}</Alert> : null;
 
   const { cutoff, notice } = workspace;
+  const scopeLabel = cutoff?.pending_approval_scope === 'company' ? 'in this company' : 'in your review scope';
+  // Messages sit in space held for them, below the buttons, so a tap never moves the buttons it was on.
+  const status = (
+    <div className="min-h-12 space-y-2" data-testid="cutoff-status">
+      {error && <Alert tone="error">{error}</Alert>}
+      {saved && <Alert tone="success">{saved}</Alert>}
+    </div>
+  );
 
   const acknowledge = async () => {
     if (!notice) return;
@@ -74,46 +95,67 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
     setError('');
     try {
       const response = await cutoffApi.acknowledge(notice);
-      setWorkspace((current) => (current ? { ...current, notice: response.notice } : current));
+      if (mounted()) setWorkspace((current) => (current ? { ...current, notice: response.notice } : current));
     } catch (err) {
+      if (!mounted()) return;
       if (err instanceof ApiError && err.status === 409) await load();
       setError(errorMessage(err));
     } finally {
-      setAcknowledging(false);
+      if (mounted()) setAcknowledging(false);
     }
   };
 
   const openAction = (next: CutoffAction) => {
+    requestId.current = null;
     setAction(next);
     setReason('');
     setSaved('');
     setError('');
-    setCutoffAt(cutoff ? toLocalInput(cutoff.cutoff_at) : '');
+    setCutoffAt(cutoff ? toZonedLocalInput(cutoff.cutoff_at, cutoff.time_zone) : '');
+  };
+
+  const editCutoffAt = (value: string) => {
+    requestId.current = null;
+    setCutoffAt(value);
+  };
+
+  const editReason = (value: string) => {
+    requestId.current = null;
+    setReason(value);
   };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!cutoff || !action) return;
+    // The chosen wall time in the cutoff's own zone, with that date's offset (DST included).
+    const cutoffIso = action === 'change' ? zonedLocalToIso(cutoffAt, cutoff.time_zone) : undefined;
+    if (action === 'change' && !cutoffIso) {
+      setError(`Choose a time that exists in ${cutoff.time_zone}.`);
+      return;
+    }
     setSaving(true);
     setError('');
+    requestId.current ??= newCutoffRequestId();
     try {
-      const offset = cutoff.cutoff_at.slice(-6);
       const next = await cutoffApi.change({
         pay_period_id: cutoff.period.id,
         lock_action: action,
-        cutoff_at: action === 'change' ? `${cutoffAt}:00${offset}` : undefined,
+        cutoff_at: cutoffIso ?? undefined,
         reason: reason.trim(),
-        request_id: newCutoffRequestId(),
+        request_id: requestId.current,
         expected_notice_version: cutoff.notice_version,
       });
+      if (!mounted()) return;
+      requestId.current = null;
       setWorkspace(next);
       setSaved(`${ACTION_LABEL[action]} saved. Workers and managers will see the new cutoff.`);
       setAction(null);
     } catch (err) {
+      if (!mounted()) return;
       if (err instanceof ApiError && err.status === 409) await load();
       setError(errorMessage(err));
     } finally {
-      setSaving(false);
+      if (mounted()) setSaving(false);
     }
   };
 
@@ -144,8 +186,8 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
         {cutoff && (
           <p className="text-sm text-neutral-700" data-testid="cutoff-pending">
             {cutoff.pending_approval_count === 0
-              ? 'No shifts in your review scope are waiting for approval.'
-              : `${cutoff.pending_approval_count} ${cutoff.pending_approval_count === 1 ? 'shift' : 'shifts'} in your review scope still ${cutoff.pending_approval_count === 1 ? 'needs' : 'need'} approval.`}
+              ? `No shifts ${scopeLabel} are waiting for approval.`
+              : `${cutoff.pending_approval_count} ${cutoff.pending_approval_count === 1 ? 'shift' : 'shifts'} ${scopeLabel} still ${cutoff.pending_approval_count === 1 ? 'needs' : 'need'} approval.`}
           </p>
         )}
 
@@ -162,8 +204,7 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
           </div>
         )}
 
-        {error && <Alert tone="error">{error}</Alert>}
-        {saved && <Alert tone="success">{saved}</Alert>}
+        {!(workspace.can_manage && cutoff) && status}
 
         {workspace.can_manage && cutoff && (
           <div className="space-y-3 border-t border-neutral-200 pt-4">
@@ -185,6 +226,7 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
                 );
               })}
             </div>
+            {status}
             {cutoff.unavailable_reason && <p className="text-sm text-neutral-600">{cutoff.unavailable_reason}.</p>}
             {!cutoff.unavailable_reason && !cutoff.can_lock_now && cutoff.window && (
               <p className="text-sm text-neutral-600">
@@ -201,9 +243,9 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
                       label={`New cutoff (${cutoff.time_zone})`}
                       required
                       value={cutoffAt}
-                      min={toLocalInput(cutoff.window.earliest_at)}
-                      max={toLocalInput(cutoff.window.latest_at)}
-                      onChange={(event) => setCutoffAt(event.target.value)}
+                      min={toZonedLocalInput(cutoff.window.earliest_at, cutoff.time_zone)}
+                      max={toZonedLocalInput(cutoff.window.latest_at, cutoff.time_zone)}
+                      onChange={(event) => editCutoffAt(event.target.value)}
                       helperText={`Between ${formatCutoffTime(cutoff.window.earliest_at, cutoff.time_zone)} and ${formatCutoffTime(cutoff.window.latest_at, cutoff.time_zone)}.`}
                     />
                   )}
@@ -213,7 +255,7 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
                   )}
                   <div className="space-y-1.5">
                     <label htmlFor="tk-cutoff-reason" className="text-sm font-medium text-neutral-800">Reason</label>
-                    <Textarea id="tk-cutoff-reason" required maxLength={500} value={reason} onChange={(event) => setReason(event.target.value)} />
+                    <Textarea id="tk-cutoff-reason" required maxLength={500} value={reason} onChange={(event) => editReason(event.target.value)} />
                   </div>
                   <div className="flex gap-2">
                     <Button type="submit" size="sm" loading={saving} loadingLabel="Saving">Save</Button>
@@ -228,7 +270,7 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
                 <h3 className="text-sm font-medium">Recent changes</h3>
                 <ul className="space-y-1 text-sm text-neutral-700">
                   {cutoff.history.map((item) => (
-                    <li key={`${item.created_at}-${item.action}`}>
+                    <li key={item.id}>
                       {ACTION_LABEL[item.action]}: {formatCutoffTime(item.cutoff_at, cutoff.time_zone)} by {item.actor_name || 'an admin'}. {item.reason}
                     </li>
                   ))}

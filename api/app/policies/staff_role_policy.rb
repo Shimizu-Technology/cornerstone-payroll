@@ -263,6 +263,7 @@ class StaffRolePolicy
     "api/v1/admin/aire_payroll_calendars#publish" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_calendars#retry_delivery" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_calendars#change_cutoff" => :manage_time_tracking_lock,
+    "api/v1/admin/timekeeping_cutoffs#change" => :manage_time_tracking_lock,
     "api/v1/admin/aire_payroll_cockpits#approve_time_entry" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_cockpits#approve_time_entry_overtime" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_cockpits#correct_time_entry" => :manage_client_configuration,

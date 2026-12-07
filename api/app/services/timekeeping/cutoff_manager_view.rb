@@ -3,8 +3,8 @@
 module Timekeeping
   # What firm staff and company-scoped time supervisors see about the active
   # cutoff (p3.06, #879): the cutoff, the notice to acknowledge, how many
-  # shifts in their scope still need approval and, for operators, the lock
-  # controls and recent changes. Counts and dates only.
+  # shifts in their scope (never their own) still need approval and, for
+  # operators, the lock controls and recent changes. Counts and dates only.
   module CutoffManagerView
     HISTORY_LIMIT = 5
 
@@ -26,7 +26,8 @@ module Timekeeping
 
     def cutoff_json(resolved, viewer:, company:, can_manage:, now:)
       zone = resolved.time_zone
-      counts = CutoffPendingApprovals.by_review_group(resolved.pay_period)
+      own_employee_ids = CutoffPendingApprovals.self_employee_ids(company_id: company.id, user_ids: [ viewer.id ])[viewer.id]
+      counts = CutoffPendingApprovals.by_review_group(resolved.pay_period, exclude_employee_ids: own_employee_ids)
       scope_ids = can_manage ? nil : Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: viewer)
       json = {
         period: Cutoff.period_json(resolved.pay_period).merge(pay_date: resolved.pay_period.pay_date.iso8601),
@@ -37,7 +38,8 @@ module Timekeeping
         stage: Cutoff.stage(resolved, now),
         notice_version: resolved.notice_version,
         time_zone: zone,
-        pending_approval_count: CutoffPendingApprovals.count_for(counts, review_group_ids: scope_ids)
+        pending_approval_count: CutoffPendingApprovals.count_for(counts, review_group_ids: scope_ids),
+        pending_approval_scope: can_manage ? "company" : "review_groups"
       }
       return json unless can_manage
 
@@ -53,6 +55,7 @@ module Timekeeping
 
       resolved.row.events.newest_first.includes(:actor_user).limit(HISTORY_LIMIT).map do |event|
         {
+          id: event.id,
           action: event.action,
           cutoff_at: Cutoff.format_time(event.cutoff_at, zone),
           previous_cutoff_at: Cutoff.format_time(event.previous_cutoff_at, zone),

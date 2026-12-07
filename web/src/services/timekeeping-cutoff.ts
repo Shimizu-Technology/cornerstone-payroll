@@ -14,6 +14,7 @@ export interface CutoffNotice {
 }
 
 export interface CutoffHistoryItem {
+  id: number;
   action: CutoffAction;
   cutoff_at: string;
   previous_cutoff_at: string;
@@ -32,6 +33,8 @@ export interface ActiveCutoff {
   notice_version: number;
   time_zone: string;
   pending_approval_count: number;
+  /** Whose shifts the count covers: the whole company, or the viewer's review groups. */
+  pending_approval_scope: 'company' | 'review_groups';
   /** Operators only. */
   window?: { earliest_at: string; latest_at: string; lock_now_available_at: string };
   history?: CutoffHistoryItem[];
@@ -94,4 +97,54 @@ export function formatCutoffPeriod(period: { start_date: string; end_date: strin
   const end = parse(period.end_date);
   const tail = month(start) === month(end) ? `${end.getUTCDate()}` : `${month(end)} ${end.getUTCDate()}`;
   return `${month(start)} ${start.getUTCDate()}–${tail}`;
+}
+
+interface WallTime { year: number; month: number; day: number; hour: number; minute: number; second: number }
+
+function wallTimeAt(ms: number, timeZone: string): WallTime {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).formatToParts(new Date(ms));
+  const get = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((part) => part.type === type)?.value);
+  return { year: get('year'), month: get('month'), day: get('day'), hour: get('hour'), minute: get('minute'), second: get('second') };
+}
+
+const pad = (value: number) => String(value).padStart(2, '0');
+
+/** The zone's UTC offset in minutes at an instant (DST included). */
+function zoneOffsetMinutes(ms: number, timeZone: string): number {
+  const wall = wallTimeAt(ms, timeZone);
+  const asUtc = Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute, wall.second);
+  return Math.round((asUtc - Math.floor(ms / 1000) * 1000) / 60000);
+}
+
+/** "2026-12-18T09:00" for a datetime-local input: the instant's wall clock in the cutoff's zone. */
+export function toZonedLocalInput(iso: string, timeZone: string): string {
+  const wall = wallTimeAt(new Date(iso).getTime(), timeZone);
+  return `${wall.year}-${pad(wall.month)}-${pad(wall.day)}T${pad(wall.hour)}:${pad(wall.minute)}`;
+}
+
+/**
+ * "2026-12-18T09:00" read as that wall time in the zone, as an ISO string with the zone's own offset
+ * for that date ("...+10:00"; "...+00:00" for UTC), so a move across a DST change keeps the time the
+ * person chose. null when the wall time does not exist in the zone (the spring-forward gap).
+ */
+export function zonedLocalToIso(local: string, timeZone: string): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(local);
+  if (!match) return null;
+  const [year, month, day, hour, minute] = match.slice(1).map(Number);
+  const wallAsUtc = Date.UTC(year, month - 1, day, hour, minute);
+  let offset = zoneOffsetMinutes(wallAsUtc, timeZone);
+  let instant = wallAsUtc - offset * 60_000;
+  const settled = zoneOffsetMinutes(instant, timeZone);
+  if (settled !== offset) {
+    offset = settled;
+    instant = wallAsUtc - offset * 60_000;
+  }
+  const check = wallTimeAt(instant, timeZone);
+  if (check.year !== year || check.month !== month || check.day !== day || check.hour !== hour || check.minute !== minute) return null;
+
+  const sign = offset < 0 ? '-' : '+';
+  const abs = Math.abs(offset);
+  return `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:00${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
 }

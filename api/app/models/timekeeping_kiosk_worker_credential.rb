@@ -31,6 +31,16 @@ class TimekeepingKioskWorkerCredential < ApplicationRecord
     status == "disabled"
   end
 
+  # Has a PIN-only lookup digest: a system PIN, unique in the company.
+  def pin_assigned?
+    pin_lookup_digest.present?
+  end
+
+  # The kiosk keypad has digits only (spec 6.3).
+  def code_typable?
+    worker_code.to_s.match?(/\A\d+\z/)
+  end
+
   def locked?(now = Time.current)
     locked_until.present? && locked_until > now
   end

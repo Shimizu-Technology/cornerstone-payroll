@@ -13,21 +13,21 @@ module Api
         before_action :require_active_clock_worker!, only: :acknowledge
         before_action :require_cutoff_enabled!
 
+        prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
+
         rescue_from Timekeeping::Cutoff::Error, with: :render_cutoff_error
         rescue_from ModuleSwitch::Off, with: :render_cutoff_off
 
         def show
-          response.headers["Cache-Control"] = "private, no-store"
           render json: { cutoff_notice: Timekeeping::Cutoff.worker_notice(company: company, employee: @employee_link.employee) }
         end
 
         def acknowledge
           skip_default_audit_log!
-          response.headers["Cache-Control"] = "private, no-store"
           input = request.request_parameters
           notice = Timekeeping::Cutoff.acknowledge!(
             company: company, notice_id: input["notice_id"], stage: input["stage"], surface: "phone",
-            employee: @employee_link.employee
+            employee: @employee_link.employee, verify_actor: method(:reverify_worker_under_lock!)
           )
           render json: { cutoff_notice: notice }
         end
@@ -51,6 +51,30 @@ module Api
           return if Timekeeping::PhoneClock.can_clock?(link: @employee_link, user: current_user, impersonated: impersonated_session?)
 
           head :not_found
+        end
+
+        # The same locked recheck as a punch (Timekeeping::PhoneClock): lock
+        # Employee -> User -> EmployeeAccountLink, then require the worker to
+        # still be an active, unfenced clock worker. A link revoked, a user
+        # deactivated or a sign-in fenced after this request authenticated
+        # cannot record an acknowledgment.
+        def reverify_worker_under_lock!(locked_company)
+          employee = Employee.lock("FOR SHARE").find_by(id: @employee_link.employee_id, company_id: locked_company.id)
+          user = User.lock("FOR SHARE").find_by(id: current_user.id)
+          link = EmployeeAccountLink.lock("FOR SHARE").find_by(id: @employee_link.id, company_id: locked_company.id)
+          eligible = employee && user && link && Timekeeping::PhoneClock.can_clock?(
+            link: link, user: user, impersonated: impersonated_session?, company: locked_company, employee: employee,
+            check_switch: false, retire_windows: false
+          )
+          raise Timekeeping::Cutoff::Error.new("clock_unavailable", "Clock access is unavailable.", status: :not_found) unless eligible
+
+          session = verified_employee_session
+          fenced = EmployeeLinks::SessionFence.fenced_for_locked_user?(user, verified_session: session) ||
+            (session&.session_id.present? && @verified_assisted_fence_generation != user.assisted_session_fence_generation)
+          return unless fenced
+
+          fence = EmployeeLinks::SessionFence::SIGN_IN_AGAIN
+          raise Timekeeping::Cutoff::Error.new(fence.fetch(:code), fence.fetch(:error), status: :unauthorized)
         end
 
         def require_cutoff_enabled!

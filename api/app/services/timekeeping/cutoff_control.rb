@@ -51,7 +51,13 @@ module Timekeeping
     def self.unavailable_reason(resolved, now:)
       return "This pay period's cutoff has passed" if resolved.cutoff_at <= now
       return "The cutoff is less than 15 minutes away, so it can no longer change" if resolved.cutoff_at < now + MIN_LEAD
-      return "It is too close to payday to change the cutoff" if Cutoff.window(resolved.pay_period)[:latest_at] <= now
+
+      window = Cutoff.window(resolved.pay_period)
+      # Nothing to choose when the latest allowed time has passed, comes before
+      # the earliest time a change could take effect, or the window is empty.
+      if window[:latest_at] <= now || window[:latest_at] < earliest_change_at(now) || window[:latest_at] < window[:earliest_at]
+        return "It is too close to payday to change the cutoff"
+      end
 
       nil
     end
@@ -82,10 +88,13 @@ module Timekeeping
     end
 
     def call
+      # Who may change the cutoff is answered before the payload is looked at,
+      # so someone who may not change it gets a 403, never a 422, and is told
+      # nothing about the request. Checked again under the locks below.
+      authorize!(@company)
       validate_input!
       Cutoff.with_enabled_company(@company) do |locked_company|
-        raise Error.new("cutoff_forbidden", StaffRolePolicy.error_message(:manage_time_tracking_lock), status: :forbidden) unless
-          self.class.can_manage?(user: @actor, company: locked_company)
+        authorize!(locked_company)
 
         replay = replay_result(locked_company)
         next replay if replay
@@ -96,6 +105,11 @@ module Timekeeping
 
         row = TimekeepingCutoff.create_or_find_by!(company_id: locked_company.id, pay_period_id: pay_period.id)
         row.lock!
+        # A retry that waited on this row's lock behind the request it repeats
+        # is that request's replay, not a stale change.
+        replay = replay_result(locked_company)
+        next replay if replay
+
         unless row.notice_version == @expected_notice_version
           raise Error.new("cutoff_changed", "Someone else changed this cutoff. Refresh and try again.", status: :conflict)
         end
@@ -129,6 +143,12 @@ module Timekeeping
     end
 
     private
+
+    def authorize!(company)
+      return if self.class.can_manage?(user: @actor, company: company)
+
+      raise Error.new("cutoff_forbidden", StaffRolePolicy.error_message(:manage_time_tracking_lock), status: :forbidden)
+    end
 
     def validate_input!
       raise Error.new("invalid_action", "Choose lock now, change, or reset") unless TimekeepingCutoffEvent::ACTIONS.include?(@action)

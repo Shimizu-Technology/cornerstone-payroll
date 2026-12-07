@@ -216,7 +216,10 @@ module Timekeeping
     # Records an acknowledgment of the current notice and stage. Idempotent:
     # the same actor acknowledging again returns the first row. A notice that
     # has moved on is a 409, so the client refreshes; it never blocks clocking.
-    def acknowledge!(company:, notice_id:, stage:, surface:, user: nil, employee: nil, now: Time.current)
+    # verify_actor, when given, runs inside the write transaction after the
+    # company and switches are locked and before anything is written; it
+    # re-checks the actor under lock and raises to refuse.
+    def acknowledge!(company:, notice_id:, stage:, surface:, user: nil, employee: nil, now: Time.current, verify_actor: nil)
       unless notice_id.is_a?(String) && notice_id.match?(NOTICE_ID_FORMAT) && TimekeepingCutoffAcknowledgement::STAGES.include?(stage)
         raise Error.new("invalid_notice", "Refresh the cutoff notice and try again.")
       end
@@ -225,6 +228,7 @@ module Timekeeping
       end
 
       with_enabled_company(company) do |locked_company|
+        verify_actor&.call(locked_company)
         resolved = active(locked_company, now: now)
         unless resolved && resolved.notice_id == notice_id && stage(resolved, now) == stage
           raise Error.new("notice_changed", "The cutoff notice changed. Refresh it to see the latest.", status: :conflict)

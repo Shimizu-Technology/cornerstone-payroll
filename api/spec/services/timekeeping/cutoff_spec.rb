@@ -226,6 +226,48 @@ RSpec.describe "Timekeeping cutoff", type: :model do
         .to raise_error(Timekeeping::Cutoff::Error) { |error| expect(error.code).to eq("request_reused") }
     end
 
+    it "answers who may change the cutoff before it validates the request" do
+      expect { control!("bogus", actor: manager, reason: "", request_id: "nope", version: "x") }
+        .to raise_error(Timekeeping::Cutoff::Error) { |error| expect([ error.code, error.status ]).to eq([ "cutoff_forbidden", :forbidden ]) }
+      expect { control!("bogus", reason: "", request_id: "nope") }
+        .to raise_error(Timekeeping::Cutoff::Error) { |error| expect(error.status).to eq(:unprocessable_entity) }
+    end
+
+    it "replays a duplicate that waited on the row lock instead of reporting a stale version" do
+      request_id = SecureRandom.uuid
+      first = control!("change", at: guam.local(2026, 12, 18, 12, 0), request_id: request_id)
+
+      # The retry's first look (before the lock) finds nothing because the winner had not committed yet.
+      looks = 0
+      allow_any_instance_of(Timekeeping::CutoffControl).to receive(:replay_result).and_wrap_original do |original, *args|
+        looks += 1
+        looks == 1 ? nil : original.call(*args)
+      end
+      again = control!("change", at: guam.local(2026, 12, 18, 12, 0), request_id: request_id, version: 0)
+      expect(looks).to eq(2)
+      expect(again).to have_attributes(replayed: true)
+      expect(again.event.id).to eq(first.event.id)
+      expect(scoped { TimekeepingCutoffEvent.count }).to eq(1)
+    end
+
+    it "offers no change in the last 15 minutes before the latest allowed time, so a window never runs backwards" do
+      scoped { CompanyPaySchedule.where(company_id: company.id).update_all(time_tracking_cutoff_days: 1) }
+      now = guam.local(2026, 12, 18, 23, 50)
+      resolved = active(now: now)
+      expect(resolved.cutoff_at).to eq(guam.local(2026, 12, 19, 17, 0))
+
+      reason = Timekeeping::CutoffControl.unavailable_reason(resolved, now: now)
+      expect(reason).to match(/too close to payday/)
+      expect(Timekeeping::CutoffControl.capabilities(resolved, now: now)).to include(can_change: false, can_lock_now: false, unavailable_reason: reason)
+      travel_to(now) do
+        expect { control!("change", at: guam.local(2026, 12, 18, 23, 59)) }
+          .to raise_error(Timekeeping::Cutoff::Error) { |error| expect([ error.code, error.status ]).to eq([ "cutoff_unavailable", :conflict ]) }
+      end
+
+      earlier = guam.local(2026, 12, 18, 12, 0)
+      expect(Timekeeping::CutoffControl.capabilities(active(now: earlier), now: earlier)).to include(can_change: true)
+    end
+
     it "lets only organization admins change the cutoff" do
       expect(Timekeeping::CutoffControl.can_manage?(user: org_admin, company: company)).to be(true)
       [ manager, supervisor ].each do |actor|
@@ -324,6 +366,10 @@ RSpec.describe "Timekeeping cutoff", type: :model do
 
     def run!(now = Time.current) = Timekeeping::CutoffApprovalReminders.call_due(now: now)
 
+    def create_worker!(first_name)
+      TenantScope.as_system(reason: "Fixture") { create(:employee, company: company, department: nil, first_name: first_name) }
+    end
+
     it "reminds approvers two days and one day before the cutoff, once each" do
       run!
       delivery = scoped { TimekeepingCutoffReminderDelivery.sole }
@@ -396,6 +442,106 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       statuses = scoped { TimekeepingCutoffReminderDelivery.pluck(:recipient_user_id, :status).to_h }
       expect(statuses).to eq(supervisor.id => "sent", org_admin.id => "refused")
       expect(sent.map { |payload| payload[:to] }).to eq([ [ supervisor.email ] ])
+    end
+
+    it "marks a reminder for a moved cutoff skipped instead of retrying the old deadline" do
+      allow(Resend::Emails).to receive(:send).and_raise(Net::ReadTimeout)
+      run!
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(status: "failed", cutoff_at: guam.local(2026, 12, 17, 17, 0))
+
+      control!("change", at: guam.local(2026, 12, 18, 12, 0))
+      run!
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(status: "skipped", attempts: 1, sent_at: nil)
+      expect(Resend::Emails).to have_received(:send).once
+    end
+
+    it "leaves a reminder retryable while mail is unavailable, then sends it" do
+      allow(StagingMailTransport).to receive(:available?).and_return(false)
+      run!
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(status: "pending", attempts: 0, sent_at: nil)
+
+      allow(StagingMailTransport).to receive(:available?).and_call_original
+      saved = ENV.to_h.slice("RESEND_FROM_EMAIL", "MAILER_FROM_EMAIL")
+      ENV["RESEND_FROM_EMAIL"] = nil
+      ENV["MAILER_FROM_EMAIL"] = nil
+      run!
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(status: "pending", attempts: 0)
+      ENV["RESEND_FROM_EMAIL"] = saved["RESEND_FROM_EMAIL"]
+      ENV["MAILER_FROM_EMAIL"] = saved["MAILER_FROM_EMAIL"]
+      expect(sent).to be_empty
+
+      run!
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(status: "sent", attempts: 1)
+      expect(sent.size).to eq(1)
+    end
+
+    it "leaves a reminder retryable while the cutoff switch is momentarily off" do
+      allow(Resend::Emails).to receive(:send).and_raise(Net::ReadTimeout)
+      run!
+      id = scoped { TimekeepingCutoffReminderDelivery.sole.id }
+
+      allow(Timekeeping::Cutoff).to receive(:enabled?).and_return(false)
+      scoped { expect(Timekeeping::CutoffApprovalReminders.new(company: company, now: Time.current).deliver!(id)).to be_nil }
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(status: "failed", attempts: 1)
+    end
+
+    it "calls the mail provider with no transaction open and no row locked" do
+      depth = 0
+      transactions_seen = 0
+      allow(TimekeepingCutoffReminderDelivery).to receive(:transaction).and_wrap_original do |original, *args, &block|
+        depth += 1
+        transactions_seen += 1
+        original.call(*args, &block)
+      ensure
+        depth -= 1
+      end
+      at_send = []
+      allow(Resend::Emails).to receive(:send) do |payload, **|
+        at_send << depth
+        sent << payload
+        { "id" => "re_1" }
+      end
+
+      run!
+      expect(at_send).to eq([ 0 ])
+      expect(transactions_seen).to be >= 2
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(status: "sent", attempts: 1)
+    end
+
+    it "reclaims a send abandoned mid-flight only after the lease, with the same idempotency key" do
+      run!
+      delivery = scoped { TimekeepingCutoffReminderDelivery.sole }
+      scoped { delivery.update_columns(status: "pending", sent_at: nil, attempts: 1, updated_at: Time.current) }
+      expect { run! }.not_to(change { sent.size })
+
+      travel_to(Time.current + TimekeepingCutoffReminderDelivery::LEASE + 1.minute) { run! }
+      expect(scoped { delivery.reload }).to have_attributes(status: "sent", attempts: 2)
+      expect(Resend::Emails).to have_received(:send).with(anything, options: { idempotency_key: "tk-cutoff-reminder-v1-#{delivery.id}" }).twice
+    end
+
+    it "never asks an approver to approve their own shifts" do
+      own_group = review_group_with(org_admin)
+      completed_shift!(other_employee, own_group)
+      scoped { EmployeeAccountLink.new(user: org_admin, company: company, employee: other_employee, status: "active").save!(validate: false) }
+
+      run!
+      expect(scoped { TimekeepingCutoffReminderDelivery.pluck(:recipient_user_id) }).to eq([ supervisor.id ])
+
+      shifts = scoped { Timekeeping::CutoffPendingApprovals.pending_shifts(pay_period) }
+      expect(shifts.size).to eq(2)
+      view = ->(viewer) { scoped { Timekeeping::CutoffManagerView.payload(company: company, viewer: viewer) }.fetch(:cutoff) }
+      expect(view.call(org_admin)).to include(pending_approval_count: 1, pending_approval_scope: "company")
+      expect(view.call(supervisor)).to include(pending_approval_count: 1, pending_approval_scope: "review_groups")
+    end
+
+    it "loads historical assignments once however many shifts it counts" do
+      3.times { |i| completed_shift!(create_worker!("Pending#{i}"), group) }
+      queries = []
+      callback = ->(*, payload) { queries << payload[:sql] if payload[:sql].match?(/FROM "timekeeping_worker_assignments"/) }
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        expect(scoped { Timekeeping::CutoffPendingApprovals.pending_shifts(pay_period) }.size).to eq(4)
+      end
+      expect(queries.size).to eq(1)
     end
 
     it "gives a moved cutoff its own reminders" do

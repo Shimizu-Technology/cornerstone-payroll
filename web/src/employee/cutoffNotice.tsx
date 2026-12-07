@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactElement } from 'react';
-import type { PhoneCutoffNotice } from './api';
+import { EmployeeApiError, type PhoneCutoffNotice } from './api';
 import { cutoffNoticeTitle } from './cutoffNoticeText';
 import { useReadySession } from './contexts';
 import { EmpButton } from './ui';
@@ -16,22 +16,31 @@ export function PhoneCutoffNoticeBlock(): ReactElement | null {
   const [notice, setNotice] = useState<PhoneCutoffNotice | null>(null);
   const [saving, setSaving] = useState(false);
 
+  // One fetch per link. Switching links or turning the phone clock off drops the old notice at
+  // once, and a late answer for the old link is ignored.
   useEffect(() => {
+    setNotice(null);
     if (!enabled) return undefined;
     const controller = new AbortController();
     api.cutoffNotice(linkId, controller.signal)
-      .then(setNotice)
-      .catch(() => setNotice(null));
+      .then((next) => { if (!controller.signal.aborted) setNotice(next); })
+      .catch(() => { if (!controller.signal.aborted) setNotice(null); });
     return () => controller.abort();
   }, [api, linkId, enabled]);
 
-  if (!notice) return null;
+  if (!enabled || !notice) return null;
 
   const acknowledge = () => {
     setSaving(true);
     api.acknowledgeCutoffNotice(linkId, notice)
       .then((next) => setNotice(next ?? { ...notice, acknowledged: true }))
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        // 409: the cutoff moved or the stage advanced since this notice loaded. Show the current one.
+        if (error instanceof EmployeeApiError && error.status === 409) {
+          return api.cutoffNotice(linkId).then(setNotice).catch(() => setNotice(null));
+        }
+        return undefined;
+      })
       .finally(() => setSaving(false));
   };
 

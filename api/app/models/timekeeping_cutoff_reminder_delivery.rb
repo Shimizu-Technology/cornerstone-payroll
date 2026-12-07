@@ -7,6 +7,11 @@ class TimekeepingCutoffReminderDelivery < ApplicationRecord
   STATUSES = %w[pending sent captured refused skipped failed].freeze
   DELIVERED = %w[sent captured].freeze
   MAX_ATTEMPTS = 3
+  # A send in flight is a pending row with attempts > 0 (the claim bumps
+  # attempts and updated_at before the provider is called). If the worker
+  # dies mid-send the row is claimable again after this long, and the
+  # provider's idempotency key deduplicates the retry.
+  LEASE = 10.minutes
 
   belongs_to :company
   belongs_to :pay_period
@@ -17,7 +22,11 @@ class TimekeepingCutoffReminderDelivery < ApplicationRecord
   validates :cutoff_at, presence: true
   validates :pending_shift_count, numericality: { only_integer: true, greater_than: 0 }
 
-  scope :deliverable, -> { where(status: %w[pending failed]).where("attempts < ?", MAX_ATTEMPTS) }
+  # Rows a worker may claim now: never tried, failed, or leased and abandoned.
+  scope :claimable, lambda { |now|
+    where("attempts < ?", MAX_ATTEMPTS)
+      .where("status = 'failed' OR (status = 'pending' AND (attempts = 0 OR updated_at < ?))", now - LEASE)
+  }
 
   before_destroy { throw(:abort) }
 end
