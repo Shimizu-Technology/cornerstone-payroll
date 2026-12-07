@@ -20,6 +20,8 @@
     "test:e2e": "playwright test --project=public",
     "test:e2e:public": "playwright test --project=public --project=employee-mobile",
     "test:e2e:employee-webkit": "playwright test --project=employee-mobile-webkit --project=app-shell-mobile-webkit",
+    "test:e2e:kiosk": "E2E_KIOSK_ONLY=1 playwright test --project=kiosk-tablet --project=kiosk-phone",
+    "test:e2e:kiosk-webkit": "E2E_KIOSK_ONLY=1 playwright test --project=kiosk-ipad-webkit",
     "test:e2e:connected": "playwright test --config=playwright.connected.config.ts",
     "test:e2e:release": "E2E_RELEASE_LANE=true playwright test --project=gate0-release",
     "test:e2e:refresh": "E2E_REFRESH_LANE=true playwright test --project=payroll-refresh",

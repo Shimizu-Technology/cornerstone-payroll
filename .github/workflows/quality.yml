@@ -308,12 +308,12 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.api_deps_changed != 'false' }}
         run: bundle exec bundler-audit check --update --config config/bundler-audit.yml
 
-  # Stable required context: gates frontend-gate and frontend-e2e (Chromium + WebKit)
-  # in parallel. Requires `changes` to succeed, and accepts a skip only for a
-  # documented pull_request fast-path reason valid for frontend.
+  # Stable required context: gates frontend-gate, frontend-e2e (Chromium + WebKit)
+  # and kiosk-e2e in parallel. Requires `changes` to succeed, and accepts a skip only
+  # for a documented pull_request fast-path reason valid for frontend.
   frontend:
     if: ${{ always() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.frontend == 'false' && needs.changes.outputs.reason == 'main-push-merge-queue') }}
-    needs: [changes, frontend-gate, frontend-e2e]
+    needs: [changes, frontend-gate, frontend-e2e, kiosk-e2e]
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
@@ -325,28 +325,29 @@ jobs:
           SKIP_REASON: ${{ needs.changes.outputs.reason }}
           GATE_RESULT: ${{ needs.frontend-gate.result }}
           E2E_RESULT: ${{ needs.frontend-e2e.result }}
+          KIOSK_RESULT: ${{ needs.kiosk-e2e.result }}
         run: |
           set -euo pipefail
           if [[ "$CHANGES_RESULT" != "success" ]]; then
-            echo "::error::Frontend lane failed: changes job did not succeed (changes=$CHANGES_RESULT, gate=$GATE_RESULT, e2e=$E2E_RESULT)."
+            echo "::error::Frontend lane failed: changes job did not succeed (changes=$CHANGES_RESULT, gate=$GATE_RESULT, e2e=$E2E_RESULT, kiosk=$KIOSK_RESULT)."
             exit 1
           fi
           if [[ "$LANE_NEEDED" == "false" ]]; then
             if [[ "$EVENT_NAME" == "pull_request" && "$SKIP_REASON" == "pr-docs-only" ]]; then
-              if [[ "$GATE_RESULT" == "skipped" && "$E2E_RESULT" == "skipped" ]]; then
+              if [[ "$GATE_RESULT" == "skipped" && "$E2E_RESULT" == "skipped" && "$KIOSK_RESULT" == "skipped" ]]; then
                 echo "Frontend lane skipped cleanly ($SKIP_REASON)."
                 exit 0
               fi
-              echo "::error::Frontend lane marked skipped ($SKIP_REASON), but upstream results were gate=$GATE_RESULT e2e=$E2E_RESULT."
+              echo "::error::Frontend lane marked skipped ($SKIP_REASON), but upstream results were gate=$GATE_RESULT e2e=$E2E_RESULT kiosk=$KIOSK_RESULT."
               exit 1
             fi
             echo "::error::Frontend lane skip rejected for event='$EVENT_NAME' reason='${SKIP_REASON:-<empty>}'."
             exit 1
           fi
-          if [[ "$LANE_NEEDED" == "true" && "$GATE_RESULT" == "success" && "$E2E_RESULT" == "success" ]]; then
+          if [[ "$LANE_NEEDED" == "true" && "$GATE_RESULT" == "success" && "$E2E_RESULT" == "success" && "$KIOSK_RESULT" == "success" ]]; then
             exit 0
           fi
-          echo "::error::Frontend lane failed: changes=$CHANGES_RESULT event=$EVENT_NAME lane_needed=${LANE_NEEDED:-<empty>} reason=${SKIP_REASON:-<empty>} gate=$GATE_RESULT e2e=$E2E_RESULT."
+          echo "::error::Frontend lane failed: changes=$CHANGES_RESULT event=$EVENT_NAME lane_needed=${LANE_NEEDED:-<empty>} reason=${SKIP_REASON:-<empty>} gate=$GATE_RESULT e2e=$E2E_RESULT kiosk=$KIOSK_RESULT."
           exit 1
 
   frontend-gate:
@@ -414,6 +415,63 @@ jobs:
         run: npm run test:e2e:employee-webkit
         env:
           VITE_CLERK_PUBLISHABLE_KEY: ""
+
+  # The redesigned time clock (kiosk spec 11.4): the landing map for every
+  # transition, the double/triple-tap matrix, the journeys and the layout and axe
+  # checks, at five viewports and +40% text, with every kiosk API call mocked, a fake
+  # clock and the fonts served from web/e2e/fonts (no internet). It runs beside
+  # frontend-e2e, so the frontend lane's wall time doesn't grow: kiosk-tablet, the
+  # largest project, in two shards, and the other two projects in one each. A matrix
+  # job reports one result: success only if every shard passed.
+  kiosk-e2e:
+    name: Kiosk E2E (${{ matrix.project }} ${{ matrix.shard }})
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' }}
+    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { project: kiosk-tablet, shard: 1/2 }
+          - { project: kiosk-tablet, shard: 2/2 }
+          - { project: kiosk-phone, shard: 1/1 }
+          - { project: kiosk-ipad-webkit, shard: 1/1 }
+    container:
+      image: mcr.microsoft.com/playwright:v1.61.1-noble
+      options: --ipc=host
+    defaults:
+      run:
+        working-directory: web
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Playwright container matches package-lock.json
+        env:
+          PLAYWRIGHT_IMAGE_VERSION: "1.61.1"
+        run: sh ../.github/scripts/check-playwright-container-version.sh "$PLAYWRIGHT_IMAGE_VERSION" package-lock.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - name: Kiosk E2E
+        run: npx playwright test --project="${{ matrix.project }}" --shard="${{ matrix.shard }}"
+        env:
+          E2E_KIOSK_ONLY: "1"
+          VITE_AUTH_ENABLED: "false"
+          VITE_CLERK_PUBLISHABLE_KEY: ""
+      - name: Upload kiosk failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiosk-e2e-${{ matrix.project }}-${{ strategy.job-index }}
+          path: |
+            web/test-results
+            web/playwright-report
+          if-no-files-found: warn
+          retention-days: 14
 
   # Stable required context: keeps `browser` reporting success on documented fast
   # paths and failing closed if `changes` did not succeed or if cancelled/skipped

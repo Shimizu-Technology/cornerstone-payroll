@@ -507,8 +507,11 @@ html:has(.emp-shell) {
     color: #475569;
   }
 
+  /* Supervisor view and Sign out stay together on the right. */
   .emp-header .emp-header-signout {
-    display: inline-flex;
+    display: flex;
+    align-items: center;
+    gap: 8px;
     margin-left: auto;
     flex: none;
   }
