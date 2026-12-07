@@ -264,6 +264,74 @@ RSpec.describe "Admin pay run fulfillment step workflow", type: :request do
     expect(response.parsed_body["data"].pluck("id")).not_to include(pending_file.id, infected.id, uploaded.id)
   end
 
+  it "never lets proof that failed its safety check complete a step, and reports the failed scan" do
+    patch_step("prep_tax_checks", status: "done")
+    patch_step("prep_payroll_checks", status: "done")
+    upload_proof("drop_tax_checks")
+    upload_proof("deliver_payroll_checks")
+    step("drop_tax_checks").proof_document.update_columns(scan_status: "infected")
+    step("deliver_payroll_checks").proof_document.update_columns(scan_status: "error")
+
+    %w[drop_tax_checks deliver_payroll_checks].each do |key|
+      patch_step(key, status: "done")
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq(FulfillmentSteps::TransitionService::FAILED_PROOF_MESSAGE)
+      expect(step(key).status).to eq("not_started")
+    end
+
+    get base, headers: headers
+    proofs = response.parsed_body["steps"].to_h { |row| [ row["step_key"], row["proof_document"] ] }
+    expect(proofs["drop_tax_checks"]).to include("scan_status" => "infected", "available" => false)
+    expect(proofs["deliver_payroll_checks"]).to include("scan_status" => "error", "available" => false)
+
+    # A receipt reference still completes the step, and a pending scan counts as proof.
+    patch_step("drop_tax_checks", status: "done", proof_note: "Treasurer receipt 5521")
+    expect(response).to have_http_status(:ok), response.body
+    step("deliver_payroll_checks").proof_document.update_columns(scan_status: "pending")
+    patch_step("deliver_payroll_checks", status: "done")
+    expect(response).to have_http_status(:ok), response.body
+
+    # Reassigning a done step never trips over proof that failed afterwards.
+    step("deliver_payroll_checks").proof_document.update_columns(scan_status: "infected")
+    patch_step("deliver_payroll_checks", assigned_to_id: accountant.id)
+    expect(response).to have_http_status(:ok), response.body
+  end
+
+  it "answers storage failures with a clean 503 instead of an error page" do
+    storage = R2StorageService.new
+    allow(R2StorageService).to receive(:new).and_return(storage)
+    allow(storage).to receive(:upload).and_raise(R2StorageService::UploadError, "File upload failed. Please try again.")
+    upload_proof("prep_tax_checks")
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.parsed_body).to eq("error" => "File upload failed. Please try again.", "code" => "storage_unavailable")
+    expect(ClientDocument.where(company: company)).to be_empty
+
+    document = staff_document
+    post "#{base}/#{step('prep_tax_checks').id}/proof",
+      params: { expected_lock_version: step("prep_tax_checks").lock_version, client_document_id: document.id }, headers: headers
+    expect(response).to have_http_status(:ok), response.body
+    allow(storage).to receive(:download).and_raise(R2StorageService::DownloadError, "File download failed. Please try again.")
+    get "#{base}/#{step('prep_tax_checks').id}/proof_documents/#{document.id}", headers: headers
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.parsed_body).to include("code" => "storage_unavailable")
+  end
+
+  it "loads checklist assignees in one query and evaluates each close-out hint once" do
+    3.times do |index|
+      PayPeriodCustomChecklistItem.create!(company: company, pay_period: period, item_key: "company_item_#{index}", label: "Item #{index}",
+        category: "tax_remittance", auto_check_signal: index.even? ? "eftps_recorded" : "guam_withholding_recorded", position: index,
+        assignee: accountant)
+    end
+    firm_ops_off!
+    statements = []
+    collector = ->(*, payload) { statements << payload[:sql] unless payload[:cached] || payload[:name] == "SCHEMA" }
+    view = ActiveSupport::Notifications.subscribed(collector, "sql.active_record") { FulfillmentSteps::Presenter.call(pay_period: period.reload) }
+
+    expect(view[:custom_items].pluck(:assignee)).to all(eq(id: accountant.id, name: "Casey Preparer"))
+    expect(statements.grep(/FROM "users"/).size).to eq(1)
+    expect(statements.grep(/FROM "remittance_settlements"/).size).to eq(2)
+  end
+
   it "refuses another company's file as not found and a client-visible file as invalid" do
     other_company = create(:company, organization: organization)
     foreign = staff_document(other_company)

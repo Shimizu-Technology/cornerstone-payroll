@@ -40,7 +40,10 @@ class FirmPayrollRunBoardQuery
   STALE_INTAKE_DAYS = 2
 
   # Each rule reads one preloaded signal and returns a blocker or nil. These
-  # apply to uncommitted runs; committed runs use COMMITTED_BLOCKER_RULES.
+  # apply to uncommitted runs; committed runs use COMMITTED_BLOCKER_RULES,
+  # which leave out company-wide blockers (statutory deposits, notices,
+  # employee readiness) so blocked_count never counts one company problem on
+  # both of its rows. A committed row still shows its tax deposit status.
   BLOCKER_RULES = %i[
     pay_date_blocker
     files_blocker
@@ -55,7 +58,6 @@ class FirmPayrollRunBoardQuery
   COMMITTED_BLOCKER_RULES = %i[
     overdue_fulfillment_blocker
     blocked_fulfillment_blocker
-    tax_deposit_blocker
   ].freeze
 
   SUMMARY_KEYS = %w[

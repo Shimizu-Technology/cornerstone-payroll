@@ -27,14 +27,18 @@ module CloseoutChecklists
         }
       end
 
-      def present(item, pay_period, signals = AutoCheckSignals.new(pay_period))
+      # assignee: a caller that has already resolved the assignee (for
+      # example, scoped to the company's organization) passes it to skip
+      # loading the association.
+      def present(item, pay_period, signals = AutoCheckSignals.new(pay_period), assignee: :from_item)
+        assignee = item.assignee && { id: item.assignee.id, name: item.assignee.name.presence || item.assignee.email } if assignee == :from_item
         {
           id: item.id,
           item_key: item.item_key,
           label: item.label,
           category: item.category,
           status: item.status,
-          assignee: item.assignee && { id: item.assignee.id, name: item.assignee.name.presence || item.assignee.email },
+          assignee: assignee,
           due_on: item.due_on&.iso8601,
           proof_required: item.proof_required,
           proof_notes: item.proof_notes,

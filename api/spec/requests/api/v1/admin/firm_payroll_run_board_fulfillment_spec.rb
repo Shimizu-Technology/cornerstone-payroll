@@ -133,6 +133,28 @@ RSpec.describe "C-03 Payroll Run Board committed-run fulfillment rows", type: :r
     expect(body["summary"]).to include("fulfillment_count" => 0, "fulfillment_overdue_count" => 0, "overdue_count" => 0)
   end
 
+  it "keeps company-wide statutory deposit blockers on the uncommitted row only, so blocked_count counts the company once" do
+    firm_ops_on!(company)
+    draft = create(:pay_period, company: company, status: "draft", start_date: Date.new(2026, 11, 29), end_date: Date.new(2026, 12, 12),
+      pay_date: Date.new(2026, 12, 18))
+    committed = committed_run!(company, pay_date: Date.new(2026, 12, 11))
+    overdue = { active: true, status: "overdue", overdue_count: 2, open_count: 2, undated_count: 0, next_due_on: nil }
+    allow_any_instance_of(FirmPayrollRunBoard::TaxDepositStatus).to receive(:by_company).and_return(company.id => overdue)
+
+    body = board
+
+    expect(row_for(body, draft)["blockers"].pluck("kind")).to include("tax_deposit_overdue")
+    committed_row = row_for(body, committed)
+    expect(committed_row["blockers"]).to eq([])
+    expect(committed_row.dig("tax_deposits", "status")).to eq("overdue")
+    expect(body["summary"]).to include("blocked_count" => 1, "fulfillment_count" => 1)
+
+    steps(committed)["prep_tax_checks"].update_columns(status: "blocked", blocker_reason: "Waiting on signer")
+    body = board
+    expect(row_for(body, committed)["blockers"].pluck("kind")).to eq([ "blocked_fulfillment_step" ])
+    expect(body["summary"]["blocked_count"]).to eq(2)
+  end
+
   it "never names a step owner from outside the company's current organization" do
     firm_ops_on!(company)
     period = committed_run!(company)

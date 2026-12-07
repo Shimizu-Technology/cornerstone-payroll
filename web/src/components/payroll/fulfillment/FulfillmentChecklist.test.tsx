@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import { FulfillmentChecklist } from './FulfillmentChecklist';
 import { PayRunFulfillmentPanel } from './PayRunFulfillmentPanel';
-import { fulfillmentView, step } from './fulfillmentFixtures';
+import { fulfillmentView, proofDocument, step } from './fulfillmentFixtures';
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(), update: vi.fn(), initialize: vi.fn(), uploadProof: vi.fn(), linkProof: vi.fn(),
@@ -141,7 +141,7 @@ it('offers close-out hints as suggestions with an explicit manual confirmation',
 });
 
 it('keeps history and proof downloads readable when the switch is off, with no edit controls', async () => {
-  const proof = { id: 5, title: 'Treasurer receipt', file_name: 'receipt.pdf', archived: false, available: true, download_path: '/admin/pay_periods/41/fulfillment_steps/2/proof_documents/5' };
+  const proof = proofDocument();
   const readOnly = fulfillmentView({
     firm_ops_enabled: false,
     editable: false,
@@ -156,7 +156,7 @@ it('keeps history and proof downloads readable when the switch is off, with no e
   renderChecklist();
 
   expect(await screen.findByText(/Run deadlines & cycle reminders is off/)).toBeTruthy();
-  expect(screen.getByText('Read-only')).toBeTruthy();
+  expect(screen.getByTestId('fulfillment-read-only').textContent).toBe('Read-only');
   expect(screen.queryByRole('button', { name: /Mark done/ })).toBeNull();
   expect(screen.queryByRole('button', { name: /Upload proof/ })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Mark complete anyway' })).toBeNull();
@@ -191,4 +191,143 @@ it('starts steps on a recent run committed before the switch was on, and hides t
   render(<MemoryRouter><PayRunFulfillmentPanel companyId={7} payPeriodId={42} /></MemoryRouter>);
   await waitFor(() => expect(mocks.get).toHaveBeenCalledWith(7, 42));
   expect(screen.getByTestId('pay-run-fulfillment-panel').hidden).toBe(true);
+});
+
+it('says "Steps read-only" when the switch is off but close-out items can still be completed', async () => {
+  // The backend payload with payroll.firm_ops off: steps locked, #1026 items still editable.
+  const base = fulfillmentView();
+  mocks.get.mockResolvedValue({
+    ...base,
+    firm_ops_enabled: false,
+    editable: false,
+    eligible_assignees: [],
+    steps: base.steps.map(item => ({ ...item, editable: false })),
+    custom_items_editable: true,
+  });
+  renderChecklist();
+
+  expect((await screen.findByTestId('fulfillment-read-only')).textContent).toBe('Steps read-only');
+  expect(screen.queryByRole('button', { name: /Mark done/ })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Mark complete anyway' })).toBeTruthy();
+});
+
+it('refuses proof that failed its safety check and shows a pending check plainly', async () => {
+  const base = fulfillmentView();
+  mocks.get.mockResolvedValue({
+    ...base,
+    steps: base.steps.map(item => {
+      if (item.step_key === 'drop_tax_checks') return { ...item, proof_document: proofDocument({ scan_status: 'infected', available: false }) };
+      if (item.step_key === 'deliver_payroll_checks') return { ...item, proof_document: proofDocument({ id: 6, scan_status: 'pending', available: false }) };
+      return item;
+    }),
+  });
+  renderChecklist();
+
+  const drop = await card('drop_tax_checks');
+  expect(within(drop).getByTestId('proof-scan-drop_tax_checks').textContent).toBe('Failed safety check — replace proof');
+  const markDone = within(drop).getByRole('button', { name: /Mark done/ }) as HTMLButtonElement;
+  expect(markDone.disabled).toBe(true);
+  expect(within(drop).getByText(/failed its safety check. Attach a replacement/)).toBeTruthy();
+  expect(within(drop).queryByRole('button', { name: /Download proof/ })).toBeNull();
+  fireEvent.change(within(drop).getByLabelText('Receipt reference'), { target: { value: 'Treasurer receipt 7781' } });
+  expect(markDone.disabled).toBe(false);
+
+  const deliver = await card('deliver_payroll_checks');
+  expect(within(deliver).getByTestId('proof-scan-deliver_payroll_checks').textContent).toBe('Safety check in progress');
+  expect((within(deliver).getByRole('button', { name: /Mark done/ }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('treats an error scan like a failed one', async () => {
+  const base = fulfillmentView();
+  mocks.get.mockResolvedValue({
+    ...base,
+    steps: base.steps.map(item => item.step_key === 'drop_tax_checks' ? { ...item, proof_document: proofDocument({ scan_status: 'error', available: false }) } : item),
+  });
+  renderChecklist();
+
+  const drop = await card('drop_tax_checks');
+  expect(within(drop).getByTestId('proof-scan-drop_tax_checks').textContent).toBe('Failed safety check — replace proof');
+  expect((within(drop).getByRole('button', { name: /Mark done/ }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('downloads replaced proof from the history after switch-off and labels files that cannot be read', async () => {
+  const replaced = proofDocument({ id: 7, file_name: 'first-receipt.pdf' });
+  const quarantined = proofDocument({ id: 8, file_name: 'bad-scan.pdf', scan_status: 'infected', available: false });
+  const base = fulfillmentView();
+  mocks.get.mockResolvedValue({
+    ...base,
+    firm_ops_enabled: false,
+    editable: false,
+    eligible_assignees: [],
+    steps: base.steps.map(item => item.step_key !== 'drop_tax_checks' ? { ...item, editable: false } : {
+      ...item,
+      editable: false,
+      proof_document: proofDocument(),
+      events: [
+        ...item.events,
+        { id: 201, event_type: 'proof_attached', from_status: 'not_started', to_status: 'not_started', note: 'First receipt', occurred_at: '2026-12-05T01:00:00Z', actor: { id: 3, name: 'Sample Preparer' }, document: replaced },
+        { id: 202, event_type: 'proof_replaced', from_status: 'not_started', to_status: 'not_started', note: 'Bad scan', occurred_at: '2026-12-05T02:00:00Z', actor: { id: 3, name: 'Sample Preparer' }, document: quarantined },
+      ],
+    }),
+  });
+  mocks.downloadProof.mockResolvedValue({ blob: new Blob(['x']), filename: 'first-receipt.pdf' });
+  Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:proof'), revokeObjectURL: vi.fn() });
+  renderChecklist();
+
+  const drop = await card('drop_tax_checks');
+  fireEvent.click(within(drop).getByText('History (3)'));
+  const button = within(drop).getByRole('button', { name: 'Download first-receipt.pdf from history' });
+  expect(button.className).toContain('min-h-11');
+  fireEvent.click(button);
+  await waitFor(() => expect(mocks.downloadProof).toHaveBeenCalledWith(7, replaced));
+  expect(within(drop).queryByRole('button', { name: 'Download bad-scan.pdf from history' })).toBeNull();
+  expect(within(drop).getByText('Failed safety check — replace proof')).toBeTruthy();
+});
+
+it('toggles the staff file picker and recovers cleanly when the file list cannot load', async () => {
+  mocks.linkableDocuments.mockRejectedValueOnce(new Error('Could not load staff files right now.'))
+    .mockResolvedValueOnce({ data: [{ id: 88, title: 'Signed delivery slip', file_name: 'slip.pdf', category: 'misc', created_at: '2026-12-05T00:00:00Z' }] });
+  renderChecklist();
+
+  const deliver = await card('deliver_payroll_checks');
+  const toggle = within(deliver).getByRole('button', { name: /Link staff file/ });
+  fireEvent.click(toggle);
+  expect((await within(deliver).findByRole('alert')).textContent).toBe('Could not load staff files right now.');
+  expect(within(deliver).queryByText('Loading files…')).toBeNull();
+  expect(within(deliver).getByRole('option', { name: 'Files could not be loaded' })).toBeTruthy();
+
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(within(deliver).queryByLabelText('Staff-only file')).toBeNull();
+
+  fireEvent.click(toggle);
+  expect(await within(deliver).findByRole('option', { name: 'Signed delivery slip' })).toBeTruthy();
+  expect(within(deliver).queryByRole('alert')).toBeNull();
+});
+
+it('keeps cancelled steps and their proof visible on a run reopened unpaid', async () => {
+  const base = fulfillmentView();
+  mocks.get.mockResolvedValue({
+    ...base,
+    editable: false,
+    can_initialize: false,
+    eligible_assignees: [],
+    run: { ...base.run, status: 'calculated' },
+    custom_items_editable: false,
+    custom_items: base.custom_items.map(item => ({ ...item, status: 'cancelled' as const, editable: false })),
+    steps: base.steps.map(item => ({
+      ...item,
+      editable: false,
+      status: item.status === 'done' ? 'done' as const : 'cancelled' as const,
+      proof_document: item.step_key === 'drop_tax_checks' ? proofDocument() : null,
+    })),
+  });
+  render(<MemoryRouter><PayRunFulfillmentPanel companyId={7} payPeriodId={41} /></MemoryRouter>);
+
+  const panel = screen.getByTestId('pay-run-fulfillment-panel');
+  await waitFor(() => expect(panel.hidden).toBe(false));
+  const drop = await card('drop_tax_checks');
+  expect(within(drop).getByText('Cancelled')).toBeTruthy();
+  expect(within(drop).getByRole('button', { name: /Download proof/ })).toBeTruthy();
+  expect(screen.getByTestId('fulfillment-read-only').textContent).toBe('Read-only');
 });

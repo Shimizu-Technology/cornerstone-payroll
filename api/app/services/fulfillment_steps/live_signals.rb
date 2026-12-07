@@ -13,8 +13,11 @@ module FulfillmentSteps
       "guam_withholding_recorded" => "Guam income tax withholding payment"
     }.freeze
 
-    def initialize(pay_period)
+    # Pass the AutoCheckSignals the caller already uses for checklist items,
+    # so each hint is evaluated once per request.
+    def initialize(pay_period, auto_signals: CloseoutChecklists::AutoCheckSignals.new(pay_period))
       @pay_period = pay_period
+      @auto_signals = auto_signals
     end
 
     def as_json(*)
@@ -28,7 +31,7 @@ module FulfillmentSteps
 
     private
 
-    attr_reader :pay_period
+    attr_reader :pay_period, :auto_signals
 
     def company_id
       pay_period.company_id
@@ -39,10 +42,7 @@ module FulfillmentSteps
     end
 
     def tax_checks
-      checks = NonEmployeeCheck.active.where(company_id: company_id, pay_period_id: pay_period.id)
-        .where("check_type IN (:types) OR auto_generated_type = :fit", types: Generator::TAX_CHECK_TYPES,
-          fit: NonEmployeeCheck::AUTO_GENERATED_TYPES.fetch(:fit_deposit))
-        .order(:id).to_a
+      checks = RunChecks.tax_checks(pay_period).order(:id).to_a
       {
         count: checks.size,
         printed_count: checks.count { |check| check.printed_at.present? },
@@ -83,10 +83,7 @@ module FulfillmentSteps
     end
 
     def payroll_checks
-      paper = PayrollItem.where(company_id: company_id, pay_period_id: pay_period.id)
-        .financially_reportable.not_voided
-        .where("net_pay > 0")
-        .where("COALESCE(NULLIF(payment_delivery_method, ''), 'paper_check') = 'paper_check'")
+      paper = RunChecks.paper_paychecks(pay_period)
       delivered = CheckEvent.deliveries.where(company_id: company_id, payroll_item_id: paper.select(:id))
         .where("check_events.check_number = (SELECT check_number FROM payroll_items WHERE payroll_items.id = check_events.payroll_item_id)")
         .distinct.count(:payroll_item_id)
@@ -106,9 +103,8 @@ module FulfillmentSteps
     end
 
     def auto_checks
-      signals = CloseoutChecklists::AutoCheckSignals.new(pay_period)
       AUTO_CHECKS.map do |signal, label|
-        { signal: signal, label: label, **signals.evaluate(signal).symbolize_keys }
+        { signal: signal, label: label, **auto_signals.evaluate(signal).symbolize_keys }
       end
     end
   end

@@ -17,6 +17,7 @@ export type FulfillmentProofDocument = {
   title: string;
   file_name: string;
   archived: boolean;
+  scan_status: 'not_scanned' | 'pending' | 'clean' | 'infected' | 'error';
   /** False while the file's safety check hasn't passed. */
   available: boolean;
   download_path: string;
@@ -71,6 +72,7 @@ export type FulfillmentCustomItem = {
   proof_required: boolean;
   proof_notes: string | null;
   completed_at: string | null;
+  completed_by_id: number | null;
   completed_by_name: string | null;
   auto_check_signal: string;
   editable: boolean;

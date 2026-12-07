@@ -1,6 +1,21 @@
-import type { FulfillmentStep, FulfillmentView } from '@/services/fulfillmentSteps';
+import type { FulfillmentProofDocument, FulfillmentStep, FulfillmentView } from '@/services/fulfillmentSteps';
 
-// Synthetic test data only: no real clients or staff.
+// Synthetic test data only: no real clients or staff. Shapes match
+// FulfillmentSteps::Presenter's JSON.
+export function proofDocument(overrides: Partial<FulfillmentProofDocument> = {}): FulfillmentProofDocument {
+  const id = overrides.id ?? 5;
+  return {
+    id,
+    title: 'Treasurer receipt',
+    file_name: 'receipt.pdf',
+    archived: false,
+    scan_status: 'clean',
+    available: true,
+    download_path: `/admin/pay_periods/41/fulfillment_steps/2/proof_documents/${id}`,
+    ...overrides,
+  };
+}
+
 export function step(overrides: Partial<FulfillmentStep> & Pick<FulfillmentStep, 'id' | 'step_key' | 'label' | 'position'>): FulfillmentStep {
   return {
     status: 'not_started',
@@ -43,10 +58,10 @@ export function fulfillmentView(overrides: Partial<FulfillmentView> = {}): Fulfi
     ],
     custom_items: [
       { id: 51, item_key: 'federal_deposit', label: 'Federal deposit', category: 'tax_remittance', status: 'pending', assignee: null, due_on: null,
-        proof_required: false, proof_notes: null, completed_at: null, completed_by_name: null, auto_check_signal: 'eftps_recorded', editable: true,
+        proof_required: false, proof_notes: null, completed_at: null, completed_by_id: null, completed_by_name: null, auto_check_signal: 'eftps_recorded', editable: true,
         signal_status: 'met', signal_hint: 'An EFTPS payment to the United States Treasury is recorded for this pay run.' },
       { id: 52, item_key: 'guam_withholding', label: 'Guam withholding', category: 'tax_remittance', status: 'pending', assignee: null, due_on: null,
-        proof_required: false, proof_notes: null, completed_at: null, completed_by_name: null, auto_check_signal: 'guam_withholding_recorded', editable: true,
+        proof_required: false, proof_notes: null, completed_at: null, completed_by_id: null, completed_by_name: null, auto_check_signal: 'guam_withholding_recorded', editable: true,
         signal_status: 'not_met', signal_hint: 'No Guam income tax withholding payment is recorded for this pay run yet.' },
     ],
     custom_items_editable: true,

@@ -26,6 +26,7 @@ module FulfillmentSteps
       items = PayPeriodCustomChecklistItem.where(company_id: company.id, pay_period_id: pay_period.id).ordered.to_a
       load_names(steps, events.values.flatten, items)
       load_documents(steps, events.values.flatten)
+      auto_signals = CloseoutChecklists::AutoCheckSignals.new(pay_period)
       firm_ops = ModuleSwitch.on?(company, ModuleSwitch::FIRM_OPS_KEY)
       editable = firm_ops && run_open?
       steps_by_key = steps.index_by(&:step_key)
@@ -46,9 +47,9 @@ module FulfillmentSteps
         },
         progress: Progress.call(steps, items),
         steps: steps.map { |step| present_step(step, events.fetch(step.id, []), steps_by_key, editable) },
-        custom_items: present_items(items),
+        custom_items: present_items(items, auto_signals),
         custom_items_editable: CloseoutChecklists::RunItemService.editable_run?(pay_period),
-        live_signals: LiveSignals.new(pay_period).as_json,
+        live_signals: LiveSignals.new(pay_period, auto_signals: auto_signals).as_json,
         eligible_assignees: editable ? eligible_assignees : []
       }
     end
@@ -85,6 +86,7 @@ module FulfillmentSteps
         title: record.title,
         file_name: record.file_name,
         archived: record.archived?,
+        scan_status: record.scan_status,
         available: ClientDocumentScanner.usable_status?(record.scan_status),
         download_path: "/admin/pay_periods/#{pay_period.id}/fulfillment_steps/#{step.id}/proof_documents/#{record.id}"
       }
@@ -132,12 +134,9 @@ module FulfillmentSteps
       }
     end
 
-    def present_items(items)
-      return [] if items.empty?
-
-      signals = CloseoutChecklists::AutoCheckSignals.new(pay_period)
+    def present_items(items, auto_signals)
       items.map do |item|
-        CloseoutChecklists::RunItemService.present(item, pay_period, signals).merge(assignee: person(item.assignee_id))
+        CloseoutChecklists::RunItemService.present(item, pay_period, auto_signals, assignee: person(item.assignee_id))
       end
     end
 

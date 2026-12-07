@@ -513,8 +513,10 @@ function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = tru
 
   return (
     <>
-      {payRun.status === 'committed' && !isRehearsal && (
-        <Suspense fallback={null}><PayRunFulfillmentPanel key={`${companyId}:${payRun.id}`} companyId={companyId} payPeriodId={payRun.id} /></Suspense>
+      {/* Not only committed runs: a run reopened unpaid keeps its cancelled
+          steps and proof history. The panel hides itself when there is none. */}
+      {!isRehearsal && (
+        <Suspense fallback={null}><PayRunFulfillmentPanel key={`${companyId}:${payRun.id}:${payRun.status}`} companyId={companyId} payPeriodId={payRun.id} /></Suspense>
       )}
       <PayrollPreviewCard key={payRun.id} payPeriod={payRun} onDownloaded={refreshPayRunSummary} />
       <PayrollItemReviewDialog companyId={companyId} payRunId={payRun.id} item={reviewingItem} returnTo={returnTo} onClose={() => setReviewingItem(null)} />

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { ClipboardCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { NumericInput } from '@/components/ui/numeric-input';
 import { Select } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 import {
@@ -20,6 +19,12 @@ const SOURCE_LABELS: Record<string, string> = {
 };
 
 type Draft = Pick<FulfillmentStepDefault, 'enabled' | 'due_offset_days_from_payday' | 'proof_required' | 'default_assignee_id'>;
+
+function offsetLabel(days: number): string {
+  if (days === 0) return 'On payday';
+  const count = Math.abs(days);
+  return `${count} ${count === 1 ? 'day' : 'days'} ${days < 0 ? 'before' : 'after'} payday`;
+}
 
 function draftOf(step: FulfillmentStepDefault): Draft {
   return {
@@ -65,6 +70,7 @@ export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId:
   }
 
   const [minOffset, maxOffset] = data.catalog.due_offset_range;
+  const offsets = Array.from({ length: maxOffset - minOffset + 1 }, (_, index) => minOffset + index);
   const editable = canEdit && data.firm_ops_enabled;
   const changes = data.steps.flatMap((step): FulfillmentStepDefaultUpdate[] => {
     if (inherit.has(step.step_key)) return [{ step_key: step.step_key, inherit: true }];
@@ -121,12 +127,13 @@ export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId:
                     <input type="checkbox" className="h-5 w-5 accent-primary-700" checked={draft.proof_required} onChange={event => setDraft(step.step_key, { proof_required: event.target.checked })} />
                     Proof required
                   </label>
-                  <div className="text-sm font-medium text-neutral-800">
-                    <label htmlFor={`offset-${step.step_key}`}>Due (days from payday)</label>
-                    <NumericInput id={`offset-${step.step_key}`} inputMode="numeric" min={minOffset} max={maxOffset} className="mt-1.5 min-h-11"
-                      value={draft.due_offset_days_from_payday} restoreOnEmpty
-                      onValueChange={days => setDraft(step.step_key, { due_offset_days_from_payday: days ?? draft.due_offset_days_from_payday })} />
-                  </div>
+                  <label className="text-sm font-medium text-neutral-800">
+                    Due (days from payday)
+                    <Select className="min-h-11" value={String(draft.due_offset_days_from_payday)}
+                      onChange={event => setDraft(step.step_key, { due_offset_days_from_payday: Number(event.target.value) })}>
+                      {offsets.map(days => <option key={days} value={days}>{offsetLabel(days)}</option>)}
+                    </Select>
+                  </label>
                   <label className="text-sm font-medium text-neutral-800">
                     Default owner
                     <Select className="min-h-11" value={draft.default_assignee_id === null ? '' : String(draft.default_assignee_id)}
@@ -139,7 +146,7 @@ export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId:
                     </Select>
                   </label>
                 </div>
-                <p className="mt-1 text-xs text-neutral-600">{minOffset} to {maxOffset} days; a negative number is before payday. A weekend or Guam holiday moves the date to a business day.</p>
+                <p className="mt-1 text-xs text-neutral-600">A weekend or Guam holiday moves the due date to a business day.</p>
                 {step.source === 'company' && !inherited && (
                   <Button variant="ghost" className="mt-1 min-h-11 sm:min-h-11" onClick={() => setInherit(current => new Set(current).add(step.step_key))}>
                     Use the firm default

@@ -45,6 +45,15 @@ const OFF_NOTE = 'Run deadlines & cycle reminders is off for this client. Steps,
 
 type Feedback = { tone: 'success' | 'error'; message: string } | null;
 
+/** A proof file whose safety check failed never counts as proof. */
+function proofFailed(document: FulfillmentProofDocument | null): boolean {
+  return document?.scan_status === 'infected' || document?.scan_status === 'error';
+}
+
+function scanLabel(document: FulfillmentProofDocument): string {
+  return proofFailed(document) ? 'Failed safety check — replace proof' : 'Safety check in progress';
+}
+
 function personName(person: { id: number; name: string | null } | null): string {
   if (!person) return 'Unassigned';
   return person.name ?? 'Former staff member';
@@ -153,7 +162,12 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
           <Badge variant={view.progress.complete ? 'success' : 'info'}>
             <span data-testid="fulfillment-progress">{view.progress.label}</span>&nbsp;complete
           </Badge>
-          {!view.editable && <Badge variant="outline"><Lock className="mr-1 h-3 w-3" aria-hidden="true" />Read-only</Badge>}
+          {!view.editable && (
+            <Badge variant="outline">
+              <Lock className="mr-1 h-3 w-3" aria-hidden="true" />
+              <span data-testid="fulfillment-read-only">{view.custom_items.some(item => item.editable) ? 'Steps read-only' : 'Read-only'}</span>
+            </Badge>
+          )}
         </div>
         <Button variant="outline" className={TOUCH} disabled={busy !== null} onClick={() => void load()}>Refresh</Button>
       </div>
@@ -227,21 +241,31 @@ function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, o
   const [linking, setLinking] = useState(false);
   const [linkable, setLinkable] = useState<LinkableProofDocument[] | null>(null);
   const [linkChoice, setLinkChoice] = useState('');
+  const [linkError, setLinkError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const disabled = busy !== null;
   const waiting = step.prerequisite && !step.prerequisite.satisfied;
-  const needsProof = step.proof_required && !step.proof_document && !receipt.trim();
+  const failedProof = proofFailed(step.proof_document);
+  const needsProof = step.proof_required && (!step.proof_document || failedProof) && !receipt.trim();
 
   useEffect(() => { setBlocker(step.blocker_reason ?? ''); }, [step.blocker_reason]);
   useEffect(() => { setReceipt(step.proof_note ?? ''); }, [step.proof_note]);
 
-  const openLinking = async (): Promise<void> => {
+  const toggleLinking = async (): Promise<void> => {
+    if (linking) {
+      setLinking(false);
+      setLinkChoice('');
+      return;
+    }
     setLinking(true);
+    setLinkable(null);
+    setLinkError(null);
     try {
       const response = await fulfillmentStepsApi.linkableDocuments(companyId, payPeriodId);
       setLinkable(response.data);
     } catch (error) {
-      onFeedback({ tone: 'error', message: error instanceof Error ? error.message : 'Could not load staff files.' });
+      setLinkable([]);
+      setLinkError(error instanceof Error ? error.message : 'Could not load staff files.');
     }
   };
 
@@ -295,7 +319,7 @@ function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, o
               <span className="flex min-w-0 items-center gap-1.5 text-neutral-900 [overflow-wrap:anywhere]"><FileText className="h-4 w-4 shrink-0" aria-hidden="true" />{step.proof_document.title}</span>
               {step.proof_document.available
                 ? <Button variant="outline" size="sm" className={TOUCH} onClick={() => void download(step.proof_document!)} aria-label={`Download proof for ${step.label}`}><Download className="mr-1 h-4 w-4" aria-hidden="true" />Download</Button>
-                : <span className="text-xs text-neutral-600">Safety check in progress</span>}
+                : <span className={cn('text-xs', failedProof ? 'font-medium text-danger-700' : 'text-neutral-600')} data-testid={`proof-scan-${step.step_key}`}>{scanLabel(step.proof_document)}</span>}
             </div>
           )}
           {step.proof_note && <p className="text-neutral-800 [overflow-wrap:anywhere]">Receipt reference: {step.proof_note}</p>}
@@ -326,7 +350,11 @@ function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, o
             <p className="text-xs text-neutral-600">Reopen “{step.reopen_blocked_by}” first.</p>
           )}
           {needsProof && step.status !== 'done' && (
-            <p className="text-xs text-neutral-600">Attach proof or enter a receipt reference to mark this step done.</p>
+            <p className="text-xs text-neutral-600">
+              {failedProof
+                ? 'The attached file failed its safety check. Attach a replacement or enter a receipt reference to mark this step done.'
+                : 'Attach proof or enter a receipt reference to mark this step done.'}
+            </p>
           )}
           {(blocking || step.status === 'blocked') && (
             <div className="space-y-2">
@@ -371,16 +399,16 @@ function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, o
             <Button variant="outline" className={TOUCH} disabled={disabled} onClick={() => fileInput.current?.click()}>
               <Upload className="mr-1 h-4 w-4" aria-hidden="true" />{step.proof_document ? 'Replace proof' : 'Upload proof'}
             </Button>
-            <Button variant="outline" className={TOUCH} disabled={disabled} onClick={() => void openLinking()} aria-expanded={linking}>
+            <Button variant="outline" className={TOUCH} disabled={disabled} onClick={() => void toggleLinking()} aria-expanded={linking}>
               <Link2 className="mr-1 h-4 w-4" aria-hidden="true" />Link staff file
             </Button>
           </div>
           {linking && (
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
               <label className="min-w-0 flex-1 text-sm font-medium text-neutral-800">
                 Staff-only file
-                <Select className={TOUCH} value={linkChoice} onChange={event => setLinkChoice(event.target.value)} disabled={!linkable}>
-                  <option value="">{linkable ? (linkable.length ? 'Choose a file' : 'No staff-only files yet') : 'Loading files…'}</option>
+                <Select className={TOUCH} value={linkChoice} onChange={event => setLinkChoice(event.target.value)} disabled={!linkable?.length}>
+                  <option value="">{linkError ? 'Files could not be loaded' : linkable ? (linkable.length ? 'Choose a file' : 'No staff-only files yet') : 'Loading files…'}</option>
                   {(linkable ?? []).map(document => <option key={document.id} value={document.id}>{document.title}</option>)}
                 </Select>
               </label>
@@ -388,6 +416,7 @@ function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, o
                 onClick={() => void onRun(`step:${step.id}`, () => fulfillmentStepsApi.linkProof(companyId, payPeriodId, step, Number(linkChoice)), 'Proof linked.').then(ok => { if (ok) { setLinking(false); setLinkChoice(''); } })}>
                 Link file
               </Button>
+              {linkError && <p role="alert" className="text-sm text-danger-800 sm:basis-full">{linkError}</p>}
             </div>
           )}
         </div>
@@ -402,7 +431,15 @@ function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, o
                 <span className="font-medium">{eventLabel(event)}</span>
                 <span className="text-neutral-600"> · {formatGuamDateTime(event.occurred_at)} · {event.actor ? personName(event.actor) : 'System'}</span>
                 {event.note && event.event_type !== 'assigned' && <span className="block text-neutral-700">{event.note}</span>}
-                {event.document && <span className="block text-xs text-neutral-600">File: {event.document.file_name}</span>}
+                {event.document && (
+                  <span className="flex flex-wrap items-center gap-2 text-xs text-neutral-600">
+                    <span className="[overflow-wrap:anywhere]">File: {event.document.file_name}</span>
+                    {event.document.available
+                      ? <Button variant="ghost" size="sm" className={TOUCH} onClick={() => void download(event.document!)}
+                        aria-label={`Download ${event.document.file_name} from history`}><Download className="mr-1 h-4 w-4" aria-hidden="true" />Download</Button>
+                      : <span className={proofFailed(event.document) ? 'font-medium text-danger-700' : undefined}>{scanLabel(event.document)}</span>}
+                  </span>
+                )}
               </li>
             ))}
           </ol>

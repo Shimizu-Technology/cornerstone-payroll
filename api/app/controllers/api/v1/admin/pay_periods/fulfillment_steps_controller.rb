@@ -31,6 +31,9 @@ module Api
           rescue_from FulfillmentSteps::ProofService::NotFound do |error|
             render json: { error: error.message }, status: :not_found
           end
+          rescue_from R2StorageService::UploadError, R2StorageService::DownloadError do |error|
+            render json: { error: error.message, code: "storage_unavailable" }, status: :service_unavailable
+          end
           rescue_from ModuleSwitch::OrganizationChanged do
             render json: { error: "This client moved to another organization. Reload and try again." }, status: :conflict
           end

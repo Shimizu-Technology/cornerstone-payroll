@@ -39,9 +39,10 @@ it('edits owners, due offsets, enabled and proof settings and saves only the cha
 
   fireEvent.change(within(prep).getByLabelText('Default owner'), { target: { value: '4' } });
   fireEvent.click(within(prep).getByLabelText('Proof required'));
-  const offset = within(prep).getByLabelText('Due (days from payday)');
+  const offset = within(prep).getByLabelText('Due (days from payday)') as HTMLSelectElement;
+  expect(Array.from(offset.options).map(option => Number(option.value))).toEqual(Array.from({ length: 22 }, (_, index) => index - 7));
+  expect(within(offset).getByRole('option', { name: '7 days before payday' })).toBeTruthy();
   fireEvent.change(offset, { target: { value: '2' } });
-  fireEvent.blur(offset);
   fireEvent.click(within(screen.getByTestId('defaults-deliver_payroll_checks')).getByLabelText('Use this step'));
   fireEvent.click(within(screen.getByTestId('defaults-drop_tax_checks')).getByRole('button', { name: 'Use the firm default' }));
   expect(save.disabled).toBe(false);

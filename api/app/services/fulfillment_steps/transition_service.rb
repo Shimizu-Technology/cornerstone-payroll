@@ -13,7 +13,11 @@ module FulfillmentSteps
   # or finish before its prerequisite is done (or not applicable), and a
   # prerequisite can't be reopened while its dependent step is in progress
   # or done. A step that needs proof can't be done without a proof file or
-  # a receipt reference.
+  # a receipt reference. A proof file that failed its safety check (infected
+  # or error) never counts. One whose check is still pending does: a fresh
+  # upload is pending until the scanner finishes, every read of it stays
+  # gated until it is clean, and if it fails later the step shows the failed
+  # proof so staff can replace it.
   #
   # Steps track operational handoff only. Nothing here writes payroll
   # items, check events, non-employee checks, remittance settlements, wage
@@ -32,6 +36,8 @@ module FulfillmentSteps
     OFF_MESSAGE = "Turn on Run deadlines & cycle reminders for this client before changing fulfillment steps."
     STALE_MESSAGE = "This step changed since you opened it. Reload to see the latest and try again."
     PROOF_MESSAGE = "This step needs proof. Upload or link a receipt, or enter a receipt reference, before marking it done."
+    FAILED_PROOF_MESSAGE = "Attached proof file failed the safety check. Attach a replacement file or add a receipt reference before marking it done."
+    FAILED_SCAN_STATUSES = %w[infected error].freeze
 
     class << self
       def update!(pay_period:, step_id:, actor:, expected_lock_version:, changes:)
@@ -127,7 +133,9 @@ module FulfillmentSteps
         check_prerequisite!(to)
         check_reopen!(from, to)
       end
-      raise Invalid, PROOF_MESSAGE if to == "done" && step.proof_required && step.proof_document_id.nil? && proof_note.blank?
+      # Checked when a step is completed or its receipt reference changes, so
+      # reassigning a done step never trips over proof that failed later.
+      check_proof!(proof_note) if to == "done" && step.proof_required && (from != "done" || proof_note != step.proof_note)
 
       before = snapshot
       events = []
@@ -195,6 +203,12 @@ module FulfillmentSteps
       id
     rescue ArgumentError, TypeError
       raise Invalid, "Choose a staff member from the list."
+    end
+
+    def check_proof!(proof_note)
+      return if proof_note.present?
+      raise Invalid, PROOF_MESSAGE if step.proof_document_id.nil?
+      raise Invalid, FAILED_PROOF_MESSAGE if FAILED_SCAN_STATUSES.include?(step.proof_document.scan_status)
     end
 
     def check_prerequisite!(to)
