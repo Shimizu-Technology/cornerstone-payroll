@@ -3,6 +3,7 @@
 module TimekeepingKioskGuards
   KIOSK_TABLES = %w[
     timekeeping_kiosk_devices timekeeping_kiosk_worker_credentials timekeeping_kiosk_sessions timekeeping_kiosk_lock_events
+    timekeeping_kiosk_settings
   ].freeze
   # Referencing tables first, matching the FK order of a running kiosk write.
   KIOSK_EVIDENCE_TABLES = %w[timekeeping_work_choice_records timekeeping_clock_actions timekeeping_punches].freeze
@@ -54,9 +55,43 @@ module TimekeepingKioskGuards
     SQL
   end
 
-  # The kiosk tables migration installs the guards without lock events, which
-  # arrive in a later migration; the integrity snapshot includes them.
-  def self.schema_sql(include_lock_events: false)
+  # A company's settings row keeps its company and is never deleted, so a
+  # rollback guard can always see that the company chose a mode.
+  def self.settings_schema_sql
+    <<~SQL
+      CREATE OR REPLACE FUNCTION protect_timekeeping_kiosk_settings() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      BEGIN
+        IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
+          RAISE EXCEPTION 'Timekeeping kiosk settings are retained and cannot be deleted'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
+        IF (NEW.id, NEW.company_id, NEW.created_at) IS DISTINCT FROM (OLD.id, OLD.company_id, OLD.created_at) THEN
+          RAISE EXCEPTION 'Timekeeping kiosk settings identity is immutable'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
+        RETURN NEW;
+      END;
+      $$;
+
+      DROP TRIGGER IF EXISTS timekeeping_kiosk_settings_identity ON timekeeping_kiosk_settings;
+      CREATE TRIGGER timekeeping_kiosk_settings_identity
+        BEFORE UPDATE OR DELETE ON timekeeping_kiosk_settings
+        FOR EACH ROW EXECUTE FUNCTION protect_timekeeping_kiosk_settings();
+
+      DROP TRIGGER IF EXISTS timekeeping_kiosk_settings_no_truncate ON timekeeping_kiosk_settings;
+      CREATE TRIGGER timekeeping_kiosk_settings_no_truncate
+        BEFORE TRUNCATE ON timekeeping_kiosk_settings
+        FOR EACH STATEMENT EXECUTE FUNCTION protect_timekeeping_kiosk_settings();
+    SQL
+  end
+
+  # The kiosk tables migration installs the guards without lock events or
+  # settings, which arrive in later migrations; the integrity snapshot
+  # includes them.
+  def self.schema_sql(include_lock_events: false, include_settings: false)
     sql = <<~SQL
       CREATE OR REPLACE FUNCTION protect_timekeeping_kiosk_device_lifecycle() RETURNS trigger
       LANGUAGE plpgsql AS $$
@@ -162,6 +197,8 @@ module TimekeepingKioskGuards
         BEFORE TRUNCATE ON timekeeping_kiosk_sessions
         FOR EACH STATEMENT EXECUTE FUNCTION protect_timekeeping_kiosk_session_lifecycle();
     SQL
-    include_lock_events ? sql + lock_events_schema_sql : sql
+    sql += lock_events_schema_sql if include_lock_events
+    sql += settings_schema_sql if include_settings
+    sql
   end
 end
