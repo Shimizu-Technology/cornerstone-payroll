@@ -76,6 +76,10 @@ module PortalNotifications
       "timekeeping_kiosk_paused" => [
         "Possible PIN guessing",
         "A site kiosk was paused after many wrong PINs. Sign in to Site kiosks to review and unlock it."
+      ],
+      "timekeeping_kiosk_renewal_due" => [
+        "Time clock setup ends soon",
+        "Renew it in Site kiosks before it ends, or the tablet will need to be set up again."
       ]
     }.freeze
 
@@ -222,7 +226,9 @@ module PortalNotifications
       if event.event_type.in?(%w[credential_expiry_reminder_staff credential_expiry_reminder_client])
         return [ :credentials, event.company_id ]
       end
-      return [ :timekeeping_kiosks, event.company_id ] if event.event_type == "timekeeping_kiosk_paused"
+      if event.event_type.in?(%w[timekeeping_kiosk_paused timekeeping_kiosk_renewal_due])
+        return [ :timekeeping_kiosks, event.company_id ]
+      end
 
       case event.category
       when "payroll_submissions", "payroll_updates" then :payroll
@@ -285,6 +291,12 @@ module PortalNotifications
         else
           "Possible PIN guessing at #{safe_display_text(event.metadata['site_name']) || 'a site kiosk'}: #{count} wrong PINs in #{window}."
         end
+        details = [ line, details.last ].compact
+      elsif events.one? && event.event_type == "timekeeping_kiosk_renewal_due"
+        tablet = safe_display_text(event.metadata["device_name"]) || "A time clock"
+        site = safe_display_text(event.metadata["site_name"])
+        days = event.metadata["window"] == "1d" ? "1 day" : "7 days"
+        line = site ? "#{tablet} at #{site}: setup ends in #{days}." : "#{tablet}: setup ends in #{days}."
         details = [ line, details.last ].compact
       elsif events.one? && event.event_type == "w4_received" && event.metadata["received_on"]
         date = Date.iso8601(event.metadata.fetch("received_on")).strftime("%b %-d, %Y")

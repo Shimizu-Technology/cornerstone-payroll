@@ -14,6 +14,8 @@ require Rails.root.join("db/migrate/20261207120200_validate_kiosk_break_constrai
 require Rails.root.join("db/migrate/20261207120300_allow_review_exceptions")
 require Rails.root.join("db/migrate/20261207120400_index_review_exceptions")
 require Rails.root.join("db/migrate/20261207120500_validate_review_exception_constraints")
+require Rails.root.join("db/migrate/20261207130000_allow_kiosk_session_extension")
+require Rails.root.join("db/migrate/20261207130100_add_renewal_reminders_to_kiosk_devices")
 
 RSpec.describe "Timekeeping kiosk rollback" do
   let(:organization) { create(:organization) }
@@ -30,6 +32,7 @@ RSpec.describe "Timekeeping kiosk rollback" do
   # Newest first, the order a rollback runs them.
   let(:migrations) do
     [
+      AddRenewalRemindersToKioskDevices.new, AllowKioskSessionExtension.new,
       ValidateReviewExceptionConstraints.new, KioskPlainIndexMigration.wrap(IndexReviewExceptions.new),
       AllowReviewExceptions.new, ValidateKioskBreakConstraints.new, KioskPlainIndexMigration.wrap(IndexKioskBreaksDevice.new),
       AddKioskToTimekeepingBreaks.new,
@@ -48,6 +51,7 @@ RSpec.describe "Timekeeping kiosk rollback" do
   end
 
   after do
+    TimekeepingKioskDevice.reset_column_information
     TimekeepingKioskSetting.reset_column_information
     TimekeepingKioskWorkerCredential.reset_column_information
     TimekeepingBreak.reset_column_information
@@ -62,7 +66,9 @@ RSpec.describe "Timekeeping kiosk rollback" do
   end
 
   def kiosk_schema_intact?(connection)
-    connection.index_name_exists?(:timekeeping_shift_exceptions, "idx_timekeeping_shift_exceptions_long_break_unique") &&
+    connection.column_exists?(:timekeeping_kiosk_devices, :renewal_1d_reminded_at) &&
+      connection.check_constraints(:timekeeping_kiosk_sessions).any? { |check| check.name == "tk_kiosk_sessions_expiry_window_check" } &&
+      connection.index_name_exists?(:timekeeping_shift_exceptions, "idx_timekeeping_shift_exceptions_long_break_unique") &&
       connection.column_exists?(:timekeeping_shift_exceptions, :kiosk_session_id) &&
       connection.index_name_exists?(:timekeeping_breaks, "idx_timekeeping_breaks_kiosk_device") &&
       connection.column_exists?(:timekeeping_breaks, :end_capture_channel) &&

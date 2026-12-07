@@ -102,8 +102,10 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
     response.parsed_body.dig("shift", "id")
   end
 
-  def start_break_at(local, type = "unpaid_meal", key: "bs-#{SecureRandom.hex(4)}")
-    at(local) { expect(kiosk_post("breaks/start", { action_key: key, break_type: type })).to have_http_status(:created), response.body }
+  def start_break_at(local, type = "unpaid_meal", key: "bs-#{SecureRandom.hex(4)}", **body)
+    at(local) do
+      expect(kiosk_post("breaks/start", { action_key: key, break_type: type }.merge(body))).to have_http_status(:created), response.body
+    end
     response.parsed_body.dig("break", "id")
   end
 
@@ -526,7 +528,8 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
   describe "No, I forgot to clock out, on a break" do
     it "ends a 6-minute rest and the shift in one save with one stale_shift_review, never shift_on_break" do
       shift_id = clock_in_at("2026-12-08 06:00")
-      break_id = start_break_at("2026-12-08 21:00", "paid_rest")
+      # The shift is already stale; "Yes, still working" comes before the break.
+      break_id = start_break_at("2026-12-08 21:00", "paid_rest", shift_check: "still_working")
       end_break_at("2026-12-08 21:06", action_key: "forgot-out", clock_out: true, shift_check: "forgot_clock_out")
       expect(response).to have_http_status(:ok), response.body
       expect(break_row(break_id).status).to eq("completed")

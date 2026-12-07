@@ -13,7 +13,7 @@ module Api
         before_action :set_no_store_headers!
         # Listing, revocation and unlocks stay available while the switch is paused.
         before_action :require_module_enabled!,
-          only: %i[create configure_worker_credential update_settings assign_worker_pin assign_all_worker_pins]
+          only: %i[create renew configure_worker_credential update_settings assign_worker_pin assign_all_worker_pins]
         before_action :require_switch_history!,
           only: %i[index revoke disable_worker_credential unlock unlock_all unlock_worker_credential]
 
@@ -50,6 +50,12 @@ module Api
             reason: input["reason"],
             authorize: write_authorizer
           )
+          render json: { device: device }
+        end
+
+        def renew
+          skip_default_audit_log!
+          device = service.renew_device!(company: current_company, device_id: params[:id], authorize: write_authorizer)
           render json: { device: device }
         end
 

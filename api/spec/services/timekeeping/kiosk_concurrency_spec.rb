@@ -608,6 +608,126 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
       end
     end
 
+    def extend_args(ids)
+      { company_id: company.id, device_id: ids[:device_id], device_token: ids[:device_token], session_token: ids[:session_token] }
+    end
+
+    def session_row
+      TenantScope.with_company(company.id) { TimekeepingKioskSession.where(company_id: company.id).order(:id).last }
+    end
+
+    # Spec 8.5, 11.3 B4a: extend takes the punch lock order, so it and a
+    # credential disable serialize on the clock subject instead of deadlocking.
+    it "runs an extend and a credential disable concurrently without a deadlock" do
+      ids = setup_signed_in_worker!
+      barrier = Queue.new
+      results = {}
+      threads = {
+        extend: -> { kiosk.extend_worker_session!(**extend_args(ids)) },
+        disable: -> { kiosk.disable_worker_credential!(company: company, employee_id: employee.id, authorize: auth) }
+      }.map do |name, work|
+        thread = Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            barrier.pop
+            TenantScope.with_company(company.id) { results[name] = work.call }
+          end
+        rescue StandardError => e
+          results[:"#{name}_error"] = e
+        end
+        @lock_waiters << thread
+        thread
+      end
+      2.times { barrier << :go }
+      threads.each { |thread| join!(thread) }
+
+      expect(results[:disable_error]).to be_nil
+      expect(results[:disable][:status]).to eq("disabled")
+      if results[:extend_error]
+        expect(results[:extend_error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
+          .or be_a(Timekeeping::Kiosk::ForbiddenError)
+      else
+        expect(results[:extend]["ttl_seconds"]).to be_between(1, 120)
+      end
+      expect([ results[:extend_error], results[:disable_error] ].compact.map(&:class)).not_to include(ActiveRecord::Deadlocked)
+      expect(session_row).to have_attributes(status: "revoked", session_token_digest: nil)
+    end
+
+    it "refuses an extend queued behind a committed credential disable" do
+      ids = setup_signed_in_worker!
+      holder, release = hold_in_transaction do
+        kiosk.disable_worker_credential!(company: company, employee_id: employee.id, authorize: auth)
+      end
+
+      waiter, pid, outcome = start_punch { kiosk.extend_worker_session!(**extend_args(ids)) }
+      wait_until_lock_blocked!(pid)
+      release << :commit
+      join!(holder)
+      join!(waiter)
+
+      expect(outcome[:error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
+      expect(outcome[:error].code).to eq("kiosk_session_unauthorized")
+      expect(session_row).to have_attributes(status: "revoked", ended_reason: "credential_disabled")
+    end
+
+    it "queues a credential disable behind an in-flight extend" do
+      ids = setup_signed_in_worker!
+      started_at = session_row.started_at
+      extended = nil
+      travel_to(started_at + 60.seconds, with_usec: true)
+      holder, release = hold_in_transaction { extended = kiosk.extend_worker_session!(**extend_args(ids)) }
+
+      disable, pid, outcome = start_punch do
+        kiosk.disable_worker_credential!(company: company, employee_id: employee.id, authorize: auth)
+      end
+      wait_until_lock_blocked!(pid)
+      release << :commit
+      join!(holder)
+      join!(disable)
+
+      expect(extended["ttl_seconds"]).to eq(120)
+      expect(outcome[:error]).to be_nil
+      expect(session_row).to have_attributes(status: "revoked", ended_reason: "credential_disabled",
+        expires_at: started_at + 3.minutes)
+    end
+
+    # Without a test transaction, the close is only visible if it committed
+    # before the error was raised [R2-NB3, R4-SF3].
+    {
+      "a terminated worker" => [ "worker_ineligible", "revoked" ],
+      "a disabled credential" => [ "worker_ineligible", "revoked" ],
+      "a removed site assignment" => [ "site_access_denied", "revoked" ],
+      "an expired session" => [ "kiosk_session_expired", "expired" ]
+    }.each do |label, (code, status)|
+      it "commits the session close when extend fails for #{label}" do
+        ids = setup_signed_in_worker!
+        TenantScope.with_company(company.id) do
+          case label
+          when "a terminated worker"
+            employee.update_columns(termination_date: PayrollBusinessClock.today)
+          when "a disabled credential"
+            TimekeepingKioskWorkerCredential.find_by!(employee_id: employee.id)
+              .update!(status: "disabled", disabled_at: Time.current, disabled_by_user: admin)
+          when "a removed site assignment"
+            assignments = Timekeeping::Assignments.new
+            other_site = assignments.create_site!(company: company, params: { name: "Annex" }, authorize: auth)[:id]
+            assignments.assign_worker!(company: company, employee_id: employee.id,
+              params: { site_ids: [ other_site ], primary_site_id: other_site }, authorize: auth)
+          when "an expired session"
+            travel_to(session_row.expires_at, with_usec: true)
+          end
+        end
+
+        expect do
+          TenantScope.with_company(company.id) { kiosk.extend_worker_session!(**extend_args(ids)) }
+        end.to raise_error(Timekeeping::Kiosk::Error) { |error| expect(error.code).to eq(code) }
+
+        ActiveRecord::Base.connection_pool.with_connection do
+          expect(session_row).to have_attributes(status: status, ended_reason: "extend_revalidation_failed",
+            session_token_digest: nil, ended_at: be_present)
+        end
+      end
+    end
+
     it "refuses a clock-out whose session expires while it waits on the shift lock" do
       ids = setup_signed_in_worker!
       TenantScope.with_company(company.id) { kiosk.clock_in!(**punch_args(ids, "shift-in-1")) }

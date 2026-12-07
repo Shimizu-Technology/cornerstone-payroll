@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_120500) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_130100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6696,6 +6696,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120500) do
     t.integer "consecutive_pin_failures", default: 0, null: false
     t.datetime "pin_retry_not_before"
     t.boolean "pause_requires_manager", default: false, null: false
+    t.datetime "renewal_7d_reminded_at"
+    t.datetime "renewal_1d_reminded_at"
     t.index ["company_id", "site_id", "status"], name: "idx_tk_kiosk_devices_company_site_status"
     t.index ["created_by_user_id"], name: "index_timekeeping_kiosk_devices_on_created_by_user_id"
     t.index ["device_token_digest"], name: "idx_tk_kiosk_devices_token_digest", unique: true, where: "(device_token_digest IS NOT NULL)"
@@ -6769,7 +6771,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_120500) do
     t.index ["module_switch_id", "company_id"], name: "idx_tk_kiosk_sessions_module_switch"
     t.index ["session_token_digest"], name: "idx_tk_kiosk_sessions_token_digest", unique: true, where: "(session_token_digest IS NOT NULL)"
     t.check_constraint "ended_reason IS NULL OR char_length(btrim(ended_reason::text)) <= 64", name: "tk_kiosk_sessions_ended_reason_check"
-    t.check_constraint "expires_at > started_at", name: "tk_kiosk_sessions_window_check"
+    t.check_constraint "expires_at > started_at AND expires_at <= (started_at + 'PT15M'::interval)", name: "tk_kiosk_sessions_expiry_window_check"
     t.check_constraint "session_token_digest IS NULL OR session_token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tk_kiosk_sessions_token_digest_check"
     t.check_constraint "status::text = 'active'::text AND session_token_digest IS NOT NULL AND ended_at IS NULL OR (status::text = ANY (ARRAY['ended'::character varying, 'expired'::character varying, 'revoked'::character varying]::text[])) AND session_token_digest IS NULL AND ended_at IS NOT NULL", name: "tk_kiosk_sessions_lifecycle_check"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'ended'::character varying, 'expired'::character varying, 'revoked'::character varying]::text[])", name: "tk_kiosk_sessions_status_check"
