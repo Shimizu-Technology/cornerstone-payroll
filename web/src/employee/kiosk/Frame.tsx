@@ -41,7 +41,7 @@ export function Frame({
   const logo = !generic && !brand.isFallback && brand.logoUrl ? brand.logoUrl : null;
 
   return (
-    <div className="kiosk" data-kiosk-frame={variant} data-guard={phase}>
+    <div className="kiosk" data-kiosk-frame={variant} data-guard-phase={phase}>
       <header className={`k-hdr${showWorker ? ' k-has-btn' : ''}`}>
         {generic ? (
           <>

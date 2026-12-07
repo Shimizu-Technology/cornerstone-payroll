@@ -136,12 +136,22 @@ function flash(el: HTMLElement, cls: string): void {
  * React's own listeners. Returns a function that removes every listener.
  */
 export function attachTapGuard(doc: Document, guard: TapGuard, now: () => number = monotonicNow): () => void {
-  let press: { el: HTMLElement; start: Point; pointerId: number; dropped: boolean } | null = null;
+  let press: { el: HTMLElement; start: Point; pointerId: number; dropped: boolean; screenChangedAt: number } | null = null;
   let lastPointerAt = Number.NEGATIVE_INFINITY;
   let allowed: HTMLElement | null = null;
 
+  const release = () => {
+    if (press) press.el.classList.remove(FLASH.pressed);
+    press = null;
+  };
+
   const onPointerDown = (event: PointerEvent) => {
     if (!inScope(event.target)) return;
+    // A second finger or a resting palm isn't a tap, and neither is a right or middle mouse button.
+    if (!event.isPrimary) return;
+    if (event.pointerType === 'mouse' && event.button > 0) return;
+    // A new primary press ends any earlier one whose release never arrived, so k-pressed can't stick.
+    release();
     const at = now();
     lastPointerAt = at;
     const point = { x: event.clientX, y: event.clientY };
@@ -153,17 +163,12 @@ export function attachTapGuard(doc: Document, guard: TapGuard, now: () => number
       press = null;
       return;
     }
-    press = { el, start: point, pointerId: event.pointerId, dropped };
+    press = { el, start: point, pointerId: event.pointerId, dropped, screenChangedAt: guard.screenChangedAt };
     if (dropped) {
       flash(el, FLASH.echoed);
       return;
     }
     el.classList.add(FLASH.pressed);
-  };
-
-  const release = () => {
-    if (press) press.el.classList.remove(FLASH.pressed);
-    press = null;
   };
 
   const onPointerUp = (event: PointerEvent) => {
@@ -174,8 +179,8 @@ export function attachTapGuard(doc: Document, guard: TapGuard, now: () => number
     release();
     if (current.dropped) return;
     const { el } = current;
-    // The screen changed under the finger: nothing to activate.
-    if (!el.isConnected || isDisabled(el)) return;
+    // The screen changed under the finger (even if React reused this node): nothing to activate.
+    if (!el.isConnected || isDisabled(el) || guard.screenChangedAt !== current.screenChangedAt) return;
     if (!insideWithSlop({ x: event.clientX, y: event.clientY }, el.getBoundingClientRect())) {
       flash(el, FLASH.slid);
       return;
@@ -184,7 +189,8 @@ export function attachTapGuard(doc: Document, guard: TapGuard, now: () => number
       flash(el, FLASH.absorbed);
       return;
     }
-    guard.activated(current.start, at);
+    // The lift is where the finger was when the screen changed, so it's the spot the landing guard protects.
+    guard.activated({ x: event.clientX, y: event.clientY }, at);
     allowed = el;
     try {
       el.click();
@@ -224,6 +230,7 @@ export function attachTapGuard(doc: Document, guard: TapGuard, now: () => number
   doc.addEventListener('pointercancel', onPointerCancel, true);
   doc.addEventListener('click', onClick, true);
   return () => {
+    release();
     doc.removeEventListener('pointerdown', onPointerDown, true);
     doc.removeEventListener('pointerup', onPointerUp, true);
     doc.removeEventListener('pointercancel', onPointerCancel, true);
