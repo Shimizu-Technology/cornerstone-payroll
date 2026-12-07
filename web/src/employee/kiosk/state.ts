@@ -45,7 +45,7 @@ export const FALLBACK_IDENTIFICATION: KioskIdentification = {
 export type ActionKind = KioskActionKind;
 export type StopReason = 'offline' | 'paused' | 'expired' | 'revoked' | 'switchedOff' | 'siteClosed';
 /** Why a pairing didn't work: the red banner above the setup steps (4.17). */
-export type SetupError = 'codeExpired' | 'codeInvalid' | 'siteClosed' | 'offline';
+export type SetupError = 'codeExpired' | 'codeInvalid' | 'siteClosed' | 'switchedOff' | 'offline';
 export type StillKey = 'still.clocked_out' | 'still.working' | 'still.meal' | 'still.rest' | 'still.onDuty';
 
 export interface Entry {
@@ -455,6 +455,7 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       if (state.kind !== 'setup') return model;
       return {
         ...model,
+        wrongInRow: 0,
         config: configFrom(config, event.snapshot, event.now),
         state: { kind: 'setupReady', device: event.snapshot.device, snapshot: event.snapshot, pairedAt: event.now },
       };

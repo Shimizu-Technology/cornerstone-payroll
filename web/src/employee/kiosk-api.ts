@@ -50,6 +50,9 @@ export interface KioskDeviceFields {
 export interface KioskPairResponse extends KioskDeviceFields {
   device_token: string;
   device: KioskDeviceInfo;
+  timezone?: string;
+  server_now?: string;
+  local_date?: string;
 }
 
 export interface KioskStatusResponse extends KioskDeviceFields {

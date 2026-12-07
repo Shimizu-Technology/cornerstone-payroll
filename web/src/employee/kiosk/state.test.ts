@@ -315,4 +315,13 @@ describe('kioskReducer', () => {
     const recovered = run(closed, { type: 'STATUS_OK', snapshot: pinOnly, now: 5_000 });
     expect(recovered.state.kind).toBe('idle');
   });
+
+  it('resets wrongInRow when re-pairing a tablet', () => {
+    let m = ready();
+    m = run(digits(m, '135792'), { type: 'CONTINUE', now: 10_000 }, { type: 'SIGN_IN_FAILED', failure: { kind: 'wrong' }, now: 10_500 });
+    m = run(digits(m, '135792', 20_000), { type: 'CONTINUE', now: 30_000 }, { type: 'SIGN_IN_FAILED', failure: { kind: 'wrong' }, now: 30_500 });
+    expect(m.wrongInRow).toBe(2);
+    const rePaired = run(m, { type: 'STOP', reason: 'revoked' }, { type: 'OPEN_SETUP' }, { type: 'PAIRED', snapshot: pinOnly, now: 40_000 });
+    expect(rePaired.wrongInRow).toBe(0);
+  });
 });
