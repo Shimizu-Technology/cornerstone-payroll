@@ -211,13 +211,14 @@ module Timekeeping
         raise ValidationError.new("invalid_status", "Choose a valid status filter.")
       end
 
+      now = Time.current
       scope = TimekeepingLeaveRequest.where(company_id: company.id)
       scope = scope.where(employee_id: reviewable_employee_ids(company, actor)) if actor.time_supervisor?
       if filters[:employee_id].present?
         scope = scope.where(employee_id: Timekeeping::Assignments.parse_positive_id(filters[:employee_id], code: "invalid_employee", message: "Invalid worker ID."))
       end
       scope = case status_filter
-      when "open" then scope.where(status: "pending").or(scope.where(status: %w[approved declined], decided_at: (Time.current - DECISION_UNDO_WINDOW)..))
+      when "open" then scope.where(status: "pending").or(scope.where(status: %w[approved declined], decided_at: (now - DECISION_UNDO_WINDOW)..))
       when "all" then scope
       else scope.where(status: status_filter)
       end
@@ -229,7 +230,6 @@ module Timekeeping
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       conflicts = schedule_conflicts_by_request(company, requests.reject { |request| request.approved? || request.cancelled? })
       can_manage_schedule = schedule_manager?(actor, company)
-      now = Time.current
 
       {
         company_id: company.id,

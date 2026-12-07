@@ -180,6 +180,7 @@ export function LeaveScreen(): ReactElement {
   };
 
   const act = async (request: WorkerLeaveRequest, action: 'cancel' | 'undo') => {
+    if (busyId !== null) return;
     setBusyId(request.id);
     setListNotice(null);
     try {

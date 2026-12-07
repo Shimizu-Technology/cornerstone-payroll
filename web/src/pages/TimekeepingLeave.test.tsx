@@ -185,4 +185,25 @@ describe('TimekeepingLeave review', () => {
     render(<TimekeepingLeave />);
     expect(await screen.findByText(/Phone clock is switched off for this company/)).toBeTruthy();
   });
+
+  it('shows "Clear N shifts and approve" CTA in the change-decision dialog when switching to approved with conflicts', async () => {
+    const user = userEvent.setup();
+    const declined = request({
+      id: 42, status: 'declined', status_label: 'Declined', version: 2,
+      can_decide: false, can_change_decision: true,
+      schedule_conflicts: [conflict],
+    });
+    vi.spyOn(timekeepingLeaveApi, 'getWorkspace').mockResolvedValue(workspace([declined]));
+    vi.spyOn(timekeepingLeaveApi, 'changeDecision').mockResolvedValue({ leave_request: declined });
+
+    render(<TimekeepingLeave />);
+    await user.click(await screen.findByRole('button', { name: 'Change decision' }));
+    const dialog = await screen.findByRole('dialog');
+    // Default when changing a declined request is 'approved'; label reflects the conflicts.
+    expect(within(dialog).getByRole('button', { name: 'Clear 1 shift and approve' })).toBeTruthy();
+    // Switch to 'pending' (no approval, no shift clearing label).
+    await user.click(within(dialog).getByLabelText('Back to waiting for review'));
+    await user.type(within(dialog).getByLabelText('Reason'), 'Reconsider');
+    expect(within(dialog).getByRole('button', { name: 'Change decision' })).toBeTruthy();
+  });
 });

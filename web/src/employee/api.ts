@@ -753,13 +753,13 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       return leaveResult(await request<unknown>('/employee/leave_requests', { linkId, method: 'POST', body }));
     },
     async cancelLeave(linkId: string, requestId: string, expectedVersion: number): Promise<WorkerLeaveRequest> {
-      return leaveResult(await request<unknown>(`/employee/leave_requests/${pathId(requestId)}/cancel`, {
-        linkId, method: 'POST', body: { expected_version: expectedVersion },
+      return leaveResult(await request<unknown>('/employee/leave_requests/cancel', {
+        linkId, method: 'POST', body: { id: pathId(requestId), expected_version: expectedVersion },
       }));
     },
     async undoCancelLeave(linkId: string, requestId: string, expectedVersion: number): Promise<WorkerLeaveRequest> {
-      return leaveResult(await request<unknown>(`/employee/leave_requests/${pathId(requestId)}/undo_cancel`, {
-        linkId, method: 'POST', body: { expected_version: expectedVersion },
+      return leaveResult(await request<unknown>('/employee/leave_requests/undo_cancel', {
+        linkId, method: 'POST', body: { id: pathId(requestId), expected_version: expectedVersion },
       }));
     },
     async startW2GuAccessProof(linkId: string): Promise<W2GuAccessProofChallenge> {

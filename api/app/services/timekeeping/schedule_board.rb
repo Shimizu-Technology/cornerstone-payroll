@@ -555,21 +555,24 @@ module Timekeeping
         clash = (leave[plan[:subject].id] || []).find { |row| row.starts_at < plan[:ends_at] && row.ends_at > plan[:starts_at] }
         next unless clash
 
-        { "employee_id" => plan[:employee].id, "full_name" => plan[:employee].full_name, "work_date" => plan[:work_date].iso8601,
-          "leave_request_id" => clash.id, "leave_start_date" => clash.start_date.iso8601, "leave_end_date" => clash.end_date.iso8601 }
+        row = { "employee_id" => plan[:employee].id, "full_name" => plan[:employee].full_name, "work_date" => plan[:work_date].iso8601,
+                "leave_request_id" => clash.id, "leave_start_date" => clash.start_date.iso8601, "leave_end_date" => clash.end_date.iso8601 }
+        row["source_id"] = plan[:source_id] if plan.key?(:source_id)
+        row
       end
     end
 
     def copy_issues(company, planned)
-      overlap = find_conflicts(company, planned).index_by { |row| [ row["employee_id"], row["work_date"] ] }
-      leave = find_leave_conflicts(company, planned).index_by { |row| [ row["employee_id"], row["work_date"] ] }
+      # Key per source shift ID so split shifts on the same day are matched
+      # individually — a conflict for one shift must not flag its sibling.
+      overlap = find_conflicts(company, planned).index_by { |row| row["source_id"] }
+      leave   = find_leave_conflicts(company, planned).index_by { |row| row["source_id"] }
       planned.filter_map do |plan|
-        key = [ plan[:employee].id, plan[:work_date].iso8601 ]
         kind = if plan[:employee].termination_date && plan[:employee].termination_date <= plan[:work_date]
           "employee_terminated"
-        elsif leave[key]
+        elsif leave[plan[:source_id]]
           "approved_leave"
-        elsif overlap[key]
+        elsif overlap[plan[:source_id]]
           "existing_shift"
         end
         next unless kind
@@ -664,8 +667,10 @@ module Timekeeping
         clash = (existing[plan[:subject].id] || []).find { |row| row.starts_at < plan[:ends_at] && row.ends_at > plan[:starts_at] }
         next unless clash
 
-        { "employee_id" => plan[:employee].id, "full_name" => plan[:employee].full_name, "work_date" => plan[:work_date].iso8601,
-          "existing_scheduled_shift_id" => clash.id }
+        row = { "employee_id" => plan[:employee].id, "full_name" => plan[:employee].full_name, "work_date" => plan[:work_date].iso8601,
+                "existing_scheduled_shift_id" => clash.id }
+        row["source_id"] = plan[:source_id] if plan.key?(:source_id)
+        row
       end
     end
 

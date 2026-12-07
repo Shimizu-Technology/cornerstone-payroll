@@ -189,6 +189,7 @@ export default function TimekeepingLeave({ audience = 'staff', leaveApi = timeke
       openDialog('approve', request);
       return;
     }
+    if (busyId !== null) return;
     setBusyId(request.id);
     try {
       await leaveApi.approve(request.id, { expected_version: request.version });
@@ -197,6 +198,9 @@ export default function TimekeepingLeave({ audience = 'staff', leaveApi = timeke
       if (errorCode(err) === 'leave_schedule_conflict') {
         await load(filter);
         openDialog('approve', { ...request, schedule_conflicts: conflictsFrom(err) ?? [] });
+      } else if (errorCode(err) === 'leave_request_changed' || errorCode(err) === 'leave_request_not_pending') {
+        void load(filter);
+        setToast({ tone: 'error', text: errorMessage(err, 'Could not approve the request.') });
       } else {
         setToast({ tone: 'error', text: errorMessage(err, 'Could not approve the request.') });
       }
@@ -206,6 +210,7 @@ export default function TimekeepingLeave({ audience = 'staff', leaveApi = timeke
   }
 
   async function undo(request: ReviewLeaveRequest) {
+    if (busyId !== null) return;
     setBusyId(request.id);
     try {
       await leaveApi.undoDecision(request.id, { expected_version: request.version });
@@ -240,7 +245,9 @@ export default function TimekeepingLeave({ audience = 'staff', leaveApi = timeke
   const confirmLabel = dialog?.kind === 'decline'
     ? 'Decline request'
     : dialog?.kind === 'change'
-      ? 'Change decision'
+      ? (changeTo === 'approved' && dialogConflicts.length > 0
+          ? `Clear ${dialogConflicts.length} ${dialogConflicts.length === 1 ? 'shift' : 'shifts'} and approve`
+          : 'Change decision')
       : dialogConflicts.length > 0
         ? `Clear ${dialogConflicts.length} ${dialogConflicts.length === 1 ? 'shift' : 'shifts'} and approve`
         : 'Approve';

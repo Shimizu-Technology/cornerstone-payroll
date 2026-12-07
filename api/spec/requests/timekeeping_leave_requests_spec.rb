@@ -612,6 +612,39 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
     end
   end
 
+  describe "copy_week split-shift precision" do
+    it "flags only the conflicting shift in a split-shift day and copies the non-conflicting sibling cleanly" do
+      # Source day: Ana has two non-overlapping shifts on 2026-12-07.
+      src_morning = schedule!(employee_a, %w[2026-12-07], start_minutes: 360, end_minutes: 840)
+      expect(response).to have_http_status(:created), response.body
+      src_afternoon = schedule!(employee_a, %w[2026-12-07], start_minutes: 900, end_minutes: 1200)
+      expect(response).to have_http_status(:created), response.body
+      src_morning_id = src_morning["scheduled_shifts"].first["id"]
+
+      # Target week pre-occupies the morning slot for Ana on 2026-12-14.
+      schedule!(employee_a, %w[2026-12-14], start_minutes: 360, end_minutes: 840)
+      expect(response).to have_http_status(:created), response.body
+
+      copy = { source_week_start: "2026-12-06", target_week_start: "2026-12-13", expected_count: 2 }
+      post "/api/v1/admin/timekeeping_schedule_board/copy_week", params: copy.to_json, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("copy_week_conflicts")
+      # Only the morning source shift is flagged — not the afternoon.
+      expect(response.parsed_body["conflicts"]).to contain_exactly(
+        include("source_scheduled_shift_id" => src_morning_id, "employee_id" => employee_a.id, "work_date" => "2026-12-14", "reason" => "existing_shift")
+      )
+      expect(response.parsed_body["copyable_count"]).to eq(1)
+
+      # With skip_conflicts: only the afternoon shift is created.
+      post "/api/v1/admin/timekeeping_schedule_board/copy_week",
+        params: copy.merge(skip_conflicts: true).to_json, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["created_count"]).to eq(1)
+      copied_starts = response.parsed_body["scheduled_shifts"].map { |s| s["starts_at"] }
+      expect(copied_starts).to all(end_with("T15:00:00+10:00"))
+    end
+  end
+
   describe "worker visibility" do
     it "shows approved leave on My Schedule next to scheduled shifts" do
       schedule!(employee_a, %w[2026-12-14])
@@ -636,6 +669,26 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
   end
 
   describe "dark merge" do
+    it "supervisor leave endpoints return 404 when timekeeping.phone_clock is off" do
+      real_sup = create(:user, role: :time_supervisor, organization: organization, company: real_company,
+        email: "real-sup-#{SecureRandom.hex(4)}@example.com", clerk_id: "user_lv_real_sup_#{SecureRandom.hex(4)}")
+      # Simulate the state where a supervisor assignment exists but phone_clock is later turned off.
+      CompanyAssignment.new(user: real_sup, company: real_company, granted_by: org_admin).save!(validate: false)
+
+      get "/api/v1/supervisor/timekeeping_leave_requests",
+        headers: headers_for(real_sup, target_company: real_company)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+
+      post "/api/v1/supervisor/timekeeping_leave_requests/1/approve",
+        params: { expected_version: 0 }.to_json,
+        headers: headers_for(real_sup, target_company: real_company)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+
+      expect(ModuleSwitch.on?(real_company, Timekeeping::PhoneClock::SWITCH_KEY)).to be(false)
+    end
+
     it "is off for a company without the demo phone clock switch" do
       real_employee = create(:employee, company: real_company, department: nil, first_name: "Ria", last_name: "Real")
       real_worker = create(:user, role: :portal_employee, organization: organization, company: real_company, clerk_id: "user_lv_real")
