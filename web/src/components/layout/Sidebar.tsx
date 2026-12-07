@@ -106,6 +106,7 @@ const portalNavigation: NavItem[] = [
   { name: 'Reports', href: '/reports', icon: <FileBarChart2 className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Documents', href: '/documents', icon: <FolderOpen className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Change requests', href: '/change-requests', icon: <ClipboardCheck className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Team Access', href: '/team-access', icon: <UserCog className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Support access', href: '/support-access', icon: <ShieldCheck className="h-[18px] w-[18px] shrink-0" /> },
 ];
 
@@ -374,6 +375,9 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     if (item.href === '/employee-app/status') return { ...item, href: employeeAppStatusPath(activeCompanyId) };
     return item;
   }).filter((item) => {
+    if (item.href === '/team-access') {
+      return isClient && user?.client_access_level === 'manager' && activeCompany?.firm_ops_enabled === true && !activeCompany?.practice_portal;
+    }
     if (item.href === '/app/agency-notices') return !isClient && hasCapability('payroll_operations');
     if (item.href === '/app/form-941x') return !isClient && hasCapability('payroll_operations') && activeCompany?.form_941x_workspace_available === true;
     if (item.href === '/app/w2c-corrections') return w2cCorrectionsAvailable;

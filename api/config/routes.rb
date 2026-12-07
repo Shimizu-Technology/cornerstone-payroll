@@ -174,6 +174,9 @@ Rails.application.routes.draw do
 
       namespace :client do
         resources :support_access_logs, only: :index
+        resource :team_access, only: [ :show ], controller: :team_access do
+          post :change_requests, action: :create_change_request
+        end
         resource :employee_intake_settings, only: :show
         resource :intake_profile, only: :show, controller: :intake_profiles
         get "employee_app_rollout/:company_id", to: "employee_app_rollouts#show"

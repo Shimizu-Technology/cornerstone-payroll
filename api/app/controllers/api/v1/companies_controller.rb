@@ -35,6 +35,7 @@ module Api
         @w9_signed_form_uploads_company_ids = w9_signed_form_uploads_enabled_company_ids(companies)
         @hr_checklists_company_ids = hr_checklists_enabled_company_ids(companies)
         @form_941x_company_ids = form_941x_workspace_company_ids(companies)
+        @firm_ops_company_ids = firm_ops_enabled_company_ids(companies)
 
         render json: {
           companies: companies.map do |company|
@@ -122,6 +123,7 @@ module Api
         summary[:w9_signed_form_uploads_enabled] = true if @w9_signed_form_uploads_company_ids&.include?(company.id)
         summary[:hr_checklists_enabled] = true if @hr_checklists_company_ids&.include?(company.id)
         summary[:form_941x_workspace_available] = true if @form_941x_company_ids&.include?(company.id)
+        summary[:firm_ops_enabled] = true if @firm_ops_company_ids&.include?(company.id)
         if @active_employee_lifecycle_company_ids
           if preloaded_profile&.client_portal_enabled? && preloaded_profile.lifecycle_mode_activation_failed_at.present? &&
               preloaded_profile.lifecycle_mode_activated_at.nil? && preloaded_profile.option_value("client_portal.employee_lifecycle_mode") == "client_managed"
@@ -262,6 +264,13 @@ module Api
         return Set.new if live_companies.empty?
 
         ModuleSwitch.enabled_company_ids(live_companies, HrTaskSources::KEY).to_set
+      end
+
+      def firm_ops_enabled_company_ids(companies)
+        eligible = companies.reject(&:practice_copy?)
+        return Set.new if eligible.empty?
+
+        ModuleSwitch.enabled_company_ids(eligible, ModuleSwitch::FIRM_OPS_KEY).to_set
       end
     end
   end

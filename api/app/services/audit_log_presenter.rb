@@ -52,6 +52,7 @@ class AuditLogPresenter
     "client_portal_threads#reopened" => "reopened conversation",
     "client_portal_threads#update" => "updated conversation",
     "client_portal_messages#create" => "sent a message in",
+    "client_team_access#change_request" => "requested a team access change in",
     "portal_file_requests#create" => "requested a file in",
     "portal_file_requests#respond" => "sent a requested file in",
     "portal_file_requests#accept" => "accepted a requested file in",
