@@ -1,5 +1,5 @@
 import { matchPath } from 'react-router';
-import { employeeContactDetailsPath, employeesPath, newEmployeePath, payRunsPath } from '@/lib/routes';
+import { companyPackagePath, employeeContactDetailsPath, employeesPath, newEmployeePath, payRunsPath } from '@/lib/routes';
 
 export interface CompanySwitchRedirect {
   notice: string;
@@ -11,6 +11,14 @@ export function getCompanySwitchRedirect(pathname: string, nextCompanyId?: numbe
     return {
       notice: 'Switched clients. Showing the operating profile for the selected client.',
       to: `/companies/${nextCompanyId}/operating-profile`,
+    };
+  }
+  if (nextCompanyId && matchPath('/companies/:companyId/package', pathname)) {
+    // Keep the open tab (Overview or Change package); drafts are stored per client.
+    const tab = new URLSearchParams(search).get('tab');
+    return {
+      notice: 'Switched clients. Showing the package for the selected client.',
+      to: `${companyPackagePath(nextCompanyId)}${tab ? `?${new URLSearchParams({ tab })}` : ''}`,
     };
   }
   if (nextCompanyId && matchPath('/companies/:companyId/policies', pathname)) {

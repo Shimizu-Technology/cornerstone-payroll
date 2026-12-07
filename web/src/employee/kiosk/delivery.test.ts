@@ -19,7 +19,7 @@ describe('DeliveryQueue (4.15, 8.10, 11.1)', () => {
       actionKey: 'kiosk-in-1',
       kind: 'clock_in',
       body: { workCategoryId: '41', assignmentVersion: 3 },
-      workerName: 'Luis R.',
+      workerId: 'w-luis',
       sessionToken: 'ses-1',
       sessionDeadline: now + 120_000,
       grant: { token: 'grant-1', expiresAt: now + 20 * 60_000 },
@@ -172,13 +172,148 @@ describe('DeliveryQueue (4.15, 8.10, 11.1)', () => {
     expect(cancel).toHaveBeenLastCalledWith('dev-1', { commitGrant: 'g' }, { actionKey: 'k2', reason: 'slept' });
   });
 
-  it('finds a delivery still in memory for the worker who signs in again (4.15)', async () => {
+  it('finds a delivery still in memory by the opaque worker id or the shift, never by a shared display name (4.15)', async () => {
     vi.spyOn(kioskApi, 'clockOut').mockRejectedValue(new TypeError('offline'));
+    vi.spyOn(kioskApi, 'clockIn').mockRejectedValue(new TypeError('offline'));
     queue.start(init({ kind: 'clock_out', actionKey: 'k-out', body: { shiftId: '201' } }));
+    queue.start(init({ actionKey: 'k-in', workerId: 'w-luis' }));
     await advance(0);
-    expect(queue.forWorker('Luis R.', '201')?.actionKey).toBe('k-out');
-    expect(queue.forWorker('Luis R.', '999')).toBeUndefined();
-    expect(queue.forWorker('Ana C.', '201')).toBeUndefined();
+    expect(queue.forWorker({ workerId: 'w-luis', shiftId: null })?.actionKey).toBe('k-in');
+    expect(queue.forWorker({ workerId: null, shiftId: '201' })?.actionKey).toBe('k-out');
+    expect(queue.forWorker({ workerId: 'w-ana', shiftId: '999' })).toBeUndefined();
+    // A namesake with no id and no shift of its own matches nothing: the server's news speaks.
+    expect(queue.forWorker({ workerId: null, shiftId: null })).toBeUndefined();
+    // A clock-in carries no shift, so a worker with no id never matches it.
+    expect(queue.forWorker({ workerId: null, shiftId: '999' })).toBeUndefined();
+  });
+
+  it('a session-token refusal on a punch with a live grant carries on with the grant, and only a grant refusal gives up (8.10)', async () => {
+    const clockIn = vi.spyOn(kioskApi, 'clockIn')
+      .mockRejectedValueOnce(new KioskApiError('x', 401, 'kiosk_session_expired'))
+      .mockResolvedValueOnce(okResult);
+    const report = vi.spyOn(kioskApi, 'reportFailed').mockResolvedValue({});
+    queue.start(init());
+    await advance(0);
+    expect(clockIn).toHaveBeenCalledTimes(2);
+    expect(clockIn.mock.calls[0][1]).toBe('ses-1');
+    expect(clockIn.mock.calls[1][1]).toBeNull();
+    expect(clockIn.mock.calls[1][2]).toMatchObject({ commitGrant: 'grant-1', actionKey: 'kiosk-in-1' });
+    expect(events.map((e) => e.type)).toContain('saved');
+    expect(events.map((e) => e.type)).not.toContain('gaveUp');
+    expect(report).not.toHaveBeenCalled();
+
+    // The grant itself refused: stop and report. No third try on the same key.
+    events = [];
+    clockIn.mockReset();
+    clockIn.mockRejectedValueOnce(new KioskApiError('x', 401, 'kiosk_session_unauthorized'))
+      .mockRejectedValueOnce(new KioskApiError('x', 409, 'commit_grant_used'));
+    queue.start(init({ actionKey: 'kiosk-in-2' }));
+    await advance(0);
+    expect(clockIn).toHaveBeenCalledTimes(2);
+    expect(events.map((e) => e.type)).toContain('gaveUp');
+    expect(report).toHaveBeenCalledTimes(1);
+  });
+
+  it('a session-token refusal with no live grant gives up at once', async () => {
+    const clockIn = vi.spyOn(kioskApi, 'clockIn').mockRejectedValue(new KioskApiError('x', 401, 'kiosk_session_expired'));
+    const report = vi.spyOn(kioskApi, 'reportFailed').mockResolvedValue({});
+    queue.start(init({ grant: null }));
+    await advance(0);
+    expect(clockIn).toHaveBeenCalledTimes(1);
+    expect(events.map((e) => e.type)).toContain('gaveUp');
+    expect(report).toHaveBeenCalledTimes(1);
+  });
+
+  describe('"I\'m going home now" (8.10)', () => {
+    const leavingInit = () => init({ kind: 'leaving', actionKey: 'kiosk-leaving-1', body: {} });
+
+    it('has no grant path: it stops with the session and never sends /failed', async () => {
+      const leaving = vi.spyOn(kioskApi, 'reportLeaving').mockRejectedValue(new TypeError('offline'));
+      const report = vi.spyOn(kioskApi, 'reportFailed').mockResolvedValue({});
+      const d = queue.start(leavingInit());
+      expect(d.grant).toBeNull();
+      expect(d.stopAt).toBe(d.sessionDeadline);
+      await advance(0);
+      expect(leaving).toHaveBeenCalledTimes(1);
+      expect(leaving.mock.calls[0][1]).toBe('ses-1');
+      await advance(120_000);
+      expect(events.map((e) => e.type)).toContain('gaveUp');
+      expect(queue.list()).toHaveLength(0);
+      expect(report).not.toHaveBeenCalled();
+      // Every try used the real session token, never an empty one.
+      for (const [, sessionToken] of leaving.mock.calls) expect(sessionToken).toBe('ses-1');
+    });
+
+    it('an ended session stops the retries cleanly, with no report and no empty token', async () => {
+      const leaving = vi.spyOn(kioskApi, 'reportLeaving').mockRejectedValue(new TypeError('offline'));
+      const report = vi.spyOn(kioskApi, 'reportFailed').mockResolvedValue({});
+      queue.start(leavingInit());
+      await advance(0);
+      queue.endSession('ses-1');
+      expect(queue.list()).toHaveLength(0);
+      await advance(60_000);
+      expect(leaving).toHaveBeenCalledTimes(1);
+      expect(report).not.toHaveBeenCalled();
+      expect(queue.banners().fail).toBeNull();
+    });
+
+    it('a session refusal gives up without falling back to a grant it never had', async () => {
+      const leaving = vi.spyOn(kioskApi, 'reportLeaving').mockRejectedValue(new KioskApiError('x', 401, 'kiosk_session_expired'));
+      const report = vi.spyOn(kioskApi, 'reportFailed').mockResolvedValue({});
+      queue.start(leavingInit());
+      await advance(0);
+      expect(leaving).toHaveBeenCalledTimes(1);
+      expect(report).not.toHaveBeenCalled();
+      expect(events.map((e) => e.type)).toContain('gaveUp');
+    });
+  });
+
+  describe('intent and cancel ordering (8.10)', () => {
+    const base = () => ({ sessionToken: 'ses-1', sessionDeadline: performance.now() + 120_000 });
+
+    it('a cancel never overtakes an intent that failed and is waiting to resend: the intent is dropped instead', async () => {
+      const intent = vi.spyOn(kioskApi, 'sendIntent').mockRejectedValueOnce(new TypeError('offline')).mockResolvedValue({});
+      const cancel = vi.spyOn(kioskApi, 'cancelIntent').mockResolvedValue({});
+      queue.sendIntent({ actionKey: 'k1', kind: 'clock_out', ...base(), countdownStartedAt: performance.now() });
+      await advance(500);
+      expect(intent).toHaveBeenCalledTimes(1);
+      queue.cancelIntent({ actionKey: 'k1', reason: 'canceled', ...base(), grant: null, sessionLive: true });
+      await advance(60_000);
+      // The server never saw the intent and now never will: no retry, and no cancel for an intent it doesn't have.
+      expect(intent).toHaveBeenCalledTimes(1);
+      expect(cancel).not.toHaveBeenCalled();
+    });
+
+    it('a cancel waits behind an intent that is still in flight, whichever way it ends', async () => {
+      const order: string[] = [];
+      let settle!: (ok: boolean) => void;
+      vi.spyOn(kioskApi, 'sendIntent').mockImplementation(() => new Promise((resolve, reject) => {
+        settle = (ok) => { order.push('intent'); if (ok) resolve({}); else reject(new TypeError('offline')); };
+      }));
+      vi.spyOn(kioskApi, 'cancelIntent').mockImplementation(async () => { order.push('cancel'); return {}; });
+      queue.sendIntent({ actionKey: 'k1', kind: 'clock_out', ...base(), countdownStartedAt: performance.now() });
+      await advance(0);
+      queue.cancelIntent({ actionKey: 'k1', reason: 'canceled', ...base(), grant: null, sessionLive: true });
+      await advance(100);
+      expect(order).toEqual([]);
+      settle(false);
+      await advance(0);
+      expect(order).toEqual(['intent', 'cancel']);
+      // The failed intent is not retried after the cancel went out.
+      await advance(60_000);
+      expect(order).toEqual(['intent', 'cancel']);
+    });
+
+    it('an intent that already went through is followed by its cancel', async () => {
+      const intent = vi.spyOn(kioskApi, 'sendIntent').mockResolvedValue({});
+      const cancel = vi.spyOn(kioskApi, 'cancelIntent').mockResolvedValue({});
+      queue.sendIntent({ actionKey: 'k1', kind: 'clock_out', ...base(), countdownStartedAt: performance.now() });
+      await advance(0);
+      queue.cancelIntent({ actionKey: 'k1', reason: 'canceled', ...base(), grant: null, sessionLive: true });
+      await advance(0);
+      expect(intent).toHaveBeenCalledTimes(1);
+      expect(cancel).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('never touches browser storage', async () => {

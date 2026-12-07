@@ -272,9 +272,10 @@
   .k-mgr-act { width: 100%; max-width: 640px; justify-self: end; }
 }
 /* One column: Setup sits at the bottom on an auto margin, which collapses to 0 (never clips) once the
-   body scrolls. An error banner then grows into the free space above and Connect stays put (UI-07). */
+   body scrolls. Keeping the error banner sticky at top keeps it visible on short phones while Connect stays put (UI-07). */
 @media (max-width: 899px), (orientation: portrait) {
   .k-mgr-end > .k-mgr-info { margin-top: auto; }
+  .k-setup-banner { position: sticky; top: 0; z-index: 2; }
 }
 .k-mgr-h { margin: 0; font: 800 var(--k-fs-title)/1.15 var(--k-display); overflow-wrap: anywhere; }
 .k-setup-banner { margin-bottom: 16px; }
@@ -309,7 +310,7 @@
 .k-badchar-size { visibility: hidden; }
 .k-badchar-msg { color: var(--k-err-ink); }
 /* A fixed height that fits two lines, so "Connecting…" never resizes the button. */
-.k-connect { flex: none; height: var(--k-btn-h); min-height: var(--k-btn-h); padding-top: 6px; padding-bottom: 6px; }
+.k-connect { flex: none; height: var(--k-btn-h); min-height: var(--k-btn-h); padding-top: 6px; padding-bottom: 6px; overflow: hidden; }
 .k-setup-back { align-self: flex-start; }
 .k-ready-badge { display: inline-flex; align-items: center; gap: 10px; color: var(--k-in); }
 .k-ready-badge svg.k-i { width: 1em; height: 1em; stroke-width: 3; }
@@ -322,13 +323,13 @@
 /* ===== Tap safety (4.22): the forward lock's fill, the ready ring, pressed, dropped and slid-off cues =====
    Feedback never moves or resizes the tapped control (UI-07): opacity, filter, outline and shadows only. */
 .kiosk [data-lock="fwd"] { transition: opacity .15s ease-out, background-color .1s; }
-.kiosk[data-guard="locked"] [data-lock="fwd"]:not(:disabled) { opacity: .55; }
-.kiosk[data-guard="locked"] [data-lock="fwd"]:not(:disabled)::before {
+.kiosk[data-guard-phase="locked"] [data-lock="fwd"]:not(:disabled) { opacity: .55; }
+.kiosk[data-guard-phase="locked"] [data-lock="fwd"]:not(:disabled)::before {
   content: ""; position: absolute; left: 6px; right: 6px; bottom: 4px; height: 5px; border-radius: 3px;
   background: currentColor; opacity: .55; transform-origin: left; animation: k-lockfill 1s linear forwards; pointer-events: none;
 }
 @keyframes k-lockfill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
-.kiosk[data-guard="ready"] [data-lock="fwd"]:not(:disabled) { box-shadow: 0 0 0 4px rgba(47, 127, 247, .5); }
+.kiosk[data-guard-phase="ready"] [data-lock="fwd"]:not(:disabled) { box-shadow: 0 0 0 4px rgba(47, 127, 247, .5); }
 .kiosk .k-pressed:not(:disabled) { filter: brightness(.9); box-shadow: inset 0 3px 0 rgba(15, 23, 42, .25); }
 .kiosk .k-absorbed { opacity: .3 !important; }
 .kiosk .k-echoed { opacity: .6 !important; }
@@ -568,5 +569,5 @@
 @media (prefers-reduced-motion: reduce) {
   .kiosk *, .kiosk *::before, .kiosk *::after { animation: none !important; transition: none !important; }
   /* The lock's fill is hidden; the ready ring stays as a plain state change (4.22 §3). */
-  .kiosk[data-guard="locked"] [data-lock="fwd"]::before { display: none; }
+  .kiosk[data-guard-phase="locked"] [data-lock="fwd"]::before { display: none; }
 }

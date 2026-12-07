@@ -256,10 +256,15 @@ describe('SetupScreen and UI-07: feedback never moves or resizes Connect', () =>
     expect(CSS).toMatch(/--k-btn-h: 72px/);
   });
 
-  it('puts the steps on an auto margin in one column, so a banner grows into free space above', () => {
-    expect(CSS).toMatch(/@media \(max-width: 899px\), \(orientation: portrait\) \{\s*\.k-mgr-end > \.k-mgr-info \{ margin-top: auto; \}/);
+  it('puts the steps on an auto margin and sticks the banner in one column so it stays visible on short phones', () => {
+    expect(CSS).toMatch(/@media \(max-width: 899px\), \(orientation: portrait\) \{\s*\.k-mgr-end > \.k-mgr-info \{ margin-top: auto; \}\s*\.k-setup-banner \{ position: sticky; top: 0; z-index: 2; \}/);
     render(<SetupScreen {...setupProps()} />);
     expect(screen.getByRole('main').classList.contains('k-mgr-end')).toBe(true);
+  });
+
+  it('shows the switched-off banner when module_switched_off occurs during setup', () => {
+    render(<SetupScreen {...setupProps({ error: 'switchedOff' })} />);
+    expect(screen.getByRole('alert').textContent).toContain('Time tracking is turned off for this company.');
   });
 
   it('corrects the scroll when a banner pushes Connect down in a scrolled body', () => {

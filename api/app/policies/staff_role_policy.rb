@@ -120,6 +120,7 @@ class StaffRolePolicy
     "api/v1/admin/organizations" => :manage_platform,
     "api/v1/admin/organizations/entitlements" => :manage_organization,
     "api/v1/admin/organizations/module_switches" => :manage_organization_modules,
+    "api/v1/admin/organizations/config_defaults" => :manage_organization_modules,
     "api/v1/admin/companies/entitlements" => :manage_client_administration,
     "api/v1/admin/organizations/checklist_defaults" => :manage_organization_modules,
     "api/v1/admin/companies/checklist_items" => :manage_client_configuration,

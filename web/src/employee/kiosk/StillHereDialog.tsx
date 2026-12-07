@@ -33,6 +33,15 @@ export function StillHereDialog({
   const firstRef = useRef<HTMLButtonElement>(null);
   const left = Math.max(0, Math.ceil((until - now) / 1000));
 
+  // Closing gives focus back to whatever had it, so a keyboard or switch user isn't dropped at the top of the page.
+  // This runs before the focus effect below, while the opener still holds focus.
+  useEffect(() => {
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    return () => {
+      if (before?.isConnected) before.focus({ preventScroll: true });
+    };
+  }, []);
+
   useEffect(() => {
     firstRef.current?.focus({ preventScroll: true });
   }, [limit]);

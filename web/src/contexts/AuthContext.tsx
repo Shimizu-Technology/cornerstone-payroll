@@ -5,6 +5,7 @@ import { ApiError, authApi, isMfaRequiredCode, MFA_REQUIRED_EVENT, setAuthToken,
 import { clearAllDrafts } from '@/components/client-portal/messageDrafts';
 import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
 import { resetAnalytics } from '@/lib/analytics';
+import type { AuthEntitlements } from '@/services/platform-entitlements';
 
 interface User {
   id: number;
@@ -33,6 +34,8 @@ export interface AuthProblem {
 
 interface AuthContextType {
   user: User | null;
+  /** /auth/me entitlements, role-scoped by the server (and for the viewed user in a support view). */
+  entitlements?: AuthEntitlements | null;
   authProblem: AuthProblem | null;
   isLoading: boolean;
   isAuthenticated: boolean;
@@ -46,6 +49,11 @@ interface AuthContextType {
   hasCapability: (capability: string) => boolean;
   signOut: (options?: { redirectUrl?: string; deferAccountClear?: boolean; onSignedOut?: () => void }) => Promise<void>;
   refreshUser: (options?: { skipTokenCache?: boolean }) => Promise<void>;
+  /**
+   * Re-read /auth/me entitlements for a newly selected client. A failure keeps
+   * the signed-in user and the last summary (the API enforces every module).
+   */
+  refreshEntitlements?: (companyId: number) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -87,6 +95,21 @@ function mapAuthUser(user: AuthResponseUser): User {
 
 // Dev mode bypass — when VITE_CLERK_PUBLISHABLE_KEY is not set
 const isDevMode = !import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
+
+/** Latest-wins entitlement refresh: an older answer never replaces a newer client's summary. */
+function useEntitlementRefresh(setEntitlements: (value: AuthEntitlements | null) => void) {
+  const sequence = useRef(0);
+  return useCallback(async (companyId: number) => {
+    const request = sequence.current + 1;
+    sequence.current = request;
+    try {
+      const res = await authApi.me(undefined, companyId);
+      if (request === sequence.current && res.user) setEntitlements(res.entitlements ?? null);
+    } catch {
+      // Keep the user and the previous summary; a transient failure must not sign anyone out.
+    }
+  }, [setEntitlements]);
+}
 const authEnabled = import.meta.env.VITE_AUTH_ENABLED === 'true';
 
 function isAdminRole(role?: string) {
@@ -95,6 +118,8 @@ function isAdminRole(role?: string) {
 
 function DevAuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  const [entitlements, setEntitlements] = useState<AuthEntitlements | null>(null);
+  const refreshEntitlements = useEntitlementRefresh(setEntitlements);
   const [authProblem, setAuthProblem] = useState<AuthProblem | null>(null);
   const [isLoading, setIsLoading] = useState(!authEnabled);
   const previousUserIdRef = useRef<number | null>(null);
@@ -126,9 +151,10 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
       .then((res) => {
         if (!res.user) throw new Error('Could not load your account');
         updateUser(mapAuthUser(res.user));
+        setEntitlements(res.entitlements ?? null);
         setAuthProblem(null);
       })
-      .catch((err) => { updateUser(null); setAuthProblem(authProblemFrom(err)); })
+      .catch((err) => { updateUser(null); setEntitlements(null); setAuthProblem(authProblemFrom(err)); })
       .finally(() => setIsLoading(false));
   }, [updateUser]);
 
@@ -136,6 +162,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
     <AuthContext.Provider
       value={{
         user,
+        entitlements,
         authProblem,
         isLoading,
         isAuthenticated: !!user,
@@ -152,13 +179,16 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
           authApi.logout();
           options?.onSignedOut?.();
           updateUser(null);
+          setEntitlements(null);
         },
         refreshUser: async () => {
           const res = await authApi.me();
           if (!res.user) throw new Error('Could not load your account');
           updateUser(mapAuthUser(res.user));
+          setEntitlements(res.entitlements ?? null);
           setAuthProblem(null);
         },
+        refreshEntitlements,
       }}
     >
       {children}
@@ -169,6 +199,8 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
 function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
   const { isSignedIn, isLoaded, getToken, signOut: clerkSignOut } = useClerkAuth();
   const [user, setUser] = useState<User | null>(null);
+  const [entitlements, setEntitlements] = useState<AuthEntitlements | null>(null);
+  const refreshEntitlements = useEntitlementRefresh(setEntitlements);
   const [authProblem, setAuthProblem] = useState<AuthProblem | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const backendUnauthorized = useRef(false);
@@ -184,6 +216,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
     }
     previousUserIdRef.current = nextUserId;
     setUser(nextUser);
+    if (!nextUser) setEntitlements(null);
   }, []);
 
   useEffect(() => {
@@ -252,6 +285,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
 
       if (!res.user) throw new Error('Could not load your account');
       updateUser(mapAuthUser(res.user));
+      setEntitlements(res.entitlements ?? null);
       setAuthProblem(null);
     } catch (err) {
       const problem = authProblemFrom(err);
@@ -311,6 +345,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
     <AuthContext.Provider
       value={{
         user,
+        entitlements,
         authProblem,
         isLoading: !isLoaded || isLoading,
         isAuthenticated: !!user && isSignedIn === true,
@@ -347,6 +382,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
           }
         },
         refreshUser,
+        refreshEntitlements,
       }}
     >
       {children}

@@ -1,6 +1,28 @@
 # frozen_string_literal: true
 
 module ClientOperatingProfiles
+  # Saves an operating profile change as a new effective-dated version (or
+  # amends a scheduled one), under Organization FOR SHARE then Company.
+  #
+  # Firm-defaultable settings (PlatformConfigCatalog) also carry provenance:
+  # - reset_override_keys (Reset to inherited) and adopt_firm_defaults (all of
+  #   them) are the only ways a version stops being legacy-pinned. Unpinning
+  #   keeps every other firm-defaultable setting as an explicit override at
+  #   the value it resolves to now (and the workbook schedule marker unless
+  #   the overtime pair is reset), so a reset changes nothing else.
+  # - on an unpinned version, editing a firm-defaultable setting makes it (and
+  #   its coupled partner, at its resolved value) an explicit override.
+  # - a reset or adoption alone may take effect today: it amends a version
+  #   after the first that starts today, or writes a new version, only when no
+  #   version is scheduled later and the pay-calculation values payroll
+  #   resolves stay the same on every affected pay period (every period for an
+  #   amendment, calculated or later ones for a new version). Otherwise it
+  #   starts at a draft pay period, like any other change. A version 1
+  #   baseline or a version that started before today is never amended.
+  # - a provenance-only version stores the same options as its parent; its
+  #   audit says provenance_only and records the resolved values it changed
+  #   (resolved_before_values / resolved_after_values), so
+  #   operating_profiles:parity keeps replaying stored options.
   class UpdateService
     class Invalid < StandardError; end
     class Forbidden < StandardError; end
@@ -12,13 +34,16 @@ module ClientOperatingProfiles
     ENTITLEMENT_GATED_IDS = ([ EmployeeAppSwitch::ProfileWriter::CLIENT_PORTAL ] | EmployeeAppSwitch::KEYS).freeze
     LIFECYCLE_MODE = "client_portal.employee_lifecycle_mode"
 
-    def initialize(company:, actor:, effective_on:, changes:, reason:, lock_version:)
+    def initialize(company:, actor:, effective_on:, changes:, reason:, lock_version:, reset_override_keys: nil,
+      adopt_firm_defaults: false)
       @company = company
       @actor = actor
       @effective_on = effective_on
       @changes = changes
       @reason = reason
       @lock_version = lock_version
+      @reset_override_keys = reset_override_keys
+      @adopt_firm_defaults = adopt_firm_defaults
     end
 
     def call
@@ -37,8 +62,12 @@ module ClientOperatingProfiles
 
         blocked = blocked_lifecycle_revert_profile
         next save_profile!(blocked, amend: true) if blocked
+        next save_provenance_today!(previous) if provenance_only? && @effective_on == PayrollBusinessClock.today
 
-        dates = EffectiveDates.new(company: @company, latest: previous, changed_keys: @changes.keys, changes: @changes)
+        # Reset keys count as changes, so a lifecycle rollback riding with a
+        # reset never takes the immediate-rollback or failed-activation amend.
+        dates = EffectiveDates.new(company: @company, latest: previous, changed_keys: (@changes.keys + @reset_keys).uniq,
+          changes: @changes)
         dates.validate!(@effective_on)
         previous ||= create_baseline!
         save_profile!(previous, amend: dates.amend?(@effective_on))
@@ -47,7 +76,39 @@ module ClientOperatingProfiles
 
     private
 
+    def provenance_only?
+      @changes.empty?
+    end
+
+    # A reset or adoption alone, effective today. See the class comment.
+    def save_provenance_today!(latest)
+      if latest && latest.effective_on > @effective_on
+        raise Invalid, "A change to this company's operating profile is scheduled for #{latest.effective_on.iso8601}. " \
+          "Reset settings from a draft pay period start on or after that date."
+      end
+      if latest&.ends_on && latest.ends_on < @effective_on
+        raise Invalid, "This company's operating profile has no version for today. Ask support to repair it before changing settings."
+      end
+
+      # Only a backfilled baseline moves aside for a version starting the same
+      # day (its settings kept on yesterday); any other first version stays.
+      if latest&.version == 1 && latest.effective_on == @effective_on &&
+          !(latest.changed_by_id.nil? && latest.reason == LegacyProfileBuilder::BACKFILL_REASON)
+        raise Invalid, "This company's first operating profile version starts today. Reset settings from a later draft pay period start."
+      end
+
+      @immediate_periods = @company.pay_periods.where(end_date: @effective_on..).order(:id).lock.to_a
+      previous = latest || create_baseline!
+      # With no saved version before this save, compare against what payroll
+      # resolved without one, not the baseline just created.
+      save_profile!(previous, amend: previous.version > 1 && previous.effective_on == @effective_on, immediate: true,
+        resolved_before: latest)
+    end
+
+    # A reset or adoption (adopt fills @reset_keys) never rides the in-place
+    # lifecycle rollback: it follows the dated-version rules instead.
     def blocked_lifecycle_revert_profile
+      return if @reset_keys.any?
       return unless @changes == { "client_portal.employee_lifecycle_mode" => "approval_first" }
 
       active = @company.client_operating_profiles.active_on(PayrollBusinessClock.today).first
@@ -65,14 +126,39 @@ module ClientOperatingProfiles
       @effective_on = Date.iso8601(@effective_on)
       raise Invalid, "Provide a valid lock_version." unless @lock_version.is_a?(Integer) && @lock_version >= 0
       raise Invalid, "Enter a reason for the change." unless @reason.is_a?(String) && @reason.strip.present?
-      raise Invalid, "Provide at least one setting to change." unless @changes.is_a?(Hash) && @changes.present?
+      validate_provenance_request!
+      unless (@changes.is_a?(Hash) && @changes.present?) || @reset_keys.any?
+        raise Invalid, "Provide at least one setting to change."
+      end
+
+      raise Invalid, "changes must be an object of settings." unless @changes.is_a?(Hash)
 
       @changes = @changes.stringify_keys
       @entries = @changes.keys.map do |key|
         OperatingProfileCatalog.find(key) || raise(Invalid, "Unknown operating profile setting: #{key}")
       end
+      @reset_keys -= PlatformConfigCatalog.coupled_keys(@changes.keys) if @adopt_firm_defaults
+      if (@reset_keys & @changes.keys).any?
+        raise Invalid, "Reset a setting to inherited or change it, not both."
+      end
     rescue Date::Error
       raise Invalid, "Enter a valid effective date."
+    end
+
+    def validate_provenance_request!
+      unless @adopt_firm_defaults == true || @adopt_firm_defaults == false || @adopt_firm_defaults.nil?
+        raise Invalid, "adopt_firm_defaults must be true or false."
+      end
+      reset = @reset_override_keys
+      unless reset.nil? || (reset.is_a?(Array) && reset.all?(String))
+        raise Invalid, "reset_override_keys must be a list of settings."
+      end
+      unknown = Array(reset) - PlatformConfigCatalog::SETTING_KEYS
+      raise Invalid, "#{unknown.first} can't be reset to inherited." if unknown.any?
+
+      @reset_keys = PlatformConfigCatalog.coupled_keys(Array(reset))
+      @reset_keys = PlatformConfigCatalog::SETTING_KEYS.dup if @adopt_firm_defaults
+      @changes = {} if @changes.nil? && @reset_keys.any?
     end
 
     def reload_actor!
@@ -95,6 +181,11 @@ module ClientOperatingProfiles
       end
 
       editable = OperatingProfileCatalog.editable_keys_for(user: @actor, company: @company)
+      @reset_keys.each do |key|
+        unless editable.include?(key)
+          raise Forbidden, "You do not have permission to change #{OperatingProfileCatalog.fetch(key).label}."
+        end
+      end
       @entries.each do |entry|
         unless editable.include?(entry.id)
           raise Forbidden, "You do not have permission to change #{entry.label}."
@@ -118,11 +209,13 @@ module ClientOperatingProfiles
       ClientOperatingProfile.create!(LegacyProfileBuilder.baseline_attributes_for(@company, before: @effective_on))
     end
 
-    def save_profile!(previous, amend:)
+    def save_profile!(previous, amend:, immediate: false, resolved_before: previous)
       before = OperatingProfileCatalog.values_for(previous, on: @effective_on)
       base = amend ? before : BaselineSplit.values(company: @company, baseline: previous, values: before, on: @effective_on)
       after = base.merge(@changes)
       require_entitled!(before, after)
+      provenance = next_provenance(previous)
+      materialize_coupled_partners!(previous, after)
       apply_workbook_overtime_defaults(previous, after)
       # A switch the Employee app switch turned on (M4-9d) may stay on through
       # an ordinary profile edit; every other forthcoming switch stays at its locked default.
@@ -132,16 +225,27 @@ module ClientOperatingProfiles
       errors = OperatingProfileCatalog.change_errors(after, before: before)
       raise Invalid, errors.to_sentence if errors.present?
       changed_fields = after.keys.reject { |key| after.fetch(key) == before.fetch(key) }
+      inherit_workbook_defaults = previous.inherits_legacy_workbook_defaults? &&
+        intake_rules_format(after) == "cornerstone_workbook" &&
+        ((@changes.keys | @reset_keys) & OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS).empty?
+      provenance[:explicit_override_keys] -= OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS if inherit_workbook_defaults
+      # Resetting the overtime pair leaves the workbook schedule marker too.
+      provenance_changed = provenance != previous.carried_provenance.merge(explicit_override_keys: previous.explicit_override_keys.sort) ||
+        (previous.inherits_legacy_workbook_defaults? && (@reset_keys & OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS).any?)
       # A baseline split's own carried values aren't a change anyone asked for.
-      raise Invalid, "Change at least one setting before saving." if after == base
+      raise Invalid, "Change at least one setting before saving." if after == base && !provenance_changed
 
       lifecycle_attrs = resolve_lifecycle_activation_attributes!(previous: previous, before: before, after: after)
-      inherit_workbook_defaults = previous.inherits_legacy_workbook_defaults? &&
-        intake_rules_format(after) == "cornerstone_workbook" && (@changes.keys & OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS).empty?
       attributes = OperatingProfileCatalog.attributes_from(after, inherit_workbook_defaults: inherit_workbook_defaults)
         .merge(lifecycle_attrs)
-        .merge(previous.carried_provenance)
-        .merge(changed_by: @actor, reason: @reason.strip)
+        .merge(provenance)
+      candidate = ResolvedSettings.candidate(previous, attributes.merge(
+        effective_on: @effective_on, ends_on: amend ? previous.ends_on : nil,
+        version: amend ? previous.version : next_version, changed_by_id: @actor.id, reason: @reason.strip
+      ))
+      resolved = check_resolution!(previous, candidate, amend: amend, immediate: immediate, resolved_before: resolved_before)
+      before_provenance = { legacy_pinned: previous.legacy_pinned, explicit_override_keys: Array(previous.explicit_override_keys).dup }
+      attributes.merge!(changed_by: @actor, reason: @reason.strip)
       profile = if amend
         previous.update!(**attributes)
         previous
@@ -158,10 +262,22 @@ module ClientOperatingProfiles
       # Setting a value the baseline already stores, but the split would have
       # resolved differently (a workbook tip default, say), changes no stored
       # field. Record what it changed from the resolved values instead.
-      if changed_fields.empty? && !amend && previous.legacy_workbook_baseline?
+      if provenance_changed
+        metadata.merge!(
+          legacy_pinned: { before: before_provenance.fetch(:legacy_pinned), after: profile.legacy_pinned },
+          explicit_override_keys: { before: before_provenance.fetch(:explicit_override_keys), after: profile.explicit_override_keys },
+          reset_override_keys: @reset_keys, adopt_firm_defaults: @adopt_firm_defaults == true
+        )
+      end
+      if changed_fields.empty? && !amend && previous.legacy_workbook_baseline? && after != base
         resolved_fields = after.keys.reject { |key| after.fetch(key) == base.fetch(key) }
         metadata.merge!(baseline_split: true, resolved_before_values: base.slice(*resolved_fields),
           resolved_after_values: after.slice(*resolved_fields))
+      elsif provenance_changed
+        # Provenance changes stored options no further, so parity replays the
+        # parent's; the resolved values it changed are recorded apart.
+        metadata.merge!(provenance_only: changed_fields.empty?, resolved_before_values: resolved.fetch(:before),
+          resolved_after_values: resolved.fetch(:after))
       end
       AuditLog.record!(
         user: @actor, company_id: @company.id, organization_id: @company.organization_id,
@@ -177,6 +293,10 @@ module ClientOperatingProfiles
     # does switching to client-managed lifecycle mode, even where the portal
     # stayed on through a downgrade. Turning things off, or editing other
     # settings around a flag that's already on, never does.
+    #
+    # Overriding a firm-defaultable setting its owning module covers (the
+    # portal preferences) needs that module too; setting it back to the
+    # platform default, or resetting it to inherited, never does.
     def require_entitled!(before, after)
       ENTITLEMENT_GATED_IDS.each do |key|
         PlatformEntitlements.require_switch!(@company, key) if after[key] == true && before[key] != true
@@ -184,6 +304,102 @@ module ClientOperatingProfiles
       if after[LIFECYCLE_MODE] == "client_managed" && before[LIFECYCLE_MODE] != "client_managed"
         PlatformEntitlements.require_switch!(@company, EmployeeAppSwitch::ProfileWriter::CLIENT_PORTAL)
       end
+      @changes.each do |key, value|
+        option = PlatformConfigCatalog.option_for(key)
+        next unless option && option.owning_module != "core.payroll"
+        next if value == PlatformConfigCatalog.platform_default(key)
+
+        PlatformEntitlements.require_module!(@company, option.owning_module)
+      end
+    end
+
+    def next_version
+      @company.client_operating_profiles.maximum(:version).to_i + 1
+    end
+
+    # legacy_pinned and explicit_override_keys for the version being written.
+    def next_provenance(previous)
+      keys = Array(previous.explicit_override_keys)
+      pinned = previous.legacy_pinned
+      if @reset_keys.any?
+        # Unpinning keeps every other setting where it resolves now.
+        keys |= PlatformConfigCatalog::SETTING_KEYS if pinned
+        keys -= @reset_keys
+        pinned = false
+      end
+      keys |= PlatformConfigCatalog.coupled_keys(@changes.keys & PlatformConfigCatalog::SETTING_KEYS) unless pinned
+      { legacy_pinned: pinned, explicit_override_keys: keys.sort }
+    end
+
+    # A coupled setting becoming an explicit override on an unpinned version
+    # takes its partner at the value it resolves to now, not a stale stored one.
+    def materialize_coupled_partners!(previous, after)
+      return if previous.legacy_pinned || previous.inherits_legacy_workbook_defaults?
+
+      resolver = PlatformConfigResolver.new(company: @company, profile: previous, as_of: @effective_on)
+      PlatformConfigCatalog.coupled_keys(@changes.keys & PlatformConfigCatalog::SETTING_KEYS).each do |key|
+        next if @changes.key?(key) || resolver.explicit?(key)
+
+        after[key] = resolver.resolve(key).value
+      end
+    end
+
+    # Resolved values before and after, checked where this version applies:
+    # - a reset leaves every other firm-defaultable setting as it resolves now;
+    # - the overtime pair stays compatible (29 CFR 778.104) on this date and
+    #   on each later firm default date;
+    # - a reset or adoption effective today leaves the pay-calculation values
+    #   payroll resolves unchanged on every period it would reach (every
+    #   period for an amendment; calculated or later ones for a new version).
+    def check_resolution!(previous, candidate, amend:, immediate:, resolved_before:)
+      sources = ResolvedSettings.source_types(@company, previous, candidate)
+      before = ResolvedSettings.values(company: @company, profile: resolved_before, source_types: sources, on: @effective_on)
+      after = ResolvedSettings.values(company: @company, profile: candidate, source_types: sources, on: @effective_on)
+      changed = ResolvedSettings.changed_keys(before, after)
+      if @reset_keys.any? && (unexpected = changed - @reset_keys - @changes.keys).any?
+        raise Invalid, "Resetting would change #{OperatingProfileCatalog.fetch(unexpected.first).label}. Reload and try again."
+      end
+
+      check_overtime_pair!(candidate)
+      check_immediate_periods!(previous, candidate, sources, amend: amend, resolved_before: resolved_before) if immediate
+      { before: ResolvedSettings.slice(before, changed), after: ResolvedSettings.slice(after, changed), changed: changed }
+    end
+
+    def later_firm_default_dates(ends_on)
+      OrganizationConfigDefault.current
+        .where(organization_id: @company.organization_id, effective_on: (@effective_on + 1)..ends_on).distinct.pluck(:effective_on)
+    end
+
+    def check_overtime_pair!(candidate)
+      ([ @effective_on ] + later_firm_default_dates(candidate.ends_on)).each do |date|
+        resolver = PlatformConfigResolver.new(company: @company, profile: candidate, as_of: date)
+        pair = PlatformConfigCatalog::OVERTIME_PAIR.map { |key| resolver.resolve(key).value }
+        raise Invalid, PlatformConfigCatalog::PAIR_ERROR if PlatformConfigCatalog.incompatible_pair?(*pair)
+      end
+    end
+
+    # An amendment also checks today and each later firm default date in the
+    # version's range, so a pay value can't change in place where no period
+    # exists yet.
+    def check_immediate_periods!(previous, candidate, sources, amend:, resolved_before:)
+      periods = @immediate_periods.select { |period| previous.ends_on.nil? || period.end_date <= previous.ends_on }
+      periods = periods.select { |period| immutable_period?(period) } unless amend
+      checks = periods.map { |period| { pay_period: period } }
+      checks += ([ @effective_on ] + later_firm_default_dates(previous.ends_on)).map { |date| { on: date } } if amend
+      unchanged = checks.all? do |at|
+        before = ResolvedSettings.values(company: @company, profile: resolved_before, source_types: sources, **at)
+        after = ResolvedSettings.values(company: @company, profile: candidate, source_types: sources, **at)
+        (ResolvedSettings.changed_keys(before, after) & PlatformConfigCatalog::PAY_CALC_KEYS).empty?
+      end
+      return if unchanged
+
+      next_draft = EffectiveDates.new(company: @company, latest: previous, changed_keys: []).available.first
+      step = next_draft ? "Choose the start of the next draft pay period (#{next_draft.iso8601})." : "Create the next draft pay period first."
+      raise Invalid, "This would change pay settings payroll already uses from today. #{step}"
+    end
+
+    def immutable_period?(period)
+      period.status.in?(%w[calculated approved committed retired_history]) || period.training_baseline?
     end
 
     def intake_rules_format(values)

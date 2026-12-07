@@ -20,6 +20,7 @@ const ERROR_KEYS: Record<SetupError, { title: StringKey; body: StringKey }> = {
   codeExpired: { title: 'setup.codeExpired.t', body: 'setup.codeExpired.b' },
   codeInvalid: { title: 'setup.codeInvalid.t', body: 'setup.codeInvalid.b' },
   siteClosed: { title: 'stop.siteClosed.reason', body: 'stop.siteClosed.mgr' },
+  switchedOff: { title: 'stop.switchedOff.reason', body: 'stop.switchedOff.mgr' },
   offline: { title: 'setup.offline.t', body: 'setup.offline.b' },
 };
 
@@ -57,6 +58,7 @@ export function SetupScreen({
 }): ReactElement {
   const [code, setCode] = useState('');
   const [bad, setBad] = useState<{ char: string } | null>(null);
+  const [keyboardPad, setKeyboardPad] = useState(0);
   const mainRef = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -97,12 +99,22 @@ export function SetupScreen({
     rememberConnect();
   }, [error, rememberConnect]);
 
-  // The system keyboard must never hide Connect: scroll it into view when the field gets focus,
-  // and on every visual-viewport resize while it has focus, which is when the keyboard opens (CU3-N11).
+  // The system keyboard must never hide Connect: add bottom scroll room matching
+  // the visual-viewport inset (so even a non-overflowing 1024×672 iPad can scroll)
+  // and scroll Connect into view when focused or when the keyboard opens (CU3-N11).
   const showConnect = useCallback(() => {
-    if (document.activeElement !== inputRef.current) return;
+    const viewport = window.visualViewport;
+    if (viewport) {
+      const inset = Math.max(0, Math.round(window.innerHeight - viewport.height - viewport.offsetTop));
+      setKeyboardPad(inset);
+    }
+    if (document.activeElement !== inputRef.current) {
+      rememberConnect();
+      return;
+    }
     connectRef.current?.scrollIntoView?.({ block: 'nearest' });
-  }, []);
+    rememberConnect();
+  }, [rememberConnect]);
   useEffect(() => {
     const viewport = window.visualViewport;
     viewport?.addEventListener('resize', showConnect);
@@ -122,7 +134,7 @@ export function SetupScreen({
     setCode(next.code);
     if (next.code.length === PAIRING_CODE_LENGTH) setBad(null);
     else if (next.bad) setBad({ char: next.bad });
-    if (error) {
+    if (error && next.code !== code) {
       rememberConnect();
       onEdit();
     }
@@ -152,7 +164,13 @@ export function SetupScreen({
   }
 
   return (
-    <main ref={mainRef} className="k-body k-scroll k-mgr k-mgr-end" data-kiosk-screen="setup" onScroll={rememberConnect}>
+    <main
+      ref={mainRef}
+      className="k-body k-scroll k-mgr k-mgr-end"
+      style={keyboardPad > 0 ? { paddingBottom: `calc(var(--k-pad) + ${keyboardPad}px)` } : undefined}
+      data-kiosk-screen="setup"
+      onScroll={rememberConnect}
+    >
       <section className="k-mgr-info">
         {banner ? (
           <div className="k-setup-banner" data-setup-error={error}>

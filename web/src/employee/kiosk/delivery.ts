@@ -15,8 +15,6 @@ import { monotonicNow } from './timers';
 
 export const RETRY_STEPS_S = [2, 4, 8, 15, 30] as const;
 export const NOTICE_RETRY_STEPS_S = [2, 4, 8, 15] as const;
-/** A /failed report the server answers with grant_live is sent again this much later. */
-export const REPORT_RETRY_MS = 15_000;
 export const SAVED_BANNER_MS = 10 * 60_000;
 export const FAIL_BANNER_MS = 12 * 3_600_000;
 /** At most 10 actions in memory [J]; an 11th gives up the oldest. */
@@ -29,6 +27,8 @@ export const MAX_QUEUED_MS = 1_200_000;
 const STOP_AND_REPORT = new Set([
   'kiosk_session_expired', 'kiosk_session_unauthorized', 'commit_grant_used', 'commit_grant_expired', 'invalid_queued_ms',
 ]);
+/** The session token stopped working: a punch with a live grant carries on with the grant (8.10). */
+const SESSION_GONE = new Set(['kiosk_session_expired', 'kiosk_session_unauthorized']);
 
 /** Exactly what a punch sends besides its auth (camelCase, as kioskApi takes it). */
 export interface ActionBody {
@@ -46,8 +46,8 @@ export interface DeliveryInit {
   actionKey: string;
   kind: KioskActionKind;
   body: ActionBody;
-  /** For the next sign-in's notice only; the server's last_action_problem comes first. */
-  workerName: string;
+  /** The opaque worker id, for the next sign-in's notice only; the server's last_action_problem comes first. Never a name. */
+  workerId: string | null;
   sessionToken: string;
   /** Monotonic ms when the server session ends. */
   sessionDeadline: number;
@@ -90,6 +90,10 @@ interface Notice {
   nextAt: number;
   inFlight: boolean;
   expiresAt: number;
+  /** An intent notice carries its action key, so a cancel can never overtake it. */
+  intentFor?: string;
+  /** Runs once the in-flight try settles, whatever it answered; the notice is dropped first. */
+  followUp?: () => void;
 }
 
 /** The punch for a delivery, with the auth it should use right now. */
@@ -126,7 +130,8 @@ export function sendAction(
       });
     case 'leaving':
       // A leaving report needs the live session; it has no grant path (8.10).
-      return kioskApi.reportLeaving(deviceToken, sessionToken ?? '', { actionKey: d.actionKey })
+      if (!sessionToken) return Promise.reject(new Error('leaving needs the live session'));
+      return kioskApi.reportLeaving(deviceToken, sessionToken, { actionKey: d.actionKey })
         .then((res): ActionResult => ({ action: 'leaving', reported_at: res.reported_at }));
     default:
       return Promise.reject(new Error('unknown action'));
@@ -166,9 +171,16 @@ export class DeliveryQueue {
     return this.deliveries.find((d) => d.actionKey === actionKey);
   }
 
-  /** The newest delivery still in memory for a worker who just signed in (blue notice, 4.15). */
-  forWorker(workerName: string, shiftId: string | null): Delivery | undefined {
-    return [...this.deliveries].reverse().find((d) => d.workerName === workerName && (!d.body.shiftId || d.body.shiftId === shiftId));
+  /**
+   * The newest delivery still in memory for a worker who just signed in (blue notice, 4.15). It
+   * matches on the opaque worker id or on the shift a shift-scoped action belongs to; never on a
+   * display name, which two workers can share. With neither, the server's own news speaks.
+   */
+  forWorker(who: { workerId: string | null; shiftId: string | null }): Delivery | undefined {
+    return [...this.deliveries].reverse().find((d) => (
+      (who.workerId !== null && d.workerId === who.workerId)
+      || (who.shiftId !== null && d.body.shiftId === who.shiftId)
+    ));
   }
 
   // ----- Commit and retries -----
@@ -176,14 +188,17 @@ export class DeliveryQueue {
   /** The count ended (or "now"): send at once, and keep resending the same key on failure. */
   start(init: DeliveryInit): Delivery {
     const now = this.now();
+    // "I'm going home now" has no grant path: it lives and dies with its session (8.10).
+    const grant = init.kind === 'leaving' ? null : init.grant;
     const delivery: Delivery = {
       ...init,
+      grant,
       attempts: 0,
       nextAt: now,
       inFlight: false,
       attended: true,
       sessionLive: true,
-      stopAt: init.grant ? init.grant.expiresAt : init.sessionDeadline,
+      stopAt: grant ? grant.expiresAt : init.sessionDeadline,
     };
     this.deliveries.push(delivery);
     while (this.deliveries.length > MAX_DELIVERIES) {
@@ -212,9 +227,13 @@ export class DeliveryQueue {
     this.emit({ type: 'banners' });
   }
 
-  /** The server session ended (Done, Exit, a clear): punches use the grant from now on. */
+  /** The server session ended (Done, Exit, a clear): punches use the grant from now on; a leaving report just stops. */
   endSession(sessionToken: string): void {
-    for (const d of this.deliveries) if (d.sessionToken === sessionToken) d.sessionLive = false;
+    for (const d of [...this.deliveries]) {
+      if (d.sessionToken !== sessionToken) continue;
+      d.sessionLive = false;
+      if (d.kind === 'leaving' && !d.inFlight) this.abandon(d.actionKey);
+    }
   }
 
   /** An extend moved the session's end. */
@@ -224,6 +243,12 @@ export class DeliveryQueue {
       d.sessionDeadline = deadline;
       if (!d.grant) d.stopAt = deadline;
     }
+  }
+
+  /** Stops resending without a failure report or banner: for a leaving report whose session is over. */
+  abandon(actionKey: string): void {
+    const d = this.find(actionKey);
+    if (d) this.remove(d);
   }
 
   private authFor(d: Delivery, now: number): KioskDeliveryAuth {
@@ -241,8 +266,10 @@ export class DeliveryQueue {
     // queued_ms: the tablet's monotonic time since the count ended, 0 on the first try (8.10).
     const queuedMs = d.attempts === 1 ? 0 : Math.min(MAX_QUEUED_MS, Math.max(0, Math.round(now - d.committedAt)));
     const sentAt = now;
+    const auth = this.authFor(d, now);
+    const usedGrant = auth.commitGrant != null;
     this.emit({ type: 'attempt', delivery: d });
-    sendAction(token, d, { ...this.authFor(d, now), queuedMs })
+    sendAction(token, d, { ...auth, queuedMs })
       .then((result) => {
         d.inFlight = false;
         this.remove(d);
@@ -256,12 +283,24 @@ export class DeliveryQueue {
         d.inFlight = false;
         if (!this.deliveries.includes(d)) return;
         const classified = classifyKioskError(err);
+        // A leaving report whose session ended has nothing left to retry with.
+        if (d.kind === 'leaving' && !d.sessionLive) {
+          this.remove(d);
+          return;
+        }
         if (classified.type === 'retryable') {
           const step = RETRY_STEPS_S[Math.min(d.attempts - 1, RETRY_STEPS_S.length - 1)];
           d.nextAt = this.now() + step * 1000;
           if (d.nextAt >= d.stopAt) d.nextAt = d.stopAt;
           this.emit({ type: 'failed', delivery: d });
           this.schedule();
+          return;
+        }
+        // The session token was refused but the grant is live: carry on with the grant right away (8.10).
+        if (!usedGrant && SESSION_GONE.has(classified.code) && d.kind !== 'leaving' && d.grant && this.now() < d.grant.expiresAt) {
+          d.sessionLive = false;
+          d.nextAt = this.now();
+          this.attempt(d);
           return;
         }
         if (STOP_AND_REPORT.has(classified.code)) {
@@ -279,7 +318,8 @@ export class DeliveryQueue {
   private giveUp(d: Delivery): void {
     this.remove(d);
     this.failBanner = { atServerMs: d.atServerMs, until: this.now() + FAIL_BANNER_MS };
-    this.reportFailed(d);
+    // /failed isn't a leaving report's endpoint: leaving isn't an intent kind (8.10).
+    if (d.kind !== 'leaving') this.reportFailed(d);
     this.emit({ type: 'gaveUp', delivery: d });
     this.emit({ type: 'banners' });
   }
@@ -291,8 +331,8 @@ export class DeliveryQueue {
 
   // ----- Notices: intent, cancel, failure report (8.10). Fire and forget, retried in memory. -----
 
-  private queueNotice(run: Notice['run'], expiresAt: number): void {
-    const notice: Notice = { run, attempts: 0, nextAt: this.now(), inFlight: false, expiresAt };
+  private queueNotice(run: Notice['run'], expiresAt: number, intentFor?: string): void {
+    const notice: Notice = { run, attempts: 0, nextAt: this.now(), inFlight: false, expiresAt, intentFor };
     this.notices.push(notice);
     this.runNotice(notice);
   }
@@ -304,6 +344,13 @@ export class DeliveryQueue {
       .catch((): 'retry' => 'retry')
       .then((outcome) => {
         notice.inFlight = false;
+        if (notice.followUp) {
+          // A cancel was waiting behind this try: the intent is settled either way, so it never retries.
+          this.notices = this.notices.filter((n) => n !== notice);
+          notice.followUp();
+          this.schedule();
+          return;
+        }
         if (outcome === 'done') {
           this.notices = this.notices.filter((n) => n !== notice);
         } else {
@@ -330,7 +377,7 @@ export class DeliveryQueue {
       } catch (err) {
         return DeliveryQueue.outcome(err);
       }
-    }, p.sessionDeadline);
+    }, p.sessionDeadline, p.actionKey);
   }
 
   /** Cancel, a sleep or a clear during the count closes the server's intent (`canceled` or `dropped`). */
@@ -343,7 +390,7 @@ export class DeliveryQueue {
     sessionLive: boolean;
   }): void {
     const expiresAt = (p.grant ? p.grant.expiresAt : p.sessionDeadline) + NOTICE_TTL_MS;
-    this.queueNotice(async () => {
+    const sendCancel = () => this.queueNotice(async () => {
       const token = this.deviceToken();
       if (!token) return 'done';
       const live = p.sessionLive && this.now() < p.sessionDeadline;
@@ -355,6 +402,19 @@ export class DeliveryQueue {
         return DeliveryQueue.outcome(err);
       }
     }, expiresAt);
+    // A cancel must never reach the server before its own intent: that would leave the intent open for good.
+    const intent = this.notices.find((n) => n.intentFor === p.actionKey);
+    if (intent?.inFlight) {
+      intent.followUp = sendCancel;
+      return;
+    }
+    if (intent) {
+      // Still waiting to be resent: it never went through, so drop it instead of cancelling what the server never saw.
+      this.notices = this.notices.filter((n) => n !== intent);
+      this.schedule();
+      return;
+    }
+    sendCancel();
   }
 
   private reportFailed(d: Delivery): void {

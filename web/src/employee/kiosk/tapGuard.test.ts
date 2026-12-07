@@ -93,9 +93,9 @@ describe('attachTapGuard on the document (4.22 §5, 9)', () => {
   }
 
   function press(el: Element, down: { x: number; y: number }, up: { x: number; y: number } = down, holdMs = 80) {
-    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: down.x, clientY: down.y, pointerId: 1 }));
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: down.x, clientY: down.y, pointerId: 1, isPrimary: true }));
     now += holdMs;
-    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: up.x, clientY: up.y, pointerId: 1 }));
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: up.x, clientY: up.y, pointerId: 1, isPrimary: true }));
     // The browser's own click follows a touch; the guard already handled the press on release.
     el.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
   }
@@ -119,11 +119,11 @@ describe('attachTapGuard on the document (4.22 §5, 9)', () => {
   it('activates on release inside the box, however far the finger slid on the way (40 px)', () => {
     const { el, onClick } = button('Line cook');
     guard.screenChanged(now - 5_000);
-    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 150, clientY: 120, pointerId: 1 }));
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 150, clientY: 120, pointerId: 1, isPrimary: true }));
     expect(el.classList.contains(FLASH.pressed)).toBe(true);
-    el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 190, clientY: 140, pointerId: 1 }));
+    el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 190, clientY: 140, pointerId: 1, isPrimary: true }));
     now += 120;
-    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 190, clientY: 140, pointerId: 1 }));
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 190, clientY: 140, pointerId: 1, isPrimary: true }));
     expect(onClick).toHaveBeenCalledTimes(1);
     expect(el.classList.contains(FLASH.pressed)).toBe(false);
     // The browser's echo click is swallowed: still one activation.
@@ -144,9 +144,9 @@ describe('attachTapGuard on the document (4.22 §5, 9)', () => {
   it('a pointercancel activates nothing', () => {
     const { el, onClick } = button('Line cook');
     guard.screenChanged(now - 5_000);
-    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 150, clientY: 120, pointerId: 1 }));
-    el.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: 1 }));
-    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 150, clientY: 120, pointerId: 1 }));
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 150, clientY: 120, pointerId: 1, isPrimary: true }));
+    el.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: 1, isPrimary: true }));
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 150, clientY: 120, pointerId: 1, isPrimary: true }));
     expect(onClick).not.toHaveBeenCalled();
   });
 
@@ -196,6 +196,77 @@ describe('attachTapGuard on the document (4.22 §5, 9)', () => {
     now += INPUT_LOCK_MS;
     press(answer.el, { x: 152 + LANDING_GUARD_PX + 1, y: 122 });
     expect(answer.onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a second finger: the first finger\'s tap still counts and nothing is left pressed', () => {
+    const { el, onClick } = button('Line cook');
+    guard.screenChanged(now - 5_000);
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 150, clientY: 120, pointerId: 1, isPrimary: true }));
+    // A palm lands: a different pointer, not primary.
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 160, clientY: 130, pointerId: 2, isPrimary: false }));
+    expect(el.classList.contains(FLASH.pressed)).toBe(true);
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 160, clientY: 130, pointerId: 2, isPrimary: false }));
+    now += 80;
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 150, clientY: 120, pointerId: 1, isPrimary: true }));
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(el.classList.contains(FLASH.pressed)).toBe(false);
+  });
+
+  it('a new primary press releases an earlier one whose pointerup never came', () => {
+    const first = button('Line cook');
+    const second = button('Prep', {}, { left: 400, top: 100, right: 600, bottom: 188 });
+    guard.screenChanged(now - 5_000);
+    first.el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 150, clientY: 120, pointerId: 1, isPrimary: true }));
+    expect(first.el.classList.contains(FLASH.pressed)).toBe(true);
+    second.el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 450, clientY: 120, pointerId: 3, isPrimary: true }));
+    expect(first.el.classList.contains(FLASH.pressed)).toBe(false);
+    expect(second.el.classList.contains(FLASH.pressed)).toBe(true);
+  });
+
+  it('ignores a right or middle mouse button', () => {
+    const { el, onClick } = button('Line cook');
+    guard.screenChanged(now - 5_000);
+    for (const mouseButton of [1, 2]) {
+      el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 150, clientY: 120, pointerId: 1, isPrimary: true, pointerType: 'mouse', button: mouseButton }));
+      expect(el.classList.contains(FLASH.pressed)).toBe(false);
+      el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 150, clientY: 120, pointerId: 1, isPrimary: true, pointerType: 'mouse', button: mouseButton }));
+    }
+    expect(onClick).not.toHaveBeenCalled();
+    // The left button still works.
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 150, clientY: 120, pointerId: 1, isPrimary: true, pointerType: 'mouse', button: 0 }));
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 150, clientY: 120, pointerId: 1, isPrimary: true, pointerType: 'mouse', button: 0 }));
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('a screen change under the finger activates nothing, even on a node React reused for the next screen', () => {
+    const { el, onClick } = button('Clock in', { 'data-lock': 'fwd' });
+    guard.screenChanged(now - 5_000);
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 150, clientY: 120, pointerId: 1, isPrimary: true }));
+    now += 80;
+    // The next screen draws, and the same button node stays in the DOM.
+    guard.screenChanged(now);
+    now += INPUT_LOCK_MS;
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 150, clientY: 120, pointerId: 1, isPrimary: true }));
+    expect(onClick).not.toHaveBeenCalled();
+    expect(el.classList.contains(FLASH.pressed)).toBe(false);
+  });
+
+  it('detaching releases a press that is still down', () => {
+    const { el } = button('Line cook');
+    guard.screenChanged(now - 5_000);
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 150, clientY: 120, pointerId: 1, isPrimary: true }));
+    expect(el.classList.contains(FLASH.pressed)).toBe(true);
+    detach();
+    expect(el.classList.contains(FLASH.pressed)).toBe(false);
+    detach = attachTapGuard(document, guard, () => now);
+  });
+
+  it('the landing guard uses the lift point of the tap that caused the screen change', () => {
+    const { el } = button('Back to work', { 'data-lock': 'fwd' });
+    guard.screenChanged(now - 5_000);
+    press(el, { x: 110, y: 110 }, { x: 190, y: 150 });
+    guard.screenChanged(now);
+    expect(guard.guardPoint).toEqual({ x: 190, y: 150 });
   });
 
   it('ignores controls outside the time clock', () => {
