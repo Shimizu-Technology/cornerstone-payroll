@@ -128,6 +128,7 @@ export function WorkerScreen({
   onLeaving,
   onPage,
   onExit,
+  cutoffNotice = null,
 }: {
   state: WorkerState;
   serverNow: number | null;
@@ -143,6 +144,8 @@ export function WorkerScreen({
   onLeaving: () => void;
   onPage: (delta: 1 | -1) => void;
   onExit: () => void;
+  /** The cutoff notice (#879), in the information column so it never moves band A. */
+  cutoffNotice?: ReactNode;
 }): ReactElement {
   const headingRef = useHeadingFocus(focusSeq);
   const phone = useMediaQuery(PHONE);
@@ -232,6 +235,7 @@ export function WorkerScreen({
         <h1 ref={headingRef} tabIndex={-1} className="k-hi">{t('worker.hi', { name: worker.display_name })}</h1>
         <StatusBlock worker={worker} serverNow={serverNow} timeZone={timeZone} />
         {notice && noticeAbove ? <div className="k-notice" data-kiosk-notice="">{notice}</div> : null}
+        {cutoffNotice}
       </section>
       <section className="k-act" aria-label={t('region.actions')} data-kiosk-zone="action">
         <div className="k-band-a" data-band="A">{actions}</div>

@@ -1,0 +1,242 @@
+# frozen_string_literal: true
+
+module Timekeeping
+  # Native timekeeping cutoff (p3.06, #879): which pay period's cutoff is
+  # active, when it is, which notice stage workers and managers see, and who
+  # has acknowledged it. Everything here is dark unless the company is a demo
+  # company with both timekeeping.phone_clock and timekeeping.cutoff_controls
+  # on. Nothing here writes to a pay period or touches clocking.
+  #
+  # A notice is one pay period, notice version and cutoff time. Its stage is
+  # 24h, 4h or locked (for NOTICE_RETENTION after the cutoff passes). An
+  # acknowledgment matches one notice and stage, so a moved cutoff or the next
+  # stage asks again. Payloads carry dates and counts only: no pay rates,
+  # wages or worker names.
+  module Cutoff
+    SWITCH_KEY = "timekeeping.cutoff_controls"
+    PARENT_KEY = Timekeeping::PhoneClock::SWITCH_KEY
+    DEFAULT_TIME_ZONE = "Pacific/Guam"
+    NOTICE_RETENTION = 3.days
+    STAGE_WINDOWS = { "4h" => 4.hours, "24h" => 24.hours }.freeze
+    CANDIDATE_LIMIT = 6
+    NOTICE_ID_FORMAT = /\A([1-9]\d{0,18})\.(\d{1,9})\.(\d{1,12})\z/
+
+    class Error < StandardError
+      attr_reader :code, :status
+
+      def initialize(code, message, status: :unprocessable_entity)
+        @code = code
+        @status = status
+        super(message)
+      end
+    end
+
+    Resolved = Data.define(:pay_period, :row, :policy_cutoff_at, :cutoff_at, :time_zone) do
+      def source
+        row&.override? ? "override" : "policy"
+      end
+
+      def notice_version
+        row&.notice_version || 0
+      end
+
+      def notice_id
+        [ pay_period.id, notice_version, cutoff_at.to_i ].join(".")
+      end
+    end
+
+    module_function
+
+    # Dark gate: demo, not a practice copy, and both switches open.
+    def enabled?(company)
+      company.is_a?(Company) && company.demo? && !company.practice_copy? &&
+        ModuleSwitch.on?(company, PARENT_KEY) && ModuleSwitch.on?(company, SWITCH_KEY)
+    end
+
+    # Locks Organization (FOR SHARE) -> Company (FOR KEY SHARE) -> the open
+    # phone clock and cutoff switches (FOR SHARE), the same order
+    # ModuleSwitch#transition uses, so a switch-off waits for this to finish.
+    def with_enabled_company(company)
+      TimekeepingCutoff.transaction do
+        locked_org = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
+        locked_company = Company.lock("FOR KEY SHARE").find(company.id)
+        unless locked_company.organization_id == locked_org.id && locked_company.demo? && !locked_company.practice_copy?
+          raise ModuleSwitch::Off, "This module is off"
+        end
+
+        ModuleSwitch.with_open_family!(locked_company, parent_key: PARENT_KEY, required_keys: [ PARENT_KEY, SWITCH_KEY ]) do
+          yield locked_company
+        end
+      end
+    end
+
+    def time_zone_for(pay_period)
+      zone_name = schedule_for(pay_period)&.timezone.presence || DEFAULT_TIME_ZONE
+      Time.find_zone(zone_name) || Time.find_zone!(DEFAULT_TIME_ZONE)
+    end
+
+    def schedule_for(pay_period)
+      pay_period.company_pay_schedule || CompanyPaySchedule.for_date(pay_period.company_id, pay_period.start_date)
+    end
+
+    # The cutoff the pay schedule produces before any operator change, or nil
+    # when the schedule can't produce one.
+    def policy_cutoff_at(pay_period)
+      schedule = schedule_for(pay_period)
+      return unless schedule && pay_period.pay_date
+
+      date = if schedule.time_tracking_cutoff_rule == "after_previous_regular_payday"
+        previous = previous_regular_pay_date(pay_period)
+        return unless previous
+
+        previous + schedule.time_tracking_cutoff_days
+      else
+        pay_period.pay_date - schedule.time_tracking_cutoff_days
+      end
+      hour, minute = schedule.payroll_cutoff_at_minutes.divmod(60)
+      time_zone_for(pay_period).local(date.year, date.month, date.day, hour, minute)
+    end
+
+    def previous_regular_pay_date(pay_period)
+      candidates = PayPeriod.where(company_id: pay_period.company_id, end_date: pay_period.start_date - 1.day)
+        .portal_submission_runs.where.not(id: pay_period.id).limit(2).pluck(:pay_date)
+      candidates.length == 1 ? candidates.first : nil
+    end
+
+    # Approved window for an operator's lock time: from the start of the day
+    # after the period ends to 11:59 PM two days before payday, local time.
+    def window(pay_period)
+      zone = time_zone_for(pay_period)
+      first = pay_period.end_date + 1
+      last = pay_period.pay_date - 2
+      {
+        earliest_at: zone.local(first.year, first.month, first.day),
+        latest_at: zone.local(last.year, last.month, last.day, 23, 59)
+      }
+    end
+
+    def resolve(pay_period, row: :load)
+      row = TimekeepingCutoff.find_by(company_id: pay_period.company_id, pay_period_id: pay_period.id) if row == :load
+      policy = policy_cutoff_at(pay_period)
+      cutoff_at = row&.override? ? row.override_cutoff_at : policy
+      return unless cutoff_at
+
+      zone = time_zone_for(pay_period)
+      Resolved.new(
+        pay_period: pay_period,
+        row: row,
+        policy_cutoff_at: policy&.in_time_zone(zone),
+        cutoff_at: cutoff_at.in_time_zone(zone),
+        time_zone: zone.tzinfo.name
+      )
+    end
+
+    # Regular, uncommitted runs whose cutoff hasn't been passed for longer
+    # than the notice retention. The earliest one is the active cutoff.
+    def candidate_periods(company, now:)
+      floor = PayrollBusinessClock.date_for(now) - (NOTICE_RETENTION.in_days.ceil + 1)
+      PayPeriod.where(company_id: company.id).portal_submission_runs
+        .where.not(status: "committed").where.not(pay_date: nil).where(pay_date: floor..)
+        .order(:end_date, :id).limit(CANDIDATE_LIMIT).to_a
+    end
+
+    def active(company, now: Time.current)
+      periods = candidate_periods(company, now: now)
+      rows = TimekeepingCutoff.where(company_id: company.id, pay_period_id: periods.map(&:id)).index_by(&:pay_period_id)
+      periods.lazy.filter_map { |period| resolve(period, row: rows[period.id]) }
+        .find { |resolved| resolved.cutoff_at > now - NOTICE_RETENTION }
+    end
+
+    def stage(resolved, now)
+      seconds = resolved.cutoff_at - now
+      return (seconds > -NOTICE_RETENTION ? "locked" : "none") if seconds <= 0
+
+      STAGE_WINDOWS.find { |_stage, window| seconds <= window }&.first || "none"
+    end
+
+    def state(resolved, now)
+      resolved.cutoff_at <= now ? "locked" : "scheduled"
+    end
+
+    def format_time(time, zone_name)
+      time&.in_time_zone(zone_name)&.iso8601
+    end
+
+    def period_json(pay_period, include_id: true)
+      json = { start_date: pay_period.start_date.iso8601, end_date: pay_period.end_date.iso8601 }
+      json[:id] = pay_period.id if include_id
+      json
+    end
+
+    # The worker-safe notice: dates and stage only. nil when there's nothing
+    # to show yet.
+    def notice_json(resolved, now:, acknowledged:)
+      notice_stage = stage(resolved, now)
+      return if notice_stage == "none"
+
+      {
+        notice_id: resolved.notice_id,
+        stage: notice_stage,
+        cutoff_at: format_time(resolved.cutoff_at, resolved.time_zone),
+        time_zone: resolved.time_zone,
+        period: period_json(resolved.pay_period, include_id: false),
+        acknowledged: acknowledged
+      }
+    end
+
+    def acknowledgement_identity(resolved, stage)
+      {
+        company_id: resolved.pay_period.company_id,
+        pay_period_id: resolved.pay_period.id,
+        notice_version: resolved.notice_version,
+        cutoff_at: resolved.cutoff_at,
+        stage: stage
+      }
+    end
+
+    def acknowledged?(resolved, stage, user: nil, employee: nil)
+      return false if stage == "none"
+
+      actor = user ? { user_id: user.id } : { employee_id: employee.id }
+      TimekeepingCutoffAcknowledgement.exists?(acknowledgement_identity(resolved, stage).merge(actor))
+    end
+
+    # The notice for a worker (kiosk or phone), or nil when the feature is off
+    # or there is nothing to show. Read only.
+    def worker_notice(company:, employee:, now: Time.current)
+      return unless employee && enabled?(company)
+
+      resolved = active(company, now: now)
+      return unless resolved
+
+      notice_stage = stage(resolved, now)
+      notice_json(resolved, now: now, acknowledged: acknowledged?(resolved, notice_stage, employee: employee))
+    end
+
+    # Records an acknowledgment of the current notice and stage. Idempotent:
+    # the same actor acknowledging again returns the first row. A notice that
+    # has moved on is a 409, so the client refreshes; it never blocks clocking.
+    def acknowledge!(company:, notice_id:, stage:, surface:, user: nil, employee: nil, now: Time.current)
+      unless notice_id.is_a?(String) && notice_id.match?(NOTICE_ID_FORMAT) && TimekeepingCutoffAcknowledgement::STAGES.include?(stage)
+        raise Error.new("invalid_notice", "Refresh the cutoff notice and try again.")
+      end
+      if (user.nil? == employee.nil?) || (employee && employee.company_id != company.id)
+        raise Error.new("invalid_notice", "Refresh the cutoff notice and try again.")
+      end
+
+      with_enabled_company(company) do |locked_company|
+        resolved = active(locked_company, now: now)
+        unless resolved && resolved.notice_id == notice_id && stage(resolved, now) == stage
+          raise Error.new("notice_changed", "The cutoff notice changed. Refresh it to see the latest.", status: :conflict)
+        end
+
+        identity = acknowledgement_identity(resolved, stage).merge(user ? { user_id: user.id } : { employee_id: employee.id })
+        TimekeepingCutoffAcknowledgement.create_or_find_by!(identity) do |ack|
+          ack.surface = surface
+          ack.acknowledged_at = now
+        end
+        notice_json(resolved, now: now, acknowledged: true)
+      end
+    end
+  end
+end

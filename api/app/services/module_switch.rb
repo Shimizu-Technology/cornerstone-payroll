@@ -24,6 +24,7 @@ module ModuleSwitch
     payroll.remittance_queue
     payroll.filing_corrections_and_notices
     timekeeping.phone_clock
+    timekeeping.cutoff_controls
   ].freeze
 
   # Switch keys acquired in canonical sorted order at payroll commit, corrective
@@ -43,18 +44,19 @@ module ModuleSwitch
     "hr.w4_assisted_signing" => "hr.w4_digital",
     "payroll.remittance_tax_dates" => "payroll.remittance_estimates",
     "payroll.remittance_client_view" => "payroll.remittance_recording",
-    "payroll.remittance_queue" => "payroll.remittance_estimates"
+    "payroll.remittance_queue" => "payroll.remittance_estimates",
+    "timekeeping.cutoff_controls" => "timekeeping.phone_clock"
   }.freeze
 
   LABELS = KEYS.zip([
     "Staff checklists", "Client checklists", "Paper I-9 dates", "New-hire reporting", "Policies",
     "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue",
-    "Corrected filings, notices & commit receipts", "Phone clock"
+    "Corrected filings, notices & commit receipts", "Phone clock", "Timekeeping cutoff notices & reminders"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
-  DEMO_ONLY_KEYS = %w[timekeeping.phone_clock].freeze
+  DEMO_ONLY_KEYS = %w[timekeeping.phone_clock timekeeping.cutoff_controls].freeze
   DEMO_ONLY_KEY_BLOCKER = "Phone clock is available for demo companies only during Phase 1."
   DEMO_SETUP_REASON = "Demo company setup"
   DEMO_ONLY_ACTIVATION_ERROR = "Demo activation is allowed only for demo companies"

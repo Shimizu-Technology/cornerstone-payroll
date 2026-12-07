@@ -625,6 +625,7 @@ module Timekeeping
       failure_to_raise = nil
       pending_alert = nil
       response_payload = nil
+      notice_company = notice_employee = nil
 
       with_kiosk_company_lock(company_id) do |locked_company, activation|
         device = lock_and_verify_device!(
@@ -769,12 +770,15 @@ module Timekeeping
             "allowed_work_categories" => allowed_categories
           }
         }
+        notice_company = locked_company
+        notice_employee = employee
       end
 
       # Alerts go out after the commit, never while holding the advisory lock.
       PortalNotifications.timekeeping_kiosk_paused!(**pending_alert) if pending_alert
       raise failure_to_raise if failure_to_raise
 
+      attach_cutoff_notice!(response_payload, notice_company, notice_employee) if notice_company
       response_payload
     end
 
@@ -1087,7 +1091,39 @@ module Timekeeping
       end
     end
 
+    # The employee behind a live worker session on a current paired device,
+    # for side features that never touch clock state (the cutoff notice,
+    # #879). Read only: takes no worker or session row lock.
+    def verified_session_employee(company_id:, device_id:, device_token:, session_token:)
+      device_digest = KioskPinVerifier.digest_token(device_token)
+      session_digest = KioskPinVerifier.digest_token(session_token)
+      raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired.") unless device_digest
+      raise UnauthorizedError.new("kiosk_session_unauthorized", "No active worker session.") unless session_digest
+
+      with_kiosk_company_lock(company_id) do |locked_company, activation|
+        device = lock_and_verify_device!(
+          company: locked_company, activation: activation, device_id: device_id, token_digest: device_digest, lock_mode: "FOR SHARE"
+        )
+        session = TimekeepingKioskSession.where(company_id: locked_company.id, kiosk_device_id: device.id, session_token_digest: session_digest).first
+        unless session&.active? && session.module_switch_id == activation.id
+          raise UnauthorizedError.new("kiosk_session_unauthorized", "Your kiosk session is no longer active. Sign in again.")
+        end
+
+        assert_worker_session_current!(device, session, Time.current)
+        [ locked_company, session.employee ]
+      end
+    end
+
     private
+
+    # After the sign-in commits, so the cutoff notice (#879) is never part of
+    # the sign-in decision: a failure here leaves the session as it is.
+    def attach_cutoff_notice!(payload, company, employee)
+      notice = Timekeeping::Cutoff.worker_notice(company: company, employee: employee)
+      payload["cutoff_notice"] = notice if notice
+    rescue StandardError => error
+      Rails.logger.error("[Kiosk] cutoff notice unavailable company=#{company.id} error=#{error.class}")
+    end
 
     # Canonical parent lock order for admin mutations:
     #   Organization (FOR SHARE) -> Company (FOR SHARE) -> CompanyModuleSwitch (FOR SHARE)

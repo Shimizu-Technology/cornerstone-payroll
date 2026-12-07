@@ -24,6 +24,7 @@ import { UnconfirmedScreen } from './kiosk/UnconfirmedScreen';
 import { breakTypesFor, leavingOffered, sessionServerNow, useKioskController, type KioskController } from './kiosk/useKioskController';
 import { successContent } from './kiosk/view';
 import { WorkerScreen } from './kiosk/WorkerScreen';
+import { KioskCutoffNotice } from './kiosk/CutoffNotice';
 import './kiosk/tokens.css';
 
 // The device token is the only value this tablet keeps in browser storage.
@@ -322,6 +323,10 @@ function WorkerViews({ state, controller, now }: { state: WorkerState; controlle
   const device = config.device;
   const serverNow = sessionServerNow(state.session, config.serverClock, now);
   const focusSeq = model.screenSeq;
+  const cutoff = state.session.data.cutoff_notice;
+  const cutoffNotice = cutoff && controller.deviceToken ? (
+    <KioskCutoffNotice key={`${cutoff.notice_id}:${cutoff.stage}`} notice={cutoff} deviceToken={controller.deviceToken} sessionToken={state.session.token} />
+  ) : null;
   let view: ReactElement;
   switch (state.view) {
     case 'shiftCheck':
@@ -371,6 +376,7 @@ function WorkerViews({ state, controller, now }: { state: WorkerState; controlle
           onLeaving={controller.reportLeaving}
           onPage={controller.page}
           onExit={controller.exit}
+          cutoffNotice={cutoffNotice}
         />
       );
   }
