@@ -474,6 +474,12 @@ test.describe('Organization package journeys (J5)', () => {
     expect(result.cornerHit).toBe(true);
     expect(result.headerHit).toBe('THEAD');
     expect(result.columnHit).toBe(true);
+    // Each company name is a 44px tap target, in a pinned column wide enough that names don't wrap letter by letter.
+    const link = (await table.getByRole('link', { name: 'Example Client 01' }).boundingBox())!;
+    const column = (await table.locator('tbody th[scope="row"]').first().boundingBox())!;
+    console.log(`Managed companies at 390px: link ${link.height}px tall, company column ${column.width}px wide`);
+    expect(link.height).toBeGreaterThanOrEqual(44);
+    expect(column.width).toBeGreaterThanOrEqual(140);
     await expectNoHorizontalOverflow(page);
   });
 

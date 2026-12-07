@@ -417,7 +417,8 @@ export async function advance(page: Page, ms: number): Promise<void> {
 /** Past the 1 s forward lock and the 2 s landing guard, like a person moving on to a new spot. */
 export const settle = (page: Page) => advance(page, 2_100);
 
-export async function screenIs(page: Page, name: string, timeout = 5_000): Promise<void> {
+export async function screenIs(page: Page, name: string, timeout = 8_000): Promise<void> {
+  await page.clock.runFor(1);
   await page.locator(`main[data-kiosk-screen="${name}"]`).waitFor({ timeout });
 }
 

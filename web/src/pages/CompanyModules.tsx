@@ -342,7 +342,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                   </fieldset>
                 </form>}
                 {item.history.length > 0 && <details className="text-sm text-neutral-700">
-                  <summary className="min-h-9 cursor-pointer py-2 font-medium">Change history</summary>
+                  <summary className="min-h-11 cursor-pointer py-2.5 font-medium sm:min-h-9 sm:py-2">Change history</summary>
                   <ol className="space-y-2 pl-4">
                     {item.history.map(change => <li key={`${change.id}-${change.on}`} className="break-words">
                       <strong>{change.on ? 'On' : 'Off'}</strong> · {displayTime(change.at)}{change.by && ` · ${change.by}`}

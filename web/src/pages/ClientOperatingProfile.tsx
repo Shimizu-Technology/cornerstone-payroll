@@ -150,7 +150,7 @@ function FirmDefaultsCard({ id, layered, companyId, canAdopt, onAdopt }: {
   const sources = [...new Set(layered.settings.filter((setting) => !setting.explicit_override).map(provenanceLabel))];
   const sourceText = sources.length ? sources.join(', ') : 'the layers above this client';
   return (
-    <Card id={id} className="scroll-mt-24">
+    <Card id={id} className="scroll-mt-24 lg:scroll-mt-44">
       <CardHeader><CardTitle>Firm defaults</CardTitle></CardHeader>
       <CardContent className="space-y-3 text-sm text-neutral-700">
         {layered.legacy_pinned ? (
@@ -215,7 +215,7 @@ function PrimaryHoursSourceForm({ id, sources, editable, companyId, onSaved }: {
     }
   }
 
-  return <Card id={id} className="scroll-mt-24">
+  return <Card id={id} className="scroll-mt-24 lg:scroll-mt-44">
     <CardHeader><CardTitle>Hours sources</CardTitle></CardHeader>
     <CardContent className="grid gap-5 sm:grid-cols-2">
       <form className="space-y-3" onSubmit={save}>
@@ -622,7 +622,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
           <fieldset disabled={saving} className="min-w-0 space-y-5">
             {sections.map(({ id, fields }) => (
               <Fragment key={id}>
-                <Card id={`profile-section-${id}`} className="scroll-mt-24">
+                <Card id={`profile-section-${id}`} className="scroll-mt-24 lg:scroll-mt-44">
                   <CardHeader><CardTitle>{sectionLabels[id] ?? settingLabel(id)}</CardTitle></CardHeader>
                   <CardContent className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
                     {fields.map((field) => (
@@ -691,12 +691,12 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
           </fieldset>
         </form>
         {auth && showModules && (
-          <div id="profile-modules" className="scroll-mt-24">
+          <div id="profile-modules" className="scroll-mt-24 lg:scroll-mt-44">
             <CompanyModules companyId={companyId} canManage={auth.isAdmin && auth.hasCapability('manage_organization')} />
           </div>
         )}
         {profile.history.length > 0 && (
-          <Card id="profile-version-history" className="scroll-mt-24">
+          <Card id="profile-version-history" className="scroll-mt-24 lg:scroll-mt-44">
             <CardHeader><CardTitle>Version history</CardTitle></CardHeader>
             <CardContent>
               <ol className="divide-y divide-neutral-200">
