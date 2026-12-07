@@ -2,8 +2,8 @@
 
 # SSA Pub 42-007, tax year 2026, v4 (11/12/2026). Positions are one-based.
 # Tax year 2027 reuses the TY2026 v4 layout unchanged: SSA has not published a TY2027 edition
-# (see LAYOUT_SOURCES). The year-specific limits (Social Security wage base and maximum tax) come
-# from the year-keyed wage-base table, never from a constant in this class.
+# (see LAYOUT_SOURCES). The year-specific limits (Social Security wage base and maximum tax) are the
+# published SSA values from the frozen year-keyed table, never an editable AnnualTaxConfig row.
 # Wages come exclusively from W2GuAggregator. This class formats and verifies.
 class Efw2W2GuGenerator
   include Efw2Formatting
@@ -44,6 +44,44 @@ class Efw2W2GuGenerator
   SS_EMPLOYEE_RATE_PER_MILLE = 62
 
   attr_reader :report
+
+  # The published SSA Social Security wage base for a supported year, in cents. This is the frozen
+  # W2GuAggregator table, deliberately not AnnualTaxConfig: an admin-edited row must never loosen or
+  # tighten what the e-file validation accepts.
+  def self.published_wage_base_cents(year)
+    (W2GuAggregator::SS_WAGE_BASE_BY_YEAR.fetch(year.to_i).to_d * 100).round.to_i
+  end
+
+  # Employee Social Security tax maximum for a wage base: 6.2%, rounded half up to the cent like `cents`.
+  def self.ss_tax_max_cents_for(wage_base_cents)
+    (BigDecimal(wage_base_cents) * SS_EMPLOYEE_RATE_PER_MILLE / 1000).round.to_i
+  end
+
+  # A stored AnnualTaxConfig base that differs from the published value, as an employer readiness problem.
+  # It never changes what this generator validates (the published value always applies), so it is reported
+  # by the year-end checklist rather than blocking a valid file. Payroll caps wages at the stored value,
+  # so a difference also means the year's Social Security wages need review.
+  def self.stored_wage_base_problem(year)
+    return unless supported_year?(year)
+
+    stored = stored_wage_base(year.to_i)
+    return if stored.nil? || (stored.to_d * 100).round.to_i == published_wage_base_cents(year)
+
+    format_dollars = ->(cents) { ActiveSupport::NumberHelper.number_to_currency(BigDecimal(cents) / 100) }
+    { scope: :employer, employee_id: nil, code: :ss_wage_base_config_mismatch,
+      message: "The stored #{year} Social Security wage base #{format_dollars.call((stored.to_d * 100).round.to_i)} differs from the published SSA value " \
+               "#{format_dollars.call(published_wage_base_cents(year))}; correct the tax configuration and review the year's Social Security wages before filing" }
+  end
+
+  # The year-end clients list builds a checklist per client, so a GET request reads the global config row once.
+  # Outside a request there is no cache, and every call reads the current row.
+  def self.stored_wage_base(year)
+    cache = Current.w2_duplicate_paycheck_cache
+    key = [ :stored_ss_wage_base, year ]
+    return cache[key] if cache&.key?(key)
+
+    AnnualTaxConfig.for_year(year)&.ss_wage_base.tap { |value| cache[key] = value if cache }
+  end
 
   def self.supported_year?(year)
     SUPPORTED_YEARS.include?(year.to_i)
@@ -283,16 +321,14 @@ class Efw2W2GuGenerator
 
   private
 
-  # The year's Social Security wage base in cents, from the year-keyed table the aggregator also uses.
-  # nil for an unsupported year, which already carries its own blocking problem.
+  # The published Social Security wage base in cents for this year; nil for an unsupported year,
+  # which already carries its own blocking problem.
   def wage_base_cents
-    return unless self.class.supported_year?(@year)
-
-    @wage_base_cents ||= cents(W2GuAggregator.ss_wage_base_for(@year))
+    self.class.published_wage_base_cents(@year) if self.class.supported_year?(@year)
   end
 
   def ss_tax_max_cents
-    wage_base_cents * SS_EMPLOYEE_RATE_PER_MILLE / 1000
+    self.class.ss_tax_max_cents_for(wage_base_cents)
   end
 
   def cutover_overlap_problems

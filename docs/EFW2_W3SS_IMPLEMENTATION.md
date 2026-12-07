@@ -41,11 +41,17 @@ No SSA/GuamTax upload occurs in this change. AccuWage and GuamTax acceptance rem
 
 SSA had not published a TY2027 edition of Publication 42-007 when this was written (December 2026; the newest edition is TY2026 Version 4 above, and ssa.gov refused automated fetches, so no TY2027 draft could be read). The generator therefore writes 2027 files with the TY2026 Version 4 layout unchanged: every position in the table above, including TP 232–242 / TT 243–253 on RO, TP 310–324 / TT 325–339 on RU and the two Box 14b codes at RW 490–495. `Efw2W2GuGenerator::LAYOUT_SOURCES` records this, and `provisional_layout?(2027)` is true.
 
-What differs by year is only the Social Security limit, taken from the year-keyed table (`W2GuAggregator.ss_wage_base_for`: the year's `AnnualTaxConfig`, else `SS_WAGE_BASE_BY_YEAR`) rather than a constant. 2026: wage base $184,500, employee tax maximum $11,439.00. 2027: wage base $192,300, maximum $11,922.60 (6.2% of the base).
+What differs by year is only the Social Security limit. The e-file checks use the published SSA values from the frozen `W2GuAggregator::SS_WAGE_BASE_BY_YEAR` table, never an admin-editable `AnnualTaxConfig` row (that row keeps driving payroll and the aggregator, unchanged). 2026: wage base $184,500, employee tax maximum $11,439.00. 2027: wage base $192,300, maximum $11,922.60 (6.2% of the base, rounded half up to the cent by `ss_tax_max_cents_for`). If a stored `AnnualTaxConfig` base for a supported year differs from the published value, the year-end checklist shows an employer e-file issue naming both values (`Efw2W2GuGenerator.stored_wage_base_problem`); it does not change what the generator accepts.
 
 TP and TT amounts and the Box 14b codes come from the aggregator, which reads reviewed `year_end_box12_classifications` and the employee tipped-occupation records for any year from 2026.
 
-Before the January 2028 filing, when SSA publishes the TY2027 edition: read its "what's new" list, diff every RA/RE/RW/RO/RT/RU/RF position against this table, update the generator and the golden files in `spec/fixtures/efw2_2027_aggregated_golden.txt`, then set `provisional_layout?` false for 2027 and open the download endpoints (`reports_controller#download_wage_filing_file`, `YearEnd::Checklist#efile_preflight?`, `YearEnd::ClientsOverview`) to 2027. Those three still require `year == 2026`, so no 2027 file can be downloaded from the product yet.
+Before the January 2028 filing, when SSA publishes the TY2027 edition: read its "what's new" list, diff every RA/RE/RW/RO/RT/RU/RF position against this table, update the generator and the golden files in `spec/fixtures/efw2_2027_aggregated_golden.txt`, then set `provisional_layout?` false for 2027 and open every 2026-only gate below to 2027. All of them are still closed, so no 2027 file can be downloaded from the product yet.
+
+- `reports_controller#download_wage_filing_file` (`year == 2026`; serves both `w2_gu_efw2` and `w3ss_pdf`).
+- `W3ssPdfGenerator#initialize` (`year == 2026` and the 2026 `lib/assets/fw3ss.pdf` template: add the TY2027 IRS W-3SS template before opening the download).
+- `YearEnd::Checklist#efile_preflight?` and `YearEnd::Checklist#wage_filing_documents` (its own `year == 2026` check, next to the shared `W2GuOfficialCopies.supported_tax_year?` check in `w2_copy_documents`, which is 2026-only as well).
+- `YearEnd::ClientsOverview` (`year == 2026` for the sign-off and e-file check fields).
+- `YearEndEfileCheckJob#perform` (`return unless year == 2026`). Open it together with `ClientsOverview`, or 2027 clients stay stuck at `efile_check_pending`.
 
 
 ## Year-end integration after #502

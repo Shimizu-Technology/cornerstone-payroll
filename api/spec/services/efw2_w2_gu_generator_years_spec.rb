@@ -126,7 +126,12 @@ RSpec.describe Efw2W2GuGenerator, "tax years" do
       goldens = %w[2026 2027].map { |y| Rails.root.join("spec/fixtures/efw2_#{y}_aggregated_golden.txt").read.lines(chomp: true) }
       diff = goldens.transpose.each_with_index.reject { |(a, b), _| a == b }
       expect(diff.map { |_, index| index }).to eq([ 1 ])
-      expect(diff.first.first.map { |record| record[2, 4] }).to eq(%w[2026 2027])
+      re2026, re2027 = diff.first.first
+      expect([ re2026[2, 4], re2027[2, 4] ]).to eq(%w[2026 2027])
+      # Everything else in the RE record (the RE identifier and bytes 7-512) is identical.
+      expect(re2026[0, 2]).to eq(re2027[0, 2])
+      expect(re2026[6..]).to eq(re2027[6..])
+      expect(re2026[6..].bytesize).to eq(506)
     end
   end
 
@@ -140,10 +145,11 @@ RSpec.describe Efw2W2GuGenerator, "tax years" do
       described_class.new(company: company, year: year, submitter: submitter, report: report).structured_problems
     end
 
-    it "reads the wage base and maximum tax for each year from the year-keyed table" do
-      expect(W2GuAggregator.ss_wage_base_for(2026)).to eq(184_500)
-      expect(W2GuAggregator.ss_wage_base_for(2027)).to eq(192_300)
-      expect { W2GuAggregator.ss_wage_base_for(2099) }.to raise_error(W2GuAggregator::MissingWageBase)
+    it "uses the published SSA wage base and maximum tax for each supported year" do
+      expect(described_class.published_wage_base_cents(2026)).to eq(18_450_000)
+      expect(described_class.published_wage_base_cents(2027)).to eq(19_230_000)
+      expect(described_class.ss_tax_max_cents_for(18_450_000)).to eq(1_143_900) # $11,439.00
+      expect(described_class.ss_tax_max_cents_for(19_230_000)).to eq(1_192_260) # $11,922.60
     end
 
     it "accepts wages up to the 2027 base and blocks one cent over, with the 2027 maximum tax" do
@@ -179,6 +185,55 @@ RSpec.describe Efw2W2GuGenerator, "tax years" do
       expect(problems_for(2026).pluck(:code)).to include(:ss_wage_base_exceeded, :ss_tax_max_exceeded)
     end
 
+    it "rounds the maximum tax half up, never truncating, for a wage base that is not a $5 multiple" do
+      # 6.2% of $192,303 is $11,922.786, which rounds to $11,922.79 (truncation would give $11,922.78).
+      expect(described_class.ss_tax_max_cents_for(19_230_300)).to eq(1_192_279)
+      expect(described_class.ss_tax_max_cents_for(19_230_001)).to eq(1_192_260) # 1192260.062 rounds down
+      expect(described_class.ss_tax_max_cents_for(19_230_009)).to eq(1_192_261) # 1192260.558 rounds up
+    end
+
+    describe "with a stored AnnualTaxConfig base that differs from the published value" do
+      def store_wage_base(year, amount)
+        config = AnnualTaxConfig.find_by(tax_year: year) || create(:annual_tax_config, tax_year: year)
+        config.update_columns(ss_wage_base: amount)
+        config
+      end
+
+      it "does not loosen the 2026 checks when the stored base is higher" do
+        store_wage_base(2026, 200_000)
+        row[:box3_social_security_wages] = 190_000
+        row[:box4_social_security_tax_withheld] = 11_780
+
+        expect(problems_for(2026)).to include(
+          hash_including(code: :ss_wage_base_exceeded, message: /exceed 2026 wage base/),
+          hash_including(code: :ss_tax_max_exceeded, message: /exceeds \$11,439\.00/)
+        )
+        expect { described_class.new(company: company, year: 2026, submitter: submitter, report: report).generate }
+          .to raise_error(described_class::InvalidFile, /wage base/)
+      end
+
+      it "does not reject a valid file when the stored base is lower" do
+        [ 2026, 2027 ].each do |year|
+          store_wage_base(year, 150_000)
+          row[:box3_social_security_wages] = year == 2026 ? 184_500 : 192_300
+          row[:box4_social_security_tax_withheld] = year == 2026 ? 11_439 : 11_922.60
+
+          expect(problems_for(year)).to be_empty
+        end
+      end
+
+      it "reports the difference as an employer readiness problem and nothing when the stored value matches" do
+        store_wage_base(2026, 200_000)
+        problem = described_class.stored_wage_base_problem(2026)
+        expect(problem).to include(scope: :employer, employee_id: nil, code: :ss_wage_base_config_mismatch)
+        expect(problem[:message]).to include("$200,000.00", "$184,500.00")
+
+        store_wage_base(2026, 184_500)
+        expect(described_class.stored_wage_base_problem(2026)).to be_nil
+        expect(described_class.stored_wage_base_problem(2025)).to be_nil
+      end
+    end
+
     it "blocks years the layout does not cover" do
       [ 2025, 2028 ].each do |year|
         expect(problems_for(year)).to include(hash_including(code: :year_unsupported, message: "Only tax years 2026 and 2027 are supported by this EFW2 layout"))
@@ -190,6 +245,51 @@ RSpec.describe Efw2W2GuGenerator, "tax years" do
       expect(described_class.provisional_layout?(2027)).to be(true)
       expect(described_class::LAYOUT_SOURCES.fetch(2026)).to include("Version 4")
       expect(described_class::LAYOUT_SOURCES.fetch(2027)).to include("not yet published")
+    end
+  end
+
+  describe "cutover overlap blockers for tax year 2027" do
+    let(:row) do
+      described_class::BOXES.zip([ 300_000, 4000, 100_000, 6200, 300_000, 4350, 0 ]).to_h.merge(employee_id: employee.id, box12: [])
+    end
+    let(:report) { { meta: { year: 2027 }, employees: [ row ], totals: row.slice(*described_class::BOXES) } }
+    let(:generator) { described_class.new(company: company, year: 2027, submitter: submitter, report: report) }
+
+    def decide_prior_provider(year, through)
+      create(:payroll_filing_responsibility, :annual, company: company, tax_year: year, prior_provider_through: through)
+    end
+
+    it "blocks a 2027 paycheck on or before the prior provider's through date" do
+      commit_paycheck(2027, gross_pay: 1000, withholding_tax: 0, fit_taxable_wages: 1000, social_security_taxable_wages: 1000,
+        social_security_taxable_tips: 0, medicare_taxable_wages: 1000, social_security_tax: 62, medicare_tax: 14.5)
+      decide_prior_provider(2027, Date.new(2027, 9, 30))
+
+      expect(generator.structured_problems).to include(
+        hash_including(scope: :employer, code: :prior_provider_overlap_unresolved, message: /on or before 2027-09-30/)
+      )
+      expect { generator.generate }.to raise_error(described_class::InvalidFile, /prior provider's filing period/)
+    end
+
+    it "does not block when the 2027 paycheck is after the through date" do
+      commit_paycheck(2027, gross_pay: 1000, withholding_tax: 0, fit_taxable_wages: 1000, social_security_taxable_wages: 1000,
+        social_security_taxable_tips: 0, medicare_taxable_wages: 1000, social_security_tax: 62, medicare_tax: 14.5)
+      decide_prior_provider(2027, Date.new(2027, 3, 31))
+
+      expect(generator.structured_problems.pluck(:code)).not_to include(:prior_provider_overlap_unresolved)
+    end
+
+    it "blocks on an unresolved 2027 bridge overlap and queries it for the report year" do
+      item = commit_paycheck(2027, gross_pay: 1000, withholding_tax: 0, fit_taxable_wages: 1000, social_security_taxable_wages: 1000,
+        social_security_taxable_tips: 0, medicare_taxable_wages: 1000, social_security_tax: 62, medicare_tax: 14.5)
+      overlap = instance_double(PayrollBridgeOverlap::Overlap, payroll_item: item)
+      bridge = instance_double(PayrollBridgeOverlap, w2_blocking: [ overlap ])
+      allow(PayrollBridgeOverlap).to receive(:new).and_return(bridge)
+
+      expect(generator.structured_problems).to include(
+        hash_including(scope: :employee, employee_id: employee.id, code: :cutover_overlap_unresolved, message: /overlaps an imported historical balance cutover/)
+      )
+      expect { generator.generate }.to raise_error(described_class::InvalidFile, /resolve the cutover overlap/)
+      expect(PayrollBridgeOverlap).to have_received(:new).with(company_id: company.id, year: 2027).at_least(:once)
     end
   end
 end
