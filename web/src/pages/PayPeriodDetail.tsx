@@ -1,5 +1,6 @@
 import { PayRunWageWarnings } from './pay-periods/pay-run/PayRunWageWarnings';
 import { PayrollCommitReceiptCard } from '@/components/payroll/PayrollCommitReceiptCard';
+import { PayRunCloseoutChecklist } from '@/components/payroll/PayRunCloseoutChecklist';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { PayrollOverrideActions } from './pay-periods/pay-run/PayrollOverrideActions';
 import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
@@ -176,6 +177,11 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
             correctionStatus={payPeriod.correction_status}
             voidedAt={payPeriod.voided_at}
           />
+        )}
+        {/* Committed runs, and runs reopened or voided after a commit, keep their close-out items (open ones cancelled). */}
+        {companyId && (payPeriod.status === 'committed' || payPeriod.correction_status === 'voided' || payPeriod.lifecycle?.committed) && (
+          <PayRunCloseoutChecklist key={`${payPeriod.id}:${payPeriod.status}:${payPeriod.correction_status ?? ''}`} companyId={companyId}
+            payPeriodId={payPeriod.id} voided={payPeriod.correction_status === 'voided'} />
         )}
         {payPeriod.status === 'committed' && <p className="text-sm text-neutral-700">Check preparation, tax checks, payment holds and manual reconciliation: <Link className="font-semibold text-primary-700 underline" to={route('checks')}>Checks &amp; payments</Link></p>}
         {payPeriod.status !== 'draft' && <p className="text-sm text-neutral-700">Payroll reports, final record, sign-off and liabilities: <Link className="font-semibold text-primary-700 underline" to={route('reports')}>Reports</Link></p>}

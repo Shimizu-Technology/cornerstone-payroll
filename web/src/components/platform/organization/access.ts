@@ -22,6 +22,10 @@ export interface OrganizationAccess {
   canReadSwitches: boolean;
   /** ...and turn them on and off, unless something locks organization changes. */
   canManageSwitches: boolean;
+  /** Firm configuration and close-out checklist defaults: organization admins and platform admins read them... */
+  canReadFirmDefaults: boolean;
+  /** ...and change them, unless something locks organization changes. */
+  canManageFirmDefaults: boolean;
 }
 
 export interface OrganizationPanelProps {
@@ -38,5 +42,8 @@ export function organizationAccess({
     // A support view is refused by the switches API, so don't ask it.
     canReadSwitches: switchRole && lock?.kind !== 'view_as',
     canManageSwitches: switchRole && !lock,
+    // The same people as the switches (manage_organization_modules); support views are refused.
+    canReadFirmDefaults: switchRole && lock?.kind !== 'view_as',
+    canManageFirmDefaults: switchRole && !lock,
   };
 }

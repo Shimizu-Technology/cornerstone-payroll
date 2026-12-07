@@ -123,6 +123,20 @@ export function organizationPackagePath(tab?: string): string {
   return tab ? `${ORGANIZATION_PACKAGE_PATH}?${new URLSearchParams({ tab })}` : ORGANIZATION_PACKAGE_PATH;
 }
 
+/** The Organization Package tabs other screens link straight to. */
+export const FIRM_DEFAULTS_TAB = 'firm-defaults';
+export const FIRM_CHECKLISTS_TAB = 'checklists';
+
+/** How this client runs (Company Operating Profile). */
+export function companyOperatingProfilePath(companyId: number): string {
+  return `${companyPath(companyId)}/operating-profile`;
+}
+
+/** The client's close-out checklist: inherited firm items, its changes to them, and its own items. */
+export function companyCloseoutChecklistPath(companyId: number): string {
+  return `${companyPath(companyId)}/closeout-checklist`;
+}
+
 /** The Modules card on How this client runs, where switches are turned on and off. */
 export function companyModulesPath(companyId: number): string {
   return `${companyPath(companyId)}/operating-profile#company-modules`;

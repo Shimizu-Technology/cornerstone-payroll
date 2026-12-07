@@ -7601,6 +7601,9 @@ const STAFF_DRAFT_STORAGE_PREFIXES = [
   'shared-pay-field-draft:',
   'company-package-draft:',
   'organization-package-draft:',
+  'firm-defaults-draft:',
+  'firm-checklist-draft:',
+  'company-checklist-draft:',
 ] as const;
 
 // Auth

@@ -1,0 +1,132 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { closeoutChecklistsApi, type CompanyChecklist, type CompanyChecklistItem } from '@/services/closeout-checklists';
+import { CompanyCloseoutChecklist } from './CompanyCloseoutChecklist';
+
+vi.mock('@/services/closeout-checklists', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/services/closeout-checklists')>(),
+  closeoutChecklistsApi: { getCompany: vi.fn(), updateCompany: vi.fn() },
+}));
+vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
+const actor = vi.hoisted(() => ({ canConfigure: true, viewAs: false, orgAdmin: true, companyLoading: false }));
+vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => actor.canConfigure }));
+vi.mock('@/hooks/useEntitlements', () => ({ useEntitlements: () => ({ viewAs: actor.viewAs }) }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
+  user: { id: 2 }, hasCapability: (capability: string) => capability !== 'manage_organization_modules' || actor.orgAdmin,
+}) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
+  loading: actor.companyLoading, activeCompanyId: 7, activeCompany: { id: 7, name: 'Example Client', organization_id: 1 },
+}) }));
+
+const eftps = { item_key: 'confirm_eftps_deposit', label: 'Confirm EFTPS deposit', category: 'tax_remittance' as const, default_enabled: true, auto_check_signal: 'eftps_recorded' as const, proof_required: true };
+const summary = { item_key: 'send_client_summary', label: 'Send client summary', category: 'client_communication' as const, default_enabled: true, auto_check_signal: 'none' as const, proof_required: false };
+const firmItem = (template: typeof eftps | typeof summary, position: number, overrides: Partial<CompanyChecklistItem> = {}): CompanyChecklistItem => ({
+  item_key: template.item_key, source: 'firm_default', label: template.label, category: template.category, enabled: template.default_enabled,
+  auto_check_signal: template.auto_check_signal, proof_required: template.proof_required, due_offset_days_from_payday: null, default_assignee_id: null,
+  default_assignee: null, position, override_id: null, firm_template: template, ...overrides,
+});
+const checklist = (items: CompanyChecklistItem[]): CompanyChecklist => ({
+  company_id: 7, company_name: 'Example Client', organization_id: 1, generation: { active: true }, items, firm_templates: [eftps, summary], core_steps: [],
+  catalog: { auto_check_signals: ['none', 'eftps_recorded', 'guam_withholding_recorded'], categories: ['tax_remittance', 'benefits_remittance', 'client_communication', 'other'], due_offset_range: [-7, 14], company_item_key_prefix: 'company_' },
+});
+
+function open() {
+  return render(
+    <MemoryRouter initialEntries={['/companies/7/closeout-checklist']}>
+      <Routes><Route path="/companies/:companyId/closeout-checklist" element={<CompanyCloseoutChecklist />} /></Routes>
+    </MemoryRouter>,
+  );
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  window.sessionStorage.clear();
+  Object.assign(actor, { canConfigure: true, viewAs: false, orgAdmin: true, companyLoading: false });
+  vi.mocked(closeoutChecklistsApi.getCompany).mockResolvedValue(checklist([firmItem(eftps, 0), firmItem(summary, 1)]));
+});
+afterEach(cleanup);
+
+// Typing-heavy journeys; leave room on a busy CI runner.
+describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
+  it('shows inherited firm items as Firm default and links back to the firm defaults', async () => {
+    open();
+    const table = await screen.findByRole('table');
+    expect(within(within(table).getByRole('row', { name: /Confirm EFTPS deposit/ })).getByText('Firm default')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Firm close-out checklist defaults' }).getAttribute('href')).toBe('/settings/organization-package?tab=checklists');
+    expect(screen.getByRole('link', { name: 'How this client runs' }).getAttribute('href')).toBe('/companies/7/operating-profile');
+    expect(closeoutChecklistsApi.getCompany).toHaveBeenCalledWith(7, expect.any(AbortSignal));
+  });
+
+  it('turns off a firm item as a company override and adds a client item without shadowing firm items', async () => {
+    vi.mocked(closeoutChecklistsApi.updateCompany).mockResolvedValue(checklist([
+      firmItem(eftps, 0), firmItem(summary, 1, { source: 'firm_override', enabled: false, override_id: 3 }),
+    ]));
+    open();
+    const user = userEvent.setup();
+    const table = await screen.findByRole('table');
+    await user.click(within(table).getByRole('checkbox', { name: 'Include Send client summary on pay runs' }));
+    expect(within(within(table).getByRole('row', { name: /Send client summary/ })).getByText('Company override')).toBeTruthy();
+    const add = screen.getByRole('group', { name: 'Add a client item' });
+    await user.type(within(add).getByLabelText('Item name'), '401(k) remittance');
+    await user.click(within(add).getByRole('button', { name: 'Add item' }));
+    expect(within(screen.getByRole('table')).getByText('Client item')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Save checklist' }));
+
+    // The untouched firm item is left out, so it keeps inheriting (and a firm item added later can't collide with company_ keys).
+    expect(closeoutChecklistsApi.updateCompany).toHaveBeenCalledWith(7, [
+      { item_key: 'send_client_summary', enabled: false, label: null, category: null, auto_check_signal: null, proof_required: null, due_offset_days_from_payday: null, default_assignee_id: null },
+      { item_key: 'company_401_k_remittance', enabled: true, label: '401(k) remittance', category: 'benefits_remittance', auto_check_signal: 'none', proof_required: false, due_offset_days_from_payday: null, default_assignee_id: null, position: 0 },
+    ]);
+    expect(await screen.findByText(/Close-out checklist saved/)).toBeTruthy();
+  });
+
+  it('puts a customized firm item back on the firm default', async () => {
+    vi.mocked(closeoutChecklistsApi.getCompany).mockResolvedValue(checklist([
+      firmItem(eftps, 0, { source: 'firm_override', label: 'Confirm EFTPS and file receipt', override_id: 4, due_offset_days_from_payday: 2 }), firmItem(summary, 1),
+    ]));
+    vi.mocked(closeoutChecklistsApi.updateCompany).mockResolvedValue(checklist([firmItem(eftps, 0), firmItem(summary, 1)]));
+    open();
+    const user = userEvent.setup();
+    const row = within(await screen.findByRole('table')).getByRole('row', { name: /Confirm EFTPS and file receipt/ });
+    expect(within(row).getByText('Company override')).toBeTruthy();
+    expect(within(row).getByText('Firm name: Confirm EFTPS deposit')).toBeTruthy();
+    await user.click(within(row).getByRole('button', { name: 'Use firm default' }));
+    await user.click(screen.getByRole('button', { name: 'Save checklist' }));
+    expect(closeoutChecklistsApi.updateCompany).toHaveBeenCalledWith(7, []);
+  });
+
+  it('keeps a firm override’s other fields while changing only what differs from the firm', async () => {
+    vi.mocked(closeoutChecklistsApi.updateCompany).mockResolvedValue(checklist([firmItem(eftps, 0), firmItem(summary, 1)]));
+    open();
+    const user = userEvent.setup();
+    const table = await screen.findByRole('table');
+    await user.click(within(table).getByRole('checkbox', { name: 'Proof required for Confirm EFTPS deposit' }));
+    await user.click(screen.getByRole('button', { name: 'Save checklist' }));
+    expect(vi.mocked(closeoutChecklistsApi.updateCompany).mock.calls[0][1]).toEqual([
+      { item_key: 'confirm_eftps_deposit', enabled: true, label: null, category: null, auto_check_signal: null, proof_required: false, due_offset_days_from_payday: null, default_assignee_id: null },
+    ]);
+  });
+
+  it('is read only in a support view and for staff without client configuration', async () => {
+    actor.viewAs = true;
+    open();
+    expect(await screen.findByText('This is a support view, so the checklist is read only.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save checklist' })).toBeNull();
+    cleanup();
+    Object.assign(actor, { viewAs: false, canConfigure: false, orgAdmin: false });
+    open();
+    expect(await screen.findByText(/Changing it needs Client configuration access/)).toBeTruthy();
+    expect(screen.getByText('An organization admin manages the firm’s items.')).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+
+  it('waits for the client list before loading, so nothing flickers', () => {
+    actor.companyLoading = true;
+    open();
+    expect(screen.getByText('Loading close-out checklist')).toBeTruthy();
+    expect(closeoutChecklistsApi.getCompany).not.toHaveBeenCalled();
+  });
+});
