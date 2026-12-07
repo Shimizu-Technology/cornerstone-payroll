@@ -1,5 +1,7 @@
 import { useAuth } from '@/contexts/AuthContext';
-import { isStaffEntitlements, type AuthEntitlements, type StaffAuthEntitlements } from '@/services/platform-entitlements';
+import {
+  isStaffEntitlements, type AuthEntitlements, type LimitedAuthEntitlements, type StaffAuthEntitlements,
+} from '@/services/platform-entitlements';
 import { supportToken } from '@/support/grant';
 
 export interface EntitlementAccess {
@@ -9,27 +11,33 @@ export interface EntitlementAccess {
   staff: StaffAuthEntitlements | null;
   /** A support view (View-As): the summary describes the viewed user and every write is refused. */
   viewAs: boolean;
-  /** Whether the summary's company is this one. /auth/me answers for the company selected when it loaded. */
+  /** Whether the staff summary's company is this one. /auth/me answers for the selected company. */
   describesCompany: (companyId: number | null | undefined) => boolean;
   /** False only when the server says a company module is enforced and not in the plan. */
   permitsCompanyModule: (moduleKey: string, companyId: number | null | undefined) => boolean;
-  /** False only when the server says an organization module is enforced and not entitled. */
-  permitsOrganizationModule: (moduleKey: string) => boolean;
+  /** False only when the server says this organization's module is enforced and not entitled. */
+  permitsOrganizationModule: (moduleKey: string, organizationId: number | null | undefined) => boolean;
+}
+
+function isLimitedEntitlements(value: AuthEntitlements | null | undefined): value is LimitedAuthEntitlements {
+  return Boolean(value && !isStaffEntitlements(value) && 'company_modules' in value);
 }
 
 /**
  * Entitlements from /auth/me for navigation and read-only summaries, with no
- * extra request. Unknown answers permit: the API enforces every module, so a
- * missing or stale summary only ever leaves a link visible, never hides one
+ * request on render (AuthContext refreshes the summary when the selected
+ * client changes). Unknown answers permit: the API enforces every module, so
+ * a missing or stale summary only ever leaves a link visible, never hides one
  * the user is entitled to.
  */
 export function useEntitlements(): EntitlementAccess {
   const { entitlements } = useAuth();
   const staff = isStaffEntitlements(entitlements) ? entitlements : null;
-  const summaryCompanyId = staff ? staff.company_id : null;
+  // Client logins: module keys for their selected company, nothing commercial.
+  const limited = isLimitedEntitlements(entitlements) ? entitlements : null;
 
   const describesCompany = (companyId: number | null | undefined) =>
-    Boolean(staff && companyId && summaryCompanyId === companyId);
+    Boolean(staff && companyId && staff.company_id === companyId);
 
   return {
     entitlements,
@@ -37,11 +45,16 @@ export function useEntitlements(): EntitlementAccess {
     viewAs: Boolean(supportToken),
     describesCompany,
     permitsCompanyModule: (moduleKey, companyId) => {
-      if (!staff || !describesCompany(companyId) || staff.enforcement_mode !== 'enforced') return true;
-      return (staff.company_modules ?? []).includes(moduleKey);
+      if (staff) {
+        if (!describesCompany(companyId) || staff.enforcement_mode !== 'enforced') return true;
+        return (staff.company_modules ?? []).includes(moduleKey);
+      }
+      if (!limited || !companyId || limited.enforcement_mode !== 'enforced' || !limited.company_modules) return true;
+      return limited.company_modules.includes(moduleKey);
     },
-    permitsOrganizationModule: (moduleKey) => {
-      if (!staff || staff.organization_enforcement_mode !== 'enforced') return true;
+    permitsOrganizationModule: (moduleKey, organizationId) => {
+      if (!staff || !organizationId || staff.organization_id !== organizationId) return true;
+      if (staff.organization_enforcement_mode !== 'enforced') return true;
       return staff.organization_modules.includes(moduleKey);
     },
   };

@@ -6,6 +6,9 @@ import type { CompanyEntitlement, EntitlementConflicts, PlanKey } from '../src/s
 // Fictional names only; no prices anywhere.
 const companyId = 1;
 const at = '2026-12-01T18:00:00Z';
+// Mid-morning on Dec 7 in Guam, so "today" and effective_on stay put whenever the suite runs.
+const guamNow = new Date('2026-12-07T10:00:00+10:00');
+const supportToken = 'p'.repeat(43);
 const profile = {
   as_of: '2026-12-07', client_name: 'Example Client', lock_version: 0,
   available_effective_dates: [], effective: { effective_on: '2026-12-07', options: {}, persisted: false },
@@ -53,6 +56,9 @@ const emptyConflicts: EntitlementConflicts = {
 };
 
 interface World {
+  /** Who /auth/me says is signed in; a client in a support view (View-As) when viewAs is set. */
+  role?: 'super_admin' | 'org_admin' | 'client';
+  viewAs?: boolean;
   entitlement: CompanyEntitlement;
   modules: CompanyModule[];
   /** Turned on behind the admin's back between preview and save (J3). */
@@ -113,13 +119,27 @@ async function mockApi(page: Page, world: World) {
     const path = new URL(request.url()).pathname;
     let body: unknown = { data: [], meta: { current_page: 1, total_pages: 1, total_count: 0 } };
     let status = 200;
-    if (path.endsWith('/auth/me')) {
-      const { entitlement } = world;
+    const role = world.role ?? 'super_admin';
+    if (path.endsWith('/auth/view_as')) {
+      body = { name: 'Example Client Manager', company_id: companyId, expires_at: new Date(guamNow.getTime() + 25 * 60_000).toISOString(), employee_url: null };
+    } else if (path.endsWith('/auth/me') && role === 'client') {
+      // A client (and a support view of one) gets module keys only: no plan, payer or limits.
       body = {
         user: {
-          id: 2, email: 'platform@example.test', name: 'Example Platform Admin', role: 'super_admin', organization_id: 1, company_id: companyId,
+          id: 3, email: 'client@example.test', name: 'Example Client Manager', role: 'client', client_access_level: 'manager',
+          organization_id: 1, company_id: companyId, company_name: 'Example Client', assigned_company_ids: [companyId],
+          capabilities: [], company_capabilities: {},
+        },
+        entitlements: { company_modules: world.entitlement.module_keys, enforcement_mode: world.entitlement.enforcement_mode },
+      };
+    } else if (path.endsWith('/auth/me')) {
+      const { entitlement } = world;
+      const platform = role === 'super_admin';
+      body = {
+        user: {
+          id: 2, email: 'staff@example.test', name: platform ? 'Example Platform Admin' : 'Example Org Admin', role, organization_id: 1, company_id: companyId,
           company_name: 'Example Client', assigned_company_ids: [companyId],
-          capabilities: ['payroll_operations', 'manage_organization', 'manage_client_administration', 'manage_client_configuration', 'manage_platform'],
+          capabilities: ['payroll_operations', 'manage_organization', 'manage_client_administration', 'manage_client_configuration', ...(platform ? ['manage_platform'] : [])],
           company_capabilities: { [companyId]: ['manage_client_configuration', 'manage_client_administration'] },
         },
         entitlements: {
@@ -142,11 +162,16 @@ async function mockApi(page: Page, world: World) {
     } else if (path.endsWith(`/admin/companies/${companyId}/entitlements`)) {
       if (request.method() === 'PATCH') {
         const input = request.postDataJSON() as Record<string, unknown>;
-        const plan = input.plan_key as PlanKey;
-        const proposed = { ...world.entitlement, legacy: false, version: (world.entitlement.version ?? 0) + 1, effective_on: '2026-12-07',
+        expect(request.headers()['x-company-id']).toBe(String(companyId));
+        expect(input.effective_on).toBe('2026-12-07');
+        // Like Updater#build_company_record: a field left out keeps its current value.
+        const current = world.entitlement;
+        const plan = (input.plan_key ?? current.plan_key ?? 'base') as PlanKey;
+        const proposed = { ...current, legacy: false, version: (current.version ?? 0) + 1, effective_on: '2026-12-07',
           plan_key: plan, plan_label: catalog.plans.plans.find((item) => item.key === plan)!.label,
-          addon_module_keys: input.addon_module_keys as string[], payer_type: input.payer_type as 'firm' | 'client',
-          enforcement_mode: input.enforcement_mode as 'advisory' | 'enforced', module_keys: planModules[plan] };
+          addon_module_keys: (input.addon_module_keys ?? current.addon_module_keys) as string[],
+          payer_type: (input.payer_type ?? current.payer_type ?? 'firm') as 'firm' | 'client',
+          enforcement_mode: (input.enforcement_mode ?? current.enforcement_mode) as 'advisory' | 'enforced', module_keys: planModules[plan] };
         if (input.dry_run) {
           const conflicts = conflictsFor(world, proposed.module_keys);
           body = { dry_run: true, can_apply: !conflicts.has_blocking_conflicts, requires_confirmation: conflicts.requires_confirmation,
@@ -167,9 +192,14 @@ async function mockApi(page: Page, world: World) {
           } else {
             world.entitlement = proposed;
             world.modules = world.modules.map((item) => item.on && !proposed.module_keys.includes(item.owning_module!)
-              ? { ...item, on: false, history: [{ id: item.latest_id!, on: false, at, by: 'Example Platform Admin', reason: 'plan_revoked' }, ...item.history] }
+              ? { ...item, on: false, history: [{ id: item.latest_id!, on: false, at: guamNow.toISOString(), by: 'Example Platform Admin', reason: `plan_revoked: ${input.reason}` }, ...item.history] }
               : item);
-            body = { ...proposed, conflicts, ...(conflicts.has_blocking_conflicts ? { cascade: { company_switches: conflicts.company_switches.length } } : {}) };
+            const cascade = {
+              revoked_organization_switch_ids: [], revoked_company_switch_ids: conflicts.confirmation_payload.company_switch_ids,
+              revoked_employee_app_activation_ids: [], updated_profile_ids: conflicts.confirmation_payload.client_portal_profile_ids,
+              cleared_tax_staff_shared_login_flag: false,
+            };
+            body = { ...proposed, conflicts, ...(conflicts.has_blocking_conflicts ? { cascade } : {}) };
           }
         }
       } else {
@@ -194,10 +224,16 @@ async function expectNoHorizontalOverflow(page: Page) {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(0);
 }
+async function expectNoPrices(page: Page) {
+  expect(await page.locator('body').innerText()).not.toMatch(/\$\s?\d|USD|per month|per seat/i);
+}
 const moduleRow = (page: Page, label: string) => page.locator('li').filter({ has: page.getByRole('heading', { name: label, exact: true }) });
 
 test.describe('Company package journeys', () => {
   test.use({ timezoneId: 'Pacific/Guam' });
+  test.beforeEach(async ({ page }) => {
+    await page.clock.setFixedTime(guamNow);
+  });
 
   test('J1: a legacy client reads as advisory and gets a plan assigned safely', async ({ page }) => {
     const world: World = { entitlement: companyEntitlement(null, 'advisory', null), modules: [hrModule('hr.checklists', 'Staff checklists')], writes: [] };
@@ -206,7 +242,7 @@ test.describe('Company package journeys', () => {
     await page.goto(`/companies/${companyId}/package`);
 
     await expect(page.getByRole('heading', { name: 'Company package', level: 1 })).toBeVisible();
-    await expect(page.getByText('Legacy · plan not assigned')).toBeVisible();
+    await expect(page.getByText('Legacy / plan not assigned (advisory)')).toBeVisible();
     await expect(page.getByText('Advisory', { exact: true })).toBeVisible();
     await expect(page.getByText(/doesn’t have a plan yet\. Nothing is limited/)).toBeVisible();
     await expect(page.getByRole('navigation').getByRole('link', { name: 'Company package' })).toBeVisible();
@@ -228,6 +264,7 @@ test.describe('Company package journeys', () => {
     await expect(page.getByText('Package saved. Nothing was turned on or off.')).toBeVisible();
     expect(world.writes).toEqual([{ plan_key: 'base', addon_module_keys: [], payer_type: 'firm', enforcement_mode: 'advisory', effective_on: '2026-12-07', reason: 'Assign the base plan' }]);
     await expect(page.getByRole('definition').getByText('Base', { exact: true })).toBeVisible();
+    await expect(page.getByRole('definition').getByText('Firm pays', { exact: true })).toBeVisible();
     await expect(page).not.toHaveURL(/tab=change/);
   });
 
@@ -278,7 +315,7 @@ test.describe('Company package journeys', () => {
     const world: World = {
       entitlement: companyEntitlement('portals_hr', 'enforced', 5),
       modules: [
-        hrModule('hr.checklists', 'Staff checklists', { on: true, latest_id: 41, history: [{ id: 41, on: true, at, by: 'Example Platform Admin' }] }),
+        hrModule('hr.checklists', 'Staff checklists', { on: true, latest_id: 41, history: [{ id: 41, on: true, at, by: 'Example Platform Admin', reason: 'Started onboarding checklists' }] }),
         hrModule('hr.policies', 'Policies'),
       ],
       driftOnSave: hrModule('hr.policies', 'Policies', { on: true, latest_id: 42, history: [{ id: 42, on: true, at, by: 'Another Admin' }] }),
@@ -319,7 +356,40 @@ test.describe('Company package journeys', () => {
     const checklists = moduleRow(page, 'Staff checklists');
     await expect(checklists.getByText('Not in plan', { exact: true })).toBeVisible();
     await checklists.getByText('Change history').click();
-    await expect(checklists.getByText('plan_revoked')).toBeVisible();
+    // Both entries: the earlier turn-on and the package change that turned it off, in plain English.
+    await expect(checklists.getByText('Started onboarding checklists')).toBeVisible();
+    await expect(checklists.getByText('Turned off by a package change: Client moved to payroll only')).toBeVisible();
+    await expect(checklists.getByText(/plan_revoked/)).toHaveCount(0);
+  });
+
+  test('an org admin reads the package (Client pays) without any way to change it', async ({ page }) => {
+    const world: World = { role: 'org_admin', entitlement: { ...companyEntitlement('portals_hr', 'enforced', 3), payer_type: 'client' }, modules: [], writes: [] };
+    await mockApi(page, world);
+    await page.goto(`/companies/${companyId}/package?tab=change`);
+    await expect(page.getByRole('definition').getByText('Client pays', { exact: true })).toBeVisible();
+    await expect(page.getByRole('definition').getByText('Portals & HR', { exact: true })).toBeVisible();
+    await expect(page.getByRole('tab')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Change package' })).toHaveCount(0);
+    await expect(page.getByText(/Only a platform administrator can change/)).toBeVisible();
+    expect(world.writes).toEqual([]);
+  });
+
+  test('a client login, and a support view (View-As) of one, never sees the package or commercial terms', async ({ page }) => {
+    const world: World = { role: 'client', entitlement: { ...companyEntitlement('base', 'enforced', 3), payer_type: 'client' }, modules: [], writes: [] };
+    await mockApi(page, world);
+    for (const viewAs of [false, true]) {
+      // The support handoff is read when the app loads, so start from a fresh document.
+      if (viewAs) await page.goto('about:blank');
+      await page.goto(viewAs ? `/app#support-view=${supportToken}` : '/app');
+      if (viewAs) await expect(page.getByRole('region', { name: 'View only' })).toContainText('Viewing as Example Client Manager');
+      await expect(page.getByText('Client portal', { exact: true }).first()).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Company package' })).toHaveCount(0);
+      await expect(page.getByText(/Firm pays|Client pays|Workforce Suite|Plan enforcement/)).toHaveCount(0);
+      // The route itself is staff only.
+      await page.goto(`/companies/${companyId}/package`);
+      await expect(page).not.toHaveURL(/\/package/);
+      await expect(page.getByRole('heading', { name: 'Company package' })).toHaveCount(0);
+    }
   });
 
   for (const width of [390, 1280]) {
@@ -333,15 +403,17 @@ test.describe('Company package journeys', () => {
       await page.setViewportSize({ width, height: 900 });
       await page.goto(`/companies/${companyId}/package`);
       await expect(page.getByText('Workforce Suite', { exact: true }).first()).toBeVisible();
+      await expect(page.getByRole('definition').getByText('Firm pays', { exact: true })).toBeVisible();
       await expectNoHorizontalOverflow(page);
+      await expectNoPrices(page);
       await page.getByRole('tab', { name: 'Change package' }).click();
       await expect(page.getByRole('radio', { name: /^Workforce Suite/ })).toBeChecked();
       await expectNoHorizontalOverflow(page);
+      await expectNoPrices(page);
       await page.goto(`/companies/${companyId}/operating-profile#company-modules`);
       await expect(moduleRow(page, 'Policies').getByText('Off · checks pending')).toBeVisible();
       await expectNoHorizontalOverflow(page);
-      const body = await page.locator('body').innerText();
-      expect(body).not.toMatch(/\$\s?\d|USD|per month|per seat/i);
+      await expectNoPrices(page);
     });
   }
 });

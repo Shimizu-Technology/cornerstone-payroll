@@ -1,6 +1,7 @@
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import HrOffboardingOptions from '@/components/employees/HrOffboardingOptions';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Link, useInRouterContext } from 'react-router';
 import { ArrowRight } from 'lucide-react';
 import { formatISO, parseISO, subDays } from 'date-fns';
 import { Alert } from '@/components/ui/alert';
@@ -40,6 +41,26 @@ function ModuleStatusBadge({ item, practiceCopy }: { item: CompanyModule; practi
   if (status === 'entitled_ready') return <Badge variant="info">Ready to turn on</Badge>;
   if (status === 'entitled_off_readiness_pending') return <Badge variant="warning">Off · checks pending</Badge>;
   return <Badge variant="default">Not in plan</Badge>;
+}
+
+/** A client-side link inside the app; a plain link where the card renders outside a router. */
+function AppLink({ to, className, children }: { to: string; className: string; children: ReactNode }) {
+  return useInRouterContext()
+    ? <Link to={to} className={className}>{children}</Link>
+    : <a href={to} className={className}>{children}</a>;
+}
+
+const PLAN_REVOKED = 'plan_revoked';
+/** The cascade records "plan_revoked: <reason>"; show it as a sentence. */
+function turnOffReason(reason: string): string {
+  if (!reason.startsWith(PLAN_REVOKED)) return reason;
+  const detail = reason.slice(PLAN_REVOKED.length).replace(/^[:\s-]+/, '').trim();
+  return detail ? `Turned off by a package change: ${detail}` : 'Turned off by a package change.';
+}
+
+/** Whose plan decides this switch: the client's, or the organization's (Firm Operations). */
+function planOwner(item: CompanyModule): string {
+  return item.enforcement_scope === 'organization' ? 'the organization’s plan' : 'this client’s plan';
 }
 
 /** Which module(s) would put this switch in the plan, in plain English. */
@@ -154,9 +175,9 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
     <Card id={MODULES_ANCHOR} ref={cardRef} className="scroll-mt-24">
       <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <CardTitle>Modules</CardTitle>
-        <a href={companyPackagePath(companyId)} className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-primary-700 underline-offset-4 hover:underline sm:min-h-0">
+        <AppLink to={companyPackagePath(companyId)} className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-primary-700 underline-offset-4 hover:underline sm:min-h-0">
           Company package <ArrowRight aria-hidden="true" className="h-4 w-4" />
-        </a>
+        </AppLink>
       </CardHeader>
       <CardContent className="space-y-3">
         {loadError && <div className="space-y-2">
@@ -185,7 +206,8 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
               const blocker = item.activation_blocker || (!item.parent_on && `Turn on ${item.parent_label} first.`);
               // Plan assignment is separate from readiness: a module outside an enforced plan can't turn on whatever its checks say.
               const notInPlan = !status.practice_copy && item.combined_status === 'not_in_plan';
-              const outsideAdvisoryPlan = !status.practice_copy && !item.on && item.advisory === true && item.entitled === false;
+              // Advisory: allowed now, but say so, whether it's off or already on.
+              const outsideAdvisoryPlan = !status.practice_copy && item.advisory === true && item.entitled === false;
               const children = status.modules.filter(child => child.on && child.parent_label === item.label);
               return <li key={item.key} className="min-w-0 space-y-2 py-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -206,25 +228,27 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                       Missed while on · {item.missed_task_sources} {missedTaskLabels[item.key]}
                     </p>}
                     {notInPlan && <p className="text-sm text-neutral-700">
-                      Not in this client’s plan, so it can’t be turned on. It needs {neededModules(item)}.{' '}
-                      <a href={companyPackagePath(companyId)} className="font-medium text-primary-700 underline">See company package</a>
+                      Not in {planOwner(item)}, so it can’t be turned on. It needs {neededModules(item)}.{' '}
+                      <AppLink to={companyPackagePath(companyId)} className="font-medium text-primary-700 underline">See company package</AppLink>
                     </p>}
                     {outsideAdvisoryPlan && <p className="text-sm text-neutral-600">
-                      Not in this client’s plan ({neededModules(item)}). It can still be turned on because the plan isn’t enforced yet.
+                      {item.on
+                        ? `Not in ${planOwner(item)} (${neededModules(item)}). It stays on because the plan isn’t enforced yet.`
+                        : `Not in ${planOwner(item)} (${neededModules(item)}). It can still be turned on because the plan isn’t enforced yet.`}
                     </p>}
                     {!status.practice_copy && !item.on && blocker && <p className="text-sm text-neutral-600">{blocker}</p>}
                     {!status.practice_copy && item.key === 'hr.policies' && (
                       <p className="text-sm">
-                        <a href={`/companies/${companyId}/policies`} className="font-medium text-primary-700 underline">
+                        <AppLink to={`/companies/${companyId}/policies`} className="font-medium text-primary-700 underline">
                           {item.on || item.history.length > 0 ? 'Open policies & compliance report' : 'Set up policies (not active yet)'}
-                        </a>
+                        </AppLink>
                       </p>
                     )}
                     {!status.practice_copy && item.key === 'hr.credentials' && (
                       <p className="text-sm">
-                        <a href={`/companies/${companyId}/credentials`} className="font-medium text-primary-700 underline">
+                        <AppLink to={`/companies/${companyId}/credentials`} className="font-medium text-primary-700 underline">
                           {item.on || item.history.length > 0 ? 'Open credential types & overview' : 'Set up credential types (not active yet)'}
-                        </a>
+                        </AppLink>
                       </p>
                     )}
                   </div>
@@ -322,7 +346,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                   <ol className="space-y-2 pl-4">
                     {item.history.map(change => <li key={`${change.id}-${change.on}`} className="break-words">
                       <strong>{change.on ? 'On' : 'Off'}</strong> · {displayTime(change.at)}{change.by && ` · ${change.by}`}
-                      {change.reason && <p>{change.reason}</p>}
+                      {change.reason && <p>{turnOffReason(change.reason)}</p>}
                       {change.catch_up_from && <p>Catch-up from {formatDate(change.catch_up_from)}</p>}
                       {change.checks?.map(check => <div key={check.key}>
                         <p>{check.label} · {check.result}</p>

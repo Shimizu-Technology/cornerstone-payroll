@@ -75,6 +75,41 @@ describe('CompanyModules plan and readiness states', () => {
     expect(screen.queryByRole('button', { name: /Turn on/ })).toBeNull();
   });
 
+  it('keeps the advisory note on a module that is already on outside the plan, with its turn-off action', async () => {
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue(status([
+      module({ on: true, latest_id: 9, entitled: false, advisory: true, enforcement_mode: 'advisory', combined_status: 'active' }),
+    ]));
+    render(<CompanyModules companyId={7} canManage />);
+    await screen.findByRole('heading', { name: 'Staff checklists' });
+    const active = within(row('Staff checklists'));
+    expect(active.getByText(/Not in this client’s plan \(Portals & HR\)\. It stays on because the plan isn’t enforced yet\./)).toBeTruthy();
+    expect(active.getByRole('button', { name: 'Turn off Staff checklists' })).toBeTruthy();
+  });
+
+  it('names the organization’s plan for a switch the organization package decides', async () => {
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue(status([
+      module({ key: 'payroll.filing_corrections_and_notices', label: 'Filing corrections and notices', owning_module: 'org.firm_ops',
+        enforcement_scope: 'organization', entitled: false, combined_status: 'not_in_plan' }),
+    ]));
+    render(<CompanyModules companyId={7} canManage />);
+    await screen.findByRole('heading', { name: 'Filing corrections and notices' });
+    expect(screen.getByText(/Not in the organization’s plan, so it can’t be turned on\. It needs Firm Operations\./)).toBeTruthy();
+    expect(screen.queryByText(/this client’s plan/)).toBeNull();
+  });
+
+  it('shows a package-change turn-off as a sentence, not the plan_revoked code', async () => {
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue(status([
+      module({ combined_status: 'not_in_plan', entitled: false, history: [
+        { id: 9, on: false, at: '2026-12-07T01:00:00Z', by: 'Example Platform Admin', reason: 'plan_revoked: Client moved to payroll only' },
+        { id: 9, on: true, at: '2026-12-01T18:00:00Z', by: 'Example Administrator' },
+      ] }),
+    ]));
+    render(<CompanyModules companyId={7} canManage />);
+    await screen.findByRole('heading', { name: 'Staff checklists' });
+    expect(screen.getByText('Turned off by a package change: Client moved to payroll only')).toBeTruthy();
+    expect(screen.queryByText(/plan_revoked/)).toBeNull();
+  });
+
   it('keeps the plain On and Off badges for a practice copy', async () => {
     vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...status([module({ combined_status: 'entitled_off_readiness_pending' })]), practice_copy: true });
     render(<CompanyModules companyId={7} canManage />);

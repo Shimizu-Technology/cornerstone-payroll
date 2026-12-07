@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { useParams, useSearchParams } from 'react-router';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router';
 import { ArrowRight, Info, LockKeyhole, ShieldCheck, ToggleRight } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { DowngradeConfirmationModal, REASON_MAX_LENGTH } from '@/components/platform/DowngradeConfirmationModal';
@@ -11,7 +11,9 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/contexts/AuthContext';
+import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
+import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { formatDate } from '@/lib/display-date';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { companyModulesPath } from '@/lib/routes';
@@ -44,6 +46,34 @@ const baseKey = (entitlement: CompanyEntitlement) => JSON.stringify([
 ]);
 const sameDraft = (left: Draft, right: Draft) => JSON.stringify(left) === JSON.stringify(right);
 
+/**
+ * What the save sends. Assigning a legacy client sends every setting; an
+ * assigned package sends only what changed, so a payer-only save can't
+ * overwrite someone else's concurrent enforcement change.
+ */
+function changesFor(draft: Draft, initial: Draft, legacy: boolean, today: string): CompanyEntitlementChanges {
+  if (legacy) return { ...draft, effective_on: today };
+  const changes: CompanyEntitlementChanges = { effective_on: today };
+  if (draft.plan_key !== initial.plan_key) changes.plan_key = draft.plan_key;
+  if (JSON.stringify(draft.addon_module_keys) !== JSON.stringify(initial.addon_module_keys)) changes.addon_module_keys = draft.addon_module_keys;
+  if (draft.payer_type !== initial.payer_type) changes.payer_type = draft.payer_type;
+  if (draft.enforcement_mode !== initial.enforcement_mode) changes.enforcement_mode = draft.enforcement_mode;
+  return changes;
+}
+
+/** One line on what the change is, naming only what actually changes. */
+function summarize(entitlement: CompanyEntitlement, draft: Draft, initial: Draft): string {
+  const parts: string[] = [];
+  if (entitlement.legacy || draft.plan_key !== initial.plan_key) {
+    parts.push(`${entitlement.plan_key && !entitlement.legacy ? PLAN_LABELS[entitlement.plan_key] : 'No plan'} to ${PLAN_LABELS[draft.plan_key]}`);
+  }
+  if (JSON.stringify(draft.addon_module_keys) !== JSON.stringify(initial.addon_module_keys)) parts.push('add-ons change');
+  if (draft.payer_type !== initial.payer_type) parts.push(`${PAYER_LABELS[initial.payer_type]} to ${PAYER_LABELS[draft.payer_type].toLowerCase()}`);
+  if (draft.enforcement_mode !== initial.enforcement_mode) parts.push(`${ENFORCEMENT_LABELS[initial.enforcement_mode]} to ${ENFORCEMENT_LABELS[draft.enforcement_mode].toLowerCase()}`);
+  const line = parts.join('; ');
+  return line.charAt(0).toUpperCase() + line.slice(1);
+}
+
 function readStoredDraft(companyId: number): StoredDraft | null {
   try {
     const raw = window.sessionStorage.getItem(DRAFT_PREFIX + companyId);
@@ -59,9 +89,11 @@ function writeStoredDraft(companyId: number, value: StoredDraft | null) {
 
 /** A read-only package from the /auth/me staff summary, for staff the entitlements API doesn't answer (accountants). */
 function fromSummary(summary: StaffAuthEntitlements, companyId: number, companyName: string): CompanyEntitlement {
+  // A practice copy holds no entitlements: not legacy, no plan, and no modules at all (not even Core Payroll).
+  const practiceCopy = summary.company_legacy === false && !summary.company_plan && (summary.company_modules ?? []).length === 0;
   return {
     company_id: companyId, company_name: companyName, organization_id: summary.organization_id,
-    legacy: summary.company_legacy === true, practice_copy: false, demo: false, version: null, effective_on: null,
+    legacy: summary.company_legacy === true, practice_copy: practiceCopy, demo: false, version: null, effective_on: null,
     plan_key: summary.company_plan, plan_label: summary.company_plan ? PLAN_LABELS[summary.company_plan] : null,
     addon_module_keys: summary.company_addons ?? [], payer_type: summary.payer_type,
     enforcement_mode: summary.enforcement_mode ?? 'advisory', organization_enforcement_mode: summary.organization_enforcement_mode,
@@ -75,12 +107,15 @@ export function CompanyPackage() {
 }
 
 function PackageLoader({ companyId }: { companyId: number }) {
-  const { user, isSuperAdmin, hasCapability } = useAuth();
+  const { isSuperAdmin, hasCapability } = useAuth();
+  const { activeCompany } = useCompany();
   const { staff, viewAs, describesCompany } = useEntitlements();
+  // Accountants granted client management for this client read the API like managers do.
+  const delegatedAdministration = useSelectedCompanyCapability('manage_client_administration', companyId);
   const [attempt, setAttempt] = useState(0);
   const [catalog, setCatalog] = useState<PlatformCatalog | null>(null);
   const [state, setState] = useState<{ entitlement: CompanyEntitlement } | { error: string; forbidden: boolean } | null>(null);
-  const readsApi = hasCapability('manage_client_administration');
+  const readsApi = hasCapability('manage_client_administration') || delegatedAdministration;
   const summary = staff && describesCompany(companyId) ? staff : null;
 
   useEffect(() => {
@@ -99,7 +134,13 @@ function PackageLoader({ companyId }: { companyId: number }) {
       (problem: unknown) => {
         if (controller.signal.aborted) return;
         const forbidden = problem instanceof ApiError && (problem.status === 403 || problem.status === 404);
-        setState({ forbidden, error: forbidden ? "This client's package isn't available to your login." : 'The company package could not be loaded.' });
+        // A 409 explains itself, for example a test workspace whose copy is still being prepared.
+        const explained = problem instanceof ApiError && problem.status === 409 && problem.message;
+        setState({
+          forbidden,
+          error: forbidden ? "This client's package isn't available to your login."
+            : explained || 'The company package could not be loaded.',
+        });
       },
     );
     return () => controller.abort();
@@ -114,7 +155,7 @@ function PackageLoader({ companyId }: { companyId: number }) {
         <Alert tone="info">Select this client from the client switcher to see its package.</Alert>
       </div></>;
     }
-    return <PackageView companyId={companyId} entitlement={fromSummary(summary, companyId, user?.company_name ?? 'This client')}
+    return <PackageView companyId={companyId} entitlement={fromSummary(summary, companyId, activeCompany?.id === companyId ? activeCompany.name : 'This client')}
       catalog={catalog} canEdit={false} viewAs={viewAs} header={header} onSaved={() => undefined} />;
   }
   if (!state) return <>{header}<WorkspaceLoader label="Loading company package" /></>;
@@ -148,14 +189,25 @@ function PackageView({ companyId, entitlement, catalog, canEdit, viewAs, header,
     });
   }
 
+  // Arrow, Home and End keys move between tabs (WAI-ARIA tabs pattern).
+  function moveTab(event: KeyboardEvent<HTMLDivElement>) {
+    const next: Tab | null = event.key === 'ArrowLeft' || event.key === 'Home' ? 'overview'
+      : event.key === 'ArrowRight' || event.key === 'End' ? 'change' : null;
+    if (!next) return;
+    event.preventDefault();
+    selectTab(next);
+    document.getElementById(`package-tab-${next}`)?.focus();
+  }
+
   return (
     <>
       {header}
       <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6 lg:p-8">
         {canEdit && (
-          <div role="tablist" aria-label="Company package views" className="grid w-full grid-cols-2 rounded-xl border border-neutral-200 bg-neutral-100 p-1 sm:inline-grid sm:w-auto">
+          <div role="tablist" aria-label="Company package views" onKeyDown={moveTab} className="grid w-full grid-cols-2 rounded-xl border border-neutral-200 bg-neutral-100 p-1 sm:inline-grid sm:w-auto">
             {(['overview', 'change'] as const).map((value) => (
               <button key={value} type="button" role="tab" aria-selected={tab === value} aria-controls={`package-${value}`} id={`package-tab-${value}`}
+                tabIndex={tab === value ? 0 : -1}
                 onClick={() => selectTab(value)}
                 className={cn('min-h-11 rounded-lg px-4 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 sm:min-h-10',
                   tab === value ? 'bg-white text-neutral-950 shadow-xs' : 'text-neutral-600 hover:text-neutral-900')}>
@@ -194,7 +246,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="min-w-0">
       <dt className="text-xs font-semibold text-neutral-600">{label}</dt>
-      <dd className="mt-1.5 flex min-h-7 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]">{children}</dd>
+      <dd className="mt-1.5 flex min-h-7 flex-col items-start gap-1.5">{children}</dd>
     </div>
   );
 }
@@ -284,10 +336,10 @@ function PackageOverview({ companyId, entitlement, catalog, canEdit, viewAs, onC
               never turns a module on by itself.
             </p>
           </div>
-          <a href={companyModulesPath(companyId)}
+          <Link to={companyModulesPath(companyId)}
             className="inline-flex min-h-11 flex-none items-center justify-center gap-1.5 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-800 hover:border-primary-300 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-10">
             Open company modules <ArrowRight aria-hidden="true" className="h-4 w-4" />
-          </a>
+          </Link>
         </CardContent>
       </Card>
 
@@ -341,10 +393,13 @@ function ChangePackage({ companyId, entitlement, catalog, onCancel, onSaved }: {
   const dateId = useId();
   // Package changes take effect on Guam today only.
   const today = guamBusinessDate();
-  const changed = !sameDraft(draft, initial) || entitlement.legacy;
+  const edited = !sameDraft(draft, initial);
+  // A legacy client can be assigned the preselected defaults without editing anything.
+  const changed = edited || entitlement.legacy;
   const confirmedCount = useRef(0);
+  const previewTimer = useRef<number | undefined>(undefined);
 
-  const changes = useMemo<CompanyEntitlementChanges>(() => ({ ...draft, effective_on: today }), [draft, today]);
+  const changes = useMemo(() => changesFor(draft, initial, entitlement.legacy, today), [draft, initial, entitlement.legacy, today]);
   const previewRequest = useCallback((next: CompanyEntitlementChanges) => platformEntitlementsApi.previewCompany(companyId, next), [companyId]);
   const sendRequest = useCallback((token: string, write: Parameters<typeof platformEntitlementsApi.sendCompanyWithToken>[2]) =>
     platformEntitlementsApi.sendCompanyWithToken(token, companyId, write), [companyId]);
@@ -358,16 +413,17 @@ function ChangePackage({ companyId, entitlement, catalog, onCancel, onSaved }: {
   const { runPreview, reset } = flow;
 
   // Keep the draft across reload, back and sign-in until it is saved or discarded.
+  // Only real edits count: opening a legacy client must not leave a draft behind.
   useEffect(() => {
     if (savedDraft.current) return;
-    writeStoredDraft(companyId, changed || reason ? { base, draft, reason } : null);
-  }, [base, changed, companyId, draft, reason]);
+    writeStoredDraft(companyId, edited || reason.trim() ? { base, draft, reason } : null);
+  }, [base, companyId, draft, edited, reason]);
 
   // Live dry-run preview of the draft.
   useEffect(() => {
     if (!changed) { reset(); return; }
-    const timer = window.setTimeout(() => { void runPreview(changes); }, PREVIEW_DELAY_MS);
-    return () => window.clearTimeout(timer);
+    previewTimer.current = window.setTimeout(() => { void runPreview(changes); }, PREVIEW_DELAY_MS);
+    return () => window.clearTimeout(previewTimer.current);
   }, [changed, changes, reset, runPreview]);
 
   function discard() {
@@ -381,6 +437,8 @@ function ChangePackage({ companyId, entitlement, catalog, onCancel, onSaved }: {
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!changed || !reason.trim() || flow.saving) return;
+    // Save previews these exact changes itself; a pending live preview would only race it.
+    window.clearTimeout(previewTimer.current);
     confirmedCount.current = 0;
     void flow.save(changes, reason.trim());
   }
@@ -395,7 +453,6 @@ function ChangePackage({ companyId, entitlement, catalog, onCancel, onSaved }: {
   const addons = catalog?.plans.company_addons ?? COMPANY_ADDON_KEYS.map((key) => ({ key, label: moduleLabel(key) }));
   const failure = flow.confirmation ? null : flow.failure;
   const planDetail = (moduleKeys: string[]) => moduleKeys.length ? moduleKeys.map((key) => moduleLabel(key, catalog)).join(' + ') : undefined;
-  const fromLabel = entitlement.plan_key ? PLAN_LABELS[entitlement.plan_key] : 'No plan';
 
   return (<>
     <form className="space-y-5" onSubmit={submit} aria-label="Change package">
@@ -492,15 +549,14 @@ function ChangePackage({ companyId, entitlement, catalog, onCancel, onSaved }: {
               <ShieldCheck aria-hidden="true" className="mt-0.5 h-4 w-4 flex-none" />
               You’ll confirm it’s you with your second sign-in step before the change is saved.
             </p>
-            <div className="min-h-6">
-              {failure && <Alert tone={failure.kind === 'lock_conflict' ? 'warning' : 'error'} role="alert">{failure.message}</Alert>}
-            </div>
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <Button type="button" variant="ghost" onClick={() => { discard(); onCancel(); }}>Discard changes</Button>
               {failure?.kind === 'lock_conflict'
-                ? <Button type="button" loading={flow.saving} onClick={() => void flow.retry()}>Try again</Button>
-                : <Button type="submit" loading={flow.saving} disabled={!changed || !reason.trim() || flow.previewing}>Save package</Button>}
+                ? <Button type="button" loading={flow.saving} disabled={!reason.trim()} onClick={() => void flow.retry(reason.trim())}>Try again</Button>
+                : <Button type="submit" loading={flow.saving} disabled={!changed || !reason.trim()}>Save package</Button>}
             </div>
+            {/* Below the buttons, so a refusal never moves the button that was just pressed (UI-07). */}
+            {failure && <Alert tone={failure.kind === 'lock_conflict' ? 'warning' : 'error'} role="alert">{failure.message}</Alert>}
           </CardContent>
         </Card>
       </fieldset>
@@ -510,14 +566,14 @@ function ChangePackage({ companyId, entitlement, catalog, onCancel, onSaved }: {
     {flow.confirmation && (
         <DowngradeConfirmationModal
           subject={entitlement.company_name}
-          changeSummary={`${fromLabel} to ${PLAN_LABELS[flow.confirmation.changes.plan_key ?? draft.plan_key]}`}
+          changeSummary={summarize(entitlement, draft, initial)}
           conflicts={flow.confirmation.conflicts}
           initialReason={flow.confirmation.reason}
           refreshed={flow.confirmation.refreshed}
           busy={flow.saving || flow.previewing}
           failure={flow.failure}
           onCancel={flow.cancelConfirmation}
-          onRetry={() => void flow.retry()}
+          onRetry={(retryReason) => { setReason(retryReason); void flow.retry(retryReason); }}
           onConfirm={(confirmedReason) => {
             confirmedCount.current = downgradeItemCount(flow.confirmation?.conflicts);
             setReason(confirmedReason);

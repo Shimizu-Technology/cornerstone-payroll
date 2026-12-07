@@ -9,6 +9,7 @@ const actor = vi.hoisted(() => ({
   role: 'admin',
   entitlements: undefined as unknown,
   selectedId: 7,
+  organizationId: 1,
   viewAs: false,
 }));
 vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: vi.fn() } }));
@@ -17,7 +18,7 @@ vi.mock('@/hooks/useW2cCorrectionsAvailability', () => ({ useW2cCorrectionsAvail
 vi.mock('@/support/grant', () => ({
   get supportToken() { return actor.viewAs ? 'a'.repeat(43) : null; },
 }));
-const staffCapabilities = ['payroll_operations', 'manage_employee_app_switch'];
+const staffCapabilities = ['payroll_operations', 'manage_employee_app_switch', 'view_client_profitability'];
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
   user: {
     role: actor.role, organization_id: 1, name: 'Example person', email: 'person@example.test', client_access_level: 'manager',
@@ -30,6 +31,7 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
 }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
   activeCompanyId: actor.selectedId,
+  activeOrganizationId: actor.organizationId,
   companies: [],
   activeCompany: { id: 7, active: true, demo: true, name: 'Example Client', client_capabilities: ['manage_client_configuration', 'manage_client_administration'] },
   canViewClientManagement: false,
@@ -66,6 +68,7 @@ const link = (name: string) => screen.queryByRole('link', { name });
 beforeEach(() => {
   actor.role = 'admin';
   actor.selectedId = 7;
+  actor.organizationId = 1;
   actor.viewAs = false;
 });
 afterEach(cleanup);
@@ -101,11 +104,23 @@ describe('Sidebar entitlement adaptation', () => {
 
   it('hides Firm Operations tools only when the organization plan is enforced without them', () => {
     const view = renderSidebar(staff({ organization_enforcement_mode: 'enforced', organization_modules: [] }));
-    for (const name of ['Invoice Center', 'Finance Overview', 'Bills & Purchases', 'Transmittal Builder']) expect(link(name)).toBeNull();
+    for (const name of ['Invoice Center', 'Finance Overview', 'Bills & Purchases', 'Transmittal Builder', 'Client Profitability']) expect(link(name)).toBeNull();
     expect(link('Timecard OCR')).toBeTruthy();
     view.unmount();
     renderSidebar(staff({ organization_enforcement_mode: 'enforced', organization_modules: ['org.firm_ops', 'org.website'] }));
     expect(link('Invoice Center')).toBeTruthy();
+  });
+
+  it('shows Client Profitability when Firm Operations is allowed and the role can see it', () => {
+    renderSidebar(staff({ organization_enforcement_mode: 'enforced', organization_modules: ['org.firm_ops'] }));
+    expect(link('Client Profitability')).toBeTruthy();
+  });
+
+  it('never hides Firm Operations tools from another organization’s summary after switching organizations', () => {
+    actor.organizationId = 2;
+    renderSidebar(staff({ organization_id: 1, organization_enforcement_mode: 'enforced', organization_modules: [] }));
+    expect(link('Invoice Center')).toBeTruthy();
+    expect(link('Transmittal Builder')).toBeTruthy();
   });
 
   it('never hides company links from a summary that describes a different client', () => {
@@ -126,6 +141,21 @@ describe('Sidebar entitlement adaptation', () => {
     renderSidebar({ company_modules: ['core.payroll'], enforcement_mode: 'enforced' });
     expect(link('Company package')).toBeNull();
     expect(screen.queryByText(/Base|Workforce Suite|Firm pays|Client pays|Enforced|Advisory/)).toBeNull();
+  });
+
+  it('hides Employee app branding from a client manager on an enforced plan without Portals & HR', () => {
+    actor.role = 'client';
+    const view = renderSidebar({ company_modules: ['core.payroll'], enforcement_mode: 'enforced' });
+    expect(link('Employee app branding & help')).toBeNull();
+    view.unmount();
+    renderSidebar({ company_modules: ['core.payroll', 'company.portals_and_hr'], enforcement_mode: 'enforced' });
+    expect(link('Employee app branding & help')).toBeTruthy();
+  });
+
+  it('keeps Employee app branding for a client manager while the plan is advisory', () => {
+    actor.role = 'client';
+    renderSidebar({ company_modules: ['core.payroll'], enforcement_mode: 'advisory' });
+    expect(link('Employee app branding & help')).toBeTruthy();
   });
 
   it('describes the viewed client in a support view (View-As), never the staff member behind it', () => {

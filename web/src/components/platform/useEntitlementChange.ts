@@ -23,17 +23,27 @@ export interface EntitlementChange<Changes extends object, View> {
   previewError: string;
   saving: boolean;
   failure: EntitlementFailure | null;
-  /** Open while the typed downgrade confirmation is showing. */
+  /** Open while the typed confirmation (downgrade surfaces, a lower client limit, or both) is showing. */
   confirmation: { changes: Changes; conflicts: EntitlementConflicts; reason: string; refreshed: boolean } | null;
   runPreview: (changes: Changes) => Promise<EntitlementDryRun<View> | null>;
   save: (changes: Changes, reason: string) => Promise<void>;
   confirm: (reason: string) => Promise<void>;
-  retry: () => Promise<void>;
+  /** Resend the last write after a lock conflict, with the reason as it reads now. */
+  retry: (reason?: string) => Promise<void>;
   cancelConfirmation: () => void;
   reset: () => void;
 }
 
 const sameChanges = (left: object | null, right: object) => left !== null && JSON.stringify(left) === JSON.stringify(right);
+
+/** A lower client limit than today's live payroll clients needs its own confirmation flag. */
+export function limitNeedsConfirmation(conflicts: EntitlementConflicts | null | undefined): boolean {
+  return Boolean(conflicts?.limit_conflicts.some((item) => item.requires_confirmation));
+}
+/** The change can't save until someone confirms what it turns off or the lower limit. */
+export function needsConfirmation(conflicts: EntitlementConflicts | null | undefined): boolean {
+  return Boolean(conflicts && ((conflicts.has_blocking_conflicts && downgradeItemCount(conflicts) > 0) || limitNeedsConfirmation(conflicts)));
+}
 
 /**
  * The shared save flow for platform entitlement writes (company and
@@ -52,12 +62,14 @@ export function useEntitlementChange<Changes extends object, View>({
   const [failure, setFailure] = useState<EntitlementFailure | null>(null);
   const [confirmation, setConfirmation] = useState<EntitlementChange<Changes, View>['confirmation']>(null);
   const previewSequence = useRef(0);
+  // From Save through the write: a debounced live preview can't replace the one the save is waiting on.
+  const savingRef = useRef(false);
   const lastWrite = useRef<{ write: EntitlementWrite<Changes>; changes: Changes } | null>(null);
 
   // The server shows its own enrollment message, so keep the app-wide sign-in MFA flow out of it.
   const send = useOptionalStepUpRequest(sendRequest, { notifyMfaRequired: false });
 
-  const runPreview = useCallback(async (changes: Changes) => {
+  const fetchPreview = useCallback(async (changes: Changes) => {
     const sequence = previewSequence.current + 1;
     previewSequence.current = sequence;
     setPreviewing(true);
@@ -79,6 +91,9 @@ export function useEntitlementChange<Changes extends object, View>({
     }
   }, [previewRequest]);
 
+  /** The live preview; skipped while a save owns the preview. */
+  const runPreview = useCallback(async (changes: Changes) => (savingRef.current ? null : fetchPreview(changes)), [fetchPreview]);
+
   const apply = useCallback(async (write: EntitlementWrite<Changes>, changes: Changes) => {
     lastWrite.current = { write, changes };
     setSaving(true);
@@ -95,16 +110,16 @@ export function useEntitlementChange<Changes extends object, View>({
         return;
       }
       const refused = entitlementFailure(response.status, body);
-      if (refused.kind === 'confirmation_required' && refused.conflicts) {
+      if ((refused.kind === 'confirmation_required' || refused.kind === 'limit_confirmation_required') && refused.conflicts) {
         setConfirmation({ changes, conflicts: refused.conflicts, reason: write.reason, refreshed: false });
         return;
       }
       if (refused.kind === 'confirmation_stale') {
         // Re-read the affected list rather than trusting the refusal alone.
-        const refreshed = await runPreview(changes);
+        const refreshed = await fetchPreview(changes);
         const conflicts = refreshed?.conflicts ?? refused.conflicts;
         setFailure(refused);
-        if (conflicts && downgradeItemCount(conflicts) > 0) {
+        if (conflicts && needsConfirmation(conflicts)) {
           setConfirmation({ changes, conflicts, reason: write.reason, refreshed: true });
         } else {
           setConfirmation(null);
@@ -124,27 +139,42 @@ export function useEntitlementChange<Changes extends object, View>({
     } finally {
       setSaving(false);
     }
-  }, [onSaved, runPreview, send]);
+  }, [fetchPreview, onSaved, send]);
 
   const save = useCallback(async (changes: Changes, reason: string) => {
+    if (savingRef.current) return;
     setFailure(null);
-    const current = sameChanges(previewFor, changes) && preview ? preview : await runPreview(changes);
-    if (!current) return;
-    if (current.conflicts.has_blocking_conflicts && downgradeItemCount(current.conflicts) > 0) {
-      setConfirmation({ changes, conflicts: current.conflicts, reason, refreshed: false });
-      return;
+    // Lock the form before the preview so nothing typed meanwhile is silently left out of the save.
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const current = sameChanges(previewFor, changes) && preview ? preview : await fetchPreview(changes);
+      if (!current) return;
+      if (needsConfirmation(current.conflicts)) {
+        setConfirmation({ changes, conflicts: current.conflicts, reason, refreshed: false });
+        return;
+      }
+      await apply({ ...changes, reason }, changes);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
-    await apply({ ...changes, reason }, changes);
-  }, [apply, preview, previewFor, runPreview]);
+  }, [apply, fetchPreview, preview, previewFor]);
 
   const confirm = useCallback(async (reason: string) => {
     if (!confirmation) return;
-    await apply({ ...confirmation.changes, reason, confirm_downgrade: confirmation.conflicts.confirmation_payload }, confirmation.changes);
+    const { conflicts } = confirmation;
+    await apply({
+      ...confirmation.changes,
+      reason,
+      ...(downgradeItemCount(conflicts) > 0 ? { confirm_downgrade: conflicts.confirmation_payload } : {}),
+      ...(limitNeedsConfirmation(conflicts) ? { confirm_limit_below_current: true } : {}),
+    }, confirmation.changes);
   }, [apply, confirmation]);
 
-  const retry = useCallback(async () => {
+  const retry = useCallback(async (reason?: string) => {
     const last = lastWrite.current;
-    if (last) await apply(last.write, last.changes);
+    if (last) await apply(reason === undefined ? last.write : { ...last.write, reason }, last.changes);
   }, [apply]);
 
   const cancelConfirmation = useCallback(() => {

@@ -360,7 +360,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     return item.href !== '/employee-app/rollout' && item.href !== '/employee-app/status';
   });
   const visibleToolsNavigation = toolsNavigation.filter((item) => {
-    if (FIRM_OPERATIONS_TOOLS.includes(item.href) && !permitsOrganizationModule('org.firm_ops')) return false;
+    if (FIRM_OPERATIONS_TOOLS.includes(item.href) && !permitsOrganizationModule('org.firm_ops', activeOrganizationId)) return false;
     if (item.href === '/historical-payroll' || item.href === '/payroll-go-live') return historicalPayrollEnabled;
     if (item.href === '/tools/finance' || item.href === '/tools/invoices' || item.href === '/tools/expenses') return isAdmin;
     if (item.href === '/reports/client-profitability') return hasCapability('view_client_profitability');

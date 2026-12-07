@@ -1,4 +1,4 @@
-import api, { ApiError, getApiBaseUrl } from '@/services/api';
+import api, { ApiError, getActiveCompanyId, getApiBaseUrl } from '@/services/api';
 import { supportToken } from '@/support/grant';
 
 // Platform entitlements: what a company or organization is allowed to use.
@@ -30,7 +30,7 @@ export const MODULE_LABELS: Record<string, string> = {
 export const PLAN_LABELS: Record<PlanKey, string> = { base: 'Base', portals_hr: 'Portals & HR', workforce_suite: 'Workforce Suite' };
 export const PAYER_LABELS: Record<PayerType, string> = { firm: 'Firm pays', client: 'Client pays' };
 export const ENFORCEMENT_LABELS: Record<EnforcementMode, string> = { advisory: 'Advisory', enforced: 'Enforced' };
-export const LEGACY_PLAN_LABEL = 'Legacy · plan not assigned';
+export const LEGACY_PLAN_LABEL = 'Legacy / plan not assigned (advisory)';
 
 export function moduleLabel(key: string, catalog?: PlatformCatalog | null): string {
   return catalog?.modules.modules.find((item) => item.key === key)?.label ?? MODULE_LABELS[key] ?? key;
@@ -136,8 +136,24 @@ export interface CompanyEntitlement {
   organization_module_keys: string[];
 }
 
+/** One company in the organization payload (Presenter.managed_company). */
+export interface ManagedCompanyEntitlement {
+  id: number;
+  name: string;
+  active: boolean;
+  live_payroll: boolean;
+  demo: boolean;
+  practice_copy: boolean;
+  legacy: boolean;
+  plan_key: PlanKey | null;
+  addon_module_keys: string[];
+  payer_type: PayerType | null;
+  enforcement_mode: EnforcementMode;
+}
+
 export interface OrganizationEntitlement {
   organization_id: number;
+  organization_name: string;
   legacy: boolean;
   version: number | null;
   effective_on: string | null;
@@ -148,6 +164,7 @@ export interface OrganizationEntitlement {
   limits: Record<string, number | null>;
   seasonal_seats_active_until: string | null;
   capacity: CapacitySummary;
+  companies: ManagedCompanyEntitlement[];
 }
 
 // ---- Conflicts and the typed downgrade confirmation (four surfaces) --------
@@ -175,7 +192,17 @@ export interface OperatingProfileConflict {
   module_key: string; blocking: boolean;
 }
 export interface FirmOpsUsageSignal { surface: string; count: number; module_key: string; enforced: boolean; blocking: false; message: string }
-export interface LimitConflict { limit_key: string; current_count: number; proposed_limit: number; requires_confirmation: boolean; message: string }
+export interface LimitConflict {
+  limit_key: string;
+  current_count: number;
+  proposed_limit: number;
+  requires_confirmation: boolean;
+  message: string;
+  /** Staff seat conflicts only. */
+  regular_limit?: number | null;
+  seasonal_limit?: number | null;
+  seasonal_boost_active?: boolean;
+}
 
 export interface EntitlementConflicts {
   has_conflicts: boolean;
@@ -202,7 +229,14 @@ export interface EntitlementDryRun<View> {
   conflicts: EntitlementConflicts;
 }
 
-export interface CascadeSummary { [surface: string]: unknown }
+/** What DowngradeCascade turned off in the same transaction as the save. */
+export interface CascadeSummary {
+  revoked_organization_switch_ids: number[];
+  revoked_company_switch_ids: number[];
+  revoked_employee_app_activation_ids: number[];
+  updated_profile_ids: number[];
+  cleared_tax_staff_shared_login_flag: boolean;
+}
 export type AppliedEntitlement<View> = View & { conflicts: EntitlementConflicts; cascade?: CascadeSummary };
 
 /** The saved record without the write's conflicts and cascade report. */
@@ -257,10 +291,12 @@ export function downgradeItemCount(conflicts: EntitlementConflicts | null | unde
 export type EntitlementFailureKind =
   | 'confirmation_required' // entitlement_conflicts: open the downgrade modal with these conflicts
   | 'confirmation_stale' // downgrade_confirmation_stale: refresh the preview and confirm again
+  | 'limit_confirmation_required' // client_limit_below_current: confirm the lower client limit, then save again
   | 'lock_conflict' // entitlement_lock_conflict: nothing changed, retry
   | 'step_up' // the fresh second-factor check failed, was cancelled, or needs enrollment
   | 'forbidden'
   | 'invalid'
+  | 'retry_later' // refused before any write (maintenance, sign-in ended, too many tries): nothing was saved
   | 'unconfirmed'; // the outcome is unknown (network, server error)
 
 export interface EntitlementFailure {
@@ -274,6 +310,7 @@ export const ENTITLEMENT_UNCONFIRMED =
   "Payroll couldn't confirm whether the package change was saved. Reload the page to see the current package before trying again.";
 const LOCK_CONFLICT = 'Someone else is changing this account right now, so nothing was saved. Try again in a moment.';
 const STALE = 'Something turned on or off since you reviewed this change. Review the updated list below, then confirm again.';
+const LIMIT_BELOW_CURRENT = 'The new client limit is lower than the number of live payroll clients today. Existing clients stay as they are, but no more can be added or reactivated. Confirm the lower limit to save.';
 const STEP_UP_INCOMPLETE = "This change needs a fresh two-step sign-in check, and it wasn't completed. Nothing was changed. Try again and confirm it's you when asked.";
 
 function record(value: unknown): Record<string, unknown> {
@@ -292,6 +329,7 @@ export function entitlementFailure(status: number, body: unknown): EntitlementFa
       return { kind: 'confirmation_required', code, message: 'Review what will be turned off, then confirm.', conflicts };
     }
     if (code === 'entitlement_lock_conflict') return { kind: 'lock_conflict', code, message: LOCK_CONFLICT };
+    if (code === 'client_limit_below_current') return { kind: 'limit_confirmation_required', code, message: LIMIT_BELOW_CURRENT, conflicts };
     return { kind: 'invalid', code, message: serverMessage ?? 'This change conflicts with the current package. Reload and try again.', conflicts };
   }
   if (status === 403) {
@@ -301,6 +339,12 @@ export function entitlementFailure(status: number, body: unknown): EntitlementFa
     }
     return { kind: 'forbidden', code, message: serverMessage ?? "Your login isn't allowed to change this package. Nothing was changed." };
   }
+  // These refusals come before the write, so nothing was saved; say how to recover.
+  if (status === 503 && code === 'write_maintenance') {
+    return { kind: 'retry_later', code, message: `${serverMessage ?? 'Payroll is briefly paused for maintenance.'} Nothing was saved. Try again in a few minutes.` };
+  }
+  if (status === 401) return { kind: 'retry_later', code, message: 'Your sign-in has ended, so nothing was saved. Sign in again, then save the change.' };
+  if (status === 429) return { kind: 'retry_later', code, message: 'Too many tries in a short time, so nothing was saved. Wait a minute, then try again.' };
   if (status === 422 || status === 404) return { kind: 'invalid', code, message: serverMessage ?? 'The package could not be saved. Check the form and try again.' };
   return { kind: 'unconfirmed', code, message: ENTITLEMENT_UNCONFIRMED };
 }
@@ -309,6 +353,12 @@ export function entitlementFailure(status: number, body: unknown): EntitlementFa
 
 const companyPath = (companyId: number) => `/admin/companies/${companyId}/entitlements`;
 const organizationPath = (organizationId: number) => `/admin/organizations/${organizationId}/entitlements`;
+
+/** The selected client, so the API's test-workspace containment checks still see a demo or practice workspace. */
+function selectedCompanyHeader(): Record<string, string> {
+  const companyId = getActiveCompanyId();
+  return companyId ? { 'X-Company-Id': String(companyId) } : {};
+}
 
 /** A raw write for useOptionalStepUpRequest, so Clerk can retry it after the second-factor prompt. */
 function sendWrite(token: string, path: string, body: object, headers: Record<string, string>): Promise<Response> {
@@ -324,8 +374,8 @@ function sendWrite(token: string, path: string, body: object, headers: Record<st
 }
 
 /** A dry run never needs the step-up check; refusals come back as ApiError with the body in data. */
-function preview<View>(path: string, changes: object, companyId: number | null) {
-  return api.patch<EntitlementDryRun<View>>(path, { ...changes, dry_run: true }, { companyId });
+function preview<View>(path: string, changes: object, companyId?: number) {
+  return api.patch<EntitlementDryRun<View>>(path, { ...changes, dry_run: true }, companyId === undefined ? {} : { companyId });
 }
 
 export const platformEntitlementsApi = {
@@ -339,9 +389,10 @@ export const platformEntitlementsApi = {
     sendWrite(token, companyPath(companyId), write, { 'X-Company-Id': String(companyId) }),
 
   organization: (organizationId: number, signal?: AbortSignal) =>
-    api.get<OrganizationEntitlement>(organizationPath(organizationId), undefined, { companyId: null, signal }),
+    api.get<OrganizationEntitlement>(organizationPath(organizationId), undefined, { signal }),
+  // Like organizationsApi, these keep the selected client's X-Company-Id so containment policy applies.
   previewOrganization: (organizationId: number, changes: OrganizationEntitlementChanges) =>
-    preview<OrganizationEntitlement>(organizationPath(organizationId), changes, null),
+    preview<OrganizationEntitlement>(organizationPath(organizationId), changes),
   sendOrganizationWithToken: (token: string, organizationId: number, write: EntitlementWrite<OrganizationEntitlementChanges>) =>
-    sendWrite(token, organizationPath(organizationId), write, { 'X-Organization-Id': String(organizationId) }),
+    sendWrite(token, organizationPath(organizationId), write, { ...selectedCompanyHeader(), 'X-Organization-Id': String(organizationId) }),
 };

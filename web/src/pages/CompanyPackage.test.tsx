@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import type { ContextType } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError, MFA_REQUIRED_EVENT } from '@/services/api';
 import {
   platformEntitlementsApi,
   type CompanyEntitlement, type EntitlementConflicts, type EntitlementDryRun, type PlatformCatalog, type StaffAuthEntitlements,
@@ -22,12 +23,18 @@ vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: stri
 vi.mock('@/lib/payrollBusinessDate', () => ({ guamBusinessDate: () => '2026-12-07' }));
 
 const actor = vi.hoisted(() => ({
+  clientCapabilities: [] as string[],
   role: 'super_admin',
   capabilities: ['payroll_operations', 'manage_client_administration', 'manage_platform'],
   entitlements: undefined as unknown,
   viewAs: false,
   refreshUser: vi.fn(),
 }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
+  loading: false,
+  activeCompanyId: 7,
+  activeCompany: { id: 7, name: 'Example Client', client_capabilities: actor.clientCapabilities },
+}) }));
 vi.mock('@/support/grant', () => ({ get supportToken() { return actor.viewAs ? 'a'.repeat(43) : null; } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
   user: { id: 1, role: actor.role, company_id: 7, company_name: 'Example Client' },
@@ -141,6 +148,7 @@ beforeEach(() => {
   actor.capabilities = ['payroll_operations', 'manage_client_administration', 'manage_platform'];
   actor.entitlements = undefined;
   actor.viewAs = false;
+  actor.clientCapabilities = [];
   actor.refreshUser.mockResolvedValue(undefined);
   getToken.mockResolvedValue('session-token');
   api.catalog.mockResolvedValue(catalog);
@@ -152,7 +160,7 @@ describe('CompanyPackage read-only views', () => {
     actor.role = 'org_admin';
     api.company.mockResolvedValue(legacy);
     const view = renderPackage();
-    expect(await screen.findByText('Legacy · plan not assigned')).toBeTruthy();
+    expect(await screen.findByText('Legacy / plan not assigned (advisory)')).toBeTruthy();
     expect(screen.getByText('Advisory')).toBeTruthy();
     expect(screen.getByText(/doesn’t have a plan yet\. Nothing is limited/)).toBeTruthy();
     expect(screen.queryByRole('tab')).toBeNull();
@@ -190,6 +198,37 @@ describe('CompanyPackage read-only views', () => {
     expect(screen.getByText(/support view, so this page is read only/)).toBeTruthy();
   });
 
+  it('reads the API for an accountant granted client management for this client', async () => {
+    actor.role = 'accountant';
+    actor.capabilities = ['payroll_operations'];
+    actor.clientCapabilities = ['manage_client_administration'];
+    api.company.mockResolvedValue(portals);
+    renderPackage();
+    expect(await screen.findByText('Client pays')).toBeTruthy();
+    expect(api.company).toHaveBeenCalledWith(7, expect.anything());
+    expect(screen.queryByRole('button', { name: 'Change package' })).toBeNull();
+  });
+
+  it('shows a practice copy from /auth/me as having no package, without offering an assignment', async () => {
+    actor.role = 'accountant';
+    actor.capabilities = ['payroll_operations'];
+    actor.entitlements = {
+      organization_id: 1, organization_modules: [], organization_enforcement_mode: 'advisory', organization_legacy: false,
+      company_id: 7, company_plan: null, company_addons: [], company_modules: [], company_legacy: false, payer_type: null,
+      enforcement_mode: 'advisory', limits_summary: {} as StaffAuthEntitlements['limits_summary'],
+    } satisfies StaffAuthEntitlements;
+    renderPackage();
+    expect(await screen.findByText('Practice copy · no package')).toBeTruthy();
+    expect(screen.getByText(/Practice copies don’t have a package/)).toBeTruthy();
+    expect(screen.queryByText(/can assign one/)).toBeNull();
+  });
+
+  it('shows the server’s explanation when the package is temporarily unavailable', async () => {
+    api.company.mockRejectedValue(new ApiError('This test workspace is still being prepared. Try again after its verified copy is ready.', 409));
+    renderPackage();
+    expect(await screen.findByText(/still being prepared/)).toBeTruthy();
+  });
+
   it('explains a refused load in plain English with a retry', async () => {
     api.company.mockRejectedValueOnce(new Error('boom')).mockResolvedValueOnce(portals);
     renderPackage();
@@ -214,6 +253,8 @@ describe('CompanyPackage changes by a platform admin', () => {
     await user.click(await screen.findByRole('button', { name: 'Change package' }));
     expect(screen.getByTestId('location').textContent).toBe('/companies/7/package?tab=change');
     const form = within(screen.getByRole('form', { name: 'Change package' }));
+    // Opening a legacy client is not an edit: no draft is kept until something changes.
+    expect(window.sessionStorage.getItem('company-package-draft:7')).toBeNull();
     expect((form.getByRole('radio', { name: /^Base/ }) as HTMLInputElement).checked).toBe(true);
     expect((form.getByRole('radio', { name: /Firm pays/ }) as HTMLInputElement).checked).toBe(true);
     expect((form.getByRole('radio', { name: /Advisory/ }) as HTMLInputElement).checked).toBe(true);
@@ -244,7 +285,10 @@ describe('CompanyPackage changes by a platform admin', () => {
       .mockResolvedValue(dryRun(portals, base, refreshedConflicts));
     api.sendCompanyWithToken
       .mockResolvedValueOnce(Response.json({ code: 'downgrade_confirmation_stale', error: 'stale', conflicts: refreshedConflicts }, { status: 409 }))
-      .mockResolvedValueOnce(Response.json({ ...base, conflicts: noConflicts, cascade: { company_switches: 2 } }));
+      .mockResolvedValueOnce(Response.json({ ...base, conflicts: noConflicts, cascade: {
+        revoked_organization_switch_ids: [], revoked_company_switch_ids: [41, 42], revoked_employee_app_activation_ids: [51],
+        updated_profile_ids: [61], cleared_tax_staff_shared_login_flag: false,
+      } }));
 
     renderPackage('/companies/7/package?tab=change');
     const form = within(await screen.findByRole('form', { name: 'Change package' }));
@@ -297,9 +341,15 @@ describe('CompanyPackage changes by a platform admin', () => {
     await user.type(form.getByLabelText('Reason for this change'), 'Firm covers this client');
     await user.click(form.getByRole('button', { name: 'Save package' }));
     expect(await form.findByText(/Someone else is changing this account right now/)).toBeTruthy();
+    await user.type(form.getByLabelText('Reason for this change'), ' from January');
     await user.click(form.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('Package saved. Nothing was turned on or off.')).toBeTruthy();
-    expect(api.sendCompanyWithToken.mock.calls[0][2]).toEqual(api.sendCompanyWithToken.mock.calls[1][2]);
+    // Only what changed goes out, so a concurrent enforcement change isn't overwritten; the retry uses the edited reason.
+    expect(api.sendCompanyWithToken.mock.calls.map((call) => call[2])).toEqual([
+      { payer_type: 'firm', effective_on: '2026-12-07', reason: 'Firm covers this client' },
+      { payer_type: 'firm', effective_on: '2026-12-07', reason: 'Firm covers this client from January' },
+    ]);
+    expect(api.previewCompany).toHaveBeenCalledWith(7, { payer_type: 'firm', effective_on: '2026-12-07' });
   });
 
   it('reports a cancelled sign-in check without saving', async () => {
@@ -315,6 +365,74 @@ describe('CompanyPackage changes by a platform admin', () => {
     await user.type(form.getByLabelText('Reason for this change'), 'Pause enforcement');
     await user.click(form.getByRole('button', { name: 'Save package' }));
     expect(await form.findByText('Sign-in check cancelled. Nothing was changed.')).toBeTruthy();
+  });
+
+  it('explains two-step enrollment in place without starting the app-wide sign-in flow', async () => {
+    const user = userEvent.setup();
+    const onMfa = vi.fn();
+    window.addEventListener(MFA_REQUIRED_EVENT, onMfa);
+    api.company.mockResolvedValue(portals);
+    api.previewCompany.mockResolvedValue(dryRun(portals, { ...portals, enforcement_mode: 'advisory' }));
+    api.sendCompanyWithToken.mockResolvedValue(Response.json({
+      error: 'Set up two-step sign-in on your own account before changing platform entitlements.', code: 'mfa_enrollment_required',
+    }, { status: 403 }));
+    try {
+      renderPackage('/companies/7/package?tab=change');
+      const form = within(await screen.findByRole('form', { name: 'Change package' }));
+      await user.click(form.getByRole('radio', { name: /Advisory/ }));
+      await user.type(form.getByLabelText('Reason for this change'), 'Pause enforcement');
+      await user.click(form.getByRole('button', { name: 'Save package' }));
+      expect(await form.findByText('Set up two-step sign-in on your own account before changing platform entitlements.')).toBeTruthy();
+      expect(onMfa).not.toHaveBeenCalled();
+      expect(openReverification).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener(MFA_REQUIRED_EVENT, onMfa);
+    }
+  });
+
+  it('saves when Save is pressed right after an edit, before the live preview would have run', async () => {
+    const user = userEvent.setup();
+    api.company.mockResolvedValue(portals);
+    api.previewCompany.mockResolvedValue(dryRun(portals, { ...portals, plan_key: 'workforce_suite' }));
+    api.sendCompanyWithToken.mockResolvedValue(Response.json({ ...portals, plan_key: 'workforce_suite', conflicts: noConflicts }));
+    renderPackage('/companies/7/package?tab=change');
+    const form = within(await screen.findByRole('form', { name: 'Change package' }));
+    await user.type(form.getByLabelText('Reason for this change'), 'Adding timekeeping');
+    await user.click(form.getByRole('radio', { name: /^Workforce Suite/ }));
+    await user.click(form.getByRole('button', { name: 'Save package' }));
+    expect(await screen.findByText('Package saved. Nothing was turned on or off.')).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(api.previewCompany).toHaveBeenCalledTimes(1);
+    expect(api.sendCompanyWithToken.mock.calls[0][2]).toEqual({ plan_key: 'workforce_suite', effective_on: '2026-12-07', reason: 'Adding timekeeping' });
+  });
+
+  it('names only what changes in the confirmation, never "Portals & HR to Portals & HR"', async () => {
+    const user = userEvent.setup();
+    api.company.mockResolvedValue(portals);
+    api.previewCompany.mockResolvedValue(dryRun(portals, portals, downgradeConflicts));
+    renderPackage('/companies/7/package?tab=change');
+    const form = within(await screen.findByRole('form', { name: 'Change package' }));
+    await user.click(form.getByRole('checkbox', { name: /Website/ }));
+    await user.click(form.getByRole('radio', { name: /Firm pays/ }));
+    await user.type(form.getByLabelText('Reason for this change'), 'Add the website');
+    await user.click(form.getByRole('button', { name: 'Save package' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(/Add-ons change; Client pays to firm pays\./)).toBeTruthy();
+    expect(dialog.queryByText(/Portals & HR to Portals & HR/)).toBeNull();
+  });
+
+  it('moves between tabs with the arrow keys', async () => {
+    const user = userEvent.setup();
+    api.company.mockResolvedValue(portals);
+    renderPackage();
+    const overview = await screen.findByRole('tab', { name: 'Overview' });
+    expect(overview.getAttribute('tabindex')).toBe('0');
+    overview.focus();
+    await user.keyboard('{ArrowRight}');
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/companies/7/package?tab=change'));
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Change package' }));
+    await user.keyboard('{ArrowLeft}');
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/companies/7/package'));
   });
 
   it('keeps the selected tab and the unsaved draft across a reload until discarded', async () => {

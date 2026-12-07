@@ -49,6 +49,11 @@ interface AuthContextType {
   hasCapability: (capability: string) => boolean;
   signOut: (options?: { redirectUrl?: string; deferAccountClear?: boolean; onSignedOut?: () => void }) => Promise<void>;
   refreshUser: (options?: { skipTokenCache?: boolean }) => Promise<void>;
+  /**
+   * Re-read /auth/me entitlements for a newly selected client. A failure keeps
+   * the signed-in user and the last summary (the API enforces every module).
+   */
+  refreshEntitlements?: (companyId: number) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -90,6 +95,21 @@ function mapAuthUser(user: AuthResponseUser): User {
 
 // Dev mode bypass — when VITE_CLERK_PUBLISHABLE_KEY is not set
 const isDevMode = !import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
+
+/** Latest-wins entitlement refresh: an older answer never replaces a newer client's summary. */
+function useEntitlementRefresh(setEntitlements: (value: AuthEntitlements | null) => void) {
+  const sequence = useRef(0);
+  return useCallback(async (companyId: number) => {
+    const request = sequence.current + 1;
+    sequence.current = request;
+    try {
+      const res = await authApi.me(undefined, companyId);
+      if (request === sequence.current && res.user) setEntitlements(res.entitlements ?? null);
+    } catch {
+      // Keep the user and the previous summary; a transient failure must not sign anyone out.
+    }
+  }, [setEntitlements]);
+}
 const authEnabled = import.meta.env.VITE_AUTH_ENABLED === 'true';
 
 function isAdminRole(role?: string) {
@@ -99,6 +119,7 @@ function isAdminRole(role?: string) {
 function DevAuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [entitlements, setEntitlements] = useState<AuthEntitlements | null>(null);
+  const refreshEntitlements = useEntitlementRefresh(setEntitlements);
   const [authProblem, setAuthProblem] = useState<AuthProblem | null>(null);
   const [isLoading, setIsLoading] = useState(!authEnabled);
   const previousUserIdRef = useRef<number | null>(null);
@@ -167,6 +188,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
           setEntitlements(res.entitlements ?? null);
           setAuthProblem(null);
         },
+        refreshEntitlements,
       }}
     >
       {children}
@@ -178,6 +200,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
   const { isSignedIn, isLoaded, getToken, signOut: clerkSignOut } = useClerkAuth();
   const [user, setUser] = useState<User | null>(null);
   const [entitlements, setEntitlements] = useState<AuthEntitlements | null>(null);
+  const refreshEntitlements = useEntitlementRefresh(setEntitlements);
   const [authProblem, setAuthProblem] = useState<AuthProblem | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const backendUnauthorized = useRef(false);
@@ -359,6 +382,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
           }
         },
         refreshUser,
+        refreshEntitlements,
       }}
     >
       {children}
