@@ -119,8 +119,8 @@ export function NativeHoursWorksheetPreview({ payPeriodId, payable = false, hasS
           </div>
           <p className="mt-1 text-xs text-neutral-600">
             {payable
-              ? 'Reviewed native timekeeping days projected to DailyTimeRecord (native_clock). These hours reach payroll only when you apply them below.'
-              : 'Read-only trace of reviewed native timekeeping days projected to DailyTimeRecord (native_clock). Preview rows cannot pay anyone or modify payroll items.'}
+              ? 'Reviewed phone clock days, shown the way payroll would pay them. These hours reach payroll only when you apply them below.'
+              : 'Read-only trace of reviewed phone clock days. Preview rows cannot pay anyone or modify payroll items.'}
           </p>
           {data && (
             <p className="mt-1 text-xs text-neutral-600" data-testid="native-preview-manifest">
@@ -151,7 +151,8 @@ export function NativeHoursWorksheetPreview({ payPeriodId, payable = false, hasS
           manifestDigest={data?.manifest.manifest_digest ?? null}
           pendingDayCount={data?.manifest.pending_projection_day_count ?? 0}
           heldDayCount={data?.manifest.held_day_count ?? 0}
-          hasStagedChanges={hasStagedChanges || busy}
+          hasStagedChanges={hasStagedChanges}
+          previewBusy={busy}
           onApplied={onApplied}
         />
       )}

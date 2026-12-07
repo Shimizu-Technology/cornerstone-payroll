@@ -98,6 +98,11 @@ class PayrollTimeAllocationService
   end
 
   def preserve_existing_hours!(profile)
+    # Applied Payroll time (p2.11) keeps the manifest evidence it was written
+    # with; calculating payroll must not replace it with a work-profile snapshot.
+    return @payroll_item if @payroll_item.hours_source_key == Timekeeping::NativePayApply::SOURCE_KEY ||
+      @payroll_item.timekeeping_source == Timekeeping::NativePayApply::TIMEKEEPING_SOURCE
+
     if profile
       @payroll_item.timekeeping_context_snapshot = profile_snapshot(profile)
       @payroll_item.timekeeping_source ||= "manual" if @payroll_item.hours_worked.to_d.positive?

@@ -54,4 +54,58 @@ RSpec.describe CreateNativeTimePayApplications do
       expect(NativeTimePayAuthorization.where(company_id: company.id).count).to eq(1)
     end
   end
+
+  describe "installed guards" do
+    let(:organization) { create(:organization) }
+    let(:company) { native_pay_company!(organization: organization) }
+    let(:admin) { create(:user, role: :org_admin, organization: organization, company: company) }
+
+    around do |example|
+      travel_to(Time.find_zone!("Pacific/Guam").local(2026, 12, 20, 9)) { example.run }
+    end
+
+    def in_savepoint(&block)
+      ApplicationRecord.transaction(requires_new: true, &block)
+    end
+
+    it "refuses an authorization for a company that is not a demo company, in the model and the database" do
+      real = create(:company, organization: organization, name: "Real Client", payroll_environment: "live")
+      authorization = NativeTimePayAuthorization.new(company: real, starts_on: Date.new(2026, 12, 6),
+        reason: "Should never be allowed for a real client", authorized_by: admin, authorized_at: Time.current)
+
+      expect(authorization).not_to be_valid
+      expect(authorization.errors[:company]).to include("must be a demo company during Phase 2")
+      expect { in_savepoint { authorization.save!(validate: false) } }.to raise_error(ActiveRecord::CheckViolation, /demo company/)
+    end
+
+    it "keeps native allocations on the matching item and worker, and holds an item on Payroll time while they exist" do
+      setup = native_pay_setup!(company, admin)
+      ana = native_pay_employee!(company, admin, setup[:group], first_name: "Ana")
+      ben = native_pay_employee!(company, admin, setup[:group], first_name: "Ben")
+      [ ana, ben ].each do |employee|
+        approved_native_shifts!(company: company, employee: employee, admin: admin, setup: setup,
+          dates: (7..11).map { |day| Date.new(2026, 12, day) })
+      end
+      authorize_native_pay!(company, admin)
+      period = native_pay_period!(company)
+      ensure_verified_test_tax_years(2026)
+      apply_native_time!(period, admin)
+
+      TenantScope.with_company(company.id) do
+        ana_item = period.payroll_items.find_by!(employee_id: ana.id)
+        ben_allocation = PayrollTimeAllocation.native_clock.where(payroll_item_id: period.payroll_items.find_by!(employee_id: ben.id).id).first
+        crossed = PayrollTimeAllocation.new(ben_allocation.attributes.except("id", "created_at", "updated_at")
+          .merge("payroll_item_id" => ana_item.id))
+        expect { in_savepoint { crossed.save!(validate: false) } }
+          .to raise_error(ActiveRecord::CheckViolation, /applied Payroll time/)
+
+        expect { in_savepoint { ana_item.update_columns(hours_source_key: nil) } }
+          .to raise_error(ActiveRecord::CheckViolation, /cannot change source/)
+        expect { in_savepoint { ana_item.update_columns(timekeeping_source: "manual") } }
+          .to raise_error(ActiveRecord::CheckViolation, /cannot change source/)
+        ana_item.payroll_time_allocations.native_clock.delete_all
+        expect { ana_item.update_columns(hours_source_key: nil, timekeeping_source: nil) }.not_to raise_error
+      end
+    end
+  end
 end

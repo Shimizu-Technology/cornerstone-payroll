@@ -11,10 +11,10 @@ module Api
         include RecentVerification
 
         audit_actions :create
-        before_action :prevent_caching
+        prepend_before_action :prevent_caching
         before_action :set_pay_period
         before_action :require_phone_clock!
-        before_action :refuse_impersonation, only: :create
+        before_action :refuse_impersonation
 
         rescue_from Timekeeping::NativePayApply::Error, with: :render_apply_error
         rescue_from Timekeeping::ShiftReview::Error, with: :render_apply_error

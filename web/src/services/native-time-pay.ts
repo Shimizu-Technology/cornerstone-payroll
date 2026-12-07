@@ -59,9 +59,11 @@ export function newNativeTimePayKey(): string {
 }
 
 export const nativeTimePayApi = {
-  async getAvailability(payPeriodId: number): Promise<NativeTimePayAvailability> {
+  async getAvailability(payPeriodId: number, signal?: AbortSignal): Promise<NativeTimePayAvailability> {
     const response = await api.get<{ native_time_pay: NativeTimePayAvailability }>(
-      `/admin/pay_periods/${payPeriodId}/native_time_pay`
+      `/admin/pay_periods/${payPeriodId}/native_time_pay`,
+      undefined,
+      { signal }
     );
     return response.native_time_pay;
   },

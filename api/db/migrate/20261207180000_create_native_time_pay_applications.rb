@@ -7,7 +7,10 @@ require_relative "support/native_time_pay_guards"
 # ownership record; each apply keeps append-only evidence of the exact native
 # day revisions and manifest it wrote. Payroll time allocations point at the
 # exact native DailyTimeRecord revision each paid day came from; a trigger
-# refuses a native allocation on any item that does not hold applied Payroll time.
+# refuses a native allocation on any item that does not hold applied Payroll time
+# for the same company and worker, and refuses to move an item off Payroll time
+# while native allocations still back it. A second trigger keeps authorizations
+# to demo companies.
 class CreateNativeTimePayApplications < ActiveRecord::Migration[8.1]
   TABLES = %w[native_time_pay_applications native_time_pay_authorizations].freeze
   ALLOCATION_LEDGERS = %w[authoritative parallel test historical].freeze
@@ -113,6 +116,8 @@ class CreateNativeTimePayApplications < ActiveRecord::Migration[8.1]
 
     execute "DROP TRIGGER IF EXISTS payroll_time_allocations_native_clock_guard ON payroll_time_allocations"
     execute "DROP FUNCTION IF EXISTS guard_native_clock_payroll_time_allocation()"
+    execute "DROP TRIGGER IF EXISTS payroll_items_keep_native_payroll_time ON payroll_items"
+    execute "DROP FUNCTION IF EXISTS guard_payroll_item_keeps_native_payroll_time()"
     replace_check :payroll_items, :payroll_items_timekeeping_source_check,
       "timekeeping_source IS NULL OR timekeeping_source IN (#{quoted(ITEM_TIMEKEEPING_SOURCES)})"
     execute "ALTER TABLE payroll_time_allocations DROP CONSTRAINT payroll_time_allocations_native_clock_pair_check"
@@ -125,6 +130,7 @@ class CreateNativeTimePayApplications < ActiveRecord::Migration[8.1]
     drop_table :native_time_pay_authorizations
     execute "DROP FUNCTION IF EXISTS prevent_native_time_pay_application_mutation()"
     execute "DROP FUNCTION IF EXISTS guard_native_time_pay_authorization_change()"
+    execute "DROP FUNCTION IF EXISTS guard_native_time_pay_authorization_insert()"
   end
 
   private

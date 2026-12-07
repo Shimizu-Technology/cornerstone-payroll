@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, CircleAlert, Clock3, Download } from 'lucide-react';
 import { ApiError } from '@/services/api';
 import { notifyPayrollSourceFreshness } from '@/lib/payroll-source-freshness-event';
@@ -16,6 +16,8 @@ interface ApplyPayrollTimeProps {
   pendingDayCount: number;
   heldDayCount: number;
   hasStagedChanges?: boolean;
+  // The preview above is loading or refreshing; its digest is not final yet.
+  previewBusy?: boolean;
   onApplied?: () => void;
 }
 
@@ -56,9 +58,11 @@ function disabledReason(
   pendingDayCount: number,
   heldDayCount: number,
   hasStagedChanges: boolean,
+  previewBusy: boolean,
 ): string | null {
   if (!availability) return null;
   if (!availability.enabled) return availability.message ?? 'Payroll time cannot be applied to this payroll.';
+  if (previewBusy) return 'Refreshing the Payroll time preview. Apply once it finishes.';
   if (hasStagedChanges) return 'Calculate or discard your unsaved worksheet changes before applying Payroll time.';
   if (!manifestDigest) return 'Load the Payroll time preview first.';
   if (pendingDayCount > 0) return 'Some approved days are not on the worksheet yet. Select Refresh preview first.';
@@ -74,6 +78,7 @@ export function ApplyPayrollTime({
   pendingDayCount,
   heldDayCount,
   hasStagedChanges = false,
+  previewBusy = false,
   onApplied,
 }: ApplyPayrollTimeProps) {
   const [availability, setAvailability] = useState<NativeTimePayAvailability | null>(null);
@@ -81,41 +86,58 @@ export function ApplyPayrollTime({
   const [applying, setApplying] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const inFlight = useRef(false);
-
-  const loadAvailability = useCallback(async () => {
-    setLoadError(null);
-    try {
-      setAvailability(await nativeTimePayApi.getAvailability(payPeriodId));
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Unable to load Payroll time status.');
-    }
-  }, [payPeriodId]);
+  // Latest pay period and the newest status request; older answers are dropped.
+  const activePayPeriod = useRef(payPeriodId);
+  const statusRequest = useRef(0);
 
   useEffect(() => {
-    void loadAvailability();
-  }, [loadAvailability]);
+    activePayPeriod.current = payPeriodId;
+    const requestId = ++statusRequest.current;
+    const controller = new AbortController();
+    setAvailability(null);
+    setFeedback(null);
+    setLoadError(null);
+    nativeTimePayApi.getAvailability(payPeriodId, controller.signal).then(
+      (status) => {
+        if (requestId === statusRequest.current) setAvailability(status);
+      },
+      (err: unknown) => {
+        if (controller.signal.aborted || requestId !== statusRequest.current) return;
+        setLoadError(err instanceof Error ? err.message : 'Unable to load Payroll time status.');
+      },
+    );
+    return () => controller.abort();
+  }, [payPeriodId]);
 
-  const blockedBy = disabledReason(availability, manifestDigest, pendingDayCount, heldDayCount, hasStagedChanges);
+  const blockedBy = disabledReason(availability, manifestDigest, pendingDayCount, heldDayCount, hasStagedChanges, previewBusy);
   const canApply = !applying && availability?.enabled === true && blockedBy === null && manifestDigest !== null;
 
   const handleApply = async () => {
     if (!canApply || !manifestDigest || inFlight.current) return;
+    const appliedPeriod = payPeriodId;
+    const isCurrent = () => activePayPeriod.current === appliedPeriod;
     inFlight.current = true;
     setApplying(true);
     setFeedback(null);
     try {
-      const response = await nativeTimePayApi.apply(payPeriodId, manifestDigest, newNativeTimePayKey());
+      const response = await nativeTimePayApi.apply(appliedPeriod, manifestDigest, newNativeTimePayKey());
+      if (!isCurrent()) return;
+      statusRequest.current += 1;
       setAvailability(response.native_time_pay);
       const { employee_count: workers, day_count: days } = response.application;
-      setFeedback({
-        tone: 'success',
-        text: response.replayed
-          ? 'Payroll time was already applied. Nothing changed.'
-          : `Payroll time applied for ${workers} ${workers === 1 ? 'worker' : 'workers'} (${days} ${days === 1 ? 'day' : 'days'}). Calculate payroll before approval.`,
-      });
+      let text: string;
+      if (response.replayed) {
+        text = 'Payroll time was already applied. Nothing changed.';
+      } else if (workers === 0) {
+        text = 'Payroll time was recorded, but no worker has approved time to pay on this payroll. Check Time review for approved days.';
+      } else {
+        text = `Payroll time applied for ${workers} ${workers === 1 ? 'worker' : 'workers'} (${days} ${days === 1 ? 'day' : 'days'}). Calculate payroll before approval.`;
+      }
+      setFeedback({ tone: 'success', text });
       notifyPayrollSourceFreshness();
       onApplied?.();
     } catch (err) {
+      if (!isCurrent()) return;
       const error = err instanceof ApiError ? err : null;
       setFeedback({
         tone: 'error',
@@ -136,7 +158,7 @@ export function ApplyPayrollTime({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
           <h4 className="text-sm font-semibold text-neutral-900">Apply Payroll time to this payroll</h4>
-          <p className="text-xs text-neutral-600">
+          <p className="min-h-[2.25rem] text-xs text-neutral-600">
             {authorization
               ? `Payroll time is authorized to pay from ${formatDate(authorization.starts_on)}${authorization.ends_on ? ` to ${formatDate(authorization.ends_on)}` : ''}. Applying writes the approved hours above to the worksheet. Other hours sources stay available.`
               : 'Checking whether Payroll time can pay this payroll...'}
@@ -156,7 +178,7 @@ export function ApplyPayrollTime({
         </div>
       </div>
 
-      <div className="mt-3 min-h-[2.75rem]" role="status" aria-live="polite" data-testid="apply-payroll-time-feedback">
+      <div className="mt-3 max-h-56 min-h-[2.75rem] overflow-y-auto" role="status" aria-live="polite" data-testid="apply-payroll-time-feedback">
         {loadError && (
           <p className="flex items-start gap-1.5 text-xs text-danger-800">
             <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />

@@ -128,6 +128,63 @@ describe('ApplyPayrollTime', () => {
   });
 });
 
+describe('ApplyPayrollTime preview state and period changes', () => {
+  beforeEach(() => {
+    vi.mocked(nativeTimePayApi.getAvailability).mockResolvedValue(enabled);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it('waits for a refreshing preview without claiming unsaved worksheet changes', async () => {
+    renderPanel({ previewBusy: true });
+    expect(await screen.findByText(/Refreshing the Payroll time preview/)).toBeTruthy();
+    expect(screen.queryByText(/unsaved worksheet changes/)).toBeNull();
+    expect((screen.getByRole('button', { name: 'Apply Payroll time' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('says plainly when nobody had approved time to apply', async () => {
+    vi.mocked(nativeTimePayApi.apply).mockResolvedValue({
+      replayed: false,
+      application: { ...application, employee_count: 0, day_count: 0, lines: [] },
+      native_time_pay: enabled,
+    });
+    renderPanel();
+    const button = await screen.findByRole('button', { name: 'Apply Payroll time' });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(button);
+
+    expect(await screen.findByText(/no worker has approved time to pay on this payroll/)).toBeTruthy();
+    expect(screen.queryByText(/applied for 0 workers/)).toBeNull();
+  });
+
+  it('drops the previous payroll status and feedback when the pay period changes', async () => {
+    const signals: AbortSignal[] = [];
+    vi.mocked(nativeTimePayApi.getAvailability).mockImplementation((id, signal) => {
+      if (signal) signals.push(signal);
+      return id === 42
+        ? Promise.resolve({ ...enabled, latest_application: application })
+        : new Promise<NativeTimePayAvailability>(() => {});
+    });
+    vi.mocked(nativeTimePayApi.apply).mockRejectedValue(new ApiError('Payroll time was not applied.', 422, undefined, { code: 'apply_blocked' }));
+    const { rerender } = render(<ApplyPayrollTime payPeriodId={42} manifestDigest={DIGEST} pendingDayCount={0} heldDayCount={0} />);
+    expect(await screen.findByTestId('payroll-time-evidence')).toBeTruthy();
+    const button = screen.getByRole('button', { name: 'Apply Payroll time' });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(button);
+    expect(await screen.findByText('Payroll time was not applied.')).toBeTruthy();
+
+    rerender(<ApplyPayrollTime payPeriodId={43} manifestDigest={DIGEST} pendingDayCount={0} heldDayCount={0} />);
+
+    await waitFor(() => expect(screen.queryByTestId('payroll-time-evidence')).toBeNull());
+    expect(screen.queryByText('Payroll time was not applied.')).toBeNull();
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(false);
+  });
+});
+
 describe('NativeHoursWorksheetPreview payable gate', () => {
   beforeEach(() => {
     vi.mocked(nativeTimePayApi.getAvailability).mockResolvedValue(enabled);
@@ -160,6 +217,12 @@ describe('NativeHoursWorksheetPreview payable gate', () => {
     render(<NativeHoursWorksheetPreview payPeriodId={42} payable />);
     expect(await screen.findByText('Demo · Authorized to pay')).toBeTruthy();
     expect(await screen.findByRole('button', { name: 'Apply Payroll time' })).toBeTruthy();
-    expect(nativeTimePayApi.getAvailability).toHaveBeenCalledWith(42);
+    expect(nativeTimePayApi.getAvailability).toHaveBeenCalledWith(42, expect.any(AbortSignal));
+  });
+
+  it('keeps internal table names out of the helper text', async () => {
+    render(<NativeHoursWorksheetPreview payPeriodId={42} payable />);
+    expect(await screen.findByText('Demo · Authorized to pay')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/DailyTimeRecord|native_clock/);
   });
 });

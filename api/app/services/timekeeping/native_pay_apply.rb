@@ -149,9 +149,8 @@ module Timekeeping
           raise Error.new(problem.first, problem.last, status: status)
         end
 
-        authorization = NativeTimePayAuthorization.active.where(company_id: company.id)
-          .where("starts_on <= ? AND (ends_on IS NULL OR ends_on >= ?)", @pay_period.start_date, @pay_period.end_date)
-          .order(:id).lock("FOR SHARE").first
+        authorization = NativeTimePayAuthorization.covering(company.id, @pay_period.start_date, @pay_period.end_date,
+          lock: "FOR SHARE")
         unless authorization
           raise Error.new("not_authorized_for_period", "Payroll time is not authorized to pay #{period_label}. " \
             "Its hours stay preview-only, and the other hours sources work as usual.", status: :forbidden)
@@ -184,6 +183,9 @@ module Timekeeping
         .preload(:employee_wage_rates, :employee_wage_rate_versions, :employee_compensation_changes).index_by(&:id)
       revisions_by_employee = Array(manifest.dig("manifest", "daily_time_record_revisions")).group_by { |row| row["employee_id"] }
 
+      # Deterministic lock order, whatever order the manifest lists workers in.
+      locked_items = @pay_period.payroll_items.order(:id).lock.index_by(&:employee_id)
+
       plans = []
       blockers = []
       employees.each do |row|
@@ -197,7 +199,7 @@ module Timekeeping
           plans << { row: row, employee: employee, outcome: "skipped_excluded" }
           next
         end
-        item = @pay_period.payroll_items.lock.find_by(employee_id: employee.id)
+        item = locked_items[employee.id]
         final_run = self.class.final_run?(@pay_period)
         if final_run && item.nil?
           plans << { row: row, employee: employee, outcome: "skipped_not_on_final_run" }
@@ -233,10 +235,15 @@ module Timekeeping
 
       latest = NativeTimePayApplication.where(pay_period_id: @pay_period.id).order(:id).last
       current_digest = manifest.dig("manifest", "manifest_digest")
-      return Result.new(application: latest, replayed: true) if !changed && latest&.manifest_digest == current_digest
-
       @pay_period.invalidate_calculation!(reason: RECALCULATE_REASON) if changed && @pay_period.calculated?
       evidence = PayrollSourceFreshness.new(@pay_period.reload).evidence(lock: true)
+      # Approval refuses Payroll time whose application evidence no longer
+      # matches the current time, so a repeat must record a fresh application
+      # when anything outside the hours (a break, a roster change) moved.
+      if !changed && latest&.manifest_digest == current_digest && latest.source_digest == evidence.source_digest
+        return Result.new(application: latest, replayed: true)
+      end
+
       paid_lines = lines.select { |line| line["outcome"].in?(%w[applied unchanged]) }
       application = NativeTimePayApplication.create!(
         company_id: company.id,
@@ -297,10 +304,12 @@ module Timekeeping
       end
 
       in_manifest = employees.map { |row| row["employee_id"] }.to_set
-      with_time = TimekeepingShift.joins(:clock_subject)
-        .where(company_id: @pay_period.company_id, clock_in_work_date: @pay_period.start_date..@pay_period.end_date)
-        .where.not(timekeeping_clock_subjects: { employee_id: nil })
-        .distinct.pluck("timekeeping_clock_subjects.employee_id")
+      # The same shifts the approval evidence tracks: dated in the period, an
+      # overnight shift that began the day before, or one a correction moved in.
+      subjects = TimekeepingClockSubject.where(company_id: @pay_period.company_id).where.not(employee_id: nil)
+      shifts = PayrollSourceFreshness.shifts_touching_dates(@pay_period.company_id, subjects.select(:id),
+        @pay_period.start_date, @pay_period.end_date)
+      with_time = subjects.where(id: shifts.reorder(nil).select(:clock_subject_id)).distinct.pluck(:employee_id)
       with_time |= DailyTimeRecord.current.native_clock
         .where(company_id: @pay_period.company_id, work_date: @pay_period.start_date..@pay_period.end_date)
         .where("actual_worked_hours > 0").distinct.pluck(:employee_id)
@@ -330,7 +339,7 @@ module Timekeeping
           "Payroll time pays one verified rate for now. Enter these hours another way." ]
       end
       compensation = employee.payroll_compensation_on(@pay_period.end_date)
-      unless compensation.employment_type == "hourly"
+      unless compensation.employment_type == "hourly" && (item.nil? || item.new_record? || item.employment_type == "hourly")
         return [ "unsupported_pay_basis", "#{name} is not paid hourly in Payroll. Payroll time pays hourly workers only." ]
       end
       rate = employee.default_payroll_rate_on(@pay_period.end_date).to_d
@@ -344,8 +353,12 @@ module Timekeeping
       nil
     end
 
-    # A native day revision can be paid by one run only. Another open or
-    # committed run that already holds the same day blocks this apply.
+    # A native day revision can be paid by one run only. Another run that still
+    # pays the same day blocks this apply. A paper-check void leaves wages owed,
+    # so it still claims the day; a financially reversed paycheck releases it.
+    # A voided payroll releases its days too, unless a correction run replacing
+    # it still holds a paycheck for the worker (void and redo), so a third run
+    # can never pay those days a second time.
     def verify_not_on_another_run!(plans)
       dates_by_employee = plans.select { |plan| plan[:outcome] == "apply" }.to_h do |plan|
         [ plan[:employee].id, plan[:revisions].map { |rev| Date.iso8601(rev["work_date"]) } ]
@@ -359,10 +372,19 @@ module Timekeeping
         rows = PayrollTimeAllocation.native_clock.joins(payroll_item: :pay_period)
           .where(company_id: @pay_period.company_id, employee_id: employee_id, work_date: dates)
           .where.not(payroll_items: { pay_period_id: @pay_period.id })
-          .where(payroll_items: { voided: false })
-          .where(pay_periods: { correction_status: nil })
-          .pluck("pay_periods.id", :work_date)
-        clashes.concat(rows.map { |period_id, date| [ employee_id, period_id, date ] })
+          .where(payroll_items: { payroll_reversed_at: nil })
+          .where(pay_periods: { parallel_run: false })
+          .where.not(pay_periods: { status: "retired_history" })
+          .pluck("pay_periods.id", :work_date, "pay_periods.correction_status")
+        holders = {}
+        rows.each do |period_id, date, correction_status|
+          holder_id = if correction_status == "voided"
+            holders.fetch(period_id) { holders[period_id] = live_correction_holder(period_id, employee_id) }
+          else
+            period_id
+          end
+          clashes << [ employee_id, holder_id, date ] if holder_id
+        end
       end
       return if clashes.empty?
 
@@ -378,6 +400,29 @@ module Timekeeping
         details: { "blockers" => blockers })
     end
 
+    # The id of the live correction run that replaces a voided payroll (directly
+    # or through earlier voided corrections) and still holds a paycheck for the
+    # worker, or nil when the voided payroll's days are free.
+    def live_correction_holder(voided_period_id, employee_id)
+      seen = Set[voided_period_id, @pay_period.id]
+      frontier = [ voided_period_id ]
+      while frontier.any?
+        superseding = PayPeriod.where(id: frontier).where.not(superseded_by_id: nil).select(:superseded_by_id)
+        children = PayPeriod.where(company_id: @pay_period.company_id)
+          .where("source_pay_period_id IN (:ids) OR id IN (:superseding)", ids: frontier, superseding: superseding)
+          .where.not(id: seen.to_a).order(:id).to_a
+        live = children.select { |child| child.correction_status == "correction" && !child.parallel_run? && !child.retired_history? }
+        holder = live.find do |child|
+          PayrollItem.where(pay_period_id: child.id, employee_id: employee_id, payroll_reversed_at: nil).exists?
+        end
+        return holder.id if holder
+
+        seen.merge(children.map(&:id))
+        frontier = children.select(&:voided?).map(&:id)
+      end
+      nil
+    end
+
     def write_plan!(company, authorization, manifest, plan)
       row = plan[:row]
       employee = plan[:employee]
@@ -386,6 +431,9 @@ module Timekeeping
       return [ base, false ] unless plan[:outcome] == "apply"
 
       hours = row["compensable_hours"]
+      # Paycheck hours are numeric(8,2). The preview keeps exact seconds, so the
+      # saved hours are that figure rounded to hundredths of an hour; the
+      # application evidence records the rounded hours that were paid.
       regular = hours["regular_hours"].to_d.round(2)
       overtime = hours["overtime_hours"].to_d.round(2)
       rate = row.dig("pay_preview", "pay_rate").to_d
@@ -407,11 +455,18 @@ module Timekeeping
         item.employment_type = employee.payroll_compensation_on(@pay_period.end_date).employment_type
         item.pay_rate = rate
       end
+      # Payroll time carries no holiday or PTO hours. Read any that sit only in a
+      # job's saved hours before the source choice clears those buckets.
+      bucket_holiday = item.wage_rate_hours.sum { |entry| entry["holiday_hours"].to_d }
+      bucket_pto = item.wage_rate_hours.sum { |entry| entry["pto_hours"].to_d }
       unless @hours_write.accept?(item, source: SOURCE_KEY)
         return [ line.merge("outcome" => "kept_saved_hours", "payroll_item_id" => item.id, "day_count" => 0), false ]
       end
 
       item.sync_default_payroll_adjustments!(employee) if item.new_record?
+      # Keep them on the paycheck, so clearing those buckets never drops pay.
+      item.holiday_hours = [ item.holiday_hours.to_d, bucket_holiday ].max if bucket_holiday.positive?
+      item.pto_hours = [ item.pto_hours.to_d, bucket_pto ].max if bucket_pto.positive?
       item.clear_wage_rate_hours!
       item.hours_worked = regular
       item.overtime_hours = overtime
@@ -443,8 +498,8 @@ module Timekeeping
     def native_days(row, revisions)
       split_by_date = Array(row["days"]).index_by { |day| day["work_date"] }
       revisions.sort_by { |rev| rev["work_date"] }.map do |rev|
-        day = split_by_date.fetch(rev["work_date"])
-        unless day["daily_time_record_id"] == rev["daily_time_record_id"] && day["revision"] == rev["revision"]
+        day = split_by_date[rev["work_date"]]
+        unless day && day["daily_time_record_id"] == rev["daily_time_record_id"] && day["revision"] == rev["revision"]
           raise Error.new("stale_manifest", "Payroll time changed since you reviewed it. Refresh the preview and review it again.",
             status: :conflict)
         end
@@ -483,13 +538,16 @@ module Timekeeping
             "previous_regular_hours" => item.hours_worked.to_d.to_s("F"),
             "previous_overtime_hours" => item.overtime_hours.to_d.to_s("F"), "regular_hours" => "0.0",
             "overtime_hours" => "0.0", "day_count" => 0 }
+          # The native allocations go first: the database refuses to move an item
+          # off Payroll time while they exist. The row then holds no source, so
+          # manual entry and the next calculation treat it as an empty paycheck.
+          item.payroll_time_allocations.native_clock.delete_all
           item.hours_worked = 0
           item.overtime_hours = 0
-          item.timekeeping_context_snapshot = item.timekeeping_context_snapshot.to_h.merge(
-            "removed_at" => Time.current.utc.iso8601(6), "day_count" => 0
-          )
+          item.hours_source_key = nil
+          item.timekeeping_source = nil
+          item.timekeeping_context_snapshot = {}
           item.save!
-          item.payroll_time_allocations.native_clock.delete_all
           line
         end
     end

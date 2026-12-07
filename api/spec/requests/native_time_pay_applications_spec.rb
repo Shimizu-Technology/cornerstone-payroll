@@ -154,4 +154,75 @@ RSpec.describe "Admin Payroll time apply (p2.11 / #852)", type: :request do
     expect(response).to have_http_status(:not_found)
     expect(response.parsed_body["code"]).to eq("module_switched_off")
   end
+
+  it "answers the availability check with the same refusals as applying, and never caches a refusal" do
+    authorize_native_pay!(company, admin)
+
+    get path, headers: headers(accountant)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.headers["Cache-Control"]).to include("no-store")
+
+    allow_any_instance_of(Api::V1::Admin::NativeTimePayApplicationsController)
+      .to receive(:impersonated_session?).and_return(true)
+    get path, headers: headers(admin)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["error"]).to include("Exit Sign in as")
+    expect(response.headers["Cache-Control"]).to include("no-store")
+  end
+
+  describe "calculating payroll after Payroll time was applied" do
+    def run_payroll!
+      post "/api/v1/admin/pay_periods/#{period.id}/run_payroll", params: {}.to_json, headers: headers(admin)
+    end
+
+    def item_for(worker)
+      TenantScope.with_company(company.id) { PayrollItem.find_by!(pay_period_id: period.id, employee_id: worker.id) }
+    end
+
+    before { ensure_verified_test_tax_years(2026) }
+
+    it "keeps the applied manifest evidence on the paycheck" do
+      authorize_native_pay!(company, admin)
+      apply!(reviewed_digest)
+      expect(response).to have_http_status(:created)
+      before_snapshot = item_for(employee).timekeeping_context_snapshot
+      expect(before_snapshot).to include("hours_source" => "payroll_time", "manifest_digest" => be_present,
+        "native_time_pay_authorization_id" => be_present, "applied_at" => be_present)
+
+      run_payroll!
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("results", "errors")).to be_blank
+      item = item_for(employee)
+      expect(item.timekeeping_context_snapshot).to eq(before_snapshot)
+      expect(item).to have_attributes(hours_source_key: "payroll_time", timekeeping_source: "native_time")
+      expect(item.hours_worked.to_d).to eq(40)
+      expect(item.gross_pay.to_d).to eq(800)
+    end
+
+    it "calculates a worker whose Payroll time was removed as an ordinary empty paycheck" do
+      authorize_native_pay!(company, admin)
+      ben = native_pay_employee!(company, admin, setup[:group], first_name: "Ben")
+      approved_native_shifts!(company: company, employee: ben, admin: admin, setup: setup,
+        dates: (7..11).map { |day| Date.new(2026, 12, day) })
+      apply!(reviewed_digest)
+      expect(response).to have_http_status(:created)
+      exclusion = TenantScope.with_company(company.id) do
+        PayPeriodExcludedEmployee.create!(pay_period: period, employee: ben, reason: "Paid separately", excluded_by: admin)
+      end
+      apply!(reviewed_digest)
+      expect(response).to have_http_status(:created)
+      expect(item_for(ben)).to have_attributes(hours_source_key: nil, timekeeping_source: nil, hours_worked: 0)
+      TenantScope.with_company(company.id) { exclusion.destroy! }
+
+      run_payroll!
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("results", "errors")).to be_blank
+      expect(response.parsed_body.dig("results", "skipped")).to contain_exactly(
+        include("employee_id" => ben.id, "reason" => "No payroll activity")
+      )
+      expect(item_for(employee).hours_source_key).to eq("payroll_time")
+    end
+  end
 end

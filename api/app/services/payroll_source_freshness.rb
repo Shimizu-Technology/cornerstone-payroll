@@ -75,6 +75,10 @@ class PayrollSourceFreshness
   UNSEALED_MESSAGE = "Native time for this payroll has no approval record. Unapprove, recalculate and approve payroll again."
   UNSEALED_RELEASE_MESSAGE = "This payroll was committed without a time record for its native hours. " \
     "Review the native hours with an admin before releasing payment."
+  APPLIED_TIME_STALE_MESSAGE = "Time changed after Payroll time was applied to this payroll. Apply Payroll time again, " \
+    "recalculate payroll, then approve and commit it."
+  APPLIED_TIME_UNAUTHORIZED_MESSAGE = "Payroll time is no longer authorized to pay this payroll. Remove the Payroll time " \
+    "hours or restore the authorization before approving or committing it."
   PLAN_ALREADY_RECORDED_MESSAGE = "Another late-correction plan was just recorded for this change. Reload and review it."
 
   RELEASE_VERIFIED_KEY = :payroll_source_release_verified
@@ -94,6 +98,22 @@ class PayrollSourceFreshness
     active = Employee.active.where(company_id: pay_period.company_id)
       .where.not(id: PayPeriodExcludedEmployee.where(pay_period_id: pay_period.id).select(:employee_id))
     on_run.or(scope.where(employee_id: active.select(:id)))
+  end
+
+  # Shifts dated in the range, shifts whose raw or corrected clock interval
+  # overlaps it (an overnight shift that began the day before), and shifts a
+  # correction moves into it. `subject_ids` may be an array or a subquery.
+  def self.shifts_touching_dates(company_id, subject_ids, starts_on, ends_on)
+    window_start, = Timekeeping::PolicyEvaluator.guam_day_bounds(starts_on)
+    _, window_end = Timekeeping::PolicyEvaluator.guam_day_bounds(ends_on)
+    shifts = TimekeepingShift.where(company_id: company_id, clock_subject_id: subject_ids)
+    overlapping = shifts.overlapping_raw_or_effective_interval(window_start, window_end).pluck("timekeeping_shifts.id")
+    corrected = TimekeepingShiftCorrection.where(company_id: company_id, clock_subject_id: subject_ids)
+      .where("corrected_clock_in_work_date BETWEEN :from AND :to OR corrected_clock_out_work_date BETWEEN :from AND :to",
+        from: starts_on, to: ends_on)
+      .select(:shift_id)
+    shifts.where("clock_in_work_date BETWEEN :from AND :to OR clock_out_work_date BETWEEN :from AND :to OR id IN (:corrected) " \
+      "OR id IN (:overlapping)", from: starts_on, to: ends_on, corrected: corrected, overlapping: overlapping.presence || [ 0 ])
   end
 
   def self.applies?(pay_period)
@@ -300,6 +320,30 @@ class PayrollSourceFreshness
       sealed_by: actor&.persisted? ? actor : nil,
       sealed_at: at
     )
+  end
+
+  # A run holding Payroll time hours (p2.11) must still match the native time
+  # those hours were applied from, and the company must still be authorized to
+  # pay with it. Approval seals whatever evidence exists at that moment, so
+  # without this check, time edited after the apply would be sealed as fresh
+  # while the paycheck still held the old hours.
+  def verify_applied_payroll_time!
+    items = PayrollItem.where(pay_period_id: pay_period.id, hours_source_key: Timekeeping::NativePayApply::SOURCE_KEY)
+    return unless items.exists?
+
+    company = Company.find(pay_period.company_id)
+    unless company.demo? &&
+        NativeTimePayAuthorization.covering(company.id, pay_period.start_date, pay_period.end_date)
+      raise StaleError.new("payroll_time_not_authorized", APPLIED_TIME_UNAUTHORIZED_MESSAGE, pay_period_id: pay_period.id)
+    end
+
+    application = NativeTimePayApplication.where(pay_period_id: pay_period.id).order(:id).last
+    superseded = PayrollTimeAllocation.native_clock.joins(:daily_time_record)
+      .where(payroll_item_id: items.select(:id)).where.not(daily_time_records: { superseded_at: nil }).exists?
+    current = evidence(lock: true)
+    return unless application.nil? || superseded || application.source_digest != current.source_digest
+
+    raise StaleError.new("payroll_time_stale", APPLIED_TIME_STALE_MESSAGE, state_details(nil, current))
   end
 
   def verify_for_client_approval!
@@ -522,22 +566,10 @@ class PayrollSourceFreshness
       .any?(&:verified_weighted_mixed_rate?)
   end
 
-  # Shifts dated in the material range, shifts whose raw or corrected clock
-  # interval overlaps it, and shifts a correction moves into it.
   def shifts_for(subject_ids, starts_on, ends_on)
     return [] if subject_ids.empty?
 
-    window_start, = Timekeeping::PolicyEvaluator.guam_day_bounds(starts_on)
-    _, window_end = Timekeeping::PolicyEvaluator.guam_day_bounds(ends_on)
-    shifts = TimekeepingShift.where(company_id: pay_period.company_id, clock_subject_id: subject_ids)
-    overlapping = shifts.overlapping_raw_or_effective_interval(window_start, window_end).pluck("timekeeping_shifts.id")
-    corrected = TimekeepingShiftCorrection.where(company_id: pay_period.company_id, clock_subject_id: subject_ids)
-      .where("corrected_clock_in_work_date BETWEEN :from AND :to OR corrected_clock_out_work_date BETWEEN :from AND :to",
-        from: starts_on, to: ends_on)
-      .select(:shift_id)
-    shifts.where("clock_in_work_date BETWEEN :from AND :to OR clock_out_work_date BETWEEN :from AND :to OR id IN (:corrected) " \
-      "OR id IN (:overlapping)", from: starts_on, to: ends_on, corrected: corrected, overlapping: overlapping.presence || [ 0 ])
-      .order(:id).to_a
+    self.class.shifts_touching_dates(pay_period.company_id, subject_ids, starts_on, ends_on).order(:id).to_a
   end
 
   def payable_revision_digest

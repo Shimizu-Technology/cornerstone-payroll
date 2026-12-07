@@ -345,4 +345,310 @@ RSpec.describe Timekeeping::NativePayApply do
         .to eq(%w[staff_approval staff_approval commit])
     end
   end
+
+  describe "applied Payroll time stays tied to the time it was applied from" do
+    let(:period) { native_pay_period!(company) }
+    let!(:authorization) do
+      setup
+      authorize_native_pay!(company, admin)
+    end
+
+    before { shifts_for!(ana, week_days(NativeTimePayFixture::PERIOD_START)) }
+
+    def approve_error(period)
+      TenantScope.with_company(company.id) { native_lifecycle(period.reload, admin).approve! }
+      raise "expected approval to be refused"
+    rescue PayPeriodLifecycleService::InvalidTransitionError => e
+      e
+    end
+
+    def revoke!(authorization, reason: "Revoked after the rehearsal period closed")
+      TenantScope.with_company(company.id) do
+        Timekeeping::NativePayOwnership.new(actor: admin).revoke!(authorization_id: authorization.id, reason: reason)
+      end
+    end
+
+    it "refuses approval after approved time changed since the apply, until Payroll time is applied again" do
+      first = apply_native_time!(period, admin)
+      shifts_for!(ana, [ Date.new(2026, 12, 15) ])
+      project_native_time!(company, admin, period)
+      calculate_native_period!(period, admin)
+
+      error = approve_error(period)
+
+      expect(error.message).to include("Apply Payroll time again")
+      expect(period.reload).to be_calculated
+      expect(items(period).first.hours_worked.to_d).to eq(40)
+
+      second = apply_native_time!(period, admin)
+      expect(second.application.id).not_to eq(first.application.id)
+      expect(items(period).first.hours_worked.to_d).to eq(48)
+      calculate_native_period!(period, admin)
+      TenantScope.with_company(company.id) { native_lifecycle(period.reload, admin).approve! }
+      expect(period.reload).to be_approved
+    end
+
+    it "stops approving an applied run once its authorization is revoked, and committing it too" do
+      apply_native_time!(period, admin)
+      calculate_native_period!(period, admin)
+      revoke!(authorization)
+
+      expect(approve_error(period).message).to include("no longer authorized")
+
+      second = authorize_native_pay!(company, admin)
+      TenantScope.with_company(company.id) { native_lifecycle(period.reload, admin).approve! }
+      revoke!(second, reason: "Revoked again before commit")
+      expect {
+        TenantScope.with_company(company.id) { native_lifecycle(period.reload, admin).commit! }
+      }.to raise_error(PayPeriodLifecycleService::CommitConflict) { |error| expect(error.code).to eq("payroll_time_not_authorized") }
+      expect(period.reload).to be_approved
+    end
+  end
+
+  describe "one owner per native day across voids, reversals and corrections" do
+    let(:regular) { native_pay_period!(company) }
+    let(:final) { native_pay_period!(company, run_purpose: "final") }
+    let(:rollback) { AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION) }
+
+    before do
+      shifts_for!(ana, week_days(NativeTimePayFixture::PERIOD_START))
+      authorize_native_pay!(company, admin)
+      TenantScope.with_company(company.id) do
+        final.payroll_items.create!(company: company, employee: ana, employment_type: "hourly", pay_rate: 20,
+          payment_delivery_method: "paper_check")
+      end
+      apply_native_time!(final, admin)
+      calculate_native_period!(final, admin)
+      TenantScope.with_company(company.id) do
+        native_lifecycle(final.reload, admin).approve!
+        native_lifecycle(final.reload, admin).commit!
+      end
+    end
+
+    def final_item
+      TenantScope.with_company(company.id) { final.payroll_items.find_by!(employee_id: ana.id) }
+    end
+
+    def void_final!
+      TenantScope.with_company(company.id) do
+        PayPeriodCorrectionService.void!(authorization: rollback, pay_period: final.reload, actor: admin,
+          reason: "Void the rehearsal run", acknowledge_later_runs: true)
+      end
+    end
+
+    it "keeps a paper-check void on the day, because the wages are still owed" do
+      TenantScope.with_company(company.id) do
+        final_item.void!(user: admin, reason: "Check lost in the mail", payroll_obligation_retained: true)
+      end
+      expect(final_item.reload).to have_attributes(voided: true, payroll_reversed_at: nil)
+
+      expect(apply_error(regular).code).to eq("already_on_another_run")
+      expect(items(regular)).to be_empty
+    end
+
+    it "frees the day once the paycheck is financially reversed" do
+      TenantScope.with_company(company.id) do
+        ReversePaycheckService.call(payroll_item: final_item, actor: admin, reason: "Paid the wrong worker")
+      end
+      expect(final_item.reload.payroll_reversed_at).to be_present
+
+      expect(apply_native_time!(regular, admin).replayed).to be(false)
+      expect(items(regular).map(&:employee_id)).to eq([ ana.id ])
+    end
+
+    it "frees the day when the payroll is voided without a correction run" do
+      void_final!
+      expect(final.reload).to be_voided
+
+      expect(apply_native_time!(regular, admin).replayed).to be(false)
+      expect(items(regular).first.hours_worked.to_d).to eq(40)
+    end
+
+    it "keeps the day with the correction run that replaces a voided payroll (void and redo)" do
+      void_final!
+      correction = TenantScope.with_company(company.id) do
+        PayPeriodCorrectionService.create_correction_run!(source_pay_period: final.reload, actor: admin,
+          reason: "Redo the rehearsal run")
+      end
+      expect(final.reload.superseded_by_id).to eq(correction.id)
+
+      error = apply_error(regular)
+      expect(error.code).to eq("already_on_another_run")
+      expect(error.details["blockers"].first["message"]).to include("##{correction.id}")
+      expect(items(regular)).to be_empty
+
+      # Dropping the worker from the correction run releases the day.
+      TenantScope.with_company(company.id) { correction.payroll_items.where(employee_id: ana.id).destroy_all }
+      expect(apply_native_time!(regular, admin).replayed).to be(false)
+    end
+  end
+
+  describe "workers outside the actor's review scope" do
+    let(:period) { native_pay_period!(company) }
+    let(:other_group) do
+      TenantScope.with_company(company.id) do
+        TimekeepingReviewGroup.create!(company: company, name: "Prep", code: "PREP", status: "active", created_by_user: admin)
+      end
+    end
+    let(:manager) do
+      user = create(:user, role: :manager, organization: organization, company: company, explicit_company_assignments: true)
+      CompanyAssignment.create!(user: user, company: company, granted_by: admin)
+      TenantScope.with_company(company.id) do
+        TimekeepingReviewGroupReviewer.create!(company: company, review_group: setup[:group], user: user,
+          assigned_by_user: admin, assigned_at: Time.current, status: "active")
+        TimekeepingReviewGroupReviewer.create!(company: company, review_group: other_group, user: admin,
+          assigned_by_user: admin, assigned_at: Time.current, status: "active")
+      end
+      user
+    end
+    let(:cara) { native_pay_employee!(company, admin, other_group, first_name: "Cara") }
+
+    before do
+      shifts_for!(ana, week_days(NativeTimePayFixture::PERIOD_START))
+      authorize_native_pay!(company, admin)
+      manager
+      cara
+      project_native_time!(company, admin, period)
+    end
+
+    def guam(date, hour)
+      Time.find_zone!(NativeTimePayFixture::GUAM).local(date.year, date.month, date.day, hour).utc
+    end
+
+    def raw_shift!(employee, in_at:, out_at:, in_date:, out_date:)
+      TenantScope.with_company(company.id) do
+        subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee.id)
+        TimekeepingShift.create!(company: company, clock_subject: subject, module_switch: setup[:activation],
+          status: "completed", entry_source: "phone", timezone: NativeTimePayFixture::GUAM, clocked_in_at: in_at,
+          clocked_out_at: out_at, clock_in_work_date: in_date, clock_out_work_date: out_date,
+          workweek_started_on: in_date - in_date.wday.days, paid_break_seconds: 0, unpaid_break_seconds: 0,
+          worked_seconds: (out_at - in_at).to_i)
+      end
+    end
+
+    def manager_apply_error
+      apply_native_time!(period, manager)
+      raise "expected Payroll time to be refused"
+    rescue described_class::Error => e
+      e
+    end
+
+    it "blocks when an out-of-scope worker's overnight shift began the day before the period" do
+      raw_shift!(cara, in_at: guam(Date.new(2026, 12, 5), 22), out_at: guam(Date.new(2026, 12, 6), 6),
+        in_date: Date.new(2026, 12, 5), out_date: Date.new(2026, 12, 6))
+
+      error = manager_apply_error
+
+      expect([ error.code, error.status ]).to eq([ "outside_review_scope", :forbidden ])
+      expect(error.details).to include("missing_employee_count" => 1)
+      expect(items(period)).to be_empty
+    end
+
+    it "blocks when a correction moved an out-of-scope worker's shift into the period" do
+      shift = raw_shift!(cara, in_at: guam(Date.new(2026, 12, 3), 8), out_at: guam(Date.new(2026, 12, 3), 16),
+        in_date: Date.new(2026, 12, 3), out_date: Date.new(2026, 12, 3))
+      TenantScope.with_company(company.id) do
+        TimekeepingShiftCorrection.create!(company: company, clock_subject: shift.clock_subject, shift: shift,
+          module_switch: setup[:activation], review_group: other_group, actor_user: admin, revision_number: 1,
+          corrected_clocked_in_at: guam(Date.new(2026, 12, 8), 8), corrected_clocked_out_at: guam(Date.new(2026, 12, 8), 16),
+          corrected_clock_in_work_date: Date.new(2026, 12, 8), corrected_clock_out_work_date: Date.new(2026, 12, 8),
+          corrected_workweek_started_on: Date.new(2026, 12, 6), corrected_worked_seconds: 8 * 3600,
+          reason: "Clocked on the wrong day", action_key: "native-pay-move-#{SecureRandom.hex(4)}",
+          request_fingerprint: Digest::SHA256.hexdigest("native-pay-move"), recorded_at: Time.current)
+      end
+
+      error = manager_apply_error
+
+      expect([ error.code, error.status ]).to eq([ "outside_review_scope", :forbidden ])
+      expect(items(period)).to be_empty
+    end
+  end
+
+  describe "workers dropped from the run after Payroll time was applied" do
+    let(:period) { native_pay_period!(company) }
+
+    before do
+      shifts_for!(ana, week_days(NativeTimePayFixture::PERIOD_START))
+      shifts_for!(ben, week_days(NativeTimePayFixture::PERIOD_START))
+      authorize_native_pay!(company, admin)
+    end
+
+    it "clears the Payroll time source, replays a repeat cleanly and frees manual entry" do
+      apply_native_time!(period, admin)
+      TenantScope.with_company(company.id) do
+        PayPeriodExcludedEmployee.create!(pay_period: period, employee: ben, reason: "Paid separately", excluded_by: admin)
+      end
+
+      removal = apply_native_time!(period, admin)
+
+      expect(removal.application.lines.select { |line| line["employee_id"] == ben.id }.map { |line| line["outcome"] })
+        .to include("removed")
+      ben_item = items(period).find { |item| item.employee_id == ben.id }
+      expect(ben_item).to have_attributes(hours_source_key: nil, timekeeping_source: nil, timekeeping_context_snapshot: {})
+      expect(ben_item.hours_worked.to_d).to eq(0)
+      TenantScope.with_company(company.id) do
+        expect(ben_item.payroll_time_allocations.native_clock.count).to eq(0)
+      end
+
+      before_count = applications(period).size
+      repeat = apply_native_time!(period, admin)
+      expect(repeat.replayed).to be(true)
+      expect(applications(period).size).to eq(before_count)
+
+      TenantScope.with_company(company.id) do
+        expect(HoursSources::Write.source_for(ben_item.reload)).to be_nil
+        expect(HoursSources::Write.new(actor: admin, choices: {}, operation: "manual").accept?(ben_item, source: "manual")).to be(true)
+      end
+    end
+  end
+
+  describe "saved paycheck shape" do
+    let(:period) { native_pay_period!(company) }
+
+    before do
+      shifts_for!(ana, week_days(NativeTimePayFixture::PERIOD_START))
+      authorize_native_pay!(company, admin)
+    end
+
+    it "refuses a saved paycheck that is not an hourly row, even when the employee is paid hourly" do
+      TenantScope.with_company(company.id) do
+        item = period.payroll_items.create!(company: company, employee: ana, employment_type: "hourly", pay_rate: 20,
+          hours_worked: 0, payment_delivery_method: "paper_check")
+        item.update_columns(employment_type: "salary")
+      end
+
+      error = apply_error(period)
+
+      expect(error.code).to eq("apply_blocked")
+      expect(error.details["blockers"]).to contain_exactly(include("employee_id" => ana.id, "code" => "unsupported_pay_basis"))
+    end
+
+    it "keeps holiday and PTO hours that sat only in a job's saved hours" do
+      item = TenantScope.with_company(company.id) do
+        row = period.payroll_items.create!(company: company, employee: ana, employment_type: "hourly", pay_rate: 20,
+          hours_worked: 30, hours_source_key: "manual", payment_delivery_method: "paper_check")
+        row.update_columns(custom_columns_data: { "wage_rate_hours" => [
+          { "label" => "Line cook", "rate" => 20, "regular_hours" => 30, "overtime_hours" => 0, "holiday_hours" => 8,
+            "pto_hours" => 4, "is_primary" => true, "active" => true }
+        ] }, holiday_hours: 0, pto_hours: 0)
+        row
+      end
+      digest = project_native_time!(company, admin, period).dig("manifest", "manifest_digest")
+      conflict = begin
+        apply_native_time!(period, admin, digest: digest)
+      rescue HoursSources::Write::Conflict => e
+        e
+      end
+      choices = { ana.id.to_s => { "choice" => "replace", "token" => conflict.details[:token] } }
+
+      apply_native_time!(period, admin, digest: digest, choices: choices)
+
+      item.reload
+      expect(item.hours_source_key).to eq("payroll_time")
+      expect(item.hours_worked.to_d).to eq(40)
+      expect(item.holiday_hours.to_d).to eq(8)
+      expect(item.pto_hours.to_d).to eq(4)
+      expect(item.wage_rate_hours).to be_empty
+    end
+  end
 end
