@@ -131,6 +131,20 @@ Rails.application.routes.draw do
           end
           resources :income_sources, controller: "tax_return_income_sources", only: %i[index create update destroy]
         end
+        # Transmittals, Tax Practice settings and notifications (#978).
+        resources :transmittals, controller: "tax_transmittals", only: %i[index show create update destroy] do
+          member do
+            post :transition
+            get :pdf
+          end
+        end
+        resource :settings, controller: "practice_settings", only: %i[show update]
+        resources :notifications, controller: "practice_notifications", only: %i[index show create update] do
+          member do
+            post :mark_read
+            post :dismiss
+          end
+        end
       end if payroll_routes
 
       resources :form_500s, only: [] do

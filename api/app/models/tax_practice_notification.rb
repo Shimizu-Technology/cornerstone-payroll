@@ -1,0 +1,118 @@
+# frozen_string_literal: true
+
+# A Tax Practice notification record (#978), managed by Tax admins: an
+# in-app note, a manual follow-up, or an email the firm sent or means to send,
+# optionally about a tax client, one of the client's returns or transmittals.
+#
+# This slice records notifications; it delivers no email. Recording an email
+# notification as sent for a demo organization passes DemoOutbound first, so
+# a demo never claims to have reached an address outside its allow-list.
+class TaxPracticeNotification < ApplicationRecord
+  include TaxPracticeRecord
+
+  KINDS = %w[general transmittal_sent transmittal_acknowledged return_update document_request reminder].freeze
+  CHANNELS = %w[email in_app manual].freeze
+  STATUSES = %w[pending sent failed read dismissed].freeze
+  TRANSITIONS = {
+    "pending" => %w[sent failed read dismissed], "sent" => %w[read dismissed], "failed" => %w[pending dismissed],
+    "read" => %w[dismissed], "dismissed" => []
+  }.freeze
+  EMAIL_FORMAT = TaxPracticeSetting::EMAIL_FORMAT
+  METADATA_KEY = /\A[a-z][a-z0-9_]{0,39}\z/
+  MAX_METADATA_KEYS = 20
+  DEMO_CHANNEL = "tax_practice_notification"
+  DEMO_REFUSED = :demo_recipient_refused
+
+  belongs_to :tax_client, optional: true
+  belongs_to :tax_return, optional: true
+  belongs_to :tax_transmittal, optional: true
+  belongs_to :created_by, class_name: "User", optional: true
+
+  attr_readonly :legacy_source_id
+
+  before_validation :normalize_fields
+  before_validation :apply_status_timestamps
+
+  validates :kind, inclusion: { in: KINDS }
+  validates :channel, inclusion: { in: CHANNELS }
+  validates :status, inclusion: { in: STATUSES }
+  validates :subject, presence: true, length: { maximum: 200 }
+  validates :body_preview, length: { maximum: 2_000 }
+  validates :failure_reason, length: { maximum: 200 }
+  validates :recipient_email, length: { maximum: 320 }, format: { with: EMAIL_FORMAT }, allow_nil: true
+  validates :recipient_email, presence: { message: "is required for an email notification" }, if: -> { channel == "email" }
+  validate { parent_in_same_organization(:tax_client) }
+  validate :references_match_client
+  validate :metadata_valid
+  validate :status_transition_allowed, if: -> { persisted? && will_save_change_to_status? }
+
+  scope :ordered, -> { order(created_at: :desc, id: :desc) }
+
+  # True when this notification may be recorded as sent: always unless it is
+  # an email for a demo organization to an address outside the allow-list
+  # (DemoOutbound logs that refusal to tax_audit_logs only).
+  def demo_delivery_permitted?(organization)
+    return true unless channel == "email" && status == "sent" && will_save_change_to_status?
+
+    DemoOutbound.organization_permit?(organization: organization, email: recipient_email, channel: DEMO_CHANNEL)
+  end
+
+  def refuse_demo_delivery!
+    errors.add(:recipient_email, DEMO_REFUSED, message: "is not on this demo organization's allow-list")
+  end
+
+  private
+
+  def normalize_fields
+    self.subject = subject.to_s.squish.presence
+    self.body_preview = body_preview.to_s.strip.presence
+    self.failure_reason = failure_reason.to_s.squish.presence
+    self.recipient_email = recipient_email.to_s.strip.downcase.presence
+    self.metadata = {} if metadata.nil?
+    # A return or transmittal names its client.
+    self.tax_client_id ||= tax_return&.tax_client_id || tax_transmittal&.tax_client_id
+  end
+
+  def apply_status_timestamps
+    now = Time.current
+    self.sent_at ||= now if status == "sent"
+    self.read_at ||= now if status == "read"
+    self.dismissed_at ||= now if status == "dismissed"
+  end
+
+  # The composite foreign keys refuse a mismatch in SQL; records outside the
+  # organization are invisible here and read as missing.
+  def references_match_client
+    { tax_client_id: tax_client, tax_return_id: tax_return, tax_transmittal_id: tax_transmittal }.each do |column, record|
+      errors.add(column, "must be in this organization") if self[column].present? && record.nil?
+    end
+    [ tax_return, tax_transmittal ].compact.each do |record|
+      next if record.tax_client_id == tax_client_id && record.organization_id == organization_id
+
+      errors.add(record.is_a?(TaxReturn) ? :tax_return_id : :tax_transmittal_id, "must belong to the notification's client")
+    end
+    return unless tax_return && tax_transmittal&.tax_return_id && tax_transmittal.tax_return_id != tax_return.id
+
+    errors.add(:tax_return_id, "must be the transmittal's return")
+  end
+
+  def metadata_valid
+    return errors.add(:metadata, "must be an object") unless metadata.is_a?(Hash)
+
+    errors.add(:metadata, "can have at most #{MAX_METADATA_KEYS} keys") if metadata.size > MAX_METADATA_KEYS
+    metadata.each do |key, value|
+      errors.add(:metadata, "keys must be lowercase words") unless key.to_s.match?(METADATA_KEY)
+      next if value.nil? || value == true || value == false || value.is_a?(Integer)
+      next if value.is_a?(String) && value.length <= 200
+
+      errors.add(:metadata, "values must be text of at most 200 characters, whole numbers or true/false")
+    end
+  end
+
+  def status_transition_allowed
+    previous = status_in_database
+    return if !STATUSES.include?(status) || TRANSITIONS.fetch(previous, []).include?(status)
+
+    errors.add(:status, "can't move from #{previous} to #{status}")
+  end
+end

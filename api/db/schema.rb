@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_08_050000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6307,6 +6307,77 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_050000) do
     t.check_constraint "relationship IS NULL OR char_length(relationship::text) <= 100", name: "tax_dependents_relationship_check"
   end
 
+  create_table "tax_practice_notifications", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "tax_client_id"
+    t.bigint "tax_return_id"
+    t.bigint "tax_transmittal_id"
+    t.string "kind", null: false
+    t.string "channel", default: "in_app", null: false
+    t.string "status", default: "pending", null: false
+    t.string "recipient_email"
+    t.string "subject", null: false
+    t.text "body_preview"
+    t.jsonb "metadata", default: {}, null: false
+    t.string "failure_reason"
+    t.timestamptz "sent_at"
+    t.timestamptz "read_at"
+    t.timestamptz "dismissed_at"
+    t.bigint "created_by_id"
+    t.string "legacy_source_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "created_by_id", "organization_id" ], name: "idx_tax_practice_notifications_created_by", where: "(created_by_id IS NOT NULL)"
+    t.index [ "organization_id", "legacy_source_id" ], name: "idx_tax_practice_notifications_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index [ "organization_id", "status", "created_at" ], name: "idx_tax_practice_notifications_org_status"
+    t.index [ "tax_client_id", "organization_id" ], name: "idx_tax_practice_notifications_client", where: "(tax_client_id IS NOT NULL)"
+    t.index [ "tax_return_id", "tax_client_id", "organization_id" ], name: "idx_tax_practice_notifications_return", where: "(tax_return_id IS NOT NULL)"
+    t.index [ "tax_transmittal_id", "tax_client_id", "organization_id" ], name: "idx_tax_practice_notifications_transmittal", where: "(tax_transmittal_id IS NOT NULL)"
+    t.check_constraint "body_preview IS NULL OR char_length(body_preview) <= 2000", name: "tax_practice_notifications_body_preview_length"
+    t.check_constraint "channel::text <> 'email'::text OR recipient_email IS NOT NULL", name: "tax_practice_notifications_email_recipient"
+    t.check_constraint "channel::text = ANY (ARRAY['email'::character varying, 'in_app'::character varying, 'manual'::character varying]::text[])", name: "tax_practice_notifications_channel_check"
+    t.check_constraint "char_length(btrim(subject::text)) >= 1 AND char_length(btrim(subject::text)) <= 200", name: "tax_practice_notifications_subject_check"
+    t.check_constraint "failure_reason IS NULL OR char_length(failure_reason::text) <= 200", name: "tax_practice_notifications_failure_reason_length"
+    t.check_constraint "jsonb_typeof(metadata) = 'object'::text AND octet_length(metadata::text) <= 8000", name: "tax_practice_notifications_metadata_check"
+    t.check_constraint "kind::text ~ '^[a-z][a-z0-9_]{0,59}$'::text", name: "tax_practice_notifications_kind_check"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_practice_notifications_legacy_source_id_check"
+    t.check_constraint "recipient_email IS NULL OR char_length(recipient_email::text) <= 320", name: "tax_practice_notifications_recipient_email_length"
+    t.check_constraint "status::text <> 'dismissed'::text OR dismissed_at IS NOT NULL", name: "tax_practice_notifications_dismissed_at"
+    t.check_constraint "status::text <> 'read'::text OR read_at IS NOT NULL", name: "tax_practice_notifications_read_at"
+    t.check_constraint "status::text <> 'sent'::text OR sent_at IS NOT NULL", name: "tax_practice_notifications_sent_at"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'sent'::character varying, 'failed'::character varying, 'read'::character varying, 'dismissed'::character varying]::text[])", name: "tax_practice_notifications_status_check"
+    t.check_constraint "tax_return_id IS NULL AND tax_transmittal_id IS NULL OR tax_client_id IS NOT NULL", name: "tax_practice_notifications_client_required"
+  end
+
+  create_table "tax_practice_settings", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "transmittal_prefix", default: "TR", null: false
+    t.integer "transmittal_sequence_year"
+    t.integer "transmittal_sequence_last", default: 0, null: false
+    t.string "firm_name"
+    t.text "firm_address"
+    t.string "firm_phone"
+    t.string "firm_email"
+    t.string "pdf_footer_text"
+    t.text "transmittal_instructions"
+    t.integer "default_tax_year"
+    t.boolean "notify_on_transmittal_sent", default: false, null: false
+    t.boolean "notify_on_transmittal_acknowledged", default: false, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "organization_id" ], name: "index_tax_practice_settings_on_organization_id", unique: true
+    t.check_constraint "default_tax_year IS NULL OR default_tax_year >= 1990 AND default_tax_year <= 2100", name: "tax_practice_settings_default_tax_year_check"
+    t.check_constraint "firm_address IS NULL OR char_length(firm_address) <= 500", name: "tax_practice_settings_firm_address_length"
+    t.check_constraint "firm_email IS NULL OR char_length(firm_email::text) <= 320", name: "tax_practice_settings_firm_email_length"
+    t.check_constraint "firm_name IS NULL OR char_length(firm_name::text) <= 200", name: "tax_practice_settings_firm_name_length"
+    t.check_constraint "firm_phone IS NULL OR char_length(firm_phone::text) <= 40", name: "tax_practice_settings_firm_phone_length"
+    t.check_constraint "pdf_footer_text IS NULL OR char_length(pdf_footer_text::text) <= 300", name: "tax_practice_settings_pdf_footer_text_length"
+    t.check_constraint "transmittal_instructions IS NULL OR char_length(transmittal_instructions) <= 2000", name: "tax_practice_settings_transmittal_instructions_length"
+    t.check_constraint "transmittal_prefix::text ~ '^[A-Z][A-Z0-9]{0,9}$'::text", name: "tax_practice_settings_prefix_check"
+    t.check_constraint "transmittal_sequence_last >= 0 AND transmittal_sequence_last <= 999999", name: "tax_practice_settings_sequence_last_check"
+    t.check_constraint "transmittal_sequence_year IS NULL OR transmittal_sequence_year >= 1990 AND transmittal_sequence_year <= 2100", name: "tax_practice_settings_sequence_year_check"
+  end
+
   create_table "tax_return_income_sources", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.bigint "tax_return_id", null: false
@@ -6401,6 +6472,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_050000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index [ "id", "organization_id" ], name: "idx_tax_returns_tenant_key", unique: true
+    t.index [ "id", "tax_client_id", "organization_id" ], name: "idx_tax_returns_client_tenant_key", unique: true
     t.index [ "organization_id", "assigned_to_id" ], name: "idx_tax_returns_org_assignee"
     t.index [ "organization_id", "due_on" ], name: "idx_tax_returns_org_due_on"
     t.index [ "organization_id", "legacy_source_id" ], name: "idx_tax_returns_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
@@ -6489,6 +6561,47 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_050000) do
     t.string "verification_status", default: "draft", null: false
     t.index ["tax_year", "filing_status", "pay_frequency"], name: "idx_tax_tables_year_status_frequency", unique: true
     t.check_constraint "verification_status::text = ANY (ARRAY['draft'::character varying::text, 'verified'::character varying::text])", name: "legacy_tax_verification_status"
+  end
+
+  create_table "tax_transmittals", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "tax_client_id", null: false
+    t.bigint "tax_return_id"
+    t.string "transmittal_number", null: false
+    t.integer "sequence_year"
+    t.integer "sequence_number"
+    t.string "status", default: "draft", null: false
+    t.date "transmittal_date", null: false
+    t.jsonb "items", default: [], null: false
+    t.text "notes"
+    t.string "recipient_name"
+    t.string "recipient_email"
+    t.timestamptz "sent_at"
+    t.timestamptz "acknowledged_at"
+    t.bigint "created_by_id"
+    t.string "legacy_created_by_name"
+    t.string "legacy_source_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "created_by_id", "organization_id" ], name: "idx_tax_transmittals_created_by", where: "(created_by_id IS NOT NULL)"
+    t.index [ "id", "organization_id" ], name: "idx_tax_transmittals_tenant_key", unique: true
+    t.index [ "id", "tax_client_id", "organization_id" ], name: "idx_tax_transmittals_client_tenant_key", unique: true
+    t.index [ "organization_id", "legacy_source_id" ], name: "idx_tax_transmittals_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index [ "organization_id", "sequence_year", "sequence_number" ], name: "idx_tax_transmittals_org_sequence", unique: true, where: "(sequence_year IS NOT NULL)"
+    t.index [ "organization_id", "status", "created_at" ], name: "idx_tax_transmittals_org_status"
+    t.index [ "organization_id", "transmittal_number" ], name: "idx_tax_transmittals_org_number", unique: true
+    t.index [ "tax_client_id", "organization_id" ], name: "idx_tax_transmittals_client"
+    t.index [ "tax_return_id", "tax_client_id", "organization_id" ], name: "idx_tax_transmittals_return", where: "(tax_return_id IS NOT NULL)"
+    t.check_constraint "\nCASE\n    WHEN jsonb_typeof(items) = 'array'::text THEN jsonb_array_length(items) <= 50 AND octet_length(items::text) <= 100000 AND NOT jsonb_path_exists(items, '$[*]?(((((((@.type() != \"object\" || !(exists (@.\"title\"))) || @.\"title\".type() != \"string\") || !(exists (@.\"kind\"))) || @.\"kind\".type() != \"string\") || exists (@.\"description\") && @.\"description\".type() != \"string\") || exists (@.\"quantity\") && (((@.\"quantity\".type() != \"number\" || @.\"quantity\" < 1) || @.\"quantity\" > 9999) || @.\"quantity\" != @.\"quantity\".floor())) || exists (@.\"amount_cents\") && (((@.\"amount_cents\".type() != \"number\" || @.\"amount_cents\" < 0) || @.\"amount_cents\" > 99999999999) || @.\"amount_cents\" != @.\"amount_cents\".floor()))'::jsonpath)\n    ELSE false\nEND", name: "tax_transmittals_items_check"
+    t.check_constraint "legacy_created_by_name IS NULL OR char_length(legacy_created_by_name::text) <= 200", name: "tax_transmittals_legacy_created_by_name_length"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_transmittals_legacy_source_id_check"
+    t.check_constraint "notes IS NULL OR char_length(notes) <= 5000", name: "tax_transmittals_notes_length"
+    t.check_constraint "recipient_email IS NULL OR char_length(recipient_email::text) <= 320", name: "tax_transmittals_recipient_email_length"
+    t.check_constraint "recipient_name IS NULL OR char_length(recipient_name::text) <= 200", name: "tax_transmittals_recipient_name_length"
+    t.check_constraint "sequence_year IS NULL AND sequence_number IS NULL OR sequence_year >= 1990 AND sequence_year <= 2100 AND sequence_number >= 1 AND sequence_number <= 999999", name: "tax_transmittals_sequence_check"
+    t.check_constraint "status::text = 'draft'::text AND sent_at IS NULL AND acknowledged_at IS NULL OR status::text = 'sent'::text AND sent_at IS NOT NULL AND acknowledged_at IS NULL OR status::text = 'acknowledged'::text AND sent_at IS NOT NULL AND acknowledged_at IS NOT NULL AND acknowledged_at >= sent_at", name: "tax_transmittals_status_timestamps"
+    t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'sent'::character varying, 'acknowledged'::character varying]::text[])", name: "tax_transmittals_status_check"
+    t.check_constraint "transmittal_number::text ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$'::text", name: "tax_transmittals_number_check"
   end
 
   create_table "tax_workflow_stages", force: :cascade do |t|
@@ -8924,6 +9037,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_050000) do
   add_foreign_key "tax_config_audit_logs", "annual_tax_configs"
   add_foreign_key "tax_dependents", "organizations", on_delete: :restrict
   add_foreign_key "tax_dependents", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_dependents_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_practice_notifications", "organizations", on_delete: :restrict
+  add_foreign_key "tax_practice_notifications", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_practice_notifications_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_practice_notifications", "tax_returns", column: [ "tax_return_id", "tax_client_id", "organization_id" ], primary_key: [ "id", "tax_client_id", "organization_id" ], name: "fk_tax_practice_notifications_tax_return_client", on_delete: :restrict
+  add_foreign_key "tax_practice_notifications", "tax_transmittals", column: [ "tax_transmittal_id", "tax_client_id", "organization_id" ], primary_key: [ "id", "tax_client_id", "organization_id" ], name: "fk_tax_practice_notifications_tax_transmittal_client", on_delete: :restrict
+  add_foreign_key "tax_practice_notifications", "users", column: [ "created_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_practice_notifications_created_by_tenant", on_delete: :restrict
+  add_foreign_key "tax_practice_settings", "organizations", on_delete: :restrict
   add_foreign_key "tax_return_income_sources", "organizations", on_delete: :restrict
   add_foreign_key "tax_return_income_sources", "tax_returns", column: [ "tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_income_sources_tax_return_tenant", on_delete: :restrict
   add_foreign_key "tax_return_workflow_events", "organizations", on_delete: :restrict
@@ -8940,6 +9059,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_050000) do
   add_foreign_key "tax_staff_access_grants", "users", column: "revoked_by_id", on_delete: :nullify
   add_foreign_key "tax_staff_access_grants", "users", column: ["user_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_staff_access_grants_user_organization", on_delete: :restrict
   add_foreign_key "tax_staff_access_grants", "users", on_delete: :restrict
+  add_foreign_key "tax_transmittals", "organizations", on_delete: :restrict
+  add_foreign_key "tax_transmittals", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_transmittals_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_transmittals", "tax_returns", column: [ "tax_return_id", "tax_client_id", "organization_id" ], primary_key: [ "id", "tax_client_id", "organization_id" ], name: "fk_tax_transmittals_tax_return_client", on_delete: :restrict
+  add_foreign_key "tax_transmittals", "users", column: [ "created_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_transmittals_created_by_tenant", on_delete: :restrict
   add_foreign_key "tax_workflow_stages", "organizations", on_delete: :restrict
   add_foreign_key "time_tracking_category_mappings", "companies"
   add_foreign_key "time_tracking_category_mappings", "time_tracking_sources"
