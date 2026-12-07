@@ -28,6 +28,9 @@ require Rails.root.join("db/migrate/20261205213000_create_timekeeping_shift_revi
 require Rails.root.join("db/migrate/20261207040000_add_payroll_firm_ops_module_switch_key")
 require Rails.root.join("db/migrate/20261207040050_validate_payroll_firm_ops_module_switch_key")
 require Rails.root.join("db/migrate/20261207100000_create_timekeeping_kiosk_lock_events")
+require Rails.root.join("db/migrate/20261207110000_create_timekeeping_kiosk_settings")
+require Rails.root.join("db/migrate/20261207110100_add_pin_lookup_digest_to_kiosk_credentials")
+require Rails.root.join("db/migrate/20261207110200_index_kiosk_credentials_pin_lookup")
 
 RSpec.describe CreateCompanyModuleSwitches do
   [ false, true ].each do |enforced|
@@ -64,8 +67,14 @@ RSpec.describe CreateCompanyModuleSwitches do
         kiosk_tables = CreateTimekeepingKioskTables.new
         kiosk_clock_evidence = ExtendTimekeepingClockForKiosk.new
         kiosk_lock_events = CreateTimekeepingKioskLockEvents.new
+        kiosk_settings = CreateTimekeepingKioskSettings.new
+        kiosk_pin_lookup = AddPinLookupDigestToKioskCredentials.new
+        kiosk_pin_lookup_index = KioskPlainIndexMigration.wrap(IndexKioskCredentialsPinLookup.new)
         firm_ops_key = AddPayrollFirmOpsModuleSwitchKey.new
         validate_firm_ops_key = ValidatePayrollFirmOpsModuleSwitchKey.new
+        kiosk_pin_lookup_index.suppress_messages { kiosk_pin_lookup_index.down }
+        kiosk_pin_lookup.suppress_messages { kiosk_pin_lookup.down }
+        kiosk_settings.suppress_messages { kiosk_settings.down }
         kiosk_lock_events.suppress_messages { kiosk_lock_events.down }
         firm_ops_key.suppress_messages { firm_ops_key.down }
         kiosk_clock_evidence.suppress_messages { kiosk_clock_evidence.down }
@@ -140,6 +149,9 @@ RSpec.describe CreateCompanyModuleSwitches do
         kiosk_tables.suppress_messages { kiosk_tables.up }
         kiosk_clock_evidence.suppress_messages { kiosk_clock_evidence.up }
         kiosk_lock_events.suppress_messages { kiosk_lock_events.up }
+        kiosk_settings.suppress_messages { kiosk_settings.up }
+        kiosk_pin_lookup.suppress_messages { kiosk_pin_lookup.up }
+        kiosk_pin_lookup_index.suppress_messages { kiosk_pin_lookup_index.up }
         shift_review_tables.suppress_messages { shift_review_tables.up }
         firm_ops_key.suppress_messages { firm_ops_key.up }
         validate_firm_ops_key.suppress_messages { validate_firm_ops_key.up }
@@ -148,11 +160,11 @@ RSpec.describe CreateCompanyModuleSwitches do
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
           .to include("policy" => true, "enabled" => enforced, "forced" => enforced)
       ensure
-        ActiveRecord::Base.connection_pool.connections.each(&:clear_cache!)
-        ApplicationRecord.connection.clear_cache!
+        DdlStatementCache.reset!
         ClientDocument.reset_column_information
         User.reset_column_information
         CompanyModuleSwitch.reset_column_information
+        TimekeepingKioskWorkerCredential.reset_column_information
       end
     end
   end
@@ -172,6 +184,9 @@ RSpec.describe CreateCompanyModuleSwitches do
       migration = CreateTimekeepingPhoneClockTables.new
       dependent_migrations = [
         CreateTimekeepingShiftReviewTables.new,
+        KioskPlainIndexMigration.wrap(IndexKioskCredentialsPinLookup.new),
+        AddPinLookupDigestToKioskCredentials.new,
+        CreateTimekeepingKioskSettings.new,
         CreateTimekeepingKioskLockEvents.new,
         ExtendTimekeepingClockForKiosk.new,
         CreateTimekeepingKioskTables.new,
@@ -180,7 +195,7 @@ RSpec.describe CreateCompanyModuleSwitches do
       ]
       all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES +
         CreateTimekeepingKioskTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES +
-        [ CreateTimekeepingKioskLockEvents::TABLE.to_s ]
+        [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s ]
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")

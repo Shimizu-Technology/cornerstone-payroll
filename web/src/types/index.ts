@@ -905,6 +905,7 @@ export interface PayrollItemSupplementalWithholding {
   withholding: string;
   mandatory_withholding: string;
   lines: string[];
+  correction_entry?: boolean;
 }
 
 // CPR-71: Payroll correction lifecycle

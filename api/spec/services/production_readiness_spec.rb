@@ -224,6 +224,34 @@ RSpec.describe ProductionReadiness do
       expect(Timekeeping::KioskLookupKey.required_versions).to eq([ 1 ])
       expect(default_report.call.failures.map(&:name)).to include(check_name)
     end
+
+    it "fails when an active credential's PIN uses a key version that isn't configured", :rls do
+      organization = create(:organization)
+      company = create(:company, organization: organization, name: "Readiness PIN Demo", payroll_environment: "live", demo: true,
+        subdomain_slug: "readiness-pin-#{SecureRandom.hex(3)}",
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "readiness-pin" })
+      admin = create(:user, role: :super_admin, organization: organization, company: company)
+      employee = TenantScope.with_company(company.id) { create(:employee, company: company, department: nil) }
+      default_report = lambda do
+        described_class.new(env: env, environment: environment, config: config, time_sources: -> { [] },
+          tax_configuration_valid: -> { true }, tax_year_readiness: -> { { warnings: [] } },
+          kiosk_lookup_credentials: kiosk_credentials).run(live: false)
+      end
+      kiosk_credentials[:TIMEKEEPING_KIOSK_PIN_LOOKUP_KEY_V1] = "configured-v1"
+
+      # A PIN issued under version 2, with the switch already off.
+      TenantScope.with_company(company.id) do
+        subject = TimekeepingClockSubject.create!(company: company, employee: employee, subject_kind: "employee")
+        TimekeepingKioskWorkerCredential.create!(company: company, clock_subject: subject, employee: employee, worker_code: "1001",
+          pin_verifier: Timekeeping::KioskPinVerifier.hash_pin("482916"), status: "active", configured_by_user: admin,
+          configured_at: Time.current, pin_lookup_digest: "f" * 64, pin_lookup_key_version: 2)
+      end
+      expect(Timekeeping::KioskLookupKey.required_versions).to eq([ 1, 2 ])
+      expect(default_report.call.failures.map(&:name)).to include(check_name)
+
+      kiosk_credentials[:TIMEKEEPING_KIOSK_PIN_LOOKUP_KEY_V2] = "configured-v2"
+      expect(default_report.call.failures.map(&:name)).not_to include(check_name)
+    end
   end
 
   it "checks runtime role and the staged policy phase when RLS is configured" do
