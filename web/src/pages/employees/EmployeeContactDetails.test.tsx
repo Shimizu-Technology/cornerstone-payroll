@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EmployeeContactDetails } from './EmployeeContactDetails';
 import { StaffEmployeeContactDetails } from './StaffEmployeeContactDetails';
 import { ApiError } from '@/services/api';
@@ -155,6 +155,13 @@ function renderStaffPage(initialEntry = '/companies/7/employees/contact-details'
 }
 
 describe('EmployeeContactDetails', () => {
+  // The staff page loads this panel with React.lazy. Importing it once up front takes its
+  // cold transform out of the tests' findBy/waitFor windows, so Suspense settles at once
+  // instead of racing them on a busy machine (same fix as the analytics test, PR #808).
+  beforeAll(async () => {
+    await import('@/components/employees/SharedInboxReportPanel');
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     authState.isClient = true;
