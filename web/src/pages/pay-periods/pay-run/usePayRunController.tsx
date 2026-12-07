@@ -9,7 +9,7 @@ import { useFeedbackState } from '@/components/ui/action-feedback';
 import { type NamedLoanDraft } from '@/components/payroll/NamedLoanInputs';
 
 import { type PayrollCalculationFailure } from '@/components/payroll/PayrollCalculationIssues';
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import type { FormEvent } from 'react';
 import { useParams, useLocation, useSearchParams } from 'react-router';
 
@@ -27,7 +27,9 @@ import { useCompany } from '@/contexts/CompanyContext';
 
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { currentAppPath, payRunsPath, safeInternalReturnPath } from '@/lib/routes';
-import type { AddBackResult, ExpectedEntries, NewHireDocumentGap, PayPeriod, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
+import type { AddBackResult, ExpectedEntries, NewHireDocumentGap, PayPeriod, PayRunWorksheetDraftState, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
+import { applyWorksheetDraftPayload, buildWorksheetDraftPayload } from './worksheetDraft';
+import { isWorksheetDraftPending, useWorksheetDraft, worksheetDraftConflict } from './useWorksheetDraft';
 import { preservesWorksheetJobHours, type HoursEntry, type PayrollFieldDraftEntry, MAX_HOURS_PER_PERIOD, toNumber, payrollFieldAmountsEqual, effectiveLoanDeduction, unavailableSavedWageRateLabels, buildHoursMap, derivePayrollUiState, numericRecordsEqual, tipRecordsEqual, hoursRecordsEqual, type PayPeriodDetailProps, type CoverageAcknowledgement, type EmploymentGroup } from './payRunSupport';
 
 export type AddBackSource = 'expected_entries' | 'roster';
@@ -186,6 +188,45 @@ export function usePayRunController({
   const [showPayrollFields, setShowPayrollFields] = useState(false);
   const tipsLoansVisibilityModeRef = useRef<'auto' | 'manual'>('auto');
 
+  // B-06 saved worksheet draft (payroll.firm_ops): the staged edits autosave
+  // and come back on reload. Off, the hook stays inert and nothing changes.
+  const [worksheetDraftGuard, setWorksheetDraftGuard] = useState<string | null>(null);
+  const worksheetDraftPayload = useMemo(() => {
+    const saved = derivePayrollUiState(payrollItems);
+    return buildWorksheetDraftPayload({
+      hoursMap, savedHoursMap: buildHoursMap(payrollItems, employees), salaryOverrideMap, bonusEdits, tipsMap, tipsPaidOutMap, loansMap,
+      saved: { salaryOverrides: saved.salaryOverrides, tips: saved.tips, tipsPaidOut: saved.tipsPaidOut, loans: saved.loans },
+      namedLoanDrafts, namedLoanOptions, payrollFieldDrafts, payrollFieldAssignments, additionalEmployeeIds,
+    });
+  }, [additionalEmployeeIds, bonusEdits, employees, hoursMap, loansMap, namedLoanDrafts, namedLoanOptions, payrollFieldAssignments,
+    payrollFieldDrafts, payrollItems, salaryOverrideMap, tipsMap, tipsPaidOutMap]);
+  const applyWorksheetDraftState = useCallback((state: PayRunWorksheetDraftState) => {
+    setPayPeriod((current) => current ? { ...current, ...state } : current);
+  }, []);
+  const worksheetDraft = useWorksheetDraft({
+    payPeriod,
+    editable: Boolean(payPeriod && ['draft', 'calculated'].includes(payPeriod.status) && payPeriod.correction_status !== 'voided' && !savedImportReloadRequired),
+    paused: processing,
+    payload: worksheetDraftPayload,
+    onServerState: applyWorksheetDraftState,
+  });
+  const { markReloaded: markWorksheetReloaded } = worksheetDraft;
+  const restoreWorksheetDraft = useCallback((period: PayPeriod) => {
+    if (period.worksheet_draft_enabled) {
+      // The saved draft is the source of added employees after a reload.
+      setAdditionalEmployeeIds(new Set());
+      applyWorksheetDraftPayload(period.worksheet_draft?.payload, {
+        setHoursMap, setSalaryOverrideMap, setBonusEdits, setBonusMap, setTipsMap, setLoansMap, setNamedLoanDrafts,
+        setPayrollFieldDrafts, setAdditionalEmployeeIds,
+        setTipsPaidOut: (employeeId, amount) => {
+          tipsPaidOutMapRef.current = { ...tipsPaidOutMapRef.current, [employeeId]: amount };
+          setTipsPaidOutMap((previous) => ({ ...previous, [employeeId]: amount }));
+        },
+      });
+    }
+    markWorksheetReloaded(period.worksheet_draft_enabled ? period.worksheet_draft?.payload ?? null : undefined);
+  }, [markWorksheetReloaded]);
+
   useEffect(() => {
     tipsPaidOutMapRef.current = tipsPaidOutMap;
   }, [tipsPaidOutMap]);
@@ -325,6 +366,7 @@ export function usePayRunController({
       } else {
         setHoursMap(buildHoursMap(ppResponse.pay_period.payroll_items || [], empResponse));
         syncDerivedPayrollState(ppResponse.pay_period.payroll_items || []);
+        restoreWorksheetDraft(ppResponse.pay_period);
         // Canonical reloads after import, commit, or saved check changes must
         // refresh receipts/history even when the finalized event is unchanged.
         if (loadedPeriodIdRef.current === periodId) invalidateAireSource();
@@ -343,7 +385,7 @@ export function usePayRunController({
         setLoading(false);
       }
     }
-  }, [invalidateAireSource, loadEligibleEmployees, setError, syncDerivedPayrollState, syncPayrollFieldInputs]);
+  }, [invalidateAireSource, loadEligibleEmployees, restoreWorksheetDraft, setError, syncDerivedPayrollState, syncPayrollFieldInputs]);
 
   useEffect((): (() => void) => {
     // Reset cross-pay-period observer state so divergence indicators don't
@@ -825,7 +867,11 @@ export function usePayRunController({
       if (employee_ids.length === 0) throw new Error('Enter pay or add an employee before calculating this payroll.');
       const selectedRecords = <T,>(values: Record<string, T>) => Object.fromEntries(Object.entries(values).filter(([employeeId]) => selectedEmployeeIds.has(Number(employeeId))));
 
+      // The calculation carries the worksheet itself; it only needs the draft
+      // versions this tab saw, after any autosave already in flight.
+      await worksheetDraft.flush();
       const response = await payPeriodsApi.runPayroll(payPeriod.id, {
+        ...worksheetDraft.expectedVersions(),
         ...coverage,
         hours,
         ...(Object.keys(bonusEdits).length > 0 ? { bonuses: selectedRecords(bonusEdits) } : {}),
@@ -838,6 +884,7 @@ export function usePayRunController({
         named_loan_payments,
       });
       setPayPeriod(response.pay_period);
+      markWorksheetReloaded(response.pay_period.worksheet_draft_enabled ? response.pay_period.worksheet_draft?.payload ?? null : undefined);
       invalidateAireSource();
       setPayrollItems(response.pay_period.payroll_items || []);
       setHoursMap(buildHoursMap(response.pay_period.payroll_items || [], employees));
@@ -862,6 +909,7 @@ export function usePayRunController({
           setWorksheetRefreshWarning('The calculation returned, but payroll fields could not refresh. Reload the page before reviewing or editing the worksheet.');
         });
 
+      markWorksheetReloaded(response.pay_period.worksheet_draft_enabled ? response.pay_period.worksheet_draft?.payload ?? null : undefined);
       setCalculationFailures(response.results.errors);
       if (response.results.errors.length > 0) {
         setError(`Calculated ${response.results.success.length} employees. ${response.results.errors.length} ${response.results.errors.length === 1 ? 'employee needs' : 'employees need'} attention before approval.`);
@@ -869,6 +917,8 @@ export function usePayRunController({
         setCalculationNotice(`Payroll calculated for ${response.results.success.length} ${response.results.success.length === 1 ? 'employee' : 'employees'}${response.results.skipped.length ? `; ${response.results.skipped.length} skipped` : ''}. Review the results before approval.`);
       }
     } catch (err) {
+      const draftConflict = worksheetDraftConflict(err);
+      if (draftConflict) worksheetDraft.reportConflict(draftConflict);
       setError(err instanceof Error ? err.message : 'Failed to run payroll');
     } finally {
       calculationInFlightRef.current = false;
@@ -882,6 +932,7 @@ export function usePayRunController({
     coverage?: CoverageAcknowledgement,
   ) => {
     if (savedImportReloadRequiredRef.current || !payPeriod || payPeriod.id !== payRunId || processing || refreshInFlightRouteRef.current !== null) return;
+    if (worksheetDraft.pending) { setRefreshSetupOpen(false); setWorksheetDraftGuard('Refresh setup'); return; }
     if (payrollItems.length > 0 && needsSourceCoverageAcknowledgement(payPeriod) && !coverage) {
       requestSourceCoverage('refresh', refreshScope);
       return;
@@ -916,7 +967,10 @@ export function usePayRunController({
         setCalculationNotice('Current setup applied to the saved employees and inputs. Review the recalculated payroll and obtain approval again.');
       }
     } catch (err) {
-      if (isCurrentRoute()) setError(err instanceof Error ? err.message : 'Unable to refresh payroll setup.');
+      if (isCurrentRoute() && isWorksheetDraftPending(err)) {
+        setRefreshSetupOpen(false);
+        setWorksheetDraftGuard('Refresh setup');
+      } else if (isCurrentRoute()) setError(err instanceof Error ? err.message : 'Unable to refresh payroll setup.');
     } finally {
       if (isCurrentRoute()) {
         refreshInFlightRouteRef.current = null;
@@ -943,6 +997,7 @@ export function usePayRunController({
 
   const handleApprove = async () => {
     if (savedImportReloadRequiredRef.current || !payPeriod) return;
+    if (worksheetDraft.pending) { setWorksheetDraftGuard('Approval'); return; }
     const heldItem = payrollItems.find(item => !item.voided && worksheetPayBasisHold(item, employees.find(employee => employee.id === item.employee_id)));
     if (heldItem) { setError(worksheetPayBasisHold(heldItem, employees.find(employee => employee.id === heldItem.employee_id))!.reason); return; }
     try {
@@ -952,6 +1007,7 @@ export function usePayRunController({
       const response = await payPeriodsApi.approve(payPeriod.id);
       setPayPeriod(response.pay_period);
     } catch (err) {
+      if (isWorksheetDraftPending(err)) { setWorksheetDraftGuard('Approval'); return; }
       setError(err instanceof Error ? err.message : 'Failed to approve');
       setDocumentBlockedEmployees(documentBlockedEmployeesFrom(err));
     } finally {
@@ -1060,12 +1116,29 @@ export function usePayRunController({
       setPayPeriod(response.pay_period);
       await loadPayPeriod(confirmedPeriodId, true);
     } catch (err) {
+      if (isCurrentRoute() && isWorksheetDraftPending(err)) {
+        setCommitPeriodId(null);
+        setWorksheetDraftGuard('Commit');
+        return;
+      }
       if (isCurrentRoute()) throw err;
     } finally {
       commitInFlightRef.current = false;
       setProcessing(false);
       setProcessingAction(null);
     }
+  };
+
+  const handleDiscardWorksheetDraft = async () => {
+    if (!payPeriod) return;
+    if (await worksheetDraft.discard()) {
+      setWorksheetDraftGuard(null);
+      await loadPayPeriod(payPeriod.id, true);
+    }
+  };
+
+  const reloadWorksheetDraft = () => {
+    if (payPeriod) void loadPayPeriod(payPeriod.id, true);
   };
 
   const openPayDateCorrection = () => {
@@ -1713,7 +1786,13 @@ export function usePayRunController({
     loans: { additionalEmployeeIds, canEditPayPeriod, employees, isCalculated, isDraft, namedLoanDrafts, namedLoanOptions, payPeriod, payrollItems, setNamedLoanDrafts, standaloneLoanConflicts },
     comparison: { comparison, comparisonError, comparisonFlagTone, comparisonHiddenRows, comparisonHighlights, comparisonLoading, comparisonRows, comparisonTotalRows, isApproved, isCalculated, isCommitted, loadComparison, payPeriod, payrollItems },
     roster: { companyId, handleRestoreEmployee, addBackNotice, onCalculateExpectedEntry: (field: ExpectedEntries['fields'][number], value: number) => handleRunPayroll(undefined, { field, value }), loadPayPeriod, hasStagedWorksheetChanges, canEditPayPeriod, additionalEmployeeIds, employees, financialActionsHeld, handleRunPayroll, isCalculated, isDraft, payPeriod, payrollItems, processing, processingAction, setAdditionalEmployeeIds, setBonusEdits, setBonusMap, setHoursMap, setLoansMap, setNamedLoanDrafts, setPayrollFieldDrafts, setSalaryOverrideMap, setTipsMap, setTipsPaidOutMap },
-    hours: { hasStagedWorksheetChanges, additionalEmployeeIds, bonusEdits, bonusMap, companyId, currentPath, departmentFilter, departmentOptions, displayEmployeesForHours, employeeTypeFilter, employees, employmentGroupKey, employmentGroupLabel, employmentGroupTone, estimateWorksheetGross, hoursMap, hoursSortBy, hoursSortDirection, hoursTableOpen, isCalculated, isDraft, loansMap, namedLoanDrafts, namedLoanOptions, payPeriod, payrollFieldAssignmentLookup, payrollFieldDrafts, payrollItemByEmployeeId, payrollItems, resetPayrollFieldDraft, retainedRetirementEntries, salaryOverrideMap, searchTerm, setBonusEdits, setBonusMap, setDepartmentFilter, setEmployeeTypeFilter, setHoursSortBy, setHoursSortDirection, setHoursTableOpen, setNamedLoanDrafts, setSearchTerm, setShowPayrollFields, setShowTipsLoans, showPayrollFields, showTipsLoans, tipsLoansVisibilityModeRef, tipsMap, tipsPaidOutMap, updateHours, updateLoan, updatePayrollFieldDraft, updateSalaryOverride, updateTip, updateTipsPaidOut, updateWageRateHours, worksheetPayrollFields },
+    worksheetDraftGuard: { action: worksheetDraftGuard, canCalculate: isDraft || isCalculated, busy: processing,
+      onCalculate: () => { setWorksheetDraftGuard(null); void handleRunPayroll(); },
+      onDiscard: handleDiscardWorksheetDraft, onClose: () => setWorksheetDraftGuard(null) },
+    hours: { worksheetDraftBar: worksheetDraft.enabled ? { draft: worksheetDraft, busy: processing, onDiscard: handleDiscardWorksheetDraft, onReload: reloadWorksheetDraft } : null,
+      // With autosave on, only edits not saved yet are lost by leaving.
+      hasUnsavedWorksheetChanges: worksheetDraft.enabled ? worksheetDraft.unsaved : hasStagedWorksheetChanges,
+      hasStagedWorksheetChanges, additionalEmployeeIds, bonusEdits, bonusMap, companyId, currentPath, departmentFilter, departmentOptions, displayEmployeesForHours, employeeTypeFilter, employees, employmentGroupKey, employmentGroupLabel, employmentGroupTone, estimateWorksheetGross, hoursMap, hoursSortBy, hoursSortDirection, hoursTableOpen, isCalculated, isDraft, loansMap, namedLoanDrafts, namedLoanOptions, payPeriod, payrollFieldAssignmentLookup, payrollFieldDrafts, payrollItemByEmployeeId, payrollItems, resetPayrollFieldDraft, retainedRetirementEntries, salaryOverrideMap, searchTerm, setBonusEdits, setBonusMap, setDepartmentFilter, setEmployeeTypeFilter, setHoursSortBy, setHoursSortDirection, setHoursTableOpen, setNamedLoanDrafts, setSearchTerm, setShowPayrollFields, setShowTipsLoans, showPayrollFields, showTipsLoans, tipsLoansVisibilityModeRef, tipsMap, tipsPaidOutMap, updateHours, updateLoan, updatePayrollFieldDraft, updateSalaryOverride, updateTip, updateTipsPaidOut, updateWageRateHours, worksheetPayrollFields },
     results: { companyId, currentPath, departmentFilter, departmentOptions, employeeLookup, employeeTypeFilter, employmentGroupKey, employmentGroupLabel, employmentGroupTone, isCalculated, isCommitted, isDraft, payPeriod, payrollItemDisplayedHours, payrollItemNameParts, payrollItems, registerPayrollFieldTotals, registerTotals, resultsSortBy, resultsSortDirection, searchTerm, setCorrectingItem, setDepartmentFilter, setEditingItem, setEmployeeTypeFilter, setReplacingItem, setResultsSortBy, setResultsSortDirection, setReviewingItem, setSearchTerm, sortPayrollItems, visiblePayrollFields },
     employerTaxes: { fitDivergence, isDraft, payrollItems, totalDRTDeposit, totalEmployerMedicare, totalEmployerSS, totalMedicare, totalSS, totalWithholding },
     liabilities: { isCommitted, liabilityError, liabilityLoading, liabilityReconciliation },

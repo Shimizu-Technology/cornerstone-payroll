@@ -841,6 +841,8 @@ describe('NativeHoursWorksheetPreview', () => {
       updateTip: vi.fn(),
       updateTipsPaidOut: vi.fn(),
       updateWageRateHours: vi.fn(),
+      worksheetDraftBar: null,
+      hasUnsavedWorksheetChanges: false,
       worksheetPayrollFields: [],
     };
 

@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { useEffect, useLayoutEffect, useState, type ComponentProps, type ReactNode, type ReactElement } from 'react';
 import { Link, createMemoryRouter, RouterProvider, MemoryRouter, Route, Routes, useLocation, useNavigate, useParams } from 'react-router';
-import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AirePayrollCalendarState, Employee, PayPeriod, TimeTrackingExclusionCounts } from '@/types';
 import { PayPeriodDetail as PayPeriodDetailPage } from './PayPeriodDetail';
 import { PayRunSteps } from './pay-periods/pay-run/PayRunWorkflowSteps';
@@ -53,6 +53,8 @@ const apiMocks = vi.hoisted(() => ({
   refreshSetup: vi.fn(),
   comparison: vi.fn(),
   payrollFinalRecord: vi.fn(),
+  saveWorksheetDraft: vi.fn(),
+  discardWorksheetDraft: vi.fn(),
 }));
 
 const componentMocks = vi.hoisted(() => ({
@@ -79,6 +81,8 @@ vi.mock('@/services/api', () => ({
     restoreEmployee: apiMocks.restoreEmployee,
     refreshSetup: apiMocks.refreshSetup,
     comparison: apiMocks.comparison,
+    saveWorksheetDraft: apiMocks.saveWorksheetDraft,
+    discardWorksheetDraft: apiMocks.discardWorksheetDraft,
   },
   employeesApi: { list: apiMocks.employeesList },
   nonEmployeeChecksApi: { list: (...args: unknown[]) => apiMocks.nonEmployeeChecksList(...args) ?? Promise.resolve({ non_employee_checks: [] }) },
@@ -2571,4 +2575,64 @@ it('ignores a completed client override after navigating to another run', async 
 
   expect(apiMocks.get).not.toHaveBeenCalled();
   expect(screen.getByText('Current override run')).toBeTruthy();
+});
+
+describe('B-06 saved worksheet draft in the pay run', () => {
+  const employee = { id: 30, company_id: 7, first_name: 'Ana', last_name: 'Cruz', employment_type: 'hourly', pay_rate: 16, pay_frequency: 'biweekly', status: 'active' } as Employee;
+  const item = { id: 1, employee_id: 30, employee_name: 'Ana Cruz', employment_type: 'hourly', pay_rate: 16, hours_worked: 4, overtime_hours: 0, gross_pay: 64, net_pay: 60 };
+  const draftRun = (extra: Record<string, unknown> = {}) => ({ ...initialPayPeriod, status: 'draft', cycle: 'regular', run_purpose: 'adjustment',
+    payroll_items: [item], ...extra } as unknown as PayPeriod);
+
+  function renderRun(period: PayPeriod) {
+    apiMocks.employeesList.mockResolvedValue({ data: [employee], meta: { total_pages: 1 } });
+    apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
+    apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
+    apiMocks.runPayroll.mockResolvedValue({ pay_period: { ...period, status: 'calculated', worksheet_revision: 4, worksheet_draft: null }, results: { success: [{ employee_id: 30 }], skipped: [], errors: [] } });
+    render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
+  }
+
+  const bonusInput = async () => within(await screen.findByRole('region', { name: 'Payroll entry for Ana Cruz' })).getByLabelText('Bonus this payroll for Ana Cruz') as HTMLInputElement;
+
+  it('restores the saved draft, autosaves edits, and calculates with the versions it saw when payroll.firm_ops is on', async () => {
+    vi.clearAllMocks();
+    const user = userEvent.setup();
+    const draft = { payload: { employees: { '30': { bonus: 15 } }, additional_employee_ids: [] }, lock_version: 2, pending: true,
+      updated_by_name: 'Second Operator', updated_at: '2026-12-07T03:00:00Z', base_calculation_fingerprint: 'fingerprint' };
+    apiMocks.saveWorksheetDraft.mockImplementation(async (_id: number, body: { payload: unknown }) => ({
+      worksheet_revision: 3, worksheet_draft_enabled: true, worksheet_draft: { ...draft, payload: body.payload, lock_version: 3, updated_at: new Date().toISOString() },
+    }));
+    renderRun(draftRun({ worksheet_revision: 3, worksheet_draft_enabled: true, worksheet_draft: draft }));
+
+    expect((await bonusInput()).value).toMatch(/^15/);
+    expect(screen.getByTestId('worksheet-draft-bar')).toBeTruthy();
+    fireEvent.change(await bonusInput(), { target: { value: '40' } });
+    await waitFor(() => expect(screen.getByTestId('worksheet-draft-status').textContent).toBe('Unsaved changes'));
+    await waitFor(() => expect(apiMocks.saveWorksheetDraft).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    expect(apiMocks.saveWorksheetDraft).toHaveBeenCalledWith(12, {
+      payload: { employees: { '30': { bonus: 40 } }, additional_employee_ids: [] }, expected_lock_version: 2, expected_worksheet_revision: 3,
+    });
+    await waitFor(() => expect(screen.getByTestId('worksheet-draft-status').textContent).toBe('Saved just now'));
+
+    await user.click(payRunButton('Calculate Payroll'));
+    await waitFor(() => expect(apiMocks.runPayroll).toHaveBeenCalled());
+    expect(apiMocks.runPayroll.mock.calls[0][1]).toMatchObject({ expected_draft_lock_version: 3, expected_worksheet_revision: 3, bonuses: { '30': 40 } });
+  });
+
+  it('changes nothing when payroll.firm_ops is off', async () => {
+    vi.clearAllMocks();
+    const user = userEvent.setup();
+    renderRun(draftRun({ worksheet_revision: 0, worksheet_draft_enabled: false, worksheet_draft: null }));
+
+    fireEvent.change(await bonusInput(), { target: { value: '40' } });
+    expect(screen.queryByTestId('worksheet-draft-bar')).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(apiMocks.saveWorksheetDraft).not.toHaveBeenCalled();
+
+    await user.click(payRunButton('Calculate Payroll'));
+    await waitFor(() => expect(apiMocks.runPayroll).toHaveBeenCalled());
+    const body = apiMocks.runPayroll.mock.calls[0][1];
+    expect(body).not.toHaveProperty('expected_draft_lock_version');
+    expect(body).not.toHaveProperty('expected_worksheet_revision');
+    expect(body.bonuses).toEqual({ '30': 40 });
+  });
 });

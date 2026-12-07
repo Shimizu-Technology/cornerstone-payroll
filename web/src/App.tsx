@@ -1,4 +1,5 @@
 import { HoursSourceConflictDialog } from '@/components/payroll/HoursSourceConflictDialog';
+import { WorksheetDraftPromptDialog } from '@/components/payroll/WorksheetDraftPromptDialog';
 // Staff surface entry. Vite resolves the employee surface to EmployeeApp.tsx.
 import { lazy, Suspense, useEffect, useRef, type ReactElement, type ReactNode } from 'react';
 import { AppErrorFallback } from '@/components/AppErrorFallback';
@@ -624,7 +625,7 @@ function AppFeedback({ children }: { children: ReactNode }) {
   if (!isPublicPath(pathname) && (authLoading || companyLoading)) return <PageLoader />;
   const financePage = pathname.startsWith('/tools/invoices') || pathname.startsWith('/tools/expenses') || pathname.startsWith('/tools/finance');
   const scope = `${user?.id ?? 'signed-out'}:${activeOrganizationId ?? 'none'}:${financePage ? 'finance' : activeCompanyId ?? 'none'}`;
-  return <FeedbackProvider key={scope} scopeKey={scope}>{children}<HoursSourceConflictDialog /></FeedbackProvider>;
+  return <FeedbackProvider key={scope} scopeKey={scope}>{children}<HoursSourceConflictDialog /><WorksheetDraftPromptDialog /></FeedbackProvider>;
 }
 
 const developmentToken = async () => null;

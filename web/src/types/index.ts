@@ -1634,11 +1634,46 @@ export interface UnverifiedEmployeeChange {
   summary: string;
 }
 
+export interface PayRunWorksheetDraftPayloadEntry {
+  hours?: { regular?: number; overtime?: number; wage_rates?: PayrollItemWageRateHours[] };
+  salary_override?: number;
+  bonus?: number;
+  tips?: { amount: number; pool: string };
+  tips_paid_out?: number;
+  loan_deduction?: number;
+  named_loan_payments?: Record<string, { mode: 'default' | 'override'; amount?: number | null }>;
+  payroll_field_inputs?: Record<string, { mode: 'default' | 'override'; amount?: number | null; replace_request?: boolean }>;
+}
+
+export interface PayRunWorksheetDraftPayload {
+  employees: Record<string, PayRunWorksheetDraftPayloadEntry>;
+  additional_employee_ids: number[];
+}
+
+export interface PayRunWorksheetDraft {
+  payload: PayRunWorksheetDraftPayload;
+  lock_version: number;
+  pending: boolean;
+  updated_by_name: string | null;
+  updated_at: string | null;
+  base_calculation_fingerprint: string | null;
+}
+
+export interface PayRunWorksheetDraftState {
+  worksheet_revision: number;
+  worksheet_draft_enabled: boolean;
+  worksheet_draft: PayRunWorksheetDraft | null;
+}
+
 export interface PayPeriod {
   // The schedule's nominal payday and why the payday rule moved it, when
   // staff created or edited the period after the rule existed.
   scheduled_pay_date?: string | null;
   pay_date_shift_reason?: string | null;
+  // B-06 saved worksheet draft; absent from list payloads.
+  worksheet_revision?: number;
+  worksheet_draft_enabled?: boolean;
+  worksheet_draft?: PayRunWorksheetDraft | null;
   hours_sources?: import('@/services/hours-source-choice').HoursSources | null;
   native_hours_preview_available?: boolean;
   rollback_review_required?: boolean;

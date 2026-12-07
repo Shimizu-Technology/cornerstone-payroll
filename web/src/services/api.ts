@@ -111,6 +111,7 @@ export function apiErrorMessage(
 import type { ConnectorHealth } from '@/lib/connector-health';
 import { WRITE_MAINTENANCE_EVENT } from './write-maintenance';
 import { requestHoursSourceChoice, type HoursSourceChoice, type HoursSourceConflict } from './hours-source-choice';
+import { requestWorksheetDraftConfirmation, type WorksheetDraftOverlapRow, type WorksheetDraftState } from './worksheet-draft-prompt';
 
 export const MFA_REQUIRED_EVENT = 'payroll:mfa-required';
 export const MFA_REQUIRED_CODES = new Set(['mfa_required', 'mfa_enrollment_required']);
@@ -164,6 +165,13 @@ function parseContentDispositionFilename(header: string | null): string | undefi
 
 function isReadOnlyRequest(init?: RequestInit): boolean {
   return ['GET', 'HEAD'].includes((init?.method || 'GET').toUpperCase());
+}
+
+// Imports and item edits that overlap saved draft edits, and deleting a run
+// that has them, prompt and retry. Other draft conflicts go to the caller.
+function worksheetDraftPromptCode(payload: Record<string, unknown>, method?: string): boolean {
+  return payload.code === 'worksheet_draft_overlap'
+    || (payload.code === 'worksheet_draft_pending' && (method || '').toUpperCase() === 'DELETE');
 }
 
 async function fetchWithFeedback(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -329,15 +337,33 @@ class ApiClient {
     });
     let response = await send(fetchOptions.body);
     const choices: Record<string, { token: string; choice: HoursSourceChoice }> = {};
+    // Answers collected from prompts, resent with every retry of this request.
+    const confirmations: Record<string, unknown> = {};
+    let worksheetDraftConfirmed = false;
+    const resend = () => send(JSON.stringify({ ...JSON.parse(typeof fetchOptions.body === 'string' ? fetchOptions.body : '{}'), ...confirmations,
+      ...(Object.keys(choices).length ? { hours_source_choices: choices } : {}) }));
     while (response.status === 409 && (fetchOptions.body == null || typeof fetchOptions.body === 'string') && !isReadOnlyRequest(fetchOptions)) {
       const payload = record(await response.clone().json().catch(() => null));
-      if (payload.code !== 'hours_source_conflict') break;
-
-      const conflict = payload.hours_source_conflict as HoursSourceConflict;
-      const choice = await (this.activeCompanyId === activeCompanyAtRequest ? requestHoursSourceChoice(conflict) : null);
-      if (!choice || this.activeCompanyId !== activeCompanyAtRequest) throw new ApiError('Source selection canceled. Your changes were not saved.', 409);
-      choices[conflict.employee_id] = { token: conflict.token, choice };
-      response = await send(JSON.stringify({ ...JSON.parse(fetchOptions.body ?? '{}'), hours_source_choices: choices }));
+      if (payload.code === 'hours_source_conflict') {
+        const conflict = payload.hours_source_conflict as HoursSourceConflict;
+        const choice = await (this.activeCompanyId === activeCompanyAtRequest ? requestHoursSourceChoice(conflict) : null);
+        if (!choice || this.activeCompanyId !== activeCompanyAtRequest) throw new ApiError('Source selection canceled. Your changes were not saved.', 409);
+        choices[conflict.employee_id] = { token: conflict.token, choice };
+      } else if (worksheetDraftPromptCode(payload, fetchOptions.method) && !worksheetDraftConfirmed) {
+        // B-06: confirm against the draft version the operator was shown.
+        const state = payload as unknown as WorksheetDraftState;
+        const confirmed = this.activeCompanyId === activeCompanyAtRequest && await requestWorksheetDraftConfirmation(payload.code === 'worksheet_draft_overlap'
+          ? { ...state, kind: 'overlap', error: String(payload.error ?? ''), overlapping: (payload.overlapping as WorksheetDraftOverlapRow[]) ?? [] }
+          : { ...state, kind: 'delete_run', error: String(payload.error ?? '') });
+        if (!confirmed || this.activeCompanyId !== activeCompanyAtRequest) throw new ApiError('Kept the saved worksheet draft. Nothing was changed.', 409);
+        worksheetDraftConfirmed = true;
+        Object.assign(confirmations, payload.code === 'worksheet_draft_overlap' ? { confirm_worksheet_draft_overlap: true } : {},
+          payload.code === 'worksheet_draft_overlap' ? { expected_draft_lock_version: state.current_lock_version } : { expected_lock_version: state.current_lock_version },
+          { expected_worksheet_revision: state.current_worksheet_revision });
+      } else {
+        break;
+      }
+      response = await resend();
     }
 
     if (!response.ok) throw await readApiError(response, { notifyMaintenance });
@@ -584,6 +610,8 @@ export const getApiBaseUrl = () => API_BASE_URL;
 
 import type {
   Department,
+  PayRunWorksheetDraftPayload,
+  PayRunWorksheetDraftState,
   Employee,
   EmployeeClassificationTransition,
   EmployeeFormData,
@@ -1952,7 +1980,11 @@ export const payPeriodsApi = {
     api.patch<PayPeriodResponse>(`/admin/pay_periods/${id}`, { pay_period: data, ...(confirmPayDate ? { confirm_pay_date: true } : {}) }),
   delete: (id: number) =>
     api.delete<void>(`/admin/pay_periods/${id}`),
-  runPayroll: (id: number, data?: { source_coverage_reason?: string; source_coverage_acknowledged?: boolean; employee_ids?: number[]; hours?: Record<string, RunPayrollHoursEntry>; salary_overrides?: Record<string, number>; bonuses?: Record<string, number>; tips?: Record<string, { amount: number; pool: string }>; tips_paid_out?: Record<string, number>; service_charge_wages?: Record<string, number>; loan_deductions?: Record<string, number>; named_loan_payments?: Record<string, Record<string, { mode: 'default' | 'override'; amount?: number }>>; custom_earnings?: Record<string, RunPayrollCustomEarningEntry[]>; custom_deductions?: Record<string, RunPayrollCustomEarningEntry[]>; payroll_adjustments?: Record<string, RunPayrollAdjustmentEntry[]>; payroll_field_inputs?: Record<string, Record<string, RunPayrollFieldInputEntry>> }) =>
+  saveWorksheetDraft: (id: number, data: { payload: PayRunWorksheetDraftPayload; expected_lock_version: number | null; expected_worksheet_revision: number }) =>
+    api.patch<PayRunWorksheetDraftState>(`/admin/pay_periods/${id}/worksheet_draft`, data),
+  discardWorksheetDraft: (id: number, data: { expected_lock_version: number | null; expected_worksheet_revision: number }) =>
+    api.delete<PayRunWorksheetDraftState>(`/admin/pay_periods/${id}/worksheet_draft`, { data }),
+  runPayroll: (id: number, data?: { expected_draft_lock_version?: number | null; expected_worksheet_revision?: number; source_coverage_reason?: string; source_coverage_acknowledged?: boolean; employee_ids?: number[]; hours?: Record<string, RunPayrollHoursEntry>; salary_overrides?: Record<string, number>; bonuses?: Record<string, number>; tips?: Record<string, { amount: number; pool: string }>; tips_paid_out?: Record<string, number>; service_charge_wages?: Record<string, number>; loan_deductions?: Record<string, number>; named_loan_payments?: Record<string, Record<string, { mode: 'default' | 'override'; amount?: number }>>; custom_earnings?: Record<string, RunPayrollCustomEarningEntry[]>; custom_deductions?: Record<string, RunPayrollCustomEarningEntry[]>; payroll_adjustments?: Record<string, RunPayrollAdjustmentEntry[]>; payroll_field_inputs?: Record<string, Record<string, RunPayrollFieldInputEntry>> }) =>
     api.post<RunPayrollResponse>(`/admin/pay_periods/${id}/run_payroll`, data),
   refreshSetup: (id: number, data: { source_coverage_reason?: string; source_coverage_acknowledged?: boolean; includes_recurring_items?: boolean; includes_base_salary?: boolean }) =>
     api.post<RunPayrollResponse>(`/admin/pay_periods/${id}/refresh_setup`, data),
