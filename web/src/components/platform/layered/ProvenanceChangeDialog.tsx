@@ -117,7 +117,7 @@ export function ProvenanceChangeDialog({ change, profile, companyId, onClose, on
   return (
     <Dialog open dismissOnEscape={!saving} onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
       {/* Only the body scrolls, so Cancel and the action stay on screen at any viewport height. */}
-      <DialogContent className="flex max-h-[calc(100dvh-2rem)]! sm:max-h-[calc(100dvh-5rem)]! w-[calc(100%-2rem)] max-w-xl flex-col overflow-hidden! p-0!">
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)]! sm:max-h-[calc(100dvh-5rem)]! mx-auto! w-[calc(100%-2rem)] max-w-xl flex-col overflow-hidden! p-0!">
         <DialogHeader className="shrink-0 px-4 pt-4 sm:px-6 sm:pt-6">
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
