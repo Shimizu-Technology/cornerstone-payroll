@@ -6,11 +6,14 @@ module Api
       class TimekeepingKiosksController < BaseController
         rescue_from ModuleSwitch::Off, with: :render_module_switched_off
         rescue_from Timekeeping::Kiosk::Error, with: :render_kiosk_error
+        # A missing lookup key (kiosk spec 6.2) is an outage, not a server error.
+        rescue_from Timekeeping::KioskLookupKey::KeyUnavailable, with: :render_kiosk_unavailable
 
         before_action :set_no_store_headers!
-        # Listing and revocation stay available while the switch is paused.
+        # Listing, revocation and unlocks stay available while the switch is paused.
         before_action :require_module_enabled!, only: %i[create configure_worker_credential]
-        before_action :require_switch_history!, only: %i[index revoke disable_worker_credential]
+        before_action :require_switch_history!,
+          only: %i[index revoke disable_worker_credential unlock unlock_all unlock_worker_credential]
 
         def index
           render json: service.workspace_payload(company: current_company)
@@ -71,6 +74,27 @@ module Api
           render json: { credential: credential }
         end
 
+        def unlock
+          skip_default_audit_log!
+          device = service.unlock_device!(company: current_company, device_id: params[:id], authorize: write_authorizer)
+          render json: { device: device }
+        end
+
+        def unlock_all
+          skip_default_audit_log!
+          render json: service.unlock_all_devices!(company: current_company, authorize: write_authorizer)
+        end
+
+        def unlock_worker_credential
+          skip_default_audit_log!
+          credential = service.unlock_worker_code!(
+            company: current_company,
+            employee_id: params[:employee_id],
+            authorize: write_authorizer
+          )
+          render json: { credential: credential }
+        end
+
         private
 
         def service
@@ -100,6 +124,10 @@ module Api
 
         def render_module_switched_off
           render json: { code: "module_switched_off", error: "Phone clock is switched off for this company." }, status: :not_found
+        end
+
+        def render_kiosk_unavailable
+          render json: { error: "Time clock sign-in is temporarily unavailable", code: "kiosk_unavailable" }, status: :service_unavailable
         end
 
         def render_kiosk_error(error)

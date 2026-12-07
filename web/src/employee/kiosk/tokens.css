@@ -1,0 +1,258 @@
+/* Time clock tokens and layout (kiosk spec 5). Light mode only, by design (D10).
+   Everything is scoped to .kiosk so the employee app's styles never leak in or out. */
+
+.kiosk {
+  color-scheme: light;
+  --k-ink: #0f172a;          /* 17.9:1 on white */
+  --k-ink-2: #334155;        /* 10.4:1 on white */
+  --k-bg: #f3f5f8;
+  --k-surface: #ffffff;
+  --k-line: #e2e8f0;
+  --k-key-border: #64748b;   /* 4.8:1, non-text */
+  --k-focus: #2f7ff7;
+  --k-in: #005c43; --k-in-tint: #e7f4ef;      /* white text 8.0:1 */
+  --k-out: #0b4f8a; --k-out-tint: #e8f0f9;    /* white text 8.4:1 */
+  --k-brk-ink: #78350f; --k-brk-tint: #fef3c7; --k-brk-line: #d97706;
+  --k-err-ink: #991b1b; --k-err-tint: #fef2f2; --k-err-line: #dc2626;
+  --k-info-ink: #17386f; --k-info-tint: #eff6ff; --k-info-line: #2f7ff7;
+  --k-slate-tint: #e2e8f0;
+  --k-display: "Plus Jakarta Sans", "Source Sans 3", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --k-body: "Source Sans 3", system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  /* Phone defaults (< 600 px wide) */
+  --k-pad: 16px; --k-header-h: 56px;
+  --k-key-h: 64px; --k-key-gap: 12px;
+  --k-btn-h: 72px; --k-btn2-h: 60px; --k-min-h: 56px; --k-pri-gap: 16px;
+  --k-fs-clock: 44px; --k-fs-title: 26px; --k-fs-btn: 20px; --k-fs-digit: 28px;
+  --k-fs-body: 18px; --k-fs-meta: 16px;
+  --k-radius: 14px;
+
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--k-bg);
+  color: var(--k-ink);
+  font-family: var(--k-body);
+  font-size: var(--k-fs-body);
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+/* Tablets, landscape and portrait */
+@media (min-width: 600px) {
+  .kiosk {
+    --k-pad: 32px; --k-header-h: 72px;
+    --k-key-h: 88px; --k-key-gap: 16px;
+    --k-btn-h: 88px; --k-btn2-h: 72px; --k-min-h: 64px; --k-pri-gap: 20px;
+    --k-fs-clock: 72px; --k-fs-title: 34px; --k-fs-btn: 24px; --k-fs-digit: 32px;
+    --k-fs-body: 21px; --k-fs-meta: 18px;
+    --k-radius: 18px;
+  }
+}
+/* Short landscape (1024×672): the tablet floors */
+@media (min-width: 600px) and (max-height: 760px) {
+  .kiosk { --k-key-h: 72px; --k-key-gap: 12px; --k-btn-h: 72px; --k-btn2-h: 64px; --k-fs-clock: 56px; --k-pad: 24px; }
+}
+/* Short phones (375×667, or iOS Safari with toolbars shown) */
+@media (max-width: 599px) and (max-height: 740px) {
+  .kiosk { --k-key-h: 58px; --k-key-gap: 10px; --k-btn-h: 64px; --k-btn2-h: 56px; --k-fs-clock: 36px; --k-fs-title: 24px; }
+}
+
+.kiosk *, .kiosk *::before, .kiosk *::after { box-sizing: border-box; }
+.kiosk button { font: inherit; color: inherit; }
+.kiosk button, .kiosk summary {
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  cursor: pointer;
+}
+.kiosk :focus-visible { outline: 3px solid var(--k-focus); outline-offset: 2px; }
+.kiosk h1:focus { outline: none; }
+.kiosk .k-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.kiosk svg.k-i { width: 1.15em; height: 1.15em; flex: none; stroke: currentColor; fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ===== Frame (4.1) ===== */
+.k-hdr {
+  flex: none; min-height: var(--k-header-h); display: flex; align-items: center; gap: 12px;
+  padding: 8px var(--k-pad); padding-top: max(8px, env(safe-area-inset-top));
+  padding-left: max(var(--k-pad), env(safe-area-inset-left)); padding-right: max(var(--k-pad), env(safe-area-inset-right));
+  background: var(--k-surface); border-bottom: 1px solid var(--k-line);
+}
+.k-mark {
+  flex: none; width: 40px; height: 40px; border-radius: 10px; background: var(--k-ink); color: #fff;
+  display: grid; place-items: center; font: 800 16px/1 var(--k-display); letter-spacing: .02em; overflow: hidden;
+}
+.k-mark img { width: 100%; height: 100%; object-fit: contain; background: #fff; }
+.k-mark svg.k-i { width: 24px; height: 24px; }
+.k-hdr-name { flex: 1; min-width: 0; font-size: var(--k-fs-meta); font-weight: 600; line-height: 1.25; }
+.k-hdr-name > b { font-weight: 600; }
+.k-hdr-name > span { color: var(--k-ink-2); font-weight: 500; }
+.k-hdr-btn { margin-left: auto; }
+/* Phones: company on line 1, site on line 2, each cut with an ellipsis (CU2-N3). */
+@media (max-width: 599px) {
+  .k-hdr-name > b, .k-hdr-name > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+  .k-hdr-name .k-sep { display: none; }
+  /* Beside This isn't me: only the company, on up to 2 lines (CU3-N6). */
+  .k-hdr.k-has-btn .k-hdr-name > span { display: none; }
+  .k-hdr.k-has-btn .k-hdr-name > b { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+}
+
+.k-body {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 16px;
+  padding: var(--k-pad);
+  padding-left: max(var(--k-pad), env(safe-area-inset-left)); padding-right: max(var(--k-pad), env(safe-area-inset-right));
+  padding-bottom: max(var(--k-pad), env(safe-area-inset-bottom));
+  overflow: hidden;
+}
+/* Manager screens scroll; short phones get a safety scroll on every screen (5, "Scrolling"). */
+.k-body.k-scroll { overflow-y: auto; -webkit-overflow-scrolling: touch; }
+@media (max-width: 599px) and (max-height: 740px) { .k-body { overflow-y: auto; } }
+.k-enter { animation: k-fade .15s ease-out; }
+@keyframes k-fade { from { opacity: 0; } to { opacity: 1; } }
+
+/* ===== Buttons ===== */
+.k-btn {
+  position: relative; display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%;
+  min-height: var(--k-btn-h); padding: 10px 20px; border-radius: var(--k-radius);
+  font: 700 var(--k-fs-btn)/1.2 var(--k-display); text-align: center; border: 2px solid transparent;
+  transition: background-color .1s; overflow-wrap: anywhere;
+}
+/* The hit area covers the rounded corners (CU3-N4). */
+.k-btn:not(.k-btn-small)::after { content: ""; position: absolute; inset: -4px; }
+.k-btn:disabled { cursor: default; }
+.k-btn-ink { background: var(--k-ink); color: #fff; }
+.k-btn-ink:active:not(:disabled) { background: #1e293b; box-shadow: inset 0 2px 0 rgba(0,0,0,.25); }
+.k-btn-line { background: var(--k-surface); color: var(--k-ink); border-color: var(--k-ink); min-height: var(--k-btn2-h); }
+.k-btn-line:active:not(:disabled) { background: var(--k-slate-tint); }
+.k-btn-small { min-height: var(--k-min-h); font-size: var(--k-fs-meta); padding: 6px 16px; width: auto; border-radius: 12px; }
+.k-btn:disabled { background: #cbd5e1; color: var(--k-ink-2); border-color: transparent; }
+.k-btn-line:disabled { background: var(--k-surface); color: #475569; border-color: #94a3b8; }
+.k-spin { width: 1em; height: 1em; border: 3px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: k-rot .8s linear infinite; flex: none; }
+@keyframes k-rot { to { transform: rotate(360deg); } }
+
+/* ===== Panels ===== */
+.k-panel { display: flex; gap: 12px; align-items: flex-start; padding: 12px 16px; border-radius: 14px; border: 2px solid; font-size: var(--k-fs-body); line-height: 1.3; text-align: left; }
+.k-panel svg.k-i { margin-top: 3px; width: 1.3em; height: 1.3em; }
+.k-panel b { display: block; font-weight: 700; }
+.k-panel p { margin: 2px 0 0; }
+.k-p-err { background: var(--k-err-tint); color: var(--k-err-ink); border-color: var(--k-err-line); }
+.k-p-brk { background: var(--k-brk-tint); color: var(--k-brk-ink); border-color: var(--k-brk-line); }
+.k-p-info { background: var(--k-info-tint); color: var(--k-info-ink); border-color: var(--k-info-line); }
+.k-p-ok { background: var(--k-in-tint); color: var(--k-in); border-color: var(--k-in); }
+/* Exit: nothing happened. Never green, never a check (L3-4). */
+.k-p-neutral { background: #f1f5f9; color: var(--k-ink); border-color: var(--k-key-border); }
+.k-p-big { font-size: var(--k-fs-btn); }
+.k-p-small { font-size: var(--k-fs-meta); padding: 8px 12px; }
+
+/* ===== Idle (4.2) and the UI-07 keypad anchor =====
+   The keypad, Continue and the help line sit at the bottom of their column on every layout.
+   Messages (wrong PIN, wait, exit, offline sign-in, renewal) live only in the information
+   column, so feedback after a tap never moves or resizes a key or Continue (UI-07, CU2-S4). */
+.k-idle { justify-content: flex-end; }
+.k-info { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.k-idle > .k-info { flex: 0 1 auto; overflow: hidden; justify-content: flex-end; }
+.k-act-idle { flex: none; display: flex; flex-direction: column; justify-content: flex-end; gap: var(--k-key-gap); min-width: 0; }
+@media (min-width: 900px) and (orientation: landscape) {
+  .k-idle { display: grid; grid-template-columns: 44fr 56fr; grid-template-rows: minmax(0, 1fr); gap: 40px; align-items: stretch; }
+  .k-idle > .k-info { justify-content: center; overflow: hidden; }
+  .k-act-idle { max-width: 560px; width: 100%; justify-self: end; height: 100%; }
+}
+.k-idle-top { display: flex; flex-direction: column; }
+@media (max-width: 899px), (orientation: portrait) {
+  .k-idle-top { align-items: center; text-align: center; }
+  .k-idle-top .k-dots, .k-idle-top .k-chip-code { justify-content: center; }
+}
+.k-clock { font: 700 var(--k-fs-clock)/1 var(--k-display); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.k-date { margin-top: 6px; font-size: var(--k-fs-meta); color: var(--k-ink-2); font-weight: 600; }
+.k-prompt { margin: 24px 0 0; font: 800 var(--k-fs-title)/1.15 var(--k-display); }
+.k-prompt-sub { margin: 4px 0 0; color: var(--k-ink-2); font-size: var(--k-fs-body); }
+.k-prompt-sub.k-go { color: var(--k-ink); font-weight: 700; }
+.k-chip-code { display: inline-flex; align-items: center; gap: 12px; margin-top: 14px; font-size: var(--k-fs-meta); font-weight: 600; flex-wrap: wrap; }
+.k-msg { margin-top: 16px; width: 100%; }
+.k-renew-soon { margin: 12px 0 0; color: var(--k-ink-2); font-size: var(--k-fs-meta); }
+.k-help { margin: 4px 0 0; text-align: center; color: var(--k-ink-2); font-size: var(--k-fs-meta); min-height: 1.4em; }
+/* The Continue row keeps one fixed height whatever its label says (Checking…, Wait 10 seconds). */
+.k-continue { height: var(--k-btn-h); min-height: var(--k-btn-h); flex: none; white-space: nowrap; overflow: hidden; }
+.k-continue > span { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 599px) {
+  .k-prompt { margin-top: 12px; }
+  .k-msg { margin-top: 10px; }
+  /* On phones a message outranks the sub-prompt, the date and the help line, and the clock steps down (4.2).
+     The help line keeps its space (visibility, not display), so Continue and the keys never move (UI-07). */
+  .k-has-msg .k-prompt-sub, .k-has-renew .k-prompt-sub { display: none; }
+  .k-has-msg .k-clock { font-size: 32px; }
+  .k-has-msg .k-date { display: none; }
+  .k-has-msg .k-help { visibility: hidden; }
+}
+@media (max-width: 599px) and (max-height: 740px) {
+  .k-prompt-sub { display: none; }
+  .k-has-msg .k-clock { display: none; }
+  .k-has-msg .k-prompt { margin-top: 0; }
+}
+
+/* PIN dots and the worker-number display */
+.k-dots { display: flex; gap: 14px; margin: 18px 0 0; min-height: 40px; align-items: center; flex-wrap: wrap; }
+.k-dot { width: 26px; height: 26px; border-radius: 50%; border: 3px solid var(--k-key-border); display: grid; place-items: center; font: 700 20px/1 var(--k-display); }
+.k-dot.k-on { background: var(--k-ink); border-color: var(--k-ink); color: #fff; }
+.k-dot.k-reveal { background: var(--k-surface); border-color: var(--k-ink); color: var(--k-ink); }
+.k-dots.k-shake { animation: k-shake .3s ease-in-out; }
+@keyframes k-shake { 20%, 60% { transform: translateX(-8px); } 40%, 80% { transform: translateX(8px); } }
+.k-codeval { font: 700 calc(var(--k-fs-digit) + 4px)/1.1 var(--k-display); font-variant-numeric: tabular-nums; letter-spacing: .08em; min-height: 40px; border-bottom: 3px solid var(--k-key-border); min-width: 6ch; max-width: 100%; padding-bottom: 4px; overflow-wrap: anywhere; }
+/* Past 10 digits the number shrinks to the button-label size and wraps (R-SF8). */
+.k-codeval.k-long { font-size: var(--k-fs-btn); letter-spacing: .04em; }
+.k-hint { font-size: var(--k-fs-meta); color: var(--k-ink-2); margin: 0; }
+@media (max-width: 599px) { .k-dots { margin-top: 10px; min-height: 32px; } }
+
+/* Keypad (5: 88 px tablet / 64 phone / 58 short phone; 16/12/10 gaps) */
+.k-keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--k-key-gap); }
+.k-key {
+  position: relative;
+  min-height: var(--k-key-h); height: var(--k-key-h); border-radius: var(--k-radius); background: var(--k-surface); border: 2px solid var(--k-key-border);
+  font: 600 var(--k-fs-digit)/1 var(--k-display); font-variant-numeric: tabular-nums; color: var(--k-ink);
+  display: flex; align-items: center; justify-content: center; gap: 8px; transition: background-color .06s;
+}
+/* Each key's hit area covers its half of the gap and its rounded corners (CU-N6). */
+.k-key::after { content: ""; position: absolute; inset: calc(var(--k-key-gap) / -2 - 2px); }
+.k-key.k-pressed:not(:disabled), .k-key:active:not(:disabled) { background: var(--k-slate-tint); box-shadow: inset 0 2px 0 rgba(15,23,42,.18); }
+.k-key.k-fn { background: var(--k-bg); font: 700 var(--k-fs-meta)/1.15 var(--k-display); padding: 4px; flex-wrap: wrap; }
+.k-key:disabled { opacity: .45; cursor: default; }
+
+/* ===== Stop screens (4.16) ===== */
+.k-stop { display: grid; gap: 24px; align-content: center; flex: 1; min-height: min-content; }
+@media (min-width: 900px) and (orientation: landscape) { .k-stop { grid-template-columns: 40fr 60fr; align-items: center; gap: 40px; } }
+.k-stop-clock { text-align: center; }
+.k-stop-clock .k-clock { font-size: calc(var(--k-fs-clock) * 1.15); }
+.k-card { width: 100%; max-width: 720px; margin: 0 auto; background: var(--k-surface); border: 2px solid var(--k-line); border-radius: 20px; padding: clamp(18px, 3.5vw, 36px); display: flex; flex-direction: column; gap: 14px; text-align: left; }
+.k-card.k-warn { border-color: var(--k-brk-line); }
+.k-card.k-err { border-color: var(--k-err-line); }
+.k-title { margin: 0; font: 800 var(--k-fs-title)/1.2 var(--k-display); overflow-wrap: anywhere; display: flex; gap: 14px; align-items: center; }
+.k-big-icon { width: 60px; height: 60px; border-radius: 16px; display: grid; place-items: center; flex: none; }
+.k-big-icon svg.k-i { width: 32px; height: 32px; }
+.k-big-icon.k-tone-err { background: var(--k-err-tint); color: var(--k-err-ink); }
+.k-big-icon.k-tone-brk { background: var(--k-brk-tint); color: var(--k-brk-ink); }
+.k-worker-do { margin: 0; font: 700 var(--k-fs-btn)/1.3 var(--k-display); }
+.k-reason { margin: 0; color: var(--k-ink-2); }
+.k-muted { color: var(--k-ink-2); font-size: var(--k-fs-meta); margin: 0; font-variant-numeric: tabular-nums; min-height: 1.4em; }
+.kiosk details { border: 2px solid var(--k-line); border-radius: 14px; background: var(--k-surface); }
+.kiosk summary { min-height: var(--k-min-h); display: flex; align-items: center; gap: 10px; padding: 8px 16px; font-weight: 700; list-style: none; font-size: var(--k-fs-meta); color: var(--k-ink-2); }
+.kiosk summary::-webkit-details-marker { display: none; }
+.kiosk summary::after { content: "+"; margin-left: auto; font: 800 24px/1 var(--k-display); }
+.kiosk details[open] summary::after { content: "–"; }
+.k-d-body { padding: 0 16px 14px; color: var(--k-ink-2); display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.k-d-body p { margin: 0; }
+
+/* ===== Booting ===== */
+.k-center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; text-align: center; }
+.k-center .k-spin { font-size: 40px; }
+.k-center h1 { margin: 0; font: 800 var(--k-fs-title)/1.15 var(--k-display); }
+
+/* Reduced motion: every change is an instant swap and nothing shakes (5, "Motion"; UI-06). */
+@media (prefers-reduced-motion: reduce) {
+  .kiosk *, .kiosk *::before, .kiosk *::after { animation: none !important; transition: none !important; }
+}

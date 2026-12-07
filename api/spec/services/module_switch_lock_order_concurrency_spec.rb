@@ -145,6 +145,7 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
             User.where(id: user_ids).delete_all
             Organization.where(id: org_ids).update_all(primary_company_id: nil)
             FinanceBook.where(organization_id: org_ids).delete_all
+            OrganizationEntitlement.where(organization_id: org_ids).delete_all
             Company.where(id: company_ids).where.not(migration_source_company_id: nil).delete_all
             Company.where(id: company_ids).delete_all
             Organization.where(id: org_ids).delete_all
