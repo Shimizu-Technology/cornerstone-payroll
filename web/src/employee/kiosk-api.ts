@@ -132,6 +132,16 @@ export interface KioskCommitGrant {
   expires_at: string;
 }
 
+/** The active cutoff notice (#879). Dates only; acknowledged holds across kiosks and the phone. */
+export interface KioskCutoffNotice {
+  notice_id: string;
+  stage: '24h' | '4h' | 'locked';
+  cutoff_at: string;
+  time_zone: string;
+  period: { start_date: string; end_date: string };
+  acknowledged: boolean;
+}
+
 export interface KioskSessionResponse {
   session_token: string;
   expires_at: string;
@@ -149,6 +159,8 @@ export interface KioskSessionResponse {
   session_max_expires_at?: string;
   /** React memory only, like the session token (8.10, PR B4b). */
   commit_grant?: KioskCommitGrant;
+  /** Only while the company's cutoff switch is on (#879). */
+  cutoff_notice?: KioskCutoffNotice;
 }
 
 export interface KioskNextSession {
@@ -600,6 +612,21 @@ export const kioskApi = {
       sessionToken: auth.sessionToken,
       commitGrant: auth.commitGrant,
       body: { kind: params.kind, queued_ms: Math.max(0, Math.round(params.queuedMs)) },
+      baseUrl,
+    }),
+
+  /** #879: the worker saw the cutoff notice. Separate from every punch; a failure blocks nothing. */
+  acknowledgeCutoffNotice: (
+    deviceToken: string,
+    sessionToken: string,
+    notice: Pick<KioskCutoffNotice, 'notice_id' | 'stage'>,
+    baseUrl?: string,
+  ) =>
+    kioskRequest<{ cutoff_notice: KioskCutoffNotice }>('/cutoff_notice/acknowledge', {
+      method: 'POST',
+      deviceToken,
+      sessionToken,
+      body: { notice_id: notice.notice_id, stage: notice.stage },
       baseUrl,
     }),
 

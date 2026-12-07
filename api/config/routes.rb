@@ -116,6 +116,8 @@ Rails.application.routes.draw do
         get :help, to: "help#show", format: false
         get :job, to: "job#show", format: false
         get :clock, to: "clock#show", format: false
+        get "clock/cutoff_notice", to: "cutoff_notices#show", format: false
+        post "clock/cutoff_notice/acknowledge", to: "cutoff_notices#acknowledge", format: false
         post "clock/in", to: "clock#clock_in", format: false
         post "clock/out", to: "clock#clock_out", format: false
         post "clock/breaks/start", to: "clock#start_break", format: false
@@ -157,6 +159,7 @@ Rails.application.routes.draw do
         post "sessions/end", to: "kiosks#end_session"
         post "clock/in", to: "kiosks#clock_in"
         post "clock/out", to: "kiosks#clock_out"
+        post "cutoff_notice/acknowledge", to: "cutoff_notices#acknowledge"
       end if employee_routes
 
       # Company-scoped time supervisor workspace (#874): team review and the
@@ -168,6 +171,8 @@ Rails.application.routes.draw do
         get "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
+        get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"
+        post "timekeeping_cutoff/acknowledge", to: "timekeeping_cutoffs#acknowledge"
       end if payroll_routes
 
       namespace :client do
@@ -787,6 +792,9 @@ Rails.application.routes.draw do
         post "timekeeping_kiosks/workers/:employee_id/credential/unlock", to: "timekeeping_kiosks#unlock_worker_credential"
 
         get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
+        get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"
+        post "timekeeping_cutoff/changes", to: "timekeeping_cutoffs#change", format: false
+        post "timekeeping_cutoff/acknowledge", to: "timekeeping_cutoffs#acknowledge", format: false
         get  "timekeeping_reviews", to: "timekeeping_reviews#index"
         get  "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"

@@ -364,6 +364,14 @@ export const STRINGS = {
   'dur.word.minutes': '{n} minutes',
   'region.actions': 'Actions',
   'region.answers': 'Answers',
+  // Cutoff notice (#879). Never blocks a punch.
+  'cutoff.t24': 'Time for {period} locks {when}.',
+  'cutoff.t4': 'Time for {period} locks soon, {when}.',
+  'cutoff.tLocked': 'Time for {period} is locked.',
+  'cutoff.b': 'Tell your manager now about any missed punch.',
+  'cutoff.bLocked': 'Tell your manager about any missed punch.',
+  'cutoff.ok': 'Got it',
+  'cutoff.done': 'Thanks. You saw this.',
 } as const;
 
 export type StringKey = keyof typeof STRINGS;

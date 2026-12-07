@@ -370,6 +370,7 @@
 .k-wk-q .k-row-b { margin-top: var(--k-q-lift); }
 .k-notice { margin-top: 16px; }
 .k-notice-act { margin-top: 4px; }
+.k-notice-act > .k-notice { margin-top: 0; }
 /* Phones only: the gap that lifts band A above band B for working and on-break workers (4.22). */
 .k-a-lift { display: none; }
 @media (min-width: 900px) and (orientation: landscape) {

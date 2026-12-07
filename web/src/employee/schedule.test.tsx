@@ -299,7 +299,7 @@ describe('ClockScreen with work choices', () => {
       };
       return clockInResult;
     });
-    const api = { clockStatus, clockIn } as unknown as EmployeeApi;
+    const api = { clockStatus, clockIn, cutoffNotice: vi.fn().mockResolvedValue(null) } as unknown as EmployeeApi;
 
     render(
       <MemoryRouter initialEntries={['/clock']}>
@@ -334,7 +334,7 @@ describe('ClockScreen with work choices', () => {
     const user = userEvent.setup();
     const clockStatus = vi.fn().mockResolvedValue(makeClockState());
     const clockIn = vi.fn().mockRejectedValue(new EmployeeApiError('assignment_changed', 409));
-    const api = { clockStatus, clockIn } as unknown as EmployeeApi;
+    const api = { clockStatus, clockIn, cutoffNotice: vi.fn().mockResolvedValue(null) } as unknown as EmployeeApi;
 
     render(
       <MemoryRouter initialEntries={['/clock']}>

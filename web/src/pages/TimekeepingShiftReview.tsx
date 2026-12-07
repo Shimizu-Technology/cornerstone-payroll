@@ -22,6 +22,8 @@ import {
   type TimekeepingReviewWorkspace,
   type TimekeepingShiftReviewItem,
 } from '@/services/timekeeping-reviews';
+import { staffCutoffApi, supervisorCutoffApi, type TimekeepingCutoffApi } from '@/services/timekeeping-cutoff';
+import { TimekeepingCutoffPanel } from '@/components/timekeeping/TimekeepingCutoffPanel';
 
 const REVIEW_STATUS_BADGE: Record<string, 'default' | 'success' | 'warning' | 'danger'> = {
   pending: 'warning',
@@ -201,9 +203,15 @@ interface TimekeepingShiftReviewProps {
   /** A company-scoped time supervisor (#874) reviews through /supervisor and never records employer attestations. */
   audience?: 'staff' | 'supervisor';
   reviewsApi?: TimekeepingReviewsApi;
+  /** The active cutoff and its notice (#879); hidden while the company's cutoff switch is off. */
+  cutoffApi?: TimekeepingCutoffApi;
 }
 
-export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi = timekeepingReviewsApi }: TimekeepingShiftReviewProps = {}) {
+export default function TimekeepingShiftReview({
+  audience = 'staff',
+  reviewsApi = timekeepingReviewsApi,
+  cutoffApi = audience === 'supervisor' ? supervisorCutoffApi : staffCutoffApi,
+}: TimekeepingShiftReviewProps = {}) {
   const canAttest = audience === 'staff';
   const [workspace, setWorkspace] = useState<TimekeepingReviewWorkspace | null>(null);
   const [selectedShift, setSelectedShift] = useState<TimekeepingShiftReviewItem | null>(null);
@@ -728,6 +736,8 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
           Refresh queue
         </Button>
       </div>
+
+      <TimekeepingCutoffPanel cutoffApi={cutoffApi} />
 
       {error && <Alert tone="error">{error}</Alert>}
       {conflictMessage && (

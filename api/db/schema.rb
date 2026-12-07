@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_020100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -999,7 +999,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.index ["turned_off_by_id"], name: "index_company_module_switches_on_turned_off_by_id"
     t.index ["turned_on_by_id"], name: "index_company_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "company_module_switches_checks_array"
-    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying::text, 'hr.checklists.client_view'::character varying::text, 'hr.i9_dates'::character varying::text, 'hr.new_hire_report'::character varying::text, 'hr.policies'::character varying::text, 'hr.credentials'::character varying::text, 'hr.final_pay_proof'::character varying::text, 'hr.w4_summary'::character varying::text, 'hr.w4_digital'::character varying::text, 'hr.pto_handoff'::character varying::text, 'payroll.remittance_estimates'::character varying::text, 'payroll.remittance_recording'::character varying::text, 'payroll.remittance_tax_dates'::character varying::text, 'payroll.remittance_client_view'::character varying::text, 'payroll.remittance_queue'::character varying::text, 'hr.signed_form_uploads'::character varying::text, 'hr.w9_digital'::character varying::text, 'hr.w4_assisted_signing'::character varying::text, 'payroll.filing_corrections_and_notices'::character varying::text, 'timekeeping.phone_clock'::character varying::text])", name: "company_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying, 'hr.w9_digital'::character varying, 'hr.w4_assisted_signing'::character varying, 'payroll.filing_corrections_and_notices'::character varying, 'timekeeping.phone_clock'::character varying, 'timekeeping.cutoff_controls'::character varying]::text[])", name: "company_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND turned_off_by_id IS NOT NULL AND off_reason IS NOT NULL AND btrim(off_reason) <> ''::text", name: "company_module_switches_close_fields"
   end
 
@@ -6696,6 +6696,90 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.check_constraint "subject_kind::text = 'employee'::text AND employee_id IS NOT NULL", name: "timekeeping_clock_subjects_kind_check"
   end
 
+  create_table "timekeeping_cutoff_acknowledgements", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.integer "notice_version", null: false
+    t.datetime "cutoff_at", null: false
+    t.string "stage", null: false
+    t.bigint "user_id"
+    t.bigint "employee_id"
+    t.string "surface", null: false
+    t.datetime "acknowledged_at", null: false
+    t.datetime "created_at", null: false
+    t.index [ "company_id", "pay_period_id", "notice_version", "cutoff_at", "stage", "employee_id" ], name: "idx_tk_cutoff_acks_employee_notice", unique: true, where: "(employee_id IS NOT NULL)"
+    t.index [ "company_id", "pay_period_id", "notice_version", "cutoff_at", "stage", "user_id" ], name: "idx_tk_cutoff_acks_user_notice", unique: true, where: "(user_id IS NOT NULL)"
+    t.index [ "employee_id" ], name: "idx_tk_cutoff_acks_employee", where: "(employee_id IS NOT NULL)"
+    t.index [ "user_id" ], name: "idx_tk_cutoff_acks_user", where: "(user_id IS NOT NULL)"
+    t.check_constraint "notice_version >= 0", name: "tk_cutoff_acks_notice_version_check"
+    t.check_constraint "stage::text = ANY (ARRAY['24h'::character varying, '4h'::character varying, 'locked'::character varying]::text[])", name: "tk_cutoff_acks_stage_check"
+    t.check_constraint "surface::text = ANY (ARRAY['staff'::character varying, 'supervisor'::character varying, 'kiosk'::character varying, 'phone'::character varying]::text[])", name: "tk_cutoff_acks_surface_check"
+    t.check_constraint "user_id IS NOT NULL AND employee_id IS NULL AND (surface::text = ANY (ARRAY['staff'::character varying, 'supervisor'::character varying]::text[])) OR employee_id IS NOT NULL AND user_id IS NULL AND (surface::text = ANY (ARRAY['kiosk'::character varying, 'phone'::character varying]::text[]))", name: "tk_cutoff_acks_actor_check"
+  end
+
+  create_table "timekeeping_cutoff_events", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "timekeeping_cutoff_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.bigint "actor_user_id", null: false
+    t.string "action", null: false
+    t.datetime "previous_cutoff_at", null: false
+    t.datetime "cutoff_at", null: false
+    t.datetime "policy_cutoff_at", null: false
+    t.text "reason", null: false
+    t.string "request_id", null: false
+    t.integer "notice_version", null: false
+    t.datetime "created_at", null: false
+    t.index [ "actor_user_id" ], name: "idx_tk_cutoff_events_actor"
+    t.index [ "company_id", "request_id" ], name: "idx_tk_cutoff_events_request", unique: true
+    t.index [ "timekeeping_cutoff_id", "created_at" ], name: "idx_tk_cutoff_events_cutoff_time"
+    t.check_constraint "action::text = ANY (ARRAY['lock_now'::character varying, 'change'::character varying, 'reset'::character varying]::text[])", name: "tk_cutoff_events_action_check"
+    t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_cutoff_events_reason_check"
+    t.check_constraint "notice_version >= 1", name: "tk_cutoff_events_notice_version_check"
+    t.check_constraint "request_id::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text", name: "tk_cutoff_events_request_check"
+  end
+
+  create_table "timekeeping_cutoff_reminder_deliveries", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.bigint "recipient_user_id", null: false
+    t.datetime "cutoff_at", null: false
+    t.integer "days_before", limit: 2, null: false
+    t.integer "notice_version", null: false
+    t.integer "pending_shift_count", null: false
+    t.string "status", default: "pending", null: false
+    t.integer "attempts", default: 0, null: false
+    t.datetime "sent_at"
+    t.string "last_error_class"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "pay_period_id", "cutoff_at", "days_before", "recipient_user_id" ], name: "idx_tk_cutoff_reminders_once", unique: true
+    t.index [ "recipient_user_id" ], name: "idx_tk_cutoff_reminders_recipient"
+    t.index [ "status", "created_at" ], name: "idx_tk_cutoff_reminders_status"
+    t.check_constraint "(status::text = ANY (ARRAY['sent'::character varying, 'captured'::character varying]::text[])) = (sent_at IS NOT NULL)", name: "tk_cutoff_reminders_sent_check"
+    t.check_constraint "attempts >= 0", name: "tk_cutoff_reminders_attempts_check"
+    t.check_constraint "days_before = ANY (ARRAY[1, 2])", name: "tk_cutoff_reminders_days_check"
+    t.check_constraint "notice_version >= 0", name: "tk_cutoff_reminders_notice_version_check"
+    t.check_constraint "pending_shift_count > 0", name: "tk_cutoff_reminders_count_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'sent'::character varying, 'captured'::character varying, 'refused'::character varying, 'skipped'::character varying, 'failed'::character varying]::text[])", name: "tk_cutoff_reminders_status_check"
+  end
+
+  create_table "timekeeping_cutoffs", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.string "cutoff_source", default: "policy", null: false
+    t.datetime "override_cutoff_at"
+    t.integer "notice_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id" ], name: "idx_tk_cutoffs_company"
+    t.index [ "id", "company_id" ], name: "idx_tk_cutoffs_tenant_key", unique: true
+    t.index [ "pay_period_id" ], name: "idx_tk_cutoffs_pay_period", unique: true
+    t.check_constraint "(cutoff_source::text = 'override'::text) = (override_cutoff_at IS NOT NULL)", name: "tk_cutoffs_override_check"
+    t.check_constraint "cutoff_source::text = ANY (ARRAY['policy'::character varying, 'override'::character varying]::text[])", name: "tk_cutoffs_source_check"
+    t.check_constraint "notice_version >= 0", name: "tk_cutoffs_notice_version_check"
+  end
+
   create_table "timekeeping_kiosk_devices", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "site_id", null: false
@@ -8706,6 +8790,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
   add_foreign_key "timekeeping_clock_actions", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_clock_subjects", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_clock_subjects", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_clock_subjects_employee", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_acknowledgements", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_acknowledgements", "employees", column: [ "employee_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_cutoff_acks_employee", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_acknowledgements", "pay_periods", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_acknowledgements", "users", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_events", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_events", "pay_periods", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_events", "timekeeping_cutoffs", column: [ "timekeeping_cutoff_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_cutoff_events_cutoff", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_events", "users", column: "actor_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_reminder_deliveries", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_reminder_deliveries", "pay_periods", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_reminder_deliveries", "users", column: "recipient_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoffs", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoffs", "pay_periods", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_devices", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_devices", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_devices_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_devices", "timekeeping_sites", column: ["site_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_devices_site", on_delete: :restrict

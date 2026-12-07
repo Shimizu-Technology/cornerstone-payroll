@@ -29,6 +29,8 @@ require Rails.root.join("db/migrate/20261207100000_create_timekeeping_kiosk_lock
 require Rails.root.join("db/migrate/20261207110000_create_timekeeping_kiosk_settings")
 require Rails.root.join("db/migrate/20261207110100_add_pin_lookup_digest_to_kiosk_credentials")
 require Rails.root.join("db/migrate/20261207110200_index_kiosk_credentials_pin_lookup")
+require Rails.root.join("db/migrate/20261208020000_create_timekeeping_cutoff_tables")
+require Rails.root.join("db/migrate/20261208020100_add_timekeeping_cutoff_controls_module_switch_key")
 
 RSpec.describe CreateCompanyModuleSwitches do
   [ false, true ].each do |enforced|
@@ -61,6 +63,10 @@ RSpec.describe CreateCompanyModuleSwitches do
         assignments_tables = CreateTimekeepingAssignmentsTables.new
         shift_review_tables = CreateTimekeepingShiftReviewTables.new
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        cutoff_tables = CreateTimekeepingCutoffTables.new
+        cutoff_key = AddTimekeepingCutoffControlsModuleSwitchKey.new
+        cutoff_key.suppress_messages { cutoff_key.down }
+        cutoff_tables.suppress_messages { cutoff_tables.down }
         shift_review_tables.suppress_messages { shift_review_tables.down }
         kiosk_tables = CreateTimekeepingKioskTables.new
         kiosk_clock_evidence = ExtendTimekeepingClockForKiosk.new
@@ -148,8 +154,13 @@ RSpec.describe CreateCompanyModuleSwitches do
         kiosk_pin_lookup.suppress_messages { kiosk_pin_lookup.up }
         kiosk_pin_lookup_index.suppress_messages { kiosk_pin_lookup_index.up }
         shift_review_tables.suppress_messages { shift_review_tables.up }
+        cutoff_tables.suppress_messages { cutoff_tables.up }
+        cutoff_key.suppress_messages { cutoff_key.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
+        cutoff_status = RlsDatabase.table_status(connection).select { |row| CreateTimekeepingCutoffTables::TABLES.map(&:to_s).include?(row.fetch("table")) }
+        expect(cutoff_status.size).to eq(CreateTimekeepingCutoffTables::TABLES.size)
+        expect(cutoff_status).to all(include("policy" => true))
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
           .to include("policy" => true, "enabled" => enforced, "forced" => enforced)
       ensure
