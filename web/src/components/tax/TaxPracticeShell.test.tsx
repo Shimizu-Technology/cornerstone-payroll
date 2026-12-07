@@ -64,6 +64,7 @@ describe('Tax Practice shell access', () => {
     expect(nav.textContent).toContain('Import clients');
     expect(nav.textContent).toContain('Returns and notices');
     expect(nav.textContent).toContain('Workflow stages');
+    for (const tab of ['Daily tasks', 'Operations', 'Transmittals', 'Settings', 'Audit log']) expect(nav.textContent).toContain(tab);
     expect(screen.getByText('Demo')).toBeTruthy();
     expect(screen.getByRole('link', { name: /Payroll/ }).getAttribute('href')).toBe('/app');
   });
@@ -73,7 +74,11 @@ describe('Tax Practice shell access', () => {
     renderShell('/tax/import');
     expect(await screen.findByRole('heading', { name: 'This page is for Tax admins' })).toBeTruthy();
     expect(screen.queryByText('Import page')).toBeNull();
-    expect(screen.getByRole('navigation', { name: 'Tax Practice' }).textContent).not.toContain('Import clients');
+    const nav = screen.getByRole('navigation', { name: 'Tax Practice' });
+    expect(nav.textContent).not.toContain('Import clients');
+    expect(nav.textContent).not.toContain('Audit log');
+    expect(nav.textContent).not.toContain('Settings');
+    for (const tab of ['Daily tasks', 'Operations', 'Transmittals']) expect(nav.textContent).toContain(tab);
     expect(screen.getByRole('link', { name: /Back to Tax clients/ }).getAttribute('href')).toBe('/tax/clients');
   });
 

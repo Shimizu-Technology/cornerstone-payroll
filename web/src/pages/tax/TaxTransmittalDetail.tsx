@@ -35,6 +35,9 @@ export function TaxTransmittalDetail(): ReactElement {
   const [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState(false);
   const [confirm, setConfirm] = useState<Confirm>(null);
+  // The dialog keeps its wording while it closes.
+  const [shown, setShown] = useState<Exclude<Confirm, null>>('sent');
+  useEffect(() => { if (confirm) setShown(confirm); }, [confirm]);
   const [confirmError, setConfirmError] = useState<string>();
   const [problem, setProblem] = useState<string>();
   const [notice, setNotice] = useState<string | undefined>(() => ((location.state as { created?: boolean } | null)?.created ? 'Draft created. Add anything missing, then mark it sent when it’s handed over.' : undefined));
@@ -177,14 +180,14 @@ export function TaxTransmittalDetail(): ReactElement {
           />
           <ConfirmDialog
             open={confirm !== null}
-            title={confirm === 'delete' ? `Delete ${transmittal.transmittal_number}?` : confirm === 'sent' ? `Mark ${transmittal.transmittal_number} as sent?` : `Mark ${transmittal.transmittal_number} as acknowledged?`}
-            description={confirm === 'delete'
+            title={shown === 'delete' ? `Delete ${transmittal.transmittal_number}?` : shown === 'sent' ? `Mark ${transmittal.transmittal_number} as sent?` : `Mark ${transmittal.transmittal_number} as acknowledged?`}
+            description={shown === 'delete'
               ? 'The draft is deleted. Its number isn’t reused.'
-              : confirm === 'sent'
+              : shown === 'sent'
                 ? 'Do this once it’s handed over. Its items and details are then locked, so the record matches what the client received.'
                 : 'Do this once the client confirms they received it.'}
-            confirmLabel={confirm === 'delete' ? 'Delete draft' : confirm === 'sent' ? 'Mark as sent' : 'Mark as acknowledged'}
-            danger={confirm === 'delete'}
+            confirmLabel={shown === 'delete' ? 'Delete draft' : shown === 'sent' ? 'Mark as sent' : 'Mark as acknowledged'}
+            danger={shown === 'delete'}
             busy={busy}
             error={confirmError}
             onCancel={() => setConfirm(null)}

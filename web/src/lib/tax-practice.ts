@@ -407,12 +407,14 @@ const GUAM_DATE_TIME = new Intl.DateTimeFormat('en-US', {
 export function guamDateTime(value?: string | null): string {
   if (!value) return '';
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '' : `${GUAM_DATE_TIME.format(date)} ChST`;
+  return Number.isNaN(date.getTime()) ? '' : `${GUAM_DATE_TIME.format(date).replace(/\s/g, ' ')} ChST`;
 }
+
+const BOARD_DATE = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' });
 
 /** A board date in full, for headings: "Tuesday, Dec 8, 2026". */
 export function boardDateLabel(day: string): string {
-  return formatDate(day, { includeWeekday: true });
+  return validDay(day) ? BOARD_DATE.format(new Date(`${day}T00:00:00Z`)) : '';
 }
 
 export const OPERATION_CATEGORY_LABELS: Record<string, string> = {

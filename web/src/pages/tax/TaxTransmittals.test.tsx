@@ -1,0 +1,146 @@
+// @vitest-environment jsdom
+
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TaxPracticeContextProvider } from '@/components/tax/TaxPracticeContext';
+import { ApiError } from '@/services/api';
+import type { TaxPracticeSettings as Settings, TransmittalDetail } from '@/services/tax-practice-work';
+import { TaxPracticeSettings } from './TaxPracticeSettings';
+import { TaxTransmittalDetail } from './TaxTransmittalDetail';
+import { TaxTransmittals } from './TaxTransmittals';
+
+const mocks = vi.hoisted(() => ({
+  api: {
+    listTransmittals: vi.fn(), getTransmittal: vi.fn(), createTransmittal: vi.fn(), updateTransmittal: vi.fn(), deleteTransmittal: vi.fn(),
+    transitionTransmittal: vi.fn(), downloadTransmittalPdf: vi.fn(), getSettings: vi.fn(), updateSettings: vi.fn(), listNotifications: vi.fn(),
+    markNotificationRead: vi.fn(), dismissNotification: vi.fn(), createNotification: vi.fn(),
+  },
+  practice: { listClients: vi.fn(), listClientReturns: vi.fn() },
+  saveBlob: vi.fn(),
+}));
+vi.mock('@/services/tax-practice-work', () => ({ taxWorkApi: mocks.api }));
+vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks.practice }));
+vi.mock('@/lib/save-blob', () => ({ saveBlob: mocks.saveBlob }));
+
+const context = { organization_id: 1, organization_name: 'Example Firm', demo: true, user_id: 3, grant_id: 4, tax_role: 'admin' as const };
+const client = {
+  id: 12, client_type: 'business', display_name: 'Example Trading LLC', first_name: null, last_name: null, business_name: 'Example Trading LLC',
+  email: null, phone: null, filing_status: null, system_kind: null, internal: false, archived: false, archived_at: null,
+  created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+};
+
+const transmittal = (overrides: Partial<TransmittalDetail> = {}): TransmittalDetail => ({
+  id: 9, transmittal_number: 'TR-2026-0001', status: 'draft', tax_client_id: 12, client_display_name: 'Example Trading LLC', tax_return_id: 72,
+  tax_return: { id: 72, tax_year: 2026, return_type: 'business', form_type: '1120' }, transmittal_date: '2026-12-08', item_count: 1,
+  items_total_cents: 0, recipient_name: 'Example Owner', sent_at: null, acknowledged_at: null, created_by: { id: 3, name: 'Example Preparer' },
+  editable: true, created_at: '2026-12-08T00:00:00Z', updated_at: '2026-12-08T00:00:00Z',
+  items: [{ kind: 'tax_form', title: '2026 Form 1120 (signed copy)', quantity: 1 }], notes: null, recipient_email: null, ...overrides,
+});
+
+function renderAt(path: string) {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <TaxPracticeContextProvider value={context}>
+        <Routes>
+          <Route path="/tax/transmittals" element={<TaxTransmittals />} />
+          <Route path="/tax/transmittals/:transmittalId" element={<TaxTransmittalDetail />} />
+          <Route path="/tax/settings" element={<TaxPracticeSettings />} />
+        </Routes>
+      </TaxPracticeContextProvider>
+    </MemoryRouter>,
+  );
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  sessionStorage.clear();
+  mocks.api.listTransmittals.mockResolvedValue({ items: [transmittal()], page: 1, perPage: 50, total: 1 });
+  mocks.api.getTransmittal.mockResolvedValue(transmittal());
+  mocks.practice.listClients.mockResolvedValue({ items: [client], page: 1, perPage: 8, total: 1 });
+  mocks.practice.listClientReturns.mockResolvedValue({ returns: [{ id: 72, tax_year: 2026, return_type: 'business', form_type: '1120' }], meta: { total: 1 } });
+});
+afterEach(cleanup);
+
+describe('Tax transmittals', () => {
+  it('creates a numbered draft for a client and its return, then opens it', async () => {
+    mocks.api.createTransmittal.mockResolvedValue(transmittal());
+    renderAt('/tax/transmittals');
+    await userEvent.click(await screen.findByRole('button', { name: 'New transmittal' }));
+    const dialog = screen.getByRole('dialog', { name: 'New transmittal' });
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Example Trading LLC' }));
+    await userEvent.selectOptions(await within(dialog).findByLabelText('Return (optional)'), '72');
+    await userEvent.type(within(dialog).getByLabelText('Name'), '2026 Form 1120 (signed copy)');
+    await userEvent.type(within(dialog).getByLabelText('Amount ($, optional)'), '12.5');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create draft' }));
+    await waitFor(() => expect(mocks.api.createTransmittal).toHaveBeenCalledWith(expect.objectContaining({
+      tax_client_id: 12, tax_return_id: 72, items: [{ kind: 'document', title: '2026 Form 1120 (signed copy)', quantity: 1, amount_cents: 1250 }],
+    })));
+    expect(await screen.findByRole('heading', { name: 'TR-2026-0001' })).toBeTruthy();
+    expect(screen.getByText(/Draft created/)).toBeTruthy();
+    expect(sessionStorage.getItem('tax-practice:3:1:new-transmittal-draft')).toBeNull();
+  });
+
+  it('marks a draft sent, locks its editing, and downloads the PDF as a file', async () => {
+    mocks.api.transitionTransmittal.mockResolvedValue({ transmittal: transmittal({ status: 'sent', editable: false, sent_at: '2026-12-08T01:00:00Z' }), previous_status: 'draft' });
+    mocks.api.downloadTransmittalPdf.mockResolvedValue({ blob: new Blob(['%PDF']), filename: 'TR-2026-0001.pdf' });
+    renderAt('/tax/transmittals/9');
+    expect(await screen.findByRole('link', { name: '2026 Business · Form 1120' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Mark as sent' }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Mark TR-2026-0001 as sent?' })).getByRole('button', { name: 'Mark as sent' }));
+    await waitFor(() => expect(mocks.api.transitionTransmittal).toHaveBeenCalledWith(9, 'sent'));
+    expect(await screen.findByText(/is marked sent. Its contents are now locked/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Mark as acknowledged' })).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+    await waitFor(() => expect(mocks.saveBlob).toHaveBeenCalledWith(expect.any(Blob), 'TR-2026-0001.pdf'));
+  });
+
+  it('explains why a draft without items can’t be sent', async () => {
+    mocks.api.transitionTransmittal.mockRejectedValue(new ApiError('Validation failed', 422, undefined, { code: 'invalid_status_transition', errors: ['Items must list at least one item'] }));
+    renderAt('/tax/transmittals/9');
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark as sent' }));
+    const dialog = screen.getByRole('dialog', { name: 'Mark TR-2026-0001 as sent?' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Mark as sent' }));
+    expect(await within(dialog).findByText(/Add at least one item before marking it sent/)).toBeTruthy();
+  });
+
+  it('says transmittals aren’t available yet when the server doesn’t have them', async () => {
+    mocks.api.listTransmittals.mockRejectedValue(new ApiError('Not Found', 404, undefined, {}));
+    renderAt('/tax/transmittals');
+    expect(await screen.findByRole('heading', { name: 'Transmittals aren’t available yet' })).toBeTruthy();
+  });
+});
+
+describe('Tax Practice settings', () => {
+  const settings: Settings = {
+    transmittal_prefix: 'TR', firm_name: null, firm_address: null, firm_phone: null, firm_email: null, pdf_footer_text: null,
+    transmittal_instructions: null, default_tax_year: null, notify_on_transmittal_sent: false, notify_on_transmittal_acknowledged: false,
+    firm_display_name: 'Example Firm', saved: false, number_format: 'TR-YYYY-NNNN', updated_at: null,
+  };
+
+  beforeEach(() => {
+    mocks.api.getSettings.mockResolvedValue(settings);
+    mocks.api.listNotifications.mockResolvedValue({ items: [], page: 1, perPage: 50, total: 0 });
+  });
+
+  it('refuses a bad prefix before sending, then saves the firm’s numbering and PDF details', async () => {
+    mocks.api.updateSettings.mockResolvedValue({ ...settings, transmittal_prefix: 'CT', saved: true, number_format: 'CT-YYYY-NNNN' });
+    renderAt('/tax/settings');
+    const prefix = await screen.findByLabelText('Number prefix');
+    await userEvent.clear(prefix);
+    await userEvent.type(prefix, '9X');
+    await userEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    expect(screen.getByText(/must be 1 to 10 capital letters or digits, starting with a letter/)).toBeTruthy();
+    expect(mocks.api.updateSettings).not.toHaveBeenCalled();
+    await userEvent.clear(prefix);
+    await userEvent.type(prefix, 'ct');
+    expect(screen.getByText(/New transmittals are numbered CT-YYYY-NNNN/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('checkbox', { name: /marked sent/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(mocks.api.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ transmittal_prefix: 'CT', notify_on_transmittal_sent: true })));
+    expect(await screen.findByText('Settings saved.')).toBeTruthy();
+  });
+});
