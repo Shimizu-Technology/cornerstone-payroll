@@ -12,8 +12,14 @@ module TimeTracking
     # evidence saved before those columns existed has no keys for them.
     SUPPLEMENTAL_WITHHOLDING_FIELDS = %w[supplemental_withholding_method supplemental_withholding_method_reason
       supplemental_withholding_method_set_by_id supplemental_withholding_method_set_at].freeze
+    # The payday rule's scheduled_pay_date and pay_date_shift_reason describe
+    # pay_date (already operational) and were added after evidence existed.
+    PAYDAY_RULE_PERIOD_FIELDS = %w[scheduled_pay_date pay_date_shift_reason].freeze
     PERIOD_OPERATIONAL_FIELDS = (%w[rollback_review_required updated_at pay_date tax_sync_status tax_sync_attempts
-      tax_sync_idempotency_key tax_sync_last_error tax_synced_at] + SUPPLEMENTAL_WITHHOLDING_FIELDS).freeze
+      tax_sync_idempotency_key tax_sync_last_error tax_synced_at] + SUPPLEMENTAL_WITHHOLDING_FIELDS + PAYDAY_RULE_PERIOD_FIELDS).freeze
+    # v1 evidence predates rollback_review_required, and may predate either
+    # later column group.
+    PERIOD_FIELDS_ADDED_AFTER_V1 = [ SUPPLEMENTAL_WITHHOLDING_FIELDS, PAYDAY_RULE_PERIOD_FIELDS ].freeze
 
     def initialize(allocation:, source:, line:)
       @allocation = allocation
@@ -148,8 +154,9 @@ module TimeTracking
       when 1
         return nil if stored.key?("target_tax_year")
         return nil unless [ PayrollItem.column_names.sort, (PayrollItem.column_names - %w[import_origin]).sort ].include?(stored["target"].keys.sort) &&
-          [ PayPeriod.column_names - %w[rollback_review_required], PayPeriod.column_names - %w[rollback_review_required] - SUPPLEMENTAL_WITHHOLDING_FIELDS ]
-            .map(&:sort).include?(stored["target_period"].keys.sort)
+          (0..PERIOD_FIELDS_ADDED_AFTER_V1.size).flat_map { |n| PERIOD_FIELDS_ADDED_AFTER_V1.combination(n).to_a }
+            .map { |groups| (PayPeriod.column_names - %w[rollback_review_required] - groups.flatten).sort }
+            .include?(stored["target_period"].keys.sort)
         normalized["version"] = EVIDENCE_VERSION
         normalized["target_tax_year"] = Date.iso8601(stored["target_period"].fetch("pay_date")).year
         normalized["target"] = normalized["target"].except(*ITEM_OPERATIONAL_FIELDS)

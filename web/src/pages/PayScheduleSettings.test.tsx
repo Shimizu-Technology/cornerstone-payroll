@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   capabilities: ['manage_client_configuration'],
   get: vi.fn<() => Promise<PayScheduleSettingsResponse>>(),
   update: vi.fn<(data: ScheduleUpdate) => Promise<PayScheduleSettingsResponse>>(),
+  paydayCalendar: vi.fn((): Promise<unknown> => Promise.resolve({ payday_calendar: null, reason: 'No automatic pay schedule is set up.' })),
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
   isLoading: mocks.authLoading,
@@ -24,7 +25,7 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
   activeCompany: mocks.activeCompany && { ...mocks.activeCompany, client_capabilities: mocks.capabilities }, activeCompanyId: mocks.activeCompanyId, loading: mocks.companyLoading,
 }) }));
-vi.mock('@/services/api', () => ({ payScheduleSettingsApi: { get: mocks.get, update: mocks.update } }));
+vi.mock('@/services/api', () => ({ payScheduleSettingsApi: { get: mocks.get, update: mocks.update, paydayCalendar: mocks.paydayCalendar } }));
 
 function company(overrides: Partial<CompanyListItem> = {}): CompanyListItem {
   return {
@@ -88,6 +89,27 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('pay schedule effective configuration access', () => {
+  it('shows the year\'s moved paydays, the rule and the 27th-check flag', async () => {
+    mocks.get.mockResolvedValue({ pay_schedule_settings: { ...retainedSettings.pay_schedule_settings,
+      payday_rule: { rule: 'keep_in_calendar_year', rule_label: 'Previous business day, keeping the pay count in the calendar year', calendar: 'fed_and_guam' } } });
+    mocks.paydayCalendar.mockResolvedValueOnce({ payday_calendar: {
+      year: 2026, frequency: 'biweekly', rule: 'keep_in_calendar_year', rule_label: 'x', calendar: 'fed_and_guam',
+      count: 27, scheduled_count: 26, expected_count: 26, schedule_effective_on: '2026-01-01', schedule_ends_on: null,
+      flags: [{ code: 'extra_payday', year: 2026, count: 27, expected: 26, message: '2026 has 27 biweekly pay dates instead of 26.', salary_choice: 'Salaried pay is not changed automatically.' }],
+      pay_dates: [
+        { scheduled_on: '2026-07-03', pay_on: '2026-07-02', status: 'shifted', reason: 'Fri Jul 3, 2026 is Independence Day (observed), a bank holiday. Moved to the previous business day.' },
+        { scheduled_on: '2026-07-17', pay_on: '2026-07-17', status: 'on_schedule', reason: null },
+      ],
+    } });
+    await openPage();
+    expect(await screen.findByText('2026 has 27 biweekly pay dates instead of 26.')).toBeTruthy();
+    expect(screen.getByText(/Salaried pay is not changed automatically/)).toBeTruthy();
+    expect(screen.getByText(/Rule: Previous business day, keeping the pay count/)).toBeTruthy();
+    const list = screen.getByRole('list', { name: 'Paydays the rule affects in 2026' });
+    expect(list.querySelectorAll('li')).toHaveLength(1);
+    expect(screen.getByText(/Independence Day \(observed\)/)).toBeTruthy();
+  });
+
   it('confirms a backdated workweek without submitting payroll cadence edits', async () => {
     const user = userEvent.setup();
     await openPage();

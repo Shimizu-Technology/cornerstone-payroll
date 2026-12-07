@@ -22,6 +22,16 @@ export const SETTING_VALUE_LABELS: Record<string, Record<string, string>> = {
     flat_rate: 'Flat supplemental rate',
     aggregate: 'Aggregate with regular pay',
   },
+  'payday.non_business_day_rule': {
+    keep_in_calendar_year: 'Previous business day, keeping the pay count in the calendar year (recommended)',
+    previous_business_day: 'Previous business day',
+    next_business_day: 'Next business day, within 7 days of the period end',
+    no_shift: 'Keep the scheduled date',
+  },
+  'payday.calendar': {
+    fed_and_guam: 'Federal Reserve and Guam holidays',
+    fed_only: 'Federal Reserve holidays only',
+  },
 };
 
 const BOOLEAN_LABELS: Record<string, [string, string]> = {

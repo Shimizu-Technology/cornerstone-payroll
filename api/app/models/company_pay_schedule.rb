@@ -67,13 +67,16 @@ class CompanyPaySchedule < ApplicationRecord
     period_rule == "manual" || pay_date_rule == "manual"
   end
 
+  # The nominal payday for a period end. PaydayRule.decide_for applies the
+  # company's weekend and holiday rule on top of it.
   def scheduled_pay_date_for(period_end)
     return unless period_end
     return period_end + pay_date_offset_days.days if pay_date_rule == "days_after_period_end" && pay_date_offset_days
     return unless pay_date_rule == "semimonthly_15th_and_month_end"
 
     # The first half is paid at month end; the second half is paid on the
-    # following month's 15th. Scheduled dates never shift for non-working days.
+    # following month's 15th. This is the nominal date; PaydayRule decides
+    # whether a weekend or bank holiday moves it.
     period_end.day == 15 ? period_end.end_of_month : period_end.next_month.change(day: 15)
   end
 

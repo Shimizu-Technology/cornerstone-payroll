@@ -808,6 +808,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.string "primary_hours_source"
     t.string "legacy_run_hours_source"
     t.string "brand_logo_scan_status", default: "not_scanned", null: false
+    t.string "payday_rule_baseline"
+    t.date "payday_rule_baseline_until"
     t.index "lower((subdomain_slug)::text)", name: "index_live_and_demo_companies_on_lower_subdomain_slug", unique: true, where: "((subdomain_slug IS NOT NULL) AND (((payroll_environment)::text = 'live'::text) OR ((COALESCE(test_workspace_purpose, ''::character varying))::text = 'demo'::text)))"
     t.index "lower((subdomain_slug)::text)", name: "index_live_companies_on_lower_subdomain_slug", unique: true, where: "(((payroll_environment)::text = 'live'::text) AND (subdomain_slug IS NOT NULL))"
     t.index "organization_id, ((test_workspace_manifest ->> 'demo_fixture_key'::text))", name: "index_demo_companies_on_organization_fixture_key", unique: true, where: "(((demo = true) OR ((COALESCE(test_workspace_purpose, ''::character varying))::text = 'demo'::text)) AND (COALESCE((test_workspace_manifest ->> 'demo_fixture_key'::text), ''::text) <> ''::text))"
@@ -836,6 +838,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.check_constraint "subdomain_slug IS NULL OR payroll_environment::text = 'live'::text OR payroll_environment::text = 'migration_rehearsal'::text AND COALESCE(test_workspace_purpose, ''::character varying)::text = 'demo'::text", name: "company_subdomain_requires_live_payroll"
     t.check_constraint "test_workspace_purpose IS NULL OR (test_workspace_purpose::text = ANY (ARRAY['sandbox'::character varying::text, 'migration_rehearsal'::character varying::text, 'training_replay'::character varying::text, 'backup_snapshot'::character varying::text, 'demo'::character varying::text]))", name: "companies_test_workspace_purpose_check"
     t.check_constraint "w2_delivery IS NULL OR (w2_delivery::text = ANY (ARRAY['mailed'::character varying::text, 'handed_out'::character varying::text]))", name: "companies_w2_delivery_check"
+    t.check_constraint "payday_rule_baseline IS NULL OR payday_rule_baseline::text = 'no_shift'::text", name: "companies_payday_rule_baseline_allowed"
+    t.check_constraint "payday_rule_baseline_until IS NULL OR payday_rule_baseline IS NOT NULL", name: "companies_payday_rule_baseline_until_needs_baseline"
   end
 
   create_table "company_assignments", force: :cascade do |t|
@@ -4451,6 +4455,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.boolean "client_approval_retained", default: false, null: false
     t.boolean "rollback_review_required", default: false, null: false
     t.string "primary_hours_source"
+    t.date "scheduled_pay_date"
+    t.text "pay_date_shift_reason"
     t.index ["calculated_by_id"], name: "index_pay_periods_on_calculated_by_id"
     t.index ["committed_by_id"], name: "index_pay_periods_on_committed_by_id"
     t.index ["company_id", "end_date"], name: "index_pay_periods_on_company_id_and_end_date"

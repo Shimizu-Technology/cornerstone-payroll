@@ -386,7 +386,10 @@ Rails.application.routes.draw do
         post "pay_periods/:pay_period_id/entry_resolutions", to: "payroll_entry_resolutions#create"
         delete "pay_periods/:pay_period_id/entry_resolutions", to: "payroll_entry_resolutions#destroy"
         resources :payroll_standing_changes, only: [ :index, :create, :update ]
-        resource :pay_schedule_settings, only: [ :show, :update ]
+        resource :pay_schedule_settings, only: [ :show, :update ] do
+          get :payday_calendar
+          get :payday_proposal
+        end
         resource :payroll_go_live, only: [ :show ], controller: :payroll_go_live do
           post :preview_setup
           post :apply_setup

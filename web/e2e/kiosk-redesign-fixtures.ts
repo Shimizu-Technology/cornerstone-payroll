@@ -1,0 +1,560 @@
+// Fixtures for the redesigned time clock specs (kiosk spec 11.4). "Harbor Finch
+// Kitchen" and everyone in it are made up; the shapes follow
+// web/src/employee/kiosk-api.ts. Every /api/v1/kiosk/* call is answered here, so
+// the specs never reach a server or a real company.
+//
+// Time runs on Playwright's fake clock, paused: the 1 s forward lock, the 2 s
+// landing guard, the 5 s countdown and the 45 s "Still here?" move only when a
+// spec calls `advance`, so the runs are fast and every tap gap is exact.
+//
+// Nothing reaches the internet: Google Fonts is answered from e2e/fonts, so the
+// text measures the same on every machine and no CDN change can move a label.
+import { readFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { pseudoize } from '../src/employee/kiosk/i18n';
+import { STRINGS, type StringKey } from '../src/employee/kiosk/strings.en';
+
+/** The kiosk projects' baseURL is the employee dev server (playwright.config.ts). */
+export const KIOSK_PATH = '/kiosk';
+export const DEVICE_TOKEN_KEY = 'cornerstone_kiosk_device_token';
+export const DEVICE_TOKEN = 'e2e-device-token';
+export const SESSION_TOKEN = 'e2e-session-token';
+export const COMMIT_GRANT = 'e2e-commit-grant';
+export const PIN = '246813';
+
+export const TZ = 'Pacific/Guam';
+export const NOW = '2026-12-07T09:00:00+10:00';
+const NOW_MS = Date.parse(NOW);
+const iso = (offsetMs: number) => new Date(NOW_MS + offsetMs).toISOString();
+
+/** The five sizes of spec 11.4; `tablet` decides which project runs them. */
+export const VIEWPORTS = [
+  { name: '1180x820', width: 1180, height: 820, tablet: true },
+  { name: '820x1180', width: 820, height: 1180, tablet: true },
+  { name: '1024x672', width: 1024, height: 672, tablet: true },
+  { name: '390x844', width: 390, height: 844, tablet: false },
+  { name: '375x667', width: 375, height: 667, tablet: false },
+] as const;
+export type Viewport = (typeof VIEWPORTS)[number];
+
+/** Normal text, and +40% text through the dev-only pseudo-locale (`?kioskPseudo=1`, kiosk spec 9). */
+export const TEXT_SIZES = [
+  { name: 'normal', pseudo: false },
+  { name: '+40%', pseudo: true },
+] as const;
+export type TextSize = (typeof TEXT_SIZES)[number];
+
+/** Tags the projects grep on: kiosk-tablet, kiosk-phone, and kiosk-ipad-webkit (1180×820 only). */
+export function viewportTag(vp: Viewport): string {
+  return vp.tablet ? (vp.name === '1180x820' ? '@kiosk-tablet @kiosk-ipad' : '@kiosk-tablet') : '@kiosk-phone';
+}
+
+const device = {
+  id: '10',
+  name: 'Counter Tablet',
+  company_name: 'Harbor Finch Kitchen',
+  site_id: '5',
+  site_name: 'Kitchen Main',
+  timezone: TZ,
+  paired_at: '2026-12-01T08:00:00+10:00',
+  expires_at: '2027-01-04T08:00:00+10:00',
+};
+
+const CATEGORY_NAMES = ['Line cook', 'Prep', 'Dish', 'Host', 'Server', 'Bar', 'Expo', 'Runner'];
+const CATEGORIES = CATEGORY_NAMES.map((name, i) => ({ id: String(40 + i), name, code: null }));
+
+function shift(clockedInAt: string, over: Record<string, unknown> = {}) {
+  return {
+    id: '201',
+    status: 'working',
+    timezone: TZ,
+    clocked_in_at: clockedInAt,
+    clocked_out_at: null,
+    clock_in_work_date: clockedInAt.slice(0, 10),
+    clock_out_work_date: null,
+    workweek_started_on: '2026-12-06',
+    crosses_midnight: false,
+    worked_seconds: null,
+    open_check: { state: 'ok' },
+    ...over,
+  };
+}
+
+const stale = { open_check: { state: 'stale', reason: 'elapsed', open_seconds: 93_000, occurrence: null } };
+// A meal started 4 h 35 min before NOW (spec 11.4 #7).
+const longBreak = {
+  id: '88',
+  break_type: 'unpaid_meal',
+  started_at: '2026-12-07T04:25:00+10:00',
+  open_check: { state: 'long', open_seconds: 16_500, threshold_seconds: 5_400 },
+};
+const breakAt = (type: string, startedAt: string) => ({ id: '88', break_type: type, started_at: startedAt, open_check: { state: 'ok' } });
+
+/** The worker the session hands back, per scenario. */
+export const WORKERS = {
+  out: {},
+  outOne: { allowed_work_categories: [] },
+  lost: { last_action_problem: { state: 'not_saved', action_kind: 'clock_in', at: '2026-12-07T01:00:00+10:00', can_report_leaving: true } },
+  working: { status: 'working', active_shift: shift('2026-12-07T05:00:00+10:00') },
+  workingOneBreak: { status: 'working', active_shift: shift('2026-12-07T05:00:00+10:00'), break_types: ['paid_rest'] },
+  short: { status: 'working', active_shift: shift('2026-12-07T08:48:00+10:00') },
+  stale: { status: 'working', active_shift: shift('2026-12-06T07:02:00+10:00', stale) },
+  meal: { status: 'on_break', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: breakAt('unpaid_meal', '2026-12-07T08:26:00+10:00') },
+  rest: { status: 'on_break', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: breakAt('paid_rest', '2026-12-07T08:50:00+10:00') },
+  longBreak: { status: 'on_break', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: longBreak },
+  staleLongBreak: { status: 'on_break', active_shift: shift('2026-12-06T07:02:00+10:00', stale), active_break: longBreak },
+  // A meal of 28:50 at sign-in: no question, so the server's 422 opens it (W3's over-30 retry).
+  meal28: { status: 'on_break', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: breakAt('unpaid_meal', '2026-12-07T08:31:10+10:00') },
+} satisfies Record<string, Record<string, unknown>>;
+export type WorkerName = keyof typeof WORKERS;
+
+export const PUNCH_PATHS = ['/clock/in', '/clock/out', '/breaks/start', '/breaks/end', '/sessions/leaving_report'] as const;
+
+export interface MockState {
+  worker: Record<string, unknown>;
+  /** Abort every punch, as if the network were down. */
+  netDown: boolean;
+  grantSeconds: number;
+  /** Answer the next /breaks/end without fully_relieved with 422 meal_relief_required. */
+  mealRefuse: boolean;
+  /** No device token in storage: the tablet opens on Setup. */
+  unpaired: boolean;
+  /** Abort /status, as if the internet were down (the offline stop screen). */
+  statusDown: boolean;
+  /** Hold every punch until `releaseHeld` (the Saving screen). */
+  holdPunches: boolean;
+  held: (() => Promise<void>)[];
+  /** Refuse the next N sign-ins as a wrong PIN. */
+  wrongPins: number;
+  /** Every request the time clock sent, in order; `attended` is false once the worker has left (X-Kiosk-Attended). */
+  calls: { method: string; path: string; body: Record<string, unknown> | null; attended: boolean }[];
+}
+
+export function punches(state: MockState) {
+  return state.calls.filter((c) => c.method === 'POST' && (PUNCH_PATHS as readonly string[]).includes(c.path));
+}
+
+function sessionFor(state: MockState) {
+  return {
+    session_token: SESSION_TOKEN,
+    expires_at: iso(120_000),
+    ttl_seconds: 120,
+    timezone: TZ,
+    server_now: NOW,
+    local_date: '2026-12-07',
+    site: { id: '5', name: 'Kitchen Main', timezone: TZ },
+    worker: {
+      display_name: 'Luis R.',
+      status: 'clocked_out',
+      active_shift: null,
+      active_break: null,
+      last_action_problem: null,
+      assignment_version: 3,
+      allowed_work_categories: CATEGORIES,
+      break_types: ['paid_rest', 'unpaid_meal'],
+      ...state.worker,
+    },
+    session_max_expires_at: iso(900_000),
+    commit_grant: { token: COMMIT_GRANT, expires_at: iso(state.grantSeconds * 1000) },
+  };
+}
+
+function punchResult(action: string, body: Record<string, unknown> | null) {
+  if (action === 'leaving') return { reported_at: NOW };
+  const result: Record<string, unknown> = {
+    action,
+    action_key: 'k',
+    saved: true,
+    status: action === 'clock_out' || action === 'break_end_clock_out' ? 'clocked_out' : action === 'break_start' ? 'on_break' : 'working',
+    timezone: TZ,
+    site: { id: '5', name: 'Kitchen Main' },
+    punch: { id: '1', punch_type: action === 'clock_out' ? 'clock_out' : 'clock_in', capture_channel: 'kiosk', occurred_at: NOW, work_date: '2026-12-07', timezone: TZ },
+    shift: shift('2026-12-07T05:00:00+10:00', { status: 'completed', clocked_out_at: NOW, worked_seconds: 14_400 }),
+    break: { id: '88', break_type: 'paid_rest', started_at: '2026-12-07T08:50:00+10:00', ended_at: NOW, duration_seconds: 600, paid: true },
+  };
+  if (body?.shift_check === 'forgot_clock_out') {
+    result.next_session = { token: 'e2e-session-2', expires_at: iso(120_000), session_max_expires_at: iso(900_000), commit_grant: { token: 'e2e-grant-2', expires_at: iso(1_200_000) } };
+  }
+  return result;
+}
+
+const ACTIONS: Record<string, (body: Record<string, unknown> | null) => string> = {
+  '/clock/in': () => 'clock_in',
+  '/clock/out': () => 'clock_out',
+  '/breaks/start': () => 'break_start',
+  '/breaks/end': (body) => (body?.clock_out ? 'break_end_clock_out' : 'break_end'),
+  '/sessions/leaving_report': () => 'leaving',
+};
+
+/** The mock behind one page, and the failures it served on purpose (see `collectErrors`). */
+interface Holder {
+  state: MockState;
+  aborted: number;
+  statuses: Map<number, number>;
+}
+
+async function handle(route: Route, holder: Holder): Promise<void> {
+  const { state } = holder;
+  const req = route.request();
+  const json = (status: number, body: unknown) => {
+    if (status >= 400 && status !== 404) holder.statuses.set(status, (holder.statuses.get(status) ?? 0) + 1);
+    return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  };
+  const abort = () => {
+    holder.aborted += 1;
+    return route.abort('internetdisconnected');
+  };
+  const path = new URL(req.url()).pathname.replace(/^.*\/api\/v1\/kiosk/, '');
+  const raw = req.postData();
+  const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+  state.calls.push({ method: req.method(), path, body, attended: (await req.allHeaders())['x-kiosk-attended'] !== 'false' });
+
+  if (path === '/status') {
+    if (state.statusDown) return abort();
+    return json(200, {
+      device,
+      timezone: TZ,
+      server_now: NOW,
+      local_date: '2026-12-07',
+      identification: { mode: 'pin_only', pin_length: 6 },
+      break_types: ['paid_rest', 'unpaid_meal'],
+      lock: { state: 'open' },
+      renew_by: device.expires_at,
+      phone_clock_allowed: true,
+    });
+  }
+  if (path === '/pair') {
+    return json(201, { device_token: DEVICE_TOKEN, device, timezone: TZ, server_now: NOW, local_date: '2026-12-07', identification: { mode: 'pin_only', pin_length: 6 }, break_types: ['paid_rest', 'unpaid_meal'], lock: { state: 'open' }, renew_by: device.expires_at, phone_clock_allowed: true });
+  }
+  if (path === '/sessions') {
+    if (state.wrongPins > 0) {
+      state.wrongPins -= 1;
+      return json(401, { code: 'invalid_credentials', error: 'raw' });
+    }
+    return json(201, sessionFor(state));
+  }
+  if (path === '/sessions/end' || path.startsWith('/actions/')) return json(202, {});
+  if (path === '/sessions/extend') {
+    return json(200, { expires_at: iso(240_000), server_now: NOW, ttl_seconds: 120, session_max_expires_at: iso(900_000) });
+  }
+  const action = ACTIONS[path];
+  if (action) {
+    if (state.netDown) return abort();
+    if (state.mealRefuse && path === '/breaks/end' && body?.fully_relieved === undefined) {
+      state.mealRefuse = false;
+      return json(422, { code: 'meal_relief_required', error: 'raw' });
+    }
+    if (state.holdPunches) {
+      state.held.push(() => json(200, punchResult(action(body), body)));
+      return undefined;
+    }
+    return json(200, punchResult(action(body), body));
+  }
+  return json(404, { code: 'not_found', error: 'raw' });
+}
+
+export interface KioskOptions {
+  worker?: WorkerName;
+  pseudo?: boolean;
+  netDown?: boolean;
+  grantSeconds?: number;
+  mealRefuse?: boolean;
+  unpaired?: boolean;
+  statusDown?: boolean;
+  holdPunches?: boolean;
+  wrongPins?: number;
+}
+
+/** Answers every held punch (see `holdPunches`). */
+export async function releaseHeld(state: MockState): Promise<void> {
+  state.holdPunches = false;
+  const held = state.held.splice(0);
+  for (const answer of held) await answer();
+}
+
+const HTTP_ERROR = /^Failed to load resource: the server responded with a status of (\d{3})\b/;
+const NETWORK_ERROR = /^Failed to load resource\b|net::ERR_INTERNET_DISCONNECTED|Load failed|NetworkError/;
+
+/**
+ * Console errors and uncaught page errors, collected per page; specs assert it stays empty.
+ * The browser logs every failed request. Only failures the mock served on purpose are let
+ * through: one log line per 401 or 422 it answered (a wrong PIN, the meal refusal), and
+ * network errors once it has aborted a request (the "network down" cases). Any other HTTP
+ * error, the mock's 404 for an unknown path included, and any network error in a test
+ * that aborted nothing, is reported.
+ */
+export function collectErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  page.on('console', (msg) => {
+    if (msg.type() !== 'error') return;
+    const text = msg.text();
+    const holder = mocks.get(page);
+    const status = HTTP_ERROR.exec(text)?.[1];
+    if (status) {
+      const left = holder?.statuses.get(Number(status)) ?? 0;
+      if (left > 0) {
+        holder?.statuses.set(Number(status), left - 1);
+        return;
+      }
+    } else if (NETWORK_ERROR.test(text) && (holder?.aborted ?? 0) > 0) {
+      return;
+    }
+    // WebKit's own warning about the viewport meta tag's Chromium-only key, not the app's.
+    if (/^Viewport argument key "interactive-widget" not recognized and ignored\.$/.test(text)) return;
+    // The employee shell's install manifest (install.ts) is a blob: URL it revokes on cleanup;
+    // the dev server's StrictMode runs that effect twice, and WebKit then fetches the revoked
+    // first URL. macOS WebKit includes the Cocoa NSError suffix; Linux WebKit logs plain
+    // "Failed to load resource". Match only that exact revoked-blob failure on this origin.
+    const source = msg.location().url;
+    const isRevokedBlobError = text === 'Failed to load resource: The operation couldn’t be completed. (WebKitBlobResource error 1.)'
+      || text === 'Failed to load resource';
+    if (isRevokedBlobError && source.startsWith(`blob:${new URL(page.url()).origin}/`)) return;
+    errors.push(`console: ${text}${source ? ` (${source})` : ''}`);
+  });
+  return errors;
+}
+
+/** The mock each page answers from; reopening swaps its state, so one page can run several fresh starts. */
+const mocks = new WeakMap<Page, Holder>();
+
+/**
+ * Opens the time clock on a paused fake clock with every kiosk call mocked.
+ * The device token is in localStorage already unless `unpaired`. Calling it again
+ * on the same page reloads the time clock with fresh mock state (the clock keeps
+ * its time, still paused), which is quicker than a new browser context.
+ */
+export async function openKiosk(page: Page, options: KioskOptions = {}): Promise<MockState> {
+  const state: MockState = {
+    worker: WORKERS[options.worker ?? 'out'],
+    netDown: Boolean(options.netDown),
+    grantSeconds: options.grantSeconds ?? 1_200,
+    mealRefuse: Boolean(options.mealRefuse),
+    unpaired: Boolean(options.unpaired),
+    statusDown: Boolean(options.statusDown),
+    holdPunches: Boolean(options.holdPunches),
+    held: [],
+    wrongPins: options.wrongPins ?? 0,
+    calls: [],
+  };
+  const existing = mocks.get(page);
+  if (existing) {
+    if (options.unpaired) throw new Error('openKiosk: reopen an unpaired time clock in a new page');
+    existing.state = state;
+  } else {
+    const holder: Holder = { state, aborted: 0, statuses: new Map() };
+    mocks.set(page, holder);
+    await installKiosk(page.context(), holder, options);
+    await page.clock.install({ time: NOW_MS - 1_000 });
+    await page.clock.pauseAt(NOW_MS);
+  }
+  await page.goto(KIOSK_PATH + (options.pseudo ? '?kioskPseudo=1' : ''));
+  await page.locator('main[data-kiosk-screen]:not([data-kiosk-screen="booting"])').waitFor();
+  await loadFonts(page);
+  return state;
+}
+
+/**
+ * The time clock's two families come from Google Fonts, split by unicode range (served
+ * from e2e/fonts here). Load every face it uses up front, for plain text and for the
+ * pseudo-locale's accented letters (the latin-ext files), so no file arrives mid-spec
+ * and rewraps a label between two measurements.
+ */
+async function loadFonts(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const sample = 'Aa09·…→ äçéĝĥïķŀñöřšťüŵýž ÄÇÉĜĤÏĶĿÑÖŘŠŤÜŴÝŽ ƒľɱðþ';
+    const faces = [
+      ...[500, 600, 700, 800].map((w) => `${w} 20px "Plus Jakarta Sans"`),
+      ...[400, 500, 600, 700].map((w) => `${w} 20px "Source Sans 3"`),
+    ];
+    await Promise.all(faces.map((face) => document.fonts.load(face, sample).catch(() => [])));
+    await document.fonts.ready;
+  });
+}
+
+const FONTS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'fonts');
+/**
+ * The saved stylesheet with each font file inlined as a data: URL. WebKit refuses a font
+ * file answered by route.fulfill (a "WebKitBlobResource error 1" console error), so the
+ * files never go over the network at all.
+ */
+const FONTS_CSS = readFileSync(join(FONTS_DIR, 'fonts.css'), 'utf8').replace(
+  /url\((https:\/\/fonts\.gstatic\.com\/[^)]+)\)/g,
+  (_, url: string) => `url(data:font/woff2;base64,${readFileSync(join(FONTS_DIR, basename(new URL(url).pathname))).toString('base64')})`,
+);
+
+/**
+ * Google Fonts, offline: every stylesheet request gets the saved latin and latin-ext
+ * faces with the files from e2e/fonts inlined. Anything still asked of fonts.gstatic.com
+ * is a 404, which the console check reports, so a stylesheet change can't slip by.
+ */
+async function serveFonts(context: BrowserContext): Promise<void> {
+  await context.route('https://fonts.googleapis.com/**', (route) => route.fulfill({ status: 200, contentType: 'text/css', body: FONTS_CSS }));
+  await context.route('https://fonts.gstatic.com/**', (route) => route.fulfill({ status: 404, body: '' }));
+}
+
+async function installKiosk(context: BrowserContext, holder: Holder, options: KioskOptions) {
+  if (!options.unpaired) {
+    await context.addInitScript(([key, token]) => {
+      // Only on the tab's first load: after that the time clock owns the stored token.
+      if (!window.sessionStorage.getItem('e2e-seeded')) {
+        window.sessionStorage.setItem('e2e-seeded', '1');
+        window.localStorage.setItem(key, token);
+      }
+    }, [DEVICE_TOKEN_KEY, DEVICE_TOKEN] as const);
+  }
+  await serveFonts(context);
+  await context.route('**/api/v1/kiosk/**', (route) => handle(route, holder));
+}
+
+/** Moves the fake clock, firing every timer on the way (the 250 ms ticks too, so no sleep is detected). */
+export async function advance(page: Page, ms: number): Promise<void> {
+  await page.clock.runFor(ms);
+}
+
+/** Past the 1 s forward lock and the 2 s landing guard, like a person moving on to a new spot. */
+export const settle = (page: Page) => advance(page, 2_100);
+
+export async function screenIs(page: Page, name: string, timeout = 5_000): Promise<void> {
+  await page.locator(`main[data-kiosk-screen="${name}"]`).waitFor({ timeout });
+}
+
+export async function currentScreen(page: Page): Promise<string | null> {
+  return page.evaluate(() => document.querySelector('main[data-kiosk-screen]')?.getAttribute('data-kiosk-screen') ?? null);
+}
+
+/** The screen, its heading, the countdown's kind, the job page, the PIN digits and Still here, in one read. */
+export async function screenSnapshot(page: Page) {
+  return page.evaluate(() => {
+    const main = document.querySelector('main[data-kiosk-screen]');
+    return {
+      screen: main?.getAttribute('data-kiosk-screen') ?? null,
+      heading: main?.querySelector('h1')?.textContent ?? null,
+      kind: main?.getAttribute('data-kind') ?? null,
+      page: document.querySelector('.k-pg')?.textContent ?? null,
+      digits: document.querySelectorAll('[data-dot="on"], [data-dot="reveal"]').length,
+      stillHere: document.querySelectorAll('[data-kiosk-still-here]').length,
+    };
+  });
+}
+
+export interface Box { x: number; y: number; width: number; height: number }
+
+/** The control's box after scrolling it into view (a short phone's safety scroll), once it's enabled. */
+export async function boxOf(page: Page, selector: string): Promise<Box> {
+  const locator = page.locator(selector).first();
+  await expect(locator).toBeEnabled();
+  // A late network answer can re-render the control between finding and measuring it; measure again.
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await locator.evaluate((el) => {
+        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, width: r.width, height: r.height };
+      });
+    } catch (err) {
+      if (attempt >= 2) throw err;
+    }
+  }
+}
+
+export const centerOf = (box: Box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+
+/**
+ * A real press and release at a point. On the touch projects (`hasTouch`: kiosk-phone and
+ * kiosk-ipad-webkit) it's a touchscreen tap, so the time clock sees `pointerType: 'touch'`
+ * and the browser's own click after it (the echo the guard drops); elsewhere it's a mouse click.
+ */
+export async function tapAt(page: Page, point: { x: number; y: number }): Promise<void> {
+  if (test.info().project.use.hasTouch) await page.touchscreen.tap(point.x, point.y);
+  else await page.mouse.click(point.x, point.y);
+}
+
+/** A real press and release at the control's centre (pointerdown, pointerup, then the browser's click). */
+export async function tap(page: Page, selector: string): Promise<Box> {
+  const box = await boxOf(page, selector);
+  await tapAt(page, centerOf(box));
+  return box;
+}
+
+/**
+ * Enters the PIN; leaves Continue enabled but still in its lock. `taps` presses the
+ * keypad keys for real; otherwise the digits come from the keyboard (which never
+ * waits for the lock, 4.22 §6), which is quicker for specs that only need a worker.
+ */
+export async function enterPin(page: Page, options: { taps?: boolean; pin?: string } = {}): Promise<void> {
+  const pin = options.pin ?? PIN;
+  await screenIs(page, 'idle');
+  await advance(page, 1_100);
+  if (!options.taps) {
+    await page.keyboard.type(pin);
+    await expect(page.locator('[data-dot="on"], [data-dot="reveal"]')).toHaveCount(pin.length);
+    return;
+  }
+  for (const digit of pin) {
+    await tap(page, `[data-key="${digit}"]`);
+    await advance(page, 160);
+  }
+}
+
+/** PIN, then Continue: on the worker's first screen (actions or a check). */
+export async function signIn(page: Page, options: { taps?: boolean; pin?: string } = {}): Promise<void> {
+  await enterPin(page, options);
+  await settle(page);
+  await tap(page, '[data-kiosk-continue]');
+  await page.locator('main[data-kiosk-screen]:not([data-kiosk-screen="idle"])').waitFor();
+}
+
+/** A settled tap on `selector`, waiting for `screen` when given. */
+export async function step(page: Page, selector: string, screen?: string): Promise<Box> {
+  await settle(page);
+  const box = await tap(page, selector);
+  if (screen) await screenIs(page, screen);
+  return box;
+}
+
+/** A time clock string as it shows on screen, in English or the +40% pseudo-locale (no {tokens} filled). */
+export function kioskText(key: StringKey, pseudo = false): string {
+  const template: string = STRINGS[key];
+  return pseudo ? pseudoize(template) : template;
+}
+
+/**
+ * On the "couldn't save yet" card, waits until no automatic retry is in flight (the
+ * line reads "Trying again in …", not "Trying again now…"): Try now is ignored while
+ * one is, and a retry that fired during a settle answers in real time, not on the clock.
+ */
+export async function retryIdle(page: Page): Promise<void> {
+  const busy = [kioskText('failed.trying'), kioskText('failed.trying', true), ''];
+  await expect.poll(
+    async () => busy.includes(await page.evaluate(() => document.querySelector('[data-kiosk-retry]')?.textContent ?? '')),
+    { message: 'no retry in flight' },
+  ).toBe(false);
+}
+
+/** No PIN or session token in either storage area: only the device token may stay (kiosk spec 6.2, 11.2). */
+export async function expectNoSecretsInStorage(page: Page, pin = PIN): Promise<void> {
+  const dump = await page.evaluate(() => {
+    const read = (s: Storage) => Array.from({ length: s.length }, (_, i) => {
+      const key = s.key(i) as string;
+      return [key, s.getItem(key) ?? ''] as const;
+    });
+    return { local: read(window.localStorage), session: read(window.sessionStorage) };
+  });
+  const entries = [...dump.local, ...dump.session].filter(([key]) => key !== 'e2e-seeded');
+  for (const [key, value] of entries) {
+    const text = `${key}=${value}`;
+    expect(text, `storage entry ${key}`).not.toContain(pin);
+    expect(text, `storage entry ${key}`).not.toContain(SESSION_TOKEN);
+    expect(text, `storage entry ${key}`).not.toContain(COMMIT_GRANT);
+  }
+  const keys = entries.map(([key]) => key);
+  expect(keys.filter((k) => k !== DEVICE_TOKEN_KEY), 'only the device token is stored').toEqual([]);
+}
+
+/** Every kiosk spec runs on the fake clock with reduced motion and the site's time zone. */
+export function useKioskContext(vp: Viewport) {
+  test.use({ viewport: { width: vp.width, height: vp.height }, contextOptions: { reducedMotion: 'reduce' }, timezoneId: TZ });
+}
