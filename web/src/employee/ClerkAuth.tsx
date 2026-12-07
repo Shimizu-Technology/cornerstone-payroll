@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type C
 import { ClerkProvider, SignIn, SignUp, useAuth, useClerk, useUser, useReverification } from '@clerk/react';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { beginStepUpOverlay } from '@/components/ui/dialog-overlay';
+import { reverificationCopy } from '@/lib/clerkReverificationCopy';
 // Pinned so a Clerk CDN update can't change the sign-in markup our styles target.
 import { ui as clerkUi } from '@clerk/ui';
 import type { EmployeeBrand } from './brand';
@@ -205,6 +206,7 @@ export function ClerkAuthProvider({ publishableKey, brand, children }: { publish
         subtitle: 'Choose how you want to sign in.',
       },
     },
+    reverification: reverificationCopy,
   }), [brand]);
   return (
     <ClerkProvider
