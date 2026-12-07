@@ -108,4 +108,28 @@ module RlsTables
   ].freeze
 
   PROTECTED_TABLES = (RLS_PROTECTED_TABLES + RLS_PARENT_PROTECTED_TABLES.keys).to_set.freeze
+
+  # Tax Practice and Website tables (#968). They are never part of
+  # RLS_PROTECTED_TABLES or PROTECTED_TABLES, so install_company_policy,
+  # rls:enforce, rls:disable, the kill switch and Payroll's table_status and
+  # verify_runtime! never touch them. Their creation migrations ENABLE and
+  # FORCE row level security unconditionally, and RlsDatabase.isolated_table_status
+  # and verify_isolated_runtime! verify them separately. p2.02+ and p3.05
+  # register their tables here.
+  RLS_TAX_PROTECTED_TABLES = [].freeze
+  RLS_WEBSITE_PROTECTED_TABLES = [].freeze
+
+  # RlsDatabase.install_tax_policy! options per Tax table (portal: and
+  # intake: contexts); a table without an entry gets the staff and
+  # as_tax_system policies only. verify_isolated_runtime! derives the
+  # expected policies from the same options.
+  RLS_TAX_POLICY_OPTIONS = {}.freeze
+  # Website table => expected "name:cmd:permissive|restrictive" policy
+  # signatures, registered with the Website policies in p3.05. A Website table
+  # without an entry fails verify_isolated_runtime!.
+  RLS_WEBSITE_POLICY_SIGNATURES = {}.freeze
+
+  # The guard's separate union for unscoped-query reporting; never merged into
+  # PROTECTED_TABLES.
+  ISOLATED_PROTECTED_TABLES = (RLS_TAX_PROTECTED_TABLES + RLS_WEBSITE_PROTECTED_TABLES).to_set.freeze
 end

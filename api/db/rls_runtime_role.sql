@@ -12,6 +12,10 @@ GRANT EXECUTE ON FUNCTION payroll_employee_login_link_decision(bigint, bigint, b
 -- Narrowly scoped organization-transfer rehome (atomically moves companies.organization_id,
 -- rehomes only organization_id on that company's audit_logs, and appends audit_logs#rehomed).
 GRANT EXECUTE ON FUNCTION rehome_company_audit_logs(bigint, bigint, bigint) TO payroll_app;
+-- Tax Practice and Website organization scopes read an organization's open switches,
+-- entitlements and custom domain limit only through this resolver (#968). The
+-- app_try_* policy helpers keep PostgreSQL's default PUBLIC EXECUTE.
+GRANT EXECUTE ON FUNCTION organization_module_runtime_state(bigint) TO payroll_app;
 -- companies_organization_move_guard refuses payroll_app's direct companies.organization_id
 -- changes, so this function is its only way to move a company (#950). No DELETE either, so a
 -- company can't be deleted and re-inserted under another organization; no runtime path deletes one.

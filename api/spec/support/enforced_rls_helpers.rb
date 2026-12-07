@@ -30,6 +30,9 @@ module EnforcedRlsHelpers
       connection.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO #{quoted_role}")
       connection.execute("GRANT EXECUTE ON FUNCTION #{RlsDatabase::LOGIN_LINK_DECISION} TO #{quoted_role}")
       connection.execute("GRANT EXECUTE ON FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} TO #{quoted_role}")
+      RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.each_key do |signature|
+        connection.execute("GRANT EXECUTE ON FUNCTION #{signature} TO #{quoted_role}")
+      end
       connection.execute("GRANT SELECT ON #{RlsDatabase::SWITCH} TO #{quoted_role}")
     end
     expect(RlsDatabase.enforcement_summary(connection)).to include("phase" => "enforced", "enforced_tables" => RlsTables::PROTECTED_TABLES.size)

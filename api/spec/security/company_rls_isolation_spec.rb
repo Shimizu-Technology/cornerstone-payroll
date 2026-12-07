@@ -16,7 +16,9 @@ RSpec.describe "Company RLS", :rls do
       RlsTables::RLS_PROTECTED_TABLES,
       RlsTables::RLS_PARENT_PROTECTED_TABLES.keys,
       RlsTables::RLS_EXEMPT_TABLES,
-      RlsTables::RLS_GLOBAL_TABLES
+      RlsTables::RLS_GLOBAL_TABLES,
+      RlsTables::RLS_TAX_PROTECTED_TABLES,
+      RlsTables::RLS_WEBSITE_PROTECTED_TABLES
     ]
     pool.with_connection do |connection|
       tables = connection.tables - RlsTables::INFRASTRUCTURE_TABLES
@@ -25,6 +27,11 @@ RSpec.describe "Company RLS", :rls do
       status = RlsDatabase.table_status(connection)
       expect(status.pluck("table")).to match_array(RlsTables::PROTECTED_TABLES.to_a)
       expect(status).to all(include("policy" => true, "enabled" => false, "forced" => false))
+      # Tax and Website tables are forced from creation and verified apart
+      # from Payroll's phase.
+      expect(RlsTables::ISOLATED_PROTECTED_TABLES & RlsTables::PROTECTED_TABLES).to be_empty
+      expect(RlsDatabase.isolated_table_status(connection))
+        .to all(include("installed" => true, "enabled" => true, "forced" => true, "policy" => true))
     end
   end
 

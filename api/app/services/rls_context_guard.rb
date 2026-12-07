@@ -18,22 +18,23 @@ class RlsContextGuard
 
     # A PostgreSQL parser handles quoted identifiers, joins, CTEs and writes
     # without confusing relation names with SQL comments or string literals.
-    tables = PgQuery.summary(sql).tables.filter_map do |name|
-      table = name.split(".").last
-      table if RlsTables::PROTECTED_TABLES.include?(table)
-    end.uniq.sort
-    return if tables.empty?
+    names = PgQuery.summary(sql).tables.map { |name| name.split(".").last }.uniq
+    tables = names.select { |table| RlsTables::PROTECTED_TABLES.include?(table) }
+    isolated = names.select { |table| RlsTables::ISOLATED_PROTECTED_TABLES.include?(table) }
+    return if tables.empty? && isolated.empty?
 
-    report_missing_context(connection, tables: tables)
+    report_missing_context(connection, tables: (tables + isolated).sort, isolated: isolated.any?)
   rescue PgQuery::ParseError
     # Let PostgreSQL report the syntax error. Log only a fixed event name if
     # the parser cannot classify a statement, since SQL can contain literals.
     report_missing_context(connection, tables: [], event: "rls_unclassified_sql")
   end
 
-  def self.report_missing_context(connection, **details)
+  # The kill switch relaxes reporting for Payroll tables only. Tax and Website
+  # tables ignore it, so an unscoped query on one still raises in raise mode.
+  def self.report_missing_context(connection, isolated: false, **details)
     bypass = RlsDatabase.bypass_enabled?(connection)
-    report!(**details, bypass: bypass)
+    report!(**details, bypass: bypass && !isolated)
     bypass
   end
   private_class_method :report_missing_context

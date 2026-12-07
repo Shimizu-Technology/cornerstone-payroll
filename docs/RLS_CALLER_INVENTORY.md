@@ -20,7 +20,7 @@ Before turning on enforcement (phase 3):
 - Production readiness passes, including "Cross-company login link decision is a restricted SECURITY DEFINER function".
 - One enforced contact save works end to end: on a company 1 test employee, a same-person email confirmation saves, and a login linked to another client's employee is refused. If the function's owner ever changes, the new owner must bypass RLS; otherwise every such check fails closed.
 
-With the guard off, Rails keeps its existing primary connection. For shadow rollback, set `RLS_CONTEXT_GUARD_MODE=off`, remove `RLS_DATABASE_URL` from web and worker and restart. Policy definitions can stay staged. After a future enforcement deploy, the owner can use the following immediate rollback before using `bundle exec rails rls:disable` over the direct owner URL. The task disables active policies table by table with a three-second lock timeout and bounded retries.
+With the guard off, Rails keeps its existing primary connection. For shadow rollback, set `RLS_CONTEXT_GUARD_MODE=off`, remove `RLS_DATABASE_URL` from web and worker and restart. Once any Tax Practice or Website switch is on in production, use the Payroll rollback in "Payroll rollback once Tax or Website is live" instead. Policy definitions can stay staged. After a future enforcement deploy, the owner can use the following immediate rollback before using `bundle exec rails rls:disable` over the direct owner URL. The task disables active policies table by table with a three-second lock timeout and bounded retries.
 
 ```sql
 UPDATE rls_admin.rls_kill_switch
@@ -109,6 +109,18 @@ Run these after the guard change, after the pilot batch and after the full run. 
 3. **Settle.** Unset `RLS_EXPECT_ENFORCED` on web, worker and the employee API. Set the guard back to `log` if the guard caused the incident, and restart. Confirm `rls:status` shows `enforcement.phase` of `shadow` before clearing the kill switch, with a reason. If the run had already reached full enforcement, reopen demo employee access as described under "Demo employee access during the window".
 
 The contract migration does not need rolling back. NOT NULL is independent of enforcement, and the fill triggers keep supplying `company_id` on insert.
+
+### Payroll rollback once Tax or Website is live
+
+Tax Practice and Website tables (`RlsTables::RLS_TAX_PROTECTED_TABLES` and `RLS_WEBSITE_PROTECTED_TABLES`) are a separate RLS class. They are never in `PROTECTED_TABLES`, their creation migrations ENABLE and FORCE row level security unconditionally, and their policies ignore the kill switch and plain `app.rls_mode = 'system'`. `rls:disable`, `rls:enforce` and Payroll's `enforcement` phase never list them. They depend on the runtime role instead: Tax and Website run only on `RLS_DATABASE_URL` (the non-owner `payroll_app` role) with `RLS_CONTEXT_GUARD_MODE` set to `log` or `raise`, and every Tax and Website entry point fails closed (503) unless `RlsDatabase.verify_isolated_runtime!` passes.
+
+Once any Tax or Website switch (`org.tax_practice.*`, `org.website.publishing`, `company.website.publishing`) is on in production, roll back **Payroll** RLS like this:
+
+1. Use the kill switch and, if needed, `rls:disable`, exactly as in "Instant rollback" above.
+2. **Keep `RLS_DATABASE_URL`** on web, worker and the employee API, and keep the guard on. Set `RLS_CONTEXT_GUARD_MODE=log` (not `off`) if the guard's raise mode caused the incident. Payroll then runs in system mode under the kill switch, or unenforced after `rls:disable`, while Tax and Website stay online and enforced by PostgreSQL.
+3. Confirm `rls:status` shows `isolated_runtime.ready` true and every `isolated_runtime.tables` row with `enabled` and `forced` true. A Payroll rollback must never change that row.
+
+Setting `RLS_CONTEXT_GUARD_MODE=off` and removing `RLS_DATABASE_URL` is a last resort, only for a defect in the guard itself. That moves Rails back to the owner connection, so `verify_isolated_runtime!` fails and every Tax and Website request returns 503 until the runtime role and guard are restored. Accept that outage explicitly before taking this step.
 
 ## Nullable company IDs
 

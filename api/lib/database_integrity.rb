@@ -12,6 +12,7 @@ require_relative "../db/migrate/support/timekeeping_kiosk_guards"
 require_relative "../db/migrate/support/timekeeping_shift_review_guards"
 require_relative "../db/migrate/support/audit_log_append_only_guards"
 require_relative "../db/migrate/support/company_organization_move_guard"
+require_relative "../db/migrate/support/isolated_tax_rls_runtime_functions"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -21,7 +22,8 @@ module DatabaseIntegrity
   # Function attributes the body comparison can't see. A trigger guard keyed on
   # current_user must stay SECURITY INVOKER with a pinned search_path.
   FUNCTION_ATTRIBUTES = {
-    CompanyOrganizationMoveGuard::FUNCTION_NAME => CompanyOrganizationMoveGuard::FUNCTION_ATTRIBUTES
+    CompanyOrganizationMoveGuard::FUNCTION_NAME => CompanyOrganizationMoveGuard::FUNCTION_ATTRIBUTES,
+    IsolatedTaxRlsRuntimeFunctions::RUNTIME_STATE_NAME => IsolatedTaxRlsRuntimeFunctions::RUNTIME_STATE_ATTRIBUTES
   }.freeze
 
   def self.install!(connection = ActiveRecord::Base.connection)
@@ -98,7 +100,8 @@ module DatabaseIntegrity
       TimekeepingKioskGuards.schema_sql +
       TimekeepingShiftReviewGuards.schema_sql +
       AuditLogAppendOnlyGuards.schema_sql(schema) +
-      CompanyOrganizationMoveGuard.schema_sql(schema)
+      CompanyOrganizationMoveGuard.schema_sql(schema) +
+      IsolatedTaxRlsRuntimeFunctions.schema_sql(schema)
   end
 
   def self.normalize_trigger(definition, namespace)

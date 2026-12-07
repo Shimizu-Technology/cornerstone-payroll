@@ -1,0 +1,92 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe "Isolated Tax RLS runtime helpers" do
+  describe "TenantScope Tax entry points" do
+    it "validates organization, client and submission identifiers before touching a connection" do
+      expect(ActiveRecord::Base.connection_pool).not_to receive(:with_connection)
+      expect { TenantScope.with_tax_staff(nil) { } }.to raise_error(ArgumentError, /organization ID/)
+      expect { TenantScope.with_tax_staff("1 OR true") { } }.to raise_error(ArgumentError, /organization ID/)
+      expect { TenantScope.with_tax_portal(1, 0) { } }.to raise_error(ArgumentError, /tax client ID/)
+      expect { TenantScope.with_public_tax_intake(1, "not-a-uuid") { } }.to raise_error(ArgumentError, /submission UUID/)
+      expect { TenantScope.as_tax_system(reason: " ", actor: "job") { } }.to raise_error(ArgumentError, /reason/)
+      expect { TenantScope.as_tax_system(reason: "Valid", actor: nil) { } }.to raise_error(ArgumentError, /actor/)
+    end
+
+    it "keeps the Payroll Context shape for existing callers" do
+      context = TenantScope::Context.new("1", "company")
+      expect(context).to have_attributes(company_id: "1", mode: "company", isolated: nil, isolated?: false)
+    end
+
+    it "maps every isolated setting to a keyword in connection order" do
+      expect(TenantScope::ISOLATED_SETTING_KEYS.values).to eq(RlsConnection::ISOLATED_SETTINGS)
+      expect(RlsConnection::ALL_SETTINGS.first(2)).to eq(%w[app.current_company_id app.rls_mode])
+    end
+  end
+
+  describe "RlsConnection#with_tenant_settings" do
+    it "refuses a malformed isolated settings vector" do
+      ActiveRecord::Base.connection_pool.with_connection do |connection|
+        expect { connection.with_tenant_settings(nil, "", [ "1" ]) { } }.to raise_error(ArgumentError, /8 strings/)
+      end
+    end
+  end
+
+  describe "RlsDatabase Tax policies" do
+    it "derives the expected policy signatures from the installer options" do
+      expect(RlsDatabase.tax_policy_signatures).to eq(%w[tax_isolation:*:restrictive tax_staff:*:permissive tax_system:*:permissive])
+      expect(RlsDatabase.tax_policy_signatures(
+        staff: :select, portal: { client_column: "tax_client_id", commands: %i[select update] },
+        intake: { submission_column: "id", commands: %i[select insert update] }
+      )).to eq(%w[
+        tax_intake_insert:a:permissive tax_intake_select:r:permissive tax_intake_update:w:permissive
+        tax_isolation:*:restrictive tax_portal_select:r:permissive tax_portal_update:w:permissive
+        tax_staff_select:r:permissive tax_system:*:permissive
+      ])
+    end
+
+    it "never unlocks on app.rls_mode alone and never reads the kill switch" do
+      sql = RlsDatabase.install_tax_policy_sql("public", "tax_clients", portal: { client_column: "id", visible_column: "portal_visible" })
+      expect(sql).to include('ALTER TABLE "public"."tax_clients" FORCE ROW LEVEL SECURITY')
+      expect(sql).to include("current_setting('app.rls_mode', true) = 'system' AND \"public\".app_try_tax_scope() = 'system'")
+      expect(sql).to include('"portal_visible" = true')
+      expect(sql).not_to include("rls_kill_switch")
+      expect(sql).not_to include("app_current_company_id")
+      expect(sql.scan(/current_setting\('app\.rls_mode', true\) = 'system'(?! AND)/)).to be_empty
+    end
+
+    it "rejects unknown options, commands and missing columns" do
+      expect { RlsDatabase.tax_policy_signatures(staff: :write) }.to raise_error(ArgumentError, /staff/)
+      expect { RlsDatabase.tax_policy_signatures(portal: {}) }.to raise_error(ArgumentError, /client_column/)
+      expect { RlsDatabase.tax_policy_signatures(portal: { client_column: "id", typo: 1 }) }.to raise_error(ArgumentError, /typo/)
+      expect { RlsDatabase.tax_policy_signatures(intake: { submission_column: "id", commands: [ :delete ] }) }
+        .to raise_error(ArgumentError, /delete/)
+    end
+  end
+
+  describe "RlsDatabase.verify_isolated_runtime!" do
+    after { RlsDatabase.reset_isolated_runtime_cache! }
+
+    it "caches a pass or a failure for the TTL and recomputes after reset" do
+      RlsDatabase.reset_isolated_runtime_cache!
+      ActiveRecord::Base.connection_pool.with_connection do |connection|
+        allow(RlsDatabase).to receive(:isolated_runtime_failures).and_return([], [ "broken" ])
+        expect(RlsDatabase.verify_isolated_runtime!(connection)).to be(true)
+        expect(RlsDatabase.verify_isolated_runtime!(connection)).to be(true)
+        expect(RlsDatabase).to have_received(:isolated_runtime_failures).once
+        RlsDatabase.reset_isolated_runtime_cache!
+        expect { RlsDatabase.verify_isolated_runtime!(connection) }
+          .to raise_error(RlsDatabase::IsolatedRuntimeNotReadyError, /broken/)
+      end
+    end
+
+    it "passes with no registered tables on an owner-connected test database" do
+      RlsDatabase.reset_isolated_runtime_cache!
+      ActiveRecord::Base.connection_pool.with_connection do |connection|
+        expect(RlsDatabase.isolated_runtime_failures(connection)).to eq([])
+        expect(RlsDatabase.isolated_table_status(connection)).to eq([])
+      end
+    end
+  end
+end
