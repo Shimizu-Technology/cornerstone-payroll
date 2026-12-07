@@ -47,15 +47,17 @@ export function IdleMessagePanel({
       return <Panel tone="err" title={t('error.noAccess.t')} body={t('error.noAccess.b')} />;
     case 'modeChanged':
       return <Panel tone="info" role="status" title={t('error.modeChanged.t')} body={t('error.modeChanged.b')} />;
-    case 'codeLocked':
+    case 'codeLocked': {
+      const timeLabel = formatIsoTime(message.until, timeZone);
       return (
         <Panel
           tone="brk"
           icon="lock"
           title={t('lock.codeTitle', { code: message.code })}
-          body={t('lock.codeBody', { time: formatIsoTime(message.until, timeZone) })}
+          body={timeLabel ? t('lock.codeBody', { time: timeLabel }) : t('lock.codeBodyNoTime')}
         />
       );
+    }
     case 'done':
       return <Panel tone="neutral" role="status" size="big" title={t('exit.done.t')} body={t(message.still)} />;
     case 'privacy':
@@ -63,18 +65,19 @@ export function IdleMessagePanel({
     case 'notMe':
       return <Panel tone="info" role="status" size="big" title={t('exit.notMe.t')} />;
     case 'breakNotEnded':
-      return <Panel tone="brk" icon="alert" size="big" title={t('exit.breakNotEnded.t')} body={t('exit.breakNotEnded.b')} />;
+      return <Panel tone="brk" role="status" icon="alert" size="big" title={t('exit.breakNotEnded.t')} body={t('exit.breakNotEnded.b')} />;
     case 'closedMidCount':
       return (
         <Panel
           tone="err"
+          role="status"
           size="big"
           title={t(`notSaved.${message.action}`)}
           body={t(message.slept ? 'exit.slept.b' : 'exit.closedMidCount.b')}
         />
       );
     case 'unconfirmed':
-      return <Panel tone="err" size="big" title={t(`unconf.${message.action}`)} body={t('exit.unconfirmed.b')} />;
+      return <Panel tone="err" role="status" size="big" title={t(`unconf.${message.action}`)} body={t('exit.unconfirmed.b')} />;
     case 'keepTrying':
       return <Panel tone="info" role="status" icon="refresh" size="big" title={t(`unconf.${message.action}`)} body={t('exit.keepTrying.b')} />;
     case 'savedLate':
@@ -150,10 +153,19 @@ export function IdleScreen({
   const value = isCode ? entry.code : entry.digits;
   const waitWords = secondsWords(waitLeftMs / 1000);
 
+  // Wrap the ticking countdown in aria-live="off" inside the role="status"
+  // panel so screen readers announce the wait once without chattering every second (10).
   let messagePanel: ReactNode = null;
   if (waiting) {
     messagePanel = (
-      <Panel tone="brk" icon="pause" title={t('lock.waitTitle', { time: waitWords })} body={t('lock.waitBody')} />
+      <Panel
+        tone="brk"
+        role="status"
+        ariaLive="polite"
+        icon="pause"
+        title={<span aria-live="off">{t('lock.waitTitle', { time: waitWords })}</span>}
+        body={t('lock.waitBody')}
+      />
     );
   } else if (slow) {
     messagePanel = <Panel tone="info" role="status" title={t('idle.slow')} />;

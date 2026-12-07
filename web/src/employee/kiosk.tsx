@@ -41,18 +41,18 @@ export function KioskScreen(): ReactElement {
   const fast = (state.kind === 'idle' && state.wait !== null) || state.kind === 'stop';
   const now = useMonotonicTick(fast ? 250 : 1_000, ticking);
   const device = config.device;
-  // Before any server time is known (a first boot that failed), the stop
-  // screen's clock falls back to the tablet's time for display only.
-  const serverNow = controller.serverNow() ?? (state.kind === 'stop' ? Date.now() : null);
+  // Never fall back to the tablet's wall clock (7.1): if no server time is
+  // known yet, StopScreen omits the untrusted clock time.
+  const serverNow = controller.serverNow();
 
   switch (state.kind) {
     case 'booting':
       return (
         <Frame variant={device ? 'company' : 'generic'} companyName={device?.company_name} siteName={device?.site_name}>
           <main className="k-body" data-kiosk-screen="booting">
-            <div className="k-center">
+            <div className="k-center" role="status">
               <span className="k-spin" aria-hidden="true" />
-              <h1 tabIndex={-1} role="status">{t('boot.text')}</h1>
+              <h1 tabIndex={-1}>{t('boot.text')}</h1>
             </div>
           </main>
         </Frame>

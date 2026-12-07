@@ -18,6 +18,7 @@ export function Panel({
   title,
   body,
   role = 'alert',
+  ariaLive,
   icon,
   size,
 }: {
@@ -25,12 +26,13 @@ export function Panel({
   title: ReactNode;
   body?: ReactNode;
   role?: 'alert' | 'status';
+  ariaLive?: 'off' | 'polite' | 'assertive';
   icon?: IconName;
   size?: 'big' | 'small';
 }): ReactElement {
   const sizeClass = size === 'big' ? ' k-p-big' : size === 'small' ? ' k-p-small' : '';
   return (
-    <div className={`k-panel k-p-${tone}${sizeClass}`} role={role} data-tone={tone}>
+    <div className={`k-panel k-p-${tone}${sizeClass}`} role={role} aria-live={ariaLive} data-tone={tone}>
       <Icon name={icon ?? DEFAULT_ICON[tone]} />
       <div>
         <b>{title}</b>

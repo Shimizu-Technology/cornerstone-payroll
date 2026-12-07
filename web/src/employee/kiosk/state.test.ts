@@ -308,4 +308,11 @@ describe('kioskReducer', () => {
     expect(isKeyBounce({ key: '5', at: 1_000 }, '6', 1_010)).toBe(false);
     expect(isKeyBounce(null, '5', 0)).toBe(false);
   });
+
+  it('recovers from siteClosed to idle when STATUS_OK arrives', () => {
+    const closed = run(ready(), { type: 'STOP', reason: 'siteClosed' });
+    expect(closed.state).toMatchObject({ kind: 'stop', reason: 'siteClosed' });
+    const recovered = run(closed, { type: 'STATUS_OK', snapshot: pinOnly, now: 5_000 });
+    expect(recovered.state.kind).toBe('idle');
+  });
 });

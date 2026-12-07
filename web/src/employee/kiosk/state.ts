@@ -381,7 +381,7 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       const nextConfig = configFrom(config, event.snapshot, event.now);
       const modeChanged = nextConfig.identification.mode !== config.identification.mode;
       const lock = event.snapshot.lock;
-      if (state.kind === 'stop' && (state.reason === 'offline' || state.reason === 'paused')) {
+      if (state.kind === 'stop' && (state.reason === 'offline' || state.reason === 'paused' || state.reason === 'siteClosed')) {
         if (state.reason === 'paused' && lock?.state === 'paused') {
           return {
             ...model,
