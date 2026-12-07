@@ -45,6 +45,20 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      # Only timings a merge group measured on main's queue may reach main's cache scope, whether this
+      # run came from workflow_run or a manual dispatch.
+      - name: Require a successful merge-group run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::Run id is not a number."; exit 1; }
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ARTIFACT_RUN_ID" --jq '[.path, .event, .conclusion, .head_branch] | @tsv')"
+          IFS=$'\t' read -r path event conclusion branch <<<"$run"
+          if [[ "$path" != ".github/workflows/quality.yml" || "$event" != "merge_group" || "$conclusion" != "success" || "$branch" != gh-readonly-queue/main/* ]]; then
+            echo "::error::Run $ARTIFACT_RUN_ID is not a successful merge-group Quality run on main (path=$path event=$event conclusion=$conclusion branch=$branch)."
+            exit 1
+          fi
       - name: Download the measured timings
         env:
           GH_TOKEN: ${{ github.token }}
@@ -55,4 +69,5 @@ jobs:
       - uses: actions/cache/save@v4
         with:
           path: tmp/quality-rspec/timings.json
-          key: quality-rspec-timings-${{ env.ARTIFACT_RUN_ID }}-refresh
+          # This run's id keeps a rerun of the same Quality run from colliding with an existing (immutable) key.
+          key: quality-rspec-timings-${{ env.ARTIFACT_RUN_ID }}-refresh-${{ github.run_id }}-${{ github.run_attempt }}

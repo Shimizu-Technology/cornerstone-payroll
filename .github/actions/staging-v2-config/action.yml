@@ -98,7 +98,9 @@ runs:
       shell: bash
       run: python3 -c 'import plistlib; plistlib.load(open("ops/staging-v2/launchd/com.shimizutechnology.aire-payroll-staging-v2.plist", "rb"))'
     # Build with Buildx so unchanged layers (apt, bundle install, npm ci) come from the GitHub
-    # Actions cache. Main writes it; PRs and staging-v2 read it. These images are only validated, never
+    # Actions cache. Only pushes and manual runs write it (main and staging-v2), so pull requests
+    # do not fill the repository's 10 GB cache with per-PR copies; everything reads it. A failed
+    # cache export never fails the check (ignore-error). These images are only validated, never
     # published, so the code SHA is a constant: a per-commit value would change an ENV layer ahead of
     # `npm ci` and miss the cache on every build.
     - uses: docker/setup-buildx-action@v3
@@ -111,7 +113,7 @@ runs:
         push: false
         tags: cornerstone-payroll-api:ci
         cache-from: type=gha,scope=staging-v2-config-api
-        cache-to: type=gha,scope=staging-v2-config-api,mode=max
+        cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,scope=staging-v2-config-api,mode=max,ignore-error=true' || '' }}
     - name: Build staging web image
       uses: docker/build-push-action@v6
       with:
@@ -130,7 +132,7 @@ runs:
           VITE_AUTH_ENABLED=true
           VITE_CLERK_PUBLISHABLE_KEY=${{ inputs.clerk_publishable_key }}
         cache-from: type=gha,scope=staging-v2-config-web
-        cache-to: type=gha,scope=staging-v2-config-web,mode=max
+        cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,scope=staging-v2-config-web,mode=max,ignore-error=true' || '' }}
     - name: Validate staging Caddyfile
       shell: bash
       run: >-

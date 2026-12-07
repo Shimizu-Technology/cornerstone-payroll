@@ -29,7 +29,8 @@ if path.endswith('/zip'):
     with zipfile.ZipFile(buffer, 'w') as archive:
         for name, content in artifact['files'].items():
             archive.writestr(name, content)
-    sys.stdout.buffer.write(buffer.getvalue())
+    data = buffer.getvalue()
+    sys.stdout.buffer.write(data[: len(data) // 2] if os.environ.get('CORRUPT_ZIP') else data)
 else:
     assert '/runs/1/artifacts' in path, path
     rows = [{k: v for k, v in a.items() if k != 'files'} for a in artifacts]
@@ -40,7 +41,7 @@ PY
 
 
 class DownloadRunArtifactsTest(unittest.TestCase):
-    def run_script(self, tmp, artifacts, *args, timeout_s='5', extra_env=None):
+    def run_script(self, tmp, artifacts, *args, timeout_s='5', extra_env=None, run_id='1'):
         bin_dir = tmp / 'bin'
         bin_dir.mkdir()
         gh = bin_dir / 'gh'
@@ -48,7 +49,7 @@ class DownloadRunArtifactsTest(unittest.TestCase):
         gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
         listing = tmp / 'artifacts.json'
         listing.write_text(json.dumps(artifacts))
-        env = {**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'GITHUB_RUN_ID': '1',
+        env = {**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'GITHUB_RUN_ID': run_id,
                'GITHUB_REPOSITORY': 'o/r', 'ARTIFACT_DOWNLOAD_TIMEOUT': timeout_s,
                'ARTIFACT_DOWNLOAD_ATTEMPTS': '3', 'ARTIFACT_DOWNLOAD_RETRY_DELAY': '0', 'COUNTER': str(tmp / 'count'),
                'CALLS': str(tmp / 'calls'), 'FAKE_ARTIFACTS': str(listing), **(extra_env or {})}
@@ -125,6 +126,25 @@ class DownloadRunArtifactsTest(unittest.TestCase):
             proc = self.run_script(tmp, artifacts, 'g-*', str(tmp / 'out'), '--merge')
             self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
             self.assertEqual((tmp / 'out' / 'shard-1.json').read_text(), 'older-live')
+
+    def test_artifact_run_id_reads_another_runs_artifacts_and_must_be_numeric(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            proc = self.run_script(tmp, self.two_artifacts(), 'a-*', str(tmp / 'out'), extra_env={'ARTIFACT_RUN_ID': '1'}, run_id='99')
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            self.assertIn('/runs/1/artifacts', (tmp / 'calls').read_text())
+
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            bad = self.run_script(tmp, self.two_artifacts(), 'a-*', str(tmp / 'out'), extra_env={'ARTIFACT_RUN_ID': '1/../2'})
+            self.assertEqual(bad.returncode, 2, bad.stderr + bad.stdout)
+
+    def test_a_corrupt_zip_fails_the_attempt_instead_of_passing_partial_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            proc = self.run_script(tmp, self.two_artifacts(), 'a-*', str(tmp / 'out'), extra_env={'CORRUPT_ZIP': '1'})
+            self.assertEqual(proc.returncode, 1)
+            self.assertFalse((tmp / 'out').exists())
 
     def test_fails_closed_when_no_artifact_matches(self):
         with tempfile.TemporaryDirectory() as temp:

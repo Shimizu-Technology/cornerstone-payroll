@@ -960,6 +960,13 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         for expected in ("refs/heads/main", "workflow_run.event == 'merge_group'", "conclusion == 'success'"):
             self.assertIn(expected, condition)
 
+    def test_web_gate_bundle_script_matches_build_without_the_second_typecheck(self):
+        scripts = json.loads((REPO_ROOT / "web" / "package.json").read_text(encoding="utf-8"))["scripts"]
+        self.assertEqual(scripts["build"], "tsc -b && vite build")
+        # `npm run build` runs postbuild; the gate's build:bundle must do the same without `tsc -b`.
+        self.assertEqual(scripts["build:bundle"], f"vite build && {scripts['postbuild']}")
+        self.assertIn("npm run build:bundle", (REPO_ROOT / "web" / "scripts" / "gate.sh").read_text(encoding="utf-8"))
+
     def test_staging_v2_configuration_leaves_main_pushes_but_keeps_the_staging_gate(self):
         wf = self._load_workflow()
         job = wf["jobs"]["staging-v2-configuration"]
