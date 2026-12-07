@@ -43,6 +43,21 @@ module PlatformConfigCatalog
       validation: "Set both together. Warn if offset requires Source reports (29 CFR 778.104).",
       help_text: "How overtime is determined and whether an offset pay period may proceed with a warning."
     ),
+    # The payday settings propose dates for pay periods not yet created and
+    # for payday edits; a stored pay date never moves when they change. So
+    # they skip the pay-calculation lock (pay_calc: false), which exists for
+    # values payroll reads again when it recalculates an existing period.
+    Option.new(
+      key: PaydayRule::RULE_SETTING, keys: [ PaydayRule::RULE_SETTING ].freeze, owning_module: "core.payroll", pay_calc: false,
+      validation: "One of #{PaydayRule::RULES.join(', ')}.",
+      help_text: "What happens when a scheduled payday falls on a weekend or bank holiday. A payday never changes calendar " \
+        "year without staff confirming it."
+    ),
+    Option.new(
+      key: PaydayRule::CALENDAR_SETTING, keys: [ PaydayRule::CALENDAR_SETTING ].freeze, owning_module: "core.payroll", pay_calc: false,
+      validation: "One of #{BankingCalendar::CALENDARS.join(', ')}.",
+      help_text: "Whether Guam-only holidays count as bank closures for paydays (fed_and_guam) or only Federal Reserve holidays (fed_only)."
+    ),
     Option.new(
       key: "withholding.supplemental_method", keys: %w[withholding.supplemental_method].freeze,
       owning_module: "core.payroll", pay_calc: true,

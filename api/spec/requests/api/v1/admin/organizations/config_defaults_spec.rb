@@ -165,7 +165,8 @@ RSpec.describe "Api::V1::Admin::Organizations::ConfigDefaults", type: :request d
     get "/api/v1/admin/platform/catalog"
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.dig("layered_config", "options").pluck("key", "pay_calc")).to eq([
-      [ "tips.default", true ], [ "overtime.mode+workweek.alignment", true ], [ "withholding.supplemental_method", true ],
+      [ "tips.default", true ], [ "overtime.mode+workweek.alignment", true ],
+      [ "payday.non_business_day_rule", false ], [ "payday.calendar", false ], [ "withholding.supplemental_method", true ],
       [ "client_portal.sensitive_documents_visible", false ], [ "employee_portal.former_access_years", false ]
     ])
   end

@@ -26,12 +26,13 @@ import { readSettingValue as readValue, settingEdited } from '@/lib/operating-pr
 import { ProvenanceBadge } from '@/components/platform/layered/ProvenanceBadge';
 import { ProvenanceChangeDialog } from '@/components/platform/layered/ProvenanceChangeDialog';
 import { settingsFor, type ProvenanceChange } from '@/components/platform/layered/provenanceChange';
-import { provenanceLabel, settingValueLabel } from '@/components/platform/layered/settingLabels';
+import { SETTING_VALUE_LABELS, provenanceLabel, settingValueLabel } from '@/components/platform/layered/settingLabels';
 import { FIRM_DEFAULTS_TAB, companyCloseoutChecklistPath, organizationPackagePath } from '@/lib/routes';
 
 const sectionLabels: Record<string, string> = {
   core: 'Payroll setup',
   intake: 'Payroll intake',
+  payday: 'Paydays',
   payroll: 'Payroll withholding',
   client_portal: 'Client portal',
   year_end: 'Year-end filing',
@@ -56,6 +57,8 @@ const settingValueLabels: Record<string, Record<string, string>> = {
     connected_app: 'Connected time tracking (AIRE)',
     salaried_only: 'Salaried only',
   },
+  'payday.non_business_day_rule': SETTING_VALUE_LABELS['payday.non_business_day_rule'],
+  'payday.calendar': SETTING_VALUE_LABELS['payday.calendar'],
   [LIFECYCLE_MODE_KEY]: {
     approval_first: 'Cornerstone approves first',
     client_managed: 'Client manages, Cornerstone verifies',
