@@ -834,4 +834,141 @@ describe('TimekeepingShiftReview', () => {
       );
     });
   });
+  describe('Real break time correction (long break, spec 8.13)', () => {
+    function longBreakShift(workerSaidRelieved = false): TimekeepingShiftReviewItem {
+      const totals = {
+        clocked_in_at: '2026-12-07T21:30:00+10:00',
+        clocked_out_at: '2026-12-08T06:00:00+10:00',
+        clock_in_work_date: '2026-12-07',
+        clock_out_work_date: '2026-12-08',
+        workweek_started_on: '2026-12-06',
+        timezone: 'Pacific/Guam',
+        worked_seconds: 30600,
+        paid_break_seconds: 17400,
+        unpaid_break_seconds: 0,
+      };
+      return buildShift({
+        original: totals,
+        effective: { ...totals, corrected: false, unpaid_meal_intervals: [] },
+        policy_summary: {},
+        breaks: [
+          {
+            id: '1', break_type: 'paid_rest', status: 'completed', paid: true, qualifying_unpaid_meal: false,
+            started_at: '2026-12-07T22:30:00+10:00', ended_at: '2026-12-07T22:45:00+10:00', duration_seconds: 900, notes: null,
+          },
+          {
+            id: '2', break_type: 'unpaid_meal', status: 'completed', paid: true, qualifying_unpaid_meal: false,
+            started_at: '2026-12-07T23:30:00+10:00', ended_at: '2026-12-08T04:05:00+10:00', duration_seconds: 16500, notes: null,
+          },
+        ],
+        long_break_corrections: [{
+          source_break_id: '2', exception_ids: ['9'], break_type: 'unpaid_meal',
+          started_at: '2026-12-07T23:30:00+10:00', ended_at: '2026-12-08T04:05:00+10:00',
+          duration_seconds: 16500, worker_said_relieved: workerSaidRelieved,
+        }],
+      });
+    }
+
+    function preview() {
+      const dl = screen.getByTestId('correction-preview');
+      return Object.fromEntries(
+        Array.from(dl.querySelectorAll('div')).map((row) => [row.querySelector('dt')?.textContent, row.querySelector('dd')?.textContent]),
+      );
+    }
+
+    it('prefills the recorded break, previews paid and unpaid time, and sends the interval without totals', async () => {
+      const shift = longBreakShift();
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+      vi.mocked(timekeepingReviewsApi.createCorrection).mockResolvedValueOnce({
+        action: 'correct_shift',
+        correction: {
+          id: '801', shift_id: '101', revision_number: 1, supersedes_correction_id: null, review_group_id: 3,
+          actor_user_id: 7, actor_name: 'Marco Manager',
+          corrected_clocked_in_at: shift.effective.clocked_in_at, corrected_clocked_out_at: shift.effective.clocked_out_at as string,
+          corrected_clock_in_work_date: '2026-12-07', corrected_clock_out_work_date: '2026-12-08',
+          corrected_workweek_started_on: '2026-12-06', timezone: 'Pacific/Guam',
+          corrected_paid_break_seconds: 900, corrected_unpaid_break_seconds: 2700, corrected_worked_seconds: 27900,
+          reason: 'Confirmed the real meal', recorded_at: '2026-12-19T18:00:00+10:00', metadata: {},
+        },
+        shift,
+      });
+
+      render(<TimekeepingShiftReview />);
+      expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+
+      const start = screen.getByLabelText('Real break start') as HTMLInputElement;
+      const end = screen.getByLabelText('Real break end') as HTMLInputElement;
+      expect(screen.getByRole('group', { name: 'Real break time' })).toBeTruthy();
+      // Inputs may drop ':00' seconds when they normalize a datetime-local value.
+      expect(start.value).toMatch(/^2026-12-07T23:30(:00)?$/);
+      expect(end.value).toMatch(/^2026-12-08T04:05(:00)?$/);
+      expect(start.disabled).toBe(true);
+      expect(preview()).toEqual({ 'Paid breaks': '4 h 50 min', 'Unpaid meals': '0 min', Worked: '8 h 30 min' });
+      const kioskOption = screen.getByRole('option', { name: /said so at the time clock/ }) as HTMLOptionElement;
+      expect(kioskOption.disabled).toBe(true);
+
+      fireEvent.click(screen.getByRole('checkbox', { name: /Take the real meal off this meal break/ }));
+      expect(start.disabled).toBe(false);
+      fireEvent.change(end, { target: { value: '2026-12-08T00:15:00' } });
+      expect(preview()).toEqual({ 'Paid breaks': '15 min', 'Unpaid meals': '45 min', Worked: '7 h 45 min' });
+      expect((screen.getByLabelText('Unpaid break minutes') as HTMLInputElement).value).toBe('45');
+      expect((screen.getByLabelText('Paid break minutes') as HTMLInputElement).value).toBe('15');
+
+      fireEvent.change(screen.getByLabelText('Correction reason'), { target: { value: 'Confirmed the real meal' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Record correction' }));
+
+      await waitFor(() => expect(timekeepingReviewsApi.createCorrection).toHaveBeenCalledTimes(1));
+      const payload = vi.mocked(timekeepingReviewsApi.createCorrection).mock.calls[0][1];
+      expect(payload.unpaid_meal_intervals).toEqual([{
+        started_at: '2026-12-07T23:30:00+10:00', ended_at: '2026-12-08T00:15:00+10:00', source_break_id: 2, relief_basis: 'confirmed_with_worker',
+      }]);
+      expect(payload).not.toHaveProperty('corrected_paid_break_seconds');
+      expect(payload).not.toHaveProperty('corrected_unpaid_break_seconds');
+    });
+
+    it('offers the kiosk answer only when the worker said they did no work', async () => {
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([longBreakShift(true)]));
+      render(<TimekeepingShiftReview />);
+      expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+      const kioskOption = screen.getByRole('option', { name: 'The worker said so at the time clock' }) as HTMLOptionElement;
+      expect(kioskOption.disabled).toBe(false);
+    });
+
+    it('UI-07: problems and the save result fill reserved space, so the button never moves', async () => {
+      const shift = longBreakShift();
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+      vi.mocked(timekeepingReviewsApi.createCorrection).mockRejectedValueOnce(
+        new ApiError('The real meal must fall inside the corrected shift.', 422),
+      );
+
+      render(<TimekeepingShiftReview />);
+      expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+      const button = screen.getByRole('button', { name: 'Record correction' }) as HTMLButtonElement;
+      const problemLine = screen.getByTestId('real-break-problem-2');
+      const statusLine = screen.getByTestId('correction-status');
+      expect(problemLine.textContent).toBe('');
+      expect(problemLine.className).toContain('min-h-5');
+      expect(statusLine.textContent).toBe('');
+      expect(statusLine.className).toContain('min-h-10');
+      // The status line sits after the button, so its text can't push the button.
+      expect(button.compareDocumentPosition(statusLine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      fireEvent.change(screen.getByLabelText('Correction reason'), { target: { value: 'Confirmed the real meal' } });
+      fireEvent.click(screen.getByRole('checkbox', { name: /Take the real meal off this meal break/ }));
+      fireEvent.change(screen.getByLabelText('Real break end'), { target: { value: '2026-12-07T23:59:59' } });
+      expect(screen.getByTestId('real-break-problem-2')).toBe(problemLine);
+      expect(problemLine.textContent).toMatch(/under 30 minutes/);
+      expect(button.disabled).toBe(true);
+
+      fireEvent.change(screen.getByLabelText('Real break end'), { target: { value: '2026-12-08T00:15:00' } });
+      expect(problemLine.textContent).toBe('');
+      expect(button.disabled).toBe(false);
+      fireEvent.click(button);
+
+      await waitFor(() => expect(statusLine.textContent).toBe('The real meal must fall inside the corrected shift.'));
+      expect(screen.getByRole('button', { name: 'Record correction' })).toBe(button);
+      expect(screen.getAllByText('The real meal must fall inside the corrected shift.')).toHaveLength(1);
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+  });
 });

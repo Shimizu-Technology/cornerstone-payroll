@@ -6,10 +6,17 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { ApiError } from '@/services/api';
 import {
+  formatDurationWords,
+  initialRealBreakDrafts,
+  previewLongBreakCorrection,
+  type RealBreakDrafts,
+} from '@/lib/long-break-correction';
+import {
   formatSecondsAsHours,
   generateReviewActionKey,
   timekeepingReviewsApi,
   type OvertimeAuthorizationStatus,
+  type MealReliefBasis,
   type ShiftDecisionStatus,
   type TimekeepingReviewWorkspace,
   type TimekeepingShiftReviewItem,
@@ -52,6 +59,22 @@ function fromGuamLocalInput(localValue: string): string {
 function formatBreakMinutesInput(seconds: number): string {
   if (seconds % 60 === 0) return String(seconds / 60);
   return String(Number((seconds / 60).toFixed(4)));
+}
+
+function breakMinutesToSeconds(minutes: string): number {
+  return Math.max(0, Math.round(Number(minutes || '0') * 60));
+}
+
+const BREAK_TYPE_WORDS: Record<string, string> = {
+  unpaid_meal: 'Meal break',
+  on_duty_meal: 'On-duty meal',
+  paid_rest: 'Rest break',
+};
+
+function formatGuamTime(iso: string): string {
+  return new Date(iso).toLocaleString('en-US', {
+    timeZone: 'Pacific/Guam', weekday: 'short', hour: 'numeric', minute: '2-digit',
+  });
 }
 
 function derivePairedShiftId(
@@ -106,6 +129,8 @@ interface StaleCorrectionDraft {
   clockOutEdited: boolean;
   paidBreakEdited: boolean;
   unpaidBreakEdited: boolean;
+  realBreaks: RealBreakDrafts;
+  realBreaksEdited: boolean;
   reason: string;
 }
 
@@ -206,6 +231,10 @@ export default function TimekeepingShiftReview() {
   const [corrPaidBreakEdited, setCorrPaidBreakEdited] = useState(false);
   const [corrUnpaidBreakEdited, setCorrUnpaidBreakEdited] = useState(false);
   const [corrReason, setCorrReason] = useState('');
+  const [realBreakDrafts, setRealBreakDrafts] = useState<RealBreakDrafts>({});
+  const [realBreaksEdited, setRealBreaksEdited] = useState(false);
+  // Shown under the save button in reserved space, so feedback never moves the button (UI-07).
+  const [correctionStatus, setCorrectionStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
 
   // Exception attestation form state
   const [attestType, setAttestType] = useState<'meal_waiver' | 'split_shift_emergency'>('meal_waiver');
@@ -240,6 +269,8 @@ export default function TimekeepingShiftReview() {
     setCorrPaidBreakEdited(false);
     setCorrUnpaidBreakEdited(false);
     setCorrReason('');
+    setRealBreakDrafts(initialRealBreakDrafts(shift));
+    setRealBreaksEdited(false);
     setAttestWorkDate(shift.effective.clock_in_work_date);
     setAttestRelatedShiftId(findPendingSplitPairedShiftId(shift));
     setAttestType(
@@ -304,6 +335,7 @@ export default function TimekeepingShiftReview() {
     setDetailLoading(false);
     setConflictMessage('');
     setFeedback('');
+    setCorrectionStatus(null);
     setPageCursors(cursors);
   };
 
@@ -315,6 +347,7 @@ export default function TimekeepingShiftReview() {
     setError('');
     setConflictMessage('');
     setFeedback('');
+    setCorrectionStatus(null);
     setStaleDecisionDraft(null);
     setStaleCorrectionDraft(null);
     setRefreshBlockedShiftId(null);
@@ -451,13 +484,23 @@ export default function TimekeepingShiftReview() {
       clockOutEdited: corrClockOutEdited,
       paidBreakEdited: corrPaidBreakEdited,
       unpaidBreakEdited: corrUnpaidBreakEdited,
+      realBreaks: realBreakDrafts,
+      realBreaksEdited,
       reason: corrReason.trim(),
     };
+    const preview = previewLongBreakCorrection({
+      shift: targetShift,
+      drafts: realBreakDrafts,
+      clockIn: corrClockIn,
+      clockOut: corrClockOut,
+      paidOverrideSeconds: corrPaidBreakEdited ? breakMinutesToSeconds(corrPaidBreakMins) : null,
+      unpaidOverrideSeconds: corrUnpaidBreakEdited ? breakMinutesToSeconds(corrUnpaidBreakMins) : null,
+    });
+    if (!preview.valid) return;
 
     setSaving(true);
-    setError('');
+    setCorrectionStatus(null);
     setConflictMessage('');
-    setFeedback('');
     try {
       const submittedClockIn = (!corrClockInEdited && targetShift.effective.clocked_in_at)
         ? targetShift.effective.clocked_in_at
@@ -465,19 +508,30 @@ export default function TimekeepingShiftReview() {
       const submittedClockOut = (!corrClockOutEdited && targetShift.effective.clocked_out_at)
         ? targetShift.effective.clocked_out_at
         : fromGuamLocalInput(corrClockOut);
-      const submittedPaidBreakSeconds = !corrPaidBreakEdited
-        ? targetShift.effective.paid_break_seconds
-        : Math.max(0, Math.round(Number(corrPaidBreakMins || '0') * 60));
-      const submittedUnpaidBreakSeconds = !corrUnpaidBreakEdited
-        ? targetShift.effective.unpaid_break_seconds
-        : Math.max(0, Math.round(Number(corrUnpaidBreakMins || '0') * 60));
+      // With real breaks the server works out the totals; [] clears earlier real breaks.
+      // Either way, only totals the reviewer typed are sent.
+      const breakTotals = preview.usingRealBreaks || preview.clearing
+        ? {
+          unpaid_meal_intervals: preview.intervals,
+          ...(corrPaidBreakEdited ? { corrected_paid_break_seconds: breakMinutesToSeconds(corrPaidBreakMins) } : {}),
+          ...(corrUnpaidBreakEdited && !preview.usingRealBreaks
+            ? { corrected_unpaid_break_seconds: breakMinutesToSeconds(corrUnpaidBreakMins) }
+            : {}),
+        }
+        : {
+          corrected_paid_break_seconds: !corrPaidBreakEdited
+            ? targetShift.effective.paid_break_seconds
+            : breakMinutesToSeconds(corrPaidBreakMins),
+          corrected_unpaid_break_seconds: !corrUnpaidBreakEdited
+            ? targetShift.effective.unpaid_break_seconds
+            : breakMinutesToSeconds(corrUnpaidBreakMins),
+        };
 
       const res = await timekeepingReviewsApi.createCorrection(targetShift.id, {
         action_key: generateReviewActionKey(`correct-${targetShift.id}`),
         corrected_clocked_in_at: submittedClockIn,
         corrected_clocked_out_at: submittedClockOut,
-        corrected_paid_break_seconds: submittedPaidBreakSeconds,
-        corrected_unpaid_break_seconds: submittedUnpaidBreakSeconds,
+        ...breakTotals,
         reason: draftSnapshot.reason,
         expected_correction_revision: targetShift.source_revision.correction_revision,
         expected_decision_number: targetShift.source_revision.decision_number,
@@ -488,7 +542,10 @@ export default function TimekeepingShiftReview() {
       setRefreshBlockedShiftId(null);
       setSelectedShift(res.shift);
       hydrateFormsFromShift(res.shift);
-      setFeedback(`Recorded shift correction revision #${res.correction.revision_number}. Original capture remains preserved.`);
+      setCorrectionStatus({
+        tone: 'success',
+        message: `Recorded shift correction revision #${res.correction.revision_number}. Original capture remains preserved.`,
+      });
       await loadWorkspace({ preserveSelection: true });
     } catch (err) {
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
@@ -502,7 +559,7 @@ export default function TimekeepingShiftReview() {
           },
         );
       } else {
-        setError(err instanceof Error ? err.message : 'Failed to record shift correction.');
+        setCorrectionStatus({ tone: 'error', message: err instanceof Error ? err.message : 'Failed to record shift correction.' });
       }
     } finally {
       setSaving(false);
@@ -585,6 +642,16 @@ export default function TimekeepingShiftReview() {
       setCorrUnpaidBreakMins(staleCorrectionDraft.unpaidBreakMins);
       setCorrUnpaidBreakEdited(true);
     }
+    if (staleCorrectionDraft.realBreaksEdited) {
+      setRealBreakDrafts((current) => {
+        const next = { ...current };
+        for (const [id, draft] of Object.entries(staleCorrectionDraft.realBreaks)) {
+          if (id in next) next[id] = draft;
+        }
+        return next;
+      });
+      setRealBreaksEdited(true);
+    }
     setCorrReason(staleCorrectionDraft.reason);
     setStaleCorrectionDraft(null);
     setConflictMessage('');
@@ -593,6 +660,24 @@ export default function TimekeepingShiftReview() {
   const isMutationBlocked = Boolean(
     selectedShift && (saving || selectedShift.self_review_blocked || refreshBlockedShiftId === selectedShift.id),
   );
+
+  const longBreakSources = selectedShift?.long_break_corrections ?? [];
+  const correctionPreview = selectedShift
+    ? previewLongBreakCorrection({
+      shift: selectedShift,
+      drafts: realBreakDrafts,
+      clockIn: corrClockIn,
+      clockOut: corrClockOut,
+      paidOverrideSeconds: corrPaidBreakEdited ? breakMinutesToSeconds(corrPaidBreakMins) : null,
+      unpaidOverrideSeconds: corrUnpaidBreakEdited ? breakMinutesToSeconds(corrUnpaidBreakMins) : null,
+    })
+    : null;
+  const breakTotalsFromPreview = Boolean(correctionPreview && (correctionPreview.usingRealBreaks || correctionPreview.clearing));
+
+  const updateRealBreak = (sourceBreakId: string, change: Partial<RealBreakDrafts[string]>) => {
+    setRealBreakDrafts((current) => ({ ...current, [sourceBreakId]: { ...current[sourceBreakId], ...change } }));
+    setRealBreaksEdited(true);
+  };
 
   if (switchedOff) {
     return (
@@ -1033,6 +1118,7 @@ export default function TimekeepingShiftReview() {
                                 {staleCorrectionDraft.clockOutEdited ? ` · Clock-out: ${staleCorrectionDraft.clockOut}` : ''}
                                 {staleCorrectionDraft.paidBreakEdited ? ` · Paid break: ${staleCorrectionDraft.paidBreakMins}m` : ''}
                                 {staleCorrectionDraft.unpaidBreakEdited ? ` · Unpaid break: ${staleCorrectionDraft.unpaidBreakMins}m` : ''}
+                                {staleCorrectionDraft.realBreaksEdited ? ' · Real break time edited' : ''}
                               </p>
                               <p className="text-muted-foreground">
                                 Review the updated shift evidence above before reapplying your edited fields to the latest revision.
@@ -1096,7 +1182,9 @@ export default function TimekeepingShiftReview() {
                                 min={0}
                                 step="any"
                                 aria-label="Paid break minutes"
-                                value={corrPaidBreakMins}
+                                value={breakTotalsFromPreview && !corrPaidBreakEdited && correctionPreview
+                                  ? formatBreakMinutesInput(correctionPreview.paidSeconds)
+                                  : corrPaidBreakMins}
                                 disabled={isMutationBlocked}
                                 onChange={(e) => {
                                   setCorrPaidBreakMins(e.target.value);
@@ -1111,7 +1199,11 @@ export default function TimekeepingShiftReview() {
                                 min={0}
                                 step="any"
                                 aria-label="Unpaid break minutes"
-                                value={corrUnpaidBreakMins}
+                                value={breakTotalsFromPreview && correctionPreview && (correctionPreview.usingRealBreaks || !corrUnpaidBreakEdited)
+                                  ? formatBreakMinutesInput(correctionPreview.unpaidSeconds)
+                                  : corrUnpaidBreakMins}
+                                readOnly={Boolean(correctionPreview?.usingRealBreaks)}
+                                title={correctionPreview?.usingRealBreaks ? 'Set by the real break time below' : undefined}
                                 disabled={isMutationBlocked}
                                 onChange={(e) => {
                                   setCorrUnpaidBreakMins(e.target.value);
@@ -1120,6 +1212,102 @@ export default function TimekeepingShiftReview() {
                               />
                             </label>
                           </div>
+
+                          {longBreakSources.length > 0 && correctionPreview && (
+                            <fieldset className="space-y-3 rounded-md border p-3" aria-describedby="real-break-help">
+                              <legend className="px-1 text-sm font-medium">Real break time</legend>
+                              <p id="real-break-help" className="text-xs text-muted-foreground">
+                                This break ran past its limit, so it was saved as paid. If the worker really took an unpaid meal,
+                                enter when it started and ended. The rest of the break counts as work.
+                              </p>
+                              {longBreakSources.map((source) => {
+                                const draft = realBreakDrafts[source.source_break_id];
+                                if (!draft) return null;
+                                const label = BREAK_TYPE_WORDS[source.break_type] ?? 'Break';
+                                const fieldsDisabled = isMutationBlocked || !draft.enabled;
+                                const problem = correctionPreview.problems[source.source_break_id];
+                                return (
+                                  <div key={source.source_break_id} className="space-y-2" data-testid={`real-break-${source.source_break_id}`}>
+                                    <label className="flex items-start gap-2 text-sm">
+                                      <input
+                                        type="checkbox"
+                                        className="mt-1 h-4 w-4"
+                                        checked={draft.enabled}
+                                        disabled={isMutationBlocked}
+                                        onChange={(e) => updateRealBreak(source.source_break_id, { enabled: e.target.checked })}
+                                      />
+                                      <span>
+                                        Take the real meal off this {label.toLowerCase()}: recorded {formatGuamTime(source.started_at)} to{' '}
+                                        {formatGuamTime(source.ended_at)} ({formatDurationWords(source.duration_seconds)})
+                                      </span>
+                                    </label>
+                                    <div className="grid gap-3 sm:grid-cols-3">
+                                      <label className="space-y-1 text-sm">
+                                        <span>Real break start (Pacific/Guam)</span>
+                                        <Input
+                                          type="datetime-local"
+                                          step={1}
+                                          aria-label="Real break start"
+                                          value={draft.start}
+                                          disabled={fieldsDisabled}
+                                          onChange={(e) => updateRealBreak(source.source_break_id, { start: e.target.value })}
+                                        />
+                                      </label>
+                                      <label className="space-y-1 text-sm">
+                                        <span>Real break end (Pacific/Guam)</span>
+                                        <Input
+                                          type="datetime-local"
+                                          step={1}
+                                          aria-label="Real break end"
+                                          value={draft.end}
+                                          disabled={fieldsDisabled}
+                                          onChange={(e) => updateRealBreak(source.source_break_id, { end: e.target.value })}
+                                        />
+                                      </label>
+                                      <label className="space-y-1 text-sm">
+                                        <span>How you know they did no work</span>
+                                        <select
+                                          aria-label="Relief basis"
+                                          className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                          value={draft.reliefBasis}
+                                          disabled={fieldsDisabled}
+                                          onChange={(e) => updateRealBreak(source.source_break_id, { reliefBasis: e.target.value as MealReliefBasis })}
+                                        >
+                                          <option value="confirmed_with_worker">I confirmed it with the worker</option>
+                                          <option value="worker_answer_at_kiosk" disabled={!source.worker_said_relieved}>
+                                            {source.worker_said_relieved
+                                              ? 'The worker said so at the time clock'
+                                              : 'The worker said so at the time clock (not recorded)'}
+                                          </option>
+                                        </select>
+                                      </label>
+                                    </div>
+                                    <p
+                                      className="min-h-5 text-xs text-red-700"
+                                      aria-live="polite"
+                                      data-testid={`real-break-problem-${source.source_break_id}`}
+                                    >
+                                      {draft.enabled ? (problem ?? '') : ''}
+                                    </p>
+                                  </div>
+                                );
+                              })}
+                              <dl className="grid grid-cols-3 gap-2 rounded-md bg-muted/50 p-2 text-sm" aria-live="polite" data-testid="correction-preview">
+                                <div>
+                                  <dt className="text-xs text-muted-foreground">Paid breaks</dt>
+                                  <dd className="font-medium">{formatDurationWords(correctionPreview.paidSeconds)}</dd>
+                                </div>
+                                <div>
+                                  <dt className="text-xs text-muted-foreground">Unpaid meals</dt>
+                                  <dd className="font-medium">{formatDurationWords(correctionPreview.unpaidSeconds)}</dd>
+                                </div>
+                                <div>
+                                  <dt className="text-xs text-muted-foreground">Worked</dt>
+                                  <dd className="font-medium">{formatDurationWords(correctionPreview.workedSeconds)}</dd>
+                                </div>
+                              </dl>
+                            </fieldset>
+                          )}
 
                           <label className="block space-y-1 text-sm">
                             <span>Correction reason</span>
@@ -1135,10 +1323,21 @@ export default function TimekeepingShiftReview() {
                           <Button
                             type="submit"
                             variant="outline"
-                            disabled={isMutationBlocked || !corrReason.trim() || !corrClockIn || !corrClockOut}
+                            disabled={
+                              isMutationBlocked || !corrReason.trim() || !corrClockIn || !corrClockOut
+                              || correctionPreview?.valid === false
+                            }
                           >
                             Record correction
                           </Button>
+                          <p
+                            role="status"
+                            aria-live="polite"
+                            data-testid="correction-status"
+                            className={`min-h-10 text-sm ${correctionStatus?.tone === 'error' ? 'text-red-700' : 'text-emerald-700'}`}
+                          >
+                            {correctionStatus?.message ?? ''}
+                          </p>
                         </form>
                       </CardContent>
                     </Card>
