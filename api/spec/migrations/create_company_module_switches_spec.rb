@@ -25,7 +25,7 @@ require Rails.root.join("db/migrate/20261205211000_create_timekeeping_assignment
 require Rails.root.join("db/migrate/20261205212000_create_timekeeping_kiosk_tables")
 require Rails.root.join("db/migrate/20261205212100_extend_timekeeping_clock_for_kiosk")
 require Rails.root.join("db/migrate/20261205213000_create_timekeeping_shift_review_tables")
-require Rails.root.join("db/migrate/20261207030000_create_timekeeping_practice_choices")
+require Rails.root.join("db/migrate/20261207030500_create_timekeeping_practice_choices")
 
 RSpec.describe CreateCompanyModuleSwitches do
   [ false, true ].each do |enforced|
