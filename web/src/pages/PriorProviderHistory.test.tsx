@@ -119,6 +119,7 @@ function recordablePage(): HistoryPage {
       } })),
     },
     step: 3,
+    tax_year: 2026,
     lock_version: 4,
     updated_at: "2026-11-02T01:00:00Z",
     updated_by_name: "Benjo",
@@ -151,6 +152,7 @@ function registersPage(edit: (periods: HistoryPage["candidates"]) => void = () =
       periods,
     },
     step: 2,
+    tax_year: 2026,
     lock_version: 4,
     updated_at: "2026-11-02T01:00:00Z",
     updated_by_name: "Benjo",
@@ -171,7 +173,7 @@ beforeEach(() => {
   context.companyId = 10;
   vi.spyOn(priorProviderHistoryApi, "get").mockResolvedValue(page());
   vi.spyOn(priorProviderHistoryApi, "saveDraft").mockImplementation(async (payload, step, lockVersion) => ({
-    draft: { payload, step, lock_version: (lockVersion ?? -1) + 1, updated_at: "2026-11-02T02:00:00Z", updated_by_name: "Mark" },
+    draft: { payload, step, tax_year: payload.tax_year, lock_version: (lockVersion ?? -1) + 1, updated_at: "2026-11-02T02:00:00Z", updated_by_name: "Mark" },
   }));
 });
 afterEach(() => {
@@ -199,7 +201,7 @@ describe("Prior-provider history", () => {
     expect(screen.queryByLabelText("Provider check or deposit number (optional)")).toBeNull();
     fireEvent.change(input, { target: { value: "00707" } });
     fireEvent.click(screen.getByRole("button", { name: "Save progress" }));
-    await waitFor(() => expect(priorProviderHistoryApi.saveDraft).toHaveBeenCalledWith(expect.objectContaining({ periods: expect.arrayContaining([expect.objectContaining({ paychecks: expect.arrayContaining([expect.objectContaining({ provider_payment_reference: "00707" })]) })]) }), 2, undefined));
+    await waitFor(() => expect(priorProviderHistoryApi.saveDraft).toHaveBeenCalledWith(expect.objectContaining({ periods: expect.arrayContaining([expect.objectContaining({ paychecks: expect.arrayContaining([expect.objectContaining({ provider_payment_reference: "00707" })]) })]) }), 2, undefined, undefined));
   });
 
   it("shows saved references, check settings and document fixes after turning on YTD", async () => {
@@ -343,8 +345,22 @@ describe("Prior-provider history", () => {
     await act(async () => {
       vi.advanceTimersByTime(1500);
     });
-    await waitFor(() => expect(priorProviderHistoryApi.saveDraft).toHaveBeenCalledWith(expect.objectContaining({ provider_name: "ADP" }), 0, undefined));
+    await waitFor(() => expect(priorProviderHistoryApi.saveDraft).toHaveBeenCalledWith(expect.objectContaining({ provider_name: "ADP" }), 0, undefined, undefined));
     await screen.findByText(/^Saved/);
+  });
+
+  it("saves and discards the loaded draft under its own tax year", async () => {
+    vi.mocked(priorProviderHistoryApi.get).mockResolvedValue(registersPage());
+    const discard = vi.spyOn(priorProviderHistoryApi, "discardDraft").mockResolvedValue(undefined);
+    open();
+    await screen.findByText(/Saved .* by Benjo/);
+    fireEvent.change(screen.getByLabelText("Check # / payment reference — Ana Cruz"), { target: { value: "00708" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save progress" }));
+    await waitFor(() => expect(priorProviderHistoryApi.saveDraft).toHaveBeenCalledWith(expect.objectContaining({ tax_year: 2026 }), 2, 4, 2026));
+    fireEvent.click(screen.getByRole("button", { name: /Discard saved progress/ }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(discard).toHaveBeenCalledWith(2026));
   });
 
   it("pauses failed autosaves, shows the reason, and recovers with an explicit retry", async () => {
@@ -407,7 +423,7 @@ describe("Prior-provider history", () => {
     const stale = { ...data.candidates[0], key: "run-99", run_id: 99, start_date: "2026-08-28", end_date: "2026-09-10", pay_date: "2026-09-10" };
     data.draft = {
       payload: { tax_year: 2026, takeover_on: "2026-11-01", provider_name: "", periods: [stale], identities: {}, complete_history_confirmed: false, same_employer_confirmed: false },
-      step: 0, lock_version: 1, updated_at: "2026-11-02T01:00:00Z", updated_by_name: "Benjo",
+      step: 0, tax_year: 2026, lock_version: 1, updated_at: "2026-11-02T01:00:00Z", updated_by_name: "Benjo",
     };
     vi.mocked(priorProviderHistoryApi.get).mockResolvedValue(data);
     open();
@@ -477,7 +493,7 @@ describe("Prior-provider history", () => {
               register_totals: { gross_pay: "2900.00", federal_income_tax: "200.00", social_security_tax: "179.80", medicare_tax: "42.05", deductions: "0.00", net_pay: "2478.15", employer_taxes: "221.85", employer_contributions: "0.00" },
             })),
           },
-          step: 2, lock_version: 5, updated_at: "2026-11-02T03:00:00Z", updated_by_name: "Leon",
+          step: 2, tax_year: 2026, lock_version: 5, updated_at: "2026-11-02T03:00:00Z", updated_by_name: "Mark",
         },
       }));
       open();
@@ -500,6 +516,7 @@ describe("Prior-provider history", () => {
         4,
         "ADP register 2026",
         { period_count: 2, paycheck_count: 4, gross_pay: "5800.00", net_pay: "4956.30" },
+        2026,
       );
       expect(screen.getByText("2 of 2 pay dates match")).toBeTruthy();
       expect(screen.queryByRole("region", { name: /Already checked every pay date/ })).toBeNull();

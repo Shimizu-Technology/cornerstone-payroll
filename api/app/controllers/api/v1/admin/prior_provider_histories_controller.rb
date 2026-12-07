@@ -18,6 +18,9 @@ module Api
         rescue_from PriorProviderHistory::RegisterConfirmation::Conflict do |error|
           render json: { error: error.message, draft: serialize_draft(error.draft) }, status: :conflict
         end
+        rescue_from PriorProviderHistoryDraft::YearTaken do |error|
+          render json: { error: error.message }, status: :conflict
+        end
 
         def index
           eligible = PriorProviderHistory::Discovery.candidates(current_company)
@@ -35,7 +38,11 @@ module Api
             eligible_run_count: eligible_count,
             candidates_overflow: eligible_count > candidates.size,
             employees: current_company.employees.order(:last_name, :first_name).map { |employee| { id: employee.id, name: employee.full_name, ssn_last_four: employee.ssn_last_four } },
-            draft: serialize_draft(PriorProviderHistoryDraft.find_by(company_id: current_company_id)),
+            draft: serialize_draft(requested_draft),
+            # Each tax year stages its own draft; payloads load one at a time.
+            drafts: PriorProviderHistoryDraft.where(company_id: current_company_id).order(:tax_year).includes(:updated_by).map do |draft|
+              { tax_year: draft.tax_year, step: draft.step, updated_at: draft.updated_at.iso8601, updated_by_name: draft.updated_by.name }
+            end,
             readiness_gaps: readiness_gaps,
             onboardings: PriorProviderHistoryOnboarding.where(company_id: current_company_id).order(id: :desc).map { |record| serialize(record) }
           }
@@ -51,7 +58,7 @@ module Api
           draft = PriorProviderHistoryDraft.transaction do
             current_company.lock!
             authorize_change!(lock: true)
-            record = PriorProviderHistoryDraft.lock.find_or_initialize_by(company_id: current_company_id)
+            record, tax_year = PriorProviderHistoryDraft.for_update(company_id: current_company_id, payload: payload, tax_year: params[:tax_year])
             if record.new_record? && params[:lock_version].present?
               removed = true
               next
@@ -65,7 +72,7 @@ module Api
             attestations = record.persisted? ? record.payload[PriorProviderHistory::RegisterConfirmation::ATTESTATIONS_KEY] : nil
             saved = payload.except(PriorProviderHistory::RegisterConfirmation::ATTESTATIONS_KEY)
             saved[PriorProviderHistory::RegisterConfirmation::ATTESTATIONS_KEY] = attestations if attestations
-            record.update!(payload: saved, step: step, updated_by: current_user)
+            record.update!(payload: saved, step: step, tax_year: tax_year, updated_by: current_user)
             record
           end
           if removed
@@ -84,19 +91,32 @@ module Api
         def confirm_registers
           draft = PriorProviderHistory::RegisterConfirmation.new(
             company: current_company, actor: current_user, payload: payload,
-            lock_version: params[:lock_version].presence, step: params.fetch(:step, 2),
+            lock_version: params[:lock_version].presence, step: params.fetch(:step, 2), tax_year: params[:tax_year].presence,
             register_name: params[:register_name], acknowledgement: params[:acknowledgement],
             expected: params[:confirmed].respond_to?(:permit) ? params[:confirmed].permit(:period_count, :paycheck_count, :gross_pay, :net_pay).to_h : {}
           ).call
           render json: { draft: serialize_draft(draft) }
         end
 
+        # Discards one tax year's draft. Without a tax year (single-year
+        # callers) it discards the client's only draft and refuses to guess
+        # between several.
         def discard_draft
           authorize_change!
+          tax_year = params[:tax_year].presence && PriorProviderHistoryDraft.parse_tax_year(params[:tax_year])
+          raise ArgumentError, "Tax year must be 2000–2100" if params[:tax_year].present? && tax_year.nil?
+
           PriorProviderHistoryDraft.transaction do
             current_company.lock!
             authorize_change!(lock: true)
-            PriorProviderHistoryDraft.where(company_id: current_company_id).delete_all
+            drafts = PriorProviderHistoryDraft.where(company_id: current_company_id)
+            if tax_year
+              drafts.where(tax_year: tax_year).delete_all
+            elsif drafts.count > 1
+              raise ArgumentError, "Choose which tax year's draft to discard"
+            else
+              drafts.delete_all
+            end
           end
           head :no_content
         end
@@ -152,6 +172,14 @@ module Api
           raise ArgumentError, "History payload is not valid JSON"
         end
 
+        # The named tax year's draft, else the most recently saved one.
+        def requested_draft
+          drafts = PriorProviderHistoryDraft.where(company_id: current_company_id)
+          return drafts.find_by(tax_year: PriorProviderHistoryDraft.parse_tax_year(params[:tax_year])) if params[:tax_year].present?
+
+          drafts.order(updated_at: :desc, id: :desc).first
+        end
+
         def can_manage?
           PriorProviderHistory::Authorization.allowed?(current_user, current_company) && !current_company.practice_copy?
         end
@@ -163,7 +191,7 @@ module Api
         def serialize_draft(draft)
           return unless draft
 
-          { payload: draft.payload, step: draft.step, lock_version: draft.lock_version,
+          { payload: draft.payload, step: draft.step, tax_year: draft.tax_year, lock_version: draft.lock_version,
             updated_at: draft.updated_at.iso8601, updated_by_name: draft.updated_by.name }
         end
 

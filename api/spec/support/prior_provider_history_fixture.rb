@@ -1,12 +1,12 @@
 # frozen_string_literal: true
 
 module PriorProviderHistoryFixture
-  def history_fixture(period_count: 20)
+  def history_fixture(period_count: 20, year: 2026, ss_wage_base: 184_500)
     company = create(:company, historical_payroll_enabled: true, name: "Kasperbauer-shaped local fixture", pay_frequency: "semimonthly", next_check_number: 701)
     actor = create(:user, company: company, organization: company.organization, role: "admin")
     employees = 3.times.map { |i| create(:employee, :salary, company: company, first_name: "Employee", last_name: "#{i + 1}", pay_rate: 48_000, pay_frequency: "semimonthly", payment_delivery_method: "paper_check") }
-    create(:tax_table, tax_year: 2026, pay_frequency: "semimonthly", ss_wage_base: 184_500) unless TaxTable.for_year(2026).exists?
-    runs = (1..10).flat_map { |month| [ Date.new(2026, month, month == 10 ? 7 : 14), Date.new(2026, month, 28) ] }.first(period_count).map do |pay_date|
+    create(:tax_table, tax_year: year, pay_frequency: "semimonthly", ss_wage_base: ss_wage_base) unless TaxTable.for_year(year).exists?
+    runs = (1..10).flat_map { |month| [ Date.new(year, month, month == 10 ? 7 : 14), Date.new(year, month, 28) ] }.first(period_count).map do |pay_date|
       run = create(:pay_period, :calculated, company: company, start_date: pay_date - 13, end_date: pay_date - 1, pay_date: pay_date)
       employees.each do |employee|
         create(:payroll_item, :salary, company: company, employee: employee, pay_period: run, pay_rate: 48_000,
@@ -24,7 +24,7 @@ module PriorProviderHistoryFixture
       period
     end
     payload = {
-      "tax_year" => 2026, "takeover_on" => "2026-11-01", "provider_name" => "Previous Payroll Provider",
+      "tax_year" => year, "takeover_on" => "#{year}-11-01", "provider_name" => "Previous Payroll Provider",
       "same_employer_confirmed" => true, "complete_history_confirmed" => true,
       "periods" => periods,
       "identities" => employees.to_h { |employee| [ employee.id.to_s, { "source_name" => employee.full_name, "ssn_last4" => employee.ssn_last_four } ] }

@@ -101,6 +101,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   const [payload, setPayload] = useState<HistoryPayload | null>(null);
   const [step, setStep] = useState(0);
   const [version, setVersion] = useState<number | undefined>(undefined);
+  const [draftYear, setDraftYear] = useState<number | undefined>(undefined);
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [savedAt, setSavedAt] = useState<string>("");
   const [files, setFiles] = useState<File[]>([]);
@@ -133,6 +134,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
       setPayload(initialPayload(result));
       setStep(result.draft?.step ?? 0);
       setVersion(result.draft?.lock_version);
+      setDraftYear(result.draft?.tax_year);
       setSavedAt(result.draft ? `${formatGuamDateTime(result.draft.updated_at, { second: undefined })} by ${result.draft.updated_by_name}` : "");
       setSaveState(result.draft ? "saved" : "idle");
       dirty.current = false;
@@ -154,9 +156,10 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
     setError("");
     dirty.current = false;
     try {
-      const result = await priorProviderHistoryApi.saveDraft(payload, Math.min(step, 3), version);
+      const result = await priorProviderHistoryApi.saveDraft(payload, Math.min(step, 3), version, draftYear);
       if (!mounted.current) return;
       setVersion(result.draft.lock_version);
+      setDraftYear(result.draft.tax_year);
       setSavedAt(formatGuamDateTime(result.draft.updated_at, { second: undefined }));
       setSaveState(dirty.current ? "unsaved" : "saved");
     } catch (err) {
@@ -170,7 +173,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
         setError(err instanceof Error ? err.message : "Couldn’t save progress. Retry when you’re ready.");
       }
     }
-  }, [payload, step, version, canManage, active]);
+  }, [payload, step, version, draftYear, canManage, active]);
 
   // Autosave quietly after edits so work can be resumed at any step.
   useEffect(() => {
@@ -228,10 +231,11 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
       if (!payload) return;
       setConfirmFailures(null);
       try {
-        const result = await priorProviderHistoryApi.confirmRegisters(payload, Math.min(step, 3), version, registerName, summary);
+        const result = await priorProviderHistoryApi.confirmRegisters(payload, Math.min(step, 3), version, registerName, summary, draftYear);
         if (!mounted.current) return;
         setPayload(result.draft.payload);
         setVersion(result.draft.lock_version);
+        setDraftYear(result.draft.tax_year);
         setSavedAt(formatGuamDateTime(result.draft.updated_at, { second: undefined }));
         dirty.current = false;
         setSaveState("saved");
@@ -494,7 +498,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                     loading={busy}
                     onClick={() =>
                       void perform(async () => {
-                        await priorProviderHistoryApi.discardDraft();
+                        await priorProviderHistoryApi.discardDraft(draftYear);
                         if (!mounted.current) return;
                         setDialog(null);
                         setFiles([]);

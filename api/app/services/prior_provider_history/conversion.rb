@@ -60,7 +60,8 @@ module PriorProviderHistory
         # Recorded history is only reachable through the historical payroll views.
         enabled_history = !company.historical_payroll_enabled?
         company.update!(historical_payroll_enabled: true) if enabled_history
-        PriorProviderHistoryDraft.where(company: company).delete_all
+        # Only this tax year's staged draft is consumed; other years keep theirs.
+        PriorProviderHistoryDraft.where(company: company, tax_year: plan.tax_year).delete_all
         # This is archival retirement only: never enter the commitment/void path.
         company.pay_periods.where(id: plan.run_ids).update_all(status: "retired_history", retired_to_historical_import_batch_id: batch.id, updated_at: Time.current)
         AuditLog.record!(user: actor, company_id: company.id, organization_id: company.organization_id,
@@ -81,7 +82,7 @@ module PriorProviderHistory
     # marked with whether each attestation still describes the recorded dates.
     def register_attestation_evidence(plan)
       key = RegisterConfirmation::ATTESTATIONS_KEY
-      attestations = PriorProviderHistoryDraft.find_by(company: company)&.payload&.dig(key)
+      attestations = PriorProviderHistoryDraft.find_by(company: company, tax_year: plan.tax_year)&.payload&.dig(key)
       attestations.present? ? { key => RegisterConfirmation.with_recorded_match(attestations, plan.periods) } : {}
     end
 
