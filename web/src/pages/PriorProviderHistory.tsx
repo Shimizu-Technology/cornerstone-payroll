@@ -124,6 +124,9 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   const [searchParams, setSearchParams] = useSearchParams();
   const urlYear = Number(searchParams.get("tax_year")) || undefined;
   const requestedYear = useRef<number | undefined>(urlYear);
+  const shownUrlYear = useRef<number | undefined>(urlYear);
+  // A notice to show once the next year change has reset the page.
+  const noticeAfterYearChange = useRef("");
   const requestKeyPrefix = `prior-provider-history:${userId}:${companyId}:request:`;
 
   useEffect(() => {
@@ -152,7 +155,17 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
     }
   }, [companyId]);
 
+  // Picking a year, Back and Forward all land here: nothing from the year
+  // shown before (files, preview, failures, notices) carries over.
   useEffect(() => {
+    if (shownUrlYear.current !== urlYear) {
+      shownUrlYear.current = urlYear;
+      setFiles([]);
+      setPreview(null);
+      setConfirmFailures(null);
+      setNotice(noticeAfterYearChange.current);
+      noticeAfterYearChange.current = "";
+    }
     requestedYear.current = urlYear;
     void load();
   }, [load, urlYear]);
@@ -166,7 +179,9 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   const canResolve = canManage && (!active?.requires_admin_activation || page?.can_administer === true);
   // The picker also shows with the switch off once a client has work in more than one year, so every
   // year's draft can still be discarded and every year's history finished or undone.
-  const showYearPicker = Boolean(page) && (registerImport || (page ? workYears(page).length > 1 : false));
+  // A chosen year with work elsewhere keeps the picker too, so a direct ?tax_year= address never strands the operator.
+  const showYearPicker = Boolean(page) && (registerImport || (page ? workYears(page).length > 1 : false)
+    || (page !== null && urlYear !== undefined && workYears(page).some((year) => year !== page.tax_year)));
   const otherYears = page && showYearPicker ? page.onboardings.filter((record) => record.status !== "reversed" && record !== active) : [];
 
   const save = useCallback(async () => {
@@ -288,23 +303,22 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   // State, not the dirty ref, so the guard re-renders. "saving" counts because
   // edits made during a save don't change the save state.
   const leaveLosesEdits = canManage && !active && UNSAVED_STATES.includes(saveState);
-  const chooseYear = (year: number) => {
-    if (!Number.isInteger(year) || year < 2000) return;
-    setNotice("");
-    setFiles([]);
-    setPreview(null);
-    setConfirmFailures(null);
-    // The URL change reloads the page for that year.
+  // Changing ?tax_year= reloads the page for that year (or the server's default without one).
+  const setUrlYear = (year: number | undefined, replace = false) =>
     setSearchParams((params) => {
       const next = new URLSearchParams(params);
-      next.set("tax_year", String(year));
+      if (year === undefined) next.delete("tax_year");
+      else next.set("tax_year", String(year));
       return next;
-    });
+    }, { replace });
+  const chooseYear = (year: number) => {
+    if (!Number.isInteger(year) || year < 2000) return;
+    setUrlYear(year);
   };
 
   return (
     <>
-      <UnsavedPayrollChangesGuard dirty={leaveLosesEdits} message={UNSAVED_HISTORY_MESSAGE} />
+      <UnsavedPayrollChangesGuard dirty={leaveLosesEdits} message={UNSAVED_HISTORY_MESSAGE} blockSearchChanges />
       <Header
         title="Prior-provider history"
         subtitle="Record payroll the previous provider already paid this year, so year-to-date totals and year-end forms include it."
@@ -526,16 +540,15 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                     throw new Error("This history was recorded and then undone. Preview it again to record it as a new request.");
                   }
                   setDialog(null);
-                  setNotice("History recorded. Review it below, then turn on year-to-date totals.");
-                  // Reload the recorded year, which may differ from the year loaded before.
+                  const recordedNotice = "History recorded. Review it below, then turn on year-to-date totals.";
+                  // Reload the recorded year, which may differ from the year loaded before; keep the
+                  // address on it whenever the page tracks a year.
                   requestedYear.current = recorded.tax_year;
-                  if (urlYear !== undefined && urlYear !== recorded.tax_year) {
-                    setSearchParams((params) => {
-                      const next = new URLSearchParams(params);
-                      next.set("tax_year", String(recorded.tax_year));
-                      return next;
-                    }, { replace: true });
+                  if ((registerImport || urlYear !== undefined) && recorded.tax_year !== (urlYear ?? page.tax_year)) {
+                    noticeAfterYearChange.current = recordedNotice;
+                    setUrlYear(recorded.tax_year, true);
                   } else {
+                    setNotice(recordedNotice);
                     await load();
                   }
                 })
@@ -598,7 +611,10 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                         if (!mounted.current) return;
                         setDialog(null);
                         setFiles([]);
-                        await load();
+                        // With the switch off a discarded year can't be started again, so return to the
+                        // server's default year (such as the remaining history) instead of the empty one.
+                        if (!registerImport && urlYear !== undefined) setUrlYear(undefined, true);
+                        else await load();
                       })
                     }
                   >
@@ -1731,7 +1747,7 @@ function currentRecord(page: HistoryPage, yearChosen: boolean): HistoryOnboardin
 }
 
 function TaxYearPicker({ page, selectedYear, disabled, otherYears, onChoose }: { page: HistoryPage; selectedYear?: number; disabled: boolean; otherYears: HistoryOnboarding[]; onChoose: (year: number) => void }) {
-  const businessYear = Number((page.business_date ?? "").slice(0, 4)) || new Date().getFullYear();
+  const businessYear = Number((page.business_date ?? "").slice(0, 4)) || Number(currentBusinessDate().slice(0, 4));
   const current = selectedYear ?? page.tax_year ?? businessYear;
   const years = [...new Set([
     ...(page.register_import_enabled ? [businessYear, businessYear - 1] : []), current,

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
+import { MemoryRouter, Route, RouterProvider, Routes, createMemoryRouter, useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PriorProviderHistory, UNSAVED_HISTORY_MESSAGE } from "./PriorProviderHistory";
 import { ApiError } from "@/services/api";
@@ -14,10 +14,16 @@ import {
   type HistoryPage,
 } from "@/services/priorProviderHistory";
 
-const context = vi.hoisted(() => ({ companyId: 10 }));
-vi.mock("@/components/routing/UnsavedPayrollChangesGuard", () => ({
-  UnsavedPayrollChangesGuard: ({ dirty, message }: { dirty: boolean; message?: string }) => <span data-testid="leave-guard" data-dirty={String(dirty)} data-message={message} />,
-}));
+const context = vi.hoisted(() => ({ companyId: 10, realGuard: false }));
+// A stand-in that shows the guard's inputs; tests that exercise the real route blocker opt in.
+vi.mock("@/components/routing/UnsavedPayrollChangesGuard", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/routing/UnsavedPayrollChangesGuard")>();
+  return {
+    UnsavedPayrollChangesGuard: (props: { dirty: boolean; message?: string; blockSearchChanges?: boolean }) => (context.realGuard
+      ? <actual.UnsavedPayrollChangesGuard {...props} />
+      : <span data-testid="leave-guard" data-dirty={String(props.dirty)} data-message={props.message} data-block-search={String(props.blockSearchChanges)} />),
+  };
+});
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: 1 } }) }));
 vi.mock("@/contexts/CompanyContext", () => ({
   useCompany: () => ({ activeCompanyId: context.companyId, activeCompany: { id: context.companyId, name: "Kasperbauer-shaped fixture" } }),
@@ -174,6 +180,7 @@ function open() {
 beforeEach(() => {
   sessionStorage.clear();
   context.companyId = 10;
+  context.realGuard = false;
   vi.spyOn(priorProviderHistoryApi, "get").mockResolvedValue(page());
   vi.spyOn(priorProviderHistoryApi, "saveDraft").mockImplementation(async (payload, step, lockVersion) => ({
     draft: { payload, step, tax_year: payload.tax_year, lock_version: (lockVersion ?? -1) + 1, updated_at: "2026-11-02T02:00:00Z", updated_by_name: "Jordan Example" },
@@ -416,29 +423,85 @@ describe("Prior-provider history", () => {
       const active2025 = { ...onboarding("active"), id: 6, tax_year: 2025, takeover_on: "2025-07-01", mid_quarter_takeover: false, takeover_quarter: 3, requires_admin_activation: true };
       const draft2026 = { ...registersPage(), register_import_enabled: false, cross_year_blocked: true, tax_year: 2026, can_administer: true,
         onboardings: [active2025], drafts: [{ tax_year: 2026, step: 2, updated_at: "2026-11-02T01:00:00Z", updated_by_name: "Alex Example" }] };
-      vi.mocked(priorProviderHistoryApi.get).mockImplementation(async (year?: number) => (year === 2025
-        ? { ...draft2026, draft: null, candidates: [], cross_year_blocked: false, tax_year: 2025 }
-        : draft2026));
-      const discard = vi.spyOn(priorProviderHistoryApi, "discardDraft").mockResolvedValue(undefined);
-      openAt("/history");
+      let discarded = false;
+      // The server drops the discarded draft; without a year it defaults to the remaining 2025 history.
+      vi.mocked(priorProviderHistoryApi.get).mockImplementation(async (year?: number) => {
+        if (year === 2026) return discarded ? { ...draft2026, draft: null, drafts: [] } : draft2026;
+        return { ...draft2026, draft: null, candidates: [], cross_year_blocked: false, tax_year: 2025, drafts: discarded ? [] : draft2026.drafts };
+      });
+      const discard = vi.spyOn(priorProviderHistoryApi, "discardDraft").mockImplementation(async () => { discarded = true; });
+      const view = openAt("/history?tax_year=2026");
       await screen.findByText(/already has payroll or history in another tax year/);
       expect(screen.queryByRole("heading", { name: /· 2025/ })).toBeNull();
       expect(screen.queryByRole("button", { name: "Save progress" })).toBeNull();
       expect((screen.getByTestId("leave-guard") as HTMLElement).dataset.dirty).toBe("false");
       fireEvent.click(screen.getByRole("button", { name: /Continue to record/ }));
       expect((screen.getByTestId("leave-guard") as HTMLElement).dataset.dirty).toBe("false");
-      const picker = screen.getByLabelText("Tax year") as HTMLSelectElement;
-      expect(picker.value).toBe("2026");
+      expect((screen.getByLabelText("Tax year") as HTMLSelectElement).value).toBe("2026");
       expect(screen.getByText(/Register import is off: pick a year/)).toBeTruthy();
+
       fireEvent.click(screen.getByRole("button", { name: /Discard saved progress/ }));
       fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Discard" }));
       await waitFor(() => expect(discard).toHaveBeenCalledWith(2026));
-
-      fireEvent.change(screen.getByLabelText("Tax year"), { target: { value: "2025" } });
+      // Back on the server's default year, not stranded on the empty 2026.
       await screen.findByRole("heading", { name: /Prior Payroll Inc\. · 2025/ });
-      expect(priorProviderHistoryApi.get).toHaveBeenLastCalledWith(2025);
-      expect(screen.getByTestId("location").textContent).toBe("?tax_year=2025");
+      expect(screen.getByTestId("location").textContent).toBe("");
+      expect(priorProviderHistoryApi.get).toHaveBeenLastCalledWith(undefined);
       expect(screen.getByRole("button", { name: /Undo this history/ })).toBeTruthy();
+      view.unmount();
+
+      // A direct reload of the old address keeps the picker, so 2025 stays one choice away.
+      openAt("/history?tax_year=2026");
+      const picker = (await screen.findByLabelText("Tax year")) as HTMLSelectElement;
+      expect(picker.value).toBe("2026");
+      fireEvent.change(picker, { target: { value: "2025" } });
+      await screen.findByRole("heading", { name: /Prior Payroll Inc\. · 2025/ });
+      expect(screen.getByTestId("location").textContent).toBe("?tax_year=2025");
+    });
+
+    it("asks before Back or Forward between tax years would drop unsaved edits", async () => {
+      context.realGuard = true;
+      vi.mocked(priorProviderHistoryApi.get).mockImplementation(async (year?: number) => (year === 2025
+        ? { ...page(), candidates: [], register_import_enabled: true, tax_year: 2025, business_date: "2026-12-07" }
+        : { ...page(), register_import_enabled: true, tax_year: 2026, business_date: "2026-12-07" }));
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const router = createMemoryRouter(
+        [{ path: "/history", element: <><PriorProviderHistory /><LocationProbe /></> }],
+        { initialEntries: ["/history?tax_year=2025", "/history?tax_year=2026"], initialIndex: 1 },
+      );
+      render(<RouterProvider router={router} />);
+      await screen.findByText(/2 pay dates · 4 paychecks/);
+      fireEvent.change(screen.getByLabelText("Previous payroll provider"), { target: { value: "Edits not saved yet" } });
+
+      fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+      await waitFor(() => expect(confirm).toHaveBeenCalledWith(UNSAVED_HISTORY_MESSAGE));
+      expect(screen.getByTestId("location").textContent).toBe("?tax_year=2026");
+      expect((screen.getByLabelText("Previous payroll provider") as HTMLInputElement).value).toBe("Edits not saved yet");
+      expect(priorProviderHistoryApi.get).not.toHaveBeenCalledWith(2025);
+
+      confirm.mockReturnValue(true);
+      fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+      await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("?tax_year=2025"));
+      await waitFor(() => expect(priorProviderHistoryApi.get).toHaveBeenLastCalledWith(2025));
+      await waitFor(() => expect((screen.getByLabelText("Previous payroll provider") as HTMLInputElement).value).toBe(""));
+    });
+
+    it("moves the address to the recorded year after recording", async () => {
+      vi.mocked(priorProviderHistoryApi.get).mockResolvedValue({ ...recordablePage(), register_import_enabled: true, tax_year: 2026, business_date: "2026-12-07" });
+      vi.spyOn(priorProviderHistoryApi, "preview").mockResolvedValue({ ready: true, errors: [], digest: "d", totals: { gross_pay: "5800" } });
+      const recorded = { ...onboarding(), tax_year: 2025, takeover_on: "2025-11-01" };
+      vi.spyOn(priorProviderHistoryApi, "convert").mockResolvedValue({ onboarding: recorded });
+      openAt("/history");
+      await screen.findByText(/Saved .* by Alex Example/);
+      expect((screen.getByTestId("leave-guard") as HTMLElement).dataset.blockSearch).toBe("true");
+      const dialog = await openRecordDialog();
+      fireEvent.click(within(dialog).getByLabelText(/I checked these amounts/));
+      vi.mocked(priorProviderHistoryApi.get).mockResolvedValue({ ...page(), candidates: [], register_import_enabled: true, tax_year: 2025, onboardings: [recorded] });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Record history" }));
+      await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("?tax_year=2025"));
+      await waitFor(() => expect(priorProviderHistoryApi.get).toHaveBeenLastCalledWith(2025));
+      await screen.findByText(/History recorded/);
+      await screen.findByRole("heading", { name: /Prior Payroll Inc\. · 2025/ });
     });
 
     it("starts an empty tax year under that year, and keeps the year across reload and Back", async () => {
