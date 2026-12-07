@@ -54,6 +54,7 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
         ALTER TABLE timekeeping_work_choice_records DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_shifts DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_sessions DISABLE TRIGGER ALL;
+        ALTER TABLE timekeeping_kiosk_lock_events DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_worker_credentials DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_devices DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_worker_assignment_sites DISABLE TRIGGER ALL;
@@ -68,6 +69,7 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
         DELETE FROM timekeeping_punches WHERE company_id = #{company.id};
         DELETE FROM timekeeping_shifts WHERE company_id = #{company.id};
         DELETE FROM timekeeping_kiosk_sessions WHERE company_id = #{company.id};
+        DELETE FROM timekeeping_kiosk_lock_events WHERE company_id = #{company.id};
         DELETE FROM timekeeping_kiosk_worker_credentials WHERE company_id = #{company.id};
         DELETE FROM timekeeping_kiosk_devices WHERE company_id = #{company.id};
         DELETE FROM timekeeping_worker_assignment_sites WHERE company_id = #{company.id};
@@ -90,6 +92,7 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
         ALTER TABLE timekeeping_work_choice_records ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_shifts ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_sessions ENABLE TRIGGER ALL;
+        ALTER TABLE timekeeping_kiosk_lock_events ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_worker_credentials ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_devices ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_worker_assignment_sites ENABLE TRIGGER ALL;
@@ -473,8 +476,31 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
       expect(outcome[:error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
       expect(outcome[:error].code).to eq("kiosk_device_expired")
       TenantScope.with_company(company.id) do
-        expect(TimekeepingKioskDevice.find(ids[:device_id]).failed_pin_attempts).to eq(0)
+        expect(TimekeepingKioskLockEvent.where(company_id: company.id)).to be_empty
         expect(TimekeepingKioskWorkerCredential.find_by!(employee_id: employee.id).failed_attempts).to eq(0)
+      end
+    end
+
+    it "serializes lockout counts on the company advisory lock across devices" do
+      ids = setup_signed_in_worker!
+      holder, release = hold_in_transaction { Timekeeping::KioskLockout.acquire!(company.id) }
+
+      sign_in, pid, outcome = start_punch do
+        kiosk.start_worker_session!(company_id: company.id, device_id: ids[:device_id], device_token: ids[:device_token],
+          worker_code: "CONC1", pin: "0000")
+      end
+      wait_until_lock_blocked!(pid)
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingKioskLockEvent.where(company_id: company.id)).to be_empty
+      end
+      release << :commit
+      join!(holder)
+      join!(sign_in)
+
+      expect(outcome[:error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
+      expect(outcome[:error].code).to eq("invalid_credentials")
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingKioskLockEvent.where(company_id: company.id, kind: "failure").count).to eq(1)
       end
     end
 

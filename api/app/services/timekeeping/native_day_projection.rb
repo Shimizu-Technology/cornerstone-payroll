@@ -630,7 +630,7 @@ module Timekeeping
       decision = snap[:latest_decision]
       effective = snap[:effective_calendar]
 
-      {
+      ref = {
         "shift_id" => shift.id,
         "correction_id" => correction&.id,
         "correction_revision" => snap[:correction_revision],
@@ -659,6 +659,10 @@ module Timekeeping
           }
         end
       }
+      # Only when present, so existing day records keep byte-identical fingerprints.
+      meal_intervals = snap[:effective_proxy].corrected_unpaid_meal_intervals
+      ref["unpaid_meal_intervals"] = meal_intervals.map(&:as_stored) if meal_intervals.any?
+      ref
     end
 
     def aggregate_break_summary(entries, work_date:)
@@ -690,6 +694,10 @@ module Timekeeping
       # A correction can replace an aggregate without attributing it to named
       # break intervals. Keep the original intervals in the contributing trace.
       if corrected
+        # Breaks replaced by real meal intervals leave both comparisons first (spec 8.13);
+        # matching_corrected_unpaid_breaks adds the intervals as qualifying meals.
+        paid = Timekeeping::PolicyEvaluator.without_replaced_breaks(paid, shift)
+        unpaid = Timekeeping::PolicyEvaluator.without_replaced_breaks(unpaid, shift)
         paid_seconds = paid.sum do |brk|
           break_overlap_seconds(brk, shift_start, shift_end, recorded_duration: true)
         end.round

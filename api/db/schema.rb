@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_150000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6707,6 +6707,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.string "revocation_reason"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.integer "consecutive_pin_failures", default: 0, null: false
+    t.datetime "pin_retry_not_before"
+    t.boolean "pause_requires_manager", default: false, null: false
     t.index ["company_id", "site_id", "status"], name: "idx_tk_kiosk_devices_company_site_status"
     t.index ["created_by_user_id"], name: "index_timekeeping_kiosk_devices_on_created_by_user_id"
     t.index ["device_token_digest"], name: "idx_tk_kiosk_devices_token_digest", unique: true, where: "(device_token_digest IS NOT NULL)"
@@ -6716,12 +6719,45 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.index ["pairing_code_digest"], name: "idx_tk_kiosk_devices_pairing_digest", unique: true, where: "(pairing_code_digest IS NOT NULL)"
     t.index ["revoked_by_user_id"], name: "index_timekeeping_kiosk_devices_on_revoked_by_user_id"
     t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 120", name: "tk_kiosk_devices_name_check"
+    t.check_constraint "consecutive_pin_failures >= 0", name: "tk_kiosk_devices_consecutive_check"
     t.check_constraint "device_token_digest IS NULL OR device_token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tk_kiosk_devices_token_digest_check"
     t.check_constraint "failed_pin_attempts >= 0", name: "tk_kiosk_devices_failed_pin_check"
     t.check_constraint "pairing_code_digest IS NULL OR pairing_code_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tk_kiosk_devices_pairing_digest_check"
     t.check_constraint "revocation_reason IS NULL OR char_length(btrim(revocation_reason::text)) <= 240", name: "tk_kiosk_devices_revocation_reason_check"
     t.check_constraint "status::text = 'pending_pairing'::text AND pairing_code_digest IS NOT NULL AND pairing_expires_at IS NOT NULL AND device_token_digest IS NULL AND paired_at IS NULL AND expires_at IS NULL AND revoked_at IS NULL AND revoked_by_user_id IS NULL OR status::text = 'paired'::text AND pairing_code_digest IS NULL AND device_token_digest IS NOT NULL AND paired_at IS NOT NULL AND expires_at IS NOT NULL AND expires_at > paired_at AND revoked_at IS NULL AND revoked_by_user_id IS NULL OR status::text = 'revoked'::text AND pairing_code_digest IS NULL AND device_token_digest IS NULL AND revoked_at IS NOT NULL AND revoked_by_user_id IS NOT NULL", name: "tk_kiosk_devices_lifecycle_check"
     t.check_constraint "status::text = ANY (ARRAY['pending_pairing'::character varying, 'paired'::character varying, 'revoked'::character varying]::text[])", name: "tk_kiosk_devices_status_check"
+  end
+
+  create_table "timekeeping_kiosk_lock_events", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "kiosk_device_id"
+    t.string "kind", null: false
+    t.string "scope", null: false
+    t.string "code_digest"
+    t.integer "code_digest_key_version", limit: 2
+    t.string "trigger"
+    t.boolean "requires_manager", default: false, null: false
+    t.datetime "paused_until"
+    t.bigint "actor_user_id"
+    t.datetime "occurred_at", null: false
+    t.datetime "created_at", null: false
+    t.index [ "actor_user_id" ], name: "idx_tk_kiosk_lock_events_actor", where: "(actor_user_id IS NOT NULL)"
+    t.index [ "company_id", "code_digest", "occurred_at" ], name: "idx_tk_kiosk_lock_events_code_time", where: "(code_digest IS NOT NULL)"
+    t.index [ "company_id", "kind", "scope", "occurred_at" ], name: "idx_tk_kiosk_lock_events_kind_scope_time"
+    t.index [ "company_id", "occurred_at" ], name: "idx_tk_kiosk_lock_events_company_time"
+    t.index [ "kiosk_device_id", "occurred_at" ], name: "idx_tk_kiosk_lock_events_device_time", where: "(kiosk_device_id IS NOT NULL)"
+    t.check_constraint "(kind::text <> ALL (ARRAY['device_pause'::character varying, 'company_pause'::character varying]::text[])) OR requires_manager = (paused_until IS NULL)", name: "tk_kiosk_lock_events_pause_end_check"
+    t.check_constraint "code_digest IS NULL AND code_digest_key_version IS NULL OR code_digest IS NOT NULL AND code_digest_key_version IS NOT NULL AND code_digest::text ~ '^[0-9a-f]{64}$'::text AND code_digest_key_version >= 1", name: "tk_kiosk_lock_events_code_digest_check"
+    t.check_constraint "kind::text <> 'company_pause'::text OR scope::text = 'company'::text AND trigger IS NOT NULL", name: "tk_kiosk_lock_events_company_pause_check"
+    t.check_constraint "kind::text <> 'device_pause'::text OR kiosk_device_id IS NOT NULL AND scope::text = 'device'::text AND trigger IS NOT NULL", name: "tk_kiosk_lock_events_device_pause_check"
+    t.check_constraint "kind::text <> 'failure'::text OR kiosk_device_id IS NOT NULL AND scope::text = 'device'::text", name: "tk_kiosk_lock_events_failure_check"
+    t.check_constraint "kind::text <> 'unlock'::text OR actor_user_id IS NOT NULL AND (scope::text = 'device'::text AND kiosk_device_id IS NOT NULL OR scope::text = 'company'::text OR scope::text = 'worker_code'::text AND code_digest IS NOT NULL)", name: "tk_kiosk_lock_events_unlock_check"
+    t.check_constraint "kind::text = 'unlock'::text OR actor_user_id IS NULL", name: "tk_kiosk_lock_events_actor_only_unlock_check"
+    t.check_constraint "kind::text = ANY (ARRAY['failure'::character varying, 'device_pause'::character varying, 'company_pause'::character varying, 'unlock'::character varying]::text[])", name: "tk_kiosk_lock_events_kind_check"
+    t.check_constraint "paused_until IS NULL OR (kind::text = ANY (ARRAY['device_pause'::character varying, 'company_pause'::character varying]::text[]))", name: "tk_kiosk_lock_events_paused_until_check"
+    t.check_constraint "scope::text = 'device'::text OR kiosk_device_id IS NULL", name: "tk_kiosk_lock_events_scope_device_check"
+    t.check_constraint "scope::text = ANY (ARRAY['device'::character varying, 'company'::character varying, 'worker_code'::character varying]::text[])", name: "tk_kiosk_lock_events_scope_check"
+    t.check_constraint "trigger IS NULL OR (trigger::text = ANY (ARRAY['hourly_device'::character varying, 'daily_device'::character varying, 'hourly_company'::character varying, 'daily_company'::character varying, 'repeat_pause'::character varying]::text[]))", name: "tk_kiosk_lock_events_trigger_check"
   end
 
   create_table "timekeeping_kiosk_sessions", force: :cascade do |t|
@@ -6958,6 +6994,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.datetime "recorded_at", null: false
     t.jsonb "metadata", default: {}, null: false
     t.datetime "created_at", null: false
+    t.jsonb "corrected_unpaid_meal_intervals", default: [], null: false
     t.index [ "actor_user_id" ], name: "index_timekeeping_shift_corrections_on_actor_user_id"
     t.index [ "company_id", "clock_subject_id", "action_key" ], name: "idx_tk_shift_corrections_action_key", unique: true
     t.index [ "company_id", "clock_subject_id", "corrected_workweek_started_on" ], name: "idx_tk_shift_corrections_subject_workweek"
@@ -6975,6 +7012,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
     t.check_constraint "corrected_paid_break_seconds >= 0 AND corrected_unpaid_break_seconds >= 0 AND corrected_worked_seconds >= 0", name: "tk_shift_corrections_non_negative_seconds_check"
     t.check_constraint "corrected_worked_seconds::numeric <= round(EXTRACT(epoch FROM corrected_clocked_out_at - corrected_clocked_in_at))", name: "tk_shift_corrections_worked_bound_check"
     t.check_constraint "corrected_workweek_started_on <= corrected_clock_in_work_date", name: "tk_shift_corrections_workweek_check"
+    t.check_constraint "jsonb_typeof(corrected_unpaid_meal_intervals) = 'array'::text", name: "tk_shift_corrections_meal_intervals_check"
     t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_shift_corrections_fingerprint_check"
     t.check_constraint "revision_number = 1 AND supersedes_correction_id IS NULL OR revision_number > 1 AND supersedes_correction_id IS NOT NULL", name: "tk_shift_corrections_supersedes_check"
     t.check_constraint "revision_number >= 1", name: "tk_shift_corrections_revision_check"
@@ -8641,6 +8679,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_030000) do
   add_foreign_key "timekeeping_kiosk_devices", "timekeeping_sites", column: ["site_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_devices_site", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_devices", "users", column: "created_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_devices", "users", column: "revoked_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_lock_events", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_lock_events", "timekeeping_kiosk_devices", column: [ "kiosk_device_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_kiosk_lock_events_device", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_lock_events", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_sessions", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_sessions", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_sessions_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_sessions", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_kiosk_sessions_subject", on_delete: :restrict

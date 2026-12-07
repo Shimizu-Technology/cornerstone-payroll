@@ -21,7 +21,8 @@ module QuickbooksHistory
       Result.new(all_verified: all_verified, files: files)
     end
 
-    def verified_bytes!(source_file)
+    def verified_bytes!(source_file, purpose: :download)
+      source_file.ensure_upload_usable!(purpose)
       bytes = storage.download_with_limit(source_file.storage_key, max_bytes: BundleParser::MAX_FILE_BYTES)
       unless valid_bytes?(source_file, bytes)
         record_result(source_file, status: "failed", error: "Stored file does not match its source fingerprint")

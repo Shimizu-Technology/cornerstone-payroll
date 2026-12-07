@@ -955,7 +955,7 @@ export function useKioskController({
     };
     // An extend in flight finishes first, so the two never race on the clock subject lock (4.10).
     const waitFor = extendInFlightRef.current;
-    if (waitFor) void waitFor.promise.finally(startDelivery);
+    if (waitFor && waitFor.token === s.session.token) void waitFor.promise.finally(startDelivery);
     else startDelivery();
   }, [queue, send]);
 
