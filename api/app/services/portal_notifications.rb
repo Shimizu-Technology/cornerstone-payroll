@@ -412,7 +412,9 @@ module PortalNotifications
       record!(event_type: "timekeeping_kiosk_renewal_due", company: device.company, actor: nil, subject: device.company,
         dedupe_key: "timekeeping_kiosk_renewal_due:#{device.id}:#{window}:#{device.expires_at.utc.iso8601(6)}",
         metadata: { kiosk_device_id: device.id, device_name: device.name, site_name: site_name, window: window,
-                    expires_at: device.expires_at.utc.iso8601 })
+                    expires_at: device.expires_at.utc.iso8601,
+                    # At paired_at + 90 days a tablet can't be renewed, only set up again.
+                    renewable: !(device.paired_at && device.expires_at >= device.paired_at + Timekeeping::Kiosk::MAX_PAIRING_AGE) })
     end
 
     def w2_ready_to_post!(filing, actor:)

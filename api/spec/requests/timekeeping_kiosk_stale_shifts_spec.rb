@@ -427,5 +427,35 @@ RSpec.describe "Kiosk stale shifts", type: :request do
       expect(response.parsed_body).to include("code" => "already_clocked_in", "worker_status" => "on_break")
       expect(response.parsed_body.dig("active_break", "id")).to eq(brk)
     end
+
+    it "says where the worker stands on the clock-out time and overlap refusals too" do
+      earlier_id = clock_in_at("2026-12-07 08:00")
+      at("2026-12-07 09:00") { expect(kiosk_post("clock/out", { action_key: "earlier-out" })).to have_http_status(:ok) }
+
+      # A clock-in that runs into the earlier shift: clocked out, with the conflict.
+      allow(TimekeepingShift).to receive(:overlapping_raw_or_effective_interval)
+        .and_return(TimekeepingShift.unscoped.where(id: earlier_id))
+      at("2026-12-07 09:30") do
+        kiosk_post("clock/in", { action_key: "in-overlap", work_category_id: @category, assignment_version: @session&.dig("worker", "assignment_version") })
+      end
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body).to include("code" => "overlapping_shift", "worker_status" => "clocked_out", "active_shift" => nil)
+      expect(response.parsed_body.dig("conflicting_shift", "id")).to eq(earlier_id)
+      allow(TimekeepingShift).to receive(:overlapping_raw_or_effective_interval).and_call_original
+
+      shift_id = clock_in_at("2026-12-08 08:00")
+      # A clock-out before its own clock-in.
+      expect(clock_out_at("2026-12-08 07:55")).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "invalid_clock_out_time", "worker_status" => "working")
+      expect(response.parsed_body.dig("active_shift", "id")).to eq(shift_id)
+
+      # A clock-out that runs into the earlier shift: still working, with the conflict.
+      allow(TimekeepingShift).to receive(:overlapping_raw_or_effective_interval)
+        .and_return(TimekeepingShift.unscoped.where(id: earlier_id))
+      expect(clock_out_at("2026-12-08 12:00")).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "overlapping_shift", "worker_status" => "working")
+      expect(response.parsed_body.dig("active_shift", "id")).to eq(shift_id)
+      expect(response.parsed_body.dig("conflicting_shift", "id")).to eq(earlier_id)
+    end
   end
 end

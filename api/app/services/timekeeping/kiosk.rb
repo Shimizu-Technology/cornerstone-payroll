@@ -665,28 +665,32 @@ module Timekeeping
         raise renew_not_allowed_error(reason) if reason
 
         new_expires_at = [ now + DEFAULT_DEVICE_TTL_DAYS.days, limit ].min
-        # Already at the 90-day limit: renewing again can't move it.
-        raise renew_not_allowed_error("pairing_age_limit") if new_expires_at <= device.expires_at
+        if new_expires_at > device.expires_at
+          previous_expires_at = device.expires_at
+          device.update!(expires_at: new_expires_at, renewal_7d_reminded_at: nil, renewal_1d_reminded_at: nil)
 
-        previous_expires_at = device.expires_at
-        device.update!(expires_at: new_expires_at, renewal_7d_reminded_at: nil, renewal_1d_reminded_at: nil)
-
-        AuditLog.record!(
-          user: actor,
-          organization_id: locked_company.organization_id,
-          company_id: locked_company.id,
-          action: "timekeeping_kiosk#device_renewed",
-          record_type: "TimekeepingKioskDevice",
-          record_id: device.id,
-          event_category: "configuration",
-          metadata: {
-            kiosk_device_id: device.id,
-            site_id: device.site_id,
-            name: device.name,
-            previous_expires_at: previous_expires_at.iso8601,
-            expires_at: new_expires_at.iso8601
-          }
-        )
+          AuditLog.record!(
+            user: actor,
+            organization_id: locked_company.organization_id,
+            company_id: locked_company.id,
+            action: "timekeeping_kiosk#device_renewed",
+            record_type: "TimekeepingKioskDevice",
+            record_id: device.id,
+            event_category: "configuration",
+            metadata: {
+              kiosk_device_id: device.id,
+              site_id: device.site_id,
+              name: device.name,
+              previous_expires_at: previous_expires_at.iso8601,
+              expires_at: new_expires_at.iso8601
+            }
+          )
+        # Already at the 90-day limit: renewing again can't move it. A repeat
+        # that doesn't advance a tablet short of the limit (the same instant
+        # as pairing or the last renewal) is harmless and changes nothing.
+        elsif device.expires_at >= limit
+          raise renew_not_allowed_error("pairing_age_limit")
+        end
 
         active_session = TimekeepingKioskSession.where(company_id: locked_company.id, kiosk_device_id: device.id)
           .active
@@ -1131,8 +1135,7 @@ module Timekeeping
       ) do |locked_company, _activation, device, session, _site, _employee, _subject, _assignment, _recheck, now|
         calendar = resolve_calendar(locked_company.id, now)
         max_expires_at = session_max_expires_at(session, device)
-        expires_at = [ now + SESSION_TTL, max_expires_at ].min
-        if expires_at <= session.expires_at
+        if session.expires_at >= max_expires_at
           raise ConflictError.new(
             "session_extension_limit",
             "This sign-in can't be extended any further. Sign in again.",
@@ -1140,7 +1143,15 @@ module Timekeeping
           )
         end
 
-        session.update!(expires_at: expires_at)
+        # Before the cap, a same-instant repeat or a small clock step-back
+        # can't move the expiry forward; the stored expiry stays and the
+        # repeat is harmless.
+        expires_at = [ now + SESSION_TTL, max_expires_at ].min
+        if expires_at > session.expires_at
+          session.update!(expires_at: expires_at)
+        else
+          expires_at = session.expires_at
+        end
         {
           "expires_at" => expires_at.in_time_zone(calendar[:timezone]).iso8601(3),
           "server_now" => now.in_time_zone(calendar[:timezone]).iso8601(3),
@@ -1237,7 +1248,7 @@ module Timekeeping
             action_type: "clock_in",
             code: "overlapping_shift",
             message: "This clock-in overlaps an existing shift.",
-            details: { "conflicting_shift" => serialize_shift(overlapping) },
+            details: worker_state_details(locked_company, nil, Time.current).merge("conflicting_shift" => serialize_shift(overlapping)),
             company: locked_company,
             subject: subject,
             employee: employee,
@@ -1345,7 +1356,7 @@ module Timekeeping
           next reject.call("shift_mismatch", "Your active shift changed. Refresh and try again.")
         end
         if occurred_at < shift.clocked_in_at
-          next reject.call("invalid_clock_out_time", "Clock-out time cannot be earlier than clock-in time.", {})
+          next reject.call("invalid_clock_out_time", "Clock-out time cannot be earlier than clock-in time.")
         end
 
         calendar = resolve_calendar(locked_company.id, occurred_at)
@@ -1359,7 +1370,7 @@ module Timekeeping
           next reject.call(
             "overlapping_shift",
             "This clock-out overlaps an existing shift.",
-            { "conflicting_shift" => serialize_shift(overlapping) }
+            worker_state_details(locked_company, shift, occurred_at).merge("conflicting_shift" => serialize_shift(overlapping))
           )
         end
 

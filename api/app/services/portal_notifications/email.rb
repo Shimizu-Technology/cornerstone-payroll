@@ -297,7 +297,12 @@ module PortalNotifications
         site = safe_display_text(event.metadata["site_name"])
         days = event.metadata["window"] == "1d" ? "1 day" : "7 days"
         line = site ? "#{tablet} at #{site}: setup ends in #{days}." : "#{tablet}: setup ends in #{days}."
-        details = [ line, details.last ].compact
+        advice = if event.metadata["renewable"] == false
+          "It has reached its 90-day limit and can't be renewed. Set it up again in Site kiosks with a new code before it ends."
+        else
+          details.last
+        end
+        details = [ line, advice ].compact
       elsif events.one? && event.event_type == "w4_received" && event.metadata["received_on"]
         date = Date.iso8601(event.metadata.fetch("received_on")).strftime("%b %-d, %Y")
         details = [ "We received your Form W-4 on #{date}." ]
