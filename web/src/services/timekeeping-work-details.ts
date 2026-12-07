@@ -32,6 +32,8 @@ export interface WorkDetailItem {
   entry_source: string;
   /** The signed-in reviewer is this worker, so someone else has to act on it. */
   self_review_blocked: boolean;
+  /** The system closed the session after 12 hours open (p2.09). */
+  auto_closed?: boolean;
   worked_minutes: number | null;
   total_minutes: number;
   version: number;

@@ -130,6 +130,40 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     expect(getActivity.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('clocks a working worker out at a corrected time with a reason, and refuses a shift the system already closed', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    const clockOut = vi.spyOn(timekeepingScheduleApi, 'staffClockOut')
+      .mockRejectedValueOnce(new ApiError('The system already closed this shift after 12 hours. Correct its clock-out in review.', 409, undefined,
+        { code: 'shift_not_active', auto_closed: true }))
+      .mockResolvedValueOnce({
+        action: 'staff_assisted_clock_out', saved: true, employee_id: 55, reason: 'Left at 10', corrected: true,
+        shift: { id: '501', status: 'completed', clocked_in_at: '2026-12-07T08:56:00+10:00', clocked_out_at: '2026-12-07T10:00:00+10:00', worked_seconds: 3_840 },
+      });
+
+    render(<TimekeepingTeam />);
+    // Ana's shift is the first one on Who's working.
+    await user.click((await screen.findAllByRole('button', { name: 'Clock out' }))[0]);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/Clocked in at 8:56 AM/)).toBeTruthy();
+    const stopped = within(dialog).getByLabelText('Stopped (Guam time)') as HTMLInputElement;
+    await user.clear(stopped);
+    await user.type(stopped, '2026-12-07T10:00');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Left at 10');
+    await user.click(within(dialog).getByRole('button', { name: 'Clock out' }));
+    expect(await within(dialog).findByText(/already closed this shift after 12 hours/)).toBeTruthy();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Clock out' }));
+    await waitFor(() => expect(clockOut).toHaveBeenCalledTimes(2));
+    expect(clockOut.mock.calls[1][0]).toMatchObject({
+      employee_id: 55, shift_id: '501', clocked_out_at: '2026-12-07T10:00:00+10:00', reason: 'Left at 10',
+    });
+    expect(clockOut.mock.calls[1][0].action_key).not.toBe(clockOut.mock.calls[0][0].action_key);
+    expect(await screen.findByText(/Clocked Ana Cruz out at 10:00 AM \(corrected time\)/)).toBeTruthy();
+  });
+
   it('explains when the viewer is not in a review group', async () => {
     vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockRejectedValue(
       new ApiError('You are not assigned to any timekeeping review group for this company.', 403, undefined, { code: 'reviewer_scope_required' }),

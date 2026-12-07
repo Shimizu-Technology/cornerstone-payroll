@@ -337,6 +337,7 @@ module Timekeeping
                 next Result.new(payload: { entry: serialize_entry(existing) }, status_code: :ok, replayed: true)
               end
 
+              Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: date, to: date, error_class: ConflictError)
               entry = TimekeepingTimeOnlyEntry.create!(
                 company: locked_company, grant: locked_grant, user: fresh_user, work_date: date, minutes: duration,
                 description: text, action_key: key, request_fingerprint: fingerprint, submitted_at: Time.current

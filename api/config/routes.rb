@@ -776,6 +776,11 @@ Rails.application.routes.draw do
         get  "timekeeping_team/whos_working", to: "timekeeping_team_views#whos_working"
         get  "timekeeping_team/activity", to: "timekeeping_team_views#activity_summary"
         post "timekeeping_team/staff_assisted_entries", to: "timekeeping_team_views#create_staff_assisted_entry"
+        post "timekeeping_team/staff_assisted_clock_ins", to: "timekeeping_team_views#create_staff_assisted_clock_in"
+        post "timekeeping_team/staff_assisted_clock_outs", to: "timekeeping_team_views#create_staff_assisted_clock_out"
+        get  "timekeeping_period_locks", to: "timekeeping_period_locks#index"
+        post "timekeeping_period_locks", to: "timekeeping_period_locks#create"
+        post "timekeeping_period_locks/:id/unlock", to: "timekeeping_period_locks#unlock"
         get "timekeeping_kiosks", to: "timekeeping_kiosks#index"
         post "timekeeping_kiosks", to: "timekeeping_kiosks#create"
         post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"
@@ -787,6 +792,7 @@ Rails.application.routes.draw do
 
         get  "timekeeping_reviews", to: "timekeeping_reviews#index"
         get  "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
+        post "timekeeping_reviews/bulk_decisions", to: "timekeeping_reviews#bulk_decisions"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
         post "timekeeping_reviews/shifts/:shift_id/exceptions/attest", to: "timekeeping_reviews#attest_exception", format: false

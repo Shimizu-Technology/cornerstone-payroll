@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_160000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_210000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6671,6 +6671,37 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_160000) do
     t.check_constraint "worker_code::text ~ '^[A-Z0-9][A-Z0-9-]{1,23}$'::text", name: "tk_kiosk_creds_worker_code_check"
   end
 
+  create_table "timekeeping_period_locks", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.date "starts_on", null: false
+    t.date "ends_on", null: false
+    t.string "status", default: "locked", null: false
+    t.text "lock_reason", null: false
+    t.bigint "locked_by_user_id", null: false
+    t.datetime "locked_at", null: false
+    t.string "action_key", null: false
+    t.string "request_fingerprint", null: false
+    t.text "unlock_reason"
+    t.bigint "unlocked_by_user_id"
+    t.datetime "unlocked_at"
+    t.string "unlock_action_key"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "action_key"], name: "idx_tk_period_locks_scoped_key", unique: true
+    t.index ["company_id", "status", "starts_on", "ends_on"], name: "idx_tk_period_locks_company_range"
+    t.index ["company_id", "unlock_action_key"], name: "idx_tk_period_locks_scoped_unlock_key", unique: true, where: "(unlock_action_key IS NOT NULL)"
+    t.index ["id", "company_id"], name: "idx_tk_period_locks_tenant_key", unique: true
+    t.index ["locked_by_user_id"], name: "index_timekeeping_period_locks_on_locked_by_user_id"
+    t.index ["unlocked_by_user_id"], name: "index_timekeeping_period_locks_on_unlocked_by_user_id"
+    t.check_constraint "char_length(btrim(action_key::text)) >= 1 AND char_length(btrim(action_key::text)) <= 128", name: "tk_period_locks_action_key_check"
+    t.check_constraint "char_length(btrim(lock_reason)) >= 1 AND char_length(btrim(lock_reason)) <= 1000", name: "tk_period_locks_reason_check"
+    t.check_constraint "ends_on >= starts_on AND (ends_on - starts_on) <= 366", name: "tk_period_locks_range_check"
+    t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_period_locks_fingerprint_check"
+    t.check_constraint "status::text = 'locked'::text AND unlock_reason IS NULL AND unlocked_by_user_id IS NULL AND unlocked_at IS NULL AND unlock_action_key IS NULL OR status::text = 'unlocked'::text AND unlocked_by_user_id IS NOT NULL AND unlocked_at IS NOT NULL AND unlock_reason IS NOT NULL AND char_length(btrim(unlock_reason)) >= 1 AND char_length(btrim(unlock_reason)) <= 1000 AND unlock_action_key IS NOT NULL AND char_length(btrim(unlock_action_key::text)) >= 1 AND char_length(btrim(unlock_action_key::text)) <= 128", name: "tk_period_locks_lifecycle_check"
+    t.check_constraint "status::text = ANY (ARRAY['locked'::character varying, 'unlocked'::character varying]::text[])", name: "tk_period_locks_status_check"
+    t.exclusion_constraint "company_id WITH =, daterange(starts_on, ends_on, '[]'::text) WITH &&", where: "(status)::text = 'locked'::text", using: :gist, name: "tk_period_locks_no_overlap"
+  end
+
   create_table "timekeeping_practice_choice_syncs", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.string "source_instance", default: "cornerstone_tax", null: false
@@ -6952,6 +6983,34 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_160000) do
     t.check_constraint "attendance_status::text = ANY (ARRAY['early'::character varying, 'on_time'::character varying, 'late'::character varying, 'unscheduled'::character varying]::text[])", name: "tk_shift_attendances_status_check"
     t.check_constraint "capture_channel::text = ANY (ARRAY['phone'::character varying, 'staff_assisted'::character varying, 'worker_recovery'::character varying]::text[])", name: "tk_shift_attendances_channel_check"
     t.check_constraint "unscheduled_review_required = (attendance_status::text = 'unscheduled'::text AND NOT flexible_hours)", name: "tk_shift_attendances_review_check"
+  end
+
+  create_table "timekeeping_shift_auto_closures", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "clock_subject_id", null: false
+    t.bigint "shift_id", null: false
+    t.bigint "closed_break_id"
+    t.string "prior_status", null: false
+    t.integer "threshold_seconds", null: false
+    t.datetime "original_clocked_in_at", null: false
+    t.datetime "closed_at", null: false
+    t.datetime "detected_at", null: false
+    t.integer "worked_seconds", null: false
+    t.boolean "required_details_missing", default: false, null: false
+    t.boolean "period_locked", default: false, null: false
+    t.text "reason", null: false
+    t.jsonb "metadata", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "detected_at"], name: "idx_tk_shift_auto_closures_company_detected"
+    t.index ["company_id", "shift_id"], name: "idx_tk_shift_auto_closures_shift", unique: true
+    t.index ["id", "company_id"], name: "idx_tk_shift_auto_closures_tenant_key", unique: true
+    t.check_constraint "(prior_status::text = 'on_break'::text) = (closed_break_id IS NOT NULL)", name: "tk_shift_auto_closures_break_check"
+    t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 1000", name: "tk_shift_auto_closures_reason_check"
+    t.check_constraint "closed_at >= original_clocked_in_at AND closed_at <= detected_at", name: "tk_shift_auto_closures_interval_check"
+    t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "tk_shift_auto_closures_metadata_check"
+    t.check_constraint "prior_status::text = ANY (ARRAY['working'::character varying, 'on_break'::character varying]::text[])", name: "tk_shift_auto_closures_prior_status_check"
+    t.check_constraint "threshold_seconds >= 3600 AND threshold_seconds <= 86400", name: "tk_shift_auto_closures_threshold_check"
+    t.check_constraint "worked_seconds >= 0", name: "tk_shift_auto_closures_worked_check"
   end
 
   create_table "timekeeping_shift_corrections", force: :cascade do |t|
@@ -8831,6 +8890,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_160000) do
   add_foreign_key "timekeeping_kiosk_worker_credentials", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_kiosk_creds_subject", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "users", column: "configured_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "users", column: "disabled_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_period_locks", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_period_locks", "users", column: "locked_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_period_locks", "users", column: "unlocked_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_practice_choice_syncs", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_practice_choice_syncs", "users", column: "requested_by_user_id", on_delete: :nullify
   add_foreign_key "timekeeping_practice_choices", "companies", on_delete: :restrict
@@ -8873,6 +8935,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_160000) do
   add_foreign_key "timekeeping_shift_attendances", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_attendances_subject", on_delete: :restrict
   add_foreign_key "timekeeping_shift_attendances", "timekeeping_scheduled_shifts", column: ["scheduled_shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_tk_shift_attendances_scheduled_shift", on_delete: :restrict
   add_foreign_key "timekeeping_shift_attendances", "timekeeping_shifts", column: ["shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_tk_shift_attendances_shift", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_auto_closures", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_auto_closures", "timekeeping_breaks", column: ["closed_break_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_auto_closures_break", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_auto_closures", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_auto_closures_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_auto_closures", "timekeeping_shifts", column: ["shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_tk_shift_auto_closures_shift", on_delete: :restrict
   add_foreign_key "timekeeping_shift_corrections", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_shift_corrections", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_corrections_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_shift_corrections", "employees", on_delete: :restrict

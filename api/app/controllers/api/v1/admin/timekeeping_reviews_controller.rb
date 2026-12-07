@@ -8,10 +8,10 @@ module Api
         rescue_from Timekeeping::ShiftReview::Error, with: :render_review_error
         rescue_from Timekeeping::PhoneClock::Error, with: :render_clock_error
 
+        prepend_before_action :set_no_store_cache_headers
         before_action :require_module_enabled!
 
         def index
-          response.headers["Cache-Control"] = "private, no-store"
           render json: service.workspace_payload(
             company: current_company,
             actor: current_user,
@@ -20,7 +20,6 @@ module Api
         end
 
         def show_shift
-          response.headers["Cache-Control"] = "private, no-store"
           render json: service.shift_detail_payload(
             company: current_company,
             actor: current_user,
@@ -43,10 +42,28 @@ module Api
             reason: input["reason"],
             expected_correction_revision: input["expected_correction_revision"],
             expected_decision_number: input["expected_decision_number"],
-            expected_revision_token: input["expected_revision_token"]
+            expected_revision_token: input["expected_revision_token"],
+            locked_period_override: input["locked_period_override"]
           )
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed
           render json: result.payload, status: result.status_code
+        end
+
+        # Bulk approve (or send back) selected shifts with one reason (p2.09).
+        # Always 200 with an outcome per shift; a refused row names its code.
+        def bulk_decisions
+          return render_view_as_forbidden if Current.view_as_grant.present?
+
+          skip_default_audit_log!
+          input = request.request_parameters
+          render json: service.bulk_decide!(
+            company: current_company,
+            actor: current_user,
+            action_key: extract_action_key!,
+            review_status: input["review_status"],
+            reason: input["reason"],
+            items: input["items"]
+          )
         end
 
         def create_correction
@@ -66,7 +83,8 @@ module Api
             reason: input["reason"],
             expected_correction_revision: input["expected_correction_revision"],
             expected_decision_number: input["expected_decision_number"],
-            expected_revision_token: input["expected_revision_token"]
+            expected_revision_token: input["expected_revision_token"],
+            locked_period_override: input["locked_period_override"]
           )
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed
           render json: result.payload, status: result.status_code
@@ -99,6 +117,10 @@ module Api
           @service ||= Timekeeping::ShiftReview.new
         end
 
+        def set_no_store_cache_headers
+          response.headers["Cache-Control"] = "private, no-store"
+        end
+
         def require_module_enabled!
           return if ModuleSwitch.on?(current_company, Timekeeping::ShiftReview::SWITCH_KEY)
 
@@ -106,7 +128,7 @@ module Api
         end
 
         def index_filters
-          params.permit(:review_group_id, :employee_id, :status, :exceptions_only, :work_date_from, :work_date_to, :cursor)
+          params.permit(:review_group_id, :employee_id, :status, :exceptions_only, :flag, :sort, :work_date_from, :work_date_to, :cursor)
         end
 
         def extract_action_key!

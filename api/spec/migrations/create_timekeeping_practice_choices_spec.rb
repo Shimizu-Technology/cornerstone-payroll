@@ -2,6 +2,7 @@
 
 require "rails_helper"
 require Rails.root.join("db/migrate/20261207030000_create_timekeeping_practice_choices")
+require Rails.root.join("db/migrate/20261207160000_create_timekeeping_work_lines")
 
 RSpec.describe CreateTimekeepingPracticeChoices do
   let(:migration) { described_class.new }
@@ -31,9 +32,13 @@ RSpec.describe CreateTimekeepingPracticeChoices do
 
     ApplicationRecord.with_connection do |connection|
       ApplicationRecord.transaction(requires_new: true) do
+        # Work lines (p2.03) reference the choices, so they roll back first.
+        work_lines = CreateTimekeepingWorkLines.new
+        work_lines.suppress_messages { work_lines.down }
         migration.suppress_messages { migration.down }
         expect(tables.none? { |table| connection.table_exists?(table) }).to be(true)
         migration.suppress_messages { migration.up }
+        work_lines.suppress_messages { work_lines.up }
         expect(schema_intact?(connection)).to be(true)
         raise ActiveRecord::Rollback
       end

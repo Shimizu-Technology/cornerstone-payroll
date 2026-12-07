@@ -125,6 +125,8 @@ module Timekeeping
           end
           require_enabled!(locked_company)
           raise ConflictError.new("shift_not_completed", "This session is still open.") unless shift.completed?
+          Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: session[:work_date], to: session[:work_date],
+            error_class: ConflictError)
           raise ValidationError.new("session_too_short", "This session is under a minute, so there's nothing to allocate.") if session[:minutes] < 1
 
           log = TimekeepingWorkLog.lock("FOR UPDATE").find_by(company_id: locked_company.id, shift_id: shift.id)
@@ -171,6 +173,7 @@ module Timekeeping
           end
           require_enabled!(locked_company)
           require_version!(log, expected)
+          Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: log.work_date, to: log.work_date, error_class: ConflictError)
           total = parsed.sum(&:minutes)
           unless total == log.total_minutes
             raise ValidationError.new(
@@ -198,6 +201,7 @@ module Timekeeping
 
           require_enabled!(locked_company)
           require_version!(log, expected)
+          Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: log.work_date, to: log.work_date, error_class: ConflictError)
           setting = WorkLines.settings_for(locked_company, lock: "FOR SHARE")
           # The task rule reads the choices, so hold the refresh ledger the way a correction does.
           TimekeepingPracticeChoiceSync.where(company_id: locked_company.id, source_instance: Timekeeping::PracticeChoices::SOURCE)
@@ -384,7 +388,8 @@ module Timekeeping
       # any row limit, so another group's time never crowds theirs out.
       def shift_items(company, setting, with_tasks, group_ids, self_ids, start, to)
         shifts = reviewer_shifts_scope(company, setting, group_ids, start, to)
-          .preload(:corrections, :work_choice_record, clock_subject: :employee, work_attribution: %i[client_choice category_choice task_choice]).to_a
+          .preload(:corrections, :work_choice_record, :auto_closure, clock_subject: :employee,
+            work_attribution: %i[client_choice category_choice task_choice]).to_a
         cut = shifts.size > SHIFT_SCAN_LIMIT
         shifts = shifts.first(SHIFT_SCAN_LIMIT)
         return [ [], cut ] if shifts.empty?
@@ -416,6 +421,7 @@ module Timekeeping
           {
             "key" => "shift:#{shift.id}", "kind" => "shift", "shift_id" => shift.id.to_s, "work_log_id" => log&.id&.to_s,
             "work_date" => session[:work_date].iso8601, "employee" => employee_summary(employee), "entry_source" => shift.entry_source,
+            "auto_closed" => shift.auto_closure.present?,
             "self_review_blocked" => self_ids.include?(employee.id),
             "worked_minutes" => session[:minutes], "total_minutes" => session[:minutes], "version" => log&.version || 0,
             "review_status" => log&.review_status, "issues" => issues, "lines" => lines

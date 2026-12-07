@@ -31,6 +31,7 @@ function dayLabel(isoDay: string): string {
 
 function sourceLabel(item: WorkDetailItem): string {
   if (item.kind === 'day_log') return 'Log my day';
+  if (item.auto_closed) return 'Clock session closed automatically after 12 hours';
   return item.entry_source === 'manual_recovery' ? 'Manual record' : 'Clock session';
 }
 

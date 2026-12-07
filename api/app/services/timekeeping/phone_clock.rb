@@ -258,6 +258,7 @@ module Timekeeping
         end
 
         occurred_at = capture_punch_at!(fresh_employee)
+        refuse_locked_period!(locked_company.id, nil, occurred_at)
         calendar = resolve_calendar(locked_company.id, occurred_at)
 
         overlapping = subject.shifts.where(company_id: locked_company.id)
@@ -350,6 +351,7 @@ module Timekeeping
         shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .active.lock("FOR UPDATE").first
         occurred_at = capture_punch_at!(fresh_employee)
+        refuse_locked_period!(locked_company.id, shift, occurred_at)
         unless shift
           next record_rejected_outcome!(
             action_type: "clock_out",
@@ -495,6 +497,7 @@ module Timekeeping
         shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .active.lock("FOR UPDATE").first
         occurred_at = capture_punch_at!(fresh_employee)
+        refuse_locked_period!(locked_company.id, shift, occurred_at)
 
         unless shift
           next record_rejected_outcome!(
@@ -662,6 +665,7 @@ module Timekeeping
         shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .active.lock("FOR UPDATE").first
         occurred_at = capture_punch_at!(fresh_employee)
+        refuse_locked_period!(locked_company.id, shift, occurred_at)
 
         unless shift
           next record_rejected_outcome!(
@@ -910,6 +914,7 @@ module Timekeeping
         shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .lock("FOR UPDATE").find_by(id: requested_shift_id)
         recorded_at = capture_punch_at!(fresh_employee)
+        refuse_locked_period!(locked_company.id, shift, recorded_at)
 
         unless shift
           next record_rejected_outcome!(
@@ -1104,6 +1109,12 @@ module Timekeeping
         end
 
         now = capture_punch_at!(fresh_employee)
+        if kind == "outage_shift"
+          refuse_locked_period!(locked_company.id, nil, parsed_out_at, from_instant: parsed_in_at)
+        else
+          recovering = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id).find_by(id: requested_shift_id)
+          refuse_locked_period!(locked_company.id, recovering, parsed_out_at)
+        end
         if parsed_out_at > now
           raise ValidationError.new("future_recovery_time", "Recovered clock-out time cannot be in the future.")
         end
@@ -1338,6 +1349,15 @@ module Timekeeping
         subject_kind: "employee",
         employee_id: fresh_employee.id
       )
+    end
+
+    # Routine worker time is refused in a locked period (p2.09): the shift's
+    # own dates, an open shift's through the date of `instant`, or
+    # `from_instant` through `instant` for new time.
+    def refuse_locked_period!(company_id, shift, instant, from_instant: nil)
+      to = shift&.clock_out_work_date || PayrollBusinessClock.date_for(instant)
+      from = shift&.clock_in_work_date || (from_instant ? PayrollBusinessClock.date_for(from_instant) : to)
+      Timekeeping::PeriodLocks.assert_unlocked!(company_id: company_id, from: [ from, to ].min, to: [ from, to ].max, error_class: ConflictError)
     end
 
     def capture_punch_at!(fresh_employee)
@@ -2657,6 +2677,9 @@ module Timekeeping
                   )
                 end
               end
+
+              locked_from, locked_to = Timekeeping::PeriodLocks.shift_dates(shift)
+              Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: locked_from, to: locked_to, error_class: ConflictError)
 
               fp_params = {
                 actor_user_id: fresh_actor.id,

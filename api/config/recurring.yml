@@ -139,6 +139,13 @@ production:
     queue: default
     schedule: every 15 minutes
 
+  # Closes shifts left open 12 hours into manager review (p2.09). Only
+  # companies with Phone clock on; a no-op everywhere else.
+  close_overdue_timekeeping_shifts:
+    class: TimekeepingStuckShiftsSweepJob
+    queue: default
+    schedule: every 10 minutes
+
   create_recurring_invoice_drafts:
     class: InvoiceRecurrenceDispatchJob
     queue: default

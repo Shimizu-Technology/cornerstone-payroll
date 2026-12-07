@@ -27,6 +27,8 @@ require Rails.root.join("db/migrate/20261205212100_extend_timekeeping_clock_for_
 require Rails.root.join("db/migrate/20261205213000_create_timekeeping_shift_review_tables")
 require Rails.root.join("db/migrate/20261207030000_create_timekeeping_practice_choices")
 require Rails.root.join("db/migrate/20261207050000_create_timekeeping_schedule_board")
+require Rails.root.join("db/migrate/20261207160000_create_timekeeping_work_lines")
+require Rails.root.join("db/migrate/20261207210000_create_timekeeping_period_locks_and_auto_closures")
 
 RSpec.describe CreateCompanyModuleSwitches do
   [ false, true ].each do |enforced|
@@ -60,6 +62,10 @@ RSpec.describe CreateCompanyModuleSwitches do
         shift_review_tables = CreateTimekeepingShiftReviewTables.new
         practice_choices = CreateTimekeepingPracticeChoices.new
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        period_locks = CreateTimekeepingPeriodLocksAndAutoClosures.new
+        period_locks.suppress_messages { period_locks.down }
+        work_lines = CreateTimekeepingWorkLines.new
+        work_lines.suppress_messages { work_lines.down }
         schedule_board = CreateTimekeepingScheduleBoard.new
         schedule_board.suppress_messages { schedule_board.down }
         practice_choices.suppress_messages { practice_choices.down }
@@ -140,6 +146,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         shift_review_tables.suppress_messages { shift_review_tables.up }
         practice_choices.suppress_messages { practice_choices.up }
         schedule_board.suppress_messages { schedule_board.up }
+        work_lines.suppress_messages { work_lines.up }
+        period_locks.suppress_messages { period_locks.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
@@ -168,6 +176,8 @@ RSpec.describe CreateCompanyModuleSwitches do
       child_tables = CreateTimekeepingBreaksAndRecoveryTables::NEW_TABLES
       migration = CreateTimekeepingPhoneClockTables.new
       dependent_migrations = [
+        CreateTimekeepingPeriodLocksAndAutoClosures.new,
+        CreateTimekeepingWorkLines.new,
         CreateTimekeepingScheduleBoard.new,
         CreateTimekeepingPracticeChoices.new,
         CreateTimekeepingShiftReviewTables.new,
@@ -178,7 +188,8 @@ RSpec.describe CreateCompanyModuleSwitches do
       ]
       all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES +
         CreateTimekeepingKioskTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES +
-        CreateTimekeepingPracticeChoices::TABLES + CreateTimekeepingScheduleBoard::TABLES
+        CreateTimekeepingPracticeChoices::TABLES + CreateTimekeepingScheduleBoard::TABLES +
+        CreateTimekeepingPeriodLocksAndAutoClosures::TABLES + CreateTimekeepingWorkLines::TABLES
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")

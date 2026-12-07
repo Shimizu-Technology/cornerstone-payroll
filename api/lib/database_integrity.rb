@@ -14,6 +14,7 @@ require_relative "../db/migrate/support/timekeeping_shift_review_guards"
 require_relative "../db/migrate/support/timekeeping_time_only_guards"
 require_relative "../db/migrate/support/timekeeping_work_line_guards"
 require_relative "../db/migrate/support/timekeeping_schedule_board_guards"
+require_relative "../db/migrate/support/timekeeping_period_lock_guards"
 require_relative "../db/migrate/support/audit_log_append_only_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
@@ -90,6 +91,7 @@ module DatabaseIntegrity
       TimekeepingTimeOnlyGuards.schema_sql +
       TimekeepingWorkLineGuards.schema_sql +
       TimekeepingScheduleBoardGuards.schema_sql +
+      TimekeepingPeriodLockGuards.schema_sql +
       AuditLogAppendOnlyGuards.schema_sql(schema)
   end
 

@@ -177,6 +177,16 @@ export interface StaffAssistedEntryResult {
   attendance: AttendanceSummary | null;
 }
 
+/** A reviewer clocks a worker in or out with a reason (p2.09). */
+export interface StaffAssistedPunchResult {
+  action: 'staff_assisted_clock_in' | 'staff_assisted_clock_out';
+  saved: boolean;
+  employee_id: number;
+  reason: string;
+  corrected?: boolean;
+  shift: { id: string; status: string; clocked_in_at: string; clocked_out_at: string | null; worked_seconds: number | null };
+}
+
 export interface PresetInput {
   name: string;
   start_time_minutes: number;
@@ -211,6 +221,10 @@ export const timekeepingScheduleApi = {
     api.get<TeamActivity>('/admin/timekeeping_team/activity', weekStart ? { week_start: weekStart } : undefined),
   createStaffAssistedEntry: (payload: StaffAssistedEntryPayload) =>
     api.post<StaffAssistedEntryResult>('/admin/timekeeping_team/staff_assisted_entries', payload),
+  staffClockIn: (payload: { employee_id: number; action_key: string; clocked_in_at: string; reason: string }) =>
+    api.post<StaffAssistedPunchResult>('/admin/timekeeping_team/staff_assisted_clock_ins', payload),
+  staffClockOut: (payload: { employee_id: number; shift_id: string; action_key: string; clocked_out_at: string; reason: string }) =>
+    api.post<StaffAssistedPunchResult>('/admin/timekeeping_team/staff_assisted_clock_outs', payload),
 };
 
 const GUAM_FORMAT = new Intl.DateTimeFormat('en-US', { timeZone: 'Pacific/Guam', hour: 'numeric', minute: '2-digit' });

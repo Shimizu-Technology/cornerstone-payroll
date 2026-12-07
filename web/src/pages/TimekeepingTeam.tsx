@@ -60,6 +60,28 @@ interface RecordTarget {
   refusal: RefusedClockIn | null;
 }
 
+// A live punch a reviewer makes for a worker (p2.09): clock in, or clock out
+// of the open shift now or at the corrected time they actually stopped.
+interface PunchTarget {
+  kind: 'in' | 'out';
+  employeeId: number;
+  name: string;
+  shiftId?: string;
+  clockedInAt?: string;
+}
+
+function guamNowLocal(): string {
+  return isoToGuamLocal(new Date().toISOString());
+}
+
+function punchErrorMessage(err: unknown): string {
+  const code = errorCode(err);
+  if (code === 'action_key_conflict') return 'This punch was already submitted with different details. Check the time and reason, then try again.';
+  if (code === 'period_locked') return 'That time is in a locked period. Ask an organization admin to unlock it or correct it in shift review.';
+  if (code === 'shift_not_active') return err instanceof Error ? err.message : 'This shift was already clocked out.';
+  return err instanceof Error ? err.message : 'Could not save the punch.';
+}
+
 export default function TimekeepingTeam() {
   const [working, setWorking] = useState<WhosWorking | null>(null);
   const [activity, setActivity] = useState<TeamActivity | null>(null);
@@ -76,6 +98,11 @@ export default function TimekeepingTeam() {
   const [recordReason, setRecordReason] = useState('');
   const [recordError, setRecordError] = useState('');
   const [recordSaving, setRecordSaving] = useState(false);
+  const [punchTarget, setPunchTarget] = useState<PunchTarget | null>(null);
+  const [punchTime, setPunchTime] = useState('');
+  const [punchReason, setPunchReason] = useState('');
+  const [punchError, setPunchError] = useState('');
+  const [punchSaving, setPunchSaving] = useState(false);
   const actionKeyRef = useRef('');
   const seqRef = useRef(0);
   // Where focus goes when the Record work dialog closes: the opener, or the
@@ -174,6 +201,47 @@ export default function TimekeepingTeam() {
     }
   }
 
+  function openPunch(target: PunchTarget) {
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    actionKeyRef.current = newActionKey();
+    setPunchTime(guamNowLocal());
+    setPunchReason('');
+    setPunchError('');
+    setPunchTarget(target);
+  }
+
+  async function submitPunch() {
+    if (!punchTarget) return;
+    const at = guamLocalToIso(punchTime);
+    if (!at) {
+      setPunchError(punchTarget.kind === 'in' ? 'Enter when the worker started.' : 'Enter when the worker stopped.');
+      return;
+    }
+    setPunchSaving(true);
+    setPunchError('');
+    try {
+      const result = punchTarget.kind === 'in'
+        ? await timekeepingScheduleApi.staffClockIn({
+          employee_id: punchTarget.employeeId, action_key: actionKeyRef.current, clocked_in_at: at, reason: punchReason.trim(),
+        })
+        : await timekeepingScheduleApi.staffClockOut({
+          employee_id: punchTarget.employeeId, shift_id: punchTarget.shiftId ?? '', action_key: actionKeyRef.current,
+          clocked_out_at: at, reason: punchReason.trim(),
+        });
+      setFeedback(punchTarget.kind === 'in'
+        ? `Clocked ${punchTarget.name} in at ${formatGuamTime(result.shift.clocked_in_at)}. The shift goes to shift review.`
+        : `Clocked ${punchTarget.name} out at ${formatGuamTime(result.shift.clocked_out_at ?? at)}${result.corrected ? ' (corrected time)' : ''}. The shift goes to shift review.`);
+      returnFocusRef.current = statusRef.current;
+      setPunchTarget(null);
+      await load(weekStart, true);
+    } catch (err) {
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) actionKeyRef.current = newActionKey();
+      setPunchError(punchErrorMessage(err));
+    } finally {
+      setPunchSaving(false);
+    }
+  }
+
   if (loading && !working) {
     return <div className="p-6 text-sm text-neutral-600">Loading team activity…</div>;
   }
@@ -235,9 +303,17 @@ export default function TimekeepingTeam() {
                       {row.work_category_name && ` · ${row.work_category_name}`}
                     </span>
                   </span>
-                  <span className="flex flex-wrap gap-2">
+                  <span className="flex items-center gap-2">
                     <Badge variant={row.status === 'on_break' ? 'info' : 'success'}>{row.status === 'on_break' ? 'On break' : 'Working'}</Badge>
                     <AttendanceBadge attendance={row.attendance} />
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className={SMALL_BUTTON}
+                      onClick={() => openPunch({ kind: 'out', employeeId: row.employee_id, name: row.full_name, shiftId: row.shift_id, clockedInAt: row.clocked_in_at })}
+                    >
+                      Clock out
+                    </Button>
                   </span>
                 </li>
               ))}
@@ -311,9 +387,16 @@ export default function TimekeepingTeam() {
                       </td>
                       <td className="py-2 pr-3">{row.currently === 'off' ? 'Off' : row.currently === 'on_break' ? 'On break' : 'Working'}</td>
                       <td className="py-2 pr-3 text-right">
-                        <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => openRecord({ employeeId: row.employee_id, name: row.full_name, refusal: null })}>
-                          Record work
-                        </Button>
+                        <span className="inline-flex gap-2">
+                          {row.currently === 'off' && (
+                            <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => openPunch({ kind: 'in', employeeId: row.employee_id, name: row.full_name })}>
+                              Clock in
+                            </Button>
+                          )}
+                          <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => openRecord({ employeeId: row.employee_id, name: row.full_name, refusal: null })}>
+                            Record work
+                          </Button>
+                        </span>
                       </td>
                     </tr>
                   ))}
@@ -414,6 +497,49 @@ export default function TimekeepingTeam() {
             <DialogFooter>
               <Button type="button" variant="outline" disabled={recordSaving} onClick={() => setRecordTarget(null)}>Cancel</Button>
               <Button type="submit" disabled={recordSaving || recordReason.trim() === '' || !recordStart || !recordEnd}>Record work</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={punchTarget !== null}
+        onOpenChange={(open) => { if (!open && !punchSaving) setPunchTarget(null); }}
+        returnFocusRef={returnFocusRef}
+      >
+        <DialogContent className="w-full max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{punchTarget?.kind === 'in' ? 'Clock in' : 'Clock out'} {punchTarget?.name}</DialogTitle>
+            <DialogDescription>
+              {punchTarget?.kind === 'in'
+                ? 'Clock the worker in now, or earlier today if they forgot. The punch is saved under your name with your reason.'
+                : `Clocked in at ${punchTarget?.clockedInAt ? formatGuamTime(punchTarget.clockedInAt) : 'their start'}. Clock them out now, or at the time they actually stopped. The punch is saved under your name with your reason.`}
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitPunch();
+            }}
+          >
+            {punchError && <Alert tone="error">{punchError}</Alert>}
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium">{punchTarget?.kind === 'in' ? 'Started (Guam time)' : 'Stopped (Guam time)'}</span>
+              <Input type="datetime-local" value={punchTime} onChange={(e) => setPunchTime(e.target.value)} required />
+            </label>
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium">Reason</span>
+              <Input value={punchReason} onChange={(e) => setPunchReason(e.target.value)} maxLength={1000} required />
+            </label>
+            {!punchSaving && (punchReason.trim() === '' || !punchTime) && (
+              <p className="text-xs text-neutral-600">Enter the time and your reason to save the punch.</p>
+            )}
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={punchSaving} onClick={() => setPunchTarget(null)}>Cancel</Button>
+              <Button type="submit" disabled={punchSaving || punchReason.trim() === '' || !punchTime}>
+                {punchTarget?.kind === 'in' ? 'Clock in' : 'Clock out'}
+              </Button>
             </DialogFooter>
           </form>
         </DialogContent>
