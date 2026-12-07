@@ -5,6 +5,13 @@ class TimekeepingKioskSession < ApplicationRecord
   # Extend moves expires_at forward, never past this from sign-in (spec 7.1).
   MAX_LIFETIME = 15.minutes
   DIGEST_PATTERN = /\A[0-9a-f]{64}\z/
+  # A retry may still deliver the worker's one action this long after sign-in
+  # (spec 8.10), never past the device's expiry.
+  COMMIT_GRANT_TTL = 20.minutes
+  COMMIT_GRANT_REVOKE_REASONS = %w[credential_updated credential_disabled pin_reset device_revoked].freeze
+  # A session closed this way can still deliver its grant's one action; a
+  # revoked session never can (spec 8.10, check 3).
+  GRANT_DELIVERABLE_ENDED_REASONS = %w[worker_done superseded_by_next_worker replaced_for_new_shift].freeze
 
   belongs_to :company
   belongs_to :kiosk_device, class_name: "TimekeepingKioskDevice"
@@ -15,6 +22,8 @@ class TimekeepingKioskSession < ApplicationRecord
 
   has_many :punches, class_name: "TimekeepingPunch", foreign_key: :kiosk_session_id, dependent: :restrict_with_error
   has_many :clock_actions, class_name: "TimekeepingClockAction", foreign_key: :kiosk_session_id, dependent: :restrict_with_error
+  has_many :action_intents, class_name: "TimekeepingKioskActionIntent", foreign_key: :kiosk_session_id,
+    dependent: :restrict_with_error
 
   scope :active, -> { where(status: "active") }
 
@@ -22,6 +31,8 @@ class TimekeepingKioskSession < ApplicationRecord
   validates :started_at, :expires_at, presence: true
   validates :session_token_digest, format: { with: DIGEST_PATTERN }, allow_nil: true
   validates :ended_reason, length: { maximum: 64 }, allow_nil: true
+  validates :commit_grant_digest, format: { with: DIGEST_PATTERN }, allow_nil: true
+  validates :commit_grant_revoked_reason, inclusion: { in: COMMIT_GRANT_REVOKE_REASONS }, allow_nil: true
   validate :tenant_relations_match
   validate :lifecycle_fields_consistent
 
@@ -35,6 +46,10 @@ class TimekeepingKioskSession < ApplicationRecord
 
   def usable?(now = Time.current)
     active? && !expired?(now)
+  end
+
+  def commit_grant_live?(now = Time.current)
+    commit_grant_expires_at.present? && now < commit_grant_expires_at && commit_grant_revoked_at.nil?
   end
 
   private

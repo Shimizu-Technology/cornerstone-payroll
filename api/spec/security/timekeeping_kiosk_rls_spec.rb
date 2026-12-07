@@ -43,6 +43,9 @@ RSpec.describe "Timekeeping kiosk RLS isolation", :rls, type: :model do
       timekeeping_kiosk_sessions
       timekeeping_kiosk_lock_events
       timekeeping_kiosk_settings
+      timekeeping_kiosk_action_intents
+      timekeeping_kiosk_action_intent_reviews
+      timekeeping_kiosk_leaving_reports
     ].each do |table|
       expect(RlsTables::RLS_PROTECTED_TABLES).to include(table)
       expect(RlsTables::RLS_PARENT_PROTECTED_TABLES).not_to have_key(table)
@@ -235,5 +238,78 @@ RSpec.describe "Timekeeping kiosk RLS isolation", :rls, type: :model do
         expect(PortalNotificationEvent.where(company_id: company_id, event_type: "timekeeping_kiosk_renewal_due").count).to eq(1)
       end
     end
+  end
+
+  # p1.08 B4b: intents, Mark handled reviews and leaving reports stay inside
+  # their company under the runtime role, and the sweep reaches every
+  # company's intents only by finding them as system and writing each under
+  # its own scope [R4-SF2].
+  it "isolates delivery records by company, and the intent sweep reaches each company under its own scope" do
+    kiosk = Timekeeping::Kiosk.new
+    auth = ->(_locked) { admin_a }
+    ids = TenantScope.with_company(company_a.id) do
+      ModuleSwitch.turn_on_for_demo!(company_a, Timekeeping::Kiosk::SWITCH_KEY, actor: admin_a, expected_id: nil)
+      assignments = Timekeeping::Assignments.new
+      site_id = assignments.create_site!(company: company_a, params: { name: "Delivery Clinic" }, authorize: auth)[:id]
+      assignments.assign_worker!(company: company_a, employee_id: employee_a.id,
+        params: { site_ids: [ site_id ], primary_site_id: site_id }, authorize: auth)
+      created = kiosk.create_device!(company: company_a, site_id: site_id, name: "Lobby", authorize: auth)
+      device_id = created[:device][:id].to_i
+      paired = kiosk.pair_device!(company_id: company_a.id, device_id: device_id, pairing_code: created[:pairing_code])
+      pin = kiosk.assign_worker_pin!(company: company_a, employee_id: employee_a.id, authorize: auth)[:pin]
+      ses = kiosk.start_worker_session!(company_id: company_a.id, device_id: device_id, device_token: paired["device_token"], pin: pin)
+      %w[lost-1 lost-2].each do |key|
+        kiosk.record_action_intent!(company_id: company_a.id, device_id: device_id, device_token: paired["device_token"],
+          session_token: ses["session_token"], action_key: key, kind: "clock_in", elapsed_ms: 0)
+      end
+      intent = TimekeepingKioskActionIntent.find_by!(action_key: "lost-1")
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) { intent.delete }
+      end.to raise_error(ActiveRecord::StatementInvalid, /cannot be deleted/)
+      { intent_id: intent.id, device_id: device_id, session_id: TimekeepingKioskSession.sole.id }
+    end
+
+    travel_to(26.minutes.from_now) do
+      expect(TenantScope.current).to be_nil
+      TimekeepingKioskIntentSweepJob.perform_now
+    end
+
+    TenantScope.with_company(company_a.id) do
+      expect(TimekeepingKioskActionIntent.pluck(:outcome)).to all(eq("unresolved"))
+      kiosk.handle_unsaved_action!(company: company_a, intent_id: ids[:intent_id], note: "Added", authorize: auth)
+      review = TimekeepingKioskActionIntentReview.sole
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) { review.update_columns(note: "Changed") }
+      end.to raise_error(ActiveRecord::StatementInvalid, /append-only/)
+    end
+
+    TenantScope.with_company(company_b.id) do
+      expect(TimekeepingKioskActionIntent.where(id: ids[:intent_id])).to be_empty
+      expect(TimekeepingKioskActionIntentReview.all).to be_empty
+      expect(TimekeepingKioskLeavingReport.all).to be_empty
+      expect(Timekeeping::KioskDelivery.unsaved_scope(company_id: company_a.id, state: "open", now: Time.current)).to be_empty
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          # Past the model's own checks (the parents are invisible here), so the policy decides.
+          TimekeepingKioskActionIntent.new(company_id: company_a.id, kiosk_device_id: ids[:device_id],
+            kiosk_session_id: ids[:session_id], clock_subject_id: 1, employee_id: employee_a.id, action_key: "forged",
+            action_kind: "clock_in", created_by: "commit", received_at: Time.current, commit_due_at: Time.current,
+            timing_trusted: false, grant_expires_at: Time.current).save!(validate: false)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /row-level security/)
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          TimekeepingKioskActionIntentReview.new(company_id: company_a.id, intent_id: ids[:intent_id], actor_user_id: admin_a.id)
+            .save!(validate: false)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /row-level security/)
+    end
+
+    expect { TimekeepingKioskActionIntent.limit(1).load }
+      .to raise_error(TenantScope::MissingContextError, /timekeeping_kiosk_action_intents/)
+    expect { TimekeepingKioskActionIntentReview.limit(1).load }
+      .to raise_error(TenantScope::MissingContextError, /timekeeping_kiosk_action_intent_reviews/)
+    expect { TimekeepingKioskLeavingReport.limit(1).load }
+      .to raise_error(TenantScope::MissingContextError, /timekeeping_kiosk_leaving_reports/)
   end
 end

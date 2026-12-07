@@ -160,6 +160,10 @@ Rails.application.routes.draw do
         post "clock/out", to: "kiosks#clock_out"
         post "breaks/start", to: "kiosks#start_break"
         post "breaks/end", to: "kiosks#end_break"
+        post "sessions/leaving_report", to: "kiosks#report_leaving"
+        post "actions/intent", to: "kiosks#record_intent"
+        post "actions/:action_key/cancel", to: "kiosks#cancel_intent", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
+        post "actions/:action_key/failed", to: "kiosks#report_failed", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
       end if employee_routes
 
       namespace :client do
@@ -771,6 +775,8 @@ Rails.application.routes.draw do
         post "timekeeping_kiosks/:id/unlock", to: "timekeeping_kiosks#unlock"
         post "timekeeping_kiosks/:id/renew", to: "timekeeping_kiosks#renew"
         post "timekeeping_kiosks/unlock_all", to: "timekeeping_kiosks#unlock_all"
+        get "timekeeping_kiosks/unsaved_actions", to: "timekeeping_kiosks#unsaved_actions"
+        post "timekeeping_kiosks/unsaved_actions/:id/handle", to: "timekeeping_kiosks#handle_unsaved_action"
         put "timekeeping_kiosks/settings", to: "timekeeping_kiosks#update_settings"
         post "timekeeping_kiosks/workers/pins/assign_all", to: "timekeeping_kiosks#assign_all_worker_pins"
         post "timekeeping_kiosks/workers/:employee_id/pin", to: "timekeeping_kiosks#assign_worker_pin"

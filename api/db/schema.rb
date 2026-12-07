@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_130100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_140300) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6643,6 +6643,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_130100) do
     t.index ["company_id", "kiosk_device_id"], name: "idx_tk_clock_actions_company_kiosk_device", where: "(kiosk_device_id IS NOT NULL)"
     t.index ["company_id", "shift_id"], name: "idx_timekeeping_clock_actions_shift", where: "(shift_id IS NOT NULL)"
     t.index ["employee_account_link_id"], name: "index_timekeeping_clock_actions_on_employee_account_link_id"
+    t.index ["id", "company_id"], name: "idx_timekeeping_clock_actions_tenant_key", unique: true
     t.index ["punch_id", "company_id"], name: "idx_timekeeping_clock_actions_punch", where: "(punch_id IS NOT NULL)"
     t.index ["punch_id"], name: "idx_timekeeping_clock_actions_unique_punch", unique: true, where: "(punch_id IS NOT NULL)"
     t.check_constraint "(action_type::text = 'attest_exception'::text) = (capture_channel::text = 'employer_review'::text) AND (capture_channel::text <> 'employer_review'::text OR employee_account_link_id IS NULL AND punch_id IS NULL)", name: "timekeeping_clock_actions_attestation_check"
@@ -6670,6 +6671,56 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_130100) do
     t.index ["id", "company_id", "employee_id"], name: "idx_timekeeping_clock_subjects_employee_key", unique: true
     t.index ["id", "company_id"], name: "idx_timekeeping_clock_subjects_tenant_key", unique: true
     t.check_constraint "subject_kind::text = 'employee'::text AND employee_id IS NOT NULL", name: "timekeeping_clock_subjects_kind_check"
+  end
+
+  create_table "timekeeping_kiosk_action_intent_reviews", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "intent_id", null: false
+    t.bigint "actor_user_id", null: false
+    t.string "note"
+    t.datetime "created_at", null: false
+    t.index ["actor_user_id"], name: "idx_tk_kiosk_intent_reviews_actor"
+    t.index ["company_id", "intent_id"], name: "idx_tk_kiosk_intent_reviews_intent", unique: true
+    t.check_constraint "note IS NULL OR char_length(note::text) <= 500", name: "tk_kiosk_intent_reviews_note_check"
+  end
+
+  create_table "timekeeping_kiosk_action_intents", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "kiosk_device_id", null: false
+    t.bigint "kiosk_session_id", null: false
+    t.bigint "clock_subject_id", null: false
+    t.bigint "employee_id", null: false
+    t.string "action_key", null: false
+    t.string "action_kind", null: false
+    t.string "created_by", null: false
+    t.integer "elapsed_ms"
+    t.datetime "received_at", null: false
+    t.datetime "commit_due_at", null: false
+    t.boolean "timing_trusted", null: false
+    t.datetime "grant_expires_at", null: false
+    t.string "outcome"
+    t.string "outcome_reason"
+    t.boolean "outcome_attended"
+    t.datetime "outcome_at"
+    t.bigint "clock_action_id"
+    t.datetime "created_at", null: false
+    t.index ["clock_action_id", "company_id"], name: "idx_tk_kiosk_intents_clock_action", where: "(clock_action_id IS NOT NULL)"
+    t.index ["company_id", "clock_subject_id", "received_at"], name: "idx_tk_kiosk_intents_subject"
+    t.index ["company_id", "grant_expires_at"], name: "idx_tk_kiosk_intents_sweep", where: "(outcome IS NULL)"
+    t.index ["company_id", "kiosk_device_id", "action_key"], name: "idx_tk_kiosk_intents_device_key", unique: true
+    t.index ["company_id", "kiosk_session_id"], name: "idx_tk_kiosk_intents_session"
+    t.index ["company_id", "outcome_at"], name: "idx_tk_kiosk_intents_problems", where: "((outcome)::text = ANY ((ARRAY['unresolved'::character varying, 'dropped'::character varying, 'refused'::character varying])::text[]))"
+    t.index ["id", "company_id"], name: "idx_tk_kiosk_intents_tenant_key", unique: true
+    t.check_constraint "(COALESCE(outcome, ''::character varying)::text = 'committed'::text) = (clock_action_id IS NOT NULL)", name: "tk_kiosk_intents_committed_check"
+    t.check_constraint "(COALESCE(outcome, ''::character varying)::text = ANY (ARRAY['committed'::character varying, 'refused'::character varying]::text[])) = (outcome_attended IS NOT NULL)", name: "tk_kiosk_intents_outcome_attended_check"
+    t.check_constraint "(created_by::text = 'notice'::text) = (elapsed_ms IS NOT NULL) AND (elapsed_ms IS NULL OR elapsed_ms >= 0)", name: "tk_kiosk_intents_elapsed_check"
+    t.check_constraint "(outcome IS NULL) = (outcome_at IS NULL)", name: "tk_kiosk_intents_outcome_at_check"
+    t.check_constraint "NOT timing_trusted OR created_by::text = 'notice'::text AND elapsed_ms <= 10000", name: "tk_kiosk_intents_trusted_check"
+    t.check_constraint "action_kind::text = ANY (ARRAY['clock_in'::character varying, 'clock_out'::character varying, 'break_start'::character varying, 'break_end'::character varying, 'break_end_clock_out'::character varying]::text[])", name: "tk_kiosk_intents_kind_check"
+    t.check_constraint "commit_due_at <= (received_at + 'PT5S'::interval)", name: "tk_kiosk_intents_due_check"
+    t.check_constraint "created_by::text = ANY (ARRAY['notice'::character varying, 'commit'::character varying, 'failure_report'::character varying]::text[])", name: "tk_kiosk_intents_created_by_check"
+    t.check_constraint "outcome IS NULL AND outcome_reason IS NULL OR outcome::text = 'committed'::text AND outcome_reason IS NULL OR outcome::text = 'canceled'::text AND outcome_reason::text = 'canceled'::text OR outcome::text = 'dropped'::text AND (outcome_reason::text = ANY (ARRAY['slept'::character varying, 'closed_mid_count'::character varying]::text[])) OR outcome::text = 'unresolved'::text AND (outcome_reason::text = ANY (ARRAY['tablet_gave_up'::character varying, 'sweep'::character varying]::text[])) OR outcome::text = 'refused'::text AND outcome_reason::text ~ '^[a-z][a-z_]{1,63}$'::text", name: "tk_kiosk_intents_outcome_reason_check"
+    t.check_constraint "outcome IS NULL OR (outcome::text = ANY (ARRAY['committed'::character varying, 'canceled'::character varying, 'dropped'::character varying, 'refused'::character varying, 'unresolved'::character varying]::text[]))", name: "tk_kiosk_intents_outcome_check"
   end
 
   create_table "timekeeping_kiosk_devices", force: :cascade do |t|
@@ -6714,6 +6765,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_130100) do
     t.check_constraint "revocation_reason IS NULL OR char_length(btrim(revocation_reason::text)) <= 240", name: "tk_kiosk_devices_revocation_reason_check"
     t.check_constraint "status::text = 'pending_pairing'::text AND pairing_code_digest IS NOT NULL AND pairing_expires_at IS NOT NULL AND device_token_digest IS NULL AND paired_at IS NULL AND expires_at IS NULL AND revoked_at IS NULL AND revoked_by_user_id IS NULL OR status::text = 'paired'::text AND pairing_code_digest IS NULL AND device_token_digest IS NOT NULL AND paired_at IS NOT NULL AND expires_at IS NOT NULL AND expires_at > paired_at AND revoked_at IS NULL AND revoked_by_user_id IS NULL OR status::text = 'revoked'::text AND pairing_code_digest IS NULL AND device_token_digest IS NULL AND revoked_at IS NOT NULL AND revoked_by_user_id IS NOT NULL", name: "tk_kiosk_devices_lifecycle_check"
     t.check_constraint "status::text = ANY (ARRAY['pending_pairing'::character varying, 'paired'::character varying, 'revoked'::character varying]::text[])", name: "tk_kiosk_devices_status_check"
+  end
+
+  create_table "timekeeping_kiosk_leaving_reports", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "kiosk_device_id", null: false
+    t.bigint "kiosk_session_id", null: false
+    t.bigint "clock_subject_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "intent_id", null: false
+    t.string "action_key", null: false
+    t.datetime "reported_at", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "intent_id"], name: "idx_tk_kiosk_leaving_intent", unique: true
+    t.index ["company_id", "kiosk_device_id", "action_key"], name: "idx_tk_kiosk_leaving_key", unique: true
+    t.index ["company_id", "kiosk_session_id"], name: "idx_tk_kiosk_leaving_session"
+    t.index ["id", "company_id"], name: "idx_tk_kiosk_leaving_tenant_key", unique: true
   end
 
   create_table "timekeeping_kiosk_lock_events", force: :cascade do |t|
@@ -6763,6 +6830,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_130100) do
     t.string "ended_reason"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "commit_grant_digest"
+    t.datetime "commit_grant_expires_at"
+    t.datetime "commit_grant_revoked_at"
+    t.string "commit_grant_revoked_reason"
+    t.index ["commit_grant_digest"], name: "idx_tk_kiosk_sessions_commit_grant_digest", unique: true, where: "(commit_grant_digest IS NOT NULL)"
     t.index ["company_id", "clock_subject_id", "started_at"], name: "idx_tk_kiosk_sessions_subject_history", order: { started_at: :desc }
     t.index ["company_id", "kiosk_device_id"], name: "idx_tk_kiosk_sessions_one_active_per_device", unique: true, where: "((status)::text = 'active'::text)"
     t.index ["id", "company_id", "kiosk_device_id", "clock_subject_id", "site_id"], name: "idx_tk_kiosk_sessions_site_identity_key", unique: true
@@ -6770,6 +6842,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_130100) do
     t.index ["id", "company_id"], name: "idx_tk_kiosk_sessions_tenant_key", unique: true
     t.index ["module_switch_id", "company_id"], name: "idx_tk_kiosk_sessions_module_switch"
     t.index ["session_token_digest"], name: "idx_tk_kiosk_sessions_token_digest", unique: true, where: "(session_token_digest IS NOT NULL)"
+    t.check_constraint "(commit_grant_digest IS NULL) = (commit_grant_expires_at IS NULL) AND (commit_grant_digest IS NULL OR commit_grant_digest::text ~ '^[0-9a-f]{64}$'::text AND commit_grant_expires_at > started_at AND commit_grant_expires_at <= (started_at + 'PT20M'::interval)) AND (commit_grant_revoked_at IS NULL) = (commit_grant_revoked_reason IS NULL) AND (commit_grant_revoked_at IS NULL OR commit_grant_digest IS NOT NULL) AND (commit_grant_revoked_reason IS NULL OR (commit_grant_revoked_reason::text = ANY (ARRAY['credential_updated'::character varying, 'credential_disabled'::character varying, 'pin_reset'::character varying, 'device_revoked'::character varying]::text[])))", name: "tk_kiosk_sessions_commit_grant_check"
     t.check_constraint "ended_reason IS NULL OR char_length(btrim(ended_reason::text)) <= 64", name: "tk_kiosk_sessions_ended_reason_check"
     t.check_constraint "expires_at > started_at AND expires_at <= (started_at + 'PT15M'::interval)", name: "tk_kiosk_sessions_expiry_window_check"
     t.check_constraint "session_token_digest IS NULL OR session_token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tk_kiosk_sessions_token_digest_check"
@@ -8693,11 +8766,21 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_130100) do
   add_foreign_key "timekeeping_clock_actions", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_clock_subjects", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_clock_subjects", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_clock_subjects_employee", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_action_intents", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_action_intents", "timekeeping_clock_actions", column: ["clock_action_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_intents_clock_action", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_action_intents", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_kiosk_intents_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_action_intents", "timekeeping_kiosk_devices", column: ["kiosk_device_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_intents_device", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_action_intents", "timekeeping_kiosk_sessions", column: ["kiosk_session_id", "company_id", "kiosk_device_id", "clock_subject_id"], primary_key: ["id", "company_id", "kiosk_device_id", "clock_subject_id"], name: "fk_tk_kiosk_intents_session", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_devices", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_devices", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_devices_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_devices", "timekeeping_sites", column: ["site_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_devices_site", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_devices", "users", column: "created_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_devices", "users", column: "revoked_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_leaving_reports", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_leaving_reports", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_kiosk_leaving_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_leaving_reports", "timekeeping_kiosk_action_intents", column: ["intent_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_leaving_intent", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_leaving_reports", "timekeeping_kiosk_devices", column: ["kiosk_device_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_leaving_device", on_delete: :restrict
+  add_foreign_key "timekeeping_kiosk_leaving_reports", "timekeeping_kiosk_sessions", column: ["kiosk_session_id", "company_id", "kiosk_device_id", "clock_subject_id"], primary_key: ["id", "company_id", "kiosk_device_id", "clock_subject_id"], name: "fk_tk_kiosk_leaving_session", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_lock_events", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_lock_events", "timekeeping_kiosk_devices", column: [ "kiosk_device_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_kiosk_lock_events_device", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_lock_events", "users", column: "actor_user_id", on_delete: :restrict

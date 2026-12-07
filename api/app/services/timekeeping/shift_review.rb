@@ -321,6 +321,8 @@ module Timekeeping
         )
       end
 
+      attach_kiosk_unsaved_actions!(company.id, page_candidates, serialized)
+
       if requested_status && requested_status != "all"
         serialized.select! { |row| row["current_review_status"] == requested_status }
       end
@@ -418,19 +420,19 @@ module Timekeeping
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
 
-      {
-        "shift" => serialize_shift_review(
-          company: company,
-          shift: shift,
-          subject_shifts: subject_shifts,
-          dated_meal_waivers: dated_meal_waivers,
-          historical_assignments_by_subject: historical_assignments_by_subject,
-          assigned_group_ids: assigned_group_ids,
-          review_groups_by_id: review_groups_by_id,
-          self_employee_ids: self_employee_ids,
-          now: now
-        )
-      }
+      row = serialize_shift_review(
+        company: company,
+        shift: shift,
+        subject_shifts: subject_shifts,
+        dated_meal_waivers: dated_meal_waivers,
+        historical_assignments_by_subject: historical_assignments_by_subject,
+        assigned_group_ids: assigned_group_ids,
+        review_groups_by_id: review_groups_by_id,
+        self_employee_ids: self_employee_ids,
+        now: now
+      )
+      attach_kiosk_unsaved_actions!(company.id, [ shift ], [ row ])
+      { "shift" => row }
     rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
       raise ValidationError.new(
         "ambiguous_cross_date_unpaid_break",
@@ -1475,6 +1477,42 @@ module Timekeeping
           now: now
         )
       }
+    end
+
+    # Kiosk punches of this worker that didn't save, on the shift's work dates
+    # and not yet marked handled (kiosk spec 8.14). The list rides on rows
+    # the reviewer can already see, so it opens no other path to a shift. A
+    # lost clock-in usually made no shift, so Site kiosks › Didn't save is
+    # where that one shows.
+    def attach_kiosk_unsaved_actions!(company_id, shifts, rows)
+      return if shifts.empty?
+
+      dates_by_shift = shifts.to_h do |shift|
+        [ shift.id, shift.clock_in_work_date..(shift.clock_out_work_date || shift.clock_in_work_date) ]
+      end
+      zone = ActiveSupport::TimeZone[PayrollBusinessClock::TIME_ZONE]
+      from = dates_by_shift.values.map(&:begin).min
+      to = dates_by_shift.values.map(&:end).max
+      intents = TimekeepingKioskActionIntent.where(company_id: company_id, clock_subject_id: shifts.map(&:clock_subject_id).uniq)
+        .problems
+        .unreviewed
+        .where(commit_due_at: zone.local(from.year, from.month, from.day)...zone.local(to.year, to.month, to.day).tomorrow)
+        .order(:commit_due_at, :id)
+        .to_a
+      shifts.zip(rows).each do |shift, row|
+        range = dates_by_shift.fetch(shift.id)
+        row["kiosk_unsaved_actions"] = intents
+          .select { |intent| intent.clock_subject_id == shift.clock_subject_id && range.cover?(PayrollBusinessClock.date_for(intent.commit_due_at)) }
+          .map do |intent|
+            {
+              "id" => intent.id.to_s,
+              "action_kind" => intent.action_kind,
+              "at" => intent.commit_due_at.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
+              "outcome" => intent.outcome,
+              "outcome_reason" => intent.outcome_reason
+            }
+          end
+      end
     end
 
     def serialize_shift_review(
