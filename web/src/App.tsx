@@ -34,6 +34,7 @@ const TimekeepingAssignments = lazy(() => import('@/pages/TimekeepingAssignments
 const TimekeepingKiosks = lazy(() => import('@/pages/TimekeepingKiosks'));
 const TimekeepingShiftReview = lazy(() => import('@/pages/TimekeepingShiftReview'));
 const TimekeepingRolesAccess = lazy(() => import('@/pages/TimekeepingRolesAccess'));
+const TimekeepingPayStubs = lazy(() => import('@/pages/TimekeepingPayStubs'));
 const SupervisorWorkspace = lazy(() => import('@/pages/supervisor/SupervisorWorkspace'));
 const EmployeeAppSwitch = lazy(() => import('@/pages/EmployeeAppSwitch').then(module => ({ default: module.EmployeeAppSwitch })));
 const ClientInbox = lazy(() => import('@/pages/ClientInbox').then(module => ({ default: module.ClientInbox })));
@@ -464,6 +465,7 @@ function AppRoutes() {
           <Route path="timekeeping-kiosks" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingKiosks /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-review" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingShiftReview /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-roles-access" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration"><TimekeepingRolesAccess /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-pay-stubs" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingPayStubs /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="messages" element={<ClientOnlyRoute><ClientMessages /></ClientOnlyRoute>} />
           <Route path="documents" element={<ClientOnlyRoute><ClientDocuments /></ClientOnlyRoute>} />
           <Route path="change-requests" element={<ClientOnlyRoute><ClientChangeRequests /></ClientOnlyRoute>} />

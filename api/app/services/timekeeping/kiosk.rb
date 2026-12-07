@@ -1001,7 +1001,9 @@ module Timekeeping
             "active_shift" => active_shift ? serialize_shift(active_shift) : nil,
             "assignment_version" => assignment.version,
             "allowed_work_categories" => allowed_categories,
-            "break_types" => settings.break_types
+            "break_types" => settings.break_types,
+            # "Send me my pay stub" is offered only where it can be fulfilled (#880).
+            "pay_stub_requests" => WorkerStatements.company_usable?(locked_company.organization, locked_company)
           }
         }
       end

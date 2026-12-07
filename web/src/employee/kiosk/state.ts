@@ -293,6 +293,8 @@ export type KioskEvent =
   | { type: 'SHOW_VIEW'; view: WorkerView; mealKind?: 'break_end' | 'break_end_clock_out' | null; over30?: boolean }
   | { type: 'BACK' }
   | { type: 'PAGE'; delta: 1 | -1 }
+  /** A worker-screen result that changes nothing else, such as a pay stub request (#880). */
+  | { type: 'NOTICE'; notice: WorkerNotice }
   | { type: 'CHECK_ANSWER'; answer: 'still_working' | 'still_on_break' | 'forgot_break_end' }
   | { type: 'START_COUNTDOWN'; pending: PendingAction; now: number }
   | { type: 'CANCEL_COUNTDOWN'; now: number }
@@ -713,6 +715,10 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
     case 'BACK':
       if (state.kind !== 'worker' || state.stillHere || state.view === 'actions') return model;
       return { ...model, state: { ...state, view: 'actions', notice: null, over30: false, chained: false, mealKind: null } };
+
+    case 'NOTICE':
+      if (state.kind !== 'worker' || state.view !== 'actions') return model;
+      return { ...model, state: { ...state, notice: event.notice } };
 
     // A page change is a screen change, so the forward lock covers it (4.7).
     case 'PAGE':

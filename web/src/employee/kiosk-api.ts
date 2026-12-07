@@ -125,6 +125,8 @@ export interface KioskWorker {
   assignment_version: number;
   allowed_work_categories: KioskWorkCategoryOption[];
   break_types?: KioskBreakType[];
+  /** "Send me my pay stub" is on for this company (#880). */
+  pay_stub_requests?: boolean;
 }
 
 export interface KioskCommitGrant {
@@ -379,6 +381,12 @@ async function kioskRequest<T>(
   }
 }
 
+/** "Send me my pay stub" (#880): only that the office got it, never a date or amount. */
+export interface KioskStatementRequestResponse {
+  status: 'requested' | 'already_requested';
+  message: string;
+}
+
 export type KioskActionKeyPrefix =
   | 'kiosk-in'
   | 'kiosk-out'
@@ -415,6 +423,14 @@ export const kioskApi = {
       method: 'POST',
       deviceToken,
       body: workerCode === null ? { pin } : { worker_code: workerCode, pin },
+      baseUrl,
+    }),
+
+  requestStatement: (deviceToken: string, sessionToken: string, baseUrl?: string) =>
+    kioskRequest<KioskStatementRequestResponse>('/statement_requests', {
+      method: 'POST',
+      deviceToken,
+      sessionToken,
       baseUrl,
     }),
 

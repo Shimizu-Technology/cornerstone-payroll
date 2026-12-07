@@ -388,6 +388,8 @@ function WorkerViews({ state, controller, now }: { state: WorkerState; controlle
           onLeaving={controller.reportLeaving}
           onPage={controller.page}
           onExit={controller.exit}
+          onPayStub={state.session.data.worker.pay_stub_requests ? controller.requestPayStub : undefined}
+          payStubBusy={controller.payStubBusy}
         />
       );
   }

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_040000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -7730,6 +7730,65 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
     t.check_constraint "disposition::text = 'employee'::text AND employee_id IS NOT NULL OR disposition::text = 'no_payroll'::text AND employee_id IS NULL", name: "work_hour_staff_link_disposition_valid"
   end
 
+  create_table "worker_statement_links", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "request_id"
+    t.string "origin", null: false
+    t.bigint "sent_by_user_id", null: false
+    t.string "statement_ref", null: false
+    t.date "pay_date", null: false
+    t.date "period_start"
+    t.date "period_end"
+    t.string "recipient_digest", null: false
+    t.string "token_digest", null: false
+    t.datetime "expires_at", null: false
+    t.integer "max_uses", null: false
+    t.integer "use_count", default: 0, null: false
+    t.string "email_status", default: "pending", null: false
+    t.datetime "emailed_at"
+    t.datetime "revoked_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "employee_id", "created_at" ], name: "idx_worker_statement_links_employee"
+    t.index [ "company_id", "employee_id", "statement_ref", "created_at" ], name: "idx_worker_statement_links_statement"
+    t.index [ "company_id", "sent_by_user_id", "created_at" ], name: "idx_worker_statement_links_sender"
+    t.index [ "request_id" ], name: "idx_worker_statement_links_request", where: "(request_id IS NOT NULL)"
+    t.index [ "sent_by_user_id" ], name: "idx_worker_statement_links_sent_by"
+    t.index [ "token_digest" ], name: "idx_worker_statement_links_token", unique: true
+    t.check_constraint "(email_status::text = ANY (ARRAY['sent'::character varying, 'captured'::character varying]::text[])) = (emailed_at IS NOT NULL)", name: "worker_statement_links_emailed_check"
+    t.check_constraint "email_status::text = ANY (ARRAY['pending'::character varying, 'sent'::character varying, 'captured'::character varying, 'failed'::character varying, 'suppressed'::character varying]::text[])", name: "worker_statement_links_email_status_check"
+    t.check_constraint "expires_at > created_at", name: "worker_statement_links_expiry_check"
+    t.check_constraint "max_uses > 0 AND use_count >= 0 AND use_count <= max_uses", name: "worker_statement_links_uses_check"
+    t.check_constraint "origin::text <> 'self'::text OR request_id IS NULL", name: "worker_statement_links_self_request_check"
+    t.check_constraint "origin::text = ANY (ARRAY['self'::character varying, 'staff'::character varying, 'supervisor'::character varying]::text[])", name: "worker_statement_links_origin_check"
+    t.check_constraint "recipient_digest::text ~ '^[0-9a-f]{64}$'::text", name: "worker_statement_links_recipient_digest_check"
+    t.check_constraint "statement_ref::text ~ '^(qb-)?[1-9][0-9]{0,18}$'::text", name: "worker_statement_links_statement_ref_check"
+    t.check_constraint "token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "worker_statement_links_token_digest_check"
+  end
+
+  create_table "worker_statement_requests", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.string "source", default: "kiosk", null: false
+    t.string "scope", default: "latest", null: false
+    t.string "status", default: "open", null: false
+    t.bigint "resolved_by_user_id"
+    t.datetime "resolved_at"
+    t.string "resolution_reason", limit: 500
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id", "employee_id", "created_at" ], name: "idx_worker_statement_requests_employee"
+    t.index [ "company_id", "employee_id" ], name: "idx_worker_statement_requests_one_open", unique: true, where: "((status)::text = 'open'::text)"
+    t.index [ "company_id", "status", "created_at" ], name: "idx_worker_statement_requests_status"
+    t.index [ "id", "company_id" ], name: "idx_worker_statement_requests_tenant_key", unique: true
+    t.index [ "resolved_by_user_id" ], name: "idx_worker_statement_requests_resolver", where: "(resolved_by_user_id IS NOT NULL)"
+    t.check_constraint "scope::text = 'latest'::text", name: "worker_statement_requests_scope_check"
+    t.check_constraint "source::text = 'kiosk'::text", name: "worker_statement_requests_source_check"
+    t.check_constraint "status::text = 'open'::text AND resolved_by_user_id IS NULL AND resolved_at IS NULL AND resolution_reason IS NULL OR status::text = 'fulfilled'::text AND resolved_by_user_id IS NOT NULL AND resolved_at IS NOT NULL OR status::text = 'dismissed'::text AND resolved_by_user_id IS NOT NULL AND resolved_at IS NOT NULL AND length(btrim(resolution_reason::text)) > 0", name: "worker_statement_requests_resolution_check"
+    t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'fulfilled'::character varying, 'dismissed'::character varying]::text[])", name: "worker_statement_requests_status_check"
+  end
+
   create_table "year_end_acknowledgements", force: :cascade do |t|
     t.datetime "acknowledged_at", null: false
     t.string "acknowledged_by_email", null: false
@@ -8873,6 +8932,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_190100) do
   add_foreign_key "work_hour_staff_links", "employees", on_delete: :cascade
   add_foreign_key "work_hour_staff_links", "organizations"
   add_foreign_key "work_hour_staff_links", "users", column: "linked_by_id"
+  add_foreign_key "worker_statement_links", "companies", on_delete: :restrict
+  add_foreign_key "worker_statement_links", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_worker_statement_links_employee", on_delete: :restrict
+  add_foreign_key "worker_statement_links", "users", column: "sent_by_user_id", on_delete: :restrict
+  add_foreign_key "worker_statement_links", "worker_statement_requests", column: ["request_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_worker_statement_links_request", on_delete: :restrict
+  add_foreign_key "worker_statement_requests", "companies", on_delete: :restrict
+  add_foreign_key "worker_statement_requests", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_worker_statement_requests_employee", on_delete: :restrict
+  add_foreign_key "worker_statement_requests", "users", column: "resolved_by_user_id", on_delete: :restrict
   add_foreign_key "year_end_acknowledgements", "companies"
   add_foreign_key "year_end_acknowledgements", "users", column: "acknowledged_by_id", on_delete: :nullify
   add_foreign_key "year_end_box12_classifications", "companies", on_delete: :restrict

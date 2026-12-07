@@ -23,7 +23,8 @@ module Timekeeping
         can: [
           "Clock in and out on their phone or the site kiosk",
           "Change their own time clock PIN in the employee app",
-          "See their own shifts, pay statements and tax forms in the employee app"
+          "See their own shifts, pay statements and tax forms in the employee app",
+          "Email one of their own pay stubs to their own verified email, or ask for one at the site kiosk"
         ],
         cannot: [
           "See anyone else's time, pay or personal details",
@@ -38,6 +39,8 @@ module Timekeeping
           "Review team shifts in their review groups: approve, deny, ask for a correction or correct the times",
           "See hours and break details for those shifts",
           "Unlock a team member's time clock number, or give them a new time clock PIN",
+          "Send a current team member a link to their own pay stub, only to the email on that person's record, " \
+            "and close their pay stub requests from the kiosk with a reason",
           "Open their own employee view with the same sign-in, if they also work here"
         ],
         cannot: [
@@ -48,7 +51,9 @@ module Timekeeping
           "Change company settings, users, plans, module switches or tax filings",
           "Open any other company",
           "Approve, deny or correct their own shifts (another authorized reviewer handles those)",
-          "See or reset anyone's time clock PIN outside their review groups, or reset their own here"
+          "See or reset anyone's time clock PIN outside their review groups, or reset their own here",
+          "See the pay stub, its amounts or the link they send, choose or change where it goes, " \
+            "or send pay stubs to anyone outside their review groups or to themselves"
         ]
       },
       {

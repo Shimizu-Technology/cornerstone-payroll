@@ -59,7 +59,7 @@ module RlsTables
     timekeeping_worker_assignment_sites timekeeping_worker_assignments
     training_replay_benchmarks transmittals view_as_grants w2_filing_readinesses w2c_correction_batches
     w2c_correction_items w4_ceremony_versions
-    wage_delivery_attestations year_end_acknowledgements
+    wage_delivery_attestations worker_statement_links worker_statement_requests year_end_acknowledgements
     year_end_box12_classifications
   ].freeze
 
