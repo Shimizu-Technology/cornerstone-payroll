@@ -247,10 +247,12 @@ function HoursAlertSummary({ alert }: { alert: TimekeepingHoursAlert }) {
     alert.daily && `Day (${alert.work_date}): ${formatSecondsAsHours(alert.daily.worked_seconds)} of ${hoursFromMinutes(alert.daily.threshold_minutes)} alert${alert.daily.exceeded ? ' — passed' : ''}`,
     alert.weekly && `Workweek (${alert.workweek_started_on} to ${alert.workweek_ends_on}): ${formatSecondsAsHours(alert.weekly.worked_seconds)} of ${hoursFromMinutes(alert.weekly.threshold_minutes)} alert${alert.weekly.exceeded ? ' — passed' : ''}`,
   ].filter((line): line is string => Boolean(line));
+  const scoped = alert.daily?.scope === 'review_group_scoped' || alert.weekly?.scope === 'review_group_scoped';
   return (
     <Alert tone={alert.triggered ? 'warning' : 'info'}>
       <p className="font-medium">{alert.triggered ? 'Hours alert' : 'Hours against the alerts'}</p>
       <ul>{lines.map((line) => <li key={line}>{line}</li>)}</ul>
+      {scoped && <p className="text-xs">Hours shown count only the review groups you are assigned to. Whether an alert passed counts all of the worker&apos;s time.</p>}
       <p className="text-xs">An informational alert: it doesn&apos;t change pay, overtime or the decision.</p>
     </Alert>
   );

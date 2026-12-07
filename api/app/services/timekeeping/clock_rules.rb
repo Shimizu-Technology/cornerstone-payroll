@@ -111,6 +111,14 @@ module Timekeeping
         CompanyFeatures.without_cache do
           locked_company = Timekeeping::TimeOnly.lock_company!(company)
           require_phone_clock!(locked_company)
+          # Saving the defaults on a company that never saved anything changes
+          # nothing, so it leaves no row behind.
+          if expected.zero? && !TimekeepingClockRule.exists?(company_id: locked_company.id) &&
+              early == DEFAULT.early_clock_in_minutes && required == DEFAULT.schedule_required &&
+              daily == DEFAULT.daily_alert_minutes && weekly == DEFAULT.weekly_alert_minutes
+            next payload(DEFAULT)
+          end
+
           row = lock_row!(locked_company)
           if row.lock_version != expected
             raise ConflictError.new("clock_rules_changed", "Someone else changed these rules. Reload to see their changes, then save again.",

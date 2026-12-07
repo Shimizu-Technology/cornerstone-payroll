@@ -78,7 +78,7 @@ class CreateTimekeepingClockRulesAndCategorySwitches < ActiveRecord::Migration[8
       t.string :timezone, null: false
       t.string :capture_channel, null: false
       t.references :actor_user, null: false, foreign_key: { to_table: :users, on_delete: :restrict }, index: { name: :idx_tk_category_switches_actor }
-      t.references :employee_account_link, foreign_key: { on_delete: :restrict }, index: { name: :idx_tk_category_switches_link }
+      t.references :employee_account_link, index: { name: :idx_tk_category_switches_link }
       t.string :client_action_key, null: false
       t.string :request_fingerprint, null: false
       t.text :reason
@@ -109,6 +109,11 @@ class CreateTimekeepingClockRulesAndCategorySwitches < ActiveRecord::Migration[8
     add_foreign_key :timekeeping_work_category_switches, :timekeeping_shifts,
       column: %i[shift_id company_id clock_subject_id], primary_key: %i[id company_id clock_subject_id],
       name: :fk_tk_category_switches_shift, on_delete: :restrict
+    # Composite so the link must belong to this employee and company and to the
+    # acting user. MATCH SIMPLE lets a manual recovery leave the link NULL.
+    add_foreign_key :timekeeping_work_category_switches, :employee_account_links,
+      column: %i[employee_account_link_id employee_id company_id actor_user_id], primary_key: %i[id employee_id company_id user_id],
+      name: :fk_tk_category_switches_employee_account_link, on_delete: :restrict
     add_foreign_key :timekeeping_work_category_switches, :timekeeping_work_categories,
       column: %i[from_work_category_id company_id], primary_key: %i[id company_id],
       name: :fk_tk_category_switches_from_category, on_delete: :restrict

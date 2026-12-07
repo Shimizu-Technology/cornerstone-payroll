@@ -1305,8 +1305,8 @@ describe('TimekeepingShiftReview', () => {
         },
         hours_alert: {
           work_date: '2026-12-05', workweek_started_on: '2026-11-29', workweek_ends_on: '2026-12-05', triggered: true,
-          daily: { threshold_minutes: 480, worked_seconds: 30_600, exceeded: true },
-          weekly: { threshold_minutes: 2400, worked_seconds: 100_000, exceeded: false },
+          daily: { threshold_minutes: 480, worked_seconds: 30_600, exceeded: true, scope: 'review_group_scoped' },
+          weekly: { threshold_minutes: 2400, worked_seconds: 100_000, exceeded: false, scope: 'complete' },
         },
         work_category: {
           current_work_category: { id: '2', name: 'Prep' },
@@ -1330,6 +1330,7 @@ describe('TimekeepingShiftReview', () => {
       expect(screen.getByText('Switched work')).toBeTruthy();
       expect(screen.getByText(/Day \(2026-12-05\): 8\.50 h of 8\.00 h alert — passed/)).toBeTruthy();
       expect(screen.getByText(/doesn't change pay, overtime or the decision/)).toBeTruthy();
+      expect(screen.getByText(/Hours shown count only the review groups you are assigned to/)).toBeTruthy();
       expect(screen.getByText('Work categories')).toBeTruthy();
       expect(screen.getAllByText('4.00 h')).toHaveLength(2);
       expect(screen.getByText(/Rita Reviewer recorded the switch to Prep: Moved to prep/)).toBeTruthy();

@@ -405,7 +405,10 @@ module Timekeeping
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
       period_locks = locks_for_shifts(company.id, page_candidates)
-      hours_alerts = Timekeeping::HoursAlerts.for_shifts(company: company, shifts: page_candidates, now: now)
+      hours_alerts = Timekeeping::HoursAlerts.for_shifts(
+        company: company, shifts: page_candidates, now: now,
+        assigned_group_ids: assigned_group_ids, historical_assignments_by_subject: historical_assignments_by_subject
+      )
 
       serialized = page_candidates.map do |shift|
         shift_window = effective_policy_window_for(shift, now: now)
@@ -553,7 +556,10 @@ module Timekeeping
           now: now,
           period_locks: locks_for_shifts(company.id, [ shift ]),
           include_history: true,
-          hours_alert: Timekeeping::HoursAlerts.for_shifts(company: company, shifts: [ shift ], now: now)[shift.id]
+          hours_alert: hours_alert_for(
+            company: company, shift: shift, now: now,
+            assigned_group_ids: assigned_group_ids, historical_assignments_by_subject: historical_assignments_by_subject
+          )
         ),
         "can_correct_locked_time" => Timekeeping::PeriodLocks.can_override?(user: actor, company: company)
       }
@@ -1407,15 +1413,15 @@ module Timekeeping
       lock && Timekeeping::PeriodLocks.serialize_brief(lock)
     end
 
-    def serialize_auto_closure(shift, corrections = shift.corrections.to_a, decisions = shift.review_decisions.to_a)
+    def serialize_auto_closure(shift, corrections = shift.corrections.to_a, current_review_status: nil)
       closure = shift.auto_closure
       return nil unless closure
 
       # The reviewed outcome sits beside the system's close, which never
       # changes: the latest correction a reviewer recorded after it and the
-      # latest decision.
+      # shift's current review status (a correction supersedes an earlier
+      # decision).
       correction = corrections.select { |row| row.recorded_at >= closure.created_at }.max_by { |row| [ row.revision_number, row.id ] }
-      decision = decisions.max_by { |row| [ row.decision_number, row.id ] }
 
       {
         "id" => closure.id.to_s,
@@ -1436,7 +1442,7 @@ module Timekeeping
           "corrected_worked_seconds" => correction&.corrected_worked_seconds,
           "corrected_by" => correction && actor_label(correction.actor_user),
           "corrected_at" => correction && self.class.format_precise_iso8601(correction.recorded_at, shift.timezone),
-          "review_status" => decision&.review_status || "pending"
+          "review_status" => current_review_status || "pending"
         }
       }
     end
@@ -1923,7 +1929,11 @@ module Timekeeping
         review_groups_by_id: review_groups_by_id,
         self_employee_ids: self_employee_ids,
         supervisor_view: actor.time_supervisor?,
-        now: now
+        now: now,
+        hours_alert: hours_alert_for(
+          company: company, shift: shift, now: now,
+          assigned_group_ids: assigned_group_ids, historical_assignments_by_subject: historical_assignments_by_subject
+        )
       )
 
       {
@@ -1961,9 +1971,21 @@ module Timekeeping
           review_groups_by_id: review_groups_by_id,
           self_employee_ids: self_employee_ids,
           supervisor_view: actor.time_supervisor?,
-          now: now
+          now: now,
+          hours_alert: hours_alert_for(
+            company: company, shift: shift, now: now,
+            assigned_group_ids: assigned_group_ids, historical_assignments_by_subject: historical_assignments_by_subject
+          )
         )
       }
+    end
+
+    # The shift's hours alert, with hours limited to the reviewer's groups.
+    def hours_alert_for(company:, shift:, now:, assigned_group_ids:, historical_assignments_by_subject:)
+      Timekeeping::HoursAlerts.for_shifts(
+        company: company, shifts: [ shift ], now: now,
+        assigned_group_ids: assigned_group_ids, historical_assignments_by_subject: historical_assignments_by_subject
+      )[shift.id]
     end
 
     def serialize_shift_review(
@@ -2249,7 +2271,7 @@ module Timekeeping
         "corrections" => corrections.map { |c| serialize_correction(c) },
         "long_break_corrections" => long_break_correction_sources(breaks: breaks, exceptions: exceptions),
         "decisions" => decisions.map { |d| serialize_decision(d, supervisor_view: supervisor_view) },
-        "auto_closure" => serialize_auto_closure(shift, corrections, decisions),
+        "auto_closure" => serialize_auto_closure(shift, corrections, current_review_status: current_review_status),
         "hours_alert" => hours_alert,
         "work_category" => Timekeeping::CategorySwitches.payload(shift, now: now),
         "stuck" => shift.active? && shift.clocked_in_at <= now - Timekeeping::StuckShifts::THRESHOLD,

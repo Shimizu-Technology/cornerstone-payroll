@@ -354,7 +354,7 @@ module Timekeeping
         existing = TimekeepingWorkCategorySwitch.find_by(company_id: locked_company.id, clock_subject_id: subject.id, client_action_key: key)
         if existing
           unless existing.capture_channel == "phone" && ActiveSupport::SecurityUtils.secure_compare(existing.request_fingerprint, fingerprint)
-            raise ConflictError.new("action_key_conflict", "This action key was already used for a different action.")
+            raise ConflictError.new("clock_action_key_reused", "This action key was already used for another clock action.")
           end
 
           next Result.new(status_code: 201, payload: switch_payload(existing.shift, existing), replayed: true)

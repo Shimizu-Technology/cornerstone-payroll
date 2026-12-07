@@ -268,6 +268,8 @@ function conflictMessage(error: EmployeeApiError): string {
       return 'Your shift has already ended, so the clock cannot start a new one. Ask your manager to record any time you worked after it.';
     case 'schedule_required':
       return 'You have no shift scheduled today, and this company needs one to clock in. Ask your manager to clock you in if you need to work.';
+    case 'period_locked':
+      return 'That pay period is locked, so the change could not be saved. Ask your manager for help.';
     case 'on_break':
       return 'End your break before switching work category.';
     case 'segment_too_short':

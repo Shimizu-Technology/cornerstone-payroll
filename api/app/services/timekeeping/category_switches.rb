@@ -56,7 +56,9 @@ module Timekeeping
       end
 
       work_date = PayrollBusinessClock.date_for(at)
-      Timekeeping::PeriodLocks.assert_unlocked!(company_id: company.id, from: work_date, to: work_date, error_class: errors::ConflictError)
+      # An overnight shift counts on the date it started as well.
+      from, to = [ shift.clock_in_work_date, work_date ].minmax
+      Timekeeping::PeriodLocks.assert_unlocked!(company_id: company.id, from: from, to: to, error_class: errors::ConflictError)
 
       row = TimekeepingWorkCategorySwitch.create!(
         company: company,

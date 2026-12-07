@@ -143,6 +143,7 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
     let current: [string, string] = ['1', 'Kitchen'];
     const switchBodies: Record<string, unknown>[] = [];
     let refuseNext = false;
+    let periodLocked = false;
     vi.stubGlobal('fetch', respond({
       ...baseRoutes,
       'GET /employee/clock': () => Response.json({
@@ -153,6 +154,9 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
       }),
       'POST /employee/clock/category_switches': ({ body }) => {
         switchBodies.push(body ?? {});
+        if (periodLocked) {
+          return Response.json({ code: 'period_locked', error: 'Locked' }, { status: 409 });
+        }
         if (refuseNext) {
           return Response.json({ code: 'segment_too_short', error: 'Too soon' }, { status: 422 });
         }
@@ -190,5 +194,10 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
     expect(await within(clockCard).findByText(/less than a minute after your last change/)).toBeTruthy();
     expect(switchBodies[1]).toMatchObject({ work_category_id: '1' });
     expect(switchBodies[1].action_key).not.toBe(switchBodies[0].action_key);
+
+    refuseNext = false;
+    periodLocked = true;
+    await userEvent.click(within(clockCard).getByRole('button', { name: 'Switch work' }));
+    expect(await within(clockCard).findByText(/pay period is locked/)).toBeTruthy();
   });
 });

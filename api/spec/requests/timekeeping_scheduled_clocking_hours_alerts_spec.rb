@@ -251,6 +251,24 @@ RSpec.describe "Scheduled clocking rules, category switches and hours alerts", t
       end.to raise_error(ActiveRecord::StatementInvalid, /retained/)
     end
 
+    it "saves nothing, and keeps no empty row, when a company that never saved rules saves the defaults" do
+      get "/api/v1/admin/timekeeping_clock_rules", headers: headers_for(org_admin)
+      expect(response.parsed_body["lock_version"]).to eq(0)
+
+      put "/api/v1/admin/timekeeping_clock_rules",
+        params: { early_clock_in_minutes: nil, schedule_required: false, daily_alert_minutes: nil, weekly_alert_minutes: nil,
+                  expected_lock_version: 0 }.to_json,
+        headers: headers_for(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("saved" => false, "lock_version" => 0, "schedule_required" => false)
+      expect(TimekeepingClockRule.unscoped.where(company_id: company.id).count).to eq(0)
+      expect(TenantScope.with_company(company.id) { AuditLog.where(company_id: company.id, action: "timekeeping_clock_rules#update").count }).to eq(0)
+
+      # A real change still creates the row.
+      expect(save_rules!(schedule_required: true)).to include("saved" => true, "lock_version" => 1)
+      expect(TimekeepingClockRule.unscoped.where(company_id: company.id).count).to eq(1)
+    end
+
     it "is unavailable to supervisors, other roles and every company without Phone clock" do
       get "/api/v1/admin/timekeeping_clock_rules", headers: headers_for(org_admin, target_company: home_company)
       expect(response).to have_http_status(:not_found)
@@ -304,6 +322,27 @@ RSpec.describe "Scheduled clocking rules, category switches and hours alerts", t
       end
       attendance = TenantScope.with_company(company.id) { TimekeepingShiftAttendance.where(company_id: company.id).sole }
       expect(attendance).to have_attributes(attendance_status: "early", early_clock_in_minutes: 15, unscheduled_review_required: false)
+    end
+
+    it "shows the company early window on the worker's own schedule" do
+      setup_team!
+      at(6, 7, 5) { schedule!(employee_a, "2026-12-07", 540, 1020, early: 5) }
+
+      at(6, 7, 10) do
+        get "/api/v1/employee/schedule", headers: worker_headers(worker_a, link_a)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body["upcoming_shifts"].sole).to include("early_clock_in_minutes" => 5, "earliest_clock_in_at" => "2026-12-07T08:55:00+10:00")
+      end
+
+      at(6, 7, 15) { save_rules!(early_clock_in_minutes: 20) }
+
+      at(6, 7, 20) do
+        get "/api/v1/employee/schedule", headers: worker_headers(worker_a, link_a)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body["upcoming_shifts"].sole).to include("early_clock_in_minutes" => 20, "earliest_clock_in_at" => "2026-12-07T08:40:00+10:00")
+        week_shifts = response.parsed_body.dig("my_schedule", "days").flat_map { |day| day["shifts"] }
+        expect(week_shifts.sole).to include("early_clock_in_minutes" => 20)
+      end
     end
 
     it "refuses an unscheduled clock-in when a schedule is required, except Flexible hours, and lets a reviewer clock the worker in" do
@@ -389,7 +428,7 @@ RSpec.describe "Scheduled clocking rules, category switches and hours alerts", t
 
         switch_category(worker_a, link_a, "p302-switch-1", ids[:kitchen])
         expect(response).to have_http_status(:conflict)
-        expect(response.parsed_body["code"]).to eq("action_key_conflict")
+        expect(response.parsed_body["code"]).to eq("clock_action_key_reused")
       end
 
       at(7, 10, 30) do
@@ -451,6 +490,26 @@ RSpec.describe "Scheduled clocking rules, category switches and hours alerts", t
       end.to raise_error(ActiveRecord::StatementInvalid, /append-only/)
       audit = TenantScope.with_company(company.id) { AuditLog.where(company_id: company.id, action: "timekeeping_shift#switch_work_category").sole }
       expect(audit.metadata).to include("shift_id" => shift.id, "capture_channel" => "phone")
+    end
+
+    it "refuses a switch after midnight when the date the overnight shift started is period locked" do
+      ids = setup_team!
+      at(7, 22, 0) do
+        clock_in(worker_a, link_a, "p302-night-in", ids)
+        expect(response).to have_http_status(:created), response.body
+      end
+
+      TenantScope.with_company(company.id) do
+        TimekeepingPeriodLock.create!(company: company, starts_on: Date.new(2026, 12, 7), ends_on: Date.new(2026, 12, 7), status: "locked",
+          lock_reason: "Reviewed", locked_by_user: org_admin, locked_at: Time.current, action_key: "p302-lock-dec-7", request_fingerprint: "d" * 64)
+      end
+
+      at(8, 1, 0) do
+        switch_category(worker_a, link_a, "p302-night-switch", ids[:prep])
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("period_locked")
+        expect(TenantScope.with_company(company.id) { TimekeepingWorkCategorySwitch.where(company_id: company.id).count }).to eq(0)
+      end
     end
 
     it "lets a reviewer in the worker's group record a missed switch with a reason, never as Sign in as or for an outside group" do
@@ -579,6 +638,138 @@ RSpec.describe "Scheduled clocking rules, category switches and hours alerts", t
     end
   end
 
+  describe "hours alerts across review groups and corrections" do
+    def reassign_worker!(employee, group_id, ids)
+      put "/api/v1/admin/timekeeping_assignments/workers/#{employee.id}",
+        params: { review_group_id: group_id, site_ids: [ ids[:site] ], primary_site_id: ids[:site],
+                  work_category_ids: [ ids[:kitchen], ids[:prep] ], flexible_hours: false }.to_json,
+        headers: headers_for(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "judges the alert on all of a worker's time but shows a restricted reviewer only their own groups' hours, on reads and writes" do
+      ids = setup_team!
+      at(6, 7, 30) { save_rules!(daily_alert_minutes: 480, weekly_alert_minutes: 2400) }
+
+      north_id = south_id = nil
+      at(7, 8, 0) do
+        clock_in(worker_a, link_a, "p302-north-in", ids)
+        north_id = response.parsed_body.dig("shift", "id")
+      end
+      at(7, 12, 0) do
+        clock_out(worker_a, link_a, "p302-north-out")
+        reassign_worker!(employee_a, ids[:south], ids)
+      end
+      at(7, 13, 0) do
+        clock_in(worker_a, link_a, "p302-south-in", ids)
+        south_id = response.parsed_body.dig("shift", "id")
+      end
+      at(7, 18, 0) { clock_out(worker_a, link_a, "p302-south-out") }
+
+      at(7, 19, 0) do
+        # Group North's supervisor: the alert fired (4 h + 5 h passes 8 h), but only North's 4 h is shown.
+        get "/api/v1/supervisor/timekeeping_reviews", headers: headers_for(supervisor)
+        expect(response).to have_http_status(:ok), response.body
+        row = response.parsed_body["shifts"].sole
+        expect(row["id"].to_s).to eq(north_id.to_s)
+        expect(row["hours_alert"]).to include("triggered" => true)
+        expect(row.dig("hours_alert", "daily")).to eq(
+          "threshold_minutes" => 480, "worked_seconds" => 14_400, "exceeded" => true, "scope" => "review_group_scoped"
+        )
+        expect(row.dig("hours_alert", "weekly")).to eq(
+          "threshold_minutes" => 2400, "worked_seconds" => 14_400, "exceeded" => false, "scope" => "review_group_scoped"
+        )
+        expect(response.parsed_body.dig("summary", "hours_alert_count")).to eq(1)
+        expect(response.body).not_to include("32400")
+
+        detail = review_detail(north_id, user: supervisor, base: "supervisor")
+        expect(detail.dig("hours_alert", "daily")).to include("worked_seconds" => 14_400, "exceeded" => true, "scope" => "review_group_scoped")
+        expect(detail.dig("hours_alert", "weekly", "worked_seconds")).to eq(14_400)
+
+        # A reviewer of both groups sees the whole day.
+        get "/api/v1/admin/timekeeping_reviews", headers: headers_for(reviewer)
+        expect(response).to have_http_status(:ok), response.body
+        rows = response.parsed_body["shifts"].index_by { |shift| shift["id"].to_s }
+        expect(rows.keys).to contain_exactly(north_id.to_s, south_id.to_s)
+        expect(rows[north_id.to_s]["hours_alert"]["daily"]).to include("worked_seconds" => 32_400, "exceeded" => true, "scope" => "complete")
+
+        # A decision's response carries the same group-scoped alert.
+        post "/api/v1/supervisor/timekeeping_reviews/shifts/#{north_id}/decisions",
+          params: { action_key: "p302-north-approve", review_status: "approved", reason: "Hours look right", expected_correction_revision: 0,
+                    expected_decision_number: 0,
+                    expected_revision_token: detail.dig("source_revision", "revision_token") }.to_json,
+          headers: headers_for(supervisor)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("shift", "hours_alert", "daily")).to include("worked_seconds" => 14_400, "exceeded" => true, "scope" => "review_group_scoped")
+        expect(response.parsed_body.dig("shift", "hours_alert", "weekly", "worked_seconds")).to eq(14_400)
+        expect(response.body).not_to include("32400")
+
+        # So does a correction's, from the corrected time (3.5 h here, 5 h outside the group).
+        detail = review_detail(north_id, user: supervisor, base: "supervisor")
+        post "/api/v1/supervisor/timekeeping_reviews/shifts/#{north_id}/corrections",
+          params: { action_key: "p302-north-correct", corrected_clocked_in_at: "2026-12-07T08:00:00+10:00",
+                    corrected_clocked_out_at: "2026-12-07T11:30:00+10:00", reason: "Left at 11:30 per the gate log",
+                    expected_correction_revision: 0, expected_decision_number: 1,
+                    expected_revision_token: detail.dig("source_revision", "revision_token") }.to_json,
+          headers: headers_for(supervisor)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("shift", "hours_alert", "daily")).to include("worked_seconds" => 12_600, "exceeded" => true, "scope" => "review_group_scoped")
+        expect(response.parsed_body.dig("shift", "hours_alert", "weekly", "worked_seconds")).to eq(12_600)
+      end
+    end
+
+    it "counts a denied shift again once a later correction supersedes the denial, and keeps an unrevised denial out" do
+      ids = setup_team!
+      at(6, 7, 30) { save_rules!(weekly_alert_minutes: 360) }
+
+      monday_id = tuesday_id = nil
+      at(7, 8, 0) do
+        clock_in(worker_a, link_a, "p302-mon-in", ids)
+        monday_id = response.parsed_body.dig("shift", "id")
+      end
+      at(7, 12, 30) { clock_out(worker_a, link_a, "p302-mon-out") }
+      at(8, 8, 0) do
+        clock_in(worker_a, link_a, "p302-tue-in", ids)
+        tuesday_id = response.parsed_body.dig("shift", "id")
+      end
+      at(8, 10, 0) { clock_out(worker_a, link_a, "p302-tue-out") }
+
+      at(8, 11, 0) do
+        # 4.5 h + 2 h passes the 6 h weekly alert.
+        get "/api/v1/employee/clock", headers: worker_headers(worker_a, link_a)
+        expect(response.parsed_body.dig("hours_alerts", "weekly")).to include("worked_seconds" => 6.5 * 3600, "exceeded" => true)
+
+        token = review_detail(tuesday_id).dig("source_revision", "revision_token")
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{tuesday_id}/decisions",
+          params: { action_key: "p302-deny-tue", review_status: "denied", reason: "Not worked", expected_correction_revision: 0,
+                    expected_decision_number: 0, expected_revision_token: token }.to_json,
+          headers: headers_for(reviewer)
+        expect(response).to have_http_status(:created), response.body
+
+        # The denial stands: the worker and the reviewer's rows leave Tuesday out.
+        get "/api/v1/employee/clock", headers: worker_headers(worker_a, link_a)
+        expect(response.parsed_body.dig("hours_alerts", "weekly")).to include("worked_seconds" => 4.5 * 3600, "exceeded" => false)
+        expect(review_detail(monday_id).dig("hours_alert", "weekly")).to include("worked_seconds" => 4.5 * 3600, "exceeded" => false)
+
+        # A correction supersedes the denial and sends the shift back to pending.
+        detail = review_detail(tuesday_id)
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{tuesday_id}/corrections",
+          params: { action_key: "p302-correct-tue", corrected_clocked_in_at: "2026-12-08T08:00:00+10:00",
+                    corrected_clocked_out_at: "2026-12-08T10:30:00+10:00", reason: "Worked after all",
+                    expected_correction_revision: 0, expected_decision_number: 1,
+                    expected_revision_token: detail.dig("source_revision", "revision_token") }.to_json,
+          headers: headers_for(reviewer)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("shift", "current_review_status")).to eq("pending")
+        expect(response.parsed_body.dig("shift", "hours_alert", "weekly")).to include("worked_seconds" => 7 * 3600, "exceeded" => true)
+
+        get "/api/v1/employee/clock", headers: worker_headers(worker_a, link_a)
+        expect(response.parsed_body.dig("hours_alerts", "weekly")).to include("worked_seconds" => 7 * 3600, "exceeded" => true)
+        expect(review_detail(monday_id).dig("hours_alert", "weekly")).to include("worked_seconds" => 7 * 3600, "exceeded" => true)
+      end
+    end
+  end
+
   describe "12-hour open shift closed into review" do
     it "keeps the system close and the original clock-in beside a supervisor's correction, refusing self-review and Sign in as" do
       ids = setup_team!
@@ -648,6 +839,42 @@ RSpec.describe "Scheduled clocking rules, category switches and hours alerts", t
         expect do
           ApplicationRecord.transaction(requires_new: true) { correction.update_columns(reason: "edited") }
         end.to raise_error(ActiveRecord::StatementInvalid)
+      end
+    end
+
+    it "returns the auto-closed shift's reviewed outcome to pending once a correction follows a send back" do
+      ids = setup_team!
+      shift_id = nil
+      at(7, 6, 0) do
+        clock_in(worker_a, link_a, "p302-sendback-in", ids)
+        shift_id = response.parsed_body.dig("shift", "id")
+      end
+      at(7, 18, 30) { expect(Timekeeping::StuckShifts.new.sweep!).to eq(1) }
+
+      at(7, 19, 0) do
+        detail = review_detail(shift_id, user: supervisor, base: "supervisor")
+        post "/api/v1/supervisor/timekeeping_reviews/shifts/#{shift_id}/decisions",
+          params: { action_key: "p302-send-back", review_status: "needs_correction", reason: "Check the gate log", expected_correction_revision: 0,
+                    expected_decision_number: 0, expected_revision_token: detail.dig("source_revision", "revision_token") }.to_json,
+          headers: headers_for(supervisor)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("shift", "auto_closure", "review_outcome", "review_status")).to eq("needs_correction")
+
+        detail = review_detail(shift_id, user: supervisor, base: "supervisor")
+        expect(detail.dig("auto_closure", "review_outcome", "review_status")).to eq("needs_correction")
+        post "/api/v1/supervisor/timekeeping_reviews/shifts/#{shift_id}/corrections",
+          params: { action_key: "p302-after-send-back", corrected_clocked_in_at: "2026-12-07T06:00:00+10:00",
+                    corrected_clocked_out_at: "2026-12-07T14:00:00+10:00", reason: "Left at 2 PM per the gate log",
+                    expected_correction_revision: 0, expected_decision_number: 1,
+                    expected_revision_token: detail.dig("source_revision", "revision_token") }.to_json,
+          headers: headers_for(supervisor)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("shift", "current_review_status")).to eq("pending")
+        expect(response.parsed_body.dig("shift", "auto_closure", "review_outcome")).to include("corrected" => true, "review_status" => "pending")
+
+        detail = review_detail(shift_id, user: supervisor, base: "supervisor")
+        expect(detail["current_review_status"]).to eq("pending")
+        expect(detail.dig("auto_closure", "review_outcome", "review_status")).to eq("pending")
       end
     end
   end

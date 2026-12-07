@@ -180,6 +180,8 @@ export interface TimekeepingHoursAlertThreshold {
   threshold_minutes: number;
   worked_seconds: number;
   exceeded: boolean;
+  /** `review_group_scoped`: the hours count only the review groups you are assigned to; whether it passed counts all of the worker's time. */
+  scope?: 'complete' | 'review_group_scoped';
 }
 
 /** The worker's day and workweek against the company's hours alerts; hours only, never pay. */

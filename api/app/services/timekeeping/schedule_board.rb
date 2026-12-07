@@ -288,6 +288,7 @@ module Timekeeping
     # worker's clock subject is read.
     def worker_shifts_payload(company:, employee:, week_start: nil)
       week = resolve_week(company, week_start)
+      rules = Timekeeping::ClockRules.for(company)
       subject = TimekeepingClockSubject.find_by(company_id: company.id, subject_kind: "employee", employee_id: employee.id)
       now = Time.current
       today = PayrollBusinessClock.today
@@ -317,11 +318,11 @@ module Timekeeping
           days: week[:days].map do |day|
             {
               date: day.iso8601,
-              shifts: week_rows.select { |row| row.work_date == day }.map { |row| serialize_worker_shift(row, attendance_by_scheduled[row.id], now) }
+              shifts: week_rows.select { |row| row.work_date == day }.map { |row| serialize_worker_shift(row, attendance_by_scheduled[row.id], now, rules) }
             }
           end
         },
-        upcoming_shifts: upcoming_rows.map { |row| serialize_worker_shift(row, attendance_by_scheduled[row.id], now) }
+        upcoming_shifts: upcoming_rows.map { |row| serialize_worker_shift(row, attendance_by_scheduled[row.id], now, rules) }
       }
     end
 
@@ -544,7 +545,7 @@ module Timekeeping
       }
     end
 
-    def serialize_worker_shift(row, attendance, now)
+    def serialize_worker_shift(row, attendance, now, rules)
       state = if attendance
         "worked"
       elsif row.ends_at <= now
@@ -555,7 +556,7 @@ module Timekeeping
         "upcoming"
       end
 
-      Timekeeping::Attendance.serialize_scheduled_shift(row).merge(
+      Timekeeping::Attendance.serialize_scheduled_shift(row, rules).merge(
         "state" => state,
         "attendance_status" => attendance&.attendance_status
       )

@@ -9245,7 +9245,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_060000) do
   add_foreign_key "timekeeping_work_categories", "users", column: "archived_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_work_categories", "users", column: "created_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_work_category_switches", "companies", on_delete: :restrict
-  add_foreign_key "timekeeping_work_category_switches", "employee_account_links", on_delete: :restrict
+  add_foreign_key "timekeeping_work_category_switches", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id", "actor_user_id"], primary_key: ["id", "employee_id", "company_id", "user_id"], name: "fk_tk_category_switches_employee_account_link", on_delete: :restrict
   add_foreign_key "timekeeping_work_category_switches", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_category_switches_subject", on_delete: :restrict
   add_foreign_key "timekeeping_work_category_switches", "timekeeping_shifts", column: ["shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_tk_category_switches_shift", on_delete: :restrict
   add_foreign_key "timekeeping_work_category_switches", "timekeeping_work_categories", column: ["from_work_category_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_category_switches_from_category", on_delete: :restrict

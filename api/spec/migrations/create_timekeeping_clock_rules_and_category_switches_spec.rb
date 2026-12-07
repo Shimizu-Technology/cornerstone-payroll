@@ -38,6 +38,18 @@ RSpec.describe CreateTimekeepingClockRulesAndCategorySwitches do
     end
   end
 
+  it "ties a switch's account link to its own employee, company and acting user, and lets a manual recovery leave it empty" do
+    ApplicationRecord.with_connection do |connection|
+      foreign_key = connection.foreign_keys(:timekeeping_work_category_switches).find { |fk| fk.name == "fk_tk_category_switches_employee_account_link" }
+      expect(foreign_key.to_table).to eq("employee_account_links")
+      expect(foreign_key.column).to eq(%w[employee_account_link_id employee_id company_id actor_user_id])
+      expect(foreign_key.primary_key).to eq(%w[id employee_id company_id user_id])
+      expect(foreign_key.on_delete).to eq(:restrict)
+      expect(connection.foreign_keys(:timekeeping_work_category_switches).map(&:to_table)).to include("employee_account_links").once
+      expect(connection.columns(:timekeeping_work_category_switches).find { |column| column.name == "employee_account_link_id" }.null).to be(true)
+    end
+  end
+
   it "refuses to roll back while a company's clock rules are retained" do
     company = demo_company_for(create(:organization), "clock-rules-rollback")
     TenantScope.with_company(company.id) { TimekeepingClockRule.create!(company: company, schedule_required: true) }

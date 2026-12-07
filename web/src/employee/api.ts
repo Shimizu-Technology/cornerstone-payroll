@@ -64,7 +64,7 @@ export type EmployeeApiErrorKind =
   | 'work_details_required' | 'invalid_service_period' | 'invalid_lines' | 'split_total_mismatch' | 'session_too_old'
   | 'session_too_short' | 'work_lines_unavailable' | 'shift_already_split' | 'shift_not_completed' | 'work_log_key_reused'
   | 'clock_in_too_early' | 'scheduled_shift_ended'
-  | 'schedule_required' | 'on_break' | 'segment_too_short' | 'same_work_category' | 'too_many_switches';
+  | 'schedule_required' | 'on_break' | 'segment_too_short' | 'same_work_category' | 'too_many_switches' | 'period_locked';
 
 /** Work line refusals whose body says which line and what it needs (p2.03). */
 const WORK_LINE_DETAIL_CODES = new Set(['work_details_required', 'invalid_service_period', 'invalid_minutes', 'invalid_description',
@@ -272,6 +272,7 @@ export function errorForStatus(
     || code === 'scheduled_shift_ended'
     || code === 'schedule_required'
     || code === 'on_break'
+    || code === 'period_locked'
   )) {
     return new EmployeeApiError(code, status, null, code === 'work_choice_merged' ? replacementName(body) : null,
       WORK_LINE_DETAIL_CODES.has(code) ? record(body) : null);
