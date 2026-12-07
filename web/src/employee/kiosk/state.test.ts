@@ -195,7 +195,52 @@ describe('kioskReducer', () => {
       expect(run(ready(), { type: 'STOP', reason }).state).toMatchObject({ kind: 'stop', reason });
     }
     const setup = run(ready(), { type: 'STOP', reason: 'revoked' }, { type: 'OPEN_SETUP' });
-    expect(setup.state).toEqual({ kind: 'setup', fromStop: 'revoked', busy: false });
+    expect(setup.state).toEqual({ kind: 'setup', fromStop: 'revoked', busy: false, error: null });
+  });
+
+  describe('setup and Time clock ready (4.17, 4.18)', () => {
+    const setup = () => run(initialModel(), { type: 'NO_DEVICE' });
+
+    it('submits once, shows the error on failure, and clears it on the next edit', () => {
+      const busy = run(setup(), { type: 'SETUP_SUBMIT' });
+      expect(busy.state).toEqual({ kind: 'setup', fromStop: null, busy: true, error: null });
+      expect(run(busy, { type: 'SETUP_SUBMIT' })).toBe(busy);
+      const failed = run(busy, { type: 'SETUP_FAILED', error: 'codeExpired' });
+      expect(failed.state).toMatchObject({ busy: false, error: 'codeExpired' });
+      expect(failed.screenSeq).toBe(busy.screenSeq);
+      expect(run(failed, { type: 'SETUP_EDIT' }).state).toMatchObject({ error: null });
+      expect(run(setup(), { type: 'SETUP_EDIT' })).toEqual(setup());
+    });
+
+    it('Back returns to the stop screen it came from, but not while pairing', () => {
+      const fromStop = run(ready(), { type: 'STOP', reason: 'expired' }, { type: 'OPEN_SETUP' });
+      expect(run(fromStop, { type: 'SETUP_BACK', now: 0 }).state).toMatchObject({ kind: 'stop', reason: 'expired' });
+      const busy = run(fromStop, { type: 'SETUP_SUBMIT' });
+      expect(run(busy, { type: 'SETUP_BACK', now: 0 })).toBe(busy);
+      expect(run(setup(), { type: 'SETUP_BACK', now: 0 }).state.kind).toBe('setup');
+    });
+
+    it('a pairing shows ready once, then Start opens idle on its own blocks', () => {
+      const paired = run(setup(), { type: 'SETUP_SUBMIT' }, { type: 'PAIRED', snapshot: pinOnly, now: 1_000 });
+      expect(paired.state).toMatchObject({ kind: 'setupReady', device, pairedAt: 1_000 });
+      expect(paired.config).toMatchObject({ device, identification: pinOnly.identification, phoneClockAllowed: true });
+      expect(paired.config.serverClock).toEqual({ serverMs: Date.parse(pinOnly.server_now!), atMono: 1_000 });
+      const started = run(paired, { type: 'START_CLOCK' });
+      expect(idle(started).entry.step).toBe('pin');
+      expect(started.screenSeq).toBe(paired.screenSeq + 1);
+      expect(run(started, { type: 'START_CLOCK' })).toBe(started);
+    });
+
+    it("Start honours pair's lock: a delay waits from the pairing, a pause opens the stop screen", () => {
+      const delayed = run(setup(), { type: 'PAIRED', snapshot: { ...pinOnly, lock: { state: 'delay', retry_after_seconds: 15 } }, now: 1_000 }, { type: 'START_CLOCK' });
+      expect(idle(delayed).wait).toBe(16_000);
+      const paused = run(setup(), {
+        type: 'PAIRED',
+        snapshot: { ...pinOnly, lock: { state: 'paused', scope: 'device', paused_until: null, retry_after_seconds: null, requires_manager: true } },
+        now: 1_000,
+      }, { type: 'START_CLOCK' });
+      expect(paused.state).toMatchObject({ kind: 'stop', reason: 'paused', requiresManager: true });
+    });
   });
 
   describe('countdown (ready for W2)', () => {
@@ -269,5 +314,14 @@ describe('kioskReducer', () => {
     expect(closed.state).toMatchObject({ kind: 'stop', reason: 'siteClosed' });
     const recovered = run(closed, { type: 'STATUS_OK', snapshot: pinOnly, now: 5_000 });
     expect(recovered.state.kind).toBe('idle');
+  });
+
+  it('resets wrongInRow when re-pairing a tablet', () => {
+    let m = ready();
+    m = run(digits(m, '135792'), { type: 'CONTINUE', now: 10_000 }, { type: 'SIGN_IN_FAILED', failure: { kind: 'wrong' }, now: 10_500 });
+    m = run(digits(m, '135792', 20_000), { type: 'CONTINUE', now: 30_000 }, { type: 'SIGN_IN_FAILED', failure: { kind: 'wrong' }, now: 30_500 });
+    expect(m.wrongInRow).toBe(2);
+    const rePaired = run(m, { type: 'STOP', reason: 'revoked' }, { type: 'OPEN_SETUP' }, { type: 'PAIRED', snapshot: pinOnly, now: 40_000 });
+    expect(rePaired.wrongInRow).toBe(0);
   });
 });

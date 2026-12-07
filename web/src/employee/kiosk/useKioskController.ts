@@ -11,9 +11,11 @@ import {
   generateKioskActionKey,
   isSessionInvalidCode,
   kioskApi,
+  KioskNetworkError,
+  type KioskPairResponse,
   type KioskSessionResponse,
 } from '../kiosk-api';
-import { classifyKioskError, mapErrorCode, signInFailureFrom, stopReasonForCode } from './errors';
+import { classifyKioskError, mapErrorCode, setupErrorFrom, signInFailureFrom, stopReasonForCode } from './errors';
 import {
   entryReady,
   initialModel,
@@ -22,6 +24,7 @@ import {
   SLOW_NOTE_MS,
   stillKeyFor,
   type ActionKind,
+  type DeviceSnapshot,
   type IdleMessage,
   type KioskEvent,
   type KioskModel,
@@ -93,6 +96,24 @@ export function buildSession(res: KioskSessionResponse, requestStartedAt: number
   };
 }
 
+/**
+ * pair returns the same identification, break_types and lock blocks as status (8.2). Today's
+ * server sends no clock with it, so paired_at (stamped by the server in that same request,
+ * ~1–2 s tolerance until the first heartbeat) stands in when server_now is omitted.
+ */
+export function pairSnapshot(res: KioskPairResponse): DeviceSnapshot {
+  return {
+    device: res.device,
+    identification: res.identification,
+    break_types: res.break_types,
+    lock: res.lock,
+    renew_by: res.renew_by,
+    phone_clock_allowed: res.phone_clock_allowed,
+    timezone: res.timezone ?? res.device.timezone,
+    server_now: res.server_now ?? res.device.paired_at ?? undefined,
+  };
+}
+
 export interface KioskController {
   model: KioskModel;
   deviceToken: string | null;
@@ -103,7 +124,12 @@ export interface KioskController {
   continueEntry: () => void;
   retryOffline: () => void;
   openSetup: () => void;
-  paired: (token: string) => void;
+  /** Setup (4.17): sends the code; success shows Time clock ready. */
+  pair: (code: string) => void;
+  setupEdit: () => void;
+  setupBack: () => void;
+  /** Time clock ready's Start: idle on pair's own blocks, with no /status call (4.18). */
+  startClock: () => void;
   exit: () => void;
   notMe: () => void;
   done: () => void;
@@ -222,12 +248,32 @@ export function useKioskController({
     return () => { bootSeqRef.current += 1; };
   }, [boot, initialToken]);
 
-  const paired = useCallback((token: string) => {
-    persistToken(token);
-    tokenRef.current = token;
-    setDeviceToken(token);
-    boot(token);
-  }, [boot, persistToken]);
+  // ----- Setup (4.17, 4.18) -----
+  const pair = useCallback(async (code: string) => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'setup' || s.busy) return;
+    send({ type: 'SETUP_SUBMIT' });
+    try {
+      const res = await kioskApi.pair(code);
+      if (typeof res?.device_token !== 'string' || res.device_token.length === 0 || !res.device || typeof res.device !== 'object') {
+        throw new KioskNetworkError('Invalid pairing response from server', false);
+      }
+      const snapshot = pairSnapshot(res);
+      // Persist only after validating the response shape, so a captive-portal 200 never wipes a stored token.
+      persistToken(res.device_token);
+      tokenRef.current = res.device_token;
+      setDeviceToken(res.device_token);
+      bootSeqRef.current += 1;
+      heartbeatFailuresRef.current = 0;
+      send({ type: 'PAIRED', snapshot, now: monotonicNow() });
+    } catch (err) {
+      send({ type: 'SETUP_FAILED', error: setupErrorFrom(err) });
+    }
+  }, [persistToken, send]);
+
+  const setupEdit = useCallback(() => send({ type: 'SETUP_EDIT' }), [send]);
+  const setupBack = useCallback(() => send({ type: 'SETUP_BACK', now: monotonicNow() }), [send]);
+  const startClock = useCallback(() => send({ type: 'START_CLOCK' }), [send]);
 
   // ----- Status: heartbeat, offline retries, paused re-checks -----
   /** One status call. `onRetryable` decides what a network failure means for the caller. */
@@ -491,7 +537,10 @@ export function useKioskController({
     continueEntry,
     retryOffline,
     openSetup,
-    paired,
+    pair: (code) => { void pair(code); },
+    setupEdit,
+    setupBack,
+    startClock,
     exit,
     notMe,
     done,

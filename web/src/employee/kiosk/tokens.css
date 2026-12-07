@@ -247,6 +247,64 @@
 .k-d-body { padding: 0 16px 14px; color: var(--k-ink-2); display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
 .k-d-body p { margin: 0; }
 
+/* ===== Manager screens: Setup (4.17) and Time clock ready (4.18) =====
+   Both scroll (.k-scroll), so the system keyboard or open rows never clip a button (5, "Scrolling"). */
+.k-mgr { gap: 24px; }
+.k-mgr-info, .k-mgr-act { flex: none; display: flex; flex-direction: column; min-width: 0; }
+.k-mgr-act { gap: 12px; }
+@media (min-width: 900px) and (orientation: landscape) {
+  .k-mgr { display: grid; grid-template-columns: 44fr 56fr; gap: 40px; align-items: center; }
+  .k-mgr-act { width: 100%; max-width: 640px; justify-self: end; }
+}
+/* One column: Setup sits at the bottom on an auto margin, which collapses to 0 (never clips) once the
+   body scrolls. Keeping the error banner sticky at top keeps it visible on short phones while Connect stays put (UI-07). */
+@media (max-width: 899px), (orientation: portrait) {
+  .k-mgr-end > .k-mgr-info { margin-top: auto; }
+  .k-setup-banner { position: sticky; top: 0; z-index: 2; }
+}
+.k-mgr-h { margin: 0; font: 800 var(--k-fs-title)/1.15 var(--k-display); overflow-wrap: anywhere; }
+.k-setup-banner { margin-bottom: 16px; }
+.k-steps { margin: 16px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 12px; counter-reset: k-step; }
+.k-steps li { display: flex; gap: 14px; align-items: flex-start; font-size: var(--k-fs-body); }
+.k-steps li::before {
+  counter-increment: k-step; content: counter(k-step); flex: none; width: 36px; height: 36px; margin-top: 1px;
+  border-radius: 50%; background: var(--k-ink); color: #fff; display: grid; place-items: center; font: 800 18px/1 var(--k-display);
+}
+.k-setup-workers { margin-top: 16px; }
+.k-field-label { font: 700 var(--k-fs-body)/1.2 var(--k-display); }
+.k-mgr-act .k-hint { margin: -6px 0 0; }
+/* 10 boxes in two groups of 5 over one real input; no example code anywhere (4.17). */
+.k-codebox { position: relative; display: flex; align-items: center; gap: 6px; padding: 4px; border-radius: 14px; }
+.k-codebox:focus-within { outline: 3px solid var(--k-focus); outline-offset: 3px; }
+.k-cell {
+  flex: 1; min-width: 0; height: 64px; border: 2px solid var(--k-key-border); border-radius: 10px; background: var(--k-surface);
+  display: grid; place-items: center; font: 700 26px/1 ui-monospace, "SF Mono", Menlo, monospace;
+}
+.k-cell.k-next { border-color: var(--k-ink); border-width: 3px; }
+.k-dash { flex: none; width: 14px; height: 3px; border-radius: 2px; background: var(--k-ink-2); }
+/* 16 px or more, so iOS doesn't zoom when it gets focus. */
+.k-codebox input {
+  position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; border: 0; padding: 0;
+  font-size: 16px; color: transparent; background: transparent; cursor: text;
+}
+@media (max-width: 599px) { .k-cell { height: 52px; font-size: 20px; } .k-codebox { gap: 4px; } .k-dash { width: 8px; } }
+/* The bad-character line always holds the space of its full message (a hidden copy in the same
+   grid cell), so the message appearing or clearing never moves Connect (UI-07). */
+.k-badchar { display: grid; font-size: var(--k-fs-meta); line-height: 1.4; }
+.k-badchar > * { grid-area: 1 / 1; margin: 0; font-weight: 700; }
+.k-badchar-size { visibility: hidden; }
+.k-badchar-msg { color: var(--k-err-ink); }
+/* A fixed height that fits two lines, so "Connecting…" never resizes the button. */
+.k-connect { flex: none; height: var(--k-btn-h); min-height: var(--k-btn-h); padding-top: 6px; padding-bottom: 6px; overflow: hidden; }
+.k-setup-back { align-self: flex-start; }
+.k-ready-badge { display: inline-flex; align-items: center; gap: 10px; color: var(--k-in); }
+.k-ready-badge svg.k-i { width: 1em; height: 1em; stroke-width: 3; }
+.k-ready-site { margin: 8px 0 0; font-weight: 600; }
+.k-ready-expires { margin-top: 12px; }
+.k-section-h { margin: 0 0 4px; font: 800 var(--k-fs-btn)/1.2 var(--k-display); }
+.k-mgr-act summary { color: var(--k-ink); }
+.k-ready-start { margin-top: 8px; }
+
 /* ===== Booting ===== */
 .k-center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; text-align: center; }
 .k-center .k-spin { font-size: 40px; }

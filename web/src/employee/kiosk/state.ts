@@ -44,6 +44,8 @@ export const FALLBACK_IDENTIFICATION: KioskIdentification = {
 
 export type ActionKind = KioskActionKind;
 export type StopReason = 'offline' | 'paused' | 'expired' | 'revoked' | 'switchedOff' | 'siteClosed';
+/** Why a pairing didn't work: the red banner above the setup steps (4.17). */
+export type SetupError = 'codeExpired' | 'codeInvalid' | 'siteClosed' | 'switchedOff' | 'offline';
 export type StillKey = 'still.clocked_out' | 'still.working' | 'still.meal' | 'still.rest' | 'still.onDuty';
 
 export interface Entry {
@@ -107,8 +109,14 @@ export type WorkerView = 'actions' | 'breakType' | 'mealQuestion' | 'breakCheck'
 
 export type KioskState =
   | { kind: 'booting' }
-  | { kind: 'setup'; fromStop: StopReason | null; busy: boolean }
-  | { kind: 'setupReady'; device: KioskDeviceInfo }
+  | { kind: 'setup'; fromStop: StopReason | null; busy: boolean; error: SetupError | null }
+  | {
+    kind: 'setupReady';
+    device: KioskDeviceInfo;
+    /** pair's own identification, break_types and lock, so Start opens idle with no extra /status (4.18). */
+    snapshot: DeviceSnapshot;
+    pairedAt: number;
+  }
   | {
     kind: 'stop';
     reason: StopReason;
@@ -200,6 +208,11 @@ export type KioskEvent =
   | { type: 'STOP'; reason: StopReason; until?: string | null; requiresManager?: boolean }
   | { type: 'OPEN_SETUP' }
   | { type: 'SETUP_BACK'; now: number }
+  | { type: 'SETUP_SUBMIT' }
+  | { type: 'SETUP_FAILED'; error: SetupError }
+  | { type: 'SETUP_EDIT' }
+  | { type: 'PAIRED'; snapshot: DeviceSnapshot; now: number }
+  | { type: 'START_CLOCK' }
   | { type: 'DIGIT'; digit: string; now: number }
   | { type: 'DELETE'; now: number }
   | { type: 'ERASE'; now: number }
@@ -357,7 +370,7 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       return { ...model, state: { kind: 'booting' } };
 
     case 'NO_DEVICE':
-      return { ...model, state: { kind: 'setup', fromStop: null, busy: false } };
+      return { ...model, state: { kind: 'setup', fromStop: null, busy: false, error: null } };
 
     case 'DEVICE_READY': {
       const nextConfig = configFrom(config, event.snapshot, event.now);
@@ -419,11 +432,38 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
 
     case 'OPEN_SETUP':
       if (state.kind !== 'stop') return model;
-      return { ...model, state: { kind: 'setup', fromStop: state.reason, busy: false } };
+      return { ...model, state: { kind: 'setup', fromStop: state.reason, busy: false, error: null } };
 
     case 'SETUP_BACK':
-      if (state.kind !== 'setup' || state.fromStop === null) return model;
+      if (state.kind !== 'setup' || state.fromStop === null || state.busy) return model;
       return { ...model, state: stopState(state.fromStop, event.now) };
+
+    case 'SETUP_SUBMIT':
+      if (state.kind !== 'setup' || state.busy) return model;
+      return { ...model, state: { ...state, busy: true, error: null } };
+
+    case 'SETUP_FAILED':
+      if (state.kind !== 'setup' || !state.busy) return model;
+      return { ...model, state: { ...state, busy: false, error: event.error } };
+
+    // Typing a new code clears the last pairing error.
+    case 'SETUP_EDIT':
+      if (state.kind !== 'setup' || state.error === null) return model;
+      return { ...model, state: { ...state, error: null } };
+
+    case 'PAIRED':
+      if (state.kind !== 'setup') return model;
+      return {
+        ...model,
+        wrongInRow: 0,
+        config: configFrom(config, event.snapshot, event.now),
+        state: { kind: 'setupReady', device: event.snapshot.device, snapshot: event.snapshot, pairedAt: event.now },
+      };
+
+    // Straight to idle on pair's own blocks: the right keypad, and any wait or pause, with no extra call (4.18, R-SF3).
+    case 'START_CLOCK':
+      if (state.kind !== 'setupReady') return model;
+      return { ...model, state: stateForLock(state.snapshot, config.identification, state.pairedAt) };
 
     case 'DIGIT': {
       if (state.kind !== 'idle' || !/^\d$/.test(event.digit)) return model;

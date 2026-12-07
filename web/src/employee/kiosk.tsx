@@ -1,13 +1,10 @@
-import { useState, type FormEvent, type ReactElement } from 'react';
-import {
-  KIOSK_DEVICE_TOKEN_STORAGE_KEY,
-  kioskApi,
-  KioskApiError,
-  type KioskClockActionResponse,
-} from './kiosk-api';
+import { useState, type ReactElement } from 'react';
+import { KIOSK_DEVICE_TOKEN_STORAGE_KEY, type KioskClockActionResponse } from './kiosk-api';
 import { Frame } from './kiosk/Frame';
 import { formatClock, t } from './kiosk/i18n';
 import { IdleScreen } from './kiosk/IdleScreen';
+import { SetupReadyScreen } from './kiosk/SetupReadyScreen';
+import { SetupScreen } from './kiosk/SetupScreen';
 import { StopScreen } from './kiosk/StopScreen';
 import type { KioskState, WorkerNotice } from './kiosk/state';
 import { useMonotonicTick } from './kiosk/timers';
@@ -62,8 +59,37 @@ export function KioskScreen(): ReactElement {
       );
 
     case 'setup':
+      // An unpaired tablet has no company yet: a neutral clock and "Time clock" (4.1).
+      return (
+        <Frame
+          variant={state.fromStop && device ? 'company' : 'generic'}
+          companyName={device?.company_name}
+          siteName={device?.site_name}
+        >
+          <SetupScreen
+            fromStop={state.fromStop !== null}
+            busy={state.busy}
+            error={state.error}
+            focusSeq={model.screenSeq}
+            onConnect={controller.pair}
+            onEdit={controller.setupEdit}
+            onBack={state.fromStop ? controller.setupBack : undefined}
+          />
+        </Frame>
+      );
+
     case 'setupReady':
-      return <LegacyPairingScreen onPaired={controller.paired} />;
+      return (
+        <Frame variant="company" companyName={state.device.company_name} siteName={state.device.site_name}>
+          <SetupReadyScreen
+            device={state.device}
+            renewBy={config.renewBy}
+            timeZone={config.timezone}
+            focusSeq={model.screenSeq}
+            onStart={controller.startClock}
+          />
+        </Frame>
+      );
 
     case 'stop':
       return (
@@ -123,74 +149,10 @@ export function KioskScreen(): ReactElement {
 }
 
 // ---------------------------------------------------------------------------
-// Bridges until W1b (setup) and W2 (worker screen, countdown, delivery) replace
-// them. They keep today's pairing and clock-in/out working on the new reducer
-// and controller; error text comes from strings.en.ts, never from the server.
+// Bridge until W2 (worker screen, countdown, delivery) replaces it. It keeps
+// today's clock-in/out working on the new reducer and controller; error text
+// comes from strings.en.ts, never from the server.
 // ---------------------------------------------------------------------------
-
-function LegacyPairingScreen({ onPaired }: { onPaired: (token: string) => void }): ReactElement {
-  const [pairingCode, setPairingCode] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<{ title: string; body: string } | null>(null);
-
-  async function handlePair(event: FormEvent) {
-    event.preventDefault();
-    if (!pairingCode.trim()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await kioskApi.pair(pairingCode.trim());
-      setPairingCode('');
-      onPaired(result.device_token);
-    } catch (err) {
-      setError(err instanceof KioskApiError && err.code === 'pairing_code_expired'
-        ? { title: t('setup.codeExpired.t'), body: t('setup.codeExpired.b') }
-        : { title: t('setup.codeInvalid.t'), body: t('setup.codeInvalid.b') });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <main className="mx-auto flex min-h-screen max-w-lg flex-col justify-center p-6">
-      <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{t('hdr.timeClock')}</p>
-        <h1 className="mt-1 text-2xl font-bold text-slate-900">Pair this kiosk</h1>
-        <p className="mt-2 text-sm text-slate-600">{t('setup.step3')}</p>
-
-        {error && (
-          <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-            <b>{error.title}</b> {error.body}
-          </div>
-        )}
-
-        <form onSubmit={(e) => { void handlePair(e); }} className="mt-5 space-y-4">
-          <div>
-            <label htmlFor="kiosk-pairing-code" className="block text-sm font-medium text-slate-700">
-              {t('setup.codeLabel')}
-            </label>
-            <input
-              id="kiosk-pairing-code"
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              value={pairingCode}
-              onChange={(e) => setPairingCode(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 font-mono text-lg uppercase tracking-widest"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={busy || !pairingCode.trim()}
-            className="w-full rounded-lg bg-slate-900 px-4 py-3 text-base font-semibold text-white disabled:opacity-50"
-          >
-            {busy ? 'Pairing…' : 'Pair kiosk'}
-          </button>
-        </form>
-      </section>
-    </main>
-  );
-}
 
 function noticeText(notice: WorkerNotice): string {
   const title = t(notice.titleKey, notice.titleParams);
