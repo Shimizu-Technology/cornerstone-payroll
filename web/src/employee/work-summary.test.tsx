@@ -155,6 +155,7 @@ describe('WorkSummaryScreen', () => {
 
     expect(await screen.findByText('6.25')).toBeTruthy();
     expect(workSummary.mock.calls.map(([, period]) => period)).toEqual(['1999-01-01..1999-01-14', null]);
+    await waitFor(() => expect(document.body.dataset.address).toBe('/clock/summary'));
   });
 
   it('downloads the CSV and PDF for the shown period without moving the buttons', async () => {
@@ -185,6 +186,8 @@ describe('WorkSummaryScreen', () => {
     const reportError = vi.fn();
     const workSummaryFile = vi.fn()
       .mockRejectedValueOnce(new EmployeeApiError('network'))
+      .mockRejectedValueOnce(new EmployeeApiError('resource_not_found', 404))
+      .mockRejectedValueOnce(new EmployeeApiError('invalid', 422))
       .mockRejectedValueOnce(new EmployeeApiError('not_found', 404));
     renderScreen(makeApi({ workSummaryFile } as Partial<EmployeeApi>), '/clock/summary', reportError);
     await screen.findByText('6.25');
@@ -192,6 +195,12 @@ describe('WorkSummaryScreen', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
     expect((await screen.findByRole('alert')).textContent).toBe("We couldn't reach the server. Try the download again.");
     expect(screen.getByRole('alert').closest('.emp-summary-feedback')).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+    expect((await screen.findByRole('alert')).textContent).toBe("This summary isn't available anymore.");
+
+    await userEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('This period list is out of date. Reload to refresh the period list.');
 
     await userEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
     await waitFor(() => expect(reportError).toHaveBeenCalledWith(expect.objectContaining({ kind: 'not_found' })));
@@ -228,6 +237,25 @@ describe('TimeOnlySummary', () => {
 
     await userEvent.selectOptions(screen.getByLabelText('Pay period'), PREVIOUS.key);
     await waitFor(() => expect(calls.at(-1)?.url).toContain(`/employee/time_only/summary?period=${encodeURIComponent(PREVIOUS.key)}`));
+  });
+});
+
+describe('TimeOnlySummary revalidation', () => {
+  it('keeps the shown summary in place while a saved entry refreshes it', async () => {
+    let finish: (value: ReturnType<typeof parseWorkSummary>) => void = () => {};
+    const timeOnlySummary = vi.fn()
+      .mockResolvedValueOnce(parseWorkSummary(summaryPayload()))
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const api = { timeOnlySummary } as unknown as EmployeeApi;
+    const view = render(<MemoryRouter><TimeOnlySummary api={api} grantId="71" refreshKey={0} /></MemoryRouter>);
+    expect(await screen.findByText('6.25')).toBeTruthy();
+
+    view.rerender(<MemoryRouter><TimeOnlySummary api={api} grantId="71" refreshKey={1} /></MemoryRouter>);
+    await waitFor(() => expect(timeOnlySummary).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('6.25')).toBeTruthy();
+    expect(screen.queryByText('Loading your work summary')).toBeNull();
+    finish(parseWorkSummary(summaryPayload()));
+    expect(await screen.findByText('6.25')).toBeTruthy();
   });
 });
 

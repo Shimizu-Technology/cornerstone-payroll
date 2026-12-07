@@ -17,6 +17,8 @@ module Timekeeping
   class WorkSummary
     MAX_RECORDED_PERIODS = 26
     MAX_SCHEDULED_PERIODS = 6
+    MAX_LINEAGE_DEPTH = 5
+    ACTIVE_RUN_STATUSES = %w[draft calculated approved committed].freeze
     FALLBACK_MONTHS = 6
     PERIOD_KEY = /\A(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})\z/
 
@@ -135,14 +137,10 @@ module Timekeeping
 
     # Regular pay runs (a void-and-redo counts once), then the pay schedule's
     # periods after the last run, then whatever still leaves today uncovered.
-    # Newest first.
+    # Newest first. A time-only contributor never sees pay runs: their list
+    # comes from the pay schedule or calendar months alone.
     def available_periods(today)
-      recorded = PayPeriod.where(company_id: @company.id, cycle: "regular", run_purpose: "regular",
-        correction_status: [ nil, "correction" ], test_workspace_role: nil, parallel_run: false)
-        .where(start_date: ..today).where("end_date >= start_date")
-        .distinct.order(start_date: :desc, end_date: :desc).limit(MAX_RECORDED_PERIODS)
-        .pluck(:start_date, :end_date)
-        .map { |start_date, end_date| Period.new(start_date: start_date, end_date: end_date, source: "pay_run") }
+      recorded = time_only? ? [] : recorded_periods(today)
       latest_end = recorded.map(&:end_date).max
       periods = scheduled_periods(today, latest_end) + recorded
       return periods if periods.any? { |row| row.covers?(today) }
@@ -160,6 +158,44 @@ module Timekeeping
     end
 
     private
+
+    # Regular runs that still stand, each date range once: the original
+    # regular run, or the correction run that replaced a voided one (a redo
+    # is run_purpose "correction" but its lineage is a regular run). Voided
+    # runs and retired history are never listed.
+    def recorded_periods(today)
+      scope = PayPeriod.where(company_id: @company.id, cycle: "regular", status: ACTIVE_RUN_STATUSES,
+        test_workspace_role: nil, parallel_run: false)
+        .where(start_date: ..today).where("end_date >= start_date")
+      originals = scope.where(run_purpose: "regular", correction_status: nil)
+        .order(start_date: :desc, end_date: :desc).limit(MAX_RECORDED_PERIODS).pluck(:start_date, :end_date)
+      redos = scope.where(run_purpose: %w[regular correction], correction_status: "correction")
+        .order(start_date: :desc, end_date: :desc).limit(MAX_RECORDED_PERIODS)
+        .pluck(:start_date, :end_date, :source_pay_period_id)
+        .select { |_, _, source_id| regular_lineage?(source_id) }.map { |start_date, end_date, _| [ start_date, end_date ] }
+
+      (originals + redos).uniq.sort_by { |start_date, end_date| [ start_date, end_date ] }.reverse.first(MAX_RECORDED_PERIODS)
+        .map { |start_date, end_date| Period.new(start_date: start_date, end_date: end_date, source: "pay_run") }
+    end
+
+    # Whether a correction's source chain starts at a regular pay run (a
+    # redo of a redo walks back through the voided corrections).
+    def regular_lineage?(source_id)
+      MAX_LINEAGE_DEPTH.times do
+        return false if source_id.nil?
+
+        row = PayPeriod.where(company_id: @company.id, id: source_id).pick(:cycle, :run_purpose, :correction_status, :source_pay_period_id)
+        return false unless row
+
+        cycle, run_purpose, correction_status, parent_id = row
+        return false unless cycle == "regular"
+        return correction_status.in?([ nil, "voided" ]) if run_purpose == "regular"
+        return false unless run_purpose == "correction"
+
+        source_id = parent_id
+      end
+      false
+    end
 
     def time_only?
       @kind == "time_only"
@@ -255,7 +291,7 @@ module Timekeeping
         logs_by_shift = logs.index_by(&:shift_id)
 
         completed.each do |shift, session|
-          status = shift_status(shift)
+          status = shift_status(shift, now)
           log = logs_by_shift[shift.id]
           if log
             lines = revisions[log.id]&.lines.to_a || []
@@ -275,6 +311,8 @@ module Timekeeping
       day_logs = TimekeepingWorkLog.where(company_id: @company.id, employee_id: @employee.id, kind: "day_log", work_date: range).to_a
       day_revisions = WorkLines.current_lines_by_log(day_logs)
       day_logs.each do |log|
+        # A worker's day log is always created pending (only split lines are
+        # "not_required"), so anything but approved is still in the review queue.
         status = log.review_status == "approved" ? "approved" : "pending"
         (day_revisions[log.id]&.lines.to_a || []).each { |line| entries << line_entry(line, status, "day_log") }
       end
@@ -292,15 +330,25 @@ module Timekeeping
     end
 
     # The latest decision counts only while it still covers the latest
-    # correction, as in shift review. Anything else waits for review.
-    def shift_status(shift)
+    # correction and the material evidence it was made on (neighboring
+    # shifts, exceptions, profile), as in shift review. Anything else waits
+    # for review.
+    def shift_status(shift, now)
       correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
       decision = shift.review_decisions.max_by { |row| [ row.decision_number, row.id ] }
       return "pending" unless decision
       return "pending" unless decision.target_source_revision == (correction&.revision_number || 0) &&
         decision.shift_correction_id == correction&.id
+      return decision.review_status if decision.metadata&.dig("material_evidence_fingerprint").blank?
 
-      decision.review_status
+      snapshot = shift_review.effective_review_snapshot_for_shift(company: @company, shift: shift, now: now)
+      snapshot[:decision_current] ? decision.review_status : "pending"
+    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
+      "pending"
+    end
+
+    def shift_review
+      @shift_review ||= Timekeeping::ShiftReview.new
     end
 
     def line_entry(line, status, source)

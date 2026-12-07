@@ -54,7 +54,9 @@ module Timekeeping
 
       def text(value)
         value = value.to_s
-        value.start_with?(*TabularReportCsvExporter::FORMULA_PREFIXES) ? "'#{value.sub(/\A[\t\r]+/, '')}" : value
+        formula = value.start_with?(*TabularReportCsvExporter::FORMULA_PREFIXES) ||
+          value.sub(/\A[\s\p{Cntrl}]+/, "").start_with?("=", "+", "-", "@")
+        formula ? "'#{value}" : value
       end
     end
   end

@@ -1926,6 +1926,9 @@ select.emp-input {
 
 .emp-summary-downloads .emp-btn {
   min-width: 0;
+  gap: 6px;
+  padding: 0 10px;
+  font-size: 0.875rem;
   white-space: nowrap;
 }
 

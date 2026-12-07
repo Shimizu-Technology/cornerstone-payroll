@@ -110,7 +110,8 @@ module ViewAsEnforcement
         !is_a?(Api::V1::EmployeePortal::ClockController) &&
         !is_a?(Api::V1::EmployeePortal::ScheduleController) &&
         !is_a?(Api::V1::EmployeePortal::WorkspacesController) &&
-        !is_a?(Api::V1::EmployeePortal::TimeOnlyController)
+        !is_a?(Api::V1::EmployeePortal::TimeOnlyController) &&
+        !is_a?(Api::V1::EmployeePortal::WorkSummaryController)
     end
 
     controller_path.start_with?("api/v1/client/") ||

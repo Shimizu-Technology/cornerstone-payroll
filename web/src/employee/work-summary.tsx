@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { ArrowLeft, ChartColumn, FileSpreadsheet, FileText, LoaderCircle } from 'lucide-react';
 import { EmployeeApiError, type EmployeeApi, type WorkSummaryFormat } from './api';
@@ -24,7 +24,8 @@ function downloadProblem(error: unknown): string {
   const kind = error instanceof EmployeeApiError ? error.kind : null;
   if (kind === 'offline') return "You're offline. Connect, then download again.";
   if (kind === 'network') return "We couldn't reach the server. Try the download again.";
-  if (kind === 'not_found') return "This summary isn't available anymore.";
+  if (kind === 'not_found' || kind === 'resource_not_found') return "This summary isn't available anymore.";
+  if (kind === 'invalid') return 'This period list is out of date. Reload to refresh the period list.';
   return "We couldn't download this summary. Try again.";
 }
 
@@ -222,6 +223,13 @@ export function WorkSummaryScreen(): ReactElement {
   );
   const download = useCallback((key: string, format: WorkSummaryFormat) => api.workSummaryFile(linkId, key, format), [api, linkId]);
 
+  // A period the API didn't list falls back to the current one; drop it from the address too.
+  const shownPeriod = state.status === 'ready' ? state.data.period.key : null;
+  const staleAddress = period !== null && shownPeriod !== null && shownPeriod !== period;
+  useEffect(() => {
+    if (staleAddress) setParams({}, { replace: true });
+  }, [staleAddress, setParams]);
+
   const back = (
     <Link to="/clock" className="emp-back" onClick={focusHeadingOnNextScreen}>
       <ArrowLeft aria-hidden="true" className="size-5" />
@@ -265,10 +273,14 @@ export function TimeOnlySummary({ api, grantId, refreshKey }: { api: EmployeeApi
   const [period, setPeriod] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<DataState<WorkSummaryState> | { status: 'unavailable' }>({ status: 'loading' });
+  const loadedPeriod = useRef(period);
 
   useEffect(() => {
     const controller = new AbortController();
-    setState({ status: 'loading' });
+    // A saved entry refreshes the numbers in place; only a new period or a retry shows the loading state.
+    const refreshing = loadedPeriod.current === period;
+    loadedPeriod.current = period;
+    setState((current) => (refreshing && current.status === 'ready' ? current : { status: 'loading' }));
     withPeriodFallback((key) => api.timeOnlySummary(grantId, key, controller.signal), period).then((data) => {
       if (!controller.signal.aborted) setState({ status: 'ready', data });
     }, (error: unknown) => {

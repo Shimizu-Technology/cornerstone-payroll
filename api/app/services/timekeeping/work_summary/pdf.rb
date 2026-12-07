@@ -11,6 +11,9 @@ module Timekeeping
     class Pdf
       include PdfFooter
 
+      BANNER_HEIGHT = 52
+      NUMERIC_COLUMN_WIDTH = 50
+      TEXT_COLUMN_SHARES = [ 0.35, 0.3, 0.35 ].freeze
       HEADER_BG = "2B4090"
       SECTION_BG = "F0F4FF"
       HIGHLIGHT_BG = "E8F5E9"
@@ -42,14 +45,14 @@ module Timekeeping
 
       def render_header(pdf)
         pdf.fill_color HEADER_BG
-        pdf.fill_rectangle [ pdf.bounds.left, pdf.bounds.top ], pdf.bounds.width, 52
+        pdf.fill_rectangle [ pdf.bounds.left, pdf.bounds.top ], pdf.bounds.width, BANNER_HEIGHT
         pdf.fill_color "FFFFFF"
         pdf.bounding_box([ pdf.bounds.left + 12, pdf.bounds.top - 10 ], width: pdf.bounds.width - 24) do
           pdf.font_size(18) { pdf.text "Work summary", style: :bold }
           pdf.font_size(10) { pdf.text [ @payload.dig("company", "name"), @payload.dig("period", "label") ].join(" — ") }
         end
         pdf.fill_color TEXT_DARK
-        pdf.move_down 60
+        pdf.move_cursor_to pdf.bounds.top - BANNER_HEIGHT - 14
 
         rows = [
           [ "Worker", @payload.dig("worker", "name").to_s ],
@@ -88,6 +91,7 @@ module Timekeeping
                   *statuses.map { |status| totals.dig("by_status", status["key"], "hours") } ]
         numeric_from = 3
         pdf.table([ header ] + body + [ total ], width: pdf.bounds.width, header: true,
+          column_widths: column_widths(pdf.bounds.width, statuses.size + 1),
           cell_style: { size: 8, padding: [ 4, 5 ], border_color: BORDER_GRAY, text_color: TEXT_DARK }) do
           row(0).background_color = SECTION_BG
           row(0).font_style = :bold
@@ -96,6 +100,13 @@ module Timekeeping
           columns(numeric_from..(numeric_from + statuses.size)).align = :right
         end
         pdf.move_down 14
+      end
+
+      # The numbers keep a fixed width so long client, category and task names
+      # wrap inside their own columns instead of squeezing the hours.
+      def column_widths(width, numeric_count)
+        text_width = width - (NUMERIC_COLUMN_WIDTH * numeric_count)
+        TEXT_COLUMN_SHARES.map { |share| text_width * share } + Array.new(numeric_count, NUMERIC_COLUMN_WIDTH)
       end
 
       def render_breakdowns(pdf)

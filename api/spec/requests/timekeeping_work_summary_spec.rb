@@ -338,6 +338,59 @@ RSpec.describe "Timekeeping pay-period work summary and downloads", type: :reque
       expect(body["notes"]).to include(a_string_including("changed a session's worked time after it was split"))
     end
 
+    it "never shows an approval as approved once a neighboring session in the week changes the evidence it was made on" do
+      clock_session!("late", guam.local(2026, 12, 3, 16, 0), guam.local(2026, 12, 3, 16, 30))
+
+      summary_get
+      body = response.parsed_body
+      expect(body["totals"]).to include("minutes" => 515)
+      expect(body.dig("totals", "by_status", "approved", "minutes")).to eq(0)
+      expect(body.dig("totals", "by_status", "pending", "minutes")).to eq(515)
+
+      summary_get("/api/v1/employee/work_summary/csv")
+      total = CSV.parse(response.body).find { |row| row.first == "Total" }
+      expect(total[3..]).to eq([ "515", "8.58", "0.00", "8.58", "0.00", "0.00" ])
+
+      summary_get("/api/v1/employee/work_summary/pdf")
+      expect(pdf_text(response.body)).to match(/Total 8\.58 0\.00 8\.58 0\.00 0\.00/)
+    end
+
+    it "keeps the names recorded with the work after a client is archived or merged" do
+      archived = work_choices_feed
+      archived["clients"].find { |row| row["id"] == 2 }["status"] = "archived"
+      refresh_practice_choices!(company, archived)
+      summary_get
+      expect(flat_rows(response.parsed_body).map(&:first)).to include("Alpha Co")
+
+      merged = work_choices_feed
+      merged["clients"].find { |row| row["id"] == 2 }.merge!("status" => "merged", "merged_into_client_id" => 1, "current_client_id" => 1)
+      refresh_practice_choices!(company, merged)
+      summary_get
+      expect(flat_rows(response.parsed_body).map(&:first)).to include("Alpha Co")
+    end
+
+    it "notes a session that is still open and leaves its time out" do
+      travel_to(guam.local(2026, 12, 7, 8, 0)) do
+        post "/api/v1/employee/clock/in", params: { action_key: "open-in", site_id: @site_id, work_category_id: @category_id }.to_json,
+          headers: link_headers
+        expect(response).to have_http_status(:created), response.body
+      end
+      summary_get
+      expect(response.parsed_body["notes"]).to include("1 session is still open and not included until you clock out.")
+      expect(response.parsed_body.dig("totals", "minutes")).to eq(485)
+    end
+
+    it "downloads an empty period as a CSV and a PDF" do
+      empty = { headers: -> { link_headers(other_link, other_worker) }, period: "2026-11-16..2026-11-29" }
+      summary_get("/api/v1/employee/work_summary/csv", **empty)
+      expect(response).to have_http_status(:ok)
+      expect(CSV.parse(response.body).find { |row| row.first == "Total" }[3..]).to eq([ "0", "0.00", "0.00", "0.00", "0.00", "0.00" ])
+
+      summary_get("/api/v1/employee/work_summary/pdf", **empty)
+      expect(response).to have_http_status(:ok)
+      expect(pdf_text(response.body)).to include("No hours recorded in this period.", "Total hours 0.00")
+    end
+
     it "never shows another worker's hours, whatever the request names" do
       summary_get(headers: -> { link_headers(other_link, other_worker) })
       expect(response).to have_http_status(:ok)
@@ -404,8 +457,30 @@ RSpec.describe "Timekeeping pay-period work summary and downloads", type: :reque
       expect(body["totals"]).to include("minutes" => 75, "hours" => "1.25")
       expect(all_keys(body).select { |key| key.split("_").intersect?(%w[rate wage wages gross salary pay ssn tax employee]) }).to be_empty
 
-      summary_get("/api/v1/employee/time_only/summary", headers: -> { grant_headers(grant_id) }, period: "2026-11-16..2026-11-29")
+      # Pay runs aren't theirs to see: the periods are calendar months, not the company's pay periods.
+      expect(body["periods"].map { |row| row.values_at("key", "source") }.first(2)).to eq([
+        [ "2026-12-01..2026-12-31", "month" ], [ "2026-11-01..2026-11-30", "month" ]
+      ])
+      expect(body.to_json).not_to include("pay_run", "2026-11-16", "2026-11-29", "2026-12-13")
+
+      summary_get("/api/v1/employee/time_only/summary", headers: -> { grant_headers(grant_id) }, period: "2026-11-01..2026-11-30")
       expect(response.parsed_body.dig("totals", "minutes")).to eq(40)
+
+      summary_get("/api/v1/employee/time_only/summary", headers: -> { grant_headers(grant_id) }, period: "2026-11-16..2026-11-29")
+      expect(response).to have_http_status(:unprocessable_content)
+    end
+
+    it "never reads pay runs, and records a download audit row for each file" do
+      expect(PayPeriod).not_to receive(:where)
+      %w[summary summary/csv summary/pdf].each do |path|
+        summary_get("/api/v1/employee/time_only/#{path}", headers: -> { grant_headers(grant_id) })
+        expect(response).to have_http_status(:ok), response.body
+      end
+      audits = AuditLog.where(action: "timekeeping_work_summary_downloaded", user_id: contributor.id).order(:id)
+      expect(audits.map { |row| row.metadata.slice("format", "period", "total_minutes") }).to eq([
+        { "format" => "csv", "period" => "2026-12-01..2026-12-31", "total_minutes" => 75 },
+        { "format" => "pdf", "period" => "2026-12-01..2026-12-31", "total_minutes" => 75 }
+      ])
     end
 
     it "downloads matching CSV and PDF totals with the name neutralized" do
