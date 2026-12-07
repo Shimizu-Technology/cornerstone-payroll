@@ -177,6 +177,8 @@ RSpec.describe DemoAccess, :portal_notifications do
       described_class.remove!(company: other_demo, approval_id: approval.id, actor: admin)
       expect(User.find(login.id).payroll_access_allowed?).to be(true)
       expect(EmployeeLinks.openable?(login, link, azp: "https://example.test")).to be(false)
+      # Firm staff with an employee link are not held to the demo list.
+      expect(EmployeeLinks.openable?(admin, link, azp: "https://example.test")).to be(true)
     end
 
     it "says only that an address is invalid, once" do
