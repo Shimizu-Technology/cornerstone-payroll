@@ -94,7 +94,8 @@ module Api
 
         # PATCH /api/v1/tax_practice/returns/:tax_return_id/documents/:id
         # { document: { category, description, client_visible } }. An edit
-        # that changes nothing is logged as a read.
+        # that changes nothing once normalized (say "W2" for w2) is logged as a
+        # read only.
         def update
           body = params[:document]
           unless body.respond_to?(:key?)
@@ -110,15 +111,18 @@ module Api
           end
 
           TaxReturnDocument.transaction do
-            @document.lock!
-            @document.assign_attributes(attributes)
-            next unless @document.changed?
+            next unless lock_live_document!
 
-            changed = @document.changed.sort
+            @document.assign_attributes(attributes)
             @document.save!
+            changed = (@document.saved_changes.keys - %w[updated_at]).sort
+            next if changed.empty?
+
             record_tax_audit!("mutation", resource: @document, metadata: { tax_return_id: @tax_return.id, changed_fields: changed,
               client_visible: @document.client_visible })
           end
+          return if performed?
+
           tax_audit("read", resource: @document, metadata: { unchanged: true }) unless @document.saved_changes?
           render json: { document: TaxReturnDocumentPayload.summary(@document) }
         rescue ActiveRecord::RecordInvalid
@@ -159,12 +163,15 @@ module Api
         def destroy
           keys = []
           TaxReturnDocument.transaction do
-            @document.lock!
+            next unless lock_live_document!
+
             keys = [ @document.storage_key, @document.quarantine_key ].compact
             @document.update!(deleted_at: Time.current, deleted_by: current_user, client_visible: false)
             record_tax_audit!("mutation", resource: @document, metadata: { tax_return_id: @tax_return.id, deleted: true,
               scan_status: @document.scan_status })
           end
+          return if performed?
+
           purged = purge_storage!(keys)
           render json: { document: TaxReturnDocumentPayload.summary(@document).merge(deleted: true), storage_purged: purged }
         end
@@ -189,14 +196,28 @@ module Api
             metadata: { tax_return_id: @tax_return.id })
         end
 
+        # Locks the document FOR UPDATE and re-reads it. A delete that committed
+        # since set_document found it gets the same logged 404 as any deleted
+        # document, never a trigger error or a change to the tombstone.
+        def lock_live_document!
+          @document.lock!
+          return true unless @document.deleted?
+
+          render_tax_denied(:not_found, reason: "Tax document not found on this return",
+            metadata: { tax_return_id: @tax_return.id, deleted_concurrently: true })
+          false
+        end
+
         # Quarantine first, then the row and its audit entry in one
         # transaction; if either fails, the quarantined object is removed.
         def store_and_record!(document, file)
-          storage = TaxDocumentStorage.new
+          storage = nil
           begin
+            storage = TaxDocumentStorage.new
             storage.put_quarantine(document.quarantine_key, file.tempfile, content_type: document.content_type,
               checksum: document.checksum_sha256)
-          rescue TaxDocumentStorage::StorageError, TaxDocumentStorage::InvalidKeyError => error
+          rescue TaxDocumentStorage::ConfigurationError, TaxDocumentStorage::StorageError,
+                 TaxDocumentStorage::InvalidKeyError => error
             return render_tax_unavailable(code: "tax_document_storage_unavailable", category: "upload",
               error: "Tax document storage is unavailable. Try again shortly.", detail: error.class.name)
           end

@@ -50,9 +50,10 @@ class TaxDocumentScanner
   end
 
   # The adapter's verdict on the quarantined file, or "error" when it gives
-  # anything other than a known status.
+  # anything other than a known status. The adapter reads only this
+  # document's quarantined bytes, checked against its upload size and SHA-256.
   def self.scan(document, storage:)
-    status = current_adapter.scan(document: document, storage: storage.quarantine_reader).to_s
+    status = current_adapter.scan(document: document, storage: storage.quarantine_reader(document)).to_s
     ClientDocument::SCAN_STATUSES.include?(status) ? status : "error"
   end
 end

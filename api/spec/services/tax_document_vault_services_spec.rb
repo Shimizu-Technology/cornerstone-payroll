@@ -69,6 +69,15 @@ RSpec.describe "Tax Documents Vault services" do
       end.to raise_error(ArgumentError, /at most 900 seconds/)
     end
 
+    it "stops streaming a remote object as soon as it passes the byte cap" do
+      client = Aws::S3::Client.new(stub_responses: true, region: "us-west-2", access_key_id: "k", secret_access_key: "s")
+      client.stub_responses(:get_object, { body: "x" * 64.kilobytes })
+      storage = described_class.new(env: s3_env, client: client)
+      expect { storage.with_tempfile(vault_key, prefix: described_class::VAULT_PREFIX, max_bytes: 1.kilobyte) { raise "yielded an oversized object" } }
+        .to raise_error(described_class::ObjectTooLarge)
+      expect(storage.read(vault_key, prefix: described_class::VAULT_PREFIX, max_bytes: 64.kilobytes).bytesize).to eq(64.kilobytes)
+    end
+
     it "writes uploads to quarantine without overwriting, and promotes only an unchanged file" do
       storage = described_class.new
       quarantine_key = vault_key.sub("tax_vault/", "tax_quarantine/")
@@ -78,12 +87,23 @@ RSpec.describe "Tax Documents Vault services" do
         .to raise_error(described_class::StorageError, /already exists/)
       expect { storage.put_quarantine(vault_key, StringIO.new("x"), content_type: "text/plain", checksum: checksum) }
         .to raise_error(described_class::InvalidKeyError)
-      expect(storage.quarantine_reader.download(quarantine_key)).to eq("bytes")
-      expect { storage.quarantine_reader.download(vault_key) }.to raise_error(described_class::InvalidKeyError)
-
-      expect { storage.promote!(quarantine_key, vault_key, content_type: "text/plain", checksum: "0" * 64) }
+      upload = Struct.new(:quarantine_key, :byte_size, :checksum_sha256)
+      expect(storage.quarantine_reader(upload.new(quarantine_key, 5, checksum)).download(quarantine_key)).to eq("bytes")
+      expect { storage.quarantine_reader(upload.new(quarantine_key, 5, checksum)).download(vault_key) }
+        .to raise_error(described_class::InvalidKeyError)
+      # The recorded size caps the read, and size and digest must both match.
+      expect { storage.quarantine_reader(upload.new(quarantine_key, 4, checksum)).download(quarantine_key) }
+        .to raise_error(described_class::ObjectTooLarge)
+      expect { storage.quarantine_reader(upload.new(quarantine_key, 6, checksum)).download(quarantine_key) }
         .to raise_error(described_class::ChecksumMismatch)
-      storage.promote!(quarantine_key, vault_key, content_type: "text/plain", checksum: checksum)
+      expect { storage.quarantine_reader(upload.new(quarantine_key, 5, "0" * 64)).download(quarantine_key) }
+        .to raise_error(described_class::ChecksumMismatch)
+
+      expect { storage.promote!(quarantine_key, vault_key, content_type: "text/plain", checksum: "0" * 64, byte_size: 5) }
+        .to raise_error(described_class::ChecksumMismatch)
+      expect { storage.promote!(quarantine_key, vault_key, content_type: "text/plain", checksum: checksum, byte_size: 3) }
+        .to raise_error(described_class::ObjectTooLarge)
+      storage.promote!(quarantine_key, vault_key, content_type: "text/plain", checksum: checksum, byte_size: 5)
       expect(storage.read(vault_key, prefix: described_class::VAULT_PREFIX)).to eq("bytes")
     end
   end

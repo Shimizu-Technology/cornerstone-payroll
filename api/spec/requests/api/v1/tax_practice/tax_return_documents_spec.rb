@@ -310,12 +310,86 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments", type: :request do
     expect(Dir.glob(TaxDocumentStorage::LOCAL_ROOT.join("vault", "**", "*")).select { |path| File.file?(path) }).to be_empty
   end
 
-  it "marks a quarantined file that changed after upload as error instead of promoting it" do
+  it "never hands the scanner a quarantined file that was replaced or grew after upload, and marks it error" do
+    { "%PDF-1.4 swapped".b => TaxDocumentStorage::ChecksumMismatch,
+      (pdf_bytes + "appended") => TaxDocumentStorage::ObjectTooLarge }.each do |bytes, error|
+      upload!
+      id = response.parsed_body.dig("document", "id")
+      File.binwrite(local_path(stored(id).quarantine_key, "quarantine"), bytes)
+      scanner.scanned_bytes = nil
+      expect { ScanTaxReturnDocumentJob.perform_now(id, organization.id) }.to raise_error(error)
+      expect(scanner.scanned_bytes).to be_nil
+      expect(stored(id)).to have_attributes(scan_status: "error", storage_key: nil)
+    end
+    expect(Dir.glob(TaxDocumentStorage::LOCAL_ROOT.join("vault", "**", "*")).select { |path| File.file?(path) }).to be_empty
+  end
+
+  it "removes the vault copy when recording a clean result fails, and keeps the file pending in quarantine" do
     upload!
     id = response.parsed_body.dig("document", "id")
-    File.binwrite(local_path(stored(id).quarantine_key, "quarantine"), "%PDF-1.4 swapped".b)
-    expect { ScanTaxReturnDocumentJob.perform_now(id, organization.id) }.to raise_error(TaxDocumentStorage::ChecksumMismatch)
-    expect(stored(id)).to have_attributes(scan_status: "error", storage_key: nil)
+    allow_any_instance_of(ScanTaxReturnDocumentJob).to receive(:settle!).and_wrap_original do |original, document, status, **rest|
+      raise ActiveRecord::StatementInvalid, "result write failed" if status == "clean"
+
+      original.call(document, status, **rest)
+    end
+    expect { ScanTaxReturnDocumentJob.perform_now(id, organization.id) }.to raise_error(ActiveRecord::StatementInvalid)
+    document = stored(id)
+    expect(document).to have_attributes(scan_status: "pending", storage_key: nil)
+    expect(File.exist?(local_path(document.quarantine_key, "quarantine"))).to be(true)
+    expect(Dir.glob(TaxDocumentStorage::LOCAL_ROOT.join("vault", "**", "*")).select { |path| File.file?(path) }).to be_empty
+  end
+
+  it "keeps an infected file's quarantine key when its removal fails, so it can be cleaned up later" do
+    scanner.result = "infected"
+    upload!
+    id = response.parsed_body.dig("document", "id")
+    key = stored(id).quarantine_key
+    allow_any_instance_of(TaxDocumentStorage).to receive(:delete).and_raise(TaxDocumentStorage::StorageError, "delete failed")
+    ScanTaxReturnDocumentJob.perform_now(id, organization.id)
+    expect(stored(id)).to have_attributes(scan_status: "infected", quarantine_key: key)
+  end
+
+  # Another request's delete commits between set_document and lock!.
+  def delete_concurrently_before_lock(id)
+    allow_any_instance_of(TaxReturnDocument).to receive(:lock!).and_wrap_original do |original, *args|
+      TaxReturnDocument.where(id: id).update_all(deleted_at: Time.current, deleted_by_id: preparer.id, client_visible: false)
+      original.call(*args)
+    end
+  end
+
+  it "answers a logged 404, never a 500 or a change, when a delete lands first (DELETE+DELETE and DELETE+PATCH)" do
+    upload!
+    first = response.parsed_body.dig("document", "id")
+    upload!
+    second = response.parsed_body.dig("document", "id")
+
+    delete_concurrently_before_lock(first)
+    delete "#{documents_path}/#{first}", headers: tax_sign_in(preparer)
+    expect(response).to have_http_status(:not_found)
+    expect(stored(first).quarantine_key).to be_present
+
+    delete_concurrently_before_lock(second)
+    patch "#{documents_path}/#{second}", headers: tax_sign_in(preparer), as: :json,
+      params: { document: { client_visible: true, category: "final_return" } }
+    expect(response).to have_http_status(:not_found)
+    expect(stored(second)).to have_attributes(client_visible: false, category: "w2")
+
+    denials = tax_audit_entries.last(2)
+    expect(denials).to all(have_attributes(outcome: "denied", http_status: 404, event_category: "security"))
+    expect(denials.map { |entry| entry.metadata["deleted_concurrently"] }).to eq([ true, true ])
+    expect(tax_audit_entries.count { |entry| entry.event_category == "mutation" }).to eq(0)
+  end
+
+  it "logs an edit that only normalizes to the stored values as one read, never also a mutation" do
+    upload!(description: "Employer copy")
+    id = response.parsed_body.dig("document", "id")
+    before = tax_audit_entries.size
+    patch "#{documents_path}/#{id}", headers: tax_sign_in(preparer), as: :json,
+      params: { document: { category: " W2 ", description: "  Employer copy  " } }
+    expect(response).to have_http_status(:ok)
+    added = tax_audit_entries.drop(before)
+    expect(added.map(&:event_category)).to eq([ "read" ])
+    expect(added.sole.metadata).to include("unchanged" => true)
   end
 
   it "keeps another organization's documents and returns out of reach with logged 404s" do

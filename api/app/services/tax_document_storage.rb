@@ -27,6 +27,7 @@ class TaxDocumentStorage
   class StorageError < StandardError; end
   class InvalidKeyError < StandardError; end
   class ChecksumMismatch < StorageError; end
+  class ObjectTooLarge < StorageError; end
 
   QUARANTINE_PREFIX = "tax_quarantine/"
   VAULT_PREFIX = "tax_vault/"
@@ -43,15 +44,28 @@ class TaxDocumentStorage
   end
   CHUNK_BYTES = 64.kilobytes
 
-  # Hands a scanner only quarantine bytes, through the same download(key)
-  # call R2StorageService offers ClientDocumentScanner adapters.
+  # Hands a scanner one document's quarantined bytes, through the same
+  # download(key) call R2StorageService offers ClientDocumentScanner adapters.
+  # The bytes are read once, capped at the size recorded at upload, and
+  # handed over only if their size and SHA-256 still match that upload, so a
+  # replaced, grown or other object is never what gets scanned.
   class QuarantineReader
-    def initialize(storage)
+    def initialize(storage, document)
       @storage = storage
+      @document = document
     end
 
     def download(key)
-      @storage.read(key, prefix: QUARANTINE_PREFIX)
+      raise InvalidKeyError, "Not this document's quarantined file" unless key == @document.quarantine_key
+
+      expected = Integer(@document.byte_size)
+      @storage.with_tempfile(key, prefix: QUARANTINE_PREFIX, max_bytes: expected) do |file|
+        unless file.size == expected && TaxDocumentStorage.sha256_io(file) == @document.checksum_sha256
+          raise ChecksumMismatch, "Quarantined file changed after upload"
+        end
+
+        file.read
+      end
     end
   end
 
@@ -103,8 +117,8 @@ class TaxDocumentStorage
     @client = client
   end
 
-  def quarantine_reader
-    QuarantineReader.new(self)
+  def quarantine_reader(document)
+    QuarantineReader.new(self, document)
   end
 
   # Writes an upload into quarantine, refusing to overwrite an existing key.
@@ -113,11 +127,14 @@ class TaxDocumentStorage
   end
 
   # Copies a clean quarantine object into the vault after confirming it still
-  # has the SHA-256 recorded at upload, so a swapped object is never promoted.
-  def promote!(quarantine_key, vault_key, content_type:, checksum:)
+  # has the size and SHA-256 recorded at upload, so a swapped object is never
+  # promoted.
+  def promote!(quarantine_key, vault_key, content_type:, checksum:, byte_size:)
     check_key!(vault_key, VAULT_PREFIX)
-    with_tempfile(quarantine_key, prefix: QUARANTINE_PREFIX) do |file|
-      raise ChecksumMismatch, "Quarantined file changed after upload" unless sha256(file) == checksum
+    with_tempfile(quarantine_key, prefix: QUARANTINE_PREFIX, max_bytes: byte_size) do |file|
+      unless file.size == byte_size && sha256(file) == checksum
+        raise ChecksumMismatch, "Quarantined file changed after upload"
+      end
 
       file.rewind
       write(vault_key, file, prefix: VAULT_PREFIX, content_type: content_type, checksum: checksum)
@@ -136,24 +153,36 @@ class TaxDocumentStorage
     raise StorageError, "Tax storage delete failed: #{error.class.name}"
   end
 
-  # The object's bytes (quarantine reads for a scanner, vault reads for
-  # backup), or nil when it's gone.
-  def read(key, prefix:)
-    with_tempfile(key, prefix: prefix, &:read)
+  # The object's bytes, at most max_bytes of them, or nil when it's gone.
+  def read(key, prefix:, max_bytes: TaxReturnDocument::MAX_BYTES)
+    with_tempfile(key, prefix: prefix, max_bytes: max_bytes, &:read)
   rescue StorageError => error
     raise unless error.cause.is_a?(Aws::S3::Errors::NoSuchKey) || error.cause.is_a?(Errno::ENOENT)
 
     nil
   end
 
-  # Streams the object into a binary Tempfile for the block.
-  def with_tempfile(key, prefix:)
+  # Streams the object into a binary Tempfile for the block, stopping as
+  # soon as it passes max_bytes (ObjectTooLarge) rather than after it lands.
+  def with_tempfile(key, prefix:, max_bytes: TaxReturnDocument::MAX_BYTES)
     check_key!(key, prefix)
+    limit = Integer(max_bytes)
     Tempfile.create([ "tax-document-", ".bin" ], binmode: true) do |file|
+      written = 0
+      write = lambda do |chunk|
+        written += chunk.bytesize
+        raise ObjectTooLarge, "Tax storage object exceeds #{limit} bytes" if written > limit
+
+        file.write(chunk)
+      end
       if @local
-        File.open(local_path(key, prefix), "rb") { |source| IO.copy_stream(source, file) }
+        File.open(local_path(key, prefix), "rb") do |source|
+          while (chunk = source.read(CHUNK_BYTES))
+            write.call(chunk)
+          end
+        end
       else
-        client.get_object(bucket: bucket_for(prefix), key: key) { |chunk| file.write(chunk) }
+        client.get_object(bucket: bucket_for(prefix), key: key) { |chunk| write.call(chunk) }
       end
       file.flush
       file.rewind
