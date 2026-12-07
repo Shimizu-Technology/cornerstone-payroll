@@ -123,10 +123,7 @@ module Api
           assignment.errors.add(:practice_operation_template_id, "is already assigned to this client")
           render_tax_refused(code: "operation_assignment_invalid", record: assignment)
         rescue ActiveRecord::StatementInvalid => error
-          code = guard_refusal_code(error)
-          raise unless code
-
-          render_tax_refused(code: code, resource_type: "PracticeClientOperationAssignment", error: "The assignment was refused")
+          render_database_refusal(error, resource_type: "PracticeClientOperationAssignment", message: "The assignment was refused")
         end
       end
     end

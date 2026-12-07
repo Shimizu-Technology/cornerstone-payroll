@@ -70,6 +70,20 @@ module TaxPracticeOperationsSupport
     GUARD_REFUSALS.find { |prefix, _code| message.include?(prefix) }&.last
   end
 
+  # A statement PostgreSQL refused: a guard refusal or a unique conflict is
+  # a logged 422 with its code; anything else is logged as an error and
+  # raised, so no database failure leaves without a Tax audit entry.
+  def render_database_refusal(error, resource_type:, message:, conflict_code: "conflict", metadata: {})
+    code = guard_refusal_code(error) || (conflict_code if error.is_a?(ActiveRecord::RecordNotUnique))
+    unless code
+      record_tax_audit!("mutation", outcome: "error", http_status: 500, reason: "Database error", resource_type: resource_type,
+        metadata: metadata.merge(error_class: error.class.name))
+      raise error
+    end
+
+    render_tax_refused(code: code, resource_type: resource_type, error: message, metadata: metadata)
+  end
+
   def render_legacy_refused(record)
     render_tax_refused(code: "legacy_readonly", resource_type: record.class.name, error: LEGACY_ERROR,
       metadata: { record_id: record.id })

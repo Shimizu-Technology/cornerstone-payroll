@@ -3,11 +3,12 @@
 # Automatic Operations Board cycle generation for one organization (#977):
 # every active, auto-generating, non-payroll assignment whose window covers
 # the ChST date, on an active, auto-generating, non-payroll template, gets
-# its cycle for that date's period. Run it inside the audited Tax system
-# scope (PracticeOperationCycleGenerationJob); it reads and writes only the
-# given organization's rows. Each assignment runs in its own savepoint, so
-# one refusal or failure never undoes another's cycle. Running it again the
-# same day creates nothing.
+# its cycle for that date's period; an archived client's assignment is
+# skipped. Run it inside the audited Tax system scope
+# (PracticeOperationCycleGenerationJob); it reads and writes only the given
+# organization's rows. Each assignment runs in its own savepoint, so one
+# refusal or failure never undoes another's cycle. Running it again the same
+# day creates nothing.
 class PracticeOperationAutoGeneration
   Summary = Data.define(:created_ids, :existing_count, :refused, :failed_ids)
 
@@ -23,7 +24,7 @@ class PracticeOperationAutoGeneration
       result.created ? created_ids << result.cycle.id : existing += 1
     rescue PracticeOperationCycleGenerator::Refused => error
       refused[error.code] += 1
-    rescue ActiveRecord::ActiveRecordError => error
+    rescue StandardError => error
       failed << assignment.id
       Rails.error.report(error, handled: true, severity: :error,
         context: { event: "practice_operation_auto_generation_failed", assignment_id: assignment.id })
@@ -34,8 +35,10 @@ class PracticeOperationAutoGeneration
   def self.eligible(organization_id, date)
     templates = PracticeOperationTemplate.for_organization(organization_id).active
       .where(auto_generate: true, legacy_readonly: false, category: PracticeOperationRecord::ACTIVE_CATEGORIES)
+    clients = TaxClient.for_organization(organization_id).active
     PracticeClientOperationAssignment.for_organization(organization_id).active
-      .where(auto_generate: true, legacy_readonly: false, practice_operation_template_id: templates.select(:id))
+      .where(auto_generate: true, legacy_readonly: false, practice_operation_template_id: templates.select(:id),
+        tax_client_id: clients.select(:id))
       .where("active_from IS NULL OR active_from <= ?", date).where("active_until IS NULL OR active_until >= ?", date)
   end
   private_class_method :eligible

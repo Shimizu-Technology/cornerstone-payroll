@@ -21,13 +21,18 @@ require "pg"
 #   template. It locks the template FOR NO KEY UPDATE, so two concurrent
 #   dependency edits can't close a cycle between them.
 # - enforce_practice_client_operation_assignment_integrity: an assignment to
-#   a payroll-category template must be legacy_readonly (payroll runs stay on
-#   the Payroll Run Board), and excluded task IDs must be the template's own.
+#   a payroll-category or migrated template must be legacy_readonly (payroll
+#   runs stay on the Payroll Run Board), and excluded task IDs must be the
+#   template's own.
 # - enforce_practice_operation_cycle_integrity: a cycle's category is its
-#   template's, and its assignment (if any) is for the same client and
-#   template. Payroll-category cycles are legacy_readonly by a row check.
+#   template's, its assignment (if any) is for the same client and
+#   template, and a cycle under a migrated template or assignment is itself
+#   legacy_readonly. Payroll-category cycles are legacy_readonly by a row
+#   check.
 # - enforce_practice_operation_task_integrity: dependency IDs are other tasks
-#   of the same cycle, acyclic; the template task is the cycle template's;
+#   of the same cycle, acyclic (a dependency edit locks the cycle FOR NO KEY
+#   UPDATE); a task in a migrated cycle is itself legacy_readonly; the
+#   template task is the cycle template's;
 #   starting or completing a task needs every dependency done (locked FOR
 #   SHARE), and reopening a done task is refused while a task that depends on
 #   it is done. The Tax system scope skips only the ordering rules, so the
@@ -220,9 +225,10 @@ module PracticeOperationsGuards
       AS $$
       DECLARE
         v_category text;
+        v_template_legacy boolean;
         v_found integer;
       BEGIN
-        SELECT t.category INTO v_category
+        SELECT t.category, t.legacy_readonly INTO v_category, v_template_legacy
         FROM #{target}.practice_operation_templates t
         WHERE t.id = NEW.practice_operation_template_id AND t.organization_id = NEW.organization_id;
         IF v_category IS NULL THEN
@@ -230,6 +236,9 @@ module PracticeOperationsGuards
         END IF;
         IF v_category = 'payroll' AND NOT NEW.legacy_readonly THEN
           RAISE EXCEPTION '#{PAYROLL_ERROR}: payroll runs stay on the Payroll Run Board' USING ERRCODE = 'check_violation';
+        END IF;
+        IF v_template_legacy AND NOT NEW.legacy_readonly THEN
+          RAISE EXCEPTION '#{LEGACY_ERROR}: a migrated template takes only migrated assignments' USING ERRCODE = 'insufficient_privilege';
         END IF;
 
         IF cardinality(NEW.excluded_template_task_ids) > 0 THEN
@@ -264,26 +273,35 @@ module PracticeOperationsGuards
       AS $$
       DECLARE
         v_category text;
+        v_template_legacy boolean;
+        v_assignment_legacy boolean;
       BEGIN
-        SELECT t.category INTO v_category
+        SELECT t.category, t.legacy_readonly INTO v_category, v_template_legacy
         FROM #{target}.practice_operation_templates t
         WHERE t.id = NEW.practice_operation_template_id AND t.organization_id = NEW.organization_id;
         IF v_category IS DISTINCT FROM NEW.category THEN
           RAISE EXCEPTION '#{REFERENCE_ERROR}: a cycle''s category is its template''s' USING ERRCODE = 'check_violation';
         END IF;
-        IF NEW.practice_client_operation_assignment_id IS NOT NULL AND NOT EXISTS (
-          SELECT 1 FROM #{target}.practice_client_operation_assignments a
+        IF NEW.practice_client_operation_assignment_id IS NOT NULL THEN
+          SELECT a.legacy_readonly INTO v_assignment_legacy
+          FROM #{target}.practice_client_operation_assignments a
           WHERE a.id = NEW.practice_client_operation_assignment_id AND a.organization_id = NEW.organization_id
-            AND a.tax_client_id = NEW.tax_client_id AND a.practice_operation_template_id = NEW.practice_operation_template_id
-        ) THEN
-          RAISE EXCEPTION '#{REFERENCE_ERROR}: the assignment is for another client or template' USING ERRCODE = 'check_violation';
+            AND a.tax_client_id = NEW.tax_client_id AND a.practice_operation_template_id = NEW.practice_operation_template_id;
+          IF v_assignment_legacy IS NULL THEN
+            RAISE EXCEPTION '#{REFERENCE_ERROR}: the assignment is for another client or template' USING ERRCODE = 'check_violation';
+          END IF;
+        END IF;
+        IF (v_template_legacy OR coalesce(v_assignment_legacy, false)) AND NOT NEW.legacy_readonly THEN
+          RAISE EXCEPTION '#{LEGACY_ERROR}: a migrated template or assignment takes only migrated cycles'
+            USING ERRCODE = 'insufficient_privilege';
         END IF;
         RETURN NEW;
       END;
       $$;
 
       CREATE OR REPLACE TRIGGER practice_operation_cycles_integrity
-        BEFORE INSERT OR UPDATE OF practice_operation_template_id, practice_client_operation_assignment_id, tax_client_id, category
+        BEFORE INSERT OR UPDATE OF practice_operation_template_id, practice_client_operation_assignment_id, tax_client_id, category,
+          legacy_readonly
         ON practice_operation_cycles
         FOR EACH ROW EXECUTE FUNCTION #{CYCLE_FUNCTION_NAME}();
     SQL
@@ -299,15 +317,34 @@ module PracticeOperationsGuards
       AS $$
       DECLARE
         v_template_id bigint;
+        v_cycle_legacy boolean;
         v_found integer;
         v_done integer;
         v_moved boolean;
       BEGIN
-        SELECT c.practice_operation_template_id INTO v_template_id
-        FROM #{target}.practice_operation_cycles c
-        WHERE c.id = NEW.practice_operation_cycle_id AND c.organization_id = NEW.organization_id;
+        IF TG_OP = 'INSERT' THEN
+          v_moved := cardinality(NEW.dependency_task_ids) > 0;
+        ELSE
+          v_moved := OLD.dependency_task_ids IS DISTINCT FROM NEW.dependency_task_ids
+            OR OLD.practice_operation_cycle_id IS DISTINCT FROM NEW.practice_operation_cycle_id;
+        END IF;
+        -- A dependency edit locks the cycle, so two edits can't close a loop
+        -- between them; a status change only locks the dependencies below.
+        IF v_moved THEN
+          SELECT c.practice_operation_template_id, c.legacy_readonly INTO v_template_id, v_cycle_legacy
+          FROM #{target}.practice_operation_cycles c
+          WHERE c.id = NEW.practice_operation_cycle_id AND c.organization_id = NEW.organization_id
+          FOR NO KEY UPDATE;
+        ELSE
+          SELECT c.practice_operation_template_id, c.legacy_readonly INTO v_template_id, v_cycle_legacy
+          FROM #{target}.practice_operation_cycles c
+          WHERE c.id = NEW.practice_operation_cycle_id AND c.organization_id = NEW.organization_id;
+        END IF;
         IF v_template_id IS NULL THEN
           RAISE EXCEPTION '#{REFERENCE_ERROR}: the cycle is not in this organization' USING ERRCODE = 'foreign_key_violation';
+        END IF;
+        IF v_cycle_legacy AND NOT NEW.legacy_readonly THEN
+          RAISE EXCEPTION '#{LEGACY_ERROR}: a migrated cycle takes only migrated tasks' USING ERRCODE = 'insufficient_privilege';
         END IF;
         IF NEW.practice_operation_template_task_id IS NOT NULL AND NOT EXISTS (
           SELECT 1 FROM #{target}.practice_operation_template_tasks tt
@@ -375,7 +412,8 @@ module PracticeOperationsGuards
       $$;
 
       CREATE OR REPLACE TRIGGER practice_operation_tasks_integrity
-        BEFORE INSERT OR UPDATE OF practice_operation_cycle_id, practice_operation_template_task_id, dependency_task_ids, status
+        BEFORE INSERT OR UPDATE OF practice_operation_cycle_id, practice_operation_template_task_id, dependency_task_ids, status,
+          legacy_readonly
         ON practice_operation_tasks
         FOR EACH ROW EXECUTE FUNCTION #{TASK_FUNCTION_NAME}();
     SQL

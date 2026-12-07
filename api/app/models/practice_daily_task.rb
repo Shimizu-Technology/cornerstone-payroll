@@ -15,6 +15,9 @@ class PracticeDailyTask < ApplicationRecord
   DONE_STATUSES = %w[completed filed_with_drt filed_with_irs].freeze
   PRIORITIES = %w[low normal high urgent].freeze
   MAX_POSITION = 100_000
+  # Tasks one organization can hold on one date; every way of adding one
+  # (create, a move, bulk create, copy-to-date, import) refuses past it.
+  MAX_PER_DATE = 1_000
   DATES = Date.new(2000, 1, 1)..Date.new(2100, 12, 31)
 
   belongs_to :tax_client, optional: true

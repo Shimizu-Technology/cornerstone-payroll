@@ -17,7 +17,10 @@ module Api
       # - bulk_create: up to MAX_BULK tasks for one date, all or none.
       # - copy_to_date: up to MAX_COPY tasks to another date, appended in
       #   order, reset to not_started. A task already copied to that date is
-      #   skipped, so copying again adds nothing.
+      #   skipped, so copying again adds nothing; an assignee who no longer
+      #   holds a Tax grant is left off the copy.
+      # - No way of adding a task takes a date past
+      #   PracticeDailyTask::MAX_PER_DATE (422 daily_task_date_full).
       #
       # Spreadsheet import is DailyTaskImportsController.
       class DailyTasksController < BaseController
@@ -31,7 +34,10 @@ module Api
         MAX_RANGE_DAYS = 62
         MAX_BULK = 100
         MAX_COPY = 200
-        MAX_PER_DATE = 1_000
+        MAX_PER_DATE = PracticeDailyTask::MAX_PER_DATE
+        DATE_FULL = "A date can hold at most #{MAX_PER_DATE} tasks".freeze
+
+        class DateFull < StandardError; end
 
         before_action :set_task, only: %i[show update destroy]
 
@@ -186,6 +192,7 @@ module Api
 
               copies << copy_of(source, date)
             end
+            ensure_date_room!(copies, date)
             append_positions!(copies, date)
             copies.each(&:save!)
             if copies.any?
@@ -203,6 +210,12 @@ module Api
             created_count: copies.size, skipped_ids: skipped }, status: copies.any? ? :created : :ok
         rescue ActiveRecord::RecordInvalid => error
           render_tax_refused(code: "daily_task_invalid", record: error.record)
+        rescue DateFull
+          render_tax_refused(code: "daily_task_date_full", resource_type: "PracticeDailyTask", error: DATE_FULL,
+            metadata: { task_date: date.iso8601 })
+        rescue ActiveRecord::StatementInvalid => error
+          render_database_refusal(error, resource_type: "PracticeDailyTask", message: "The copies were refused",
+            conflict_code: "daily_task_copy_conflict")
         end
 
         private
@@ -225,9 +238,27 @@ module Api
         def copy_of(source, date)
           PracticeDailyTask.new(organization: tax_organization, task_date: date, title: source.title,
             description: source.description, priority: source.priority, status: "not_started", due_on: source.due_on,
-            assigned_to_id: source.assigned_to_id, tax_client_id: source.tax_client_id,
+            assigned_to_id: grant_holder(source.assigned_to_id), tax_client_id: source.tax_client_id,
             practice_service_type_id: source.practice_service_type_id, tax_return_id: source.tax_return_id,
             copied_from_id: source.id, created_by: current_user)
+        end
+
+        # The user when they still hold an active Tax grant here, else nil.
+        def grant_holder(user_id)
+          return nil unless user_id
+
+          @grant_holders ||= {}
+          @grant_holders.fetch(user_id) do
+            @grant_holders[user_id] = (user_id if TaxStaffAccessGrant.lookup_active(user_id: user_id,
+              organization_id: tax_organization.id))
+          end
+        end
+
+        # Raises DateFull when the tasks would take the date past
+        # MAX_PER_DATE. Call it under the organization's lock.
+        def ensure_date_room!(tasks, date)
+          others = PracticeDailyTask.for_organization(tax_organization).where(task_date: date).where.not(id: tasks.filter_map(&:id))
+          raise DateFull if others.count + tasks.size > MAX_PER_DATE
         end
 
         # Appends tasks after the date's last position, in order. Call it
@@ -246,6 +277,7 @@ module Api
           PracticeDailyTask.transaction do
             OrganizationLock.acquire!(tax_organization, mode: "FOR NO KEY UPDATE")
             yield tasks
+            ensure_date_room!(tasks, date)
             tasks.each(&:save!)
             changed = tasks.select(&:saved_changes?)
             next if changed.empty?
@@ -262,11 +294,11 @@ module Api
         rescue ActiveRecord::RecordInvalid => error
           render_tax_refused(code: "daily_task_invalid", record: error.record,
             metadata: tasks.size > 1 ? { row_index: tasks.index(error.record) } : {})
+        rescue DateFull
+          render_tax_refused(code: "daily_task_date_full", resource_type: "PracticeDailyTask", error: DATE_FULL,
+            metadata: { task_date: date.iso8601 })
         rescue ActiveRecord::StatementInvalid => error
-          code = guard_refusal_code(error)
-          raise unless code
-
-          render_tax_refused(code: code, resource_type: "PracticeDailyTask", error: "The task's links were refused")
+          render_database_refusal(error, resource_type: "PracticeDailyTask", message: "The task's links were refused")
         end
 
         def task_date_param(value, field: "task_date")

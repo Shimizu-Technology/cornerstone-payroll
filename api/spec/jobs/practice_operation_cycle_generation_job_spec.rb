@@ -58,6 +58,35 @@ RSpec.describe PracticeOperationCycleGenerationJob, type: :job do
     expect(payroll_audit_actions.grep(/operation/)).to be_empty
   end
 
+  it "skips an archived client's assignment" do
+    tax_workspace_on!(organization)
+    archived = assignment!(organization, "Archived close")
+    kept = assignment!(organization, "Kept close")
+    actor = create(:user, organization: organization, company: nil, role: :tax_only)
+    as_tax_staff(organization) { TaxClient.find(archived.tax_client_id).archive!(actor) }
+
+    described_class.perform_now
+    expect(cycles(organization).map(&:practice_client_operation_assignment_id)).to eq([ kept.id ])
+  end
+
+  it "keeps generating for the next organization when one fails, then raises once" do
+    second_org = create(:organization)
+    [ organization, second_org ].each { |org| tax_workspace_on!(org) }
+    assignment!(organization, "First close")
+    assignment!(second_org, "Second close")
+    allow(PracticeOperationAutoGeneration).to receive(:run!).and_call_original
+    allow(PracticeOperationAutoGeneration).to receive(:run!).with(organization_id: organization.id, date: anything)
+      .and_raise(ActiveRecord::StatementInvalid, "boom")
+    allow(Rails.error).to receive(:report).and_call_original
+
+    expect { described_class.perform_now }
+      .to raise_error(described_class::PartialFailure, /organizations #{organization.id}\z/)
+    expect(cycles(organization)).to be_empty
+    expect(cycles(second_org).size).to eq(1)
+    expect(Rails.error).to have_received(:report)
+      .with(an_instance_of(ActiveRecord::StatementInvalid), hash_including(context: hash_including(organization_id: organization.id)))
+  end
+
   it "does nothing and needs no isolated runtime while no organization has the workspace on" do
     assignment!(dark_org, "Dark close")
     allow(RlsDatabase).to receive(:verify_isolated_runtime!).and_call_original

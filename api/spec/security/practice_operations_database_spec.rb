@@ -221,7 +221,7 @@ RSpec.describe "Practice operations database guards", :rls do
           "practice_operation_template_id, created_at, updated_at) VALUES (#{org_a.id}, #{a[:client].id}, " \
           "#{legacy[:template].id}, now(), now())")
       end
-      refused(/practice_operation_cycles_payroll_legacy_only|practice_operation_reference_invalid/) do
+      refused(/practice_operation_cycles_payroll_legacy_only|practice_operation_reference_invalid|practice_operation_legacy_readonly/) do
         connection.execute("INSERT INTO practice_operation_cycles (organization_id, tax_client_id, practice_operation_template_id, " \
           "category, cycle_label, period_start, period_end, period_key, created_at, updated_at) VALUES (#{org_a.id}, " \
           "#{a[:client].id}, #{legacy[:template].id}, 'payroll', 'X', '2026-12-01', '2026-12-15', '2026-12-01..2026-12-15', now(), now())")
@@ -252,6 +252,54 @@ RSpec.describe "Practice operations database guards", :rls do
           "created_at, updated_at) VALUES (#{org_a.id}, #{legacy[:template].id}, 'Sneak in', now(), now())")
       end
       expect { PracticeOperationTask.find(legacy[:task].id).update!(notes: "x") }.to raise_error(ActiveRecord::ReadOnlyRecord)
+    end
+  end
+
+  it "refuses editable children under migrated templates, assignments and cycles in SQL" do
+    enforce_as_runtime_role!
+    a = seed!(org_a, "Alpha")
+    other_client = TenantScope.with_tax_staff(org_a.id) do
+      TaxClient.create!(organization: org_a, client_type: "business", business_name: "Other Books")
+    end
+    legacy = TenantScope.as_tax_system(reason: "Import migrated bookkeeping history", actor: "spec") do
+      template = PracticeOperationTemplate.create!(organization: org_a, name: "Legacy close", category: "bookkeeping",
+        legacy_readonly: true, is_active: false, auto_generate: false)
+      assignment = PracticeClientOperationAssignment.create!(organization: org_a, tax_client: a[:client], template: template,
+        legacy_readonly: true, is_active: false, auto_generate: false)
+      cycle = PracticeOperationCycle.create!(organization: org_a, tax_client: a[:client], template: template, assignment: assignment,
+        category: "bookkeeping", cycle_label: "Legacy Oct 2025", period_start: Date.new(2025, 10, 1),
+        period_end: Date.new(2025, 10, 31), generation_mode: "legacy_import", legacy_readonly: true)
+      # A migrated assignment to a live template.
+      live_assignment = PracticeClientOperationAssignment.create!(organization: org_a, tax_client: other_client,
+        template: a[:template], legacy_readonly: true, is_active: false, auto_generate: false)
+      { template: template, assignment: assignment, cycle: cycle, live_assignment: live_assignment }
+    end
+    cycle_insert = lambda do |template_id, assignment_id, client_id|
+      "INSERT INTO practice_operation_cycles (organization_id, tax_client_id, practice_operation_template_id, " \
+        "practice_client_operation_assignment_id, category, cycle_label, period_start, period_end, period_key, created_at, " \
+        "updated_at) VALUES (#{org_a.id}, #{client_id}, #{template_id}, #{assignment_id}, 'bookkeeping', 'X', '2027-02-01', " \
+        "'2027-02-28', '2027-02-01..2027-02-28', now(), now())"
+    end
+
+    TenantScope.with_tax_staff(org_a.id) do
+      refused(/practice_operation_legacy_readonly: a migrated template takes only migrated assignments/,
+        error: PG::InsufficientPrivilege) do
+        connection.execute("INSERT INTO practice_client_operation_assignments (organization_id, tax_client_id, " \
+          "practice_operation_template_id, created_at, updated_at) VALUES (#{org_a.id}, #{other_client.id}, " \
+          "#{legacy[:template].id}, now(), now())")
+      end
+      refused(/practice_operation_legacy_readonly: a migrated template or assignment takes only migrated cycles/) do
+        connection.execute(cycle_insert.call(legacy[:template].id, "NULL", a[:client].id))
+      end
+      refused(/practice_operation_legacy_readonly: a migrated template or assignment takes only migrated cycles/) do
+        connection.execute(cycle_insert.call(a[:template].id, legacy[:live_assignment].id, other_client.id))
+      end
+      refused(/practice_operation_legacy_readonly: a migrated cycle takes only migrated tasks/, error: PG::InsufficientPrivilege) do
+        connection.execute("INSERT INTO practice_operation_tasks (organization_id, practice_operation_cycle_id, title, " \
+          "created_at, updated_at) VALUES (#{org_a.id}, #{legacy[:cycle].id}, 'Sneak in', now(), now())")
+      end
+      # The live template still takes ordinary cycles.
+      connection.execute(cycle_insert.call(a[:template].id, a[:assignment].id, a[:client].id))
     end
   end
 

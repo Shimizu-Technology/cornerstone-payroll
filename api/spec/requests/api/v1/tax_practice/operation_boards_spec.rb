@@ -257,6 +257,19 @@ RSpec.describe "Api::V1::TaxPractice operations boards", type: :request do
     expect(response).to have_http_status(:ok)
   end
 
+  it "refuses manual generation for an archived client and logs the refusal" do
+    template_id, = create_template!
+    assignment_id = assign!(template_id)
+    as_tax_staff(organization) { TaxClient.find(client.id).archive!(tax_admin) }
+
+    json_post("#{base}/operation_cycles", preparer, practice_client_operation_assignment_id: assignment_id)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("code")).to eq("tax_client_archived")
+    expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 422,
+      tax_client_id: client.id)
+    expect(as_tax_staff(organization) { PracticeOperationCycle.count }).to eq(0)
+  end
+
   it "keeps configuration admin-only, every endpoint inside its organization, and refuses View-As and a dark workspace" do
     template_id, = create_template!
     [

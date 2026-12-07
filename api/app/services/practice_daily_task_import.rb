@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "csv"
-require "roo"
 require "zip"
 
 # Daily Task Board spreadsheet import (#977): a dry-run preview and an
@@ -10,13 +9,19 @@ require "zip"
 #
 # File rules (Refused otherwise):
 # - CSV: UTF-8 text with no NUL bytes (a byte order mark is ignored), at
-#   most MAX_CSV_BYTES. XLSX: recognized by its zip signature, at most
-#   MAX_XLSX_BYTES, its parts at most MAX_XLSX_UNPACKED_BYTES unpacked in at
-#   most MAX_XLSX_ENTRIES entries, and no macro or ActiveX parts. Only the
-#   first sheet is read. Nothing is ever evaluated: a formula cell is refused
-#   for its row (paste values instead), never computed.
+#   most MAX_CSV_BYTES.
+# - XLSX: recognized by its zip signature, at most MAX_XLSX_BYTES, and read
+#   only through SafeXlsx::ValidatedCopy.open_roo, which checks every part
+#   (at most MAX_XLSX_PARTS, MAX_XLSX_UNPACKED_BYTES unpacked, no macros,
+#   encryption or DOCTYPE, at most MAX_ROWS + 1 rows and MAX_COLUMNS columns)
+#   and hands Roo a clean copy. Only the first sheet is read.
+# - Nothing is ever evaluated. A row is refused (paste the values instead)
+#   when an imported cell is an XLSX formula or its text starts with =, +, -
+#   or @, the characters a spreadsheet would read as a formula; a status like
+#   "1 - Not Started" starts with a digit and is fine.
 # - A header row with a title column (title, task or client), at most
-#   MAX_ROWS task rows. Other known columns: description (comments, notes),
+#   MAX_ROWS task rows, and no more than PracticeDailyTask::MAX_PER_DATE
+#   tasks on the date once imported. Other known columns: description (comments, notes),
 #   priority, status, due_on (due_date), assigned_to_id, tax_client_id,
 #   practice_service_type_id, tax_return_id. Unknown columns are listed and
 #   ignored.
@@ -38,11 +43,24 @@ class PracticeDailyTaskImport
   MAX_CSV_BYTES = 1.megabyte
   MAX_XLSX_BYTES = 2.megabytes
   MAX_XLSX_UNPACKED_BYTES = 20.megabytes
-  MAX_XLSX_ENTRIES = 200
+  MAX_XLSX_PARTS = 200
+  MAX_COLUMNS = 50
   MAX_ROWS = 500
   ZIP_SIGNATURE = "PK\x03\x04".b
-  MACRO_PART = %r{(vbaProject|activeX|\.bin\z)}i
-  RELATIONSHIP_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+  FORMULA_TEXT = /\A[=+\-@]/
+  FORMULA_ERROR = "Formulas aren't imported; paste the values instead"
+  UNREADABLE = [ "file_malformed", "The XLSX file couldn't be read" ].freeze
+  # SafeXlsx::ValidatedCopy refusal reason => [code, message]. The messages
+  # are fixed, never the workbook's own sheet or part names.
+  XLSX_REFUSALS = {
+    macros: [ "file_macros_refused", "Workbooks with macros or ActiveX controls are refused" ],
+    too_large: [ "file_too_large", "The XLSX file unpacks to more than #{MAX_XLSX_UNPACKED_BYTES / 1.megabyte} MB" ],
+    structure_too_large: [ "file_too_large", "The XLSX file unpacks to more than #{MAX_XLSX_UNPACKED_BYTES / 1.megabyte} MB" ],
+    too_many_parts: [ "file_too_large", "The XLSX file has more than #{MAX_XLSX_PARTS} parts" ],
+    too_many_rows: [ "file_too_many_rows", "The file has more than #{MAX_ROWS} task rows" ],
+    too_many_columns: [ "file_too_many_columns", "The file has more than #{MAX_COLUMNS} columns" ],
+    encrypted: [ "file_encrypted", "Encrypted workbooks aren't supported" ]
+  }.freeze
   HEADER_ALIASES = {
     "title" => %w[title task client client_name],
     "description" => %w[description comments comment notes note],
@@ -118,11 +136,18 @@ class PracticeDailyTaskImport
   # Saves the passing rows after the date's existing tasks, in file order.
   # Returns the created tasks, or nil when rows fail and skip_invalid_rows
   # isn't set. Call it inside a transaction holding the organization's lock.
+  # Raises Refused when the date would pass PracticeDailyTask::MAX_PER_DATE.
   def execute!(skip_invalid_rows: false)
     return nil if rows.any? { |row| !row.valid? } && !skip_invalid_rows
 
-    last = PracticeDailyTask.for_organization(@organization).where(task_date: @task_date).maximum(:position) || -10
-    rows.select(&:valid?).each_with_index.map do |row, index|
+    valid = rows.select(&:valid?)
+    on_date = PracticeDailyTask.for_organization(@organization).where(task_date: @task_date)
+    if on_date.count + valid.size > PracticeDailyTask::MAX_PER_DATE
+      refuse!("daily_task_date_full", "A date can hold at most #{PracticeDailyTask::MAX_PER_DATE} tasks")
+    end
+
+    last = on_date.maximum(:position) || -10
+    valid.each_with_index.map do |row, index|
       row.task.position = [ last + ((index + 1) * 10), PracticeDailyTask::MAX_POSITION ].min
       row.task.save!
       row.task
@@ -139,7 +164,7 @@ class PracticeDailyTaskImport
     refuse!("file_too_large", "The CSV file is larger than #{MAX_CSV_BYTES / 1.megabyte} MB") if @upload.size > MAX_CSV_BYTES
     data = @upload.read(MAX_CSV_BYTES + 1).to_s
     refuse!("file_too_large", "The CSV file is larger than #{MAX_CSV_BYTES / 1.megabyte} MB") if data.bytesize > MAX_CSV_BYTES
-    data = data.dup.force_encoding(Encoding::UTF_8).delete_prefix("﻿")
+    data = data.dup.force_encoding(Encoding::UTF_8).delete_prefix("\uFEFF")
     refuse!("file_encoding_invalid", "The CSV file must be UTF-8 encoded text") unless data.valid_encoding? && !data.include?("\0")
     refuse!("file_empty", "The file is empty") if data.strip.empty?
 
@@ -149,7 +174,8 @@ class PracticeDailyTaskImport
     while (values = csv.shift)
       next if values.all?(&:blank?)
 
-      records << [ csv.lineno, row_values(columns, values), [] ]
+      row = row_values(columns, values)
+      records << [ csv.lineno, row, formula_text?(row) ? [ FORMULA_ERROR ] : [] ]
       refuse!("file_too_many_rows", "The file has more than #{MAX_ROWS} task rows") if records.size > MAX_ROWS
     end
     records
@@ -161,29 +187,42 @@ class PracticeDailyTaskImport
   def parse_xlsx
     refuse!("file_too_large", "The XLSX file is larger than #{MAX_XLSX_BYTES / 1.megabyte} MB") if @upload.size > MAX_XLSX_BYTES
     with_xlsx_path do |path|
-      check_zip!(path)
-      formula_rows = first_sheet_formula_rows(path)
-      workbook = Roo::Excelx.new(path, file_warning: :ignore, no_hyperlinks: true)
-      columns = nil
-      records = []
-      workbook.each_row_streaming(sheet: workbook.sheets.first, pad_cells: true, max_rows: MAX_ROWS + 2) do |cells|
-        if columns.nil?
-          columns = map_headers(cells.map { |cell| cell&.value })
-          next
-        end
-        next if cells.all? { |cell| cell.nil? || cell.value.to_s.strip.empty? }
-
-        number = cells.compact.first&.coordinate&.row || (records.size + 2)
-        formula = formula_rows.include?(number) || cells.compact.any?(&:formula?)
-        errors = formula ? [ "Formulas aren't imported; paste the values instead" ] : []
-        records << [ number, row_values(columns, cells.map { |cell| cell_text(cell) }), errors ]
-        refuse!("file_too_many_rows", "The file has more than #{MAX_ROWS} task rows") if records.size > MAX_ROWS
+      SafeXlsx::ValidatedCopy.open_roo(path, max_parts: MAX_XLSX_PARTS, max_total_bytes: MAX_XLSX_UNPACKED_BYTES,
+        max_rows: MAX_ROWS + 1, max_columns: MAX_COLUMNS) do |workbook, copy|
+        name = workbook.sheets.first
+        map_headers(nil) unless name
+        sheet = copy.sheet(name)
+        formula_rows = sheet&.formulas ? formula_rows(copy.path, sheet.part) : Set.new
+        read_xlsx_rows(workbook, name, formula_rows)
       end
-      map_headers(nil) if columns.nil?
-      records
     end
-  rescue Zip::Error, ArgumentError, Nokogiri::XML::SyntaxError, TypeError
-    refuse!("file_malformed", "The XLSX file couldn't be read")
+  rescue SafeXlsx::ValidatedCopy::Invalid => error
+    refuse!(*XLSX_REFUSALS.fetch(error.reason, UNREADABLE))
+  rescue Refused
+    raise
+  rescue StandardError => error
+    Rails.logger.info("Daily task import couldn't read an XLSX file (#{error.class.name})")
+    refuse!(*UNREADABLE)
+  end
+
+  def read_xlsx_rows(workbook, name, formula_rows)
+    columns = nil
+    records = []
+    workbook.each_row_streaming(sheet: name, pad_cells: true) do |cells|
+      if columns.nil?
+        columns = map_headers(cells.map { |cell| cell&.value })
+        next
+      end
+      next if cells.all? { |cell| cell.nil? || cell.value.to_s.strip.empty? }
+
+      number = cells.compact.first&.coordinate&.row || (records.size + 2)
+      row = row_values(columns, cells.map { |cell| cell_text(cell) })
+      formula = formula_rows.include?(number) || cells.compact.any?(&:formula?) || formula_text?(row)
+      records << [ number, row, formula ? [ FORMULA_ERROR ] : [] ]
+      refuse!("file_too_many_rows", "The file has more than #{MAX_ROWS} task rows") if records.size > MAX_ROWS
+    end
+    map_headers(nil) if columns.nil?
+    records
   end
 
   # The upload's own file when it has one, else a private temporary copy.
@@ -197,41 +236,21 @@ class PracticeDailyTaskImport
     end
   end
 
-  # Refuses a zip bomb or a workbook carrying macros before anything is
-  # unpacked.
-  def check_zip!(path)
-    total = 0
-    count = 0
-    Zip::File.open(path) do |zip|
-      zip.each do |entry|
-        count += 1
-        total += entry.size.to_i
-        refuse!("file_macros_refused", "Workbooks with macros or ActiveX controls are refused") if entry.name.match?(MACRO_PART)
-        if count > MAX_XLSX_ENTRIES || total > MAX_XLSX_UNPACKED_BYTES
-          refuse!("file_too_large", "The XLSX file unpacks to more than #{MAX_XLSX_UNPACKED_BYTES / 1.megabyte} MB")
-        end
-      end
+  # Row numbers of a worksheet's formula cells, read from the clean copy
+  # SafeXlsx wrote (already checked: bounded, no DOCTYPE): Roo drops a formula
+  # that has no cached value, and none is ever computed here.
+  def formula_rows(copy_path, part)
+    Zip::File.open(copy_path) do |zip|
+      entry = zip.find_entry(part)
+      return Set.new unless entry
+
+      xml = Nokogiri::XML(entry.get_input_stream.read(MAX_XLSX_UNPACKED_BYTES)) { |config| config.strict.nonet }
+      xml.xpath("//xmlns:c[xmlns:f]").to_set { |cell| cell["r"].to_s[/\d+\z/].to_i }
     end
   end
 
-  # Row numbers of the first worksheet's formula cells, read from its XML:
-  # roo drops a formula that has no cached value, and a formula is never
-  # computed here either way. Network access and DTD loading stay off.
-  def first_sheet_formula_rows(path)
-    Zip::File.open(path) do |zip|
-      workbook = xml(zip, "xl/workbook.xml")
-      relation = workbook&.at_xpath("//xmlns:sheets/xmlns:sheet")&.attribute_with_ns("id", RELATIONSHIP_NS)&.value
-      target = xml(zip, "xl/_rels/workbook.xml.rels")&.at_xpath("//xmlns:Relationship[@Id=$id]", nil, id: relation.to_s)&.[]("Target")
-      sheet = target && xml(zip, target.start_with?("/") ? target.delete_prefix("/") : "xl/#{target}")
-      refuse!("file_malformed", "The XLSX file couldn't be read") unless sheet
-
-      sheet.xpath("//xmlns:c[xmlns:f]").to_set { |cell| cell["r"].to_s[/\d+\z/].to_i }
-    end
-  end
-
-  def xml(zip, name)
-    entry = zip.find_entry(name)
-    entry && Nokogiri::XML(entry.get_input_stream.read(MAX_XLSX_UNPACKED_BYTES)) { |config| config.strict.nonet }
+  def formula_text?(row)
+    row.values.compact.any? { |value| value.match?(FORMULA_TEXT) }
   end
 
   def cell_text(cell)

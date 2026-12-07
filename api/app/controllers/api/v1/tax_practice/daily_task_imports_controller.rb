@@ -41,17 +41,23 @@ module Api
             OrganizationLock.acquire!(tax_organization, mode: "FOR NO KEY UPDATE")
             summary = import.check!.summary
             created = import.execute!(skip_invalid_rows: skip_invalid)
-            next unless created
+            next if created.blank?
 
             record_tax_audit!("mutation", resource_type: "PracticeDailyTask", metadata: audit_counts(summary).merge(
               created_count: created.size, skip_invalid_rows: skip_invalid, created_ids: created.first(200).map(&:id)
             ))
           end
           return render_rows_invalid(summary) unless created
+          return render_nothing_valid(summary) if created.empty?
 
           render json: summary.merge(dry_run: false, created_count: created.size, created_ids: created.map(&:id)), status: :created
         rescue PracticeDailyTaskImport::Refused => error
           render_refused(error)
+        rescue ActiveRecord::RecordInvalid => error
+          render_tax_refused(code: "daily_task_invalid", record: error.record, metadata: { dry_run: false })
+        rescue ActiveRecord::StatementInvalid => error
+          render_database_refusal(error, resource_type: "PracticeDailyTask", message: "The imported tasks were refused",
+            metadata: { dry_run: false })
         end
 
         private
@@ -74,6 +80,14 @@ module Api
             resource_type: "PracticeDailyTask", metadata: audit_counts(summary).merge(dry_run: false))
           render json: summary.merge(dry_run: false, error: "Fix the invalid rows, or import with skip_invalid_rows",
             code: "import_rows_invalid"), status: :unprocessable_content
+        end
+
+        # skip_invalid_rows with no valid row would create nothing.
+        def render_nothing_valid(summary)
+          record_tax_audit!("mutation", outcome: "denied", http_status: 422, reason: "No spreadsheet row passed validation",
+            resource_type: "PracticeDailyTask", metadata: audit_counts(summary).merge(dry_run: false, skip_invalid_rows: true))
+          render json: summary.merge(dry_run: false, error: "No row passed validation; nothing was imported",
+            code: "import_no_valid_rows"), status: :unprocessable_content
         end
 
         def render_refused(error)

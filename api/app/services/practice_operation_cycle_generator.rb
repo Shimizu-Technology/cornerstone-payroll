@@ -5,15 +5,17 @@
 # doesn't exclude. Run it inside the organization's Tax staff scope (manual)
 # or the audited Tax system scope (automatic), inside a transaction.
 #
-# Idempotent: it locks the assignment, returns the existing cycle when the
-# period already has one (created: false), and a racing insert that loses on
-# idx_practice_operation_cycles_unique_period returns the winner's cycle.
+# Idempotent: it locks the template FOR SHARE and then the assignment (the
+# order every writer of both uses: template first), returns the existing
+# cycle when the period already has one (created: false), and a racing insert
+# that loses on idx_practice_operation_cycles_unique_period returns the
+# winner's cycle.
 #
 # Refused (never generated):
 # - payroll_category_refused: a payroll template or a legacy assignment;
 #   payroll runs stay on the Payroll Run Board.
-# - template_inactive, assignment_inactive, outside_active_window,
-#   period_unavailable, no_tasks.
+# - tax_client_archived, template_inactive, assignment_inactive,
+#   outside_active_window, period_unavailable, no_tasks.
 #
 # Dependencies between template tasks carry over to the generated tasks; a
 # dependency on an excluded or inactive template task is dropped. A default
@@ -42,9 +44,11 @@ class PracticeOperationCycleGenerator
   end
 
   def generate!
-    @assignment.lock!
+    # practice_operation_template_id is read-only, so the template can be
+    # locked before the assignment.
     template = PracticeOperationTemplate.for_organization(@assignment.organization_id).lock("FOR SHARE")
       .find(@assignment.practice_operation_template_id)
+    @assignment.lock!
     check!(template)
 
     recurrence, interval = @assignment.effective_recurrence
@@ -77,6 +81,7 @@ class PracticeOperationCycleGenerator
     if template.payroll? || @assignment.legacy_readonly
       refuse!("payroll_category_refused", "Payroll runs stay on the Payroll Run Board; payroll cycles can't be generated")
     end
+    refuse!("tax_client_archived", "Archived clients don't get new cycles") if @assignment.tax_client.archived?
     refuse!("template_inactive", "The operation template is inactive") unless template.is_active
     refuse!("assignment_inactive", "The client's assignment is inactive") unless @assignment.is_active
     return if @assignment.active_on?(@date)

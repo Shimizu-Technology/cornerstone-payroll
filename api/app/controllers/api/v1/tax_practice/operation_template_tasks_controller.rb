@@ -142,10 +142,7 @@ module Api
           task.errors.add(:title, "is already used by another task of this template")
           render_tax_refused(code: "template_task_invalid", record: task)
         rescue ActiveRecord::StatementInvalid => error
-          code = guard_refusal_code(error)
-          raise unless code
-
-          render_tax_refused(code: code, resource_type: "PracticeOperationTemplateTask", error: "The task's dependencies were refused",
+          render_database_refusal(error, resource_type: "PracticeOperationTemplateTask", message: "The task's dependencies were refused",
             metadata: { template_id: @template.id })
         end
 

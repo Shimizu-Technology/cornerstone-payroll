@@ -69,6 +69,9 @@ module Api
             metadata: { assignment_id: assignment.id })
         rescue ActiveRecord::RecordInvalid => error
           render_tax_refused(code: "operation_cycle_invalid", record: error.record)
+        rescue ActiveRecord::StatementInvalid => error
+          render_database_refusal(error, resource_type: "PracticeOperationCycle", message: "The cycle was refused",
+            conflict_code: "operation_cycle_conflict", metadata: { assignment_id: assignment&.id }.compact)
         end
 
         private

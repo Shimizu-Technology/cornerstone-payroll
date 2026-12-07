@@ -13,6 +13,7 @@ RSpec.describe "Api::V1::TaxPractice daily task board", type: :request do
   let(:other_org) { create(:organization) }
   let(:preparer) { create(:user, organization: organization, company: nil, role: :tax_only, clerk_id: "user_daily_preparer") }
   let(:reviewer) { create(:user, organization: organization, company: nil, role: :tax_only, clerk_id: "user_daily_reviewer") }
+  let(:leaver) { create(:user, organization: organization, company: nil, role: :tax_only, clerk_id: "user_daily_leaver") }
   let(:base) { "/api/v1/tax_practice/daily_tasks" }
   let(:imports) { "/api/v1/tax_practice/daily_task_imports" }
   let!(:links) do
@@ -46,6 +47,7 @@ RSpec.describe "Api::V1::TaxPractice daily task board", type: :request do
     tax_workspace_on!(organization)
     tax_grant!(preparer, organization)
     tax_grant!(reviewer, organization)
+    tax_grant!(leaver, organization)
   end
 
   after { RlsDatabase.reset_isolated_runtime_cache! }
@@ -147,12 +149,20 @@ RSpec.describe "Api::V1::TaxPractice daily task board", type: :request do
     expect(board.pluck("title").last(2)).to eq([ "Bulk one", "Bulk two" ])
 
     patch "#{base}/#{ids.first}", headers: tax_sign_in(preparer), as: :json, params: { daily_task: { status: "completed" } }
+    patch "#{base}/#{ids.second}", headers: tax_sign_in(preparer), as: :json, params: { daily_task: { assigned_to_id: preparer.id } }
+    patch "#{base}/#{ids.third}", headers: tax_sign_in(preparer), as: :json, params: { daily_task: { assigned_to_id: leaver.id } }
+    expect(response).to have_http_status(:ok), response.body
+    TenantScope.as_system(reason: "Spec grant revocation") do
+      TaxStaffAccessGrant.find_by!(user: leaver).update!(status: "revoked", revoked_at: Time.current, revoked_by: preparer)
+    end
     json_post("#{base}/copy_to_date", reviewer, task_ids: ids, target_date: "2026-12-09")
     expect(response).to have_http_status(:created), response.body
     copies = response.parsed_body.fetch("daily_tasks")
     expect(copies.pluck("copied_from_id")).to eq(ids)
     expect(copies.pluck("status")).to all(eq("not_started"))
     expect(copies.pluck("created_by_id")).to all(eq(reviewer.id))
+    # The leaver no longer holds a Tax grant, so that copy is unassigned.
+    expect(copies.pluck("assigned_to_id")).to eq([ nil, preparer.id, nil ])
 
     json_post("#{base}/copy_to_date", reviewer, task_ids: ids, target_date: "2026-12-09")
     expect(response).to have_http_status(:ok)
@@ -202,6 +212,22 @@ RSpec.describe "Api::V1::TaxPractice daily task board", type: :request do
     expect(board(date: "2026-12-09").first).to include("title" => "Workbook task", "priority" => "urgent", "status" => "completed",
       "completed_by_id" => preparer.id)
 
+    # Printer settings are a binary part Excel writes into ordinary
+    # workbooks; they aren't macros.
+    printer = Zip::OutputStream.write_buffer do |zip|
+      Zip::File.open_buffer(StringIO.new(xlsx([ %w[Title], [ "Printed task" ] ]))) do |source|
+        source.each do |entry|
+          zip.put_next_entry(entry.name)
+          zip.write(entry.get_input_stream.read)
+        end
+      end
+      zip.put_next_entry("xl/printerSettings/printerSettings1.bin")
+      zip.write("\x00\x01printer".b)
+    end.string
+    post "#{imports}/preview", headers: tax_sign_in(preparer), params: { task_date: "2026-12-10", file: upload(printer, name: "p.xlsx") }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("rows", 0)).to include("title" => "Printed task", "status" => "valid")
+
     post "#{imports}/preview", headers: tax_sign_in(preparer), params: { task_date: "2026-12-09",
       file: upload(xlsx([ %w[Title Description] ], formula: true), name: "f.xlsx") }
     expect(response).to have_http_status(:ok), response.body
@@ -213,7 +239,68 @@ RSpec.describe "Api::V1::TaxPractice daily task board", type: :request do
     expect(log.map { |entry| entry.metadata.to_json }.join).not_to include("Prepare 1040")
   end
 
+  it "refuses formula text in CSV cells, keeps numbered status labels, and refuses an import with no valid row" do
+    csv = <<~CSV
+      Title,Description,Status
+      Normal task,Plain notes,1 - Not Started
+      "=HYPERLINK(""http://example.test"")",,
+      Sum,+1+1,
+      Mention,@SUM(A1),
+      Negative,-2+3,
+    CSV
+    post "#{imports}/preview", headers: tax_sign_in(preparer), params: { task_date: "2026-12-08", file: upload(csv) }
+    expect(response).to have_http_status(:ok), response.body
+    rows = response.parsed_body.fetch("rows")
+    expect(rows.first).to include("status" => "valid", "task_status" => "not_started")
+    expect(rows.drop(1).pluck("status")).to all(eq("invalid"))
+    expect(rows.drop(1).map { |row| row.fetch("errors") }).to all(include(a_string_matching(/paste the values instead/)))
+
+    only_formulas = "Title\n=1+1\n@cmd\n"
+    post imports, headers: tax_sign_in(preparer), params: { task_date: "2026-12-08", file: upload(only_formulas),
+      skip_invalid_rows: "true" }
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("code")).to eq("import_no_valid_rows")
+    expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 422)
+    expect(as_tax_staff(organization) { PracticeDailyTask.count }).to eq(0)
+  end
+
+  it "refuses every way of taking a date past #{PracticeDailyTask::MAX_PER_DATE} tasks" do
+    stub_const("PracticeDailyTask::MAX_PER_DATE", 3)
+    stub_const("Api::V1::TaxPractice::DailyTasksController::MAX_PER_DATE", 3)
+    json_post("#{base}/bulk_create", preparer, task_date: "2026-12-08", tasks: [ { title: "One" }, { title: "Two" } ])
+    expect(response).to have_http_status(:created), response.body
+    json_post("#{base}/bulk_create", preparer, task_date: "2026-12-08", tasks: [ { title: "Three" }, { title: "Four" } ])
+    expect(response.parsed_body.fetch("code")).to eq("daily_task_date_full")
+    json_post(base, preparer, daily_task: { task_date: "2026-12-08", title: "Three" })
+    expect(response).to have_http_status(:created)
+    json_post(base, preparer, daily_task: { task_date: "2026-12-08", title: "Four" })
+    expect(response.parsed_body.fetch("code")).to eq("daily_task_date_full")
+
+    json_post(base, preparer, daily_task: { task_date: "2026-12-09", title: "Mover" })
+    mover = response.parsed_body.dig("daily_task", "id")
+    patch "#{base}/#{mover}", headers: tax_sign_in(preparer), as: :json, params: { daily_task: { task_date: "2026-12-08" } }
+    expect(response.parsed_body.fetch("code")).to eq("daily_task_date_full")
+    json_post("#{base}/copy_to_date", preparer, task_ids: [ mover ], target_date: "2026-12-08")
+    expect(response.parsed_body.fetch("code")).to eq("daily_task_date_full")
+    post imports, headers: tax_sign_in(preparer), params: { task_date: "2026-12-08", file: upload("title\nImported\n") }
+    expect(response.parsed_body.fetch("code")).to eq("daily_task_date_full")
+
+    expect(board.size).to eq(3)
+    expect(tax_audit_entries.select { |entry| entry.metadata["code"] == "daily_task_date_full" }.size).to eq(5)
+  end
+
   it "refuses unsafe or malformed files before reading any rows, logging each refusal" do
+    # A valid workbook whose sheet inflates past 20 MB from a few kilobytes.
+    sheet = %(<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>#{' ' * 21.megabytes}</sheetData></worksheet>)
+    zip_bomb = Zip::OutputStream.write_buffer do |zip|
+      Zip::File.open_buffer(StringIO.new(xlsx([ %w[Title] ]))) do |source|
+        source.each do |entry|
+          zip.put_next_entry(entry.name)
+          zip.write(entry.name == "xl/worksheets/sheet1.xml" ? sheet : entry.get_input_stream.read)
+        end
+      end
+    end.string
+    expect(zip_bomb.bytesize).to be < 1.megabyte
     macro = Zip::OutputStream.write_buffer do |zip|
       zip.put_next_entry("[Content_Types].xml")
       zip.write("<Types/>")
@@ -228,6 +315,7 @@ RSpec.describe "Api::V1::TaxPractice daily task board", type: :request do
       "file_too_many_rows" => upload("title\n#{Array.new(501) { |n| "Task #{n}" }.join("\n")}\n"),
       "file_too_large" => upload("title\n#{'x' * (1.megabyte + 1)}\n"),
       "file_macros_refused" => upload(macro, name: "macro.xlsm"),
+      "file_too_large  " => upload(zip_bomb, name: "bomb.xlsx"),
       "file_malformed" => upload("PK\x03\x04not a zip".b, name: "broken.xlsx"),
       "file_missing" => nil
     }.each do |code, file|

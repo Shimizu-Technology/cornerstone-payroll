@@ -115,10 +115,7 @@ module Api
         rescue ActiveRecord::RecordInvalid
           render_tax_refused(code: refusal_code, record: @task)
         rescue ActiveRecord::StatementInvalid => error
-          code = guard_refusal_code(error)
-          raise unless code
-
-          render_tax_refused(code: code, resource_type: "PracticeOperationTask", error: "The task change was refused",
+          render_database_refusal(error, resource_type: "PracticeOperationTask", message: "The task change was refused",
             metadata: { task_id: @task.id })
         end
 
