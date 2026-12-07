@@ -35,10 +35,9 @@ module Api
 
         def apply_chunk
           result = importer.apply_chunk!(import_id: params[:import_id], index: params[:index], chunk: params.require(:chunk))
-          if result.applied
-            record_audit!("timekeeping_staff_time_history#apply_chunk", result.import,
-                          export_id: result.import.export_id, chunk: result.import.next_chunk, completed: result.completed)
-          end
+          # A repeated chunk is recorded too, as not applied.
+          record_audit!("timekeeping_staff_time_history#apply_chunk", result.import,
+                        export_id: result.import.export_id, chunk: params[:index].to_i + 1, applied: result.applied, completed: result.completed)
           render json: { import: presenter.import_json(result.import), applied: result.applied, completed: result.completed }
         end
 
