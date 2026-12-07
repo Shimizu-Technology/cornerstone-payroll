@@ -149,6 +149,8 @@ class ClientDocument < ApplicationRecord
   # so it commits pending with its links and its scan queued. Every read still
   # goes through ensure_usable_for!, which refuses it until the scan is clean.
   def self.create_for_link!(**attributes)
+    raise ArgumentError, "create_for_link! must run inside the linking transaction" unless connection.transaction_open?
+
     create!(**attributes, scan_status: "not_scanned").tap { |document| document.send(:awaiting_link_scan=, true) }
   end
 

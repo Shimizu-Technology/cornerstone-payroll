@@ -47,16 +47,17 @@ RSpec.describe "Upload-then-link flows under upload scanning", type: :request do
       scan_status: status, title: "Picked #{status}")
   end
 
-  # Checks a flow's own download route and the shared document download.
+  # Checks a flow's own download route and the shared document download and
+  # preview. A clean text file may still have no preview, so the preview only
+  # checks the scan gate.
   def expect_reads(document, path, allowed:)
-    [ path, "/api/v1/admin/client_documents/#{document.id}/download" ].each do |read|
+    shared = "/api/v1/admin/client_documents/#{document.id}"
+    [ path, "#{shared}/download", "#{shared}/preview" ].uniq.each do |read|
       get read
-      if allowed
-        expect(response).to have_http_status(:ok), "#{read} (#{document.reload.scan_status}): #{response.body}"
-      else
-        expect(response).to have_http_status(:unprocessable_content), "#{read} (#{document.reload.scan_status}): #{response.status}"
-        expect(response.parsed_body["error"]).to match(/safety check|not available/)
-      end
+      label = "#{read} (#{document.reload.scan_status}): #{response.status} #{response.body.first(200)}"
+      refused = response.status == 422 && response.parsed_body["error"].to_s.match?(/safety check/)
+      expect(refused).to be(!allowed), label
+      expect(response).to have_http_status(:ok), label if allowed && !read.end_with?("/preview")
     end
   end
 
@@ -64,7 +65,7 @@ RSpec.describe "Upload-then-link flows under upload scanning", type: :request do
   # infected or error, and allowed once the scan records clean.
   def expect_scanned_before_reads(document, path)
     expect(document.reload.scan_status).to eq("pending")
-    expect(scan_jobs).to include([ document.id ])
+    expect(scan_jobs.count([ document.id ])).to eq(1)
 
     blocked_reads.each do |status|
       document.update_columns(scan_status: status)
@@ -107,6 +108,15 @@ RSpec.describe "Upload-then-link flows under upload scanning", type: :request do
       end
       expect(scan_jobs).to eq([ [ document.id ] ])
       expect(document.reload.scan_status).to eq("pending")
+    end
+
+    it "refuses to create a linkable upload outside a transaction" do
+      allow(ClientDocument.connection).to receive(:transaction_open?).and_return(false)
+      expect do
+        ClientDocument.create_for_link!(company: company, uploaded_by: org_admin, title: "Proof", category: "filing_evidence",
+          file_name: "proof.txt", file_key: "client_documents/proof.txt", content_type: "text/plain", file_size: 10)
+      end.to raise_error(ArgumentError, /inside the linking transaction/)
+      expect(ClientDocument.count).to eq(0)
     end
 
     it "keeps a pending, infected or error upload out of the shortcut" do
@@ -298,6 +308,30 @@ RSpec.describe "Upload-then-link flows under upload scanning", type: :request do
         expect(Form941xCorrection.find(correction["id"]).public_send(Form941xCorrection::EVIDENCE_FIELDS.fetch(field))).to eq(document.id)
         expect_scanned_before_reads(document, "#{base}/#{correction['id']}/documents/#{document.id}/download")
       end
+    end
+
+    it "refuses to split a draft into a paired group while its uploaded proof is still being scanned" do
+      enforce_upload_scans!
+      document = upload_proof("external_original")
+      split = lambda do
+        post "#{base}/#{correction['id']}/split_into_paired_group", params: {
+          lock_version: lock_version,
+          claim_attributes: {
+            overreporting_recovery_kind: "paid_refund_or_credit",
+            line_values: { line_12_medicare_wages_tips: { corrected: "9000.00", previously_reported: "10000.00" } }
+          }
+        }, as: :json
+      end
+
+      expect { split.call }.not_to change(Form941xCorrection, :count)
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body["error"]).to match(/safety check/)
+
+      ScanClientDocumentJob.perform_now(document.id)
+      expect(document.reload.scan_status).to eq("clean")
+      expect { split.call }.to change(Form941xCorrection, :count).by(1)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("data", "adjustment", "id")).to eq(correction["id"])
     end
 
     it "still refuses a picked file that is not clean" do

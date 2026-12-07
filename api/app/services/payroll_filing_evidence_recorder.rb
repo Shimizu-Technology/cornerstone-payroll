@@ -13,6 +13,7 @@ class PayrollFilingEvidenceRecorder
     @attributes = attributes.to_h.with_indifferent_access
     @evidence_document = evidence_document
     @evidence_document_builder = evidence_document_builder
+    @built_evidence = nil
     @uploaded_file_digest = uploaded_file_digest.presence || evidence_document_binding_digest(evidence_document)
     @replayed = false
   end
