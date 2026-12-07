@@ -35,6 +35,14 @@ describe('employee API contracts', () => {
     expect(parseContext({ w2_delivery: 'carrier pigeon' }).w2Delivery).toBeNull();
   });
 
+  it('keeps only a safe supervisor workspace link (#874)', () => {
+    expect(parseContext({ supervisor_workspace_url: 'https://payroll.example.test/supervisor' }).supervisorWorkspaceUrl)
+      .toBe('https://payroll.example.test/supervisor');
+    expect(parseContext({ supervisor_workspace_url: 'javascript:alert(1)' })).not.toHaveProperty('supervisorWorkspaceUrl');
+    expect(parseContext({ supervisor_workspace_url: 'http://evil.example/supervisor' })).not.toHaveProperty('supervisorWorkspaceUrl');
+    expect(parseContext({})).not.toHaveProperty('supervisorWorkspaceUrl');
+  });
+
   it('reads the AIRE presenter summary and QuickBooks rows into one list', () => {
     const page = parseStatementPage({
       statements: [

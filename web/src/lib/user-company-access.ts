@@ -2,7 +2,7 @@ import type { CompanyListItem } from '@/services/api';
 import type { UserRole } from '@/types';
 
 export const needsClientAssignment = (role: UserRole): boolean =>
-  role === 'manager' || role === 'accountant' || role === 'client';
+  role === 'manager' || role === 'accountant' || role === 'client' || role === 'time_supervisor';
 
 export const isTestWorkspaceCompany = (company: CompanyListItem): boolean =>
   company.test_workspace ?? company.payroll_environment === 'migration_rehearsal';

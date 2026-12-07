@@ -752,6 +752,40 @@ describe('TimekeepingShiftReview', () => {
     expect((screen.getByRole('button', { name: 'Record correction' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it('reviews through the supervisor API and never offers employer attestation to a time supervisor', async () => {
+    const shift = buildShift();
+    const supervisorApi = {
+      getWorkspace: vi.fn().mockResolvedValue(buildWorkspace([shift])),
+      getShiftDetail: vi.fn().mockResolvedValue({ shift }),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={supervisorApi} />);
+
+    expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+    expect(supervisorApi.getWorkspace).toHaveBeenCalled();
+    expect(timekeepingReviewsApi.getWorkspace).not.toHaveBeenCalled();
+    expect(screen.queryByText('Employer exception attestation')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Record employer attestation' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save decision' })).toBeTruthy();
+  });
+
+  it('tells a supervisor plainly when team review is switched off', async () => {
+    const supervisorApi = {
+      getWorkspace: vi.fn().mockRejectedValue(new ApiError('Phone clock is switched off for this company.', 404, undefined, { code: 'module_switched_off' })),
+      getShiftDetail: vi.fn(),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={supervisorApi} />);
+
+    expect(await screen.findByText('Team time review is not switched on for this company yet.')).toBeTruthy();
+  });
+
   it('shows unauthorized scope message when reviewer is not assigned to any review group', async () => {
     vi.mocked(timekeepingReviewsApi.getWorkspace).mockRejectedValueOnce(
       new ApiError('You are not assigned to any timekeeping review group for this company.', 403),

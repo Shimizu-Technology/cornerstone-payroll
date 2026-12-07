@@ -157,6 +157,7 @@ module Timekeeping
         return false unless user.is_a?(User) && company.is_a?(Company)
         return false unless user.active? && user.payroll_access_allowed?(deactivate_closed_practice: false)
         return false unless company.active? && company.operating? && !company.practice_copy?
+        return supervisor_can_review_company?(user: user, company: company) if user.time_supervisor?
         return false unless StaffRolePolicy.allowed?(user, :staff_workspace)
         return false unless StaffRolePolicy.allowed?(user, :manage_client_configuration, company: company)
         return false unless user.can_access_company?(company.id)
@@ -172,6 +173,15 @@ module Timekeeping
           controller_path: controller_path,
           action_name: action_name
         )
+      end
+
+      # A company-scoped time supervisor (#874) reviews only companies it holds
+      # an active, unexpired assignment to, in its own organization, read fresh
+      # on every check. Review groups narrow it further, exactly as for staff.
+      def supervisor_can_review_company?(user:, company:)
+        user.organization_id == company.organization_id &&
+          company.organization&.active? == true &&
+          user.supervisor_company_ids.include?(company.id)
       end
 
       def assigned_review_group_ids_for(company:, actor:, lock: nil)

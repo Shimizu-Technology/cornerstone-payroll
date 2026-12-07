@@ -16,7 +16,7 @@ module Api
           current_company_id
         elsif current_user.client?
           company_ids.include?(current_user.company_id) ? current_user.company_id : nil
-        elsif current_user.tax_only?
+        elsif current_user.tax_only? || current_user.time_supervisor?
           nil
         else
           current_user.company_id
@@ -49,7 +49,10 @@ module Api
           features: current_company ? CompanyFeatures.for(current_company).summary : nil,
           entitlements: PlatformEntitlements::Presenter.auth_summary(user: current_user, company: current_company)
         }
-        if current_user.portal_employee? && !Current.view_as_grant
+        payload[:roles][:time_supervisor] = true if current_user.time_supervisor? && !Current.view_as_grant
+        # A time supervisor who also works opens their own employee view with
+        # the same sign-in (#874).
+        if (current_user.portal_employee? || current_user.time_supervisor?) && !Current.view_as_grant
           url = employee_app_url
           payload[:user][:employee_app_url] = url if url
         elsif current_user.tax_only? && !Current.view_as_grant

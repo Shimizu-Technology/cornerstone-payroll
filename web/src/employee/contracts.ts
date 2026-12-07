@@ -104,6 +104,8 @@ export interface EmployeeContextInfo {
     w4Drafts?: boolean;
     phoneClock?: boolean;
   };
+  /** Present only for a time supervisor who also works here: their team review, same sign-in (#874). */
+  supervisorWorkspaceUrl?: string;
 }
 
 export function parseContext(data: unknown): EmployeeContextInfo {
@@ -111,6 +113,7 @@ export function parseContext(data: unknown): EmployeeContextInfo {
   const features = record(body.features) ?? {};
   const w4Task = record(body.w4_task);
   const w4State = oneOf(w4Task?.state, ['open', 'submitted'] as const);
+  const supervisorWorkspaceUrl = httpsOrLocalUrl(body.supervisor_workspace_url);
   return {
     firstName: text(body.first_name),
     status: body.status === 'former' ? 'former' : 'active',
@@ -128,7 +131,19 @@ export function parseContext(data: unknown): EmployeeContextInfo {
       profileRequests: bool(features.profile_requests),
       deliveryConsent: bool(features.delivery_consent),
     },
+    ...(supervisorWorkspaceUrl ? { supervisorWorkspaceUrl } : {}),
   };
+}
+
+function httpsOrLocalUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+    return url.protocol === 'https:' || (local && url.protocol === 'http:') ? url.toString() : null;
+  } catch {
+    return null;
+  }
 }
 
 // ---------- GET /employee/statements?year=&page= ----------
