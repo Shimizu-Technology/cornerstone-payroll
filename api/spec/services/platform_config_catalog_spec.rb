@@ -26,7 +26,8 @@ RSpec.describe PlatformConfigCatalog do
       option.keys.each { |key| expect(OperatingProfileCatalog.find(key)).to be_present.and(have_attributes(storage: :option)) }
     end
     expect(described_class::SETTING_KEYS).to eq(%w[
-      tips.default overtime.mode workweek.alignment client_portal.sensitive_documents_visible employee_portal.former_access_years
+      tips.default overtime.mode workweek.alignment payday.non_business_day_rule payday.calendar
+      client_portal.sensitive_documents_visible employee_portal.former_access_years
     ])
     expect(described_class::PAY_CALC_KEYS).to eq(%w[tips.default overtime.mode workweek.alignment])
   end

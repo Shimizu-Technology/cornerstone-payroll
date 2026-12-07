@@ -438,6 +438,23 @@ RSpec.describe "Exact work correction after accepted financial succession" do
     expect(resolver.matches_saved_evidence?(legacy)).to be(false)
   end
 
+  it "verifies evidence saved before the payday rule columns existed" do
+    period, current = paid_successor
+    resolver = TimeTracking::PaidCorrectionTarget.new(allocation: allocation, source: source,
+      line: next_import.raw_payload["employees"].first["adjustments"].first)
+    saved = resolver.resolve.fetch(:evidence)
+    expect(saved.fetch("target_period").keys).not_to include("scheduled_pay_date", "pay_date_shift_reason")
+    legacy = saved.deep_dup
+    legacy["version"] = 1
+    legacy.delete("target_tax_year")
+    legacy["target"] = JSON.parse(JSON.generate(TimeTracking::CanonicalPayload.canonicalize(current.attributes)))
+    legacy["target_period"] = JSON.parse(JSON.generate(TimeTracking::CanonicalPayload.canonicalize(
+      period.attributes.except("rollback_review_required", "scheduled_pay_date", "pay_date_shift_reason"))))
+    period.update_columns(scheduled_pay_date: period.pay_date, pay_date_shift_reason: "Recorded later.")
+    expect(resolver.matches_saved_evidence?(saved)).to be(true)
+    expect(resolver.matches_saved_evidence?(legacy)).to be(true)
+  end
+
   it "preserves saved paid target evidence and checksums when a rollback review flag is set" do
     period, _current = paid_successor
     resolver = TimeTracking::PaidCorrectionTarget.new(allocation: allocation, source: source,
