@@ -63,7 +63,9 @@ RSpec.describe "Api::V1::TaxPractice settings and notifications", type: :request
       expect(entry.metadata.fetch("changed_fields")).to include("transmittal_prefix", "firm_name", "firm_email")
       expect(entry.metadata.to_json).not_to include("Sample Tax Office")
 
-      patch settings_path, headers: tax_sign_in(admin), as: :json, params: { settings: { firm_name: "Sample Tax Office" } }
+      # Whitespace and case the save would normalize away change nothing.
+      patch settings_path, headers: tax_sign_in(admin), as: :json,
+        params: { settings: { firm_name: "  Sample   Tax Office ", firm_email: " OFFICE@example.test ", transmittal_prefix: "cts" } }
       expect(tax_audit_entries.last).to have_attributes(event_category: "read")
       expect(tax_audit_entries.last.metadata).to include("unchanged" => true)
       expect(settings_count).to eq(1)
@@ -160,7 +162,55 @@ RSpec.describe "Api::V1::TaxPractice settings and notifications", type: :request
       post notifications_path, headers: tax_sign_in(demo_admin), as: :json,
         params: { notification: { kind: "general", subject: "x", channel: "email", status: "sent", recipient_email: "allowed@demo.example" } }
       expect(response).to have_http_status(:created), response.body
+      sent_id = response.parsed_body.dig("notification", "id")
+
+      # Recording the send to an allow-listed address, then swapping the
+      # address, is refused; so is a manual send to an outside address.
+      patch "#{notifications_path}/#{sent_id}", headers: tax_sign_in(demo_admin), as: :json,
+        params: { notification: { recipient_email: "real@client.example" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("code")).to eq("demo_recipient_refused")
+      expect(as_tax_staff(demo_org) { TaxPracticeNotification.find(sent_id).recipient_email }).to eq("allowed@demo.example")
+
+      post notifications_path, headers: tax_sign_in(demo_admin), as: :json,
+        params: { notification: { kind: "general", subject: "x", channel: "manual", status: "sent", recipient_email: "real@client.example" } }
+      expect(response.parsed_body.fetch("code")).to eq("demo_recipient_refused")
+
+      # A pending email to an outside address that was never sent can still be dismissed.
+      post notifications_path, headers: tax_sign_in(demo_admin), as: :json,
+        params: { notification: { kind: "general", subject: "x", channel: "email", recipient_email: "real@client.example" } }
+      expect(response).to have_http_status(:created), response.body
+      post "#{notifications_path}/#{response.parsed_body.dig('notification', 'id')}/dismiss", headers: tax_sign_in(demo_admin)
+      expect(response.parsed_body.dig("notification", "status")).to eq("dismissed")
       expect(payroll_audit_actions).not_to include("outbound#recipient_refused")
+    end
+
+    it "refuses multibyte metadata over the stored size limit with a logged 422, never a 500" do
+      # 20 keys of 200 CJK characters: within the key and length caps, about 12 KB stored.
+      big = (1..20).to_h { |index| [ "note_#{index}", "税" * 200 ] }
+      post notifications_path, headers: tax_sign_in(admin), as: :json,
+        params: { notification: { kind: "general", subject: "x", metadata: big } }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("errors")).to include(a_string_matching(/Metadata is too large/))
+      expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 422)
+
+      body = create_notification!
+      allow_any_instance_of(TaxPracticeNotification).to receive(:valid?).and_return(true)
+      patch "#{notifications_path}/#{body.fetch('id')}", headers: tax_sign_in(admin), as: :json,
+        params: { notification: { metadata: big } }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("code" => "notification_invalid", "error" => a_string_matching(/database check/))
+      expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 422)
+      expect(as_tax_staff(organization) { TaxPracticeNotification.find(body.fetch("id")).metadata }).to eq({})
+    end
+
+    it "fixes the recipient once a notification is sent" do
+      body = create_notification!(channel: "email", recipient_email: "first@example.test", status: "sent")
+      patch "#{notifications_path}/#{body.fetch('id')}", headers: tax_sign_in(admin), as: :json,
+        params: { notification: { recipient_email: "second@example.test" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("errors")).to include(a_string_matching(/can't change once the notification is sent/))
+      expect(as_tax_staff(organization) { TaxPracticeNotification.find(body.fetch("id")).recipient_email }).to eq("first@example.test")
     end
 
     it "is for Tax admins only, and hides another organization's notifications" do

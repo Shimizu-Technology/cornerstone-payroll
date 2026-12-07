@@ -22,6 +22,8 @@ class TaxTransmittal < ApplicationRecord
     "other" => "Additional items"
   }.freeze
   MAX_ITEMS = 50
+  # The tax_transmittals_items_check limit on octet_length(items::text).
+  MAX_ITEMS_BYTES = 100_000
   MAX_CENTS = 99_999_999_999
   NUMBER_FORMAT = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,39}\z/
   EMAIL_FORMAT = TaxPracticeSetting::EMAIL_FORMAT
@@ -154,6 +156,9 @@ class TaxTransmittal < ApplicationRecord
     return errors.add(:items, "must be a list") unless items.is_a?(Array)
 
     errors.add(:items, "can have at most #{MAX_ITEMS} items") if items.size > MAX_ITEMS
+    if TaxPracticeRecord.jsonb_text_bytesize(items) > MAX_ITEMS_BYTES
+      errors.add(:items, "are too large (at most #{MAX_ITEMS_BYTES / 1_000} KB in total)")
+    end
     items.each_with_index do |item, index|
       label = "item #{index + 1}"
       next errors.add(:items, "#{label} must be an object") unless item.is_a?(Hash)

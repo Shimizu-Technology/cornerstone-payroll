@@ -227,7 +227,8 @@ class TransmittalPdfLayout
       pdf.bounding_box([ 0, -8 ], width: pdf.bounds.width, height: 18) do
         pdf.fill_color TEXT_MUTED
         pdf.font_size(7) do
-          pdf.text "#{footer_text} · Page #{pdf.page_number}", align: :center
+          pdf.text_box "#{footer_text} · Page #{pdf.page_number}", at: [ 0, pdf.bounds.top ], width: pdf.bounds.width,
+            height: 18, align: :center, overflow: :shrink_to_fit, min_font_size: 4
         end
       end
     end

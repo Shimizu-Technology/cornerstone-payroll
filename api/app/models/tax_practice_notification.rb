@@ -20,6 +20,10 @@ class TaxPracticeNotification < ApplicationRecord
   EMAIL_FORMAT = TaxPracticeSetting::EMAIL_FORMAT
   METADATA_KEY = /\A[a-z][a-z0-9_]{0,39}\z/
   MAX_METADATA_KEYS = 20
+  # The tax_practice_notifications_metadata_check limit on octet_length(metadata::text).
+  MAX_METADATA_BYTES = 8_000
+  # Once a notification reaches one of these, its recipient is fixed.
+  RECIPIENT_LOCKED_STATUSES = %w[sent read dismissed].freeze
   DEMO_CHANNEL = "tax_practice_notification"
   DEMO_REFUSED = :demo_recipient_refused
 
@@ -45,14 +49,18 @@ class TaxPracticeNotification < ApplicationRecord
   validate :references_match_client
   validate :metadata_valid
   validate :status_transition_allowed, if: -> { persisted? && will_save_change_to_status? }
+  validate :recipient_locked_once_delivered, on: :update
 
   scope :ordered, -> { order(created_at: :desc, id: :desc) }
 
-  # True when this notification may be recorded as sent: always unless it is
-  # an email for a demo organization to an address outside the allow-list
-  # (DemoOutbound logs that refusal to tax_audit_logs only).
+  # True unless this save would record a delivery (an email or manual
+  # notification that is, or has been, sent) to an address outside a demo
+  # organization's allow-list. It is asked whenever such a notification's
+  # status, recipient or channel changes, so a demo can't record a send to an
+  # allow-listed address and then swap the address. DemoOutbound logs the
+  # refusal to tax_audit_logs only.
   def demo_delivery_permitted?(organization)
-    return true unless channel == "email" && status == "sent" && will_save_change_to_status?
+    return true unless demo_delivery_check_needed?
 
     DemoOutbound.organization_permit?(organization: organization, email: recipient_email, channel: DEMO_CHANNEL)
   end
@@ -62,6 +70,19 @@ class TaxPracticeNotification < ApplicationRecord
   end
 
   private
+
+  def demo_delivery_check_needed?
+    return false unless %w[email manual].include?(channel) && recipient_email.present?
+    return false unless status == "sent" || sent_at.present?
+
+    new_record? || will_save_change_to_status? || will_save_change_to_recipient_email? || will_save_change_to_channel?
+  end
+
+  def recipient_locked_once_delivered
+    return unless will_save_change_to_recipient_email? && RECIPIENT_LOCKED_STATUSES.include?(status_in_database)
+
+    errors.add(:recipient_email, "can't change once the notification is #{status_in_database}")
+  end
 
   def normalize_fields
     self.subject = subject.to_s.squish.presence
@@ -100,6 +121,9 @@ class TaxPracticeNotification < ApplicationRecord
     return errors.add(:metadata, "must be an object") unless metadata.is_a?(Hash)
 
     errors.add(:metadata, "can have at most #{MAX_METADATA_KEYS} keys") if metadata.size > MAX_METADATA_KEYS
+    if TaxPracticeRecord.jsonb_text_bytesize(metadata) > MAX_METADATA_BYTES
+      errors.add(:metadata, "is too large (at most #{MAX_METADATA_BYTES / 1_000} KB)")
+    end
     metadata.each do |key, value|
       errors.add(:metadata, "keys must be lowercase words") unless key.to_s.match?(METADATA_KEY)
       next if value.nil? || value == true || value == false || value.is_a?(Integer)

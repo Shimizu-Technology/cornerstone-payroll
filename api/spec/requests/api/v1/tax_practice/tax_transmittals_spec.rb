@@ -248,6 +248,49 @@ RSpec.describe "Api::V1::TaxPractice::TaxTransmittals", type: :request do
     expect(as_tax_staff(organization) { TaxTransmittal.pluck(:status) }).to eq(%w[draft])
   end
 
+  it "refuses multibyte items over the stored size limit with a logged 422, never a 500" do
+    # 50 items of 1,000 CJK characters: well under the item and length caps,
+    # about 150 KB once stored as UTF-8.
+    big = Array.new(50) { |index| { kind: "document", title: "Item #{index}", description: "税" * 1_000 } }
+    post path, headers: tax_sign_in(preparer), as: :json, params: { transmittal: { tax_client_id: client.id, items: big } }
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("code")).to eq("tax_transmittal_invalid")
+    expect(response.parsed_body.fetch("errors")).to include(a_string_matching(/too large/))
+    expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 422)
+
+    # Past the model (as a racing or future path might be), the database
+    # check still refuses it, and that is a logged 422 too.
+    allow_any_instance_of(TaxTransmittal).to receive(:valid?).and_return(true)
+    post path, headers: tax_sign_in(preparer), as: :json, params: { transmittal: { tax_client_id: client.id, items: big } }
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("code" => "tax_transmittal_invalid", "error" => a_string_matching(/database check/))
+    expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 422)
+
+    draft = as_tax_staff(organization) { TaxTransmittal.create_numbered!({ tax_client: client }, organization: organization) }
+    patch "#{path}/#{draft.id}", headers: tax_sign_in(preparer), as: :json, params: { transmittal: { items: big } }
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(tax_audit_entries.last.metadata).to include("code" => "tax_transmittal_invalid", "tax_transmittal_id" => draft.id)
+    expect(as_tax_staff(organization) { TaxTransmittal.pluck(:items) }).to eq([ [] ])
+  end
+
+  it "refuses a create once the year's numbers are used up, and logs a PDF that can't be laid out as a failed download" do
+    save_settings!(transmittal_sequence_year: year, transmittal_sequence_last: TaxPracticeSetting::MAX_SEQUENCE)
+    post path, headers: tax_sign_in(preparer), as: :json, params: { transmittal: { tax_client_id: client.id } }
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("code")).to eq("transmittal_numbering_exhausted")
+    expect(tax_audit_entries.last.metadata).to include("code" => "transmittal_numbering_exhausted")
+
+    draft = as_tax_staff(organization) do
+      TaxTransmittal.create!(organization: organization, tax_client: client, transmittal_number: "X-1", transmittal_date: Date.current)
+    end
+    allow_any_instance_of(TaxTransmittalPdfGenerator).to receive(:generate).and_raise(Prawn::Errors::CannotFit)
+    get "#{path}/#{draft.id}/pdf", headers: tax_sign_in(preparer)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("code")).to eq("transmittal_pdf_unrenderable")
+    expect(tax_audit_entries.last).to have_attributes(event_category: "download", outcome: "error", http_status: 422,
+      resource_id: draft.id.to_s)
+  end
+
   it "refuses Payroll-only staff, another organization's transmittal, and everything while the workspace is off" do
     transmittal = create_transmittal!
     get path, headers: tax_sign_in(payroll_only)

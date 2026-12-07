@@ -19,6 +19,7 @@ class TaxPracticeSetting < ApplicationRecord
     default_tax_year notify_on_transmittal_sent notify_on_transmittal_acknowledged
   ].freeze
   MAX_SEQUENCE = 999_999
+  MAX_FOOTER_LENGTH = 300
 
   before_validation :normalize_fields
 
@@ -28,7 +29,7 @@ class TaxPracticeSetting < ApplicationRecord
   validates :firm_address, length: { maximum: 500 }
   validates :firm_phone, length: { maximum: 40 }
   validates :firm_email, length: { maximum: 320 }, format: { with: EMAIL_FORMAT }, allow_nil: true
-  validates :pdf_footer_text, length: { maximum: 300 }
+  validates :pdf_footer_text, length: { maximum: MAX_FOOTER_LENGTH }
   validates :transmittal_instructions, length: { maximum: 2_000 }
   validates :default_tax_year, numericality: { only_integer: true, in: 1990..2100 }, allow_nil: true
   validates :transmittal_sequence_year, numericality: { only_integer: true, in: 1990..2100 }, allow_nil: true
@@ -52,6 +53,14 @@ class TaxPracticeSetting < ApplicationRecord
     for_organization(organization_id).lock("FOR UPDATE").first!
   end
 
+  # Assigns the edit and applies the same normalization a save would, so
+  # changed? is false for an edit that only adds whitespace or changes case.
+  def assign_normalized(attributes)
+    assign_attributes(attributes)
+    normalize_fields
+    self
+  end
+
   def firm_display_name
     firm_name.presence || organization&.name
   end
@@ -59,11 +68,12 @@ class TaxPracticeSetting < ApplicationRecord
   # The next transmittal sequence for the year, counted per organization
   # whatever the prefix: past the stored count (so a deleted draft's number is
   # never reused) and past any number already taken. Call it on a row from
-  # lock_for!; the caller saves the record.
+  # lock_for!; the caller saves the record. Past 999999 in a year it raises
+  # TaxTransmittal::NumberingFailed.
   def next_transmittal_sequence!(year, highest_taken)
     last = transmittal_sequence_year == year ? transmittal_sequence_last : 0
     sequence = [ last, highest_taken.to_i ].max + 1
-    raise ActiveRecord::RecordInvalid, self if sequence > MAX_SEQUENCE
+    raise TaxTransmittal::NumberingFailed, "Transmittal numbers for #{year} are used up" if sequence > MAX_SEQUENCE
 
     self.transmittal_sequence_year = year
     self.transmittal_sequence_last = sequence

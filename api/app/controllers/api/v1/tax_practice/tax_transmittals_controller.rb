@@ -78,9 +78,14 @@ module Api
           render json: { transmittal: TaxTransmittalPayload.detail(transmittal) }, status: :created
         rescue ActiveRecord::RecordInvalid => error
           refuse_invalid(error.record)
+        rescue TaxTransmittal::NumberingFailed
+          render_tax_refused(code: "transmittal_numbering_exhausted", resource_type: "TaxTransmittal",
+            error: "This year's transmittal numbers are used up")
         rescue ActiveRecord::RecordNotUnique
           render_tax_refused(code: "transmittal_number_conflict", resource_type: "TaxTransmittal",
             error: "That transmittal number is already taken. Try again.")
+        rescue ActiveRecord::CheckViolation
+          refuse_check_violation
         end
 
         # PATCH /api/v1/tax_practice/transmittals/:id
@@ -161,16 +166,18 @@ module Api
         end
 
         # GET /api/v1/tax_practice/transmittals/:id/pdf
+        # The download is logged whatever happens while the PDF is built: a
+        # layout failure is a 422 recorded on the same download entry.
         def pdf
           generator = TaxTransmittalPdfGenerator.new(@transmittal, organization: tax_organization)
-          bytes = generator.generate
           tax_audit("download", resource: @transmittal, metadata: { transmittal_number: @transmittal.transmittal_number,
             status: @transmittal.status, demo: generator.demo? })
+          bytes = generator.generate
           PDF_HEADERS.each { |name, value| response.headers[name] = value }
           send_data bytes, filename: generator.filename, type: "application/pdf", disposition: "attachment"
         rescue Prawn::Errors::CannotFit
-          render_tax_refused(code: "transmittal_pdf_unrenderable", record: @transmittal,
-            error: "This transmittal can't be laid out as a PDF; shorten its items or notes")
+          render json: { error: "This transmittal can't be laid out as a PDF; shorten its items or notes",
+            code: "transmittal_pdf_unrenderable" }, status: :unprocessable_content
         end
 
         private
@@ -187,14 +194,15 @@ module Api
           permitted
         end
 
-        # Runs the block in a transaction. A refusal (from the model or the
-        # database's lifecycle guard) is logged and rendered as 422.
+        # Runs the block in a transaction. A refusal (from the model, the
+        # database's lifecycle guard or a check constraint) is logged and
+        # rendered as 422 after the transaction has rolled back.
         def guarded_write(&)
           TaxTransmittal.transaction(&)
         rescue ActiveRecord::RecordInvalid => error
           refuse_invalid(error.record)
-        rescue ActiveRecord::StatementInvalid => error
-          raise unless error.message.include?(TaxTransmittalGuards::LIFECYCLE_ERROR)
+        rescue ActiveRecord::CheckViolation => error
+          return refuse_check_violation unless error.message.include?(TaxTransmittalGuards::LIFECYCLE_ERROR)
 
           render_tax_refused(code: "transmittal_not_editable", record: @transmittal,
             error: "A sent transmittal can't be edited, deleted or moved back")
@@ -202,12 +210,19 @@ module Api
 
         def refuse_invalid(record)
           if record.is_a?(TaxPracticeSetting)
-            return render_tax_refused(code: "transmittal_numbering_exhausted", resource_type: "TaxTransmittal",
-              error: "This year's transmittal numbers are used up")
+            return render_tax_refused(code: "tax_practice_settings_invalid", record: record,
+              error: "The organization's Tax Practice settings are invalid; a Tax admin must fix them first")
           end
 
           code = record.errors.where(:status).any? ? "invalid_status_transition" : "tax_transmittal_invalid"
           render_tax_refused(code: code, record: record)
+        end
+
+        # A row the model accepted but a database check refused (for example
+        # items whose stored size exceeds the limit): a logged 422, never a 500.
+        def refuse_check_violation
+          render_tax_refused(code: "tax_transmittal_invalid", resource_type: "TaxTransmittal",
+            error: "The transmittal was refused by a database check", metadata: { tax_transmittal_id: @transmittal&.id }.compact)
         end
 
         def refuse_not_editable

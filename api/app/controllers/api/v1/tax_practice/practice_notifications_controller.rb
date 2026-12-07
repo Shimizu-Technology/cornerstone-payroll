@@ -118,7 +118,9 @@ module Api
               error: "A demo organization can only record email to allow-listed addresses")
           end
 
-          TaxPracticeNotification.transaction do
+          # A savepoint, so a database refusal leaves the caller's row lock
+          # transaction usable for the refusal's audit entry.
+          TaxPracticeNotification.transaction(requires_new: true) do
             notification.save!
             next unless notification.saved_changes?
 
@@ -130,6 +132,10 @@ module Api
         rescue ActiveRecord::RecordInvalid
           render_tax_refused(code: notification.errors.where(:status).any? ? "invalid_status_transition" : "notification_invalid",
             record: notification)
+        rescue ActiveRecord::CheckViolation
+          render_tax_refused(code: "notification_invalid", resource_type: "TaxPracticeNotification",
+            error: "The notification was refused by a database check",
+            metadata: { tax_practice_notification_id: notification.id }.compact)
         end
 
         def valid_reference_ids?

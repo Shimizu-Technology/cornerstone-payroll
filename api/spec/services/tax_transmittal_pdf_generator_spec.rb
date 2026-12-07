@@ -51,6 +51,19 @@ RSpec.describe TaxTransmittalPdfGenerator, :rls do
     expect(watermarks).to all(eq("DEMO"))
   end
 
+  it "keeps a single-page transmittal on one page with the longest allowed footer text" do
+    _, generator = build_transmittal(organization)
+    settings = TenantScope.with_tax_staff(organization.id) do
+      TaxPracticeSetting.for_organization(organization).sole.tap { |setting| setting.update!(pdf_footer_text: ("Footer " * 42) + "Footer") }
+    end
+    expect(settings.pdf_footer_text.length).to eq(TaxPracticeSetting::MAX_FOOTER_LENGTH)
+    bytes = TenantScope.with_tax_staff(organization.id) do
+      described_class.new(generator.transmittal, organization: organization, settings: settings).generate
+    end
+
+    expect(PDF::Reader.new(StringIO.new(bytes)).page_count).to eq(1)
+  end
+
   it "keeps the file name free of path, quote and line-break characters" do
     _, generator = build_transmittal(organization)
     allow(generator.transmittal).to receive(:transmittal_number).and_return("../x\"\r\n.pdf")

@@ -27,7 +27,7 @@ module Api
           setting = nil
           changed = TaxPracticeSetting.transaction do
             setting = TaxPracticeSetting.lock_for!(tax_organization)
-            setting.assign_attributes(setting_params)
+            setting.assign_normalized(setting_params)
             # Leaves no defaults row behind for an edit that changes nothing.
             raise ActiveRecord::Rollback unless setting.changed?
 
