@@ -58,6 +58,8 @@ export interface AdminKioskDevice {
   // From the lockout rework (PR B1); absent on older servers and null for revoked devices.
   lock?: KioskLockState | null;
   pause_count_24h?: number | null;
+  // From renewal (PR B4a): paired_at + 90 days, the last day setup can run to.
+  renew_limit_at?: string | null;
 }
 
 export interface AdminKioskCredential {

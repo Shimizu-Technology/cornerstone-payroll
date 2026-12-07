@@ -14,7 +14,7 @@ import { KioskSettingsCard } from './timekeeping-kiosks/KioskSettingsCard';
 import { KioskWorkersPanel } from './timekeeping-kiosks/KioskWorkersPanel';
 import { PinSlipsDialog } from './timekeeping-kiosks/PinSlipsDialog';
 import { UnsavedActionsPanel } from './timekeeping-kiosks/UnsavedActionsPanel';
-import { devicePause, errorText, type KioskToastTone } from './timekeeping-kiosks/kiosk-admin';
+import { devicePause, errorText, pinsMayHaveChanged, type KioskToastTone } from './timekeeping-kiosks/kiosk-admin';
 
 type KioskTab = 'devices' | 'workers' | 'settings' | 'unsaved';
 const TABS: KioskTab[] = ['devices', 'workers', 'settings', 'unsaved'];
@@ -52,6 +52,7 @@ export default function TimekeepingKiosks() {
   const [selectedSiteId, setSelectedSiteId] = useState('');
   const [deviceName, setDeviceName] = useState('');
   const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
   const [issuedPairing, setIssuedPairing] = useState<CreateKioskDeviceResponse | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   // Raw PINs stay in memory only until the slip dialog closes (spec 6.2).
@@ -101,7 +102,9 @@ export default function TimekeepingKiosks() {
 
   async function handleCreateDevice(event: FormEvent) {
     event.preventDefault();
-    if (!selectedSiteId || !deviceName.trim()) return;
+    // A second Enter must not issue a second pairing code while the first is in flight.
+    if (!selectedSiteId || !deviceName.trim() || creatingRef.current) return;
+    creatingRef.current = true;
     setCreating(true);
     try {
       const res = await timekeepingKiosksApi.createDevice({
@@ -114,6 +117,7 @@ export default function TimekeepingKiosks() {
     } catch (err) {
       notify('error', errorText(err, 'Unable to create kiosk pairing code.'));
     } finally {
+      creatingRef.current = false;
       setCreating(false);
     }
   }
@@ -145,7 +149,12 @@ export default function TimekeepingKiosks() {
       await loadWorkspace();
       return true;
     } catch (err) {
-      notify('error', errorText(err, 'Unable to give PINs.'));
+      if (pinsMayHaveChanged(err)) {
+        notify('error', 'Couldn’t confirm the result. Some PINs may already have changed. Check the Workers list before trying again.');
+        void loadWorkspace();
+      } else {
+        notify('error', errorText(err, 'Unable to give PINs.'));
+      }
       return false;
     }
   }, [loadWorkspace, notify]);
@@ -171,6 +180,12 @@ export default function TimekeepingKiosks() {
       ? { ...current, unsaved_open_count: Math.max(0, current.unsaved_open_count - 1) }
       : current));
   }, [loadWorkspace]);
+
+  const handleOpenCountChange = useCallback((count: number) => {
+    setWorkspace((current) => (current && current.unsaved_open_count !== undefined && current.unsaved_open_count !== count
+      ? { ...current, unsaved_open_count: count }
+      : current));
+  }, []);
 
   if (loading && !workspace) {
     return (
@@ -292,6 +307,7 @@ export default function TimekeepingKiosks() {
                       type="text"
                       value={deviceName}
                       onChange={(e) => setDeviceName(e.target.value)}
+                      readOnly={creating}
                       placeholder="e.g. Front Desk Tablet"
                       className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm"
                     />
@@ -368,18 +384,24 @@ export default function TimekeepingKiosks() {
             onFilterChange={(value) => setParam('unsaved', value === 'open' ? null : value)}
             notify={notify}
             onHandled={handleUnsavedHandled}
+            onOpenCountChange={handleOpenCountChange}
           />
         )}
       </div>
 
       <PinSlipsDialog slips={slips} onClose={() => setSlips(null)} />
 
-      {/* Fixed toast: results never push the page or the tapped control (UI-07). */}
-      <div className="pointer-events-none fixed inset-x-4 bottom-4 z-50 flex justify-end sm:left-auto sm:right-6" data-testid="kiosk-toast-region">
+      {/* Fixed toast at the top, so it never covers the action buttons at the bottom of a phone screen
+          and nothing moves (UI-07). The live region stays mounted so screen readers announce each message. */}
+      <div
+        role="status"
+        aria-live="polite"
+        className="pointer-events-none fixed inset-x-4 top-4 z-50 flex justify-end sm:left-auto sm:right-6"
+        data-testid="kiosk-toast-region"
+      >
         {toast && ToastIcon && (
           <div
             key={toast.id}
-            role={toast.tone === 'error' ? 'alert' : 'status'}
             className={`pointer-events-auto flex w-full max-w-md items-start gap-3 rounded-xl border bg-white p-3 text-sm shadow-lg ${toastStyles[toast.tone].style}`}
           >
             <ToastIcon aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0" />

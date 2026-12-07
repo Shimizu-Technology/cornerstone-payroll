@@ -1,4 +1,4 @@
-import { Fragment, useState, type FormEvent } from 'react';
+import { Fragment, useRef, useState, type FormEvent } from 'react';
 import { KeyRound, LockOpen, RefreshCw, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -17,7 +17,10 @@ import {
   errorText,
   formatTime,
   isCodeTypable,
+  isConflict,
   isFuture,
+  pinLength,
+  pinsMayHaveChanged,
   pinOnlyLimit,
   pinOnlyWarningAt,
   suggestWorkerCode,
@@ -49,7 +52,8 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
   const now = new Date();
 
   const [busy, setBusy] = useState<{ employeeId: string; action: 'pin' | 'unlock' | 'disable' } | null>(null);
-  const [problem, setProblem] = useState<RowProblem | null>(null);
+  // One per row, so tapping another row never collapses an alert above it (UI-07).
+  const [problems, setProblems] = useState<Record<string, RowProblem>>({});
   const [resetTarget, setResetTarget] = useState<AdminKioskWorkerRow | null>(null);
   const [switching, setSwitching] = useState(false);
 
@@ -59,6 +63,9 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
   const [rotateInput, setRotateInput] = useState('');
   const [rotateStatus, setRotateStatus] = useState('');
   const [rotating, setRotating] = useState(false);
+  // State can lag a second Enter, so these refs are the real in-flight guards.
+  const rotatingRef = useRef(false);
+  const savingWorkerRef = useRef(false);
 
   const [editingWorkerId, setEditingWorkerId] = useState<string | null>(null);
   const [workerCode, setWorkerCode] = useState('');
@@ -66,6 +73,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
   const [savingWorker, setSavingWorker] = useState(false);
   const [editorError, setEditorError] = useState('');
 
+  const digits = pinLength(workspace);
   const active = activeCredentialCount(workspace);
   const limit = pinOnlyLimit(workspace);
   const nearLimit = active >= pinOnlyWarningAt(workspace);
@@ -73,9 +81,17 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
   // The server counts duplicates too; it corrects this number if it differs.
   const validPinEstimate = workspace.workers.filter((worker) => worker.credential?.status === 'active' && worker.credential.pin_assigned !== false).length;
 
+  function setRowProblem(employeeId: string, next: RowProblem | null) {
+    setProblems((current) => {
+      const rest = { ...current };
+      delete rest[employeeId];
+      return next ? { ...rest, [employeeId]: next } : rest;
+    });
+  }
+
   async function assignPin(worker: AdminKioskWorkerRow) {
     setBusy({ employeeId: worker.employee_id, action: 'pin' });
-    setProblem(null);
+    setRowProblem(worker.employee_id, null);
     try {
       const res = await timekeepingKiosksApi.assignWorkerPin(worker.employee_id);
       showSlips([{
@@ -89,13 +105,17 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
     } catch (err) {
       if (apiErrorCode(err) === 'pin_only_size_limit') {
         const max = apiErrorNumber(err, 'limit') ?? limit;
-        setProblem({
+        setRowProblem(worker.employee_id, {
           employeeId: worker.employee_id,
           kind: 'size_limit',
           text: `PIN only allows at most ${max} workers, and ${max} already have a PIN. Switch to worker number + PIN to add more. Existing PINs keep working.`,
         });
+      } else if (pinsMayHaveChanged(err)) {
+        setRowProblem(worker.employee_id, { employeeId: worker.employee_id, kind: 'error', text: 'Couldn’t confirm the result. This PIN may already have changed. Check the list before trying again.' });
+        void reload();
       } else {
-        setProblem({ employeeId: worker.employee_id, kind: 'error', text: errorText(err, 'Unable to give this worker a PIN.') });
+        setRowProblem(worker.employee_id, { employeeId: worker.employee_id, kind: 'error', text: errorText(err, 'Unable to give this worker a PIN.') });
+        if (isConflict(err)) void reload();
       }
     } finally {
       setBusy(null);
@@ -105,7 +125,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
   async function handleSwitch() {
     setSwitching(true);
     try {
-      if (await switchToWorkerCode()) setProblem(null);
+      if (await switchToWorkerCode()) setProblems({});
     } finally {
       setSwitching(false);
     }
@@ -113,13 +133,14 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
 
   async function unlockWorker(worker: AdminKioskWorkerRow) {
     setBusy({ employeeId: worker.employee_id, action: 'unlock' });
-    setProblem(null);
+    setRowProblem(worker.employee_id, null);
     try {
       await timekeepingKiosksApi.unlockWorkerCredential(worker.employee_id);
       notify('success', `Unlocked ${worker.full_name}'s worker number.`);
       await reload();
     } catch (err) {
-      setProblem({ employeeId: worker.employee_id, kind: 'error', text: errorText(err, 'Unable to unlock this worker number.') });
+      setRowProblem(worker.employee_id, { employeeId: worker.employee_id, kind: 'error', text: errorText(err, 'Unable to unlock this worker number.') });
+      if (isConflict(err)) void reload();
     } finally {
       setBusy(null);
     }
@@ -127,13 +148,14 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
 
   async function disableWorker(worker: AdminKioskWorkerRow) {
     setBusy({ employeeId: worker.employee_id, action: 'disable' });
-    setProblem(null);
+    setRowProblem(worker.employee_id, null);
     try {
       await timekeepingKiosksApi.disableWorkerCredential(worker.employee_id);
       notify('success', 'Disabled worker kiosk credential.');
       await reload();
     } catch (err) {
-      setProblem({ employeeId: worker.employee_id, kind: 'error', text: errorText(err, 'Unable to disable worker kiosk credential.') });
+      setRowProblem(worker.employee_id, { employeeId: worker.employee_id, kind: 'error', text: errorText(err, 'Unable to disable worker kiosk credential.') });
+      if (isConflict(err)) void reload();
     } finally {
       setBusy(null);
     }
@@ -156,6 +178,8 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
   }
 
   async function handleRotate() {
+    if (rotatingRef.current) return;
+    rotatingRef.current = true;
     setRotating(true);
     setRotateStatus('');
     try {
@@ -170,10 +194,15 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
         setRotateCount(serverCount);
         setRotateInput('');
         setRotateStatus(`The number of PINs that will change is ${serverCount}. Type ROTATE ${serverCount} to confirm.`);
+      } else if (pinsMayHaveChanged(err)) {
+        setRotateStatus('Couldn’t confirm the result. Some PINs may already have changed. Close this and check the Workers list before trying again.');
+        void reload();
       } else {
         setRotateStatus(errorText(err, 'Unable to change the PINs.'));
+        if (isConflict(err)) void reload();
       }
     } finally {
+      rotatingRef.current = false;
       setRotating(false);
     }
   }
@@ -189,7 +218,8 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
 
   async function handleSaveWorkerCredential(event: FormEvent) {
     event.preventDefault();
-    if (!editingWorkerId) return;
+    if (!editingWorkerId || savingWorkerRef.current) return;
+    savingWorkerRef.current = true;
     setSavingWorker(true);
     setEditorError('');
     try {
@@ -205,6 +235,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
     } catch (err) {
       setEditorError(errorText(err, 'Unable to save worker kiosk credential.'));
     } finally {
+      savingWorkerRef.current = false;
       setSavingWorker(false);
     }
   }
@@ -217,7 +248,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
       <h2 id="kiosk-workers-heading" className="text-lg font-semibold text-neutral-900">Workers</h2>
       <p className="mt-1 text-sm text-neutral-600">
         {pinOnly
-          ? 'Workers sign in with a 6-digit PIN that Payroll gives them. Workers must also be assigned to the time clock’s site.'
+          ? `Workers sign in with the ${digits}-digit PIN that Payroll gives them. Workers must also be assigned to the time clock’s site.`
           : 'Workers sign in with their worker number, then their PIN. Use numbers only, so the number can be typed on the keypad. Workers must also be assigned to the time clock’s site.'}
       </p>
 
@@ -267,7 +298,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                 const activeCredential = credential?.status === 'active';
                 const locked = !pinOnly && activeCredential && isFuture(credential?.locked_until, now);
                 const rowBusy = busy?.employeeId === worker.employee_id ? busy.action : null;
-                const rowProblem = problem?.employeeId === worker.employee_id ? problem : null;
+                const rowProblem = problems[worker.employee_id] ?? null;
                 const hasPin = activeCredential && credential?.pin_assigned !== false;
                 return (
                   <Fragment key={worker.employee_id}>
@@ -380,6 +411,8 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                                 type="text"
                                 value={workerCode}
                                 onChange={(e) => setWorkerCode(e.target.value)}
+                                readOnly={savingWorker}
+                                autoComplete="off"
                                 className="mt-1 w-full rounded-md border border-neutral-300 px-2.5 py-1.5 font-mono text-sm uppercase"
                               />
                               <p className={`mt-1 min-h-8 text-xs ${editorCodeHasLetters ? 'text-amber-800' : 'text-neutral-600'}`}>
@@ -398,6 +431,8 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                                 value={workerPin}
                                 onChange={(e) => setWorkerPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
                                 placeholder="1234"
+                                readOnly={savingWorker}
+                                autoComplete="new-password"
                                 className="mt-1 w-full rounded-md border border-neutral-300 px-2.5 py-1.5 font-mono text-sm"
                               />
                             </div>
@@ -466,7 +501,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
           <DialogHeader>
             <DialogTitle>Rotate all PINs?</DialogTitle>
             <DialogDescription>
-              Every worker gets a new PIN. Their current PINs stop working right away, and you’ll need to hand out {rotateCount} new {rotateCount === 1 ? 'slip' : 'slips'}.
+              Every active worker gets a new PIN, including any who don’t have one yet. {rotateCount} current {rotateCount === 1 ? 'PIN stops' : 'PINs stop'} working right away, and you’ll need to hand out {active} new {active === 1 ? 'slip' : 'slips'}.
             </DialogDescription>
           </DialogHeader>
           <form
@@ -485,9 +520,9 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
               autoComplete="off"
               value={rotateInput}
               onChange={(event) => setRotateInput(event.target.value)}
+              readOnly={rotating}
               className="mt-1 w-full rounded-md border border-neutral-300 px-2.5 py-1.5 font-mono text-sm"
             />
-            <p role="status" aria-live="polite" data-testid="rotate-status" className="mt-1 min-h-10 text-xs text-red-700">{rotateStatus}</p>
             <DialogFooter className="gap-2">
               <Button type="button" variant="outline" disabled={rotating} onClick={() => setRotateOpen(false)}>Cancel</Button>
               <Button
@@ -497,9 +532,11 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                 loading={rotating}
                 loadingLabel="Rotating…"
               >
-                Rotate {rotateCount} PINs
+                Rotate {rotateCount} {rotateCount === 1 ? 'PIN' : 'PINs'}
               </Button>
             </DialogFooter>
+            {/* Below the buttons so a long message never pushes them down (UI-07). */}
+            <p role="status" aria-live="polite" data-testid="rotate-status" className="mt-2 min-h-10 text-xs text-red-700">{rotateStatus}</p>
           </form>
         </DialogContent>
       </Dialog>

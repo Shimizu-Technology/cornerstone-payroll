@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Copy, Printer } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -17,6 +17,20 @@ export function PinSlipsDialog({ slips, onClose }: PinSlipsDialogProps) {
   const open = Boolean(slips && slips.length > 0);
   const list = slips ?? [];
   const title = list.length === 1 ? `PIN slip for ${list[0].full_name}` : `${list.length} PIN slips`;
+  // Kept through the exit fade so the title never flashes "0 PIN slips".
+  const [shownTitle, setShownTitle] = useState(title);
+  if (open && title !== shownTitle) setShownTitle(title);
+  const stopPrintRef = useRef<(() => void) | null>(null);
+
+  // The print frame holds the plaintext PINs, so it goes as soon as the slips do.
+  function wipePrintFrame() {
+    stopPrintRef.current?.();
+    stopPrintRef.current = null;
+  }
+  useEffect(() => {
+    if (!open) wipePrintFrame();
+  }, [open]);
+  useEffect(() => wipePrintFrame, []);
 
   async function handleCopy() {
     const text = list.map((slip) => `${slip.full_name}${slip.worker_code ? ` (worker number ${slip.worker_code})` : ''}: ${pinSlipText(slip.pin)}`).join('\n');
@@ -28,16 +42,23 @@ export function PinSlipsDialog({ slips, onClose }: PinSlipsDialogProps) {
     }
   }
 
+  function handlePrint() {
+    wipePrintFrame();
+    stopPrintRef.current = printPinSlips(list);
+  }
+
   function close() {
+    wipePrintFrame();
     setCopyStatus('');
     onClose();
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next) close(); }} dismissOnEscape={false}>
+    // Only Done closes this: a stray backdrop tap would throw away PINs that can't be shown again.
+    <Dialog open={open} onOpenChange={() => {}} dismissOnEscape={false}>
       <DialogContent className="w-full max-w-lg">
         <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
+          <DialogTitle>{shownTitle}</DialogTitle>
           <DialogDescription>
             Shown once. Print or copy {list.length === 1 ? 'it' : 'them'} now and hand each slip to its worker. After you close this, only a reset makes a new PIN.
           </DialogDescription>
@@ -53,17 +74,17 @@ export function PinSlipsDialog({ slips, onClose }: PinSlipsDialogProps) {
             </li>
           ))}
         </ul>
-        {/* Reserved so the copy result never moves the buttons (UI-07). */}
-        <p role="status" aria-live="polite" className="mt-3 min-h-5 text-xs text-neutral-600" data-testid="pin-slip-status">{copyStatus}</p>
         <DialogFooter className="gap-2">
           <Button type="button" variant="outline" onClick={() => { void handleCopy(); }}>
             <Copy aria-hidden="true" className="mr-2 h-4 w-4" />Copy
           </Button>
-          <Button type="button" variant="outline" onClick={() => printPinSlips(list)}>
+          <Button type="button" variant="outline" onClick={handlePrint}>
             <Printer aria-hidden="true" className="mr-2 h-4 w-4" />Print slips
           </Button>
           <Button type="button" onClick={close}>Done</Button>
         </DialogFooter>
+        {/* Below the buttons and always mounted, so the copy result never moves them (UI-07). */}
+        <p role="status" aria-live="polite" className="mt-2 min-h-5 text-xs text-neutral-600" data-testid="pin-slip-status">{copyStatus}</p>
       </DialogContent>
     </Dialog>
   );

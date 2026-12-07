@@ -15,6 +15,7 @@ import {
   apiErrorNumber,
   errorText,
   pinOnlyLimit,
+  pinLength,
   pinOnlyWarningAt,
 } from './kiosk-admin';
 
@@ -29,11 +30,11 @@ type Blocker =
   | { kind: 'blocked'; missing: number; duplicate: number }
   | { kind: 'too_many'; active: number; limit: number };
 
-const MODES: Array<{ value: KioskIdentificationMode; label: string; help: string }> = [
+const modes = (digits: number, limit: number): Array<{ value: KioskIdentificationMode; label: string; help: string }> => [
   {
     value: 'pin_only',
     label: 'PIN only',
-    help: 'Workers type a 6-digit PIN that Payroll gives them. For up to 100 workers.',
+    help: `Workers type the ${digits}-digit PIN that Payroll gives them. For up to ${limit} workers.`,
   },
   {
     value: 'worker_code_and_pin',
@@ -61,14 +62,19 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
   const [status, setStatus] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
   const [blocker, setBlocker] = useState<Blocker | null>(null);
 
-  // A refresh after another change brings the saved values back in.
+  // A refresh after another change brings the saved values back in. It keys on
+  // the values, not the object, so reloading unchanged settings (after Give PINs)
+  // leaves the admin's pending choice alone.
+  const savedMode = settings?.identification_mode;
+  const savedBreaks = settings?.break_types.join(',');
   useEffect(() => {
-    if (!settings) return;
-    setMode(settings.identification_mode);
-    setBreakTypes(settings.break_types);
-  }, [settings]);
+    if (savedMode === undefined || savedBreaks === undefined) return;
+    setMode(savedMode);
+    setBreakTypes(savedBreaks === '' ? [] : savedBreaks.split(',') as KioskBreakType[]);
+  }, [savedMode, savedBreaks]);
 
   const limit = pinOnlyLimit(workspace);
+  const modeOptions = modes(pinLength(workspace), limit);
   const active = activeCredentialCount(workspace);
   const nearLimit = active >= pinOnlyWarningAt(workspace);
 
@@ -142,7 +148,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
       <fieldset className="mt-4" disabled={!moduleOpen || saving}>
         <legend className="text-sm font-medium text-neutral-800">How workers sign in</legend>
         <div className="mt-2 grid gap-3 sm:grid-cols-2">
-          {MODES.map((option) => (
+          {modeOptions.map((option) => (
             <label
               key={option.value}
               className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 ${mode === option.value ? 'border-primary-500 bg-primary-50/60' : 'border-neutral-200'}`}

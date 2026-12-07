@@ -100,6 +100,40 @@ function expectUnmoved(button: HTMLElement, before: { index: number; className: 
   expect(button.className).toBe(before.className);
 }
 
+// Swaps the iframe's window and document for stubs so a print never opens a dialog
+// and the test can read what a slip frame holds.
+function stubPrintFrames() {
+  const proto = HTMLIFrameElement.prototype;
+  const windowDescriptor = Object.getOwnPropertyDescriptor(proto, 'contentWindow');
+  const documentDescriptor = Object.getOwnPropertyDescriptor(proto, 'contentDocument');
+  const print = vi.fn();
+  const bodies: Array<{ innerHTML: string }> = [];
+  const docs = new WeakMap<object, unknown>();
+  Object.defineProperty(proto, 'contentWindow', {
+    configurable: true,
+    get() { return { print, focus: vi.fn(), addEventListener: vi.fn() }; },
+  });
+  Object.defineProperty(proto, 'contentDocument', {
+    configurable: true,
+    get(this: HTMLIFrameElement) {
+      if (!docs.has(this)) {
+        const body = { innerHTML: '' };
+        bodies.push(body);
+        docs.set(this, { open: vi.fn(), write: (html: string) => { body.innerHTML = html; }, close: vi.fn(), body });
+      }
+      return docs.get(this);
+    },
+  });
+  return {
+    print,
+    bodies,
+    restore() {
+      if (windowDescriptor) Object.defineProperty(proto, 'contentWindow', windowDescriptor);
+      if (documentDescriptor) Object.defineProperty(proto, 'contentDocument', documentDescriptor);
+    },
+  };
+}
+
 const unsavedEntry: KioskUnsavedAction = {
   id: 'i1',
   worker: { employee_id: '21', display_name: 'Ana Cruz' },
@@ -153,7 +187,8 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
     });
 
     it('offers Give PINs to workers who need one when the switch is blocked', async () => {
-      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+      // A live server answers every load with a new object, so the card must not reset on that alone.
+      const getSpy = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockImplementation(async () => workspace({
         settings: { identification_mode: 'worker_code_and_pin', break_types: ['paid_rest', 'unpaid_meal'] },
       }));
       vi.spyOn(timekeepingKiosksApi, 'updateSettings').mockRejectedValue(apiError(409, {
@@ -184,6 +219,41 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       await waitFor(() => {
         expect(screen.getByTestId('settings-status').textContent).toContain('Save again to switch to PIN only');
       });
+      expect(getSpy).toHaveBeenCalledTimes(2);
+      // The reload brought a fresh settings object, but the pending choice stays.
+      expect((screen.getByRole('radio', { name: /PIN only/ }) as HTMLInputElement).checked).toBe(true);
+      expect((screen.getByRole('button', { name: 'Save settings' }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it('takes a changed saved setting from a reload but not an unchanged one', async () => {
+      const getSpy = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockImplementation(async () => workspace({
+        settings: { identification_mode: 'worker_code_and_pin', break_types: ['paid_rest', 'unpaid_meal'] },
+      }));
+      vi.spyOn(timekeepingKiosksApi, 'assignAllWorkerPins').mockResolvedValue({ pins: [], assigned_count: 0 });
+      vi.spyOn(timekeepingKiosksApi, 'updateSettings').mockRejectedValue(apiError(409, {
+        code: 'pin_only_blocked', error: 'x', missing_digest_count: 1, duplicate_digest_count: 0,
+      }));
+
+      renderPage('/timekeeping-kiosks?tab=settings');
+      await screen.findByText('Sign-in settings');
+      fireEvent.click(screen.getByRole('checkbox', { name: /Meal break/ }));
+      fireEvent.click(screen.getByRole('radio', { name: /PIN only/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+      fireEvent.click(await screen.findByRole('button', { name: /Give PINs to workers who need one/ }));
+      await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
+      expect((screen.getByRole('checkbox', { name: /Meal break/ }) as HTMLInputElement).checked).toBe(false);
+      expect((screen.getByRole('radio', { name: /PIN only/ }) as HTMLInputElement).checked).toBe(true);
+    });
+
+    it('names the workspace’s PIN length instead of a fixed 6', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        settings: { identification_mode: 'pin_only', pin_length: 8, break_types: ['paid_rest'] },
+      }));
+      renderPage('/timekeeping-kiosks?tab=settings');
+      await screen.findByText('Sign-in settings');
+      expect(screen.getByText(/Workers type the 8-digit PIN/)).toBeTruthy();
+      fireEvent.click(screen.getByRole('tab', { name: /Workers/ }));
+      expect(screen.getByText(/Workers sign in with the 8-digit PIN/)).toBeTruthy();
     });
 
     it('explains the PIN-only worker limit in plain English', async () => {
@@ -558,7 +628,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       vi.spyOn(timekeepingKiosksApi, 'renewDevice').mockRejectedValue(apiError(422, {
         code: 'renew_not_allowed',
         error: 'This kiosk can’t be renewed.',
-        reason: 'max_age',
+        reason: 'pairing_age_limit',
       }));
 
       renderPage();
@@ -643,7 +713,10 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
 
     it('marks an entry handled with a note and drops the badge', async () => {
       vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({ unsaved_open_count: 2 }));
-      vi.spyOn(timekeepingKiosksApi, 'listUnsavedActions').mockResolvedValue({ unsaved_actions: [unsavedEntry], next_cursor: null });
+      vi.spyOn(timekeepingKiosksApi, 'listUnsavedActions').mockResolvedValue({
+        unsaved_actions: [unsavedEntry, { ...unsavedEntry, id: 'i2' }],
+        next_cursor: null,
+      });
       const handle = vi.spyOn(timekeepingKiosksApi, 'handleUnsavedAction').mockResolvedValue({});
 
       renderPage('/timekeeping-kiosks?tab=unsaved');
@@ -807,6 +880,430 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       const code = await screen.findByText('K7M9P-2Q4WX');
       expectUnmoved(button, before);
       expect(button.compareDocumentPosition(code) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+  });
+  describe('PIN slips are never lost or left behind', () => {
+    async function openSlip() {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin').mockResolvedValue({ pin: '246810', credential: credential() });
+      const view = renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      const dialog = await screen.findByRole('dialog');
+      return { view, dialog };
+    }
+
+    it('survives a backdrop click and Escape, and closes only on Done', async () => {
+      const { dialog } = await openSlip();
+      const portal = document.querySelector('[data-dialog-portal]') as HTMLElement;
+      fireEvent.click(document.querySelector('[data-dialog-backdrop]') as HTMLElement);
+      fireEvent.click(portal.children[1] as HTMLElement);
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.getByRole('dialog')).toBe(dialog);
+      expect(screen.getByText('246 810')).toBeTruthy();
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+      await waitFor(() => expect(screen.queryByText('246 810')).toBeNull());
+    });
+
+    it('removes the plaintext print frame at once on Done and keeps only one frame', async () => {
+      const frames = stubPrintFrames();
+      try {
+        const { dialog } = await openSlip();
+        const print = within(dialog).getByRole('button', { name: /Print slips/ });
+        fireEvent.click(print);
+        fireEvent.click(print);
+        expect(frames.print).toHaveBeenCalledTimes(2);
+        expect(document.querySelectorAll('iframe')).toHaveLength(1);
+        expect(frames.bodies[0].innerHTML).toBe('');
+        expect(frames.bodies[1].innerHTML).toContain('246 810');
+
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+        expect(document.querySelectorAll('iframe')).toHaveLength(0);
+        expect(frames.bodies[1].innerHTML).toBe('');
+      } finally {
+        frames.restore();
+      }
+    });
+
+    it('removes the plaintext print frame when the page unmounts', async () => {
+      const frames = stubPrintFrames();
+      try {
+        const { view, dialog } = await openSlip();
+        fireEvent.click(within(dialog).getByRole('button', { name: /Print slips/ }));
+        expect(document.querySelectorAll('iframe')).toHaveLength(1);
+        view.unmount();
+        expect(document.querySelectorAll('iframe')).toHaveLength(0);
+        expect(frames.bodies[0].innerHTML).toBe('');
+      } finally {
+        frames.restore();
+      }
+    });
+
+    it('keeps the copy result below the buttons', async () => {
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn().mockResolvedValue(undefined) }, configurable: true });
+      const { dialog } = await openSlip();
+      const done = within(dialog).getByRole('button', { name: 'Done' });
+      const status = within(dialog).getByTestId('pin-slip-status');
+      expect(done.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const before = { index: docIndex(done), className: done.className };
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Copy' }));
+      await waitFor(() => expect(status.textContent).toContain('Copied'));
+      expectUnmoved(done, before);
+    });
+  });
+
+  describe('double Enter never repeats a request', () => {
+    it('rotates all PINs once and locks the confirm field while it runs', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        workers: [
+          worker('21', 'Ana Cruz', credential()),
+          worker('22', 'Ben Santos', credential({ id: '31', employee_id: '22', worker_code: '1002' })),
+        ],
+      }));
+      const gate = deferred<Awaited<ReturnType<typeof timekeepingKiosksApi.assignAllWorkerPins>>>();
+      const assignAll = vi.spyOn(timekeepingKiosksApi, 'assignAllWorkerPins').mockReturnValue(gate.promise);
+
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      fireEvent.click(screen.getByRole('button', { name: /Rotate all PINs/ }));
+      const dialog = await screen.findByRole('dialog');
+      const input = within(dialog).getByLabelText(/Type ROTATE 2 to confirm/) as HTMLInputElement;
+      fireEvent.change(input, { target: { value: 'ROTATE 2' } });
+      const form = input.closest('form') as HTMLFormElement;
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+
+      expect(assignAll).toHaveBeenCalledTimes(1);
+      expect(input.readOnly).toBe(true);
+      gate.resolve({ pins: [], assigned_count: 0 });
+      expect(await screen.findByText('No worker had a PIN to change.')).toBeTruthy();
+    });
+
+    it('creates one pairing code and saves one worker PIN per submit', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        settings: { identification_mode: 'worker_code_and_pin', break_types: ['paid_rest'] },
+      }));
+      const createGate = deferred<Awaited<ReturnType<typeof timekeepingKiosksApi.createDevice>>>();
+      const create = vi.spyOn(timekeepingKiosksApi, 'createDevice').mockReturnValue(createGate.promise);
+      const saveGate = deferred<Awaited<ReturnType<typeof timekeepingKiosksApi.configureWorkerCredential>>>();
+      const save = vi.spyOn(timekeepingKiosksApi, 'configureWorkerCredential').mockReturnValue(saveGate.promise);
+
+      renderPage();
+      await screen.findByTestId('device-row-10');
+      const name = screen.getByLabelText('Kiosk name') as HTMLInputElement;
+      fireEvent.change(name, { target: { value: 'Back Desk' } });
+      const pairForm = name.closest('form') as HTMLFormElement;
+      fireEvent.submit(pairForm);
+      fireEvent.submit(pairForm);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(name.readOnly).toBe(true);
+      createGate.resolve({ device: { ...device, id: '11', name: 'Back Desk' }, pairing_code: 'K7M9P-2Q4WX', pairing_expires_at: iso(60_000) });
+      await screen.findByText('K7M9P-2Q4WX');
+
+      fireEvent.click(screen.getByRole('tab', { name: /Workers/ }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Set PIN' }));
+      const pin = screen.getByLabelText(/PIN \(4–8 digits\)/) as HTMLInputElement;
+      expect(pin.getAttribute('autocomplete')).toBe('new-password');
+      fireEvent.change(pin, { target: { value: '1234' } });
+      const form = pin.closest('form') as HTMLFormElement;
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(pin.readOnly).toBe(true);
+      saveGate.resolve({ credential: credential() });
+      expect(await screen.findByText('Saved worker kiosk credential.')).toBeTruthy();
+    });
+
+    it('marks an entry handled once', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({ unsaved_open_count: 1 }));
+      vi.spyOn(timekeepingKiosksApi, 'listUnsavedActions').mockResolvedValue({ unsaved_actions: [unsavedEntry], next_cursor: null });
+      const gate = deferred<Awaited<ReturnType<typeof timekeepingKiosksApi.handleUnsavedAction>>>();
+      const handle = vi.spyOn(timekeepingKiosksApi, 'handleUnsavedAction').mockReturnValue(gate.promise);
+
+      renderPage('/timekeeping-kiosks?tab=unsaved');
+      fireEvent.click(within(await screen.findByTestId('unsaved-row-i1')).getByRole('button', { name: 'Mark handled' }));
+      const dialog = await screen.findByRole('dialog');
+      const note = within(dialog).getByLabelText('Note (optional)') as HTMLTextAreaElement;
+      const form = note.closest('form') as HTMLFormElement;
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+      expect(handle).toHaveBeenCalledTimes(1);
+      expect(note.readOnly).toBe(true);
+      gate.resolve({});
+      await waitFor(() => expect(screen.queryByTestId('unsaved-row-i1')).toBeNull());
+    });
+  });
+
+  describe('rotate and Give PINs wording', () => {
+    it('says Rotate 1 PIN and that every active worker gets one', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        workers: [worker('21', 'Ana Cruz', credential()), worker('22', 'Ben Santos', credential({ id: '31', employee_id: '22', pin_assigned: false }))],
+        active_credential_count: 2,
+      }));
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      fireEvent.click(screen.getByRole('button', { name: /Rotate all PINs/ }));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByRole('button', { name: 'Rotate 1 PIN' })).toBeTruthy();
+      expect(dialog.textContent).toContain('Every active worker gets a new PIN, including any who don’t have one yet.');
+      expect(dialog.textContent).toContain('1 current PIN stops working right away');
+      expect(dialog.textContent).toContain('hand out 2 new slips');
+      const submit = within(dialog).getByRole('button', { name: 'Rotate 1 PIN' });
+      expect(within(dialog).getByTestId('rotate-status').compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    });
+
+    it('warns that PINs may have changed after a network error, and reloads', async () => {
+      const get = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        workers: [worker('21', 'Ana Cruz', credential())],
+      }));
+      vi.spyOn(timekeepingKiosksApi, 'assignAllWorkerPins').mockRejectedValue(new TypeError('Failed to fetch'));
+
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      fireEvent.click(screen.getByRole('button', { name: /Rotate all PINs/ }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.change(within(dialog).getByLabelText(/Type ROTATE 1 to confirm/), { target: { value: 'ROTATE 1' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Rotate 1 PIN' }));
+
+      await waitFor(() => expect(within(dialog).getByTestId('rotate-status').textContent).toContain('may already have changed'));
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    });
+
+    it('warns the same way when Give PINs loses the network', async () => {
+      const get = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      vi.spyOn(timekeepingKiosksApi, 'assignAllWorkerPins').mockRejectedValue(new TypeError('Failed to fetch'));
+
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      fireEvent.click(screen.getByRole('button', { name: /Give PINs to workers who need one/ }));
+      expect(await screen.findByText(/Some PINs may already have changed\. Check the Workers list/)).toBeTruthy();
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    });
+  });
+
+  describe('stale rows reload on a conflict', () => {
+    const paused: AdminKioskDevice = {
+      ...device,
+      lock: { state: 'paused', scope: 'device', paused_until: iso(15 * 60_000), retry_after_seconds: 900, requires_manager: false },
+    };
+
+    it('reloads after a failed unlock or renew on a time clock', async () => {
+      const get = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({ devices: [paused] }));
+      vi.spyOn(timekeepingKiosksApi, 'unlockDevice').mockRejectedValue(apiError(404, { error: 'Kiosk not found.' }));
+      vi.spyOn(timekeepingKiosksApi, 'renewDevice').mockRejectedValue(apiError(422, { code: 'renew_not_allowed', error: 'No', reason: 'revoked' }));
+
+      renderPage();
+      const row = await screen.findByTestId('device-row-10');
+      fireEvent.click(within(row).getByRole('button', { name: 'Unlock' }));
+      await waitFor(() => expect(screen.getByTestId('device-feedback-10').textContent).toBe('Kiosk not found.'));
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+
+      fireEvent.click(within(screen.getByTestId('device-row-10')).getByRole('button', { name: 'Renew' }));
+      await waitFor(() => expect(screen.getByTestId('device-feedback-10').textContent).toBe('This time clock was revoked, so it can’t be renewed.'));
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    });
+
+    it('reloads after a failed worker unlock or disable', async () => {
+      const locked = credential({ locked_until: iso(10 * 60_000) });
+      const get = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        settings: { identification_mode: 'worker_code_and_pin', break_types: ['paid_rest'] },
+        workers: [worker('21', 'Ana Cruz', locked)],
+      }));
+      vi.spyOn(timekeepingKiosksApi, 'unlockWorkerCredential').mockRejectedValue(apiError(404, { error: 'Kiosk credential not found for this worker.' }));
+      vi.spyOn(timekeepingKiosksApi, 'disableWorkerCredential').mockRejectedValue(apiError(409, { error: 'Already disabled.' }));
+
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText(/Locked until/);
+      fireEvent.click(screen.getByRole('button', { name: 'Unlock' }));
+      await waitFor(() => expect(screen.getByTestId('worker-status-21').textContent).toContain('not found'));
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+      fireEvent.click(screen.getByRole('button', { name: 'Disable' }));
+      await waitFor(() => expect(screen.getByTestId('worker-status-21').textContent).toBe('Already disabled.'));
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    });
+
+    it('reloads after a failed PIN assignment', async () => {
+      const get = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin').mockRejectedValue(apiError(422, { error: 'Worker is not eligible.' }));
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      await waitFor(() => expect(screen.getByTestId('worker-status-21').textContent).toBe('Worker is not eligible.'));
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    });
+
+    it('does not reload for an ordinary server error', async () => {
+      const get = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({ devices: [paused] }));
+      vi.spyOn(timekeepingKiosksApi, 'unlockDevice').mockRejectedValue(apiError(500, { error: 'Boom.' }));
+      renderPage();
+      fireEvent.click(within(await screen.findByTestId('device-row-10')).getByRole('button', { name: 'Unlock' }));
+      await waitFor(() => expect(screen.getByTestId('device-feedback-10').textContent).toBe('Boom.'));
+      expect(get).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('UI-07: one row’s feedback never shifts another row', () => {
+    it('keeps a worker row’s alert when another row is tapped', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        workers: [worker('21', 'Ana Cruz', null), worker('22', 'Ben Santos', null)],
+      }));
+      vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin')
+        .mockRejectedValueOnce(apiError(422, { code: 'pin_only_size_limit', error: 'Too many.', limit: 100 }))
+        .mockRejectedValueOnce(apiError(403, { error: 'Not allowed.' }));
+
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      const [first, second] = screen.getAllByRole('button', { name: 'Assign PIN' });
+      fireEvent.click(first);
+      const alert = await screen.findByRole('alert');
+      const secondBefore = { index: docIndex(second), className: second.className };
+
+      fireEvent.click(second);
+      await waitFor(() => expect(screen.getByTestId('worker-status-22').textContent).toBe('Not allowed.'));
+      expect(alert.isConnected).toBe(true);
+      expect(alert.textContent).toContain('PIN only allows at most 100 workers');
+      expectUnmoved(second, secondBefore);
+    });
+
+    it('keeps each time clock’s own error', async () => {
+      const paused = (id: string, name: string): AdminKioskDevice => ({
+        ...device,
+        id,
+        name,
+        lock: { state: 'paused', scope: 'device', paused_until: iso(15 * 60_000), retry_after_seconds: 900, requires_manager: false },
+      });
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({ devices: [paused('10', 'Lobby Tablet'), paused('11', 'Back Tablet')] }));
+      vi.spyOn(timekeepingKiosksApi, 'unlockDevice')
+        .mockRejectedValueOnce(apiError(500, { error: 'First failed.' }))
+        .mockRejectedValueOnce(apiError(500, { error: 'Second failed.' }));
+
+      renderPage();
+      fireEvent.click(within(await screen.findByTestId('device-row-10')).getByRole('button', { name: 'Unlock' }));
+      await waitFor(() => expect(screen.getByTestId('device-feedback-10').textContent).toBe('First failed.'));
+      fireEvent.click(within(screen.getByTestId('device-row-11')).getByRole('button', { name: 'Unlock' }));
+      await waitFor(() => expect(screen.getByTestId('device-feedback-11').textContent).toBe('Second failed.'));
+      expect(screen.getByTestId('device-feedback-10').textContent).toBe('First failed.');
+    });
+
+    it('keeps the toast live region mounted at the top of the screen', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      renderPage();
+      await screen.findByTestId('device-row-10');
+      const region = screen.getByTestId('kiosk-toast-region');
+      expect(region.getAttribute('role')).toBe('status');
+      expect(region.getAttribute('aria-live')).toBe('polite');
+      expect(region.className).toContain('top-4');
+      expect(region.className).not.toContain('bottom-4');
+      expect(region.textContent).toBe('');
+    });
+
+    it('puts dialog error text below the buttons', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({ unsaved_open_count: 1 }));
+      vi.spyOn(timekeepingKiosksApi, 'listUnsavedActions').mockResolvedValue({ unsaved_actions: [unsavedEntry], next_cursor: null });
+      vi.spyOn(timekeepingKiosksApi, 'handleUnsavedAction').mockRejectedValue(apiError(500, { error: 'A long failure that wraps onto a second line.' }));
+
+      renderPage('/timekeeping-kiosks?tab=unsaved');
+      fireEvent.click(within(await screen.findByTestId('unsaved-row-i1')).getByRole('button', { name: 'Mark handled' }));
+      const dialog = await screen.findByRole('dialog');
+      const submit = within(dialog).getByRole('button', { name: 'Mark handled' });
+      const before = { index: docIndex(submit), className: submit.className };
+      fireEvent.click(submit);
+      const error = await within(dialog).findByText('A long failure that wraps onto a second line.');
+      expect(submit.compareDocumentPosition(error) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expectUnmoved(submit, before);
+    });
+  });
+
+  describe('Didn’t save list edge cases', () => {
+    it('offers Load more items instead of "Nothing to follow up" while pages remain', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({ unsaved_open_count: 2 }));
+      const list = vi.spyOn(timekeepingKiosksApi, 'listUnsavedActions')
+        .mockResolvedValueOnce({ unsaved_actions: [unsavedEntry], next_cursor: 'c2' })
+        .mockResolvedValueOnce({ unsaved_actions: [{ ...unsavedEntry, id: 'i2' }], next_cursor: null });
+      vi.spyOn(timekeepingKiosksApi, 'handleUnsavedAction').mockResolvedValue({});
+
+      renderPage('/timekeeping-kiosks?tab=unsaved');
+      fireEvent.click(within(await screen.findByTestId('unsaved-row-i1')).getByRole('button', { name: 'Mark handled' }));
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Mark handled' }));
+      await waitFor(() => expect(screen.queryByTestId('unsaved-row-i1')).toBeNull());
+
+      expect(screen.queryByText(/Nothing to follow up/)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Load more items' }));
+      expect(await screen.findByTestId('unsaved-row-i2')).toBeTruthy();
+      expect(list).toHaveBeenLastCalledWith({ state: 'open', cursor: 'c2' });
+    });
+
+    it('corrects the badge when the full open list is shorter than the count', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({ unsaved_open_count: 5 }));
+      vi.spyOn(timekeepingKiosksApi, 'listUnsavedActions').mockResolvedValue({ unsaved_actions: [unsavedEntry], next_cursor: null });
+
+      renderPage();
+      await screen.findByTestId('device-row-10');
+      expect(screen.getByTestId('kiosk-tab-count-unsaved').textContent).toBe('5');
+      fireEvent.click(screen.getByRole('tab', { name: /Didn’t save/ }));
+      await screen.findByTestId('unsaved-row-i1');
+      await waitFor(() => expect(screen.getByTestId('kiosk-tab-count-unsaved').textContent).toBe('1'));
+    });
+
+    it('does not leave Load more stuck after the filter changes mid-load', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({ unsaved_open_count: 2 }));
+      const more = deferred<Awaited<ReturnType<typeof timekeepingKiosksApi.listUnsavedActions>>>();
+      vi.spyOn(timekeepingKiosksApi, 'listUnsavedActions').mockImplementation(async (params) => {
+        if (params.cursor === 'c2') return more.promise;
+        if (params.state === 'handled') return { unsaved_actions: [{ ...unsavedEntry, id: 'h1', handled: { at: '2026-12-07T01:00:00Z', by: 'Lee', note: null } }], next_cursor: 'h2' };
+        return { unsaved_actions: [unsavedEntry], next_cursor: 'c2' };
+      });
+
+      renderPage('/timekeeping-kiosks?tab=unsaved');
+      await screen.findByTestId('unsaved-row-i1');
+      fireEvent.click(screen.getByRole('button', { name: 'Load more items' }));
+      expect(await screen.findByRole('button', { name: /Loading more/ })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Handled' }));
+      await screen.findByTestId('unsaved-row-h1');
+      const loadMore = screen.getByRole('button', { name: 'Load more items' }) as HTMLButtonElement;
+      expect(loadMore.disabled).toBe(false);
+      more.resolve({ unsaved_actions: [{ ...unsavedEntry, id: 'late' }], next_cursor: null });
+      await Promise.resolve();
+      expect(screen.queryByTestId('unsaved-row-late')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Load more items' })).toBeTruthy();
+    });
+  });
+
+  describe('device pause precedence and Unlock all', () => {
+    it('shows a manager-only device pause ahead of a timed company pause', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        company_lock: { state: 'paused', scope: 'company', paused_until: iso(10 * 60_000), retry_after_seconds: 600, requires_manager: false },
+        devices: [{
+          ...device,
+          lock: { state: 'paused', scope: 'device', paused_until: null, retry_after_seconds: 3600, requires_manager: true },
+        }],
+      }));
+      renderPage();
+      const row = await screen.findByTestId('device-row-10');
+      expect(within(row).getByText('Manager unlock required')).toBeTruthy();
+      expect(within(row).getByRole('button', { name: 'Unlock' })).toBeTruthy();
+    });
+
+    it('keeps Unlock all time clocks while the company is paused with only revoked time clocks', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        company_lock: { state: 'paused', scope: 'company', paused_until: null, retry_after_seconds: 3600, requires_manager: true },
+        devices: [{ ...device, status: 'revoked', revoked_at: iso(-DAY) }],
+      }));
+      renderPage();
+      await screen.findByText('All time clocks are paused');
+      expect(screen.getByRole('button', { name: /Unlock all time clocks/ })).toBeTruthy();
+    });
+
+    it('uses renew_limit_at from the server when it sends one', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        devices: [{ ...device, paired_at: iso(-10 * DAY), expires_at: iso(5 * DAY), renew_limit_at: iso(5 * DAY) }],
+      }));
+      renderPage();
+      const row = await screen.findByTestId('device-row-10');
+      expect((within(row).getByRole('button', { name: 'Renew' }) as HTMLButtonElement).disabled).toBe(true);
+      expect(within(row).getByText(/Setup already runs to the 90-day limit/)).toBeTruthy();
     });
   });
 });

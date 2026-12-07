@@ -16,6 +16,7 @@ export const PIN_ONLY_LIMIT = 100;
 export const PIN_ONLY_WARNING_AT = 90;
 export const RENEW_REMINDER_DAYS = 7;
 export const MAX_PAIRING_DAYS = 90;
+export const DEFAULT_PIN_LENGTH = 6;
 export const HANDLED_NOTE_MAX = 500;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -49,6 +50,16 @@ export function apiErrorString(err: unknown, key: string): string | null {
   return typeof value === 'string' ? value : null;
 }
 
+// The row the admin tapped changed on the server (gone, revoked, ineligible), so the page should reload.
+export function isConflict(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 404 || err.status === 409 || err.status === 422);
+}
+
+// A network failure or server error may have come after the PINs changed, so the page must not invite a blind retry.
+export function pinsMayHaveChanged(err: unknown): boolean {
+  return !(err instanceof ApiError) || err.status >= 500;
+}
+
 export function errorText(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
@@ -64,6 +75,10 @@ export function pinOnlyWarningAt(workspace: TimekeepingKiosksWorkspace): number 
 export function activeCredentialCount(workspace: TimekeepingKiosksWorkspace): number {
   return workspace.active_credential_count
     ?? workspace.workers.filter((worker) => worker.credential?.status === 'active').length;
+}
+
+export function pinLength(workspace: Pick<TimekeepingKiosksWorkspace, 'settings'>): number {
+  return workspace.settings?.pin_length ?? DEFAULT_PIN_LENGTH;
 }
 
 export function isCodeTypable(credential: AdminKioskCredential): boolean {
@@ -110,14 +125,16 @@ export function isCompanyPaused(lock: KioskCompanyLock | null | undefined): lock
   return lock?.state === 'paused';
 }
 
-// The pause in force on this device: the company's, or its own. Older servers
-// only send pin_locked_until.
+// The pause in force on this device. A manager-only pause on the device wins
+// over a timed company pause, as in the server's active_pause (PR B1); otherwise
+// the company's, then the device's own. Older servers only send pin_locked_until.
 export function devicePause(
   device: AdminKioskDevice,
   companyLock: KioskCompanyLock | null | undefined,
   now: Date,
 ): KioskPausedLock | null {
   if (device.status === 'revoked') return null;
+  if (device.lock?.state === 'paused' && device.lock.requires_manager) return device.lock;
   if (isCompanyPaused(companyLock)) return companyLock;
   if (device.lock?.state === 'paused') return device.lock;
   if (device.lock === undefined && isFuture(device.pin_locked_until, now)) {
@@ -168,13 +185,19 @@ export function showRenew(device: AdminKioskDevice): boolean {
   return renewable(device);
 }
 
+// The server sends renew_limit_at (PR B4a); older servers get paired_at + 90 days.
+function renewLimitMs(device: AdminKioskDevice): number | null {
+  if (device.renew_limit_at) return new Date(device.renew_limit_at).getTime();
+  return device.paired_at ? new Date(device.paired_at).getTime() + MAX_PAIRING_DAYS * DAY_MS : null;
+}
+
 // Renew moves expiry to min(now + 30 days, paired_at + 90 days); past that the
 // tablet must be paired again (spec 8.8).
 export function renewBlockedReason(device: AdminKioskDevice, now: Date, timeZone?: string): string | null {
   if (!renewable(device)) return null;
   if (device.expired) return 'Setup already ended. Pair this time clock again with a new code.';
-  if (!device.paired_at) return null;
-  const cap = new Date(device.paired_at).getTime() + MAX_PAIRING_DAYS * DAY_MS;
+  if (renewLimitMs(device) === null) return null;
+  const cap = renewLimitMs(device) as number;
   if (cap <= now.getTime()) {
     return 'This time clock was paired 90 days ago. Pair it again with a new code.';
   }
@@ -184,16 +207,14 @@ export function renewBlockedReason(device: AdminKioskDevice, now: Date, timeZone
   return null;
 }
 
+// The reason codes of B4a's renew_not_allowed.
 const RENEW_REFUSALS: Record<string, string> = {
   revoked: 'This time clock was revoked, so it can’t be renewed.',
   pending: 'This time clock hasn’t been paired yet.',
-  pending_pairing: 'This time clock hasn’t been paired yet.',
   re_pair_required: 'This pairing no longer works. Remove it and pair the tablet again.',
   expired: 'Setup already ended. Pair this time clock again with a new code.',
-  archived_site: 'This time clock’s site is archived. Pair a tablet at an active site instead.',
   site_archived: 'This time clock’s site is archived. Pair a tablet at an active site instead.',
-  max_age: 'This time clock was paired 90 days ago, so it must be paired again with a new code.',
-  pairing_too_old: 'This time clock was paired 90 days ago, so it must be paired again with a new code.',
+  pairing_age_limit: 'This time clock was paired 90 days ago, so it must be paired again with a new code.',
 };
 
 export function renewRefusalText(err: unknown): string {
@@ -255,9 +276,14 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] as string);
 }
 
+let removeActivePrintFrame: (() => void) | null = null;
+
 // Prints from a throwaway iframe so the PIN never lands in the page, a new
-// tab or browser storage; the frame is removed once the print dialog closes.
-export function printPinSlips(slips: KioskPinSlip[]): void {
+// tab or browser storage. Returns a cleanup that wipes and removes the frame;
+// the caller runs it when the slips close, and it also runs after the print
+// dialog closes or 60 seconds pass. Only one frame exists at a time.
+export function printPinSlips(slips: KioskPinSlip[]): () => void {
+  removeActivePrintFrame?.();
   const frame = document.createElement('iframe');
   frame.setAttribute('aria-hidden', 'true');
   frame.style.position = 'fixed';
@@ -269,8 +295,16 @@ export function printPinSlips(slips: KioskPinSlip[]): void {
   const win = frame.contentWindow;
   if (!doc || !win) {
     frame.remove();
-    return;
+    return () => {};
   }
+  let timer = 0;
+  const cleanup = () => {
+    window.clearTimeout(timer);
+    try { doc.body.innerHTML = ''; } catch { /* the frame is going away anyway */ }
+    frame.remove();
+    if (removeActivePrintFrame === cleanup) removeActivePrintFrame = null;
+  };
+  removeActivePrintFrame = cleanup;
   const cards = slips.map((slip) => `
     <section class="slip">
       <h2>${escapeHtml(slip.full_name)}</h2>
@@ -284,11 +318,12 @@ export function printPinSlips(slips: KioskPinSlip[]): void {
     h2 { margin: 0 0 4px; font-size: 18px; } .code { margin: 0 0 8px; color: #444; } p { font-size: 16px; }
   </style></head><body>${cards}</body></html>`);
   doc.close();
-  win.addEventListener('afterprint', () => frame.remove(), { once: true });
-  // Some browsers never fire afterprint; the slip still must not linger.
-  window.setTimeout(() => frame.remove(), 60_000);
+  win.addEventListener('afterprint', cleanup, { once: true });
+  // Some browsers (Safari in a child frame) never fire afterprint.
+  timer = window.setTimeout(cleanup, 60_000);
   win.focus();
   win.print();
+  return cleanup;
 }
 
 export type KioskToastTone = 'success' | 'error' | 'info';

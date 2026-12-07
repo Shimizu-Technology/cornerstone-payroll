@@ -14,6 +14,7 @@ import {
   errorText,
   formatDate,
   isCompanyPaused,
+  isConflict,
   pauseAlerted,
   pauseCountText,
   pauseDetail,
@@ -43,18 +44,29 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
   const liveDevices = workspace.devices.filter((device) => device.status !== 'revoked');
 
   const [busy, setBusy] = useState<{ deviceId: string; action: 'unlock' | 'renew' } | null>(null);
-  const [rowError, setRowError] = useState<{ deviceId: string; text: string } | null>(null);
+  // One per row, so a tap on another row never shifts this one (UI-07).
+  const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [unlockingAll, setUnlockingAll] = useState(false);
+
+  function setRowError(deviceId: string, text: string | null) {
+    setRowErrors((current) => {
+      const next = { ...current };
+      if (text) next[deviceId] = text;
+      else delete next[deviceId];
+      return next;
+    });
+  }
 
   async function unlockDevice(device: AdminKioskDevice) {
     setBusy({ deviceId: device.id, action: 'unlock' });
-    setRowError(null);
+    setRowError(device.id, null);
     try {
       await timekeepingKiosksApi.unlockDevice(device.id);
       notify('success', `Unlocked "${device.name}". It takes sign-ins again.`);
       await reload();
     } catch (err) {
-      setRowError({ deviceId: device.id, text: errorText(err, 'Unable to unlock this time clock.') });
+      setRowError(device.id, errorText(err, 'Unable to unlock this time clock.'));
+      if (isConflict(err)) void reload();
     } finally {
       setBusy(null);
     }
@@ -62,7 +74,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
 
   async function renewDevice(device: AdminKioskDevice) {
     setBusy({ deviceId: device.id, action: 'renew' });
-    setRowError(null);
+    setRowError(device.id, null);
     try {
       const res = await timekeepingKiosksApi.renewDevice(device.id);
       const expiresAt = res.device?.expires_at;
@@ -71,10 +83,12 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
         : `Renewed "${device.name}".`);
       await reload();
     } catch (err) {
-      setRowError({
-        deviceId: device.id,
-        text: apiErrorCode(err) === 'renew_not_allowed' ? renewRefusalText(err) : errorText(err, 'Unable to renew this time clock.'),
-      });
+      setRowError(
+        device.id,
+        apiErrorCode(err) === 'renew_not_allowed' ? renewRefusalText(err) : errorText(err, 'Unable to renew this time clock.'),
+      );
+      // The tablet may have been revoked, expired or re-paired meanwhile, so show it as it is now.
+      if (isConflict(err)) void reload();
     } finally {
       setBusy(null);
     }
@@ -100,7 +114,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
           <h2 id="kiosk-devices-heading" className="text-lg font-semibold text-neutral-900">Paired and pending kiosks</h2>
           <p className="mt-1 text-sm text-neutral-600">A time clock pauses after too many wrong PINs. Unlock it here once you know why.</p>
         </div>
-        {liveDevices.length > 0 && (
+        {(liveDevices.length > 0 || Boolean(companyPaused)) && (
           <Button
             type="button"
             variant={companyPaused ? 'danger' : 'outline'}
@@ -234,7 +248,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                       </div>
                       {/* Reserved under the buttons so a refusal never moves them (UI-07). */}
                       <p role="status" aria-live="polite" data-testid={`device-feedback-${device.id}`} className="mt-1 min-h-5 max-w-sm text-xs text-red-700">
-                        {rowError?.deviceId === device.id ? rowError.text : ''}
+                        {rowErrors[device.id] ?? ''}
                       </p>
                       {pause?.scope === 'company' && (
                         <p className="max-w-sm text-xs text-neutral-600">Use Unlock all time clocks to reopen it.</p>

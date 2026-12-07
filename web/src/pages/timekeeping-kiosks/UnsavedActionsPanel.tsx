@@ -30,6 +30,8 @@ interface UnsavedActionsPanelProps {
   notify: KioskNotify;
   // Called after an entry leaves the open list, so the badge can drop.
   onHandled: (alreadyHandled: boolean) => void;
+  // Called with the real count when the whole open list is loaded and it differs from the badge.
+  onOpenCountChange?: (count: number) => void;
 }
 
 function loadErrorText(err: unknown): string {
@@ -40,7 +42,7 @@ function loadErrorText(err: unknown): string {
   return errorText(err, 'Unable to load the Didn’t save list.');
 }
 
-export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, notify, onHandled }: UnsavedActionsPanelProps) {
+export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, notify, onHandled, onOpenCountChange }: UnsavedActionsPanelProps) {
   const timeZoneBySite = new Map(sites.map((site) => [site.id, site.timezone]));
   const [entries, setEntries] = useState<KioskUnsavedAction[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -53,6 +55,13 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
   const [note, setNote] = useState('');
   const [handling, setHandling] = useState(false);
   const [handleError, setHandleError] = useState('');
+  const handlingRef = useRef(false);
+  const openCountRef = useRef(openCount);
+  const onOpenCountChangeRef = useRef(onOpenCountChange);
+  useEffect(() => {
+    openCountRef.current = openCount;
+    onOpenCountChangeRef.current = onOpenCountChange;
+  });
 
   // Only the latest load may fill the list, so switching filters quickly can't mix them.
   const loadSeqRef = useRef(0);
@@ -61,11 +70,19 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
     setLoading(true);
     setLoadError(null);
     setMoreError('');
+    // A load more still running for the old filter must not leave this one stuck.
+    setLoadingMore(false);
+    setNextCursor(null);
     try {
       const page = await timekeepingKiosksApi.listUnsavedActions({ state });
       if (seq !== loadSeqRef.current) return;
-      setEntries(page.unsaved_actions ?? []);
+      const loaded = page.unsaved_actions ?? [];
+      setEntries(loaded);
       setNextCursor(page.next_cursor ?? null);
+      // The tab badge can drift (another manager handled items); a full open list is the truth.
+      if (state === 'open' && !page.next_cursor && openCountRef.current !== undefined && openCountRef.current !== loaded.length) {
+        onOpenCountChangeRef.current?.(loaded.length);
+      }
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       setEntries([]);
@@ -81,7 +98,7 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
   }, [filter, load]);
 
   async function loadMore() {
-    if (!nextCursor) return;
+    if (!nextCursor || loadingMore) return;
     const seq = loadSeqRef.current;
     setLoadingMore(true);
     setMoreError('');
@@ -96,7 +113,7 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
     } catch (err) {
       if (seq === loadSeqRef.current) setMoreError(errorText(err, 'Unable to load more.'));
     } finally {
-      setLoadingMore(false);
+      if (seq === loadSeqRef.current) setLoadingMore(false);
     }
   }
 
@@ -107,8 +124,9 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
   }
 
   async function markHandled() {
-    if (!target) return;
+    if (!target || handlingRef.current) return;
     const entry = target;
+    handlingRef.current = true;
     setHandling(true);
     setHandleError('');
     try {
@@ -127,6 +145,7 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
         setHandleError(errorText(err, 'Unable to mark this handled.'));
       }
     } finally {
+      handlingRef.current = false;
       setHandling(false);
     }
   }
@@ -165,7 +184,9 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
         <p role="alert" className="mt-4 text-sm text-red-700">{loadError}</p>
       ) : entries.length === 0 ? (
         <p className="mt-4 text-sm text-neutral-600">
-          {filter === 'open' ? 'Nothing to follow up. Every clock action saved.' : 'Nothing handled in the last 30 days.'}
+          {nextCursor
+            ? 'Nothing left on this page. Load more items to see the rest.'
+            : filter === 'open' ? 'Nothing to follow up. Every clock action saved.' : 'Nothing handled in the last 30 days.'}
         </p>
       ) : (
         <div className="mt-4 max-h-[70dvh] overflow-auto rounded-lg border border-neutral-200" data-testid="unsaved-table-scroll">
@@ -215,7 +236,7 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
       {!loading && !loadError && nextCursor && (
         <div className="mt-3 flex flex-col items-center">
           <Button type="button" variant="outline" onClick={() => { void loadMore(); }} loading={loadingMore} loadingLabel="Loading more…">
-            <ChevronDown aria-hidden="true" className="mr-2 h-4 w-4" />Load more
+            <ChevronDown aria-hidden="true" className="mr-2 h-4 w-4" />Load more items
           </Button>
           <p role="status" aria-live="polite" className="mt-1 min-h-5 text-xs text-red-700">{moreError}</p>
         </div>
@@ -244,17 +265,17 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
               value={note}
               maxLength={HANDLED_NOTE_MAX}
               onChange={(event) => setNote(event.target.value.slice(0, HANDLED_NOTE_MAX))}
+              readOnly={handling}
               rows={3}
               className="mt-1 w-full rounded-md border border-neutral-300 px-2.5 py-1.5 text-sm"
             />
-            <div className="mt-1 flex min-h-5 justify-between gap-3 text-xs">
-              <p role="status" aria-live="polite" className="text-red-700">{handleError}</p>
-              <p className="shrink-0 text-neutral-500">{note.length}/{HANDLED_NOTE_MAX}</p>
-            </div>
+            <p className="mt-1 text-right text-xs text-neutral-500">{note.length}/{HANDLED_NOTE_MAX}</p>
             <DialogFooter className="gap-2">
               <Button type="button" variant="outline" disabled={handling} onClick={() => setTarget(null)}>Cancel</Button>
               <Button type="submit" loading={handling} loadingLabel="Saving…">Mark handled</Button>
             </DialogFooter>
+            {/* Below the buttons so a long error never pushes them down (UI-07). */}
+            <p role="status" aria-live="polite" className="mt-2 min-h-5 text-xs text-red-700">{handleError}</p>
           </form>
         </DialogContent>
       </Dialog>

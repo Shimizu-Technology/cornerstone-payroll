@@ -70,10 +70,35 @@ describe('kiosk admin helpers', () => {
   });
 
   it('maps renew refusals to plain words and falls back to the server text', () => {
-    expect(renewRefusalText(new ApiError('x', 422, undefined, { code: 'renew_not_allowed', reason: 'archived_site' })))
-      .toMatch(/site is archived/);
+    const refuse = (reason: string) => renewRefusalText(new ApiError('Server says no.', 422, undefined, { code: 'renew_not_allowed', reason }));
+    // The reason codes B4a sends.
+    expect(refuse('site_archived')).toMatch(/site is archived/);
+    expect(refuse('pairing_age_limit')).toMatch(/paired 90 days ago/);
+    expect(refuse('re_pair_required')).toMatch(/pair the tablet again/);
+    expect(refuse('revoked')).toMatch(/was revoked/);
+    expect(refuse('pending')).toMatch(/hasn’t been paired yet/);
+    expect(refuse('expired')).toMatch(/Setup already ended/);
+    // Codes B4a never sends fall back to the server's words.
+    expect(refuse('max_age')).toBe('Server says no.');
+    expect(refuse('archived_site')).toBe('Server says no.');
     expect(renewRefusalText(new ApiError('Server says no.', 422, undefined, { code: 'renew_not_allowed', reason: 'other' })))
       .toBe('Server says no.');
+  });
+
+  it('prefers the server’s renew_limit_at over its own 90-day sum', () => {
+    const paired = { ...device, paired_at: at(-80 * DAY), expires_at: at(5 * DAY) };
+    // Computed: paired_at + 90 days is 10 days out and expiry is well short of it.
+    expect(renewBlockedReason(paired, now)).toBeNull();
+    expect(renewBlockedReason({ ...paired, renew_limit_at: at(5 * DAY) }, now)).toMatch(/90-day limit/);
+    expect(renewBlockedReason({ ...paired, renew_limit_at: at(-DAY) }, now)).toMatch(/paired 90 days ago/);
+  });
+
+  it('shows a manager-only device pause ahead of a timed company pause', () => {
+    const timedCompany = { state: 'paused' as const, scope: 'company' as const, paused_until: at(60_000), retry_after_seconds: 60, requires_manager: false };
+    const managerDevice = { ...device, lock: { state: 'paused' as const, scope: 'device' as const, paused_until: null, retry_after_seconds: 3600, requires_manager: true } };
+    expect(devicePause(managerDevice, timedCompany, now)?.scope).toBe('device');
+    const timedDevice = { ...device, lock: { ...managerDevice.lock, requires_manager: false, paused_until: at(30_000) } };
+    expect(devicePause(timedDevice, timedCompany, now)?.scope).toBe('company');
   });
 
   it('finds the pause in force, including on older servers', () => {
