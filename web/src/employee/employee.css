@@ -170,7 +170,7 @@ html:has(.emp-shell) {
 
 /* While a dialog is open, the page behind it holds still (not in print, which paginates). */
 @media screen {
-  html:has(.emp-shell):has(.emp-dialog-backdrop, [data-dialog-portal], [aria-modal="true"]) {
+  html:has(.emp-shell):has(.emp-dialog-backdrop, [data-dialog-portal], [aria-modal="true"], [data-scroll-lock]) {
     overflow: hidden;
   }
 }

@@ -25,6 +25,16 @@ const employee = {
   w4_step4a_other_income: 0, w4_step4b_deductions: 0, hire_date: '2026-01-05', retirement_rate: 0, roth_retirement_rate: 0,
 };
 
+const notificationSettings = {
+  email_delivery_enabled: true,
+  digest_time_label: '5:00 PM Guam time',
+  recent_alerts: [],
+  categories: Array.from({ length: 10 }, (_, index) => ({
+    key: `demo_${index}`, label: `Demo alert ${index + 1}`, description: 'A made-up alert type for layout checks.',
+    delivery_mode: 'immediate', default_mode: 'immediate',
+  })),
+};
+
 async function mockStaff(page: Page): Promise<void> {
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -34,6 +44,8 @@ async function mockStaff(page: Page): Promise<void> {
     else if (path.endsWith('/admin/users')) body = { data: users };
     else if (path.endsWith('/employees/31')) body = { data: employee };
     else if (path.endsWith('/admin/payroll_fields')) body = { payroll_fields: [] };
+    else if (path.endsWith('/admin/tax_configs')) body = { tax_configs: [] };
+    else if (path.endsWith('/notification_settings')) body = { data: notificationSettings };
     else if (path.endsWith('payroll_fields')) body = { employee_payroll_fields: [] };
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
   });
@@ -141,6 +153,51 @@ test.describe('app shell on an iPhone', () => {
     await expectDocumentScrolls(page, page.locator('main'));
     await expectLastControlReachable(page, page.locator('main'), '[aria-label="Employee form actions"]');
     await expectNothingUnderSaveBar(page);
+  });
+
+  test('a legacy custom modal holds the page still while it is open', async ({ page }) => {
+    await mockStaff(page);
+    await page.goto('/settings/tax-config');
+    const add = page.getByRole('button', { name: 'Add tax year' }).first();
+    await expect(add).toBeVisible();
+    // Give the page room to move, and start part way down it.
+    await page.evaluate(() => { document.body.style.paddingBottom = '2000px'; window.scrollTo({ top: 200, behavior: 'instant' }); });
+    await add.click();
+    const dialog = page.getByRole('dialog', { name: 'Create New Tax year' });
+    await expect(dialog).toBeVisible();
+    // Mobile WebKit emulation can't send wheel or touch drags, so this scrolls with the keyboard:
+    // user scroll input that the same root lock blocks.
+    const userScroll = async () => {
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.keyboard.press('PageDown');
+      await page.waitForTimeout(400);
+    };
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflowY)).toBe('hidden');
+    const held = await page.evaluate(() => window.scrollY);
+    await userScroll();
+    expect(await page.evaluate(() => window.scrollY)).toBe(held);
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toBeHidden();
+    await userScroll();
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(held);
+  });
+
+  test('on staging, the pinned save bar sits above the staging ribbon', async ({ page }) => {
+    await mockStaff(page);
+    await page.goto('/app/notifications');
+    const first = page.getByLabel('Demo alert 1', { exact: true });
+    await expect(first).toBeVisible();
+    // What StagingContext sets on a staging build (its ribbon is fixed to the bottom, this tall).
+    await page.evaluate(() => {
+      document.documentElement.dataset.staging = 'true';
+      document.documentElement.style.setProperty('--staging-context-height', '80px');
+    });
+    await first.selectOption('digest');
+    const bar = page.getByText('Unsaved notification settings');
+    await expect(bar).toBeVisible();
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    const barBottom = await bar.evaluate((node) => node.closest('.sticky')!.getBoundingClientRect().bottom);
+    expect(barBottom).toBeLessThanOrEqual(await page.evaluate(() => window.innerHeight - 80) + 0.5);
   });
 
   test('the employee app scrolls the document above its tab bar', async ({ page }) => {

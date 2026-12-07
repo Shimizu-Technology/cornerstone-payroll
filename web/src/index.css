@@ -59,6 +59,8 @@ body {
  */
 :root {
   --app-sticky-top: 0px;
+  /* Bottom offset for sticky bars in the document scroller; StagingContext.css raises it above its ribbon. */
+  --app-sticky-bottom: 0px;
 }
 
 .app-shell-viewport {
@@ -81,8 +83,9 @@ html:has([data-testid="app-shell"]) {
 }
 
 @media screen and (width < 64rem) {
-  /* While a dialog or the navigation drawer is open, the page behind it holds still (not in print, which paginates). */
-  html:has([data-testid="app-shell"]):has([data-dialog-portal], [aria-modal="true"]) {
+  /* While a dialog or the navigation drawer is open, the page behind it holds still (not in print, which paginates).
+     data-scroll-lock marks an overlay that should lock the page without (or before) modal semantics. */
+  html:has([data-testid="app-shell"]):has([data-dialog-portal], [aria-modal="true"], [data-scroll-lock]) {
     overflow: hidden;
   }
 }

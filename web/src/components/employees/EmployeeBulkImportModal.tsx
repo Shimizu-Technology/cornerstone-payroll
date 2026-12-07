@@ -269,13 +269,13 @@ export function EmployeeBulkImportModal({ open, readOnly = false, onClose, onCom
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
+    <div data-scroll-lock className="fixed inset-0 z-50 flex items-center justify-center">
       <div className="fixed inset-0 bg-black/50" onClick={step !== 'importing' ? handleClose : undefined} />
-      <div className="relative z-50 bg-white rounded-xl shadow-2xl w-full max-w-6xl max-h-[92dvh] flex flex-col mx-4">
+      <div role="dialog" aria-modal="true" aria-labelledby="employee-bulk-import-title" className="relative z-50 bg-white rounded-xl shadow-2xl w-full max-w-6xl max-h-[92dvh] flex flex-col mx-4">
         {/* Header */}
         <div className="flex items-center justify-between border-b px-6 py-4 shrink-0">
           <div>
-            <h3 className="text-lg font-semibold text-neutral-900">Bulk Import Employees</h3>
+            <h3 id="employee-bulk-import-title" className="text-lg font-semibold text-neutral-900">Bulk Import Employees</h3>
             <p className="text-sm text-neutral-500 mt-0.5">
               {step === 'upload' && 'Upload a CSV or Excel file with employee data'}
               {step === 'preview' && 'Review and edit employees before importing'}

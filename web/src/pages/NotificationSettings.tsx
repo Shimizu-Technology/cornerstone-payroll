@@ -223,7 +223,7 @@ export function NotificationSettings(): ReactElement {
         )}
       </div>
       {settings && (
-        <div className={`border-t border-neutral-200 bg-white px-4 py-3 sm:px-6 ${dirty ? 'sticky bottom-0 z-20 pb-[max(0.75rem,env(safe-area-inset-bottom))]' : ''}`}>
+        <div className={`border-t border-neutral-200 bg-white px-4 py-3 sm:px-6 ${dirty ? 'sticky bottom-(--app-sticky-bottom) z-20 pb-[max(0.75rem,env(safe-area-inset-bottom))]' : ''}`}>
           <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3">
             {dirty && <p className="text-sm font-medium text-neutral-700">Unsaved notification settings</p>}
             <Button onClick={() => void save()} disabled={!dirty || saving} loading={saving} loadingLabel="Saving…">Save settings</Button>

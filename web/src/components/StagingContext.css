@@ -22,6 +22,10 @@ html[data-staging] body { padding-bottom: var(--staging-context-height, 100px); 
 html[data-staging] .app-shell-viewport {
   min-height: calc(100dvh - var(--staging-context-height, 100px));
 }
+/* Below lg, sticky bottom bars pin to the viewport, where the ribbon sits; lift them above it. */
+@media (width < 64rem) {
+  html[data-staging] { --app-sticky-bottom: var(--staging-context-height, 100px); }
+}
 @media (min-width: 64rem) {
   html[data-staging] .app-shell-viewport {
     height: calc(100dvh - var(--staging-context-height, 100px));
