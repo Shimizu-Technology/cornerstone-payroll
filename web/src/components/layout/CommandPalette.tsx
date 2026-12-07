@@ -37,7 +37,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
 import { getCompanySwitchRedirect } from '@/lib/company-switching';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
-import { companyPackagePath, employeeAppRolloutPath, employeeAppSettingsPath, employeeAppStatusPath, employeeAppSwitchPath, employeeContactDetailsPath, employeesPath, newEmployeePath, payrollGoLivePath, payRunsPath } from '@/lib/routes';
+import { ORGANIZATION_PACKAGE_PATH, companyPackagePath, employeeAppRolloutPath, employeeAppSettingsPath, employeeAppStatusPath, employeeAppSwitchPath, employeeContactDetailsPath, employeesPath, newEmployeePath, payrollGoLivePath, payRunsPath } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 
 type CommandPaletteMode = 'all' | 'companies';
@@ -409,6 +409,19 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
         icon: <Building2 className="h-4 w-4" />,
         kind: 'navigation',
         href: '/settings/organizations',
+      });
+    }
+
+    if (hasCapability('manage_organization_modules')) {
+      add({
+        id: 'organization-package',
+        label: 'Organization package',
+        description: 'Firm modules, client and staff limits, managed companies, and organization switches.',
+        group: 'Administration',
+        keywords: ['organization', 'firm', 'package', 'limits', 'seats', 'seasonal', 'switches', 'firm operations', 'tax practice'],
+        icon: <Package className="h-4 w-4" />,
+        kind: 'navigation',
+        href: ORGANIZATION_PACKAGE_PATH,
       });
     }
 

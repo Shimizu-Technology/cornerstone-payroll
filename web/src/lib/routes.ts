@@ -116,6 +116,13 @@ export function companyPackagePath(companyId: number): string {
   return `${companyPath(companyId)}/package`;
 }
 
+export const ORGANIZATION_PACKAGE_PATH = '/settings/organization-package';
+
+/** Organization Package & Firm Defaults: one tab per area, kept in ?tab= (the first tab has none). */
+export function organizationPackagePath(tab?: string): string {
+  return tab ? `${ORGANIZATION_PACKAGE_PATH}?${new URLSearchParams({ tab })}` : ORGANIZATION_PACKAGE_PATH;
+}
+
 /** The Modules card on How this client runs, where switches are turned on and off. */
 export function companyModulesPath(companyId: number): string {
   return `${companyPath(companyId)}/operating-profile#company-modules`;

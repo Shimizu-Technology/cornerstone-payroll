@@ -151,9 +151,9 @@ export interface ManagedCompanyEntitlement {
   enforcement_mode: EnforcementMode;
 }
 
-export interface OrganizationEntitlement {
+/** Presenter.organization: what a dry run's current and proposed hold (no name, no companies). */
+export interface OrganizationEntitlementView {
   organization_id: number;
-  organization_name: string;
   legacy: boolean;
   version: number | null;
   effective_on: string | null;
@@ -164,6 +164,11 @@ export interface OrganizationEntitlement {
   limits: Record<string, number | null>;
   seasonal_seats_active_until: string | null;
   capacity: CapacitySummary;
+}
+
+/** The show and saved payloads: the view plus the organization's name and every company it manages. */
+export interface OrganizationEntitlement extends OrganizationEntitlementView {
+  organization_name: string;
   companies: ManagedCompanyEntitlement[];
 }
 
@@ -392,7 +397,7 @@ export const platformEntitlementsApi = {
     api.get<OrganizationEntitlement>(organizationPath(organizationId), undefined, { signal }),
   // Like organizationsApi, these keep the selected client's X-Company-Id so containment policy applies.
   previewOrganization: (organizationId: number, changes: OrganizationEntitlementChanges) =>
-    preview<OrganizationEntitlement>(organizationPath(organizationId), changes),
+    preview<OrganizationEntitlementView>(organizationPath(organizationId), changes),
   sendOrganizationWithToken: (token: string, organizationId: number, write: EntitlementWrite<OrganizationEntitlementChanges>) =>
     sendWrite(token, organizationPath(organizationId), write, { ...selectedCompanyHeader(), 'X-Organization-Id': String(organizationId) }),
 };
