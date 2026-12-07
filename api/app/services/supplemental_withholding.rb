@@ -32,6 +32,11 @@ class SupplementalWithholding
   STANDALONE_WARNING = "standalone_may_be_zero"
   # Methods that read another paycheck (or found none to read).
   AGGREGATE_METHODS = %w[aggregate tips_combined standalone].freeze
+  # Nothing left for the method once the mandatory part is set aside.
+  NO_METHOD_WAGES = %w[mandatory_only zero_wages].freeze
+  # Payments withheld without regard to W-4 Step 4(c) extra withholding:
+  # the flat rate (Reg. (a)(7)) and the mandatory rate (Reg. (a)(2)).
+  NO_STEP_4C_METHODS = (%w[flat_rate] + NO_METHOD_WAGES).freeze
 
   Result = Data.define(:withholding, :mandatory_withholding, :method_used, :snapshot)
 
@@ -107,14 +112,31 @@ class SupplementalWithholding
       snapshot.is_a?(Hash) && snapshot["version"] == VERSION ? snapshot : nil
     end
 
-    # Paychecks whose supplemental inputs changed since calculation.
+    # Paychecks whose supplemental inputs changed since calculation, and
+    # regular-run bonuses that now cross the $1M limit.
     def stale_items(pay_period)
-      with_snapshot(pay_period).select do |item|
+      changed = with_snapshot(pay_period).select do |item|
         snapshot = snapshot_for(item)
         next false unless snapshot && !item.correction_entry?
 
         current = new(payroll_item: item, employee: item.employee, pay_period: pay_period).freshness_inputs(snapshot)
         current != saved_freshness(snapshot)
+      end
+      changed + regular_bonuses_now_crossing(pay_period)
+    end
+
+    def regular_bonuses_now_crossing(pay_period)
+      return [] unless pay_period.regular_cycle? && REGULAR_PURPOSES.include?(effective_purpose(pay_period))
+
+      config = AnnualTaxConfig.for_year(pay_period.pay_date.year)
+      return [] unless config
+
+      pay_period.payroll_items.financially_reportable.where("payroll_items.bonus > 0")
+        .where.not("payroll_items.tax_rule_snapshot ? :key", key: SNAPSHOT_KEY)
+        .where(correction_for_payroll_item_id: nil).includes(:employee).order(:id).select do |item|
+        bonus = [ money(item.bonus), money(item.fit_taxable_wages) ].min
+        ytd = new(payroll_item: item, employee: item.employee, pay_period: pay_period).send(:ytd_supplemental_before)
+        ytd + bonus > BigDecimal(config.supplemental_mandatory_threshold.to_s)
       end
     end
 
@@ -164,6 +186,10 @@ class SupplementalWithholding
         lines << "Taxed on its own as one regular pay period: #{method_wages} → #{method_withholding}."
       when "exempt"
         lines << "No income tax withheld: the employee claimed exempt on Form W-4."
+      when "mandatory_only"
+        lines << "All of this payment is over the supplemental limit, so only the mandatory rate applies."
+      when "zero_wages"
+        lines << "No wages subject to income tax withholding on this payment."
       when "regular_combined"
         lines << "Regular withholding on the rest of this paycheck: #{method_wages} → #{method_withholding}."
       end
@@ -190,7 +216,7 @@ class SupplementalWithholding
     end
 
     def money(value)
-      BigDecimal(value.to_s).round(2, BigDecimal::ROUND_HALF_UP)
+      BigDecimal((value.presence || 0).to_s).round(2, BigDecimal::ROUND_HALF_UP)
     end
 
     private
@@ -272,8 +298,11 @@ class SupplementalWithholding
     BigDecimal(annual_config.supplemental_mandatory_threshold.to_s)
   end
 
+  # The bonus counts at its gross amount, capped at the paycheck's
+  # withholdable wages; deferrals aren't allocated between regular pay and
+  # the bonus on a regular run.
   def regular_mandatory(purpose)
-    bonus = self.class.money(payroll_item.bonus)
+    bonus = [ self.class.money(payroll_item.bonus), withholding_wages ].min
     return nil unless bonus.positive?
 
     ytd = ytd_supplemental_before
@@ -281,11 +310,11 @@ class SupplementalWithholding
     return nil unless excess.positive?
 
     method_wages = withholding_wages - excess
-    method_withholding = standard_withholding(method_wages)
+    method_used = method_wages.positive? ? "regular_combined" : "mandatory_only"
     build_result(
       purpose: purpose, classification: "regular", requested_method: "regular", resolution: { "source" => "regular_run" },
-      supplemental_wages: bonus, ytd: ytd, excess: excess, method_used: "regular_combined",
-      method_wages: method_wages, method_withholding: method_withholding
+      supplemental_wages: bonus, ytd: ytd, excess: excess, method_used: method_used,
+      method_wages: method_wages, method_withholding: method_wages.positive? ? standard_withholding(method_wages) : 0.to_d
     )
   end
 
@@ -309,7 +338,10 @@ class SupplementalWithholding
     fallback_reason = nil
     warning = nil
 
-    if @exempt
+    if !method_wages.positive?
+      method_used = excess.positive? ? "mandatory_only" : "zero_wages"
+      method_withholding = 0.to_d
+    elsif @exempt
       method_used = "exempt"
       method_withholding = 0.to_d
     elsif requested == "flat_rate" && eligibility.fetch("eligible")
@@ -341,7 +373,7 @@ class SupplementalWithholding
     saved = @historical_snapshot
     rates = saved.values_at("flat_rate", "mandatory_rate", "mandatory_threshold").map { |value| BigDecimal(value.to_s) }
     supplemental_wages = case saved["classification"]
-    when "regular" then self.class.money(payroll_item.bonus)
+    when "regular" then [ self.class.money(payroll_item.bonus), withholding_wages ].min
     when "supplemental" then withholding_wages
     else 0.to_d
     end
@@ -349,13 +381,17 @@ class SupplementalWithholding
     excess = excess_over(ytd, supplemental_wages, rates[2])
     method_wages = withholding_wages - excess
     aggregate = saved["aggregate"]
-    method_withholding = case saved["method_used"]
-    when "flat_rate" then self.class.money(method_wages * rates[0])
-    when "aggregate", "tips_combined"
-      aggregate, amount = aggregate_withholding(aggregate, method_wages)
-      amount
-    when "exempt" then 0.to_d
-    else standard_withholding(method_wages)
+    method_withholding = if !method_wages.positive?
+      0.to_d
+    else
+      case saved["method_used"]
+      when "flat_rate" then self.class.money(method_wages * rates[0])
+      when "aggregate", "tips_combined"
+        aggregate, amount = aggregate_withholding(aggregate, method_wages)
+        amount
+      when "exempt", *NO_METHOD_WAGES then 0.to_d
+      else standard_withholding(method_wages)
+      end
     end
     mandatory = self.class.money(excess * rates[1])
     snapshot = saved.deep_dup.merge(
@@ -383,8 +419,8 @@ class SupplementalWithholding
       "fallback_reason" => fallback_reason,
       "warning" => warning,
       "annual_tax_config_id" => annual_config.id,
-      "flat_rate" => decimal_text(flat_rate),
-      "mandatory_rate" => decimal_text(mandatory_rate),
+      "flat_rate" => flat_rate.to_s("F"),
+      "mandatory_rate" => mandatory_rate.to_s("F"),
       "mandatory_threshold" => decimal_text(threshold),
       "supplemental_wages" => decimal_text(supplemental_wages),
       "ytd_supplemental_before" => decimal_text(ytd),
@@ -438,12 +474,36 @@ class SupplementalWithholding
     end.round(2)
   end
 
+  # Committed paychecks other than this run's, dated on or before its pay
+  # date. A same-day run committed before this one is calculated counts,
+  # whichever was created first.
   def reportable_items_before
     PayrollItem.joins(:pay_period).financially_reportable
       .where(employee_id: employee.id, pay_period_id: PayPeriod.reportable_for_company(company).select(:id))
       .where.not(pay_period_id: pay_period.id)
-      .where("pay_periods.pay_date < :date OR (pay_periods.pay_date = :date AND pay_periods.id < :id)",
-        date: pay_period.pay_date, id: pay_period.id)
+      .where("pay_periods.pay_date <= ?", pay_period.pay_date)
+  end
+
+  # Committed corrective-paycheck deltas on these paychecks, so a corrected
+  # paycheck reads as corrected.
+  def correction_totals(item_ids)
+    return {} if item_ids.empty?
+
+    PayrollItem.financially_reportable
+      .where(correction_for_payroll_item_id: item_ids, pay_period_id: PayPeriod.reportable_for_company(company).select(:id))
+      .group(:correction_for_payroll_item_id)
+      .pluck(:correction_for_payroll_item_id, Arel.sql("SUM(fit_taxable_wages)"), Arel.sql("SUM(withholding_tax)"),
+        Arel.sql("SUM(additional_withholding)"), Arel.sql("SUM(bonus)"))
+      .to_h { |id, *sums| [ id, sums.map(&:to_d) ] }
+  end
+
+  # fit_taxable_wages, withholding_tax, additional_withholding and bonus
+  # after corrections.
+  def corrected_amounts(item, corrections)
+    delta = corrections.fetch(item.id, [ 0.to_d ] * 4)
+    base = [ item.fit_taxable_wages.to_d, item.withholding_tax.to_d, item.additional_withholding.to_d,
+      [ item.bonus.to_d, item.imported_bonus.to_d ].max ]
+    base.zip(delta).map { |value, change| value + change }
   end
 
   def purposes_for(period_ids)
@@ -461,11 +521,12 @@ class SupplementalWithholding
       .select("payroll_items.*", "pay_periods.pay_date AS evidence_pay_date")
       .to_a
     purposes = purposes_for(items.map(&:pay_period_id))
+    corrections = correction_totals(items.map(&:id))
     items.each do |item|
       purpose = purposes[item.pay_period_id]
       next unless ELIGIBILITY_PURPOSES.include?(purpose)
 
-      basis = regular_withholding_basis(item, purpose)
+      basis = regular_withholding_basis(item, purpose, corrected_amounts(item, corrections))
       next unless basis
 
       return { "eligible" => true, "payroll_item_id" => item.id, "pay_period_id" => item.pay_period_id,
@@ -477,17 +538,15 @@ class SupplementalWithholding
   # A paycheck that also paid a bonus counts only if its regular wages alone
   # would have withheld (or Step 4(c) extra was withheld), so a bonus can't
   # make a low-wage employee eligible on its own.
-  def regular_withholding_basis(item, purpose)
-    extra = item.additional_withholding.to_d
-    withheld = item.withholding_tax.to_d
+  def regular_withholding_basis(item, purpose, amounts)
+    fit, withheld, extra, bonus = amounts
+    if bonus.positive? && !TIPS_PURPOSES.include?(purpose)
+      regular_wages = fit - bonus
+      return nil unless regular_wages.positive?
+    end
     return "step_4c" if extra.positive?
     return nil unless withheld.positive?
-
-    bonus = [ item.bonus.to_d, item.imported_bonus.to_d ].max
-    return "regular_withholding" if bonus.zero? || TIPS_PURPOSES.include?(purpose)
-
-    regular_wages = item.fit_taxable_wages.to_d - bonus
-    return nil unless regular_wages.positive?
+    return "regular_withholding" unless regular_wages
 
     calculator, credit = calculator_for_saved(item)
     calculator.calculate_withholding(regular_wages, w4_dependent_credit: credit).to_d.positive? ? "regular_only_recomputed" : nil
@@ -531,7 +590,8 @@ class SupplementalWithholding
     return nil unless source
 
     prior = PayrollItem.joins(:pay_period).financially_reportable
-      .where(employee_id: employee.id, pay_periods: { company_id: company.id, status: ACTIVE_STATUSES })
+      .where(employee_id: employee.id, pay_periods: { company_id: company.id, status: ACTIVE_STATUSES, parallel_run: false,
+        test_workspace_role: nil })
       .where.not(pay_period_id: pay_period.id)
       .where("payroll_items.tax_rule_snapshot -> ? ->> 'aggregate_source_payroll_item_id' = ?", SNAPSHOT_KEY, source.id.to_s)
       .where("pay_periods.pay_date < :date OR (pay_periods.pay_date = :date AND pay_periods.id < :id)",
@@ -542,13 +602,19 @@ class SupplementalWithholding
       mandatory = BigDecimal(self.class.snapshot_for(item)&.fetch("mandatory_withholding", nil) || "0")
       [ item.withholding_tax.to_d - mandatory, 0.to_d ].max
     end
+    regular_wages, regular_withheld = corrected_amounts(source, correction_totals([ source.id ])).first(2)
+    if (combined = self.class.snapshot_for(source)) && combined["classification"] == "regular"
+      # A regular paycheck whose bonus crossed the limit: its regular part only.
+      regular_wages -= BigDecimal(combined.fetch("mandatory_wages"))
+      regular_withheld = [ regular_withheld - BigDecimal(combined.fetch("mandatory_withholding")), 0.to_d ].max
+    end
     {
       "source_payroll_item_id" => source.id,
       "source_pay_period_id" => source.pay_period_id,
       "source_pay_date" => source.pay_period.pay_date.iso8601,
       "source_period" => period,
-      "regular_wages" => decimal_text(source.fit_taxable_wages.to_d),
-      "regular_withheld" => decimal_text(source.withholding_tax.to_d),
+      "regular_wages" => decimal_text(regular_wages),
+      "regular_withheld" => decimal_text(regular_withheld),
       "prior_payroll_item_ids" => prior.map(&:id),
       "prior_supplemental_wages" => decimal_text(prior_wages),
       "prior_supplemental_withheld" => decimal_text(prior_withheld)

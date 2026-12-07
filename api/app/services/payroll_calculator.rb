@@ -1023,8 +1023,8 @@ class PayrollCalculator
     payroll_item.additional_withholding =
       if payroll_item.additional_withholding_override.present?
         payroll_item.additional_withholding_override.to_f
-      elsif !recurring_items_enabled? || @supplemental_withholding&.method_used == "flat_rate"
-        # The flat rate ignores the W-4 except an exempt claim (Reg. (a)(7)).
+      elsif !recurring_items_enabled? || @supplemental_withholding&.method_used.in?(SupplementalWithholding::NO_STEP_4C_METHODS)
+        # The flat and mandatory rates ignore the W-4 except an exempt claim (Reg. (a)(2), (a)(7)).
         0
       else
         employee_value(:additional_withholding).to_f

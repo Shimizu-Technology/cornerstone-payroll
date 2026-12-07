@@ -361,7 +361,8 @@ RSpec.describe SupplementalWithholding do
       item = calculate!(supplemental_run!, bonus: 1_000)
 
       expect(item.withholding_tax).to eq(370.00)
-      expect(snapshot(item)).to include("method_used" => "exempt", "mandatory_withholding" => "370.0")
+      # All of it is over the limit, so the mandatory rate is the whole amount.
+      expect(snapshot(item)).to include("method_used" => "mandatory_only", "mandatory_withholding" => "370.0")
     end
 
     it "is a floor an override or a negative adjustment can't go below" do
@@ -484,6 +485,107 @@ RSpec.describe SupplementalWithholding do
 
       expect(corrected.withholding_tax).to eq(0)
       expect(corrected.tax_rule_snapshot).not_to have_key(described_class::SNAPSHOT_KEY)
+    end
+  end
+
+  describe "review fixes" do
+    def service_for(period)
+      described_class.new(payroll_item: PayrollItem.new(pay_period: period), employee: employee, pay_period: period)
+    end
+
+    # A committed corrective-paycheck delta on a paycheck.
+    def correction!(original, fit:, withheld:, extra: 0)
+      period = create(:pay_period, company: company, cycle: "supplemental", run_purpose: "correction",
+        corrects_pay_period: original.pay_period, start_date: original.pay_period.start_date,
+        end_date: original.pay_period.end_date, pay_date: original.pay_period.pay_date + 4,
+        status: "committed", committed_at: Time.current, includes_base_salary: false, includes_recurring_items: false)
+      item = create(:payroll_item, employee: employee, pay_period: period, company: company)
+      item.update_columns(correction_for_payroll_item_id: original.id, fit_taxable_wages: fit, withholding_tax: withheld,
+        additional_withholding: extra, gross_pay: fit)
+      item
+    end
+
+    it "reads a corrected regular paycheck as corrected for aggregate and eligibility" do
+      source = saved_paycheck!(Date.new(2026, 11, 6), fit: 300, withheld: 0)
+      correction!(source, fit: 900, withheld: 60.15)
+      period = supplemental_run!
+
+      expect(service_for(period).send(:aggregate_inputs)).to include("regular_wages" => "1200.0", "regular_withheld" => "60.15")
+      expect(service_for(period).send(:flat_rate_eligibility)).to include("eligible" => true)
+    end
+
+    it "doesn't count withholding a correction took back" do
+      source = saved_paycheck!(Date.new(2026, 11, 6), fit: 1_200, withheld: 60.15)
+      correction!(source, fit: -900, withheld: -60.15)
+
+      expect(service_for(supplemental_run!).send(:flat_rate_eligibility)).to eq("eligible" => false)
+    end
+
+    it "counts a same-day regular run committed after the bonus run was created" do
+      period = supplemental_run!(Date.new(2026, 11, 20))
+      saved_paycheck!(Date.new(2026, 11, 20), fit: 1_200, withheld: 60.15)
+
+      expect(service_for(period).send(:flat_rate_eligibility)).to include("eligible" => true, "pay_date" => "2026-11-20")
+    end
+
+    it "doesn't let Step 4(c) on a bonus-only regular paycheck make an employee eligible" do
+      saved_paycheck!(Date.new(2026, 11, 6), fit: 500, withheld: 0, bonus: 500, extra: 10)
+
+      expect(service_for(supplemental_run!).send(:flat_rate_eligibility)).to eq("eligible" => false)
+    end
+
+    it "withholds only the mandatory rate on a payment entirely over the limit, ignoring W-4 other income and Step 4(c)" do
+      elect!(w4_step4a_other_income: 52_000, additional_withholding: 25, effective_on: Date.new(2026, 1, 1))
+      paycheck!(Date.new(2026, 6, 5), hours: 0, bonus: 1_010_000, purpose: "bonus")
+      item = calculate!(supplemental_run!(includes_recurring_items: true), bonus: 1_000)
+
+      expect(item).to have_attributes(withholding_tax: 370.00, additional_withholding: 0)
+      expect(snapshot(item)).to include("method_used" => "mandatory_only", "method_withholding" => "0.0")
+      expect(snapshot(item)).not_to have_key("warning")
+    end
+
+    it "ignores parallel and practice runs as earlier aggregated payments" do
+      company_method!("aggregate")
+      paycheck!(Date.new(2026, 11, 6))
+      calculate!(supplemental_run!(Date.new(2026, 11, 19), parallel_run: true), bonus: 5_000)
+      item = calculate!(supplemental_run!, bonus: 250)
+
+      expect(snapshot(item).dig("aggregate", "prior_payroll_item_ids")).to eq([])
+      expect(item.withholding_tax).to eq(30.00)
+    end
+
+    it "keeps a rate's full precision for the calculation, the snapshot and a replay" do
+      AnnualTaxConfig.for_year(2026).update_columns(supplemental_mandatory_rate: 0.396)
+      paycheck!(Date.new(2026, 6, 5), hours: 0, bonus: 1_010_000, purpose: "bonus")
+      item = calculate!(supplemental_run!, bonus: 1_000)
+
+      expect(item.withholding_tax).to eq(396.00)
+      expect(snapshot(item)).to include("mandatory_rate" => "0.396")
+      expect(described_class.explanation(snapshot(item)).last).to start_with("Mandatory 39.6% on $1,000.00")
+    end
+
+    it "treats a missing bonus as zero" do
+      expect(described_class.money(nil)).to eq(0)
+      expect(described_class.money("")).to eq(0)
+    end
+
+    it "combines off-cycle tips with only the regular part of a paycheck whose bonus crossed the limit" do
+      paycheck!(Date.new(2026, 6, 5), hours: 0, bonus: 999_500, purpose: "bonus")
+      combined = paycheck!(Date.new(2026, 11, 6), bonus: 1_500)
+      expect(SupplementalWithholding.snapshot_for(combined)).to include("method_wages" => "1700.0", "mandatory_withholding" => "370.0")
+      item = calculate!(supplemental_run!(purpose: "off_cycle_tips"), reported_tips: 200)
+
+      expect(snapshot(item).fetch("aggregate")).to include("regular_wages" => "1700.0", "regular_withheld" => "120.15")
+      expect(item.withholding_tax).to eq(24.00) # $144.15 on $1,900 less $120.15
+    end
+
+    it "requires recalculating a regular run whose bonus now crosses the limit" do
+      regular = run!(Date.new(2026, 11, 20))
+      calculate!(regular, hours_worked: 80, bonus: 1_500)
+      expect(described_class.stale_items(regular)).to be_empty
+
+      paycheck!(Date.new(2026, 6, 5), hours: 0, bonus: 999_000, purpose: "bonus")
+      expect(described_class.stale_items(regular).map(&:employee_id)).to eq([ employee.id ])
     end
   end
 
