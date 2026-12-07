@@ -55,6 +55,7 @@ module DemoAccess
   # the switch is off; anything else raises NotApproved. Returns :not_demo,
   # :listed or :approved.
   def authorize_invite!(company:, email:, actor:, source:)
+    email = EmailInput.clean(email)
     return :not_demo unless company&.demo?
     return :listed if listed?(company, email)
     raise NotApproved unless approver?(actor, company)
@@ -79,7 +80,10 @@ module DemoAccess
         lock_setting!(company)
         approval = DemoEmailApproval.new(company: company, email: email, source: "admin_added", created_by: actor)
         approval.validate
-        if approval.errors.empty? && DemoOutbound.allowed?(approval.email)
+        # Only a platform admin sees the server list, so only a platform
+        # admin is told an address is already on it; anyone else gets the
+        # same result as for any other address (a harmless demo entry).
+        if approval.errors.empty? && actor.super_admin? && DemoOutbound.allowed?(approval.email)
           approval.errors.add(:email, "is already approved on the server")
         end
         raise ActiveRecord::RecordInvalid, approval if approval.errors.any?
@@ -92,7 +96,11 @@ module DemoAccess
   end
 
   # Removing an address turns off any login that uses it on this demo (unless
-  # it's also set on the server) and stops this demo's email to it.
+  # it's also set on the server) and stops this demo's email to it. A login
+  # left with no access at all is closed the way a deactivation is: its
+  # sessions from before now are fenced in this transaction, and once it
+  # commits its Clerk sessions and any open invitation are ended (retried
+  # jobs, so a Clerk failure never undoes the removal).
   def remove!(company:, approval_id:, actor:)
     require_approver!(actor, company)
     in_company_scope(company) do
@@ -102,18 +110,44 @@ module DemoAccess
         approval.destroy!
         audit!(company, actor, "demo_access#email_removed", approval, email: approval.email, source: approval.source,
           had_login: login_emails(company).include?(approval.email))
+        closed_at = ApplicationRecord.database_now
+        closed_ids = fence_closed_logins!(approval.email, closed_at)
         # Open sockets close once the change commits, if the login has lost
         # all access; channels also recheck each delivery, so a login that
         # keeps another demo stops getting this one's messages.
-        ActiveRecord.after_all_transactions_commit { revoke_sessions!(approval.email) }
+        ActiveRecord.after_all_transactions_commit do
+          revoke_sessions!(approval.email)
+          closed_ids.each { |user_id| end_clerk_access_later(user_id, closed_at) }
+        end
         approval
       end
     end
   end
 
-  def revoke_sessions!(email)
+  # The demo logins with this address that have no access left (and aren't
+  # on the server list): their sessions from before closed_at are refused
+  # from now on (SharedIdentity::SessionFence), as after a deactivation.
+  def fence_closed_logins!(email, closed_at)
+    demo_logins(email).reject { |user| DemoOutbound.allowed?(user.email) || user.payroll_access_allowed? }.map do |user|
+      user.update_columns(deactivated_at: closed_at)
+      user.id
+    end
+  end
+
+  def end_clerk_access_later(user_id, closed_at)
+    RevokeEmployeeSessionsJob.perform_later(user_id, closed_at.iso8601(6))
+    CloseDemoInvitationJob.perform_later(user_id)
+  rescue StandardError => error
+    # The fence already refuses these sessions; the sweep can be retried.
+    Rails.logger.error("[DemoAccess] could not queue Clerk revocation for user=#{user_id}: #{error.class}")
+  end
+
+  def demo_logins(email)
     User.where(role: DEMO_LOGIN_ROLES, practice_company_id: nil).where("LOWER(email) = ?", email)
-      .find_each { |user| PayrollAccess::RevocationDispatcher.call(user) }
+  end
+
+  def revoke_sessions!(email)
+    demo_logins(email).find_each { |user| PayrollAccess::RevocationDispatcher.call(user) }
   end
 
   def set_only_listed!(company:, value:, actor:)
@@ -151,7 +185,7 @@ module DemoAccess
         app_entries: approvals.map do |approval|
           { id: approval.id, email: approval.email, source: approval.source, added_at: approval.created_at.iso8601,
             added_by_name: approval.created_by&.name, has_login: logins.include?(approval.email),
-            also_on_server: DemoOutbound.allowed?(approval.email) }
+            also_on_server: viewer&.super_admin? == true && DemoOutbound.allowed?(approval.email) }
         end
       }
     end

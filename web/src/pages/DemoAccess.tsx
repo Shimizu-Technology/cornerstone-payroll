@@ -166,7 +166,7 @@ export function DemoAccess() {
                 <p className="mt-1 text-sm text-neutral-600">
                   {onlyListed
                     ? 'On. Invites to this demo accept only emails already on the list below.'
-                    : 'Off. When an admin invites a client portal user to this demo in User Management, their email is added to the list.'}
+                    : 'Off. An admin’s invite adds the email to the list: a client or time supervisor invite in User Management or on a company’s Roles & access page, or adding this demo to an existing login.'}
                 </p>
               </div>
               <button

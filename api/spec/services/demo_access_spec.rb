@@ -107,7 +107,8 @@ RSpec.describe DemoAccess, :portal_notifications do
     it "adds, removes and switches with an audit row for each" do
       approval = described_class.add!(company: demo, email: "mailto:added@example.org", actor: admin)
       expect(approval).to have_attributes(email: "added@example.org", source: "admin_added")
-      expect { described_class.add!(company: demo, email: server_email, actor: admin) }
+      platform_admin = create(:user, role: "super_admin")
+      expect { described_class.add!(company: demo, email: server_email, actor: platform_admin) }
         .to raise_error(ActiveRecord::RecordInvalid, /already approved on the server/)
       expect { described_class.add!(company: demo, email: "added@example.org", actor: admin) }
         .to raise_error(ActiveRecord::RecordInvalid, /already on this demo's list/)
@@ -119,6 +120,23 @@ RSpec.describe DemoAccess, :portal_notifications do
       actions = AuditLog.where(company_id: demo.id).order(:id).pluck(:action)
       expect(actions).to eq(%w[demo_access#email_approved demo_access#only_listed_changed demo_access#email_removed])
       expect(DemoAccessSetting.find_by!(company_id: demo.id)).to have_attributes(only_listed_addresses: true, updated_by_id: admin.id)
+    end
+
+    it "never tells an organization admin which addresses are on the server list" do
+      approval = described_class.add!(company: demo, email: server_email, actor: admin)
+      expect(approval).to have_attributes(email: server_email, source: "admin_added")
+      entry = described_class.summary(demo, viewer: admin)[:app_entries].sole
+      expect(entry).to include(email: server_email, also_on_server: false)
+      expect(described_class.summary(demo, viewer: create(:user, role: "super_admin"))[:app_entries].sole)
+        .to include(also_on_server: true)
+    end
+
+    it "cleans a pasted address once before approving it" do
+      expect(described_class.authorize_invite!(company: demo, email: " <mailto:Fresh%2BOne@Example.org> ", actor: admin, source: "client_invite"))
+        .to eq(:approved)
+      expect(DemoEmailApproval.find_by!(company_id: demo.id).email).to eq("fresh+one@example.org")
+      expect(described_class.authorize_invite!(company: demo, email: "mailto:fresh+one@example.org", actor: accountant, source: "client_invite"))
+        .to eq(:listed)
     end
 
     it "refuses changes from anyone who can't manage users" do
