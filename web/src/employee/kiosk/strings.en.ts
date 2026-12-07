@@ -62,6 +62,7 @@ export const STRINGS = {
   'lock.waitBtn': 'Wait {time}',
   'lock.codeTitle': 'Number {code} is locked for now.',
   'lock.codeBody': 'Too many wrong PINs. Try again at {time}, or ask your manager. Other workers can sign in now.',
+  'lock.codeBodyNoTime': 'Too many wrong PINs. Try again soon, or ask your manager. Other workers can sign in now.',
 
   // Exits (4.14)
   'exit.done.t': 'Nothing was changed.',
@@ -278,6 +279,7 @@ export const STRINGS = {
   'stop.pausedTitle': 'This time clock is paused',
   'stop.pausedLine': "You can't clock in or out here right now.",
   'stop.workerDo': "Remember this time: {time}. Tell your manager. They'll add it for you.",
+  'stop.workerDoNoTime': "Tell your manager what time you got here. They'll add it for you.",
   'stop.photo': 'You can take a photo of this screen.',
   'stop.phoneOk': 'You can use your phone instead. Sign in on your phone to clock in, clock out or end a break.',
   'stop.forManagers': 'For managers',
@@ -285,6 +287,7 @@ export const STRINGS = {
   'stop.offline.reason': "This time clock can't reach the internet.",
   'stop.offline.mgr': 'Check the Wi-Fi and that the tablet is online. It tries again on its own. Workers can still clock in on their phones if the company allows it.',
   'stop.paused.reason': 'Too many wrong PINs were typed here. It opens again at {time}, or sooner if a manager unlocks it.',
+  'stop.pausedNoTime.reason': 'Too many wrong PINs were typed here. It opens again soon, or sooner if a manager unlocks it.',
   'stop.paused.mgr': 'Unlock it now in Payroll: open the company, then Site kiosks › {site} › Unlock.',
   'stop.pausedHold.reason': 'Too many wrong PINs were typed here today. It stays paused until a manager unlocks it.',
   'stop.pausedHold.mgr': 'In Payroll, open the company, then Site kiosks › {site}. Check the alert, then tap Unlock.',

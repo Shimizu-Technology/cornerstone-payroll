@@ -215,6 +215,7 @@ describe('UI-07: feedback never moves or resizes the keypad or Continue', () => 
       return match ? match[1] : '';
     };
     expect(rule('.k-idle')).toContain('justify-content: flex-end');
+    expect(css).toContain('grid-template-rows: minmax(0, 1fr)');
     expect(rule('.k-act-idle')).toMatch(/flex: none;.*justify-content: flex-end/);
     expect(rule('.k-continue')).toMatch(/height: var\(--k-btn-h\);\s*min-height: var\(--k-btn-h\)/);
     expect(rule('.k-key')).toContain('height: var(--k-key-h)');
@@ -224,5 +225,25 @@ describe('UI-07: feedback never moves or resizes the keypad or Continue', () => 
     const messageRules = [...css.matchAll(/\.k-has-(?:msg|renew)[^{]*\{[^}]*\}/g)].map(([r]) => r);
     expect(messageRules.length).toBeGreaterThan(3);
     for (const r of messageRules) expect(r).not.toMatch(/k-key|k-keypad|k-continue|k-act-idle/);
+  });
+
+  it('omits untrusted wall-clock time on StopScreen when server time is unknown and moves focus to h1', () => {
+    render(<StopScreen {...stopProps({ reason: 'expired', serverNow: null })} />);
+    expect(screen.getByText("Tell your manager what time you got here. They'll add it for you.")).toBeTruthy();
+    expect(screen.queryByText(/Remember this time:/)).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1 }));
+  });
+
+  it('announces the wait panel via role="status" with aria-live="off" on the ticking timer', () => {
+    const base = idleProps({ state: idleState({ wait: 11_000 }), now: 1_000, focusSeq: 2 });
+    const { rerender } = render(<IdleScreen {...base} />);
+    expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1 }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    const waitText = screen.getByText('Please wait 10 seconds');
+    expect(waitText.getAttribute('aria-live')).toBe('off');
+    expect(waitText.closest('[role="status"]')).not.toBeNull();
+
+    rerender(<IdleScreen {...base} now={6_000} />);
+    expect(screen.getByText('Please wait 5 seconds').getAttribute('aria-live')).toBe('off');
   });
 });
