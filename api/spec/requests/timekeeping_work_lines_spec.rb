@@ -455,6 +455,9 @@ RSpec.describe "Timekeeping work lines: Log my day, split sessions and required 
         expect(log).to have_attributes(total_minutes: 90, current_revision_number: 2, reviewed_by_user_id: reviewer.id)
         expect(log.revisions.order(:revision_number).map(&:author_kind)).to eq(%w[worker reviewer])
         expect(log.revisions.find_by(revision_number: 1).lines.map(&:minutes)).to eq([ 60, 30 ])
+        # Profitability reads only the lines in force: the correction, not the superseded submission.
+        rows = Timekeeping::WorkLines.profitability_rows(company: company, from: Date.new(2026, 12, 7), to: Date.new(2026, 12, 7))
+        expect(rows.map { |row| [ row[:minutes], row[:client_source_id], row[:internal_client] ] }).to eq([ [ 60, 2, false ], [ 30, 1, true ] ])
       end
     end
 

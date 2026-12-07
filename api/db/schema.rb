@@ -7124,8 +7124,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_160000) do
     t.bigint "updated_by_user_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "company_id" ], name: "idx_tk_work_detail_settings_company", unique: true
-    t.index [ "updated_by_user_id" ], name: "index_timekeeping_work_detail_settings_on_updated_by_user_id"
+    t.index ["company_id"], name: "idx_tk_work_detail_settings_company", unique: true
+    t.index ["updated_by_user_id"], name: "index_timekeeping_work_detail_settings_on_updated_by_user_id"
     t.check_constraint "version >= 1", name: "tk_work_detail_settings_version_check"
   end
 
@@ -7151,10 +7151,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_160000) do
     t.date "period_start"
     t.text "description"
     t.datetime "created_at", null: false
-    t.index [ "company_id", "client_choice_id" ], name: "idx_tk_work_lines_client"
-    t.index [ "company_id", "work_date" ], name: "idx_tk_work_lines_company_date"
-    t.index [ "revision_id", "position" ], name: "idx_tk_work_lines_revision_position", unique: true
-    t.index [ "work_log_id", "company_id" ], name: "idx_tk_work_lines_log"
+    t.index ["company_id", "client_choice_id"], name: "idx_tk_work_lines_client"
+    t.index ["company_id", "work_date"], name: "idx_tk_work_lines_company_date"
+    t.index ["revision_id", "position"], name: "idx_tk_work_lines_revision_position", unique: true
+    t.index ["work_log_id", "company_id"], name: "idx_tk_work_lines_log"
     t.check_constraint "(category_choice_id IS NULL OR client_choice_id IS NOT NULL) AND (task_choice_id IS NULL OR category_choice_id IS NOT NULL)", name: "tk_work_lines_hierarchy_check"
     t.check_constraint "(category_choice_id IS NULL) = (category_name_snapshot IS NULL) AND (category_choice_id IS NULL) = (category_source_id IS NULL)", name: "tk_work_lines_category_check"
     t.check_constraint "(client_choice_id IS NULL) = (catalog_revision IS NULL)", name: "tk_work_lines_catalog_check"
@@ -7177,10 +7177,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_160000) do
     t.string "action_key", null: false
     t.string "request_fingerprint", null: false
     t.datetime "created_at", null: false
-    t.index [ "author_user_id" ], name: "index_timekeeping_work_log_revisions_on_author_user_id"
-    t.index [ "company_id", "author_user_id", "action_key" ], name: "idx_tk_work_log_revisions_scoped_key", unique: true
-    t.index [ "id", "work_log_id", "company_id" ], name: "idx_tk_work_log_revisions_tenant_key", unique: true
-    t.index [ "work_log_id", "revision_number" ], name: "idx_tk_work_log_revisions_number", unique: true
+    t.index ["author_user_id"], name: "index_timekeeping_work_log_revisions_on_author_user_id"
+    t.index ["company_id", "author_user_id", "action_key"], name: "idx_tk_work_log_revisions_scoped_key", unique: true
+    t.index ["id", "work_log_id", "company_id"], name: "idx_tk_work_log_revisions_tenant_key", unique: true
+    t.index ["work_log_id", "revision_number"], name: "idx_tk_work_log_revisions_number", unique: true
     t.check_constraint "action_key::text ~ '^[A-Za-z0-9._:-]{1,128}$'::text", name: "tk_work_log_revisions_action_key_check"
     t.check_constraint "author_kind::text = 'worker'::text OR char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_work_log_revisions_reason_check"
     t.check_constraint "author_kind::text = ANY (ARRAY['worker'::character varying, 'reviewer'::character varying]::text[])", name: "tk_work_log_revisions_author_kind_check"
@@ -7205,12 +7205,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_160000) do
     t.integer "version", default: 1, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "company_id", "employee_id", "work_date" ], name: "idx_tk_work_logs_employee_date"
-    t.index [ "company_id", "shift_id" ], name: "idx_tk_work_logs_one_per_shift", unique: true, where: "(shift_id IS NOT NULL)"
-    t.index [ "company_id", "work_date" ], name: "idx_tk_work_logs_company_date"
-    t.index [ "created_by_user_id" ], name: "index_timekeeping_work_logs_on_created_by_user_id"
-    t.index [ "id", "company_id" ], name: "idx_tk_work_logs_tenant_key", unique: true
-    t.index [ "reviewed_by_user_id" ], name: "index_timekeeping_work_logs_on_reviewed_by_user_id"
+    t.index ["company_id", "employee_id", "work_date"], name: "idx_tk_work_logs_employee_date"
+    t.index ["company_id", "shift_id"], name: "idx_tk_work_logs_one_per_shift", unique: true, where: "(shift_id IS NOT NULL)"
+    t.index ["company_id", "work_date"], name: "idx_tk_work_logs_company_date"
+    t.index ["created_by_user_id"], name: "index_timekeeping_work_logs_on_created_by_user_id"
+    t.index ["id", "company_id"], name: "idx_tk_work_logs_tenant_key", unique: true
+    t.index ["reviewed_by_user_id"], name: "index_timekeeping_work_logs_on_reviewed_by_user_id"
     t.check_constraint "(kind::text = 'shift_split'::text) = (shift_id IS NOT NULL)", name: "tk_work_logs_shift_check"
     t.check_constraint "current_revision_number >= 1 AND version >= 1", name: "tk_work_logs_counter_check"
     t.check_constraint "kind::text = 'shift_split'::text AND review_status::text = 'not_required'::text AND reviewed_by_user_id IS NULL AND reviewed_at IS NULL OR kind::text = 'day_log'::text AND review_status::text = 'pending'::text AND reviewed_by_user_id IS NULL AND reviewed_at IS NULL OR kind::text = 'day_log'::text AND review_status::text = 'approved'::text AND reviewed_by_user_id IS NOT NULL AND reviewed_at IS NOT NULL", name: "tk_work_logs_review_check"
@@ -8748,16 +8748,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_160000) do
   add_foreign_key "timekeeping_work_detail_settings", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_work_detail_settings", "users", column: "updated_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_work_lines", "companies", on_delete: :restrict
-  add_foreign_key "timekeeping_work_lines", "timekeeping_practice_choices", column: [ "category_choice_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_work_lines_category_choice", on_delete: :restrict
-  add_foreign_key "timekeeping_work_lines", "timekeeping_practice_choices", column: [ "client_choice_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_work_lines_client_choice", on_delete: :restrict
-  add_foreign_key "timekeeping_work_lines", "timekeeping_practice_choices", column: [ "task_choice_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_work_lines_task_choice", on_delete: :restrict
-  add_foreign_key "timekeeping_work_lines", "timekeeping_work_log_revisions", column: [ "revision_id", "work_log_id", "company_id" ], primary_key: [ "id", "work_log_id", "company_id" ], name: "fk_tk_work_lines_revision", on_delete: :restrict
+  add_foreign_key "timekeeping_work_lines", "timekeeping_practice_choices", column: ["category_choice_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_work_lines_category_choice", on_delete: :restrict
+  add_foreign_key "timekeeping_work_lines", "timekeeping_practice_choices", column: ["client_choice_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_work_lines_client_choice", on_delete: :restrict
+  add_foreign_key "timekeeping_work_lines", "timekeeping_practice_choices", column: ["task_choice_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_work_lines_task_choice", on_delete: :restrict
+  add_foreign_key "timekeeping_work_lines", "timekeeping_work_log_revisions", column: ["revision_id", "work_log_id", "company_id"], primary_key: ["id", "work_log_id", "company_id"], name: "fk_tk_work_lines_revision", on_delete: :restrict
   add_foreign_key "timekeeping_work_log_revisions", "companies", on_delete: :restrict
-  add_foreign_key "timekeeping_work_log_revisions", "timekeeping_work_logs", column: [ "work_log_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_work_log_revisions_log", on_delete: :restrict
+  add_foreign_key "timekeeping_work_log_revisions", "timekeeping_work_logs", column: ["work_log_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_work_log_revisions_log", on_delete: :restrict
   add_foreign_key "timekeeping_work_log_revisions", "users", column: "author_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_work_logs", "companies", on_delete: :restrict
-  add_foreign_key "timekeeping_work_logs", "timekeeping_clock_subjects", column: [ "clock_subject_id", "company_id", "employee_id" ], primary_key: [ "id", "company_id", "employee_id" ], name: "fk_tk_work_logs_subject", on_delete: :restrict
-  add_foreign_key "timekeeping_work_logs", "timekeeping_shifts", column: [ "shift_id", "company_id", "clock_subject_id" ], primary_key: [ "id", "company_id", "clock_subject_id" ], name: "fk_tk_work_logs_shift", on_delete: :restrict
+  add_foreign_key "timekeeping_work_logs", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_work_logs_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_work_logs", "timekeeping_shifts", column: ["shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_tk_work_logs_shift", on_delete: :restrict
   add_foreign_key "timekeeping_work_logs", "users", column: "created_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_work_logs", "users", column: "reviewed_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_worker_assignment_categories", "companies", on_delete: :restrict
