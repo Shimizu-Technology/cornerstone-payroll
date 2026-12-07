@@ -486,6 +486,94 @@ describe("Prior-provider history", () => {
       await waitFor(() => expect((screen.getByLabelText("Previous payroll provider") as HTMLInputElement).value).toBe(""));
     });
 
+    function openWithRealGuard(entries: string[]) {
+      context.realGuard = true;
+      const router = createMemoryRouter(
+        [{ path: "/history", element: <><PriorProviderHistory /><LocationProbe /></> }],
+        { initialEntries: entries, initialIndex: entries.length - 1 },
+      );
+      return render(<RouterProvider router={router} />);
+    }
+
+    it("moves to the recorded year without a leave prompt while a save is still pending", async () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      vi.mocked(priorProviderHistoryApi.get).mockResolvedValue({ ...recordablePage(), register_import_enabled: true, tax_year: 2026, business_date: "2026-12-07" });
+      vi.mocked(priorProviderHistoryApi.saveDraft).mockImplementation(() => new Promise(() => undefined));
+      vi.spyOn(priorProviderHistoryApi, "preview").mockResolvedValue({ ready: true, errors: [], digest: "d", totals: { gross_pay: "5800" } });
+      const recorded = { ...onboarding(), tax_year: 2025, takeover_on: "2025-11-01" };
+      vi.spyOn(priorProviderHistoryApi, "convert").mockResolvedValue({ onboarding: recorded });
+      openWithRealGuard(["/history"]);
+      await screen.findByText(/Saved .* by Alex Example/);
+      // Ticking a Step 3 box leaves unsaved edits, then a save that never answers: the guard is armed.
+      fireEvent.change(screen.getByLabelText(/Attach the provider’s paid registers/), { target: { files: [new File(["x"], "register.pdf")] } });
+      const attest = screen.getByLabelText(/I checked every pay date and paycheck/);
+      fireEvent.click(attest);
+      fireEvent.click(attest);
+      fireEvent.click(screen.getByRole("button", { name: "Save progress" }));
+      await screen.findByText(/Saving/);
+      fireEvent.click(screen.getByRole("button", { name: "Check everything" }));
+      await screen.findByText(/Everything checks out/);
+      fireEvent.click(screen.getByRole("button", { name: "Record history…" }));
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.click(within(dialog).getByLabelText(/I checked these amounts/));
+      vi.mocked(priorProviderHistoryApi.get).mockResolvedValue({ ...page(), candidates: [], register_import_enabled: true, tax_year: 2025, onboardings: [recorded] });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Record history" }));
+      await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("?tax_year=2025"));
+      await screen.findByRole("heading", { name: /Prior Payroll Inc\. · 2025/ });
+      expect(priorProviderHistoryApi.get).toHaveBeenLastCalledWith(2025);
+      expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it("returns to the default year after a discard without a leave prompt, even with a save conflict showing", async () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const active2025 = { ...onboarding("active"), id: 6, tax_year: 2025, takeover_on: "2025-07-01", mid_quarter_takeover: false, takeover_quarter: 3 };
+      const draft2026 = { ...registersPage(), register_import_enabled: false, cross_year_blocked: false, tax_year: 2026,
+        onboardings: [active2025], drafts: [{ tax_year: 2026, step: 2, updated_at: "2026-11-02T01:00:00Z", updated_by_name: "Alex Example" }] };
+      let discarded = false;
+      vi.mocked(priorProviderHistoryApi.get).mockImplementation(async (year?: number) => (year === 2026 && !discarded
+        ? draft2026
+        : { ...draft2026, draft: null, candidates: [], tax_year: 2025, drafts: [] }));
+      vi.mocked(priorProviderHistoryApi.saveDraft).mockRejectedValue(new ApiError("Alex Example saved newer changes. Reload to continue from their version.", 409));
+      vi.spyOn(priorProviderHistoryApi, "discardDraft").mockImplementation(async () => { discarded = true; });
+      openWithRealGuard(["/history?tax_year=2026"]);
+      await screen.findByText(/Saved .* by Alex Example/);
+      fireEvent.change(screen.getByLabelText(`Check # / payment reference — ${draft2026.employees[0].name}`), { target: { value: "00709" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save progress" }));
+      await screen.findByRole("button", { name: "Load the latest version" });
+      fireEvent.click(screen.getByRole("button", { name: /Discard saved progress/ }));
+      fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Discard" }));
+      await screen.findByRole("heading", { name: /Prior Payroll Inc\. · 2025/ });
+      expect(screen.getByTestId("location").textContent).toBe("");
+      expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it("ignores a save from the year left behind after a confirmed Back", async () => {
+      let finishSave!: (value: Awaited<ReturnType<typeof priorProviderHistoryApi.saveDraft>>) => void;
+      vi.mocked(priorProviderHistoryApi.saveDraft).mockImplementation(() => new Promise((resolve) => { finishSave = resolve; }));
+      vi.mocked(priorProviderHistoryApi.get).mockImplementation(async (year?: number) => (year === 2025
+        ? { ...page(), candidates: [], register_import_enabled: true, tax_year: 2025, business_date: "2026-12-07" }
+        : { ...page(), register_import_enabled: true, tax_year: 2026, business_date: "2026-12-07" }));
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      openWithRealGuard(["/history?tax_year=2025", "/history?tax_year=2026"]);
+      await screen.findByText(/2 pay dates · 4 paychecks/);
+      fireEvent.change(screen.getByLabelText("Previous payroll provider"), { target: { value: "Left behind" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save progress" }));
+      await screen.findByText(/Saving/);
+      fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+      await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("?tax_year=2025"));
+      await waitFor(() => expect((screen.getByLabelText("Cornerstone takes over on") as HTMLInputElement).value).toBe("2025-11-01"));
+      // The abandoned 2026 save answers late; it must not adopt its draft year or version here.
+      await act(async () => finishSave({ draft: { payload: { tax_year: 2026 } as never, step: 0, tax_year: 2026, lock_version: 9, updated_at: "2026-11-02T02:00:00Z", updated_by_name: "Jordan Example" } }));
+      expect(screen.queryByText(/^Saved/)).toBeNull();
+      vi.mocked(priorProviderHistoryApi.saveDraft).mockImplementation(async (payload, step, lockVersion) => ({
+        draft: { payload, step, tax_year: payload.tax_year, lock_version: (lockVersion ?? -1) + 1, updated_at: "2026-11-02T02:00:00Z", updated_by_name: "Jordan Example" },
+      }));
+      fireEvent.change(screen.getByLabelText("Previous payroll provider"), { target: { value: "2025 provider" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save progress" }));
+      await waitFor(() => expect(priorProviderHistoryApi.saveDraft).toHaveBeenLastCalledWith(
+        expect.objectContaining({ tax_year: 2025, provider_name: "2025 provider" }), 0, undefined, undefined));
+    });
+
     it("moves the address to the recorded year after recording", async () => {
       vi.mocked(priorProviderHistoryApi.get).mockResolvedValue({ ...recordablePage(), register_import_enabled: true, tax_year: 2026, business_date: "2026-12-07" });
       vi.spyOn(priorProviderHistoryApi, "preview").mockResolvedValue({ ready: true, errors: [], digest: "d", totals: { gross_pay: "5800" } });

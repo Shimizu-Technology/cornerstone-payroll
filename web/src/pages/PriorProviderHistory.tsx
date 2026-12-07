@@ -127,6 +127,10 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   const shownUrlYear = useRef<number | undefined>(urlYear);
   // A notice to show once the next year change has reset the page.
   const noticeAfterYearChange = useRef("");
+  // Bumped whenever the shown year's work is abandoned, so a save still in flight from it never lands.
+  const workspaceGeneration = useRef(0);
+  // A year change the page makes itself, applied once the leave guard is disarmed.
+  const [pendingUrlYear, setPendingUrlYear] = useState<{ year: number | undefined } | null>(null);
   const requestKeyPrefix = `prior-provider-history:${userId}:${companyId}:request:`;
 
   useEffect(() => {
@@ -160,6 +164,10 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   useEffect(() => {
     if (shownUrlYear.current !== urlYear) {
       shownUrlYear.current = urlYear;
+      workspaceGeneration.current += 1;
+      dirty.current = false;
+      setSaveState("idle");
+      setError("");
       setFiles([]);
       setPreview(null);
       setConfirmFailures(null);
@@ -180,8 +188,9 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   // The picker also shows with the switch off once a client has work in more than one year, so every
   // year's draft can still be discarded and every year's history finished or undone.
   // A chosen year with work elsewhere keeps the picker too, so a direct ?tax_year= address never strands the operator.
-  const showYearPicker = Boolean(page) && (registerImport || (page ? workYears(page).length > 1 : false)
-    || (page !== null && urlYear !== undefined && workYears(page).some((year) => year !== page.tax_year)));
+  const yearsWithWork = page ? workYears(page) : [];
+  const showYearPicker = page !== null && (registerImport || yearsWithWork.length > 1
+    || (urlYear !== undefined && yearsWithWork.some((year) => year !== page.tax_year)));
   const otherYears = page && showYearPicker ? page.onboardings.filter((record) => record.status !== "reversed" && record !== active) : [];
 
   const save = useCallback(async () => {
@@ -189,10 +198,11 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
     setSaveState("saving");
     setError("");
     dirty.current = false;
+    const generation = workspaceGeneration.current;
     const request = (async (): Promise<{ ok: boolean; taxYear: number | undefined; error?: string }> => {
       try {
         const result = await priorProviderHistoryApi.saveDraft(payload, Math.min(step, 3), version, draftYearRef.current);
-        if (!mounted.current) return { ok: true, taxYear: result.draft.tax_year };
+        if (!mounted.current || generation !== workspaceGeneration.current) return { ok: true, taxYear: draftYearRef.current };
         setVersion(result.draft.lock_version);
         draftYearRef.current = result.draft.tax_year;
         setSavedAt(formatGuamDateTime(result.draft.updated_at, { second: undefined }));
@@ -200,7 +210,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
         return { ok: true, taxYear: result.draft.tax_year };
       } catch (err) {
         const message = err instanceof Error ? err.message : "Couldn’t save progress. Retry when you’re ready.";
-        if (!mounted.current) return { ok: false, taxYear: draftYearRef.current, error: message };
+        if (!mounted.current || generation !== workspaceGeneration.current) return { ok: false, taxYear: draftYearRef.current, error: message };
         if (err instanceof ApiError && err.status === 409) {
           setSaveState("conflict");
           setError(err.message);
@@ -304,13 +314,26 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   // edits made during a save don't change the save state.
   const leaveLosesEdits = canManage && !active && UNSAVED_STATES.includes(saveState);
   // Changing ?tax_year= reloads the page for that year (or the server's default without one).
-  const setUrlYear = (year: number | undefined, replace = false) =>
+  const setUrlYear = useCallback((year: number | undefined, replace = false) =>
     setSearchParams((params) => {
       const next = new URLSearchParams(params);
       if (year === undefined) next.delete("tax_year");
       else next.set("tax_year", String(year));
       return next;
-    }, { replace });
+    }, { replace }), [setSearchParams]);
+  // After a recording or discard the server already saved, nothing is left to lose: disarm the guard
+  // first, then move the address, so no "leave without saving" prompt follows a success.
+  const moveAfterSuccess = (year: number | undefined) => {
+    workspaceGeneration.current += 1;
+    dirty.current = false;
+    setSaveState("idle");
+    setPendingUrlYear({ year });
+  };
+  useEffect(() => {
+    if (!pendingUrlYear || leaveLosesEdits) return;
+    setPendingUrlYear(null);
+    setUrlYear(pendingUrlYear.year, true);
+  }, [pendingUrlYear, leaveLosesEdits, setUrlYear]);
   const chooseYear = (year: number) => {
     if (!Number.isInteger(year) || year < 2000) return;
     setUrlYear(year);
@@ -544,9 +567,9 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                   // Reload the recorded year, which may differ from the year loaded before; keep the
                   // address on it whenever the page tracks a year.
                   requestedYear.current = recorded.tax_year;
-                  if ((registerImport || urlYear !== undefined) && recorded.tax_year !== (urlYear ?? page.tax_year)) {
+                  if ((registerImport || urlYear !== undefined) && recorded.tax_year !== urlYear) {
                     noticeAfterYearChange.current = recordedNotice;
-                    setUrlYear(recorded.tax_year, true);
+                    moveAfterSuccess(recorded.tax_year);
                   } else {
                     setNotice(recordedNotice);
                     await load();
@@ -613,7 +636,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                         setFiles([]);
                         // With the switch off a discarded year can't be started again, so return to the
                         // server's default year (such as the remaining history) instead of the empty one.
-                        if (!registerImport && urlYear !== undefined) setUrlYear(undefined, true);
+                        if (!registerImport && urlYear !== undefined) moveAfterSuccess(undefined);
                         else await load();
                       })
                     }
