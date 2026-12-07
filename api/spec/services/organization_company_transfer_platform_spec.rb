@@ -46,12 +46,13 @@ RSpec.describe OrganizationCompanyTransfer do
   # ships, so the table can't hold it yet; serve it from the open-switch query.
   def stub_open_switch_keys(keys)
     relation = double("open_switches")
-    allow(relation).to receive_messages(where: relation, order: relation, pluck: keys)
+    allow(relation).to receive(:where).with(company_id: company.id).and_return(relation)
+    allow(relation).to receive_messages(order: relation, pluck: keys)
     allow(CompanyModuleSwitch).to receive(:open).and_return(relation)
   end
 
   describe "open Firm Operations switch guard" do
-    let(:firm_ops_blocker) { /Turn off switches that rely on the source organization's Firm Operations before transfer/ }
+    let(:firm_ops_blocker) { /Turn off switches that need Firm Operations before transfer \(the new organization starts without it\)/ }
 
     it "refuses a company with an open switch Firm Operations owns until it is turned off" do
       switch = open_switch!("payroll.filing_corrections_and_notices")
@@ -70,11 +71,20 @@ RSpec.describe OrganizationCompanyTransfer do
       assigner.assign_organization!(organization: source, enforcement_mode: "enforced", enabled_module_keys: %w[org.firm_ops])
       stub_open_switch_keys(%w[payroll.register_import])
 
-      expect(preview.fetch(:blockers)).to include(a_string_matching(/Firm Operations before transfer: payroll\.register_import/))
+      expect(preview.fetch(:blockers)).to include(a_string_matching(/starts without it\): Register import\z/))
       expect { transfer! }.to raise_error(described_class::Conflict, firm_ops_blocker)
 
       assigner.assign_company!(company: company, plan_key: "base", addon_module_keys: %w[company.register_import],
         enforcement_mode: "enforced")
+      expect(preview.fetch(:blockers)).to be_empty
+      expect { transfer! }.to change(Organization, :count).by(1)
+    end
+
+    it "allows Register Import on an advisory company that holds the add-on" do
+      assigner.assign_company!(company: company, plan_key: "base", addon_module_keys: %w[company.register_import],
+        enforcement_mode: "advisory")
+      stub_open_switch_keys(%w[payroll.register_import])
+
       expect(preview.fetch(:blockers)).to be_empty
       expect { transfer! }.to change(Organization, :count).by(1)
     end
@@ -127,6 +137,15 @@ RSpec.describe OrganizationCompanyTransfer do
       destination = transfer!(enforcement_mode: "advisory")
 
       expect(PlatformEntitlements.for_organization(destination).enforcement_mode).to eq("advisory")
+    end
+
+    it "takes an explicit enforced mode from an advisory source when nothing billable moves" do
+      assigner.assign_organization!(organization: source, enforcement_mode: "advisory", enabled_module_keys: [])
+
+      destination = transfer!(enforcement_mode: "enforced")
+
+      expect(PlatformEntitlements.for_organization(destination).enforcement_mode).to eq("enforced")
+      expect(PlatformEntitlements.for_organization(source).enforcement_mode).to eq("advisory")
     end
 
     it "refuses an unknown mode" do
@@ -218,8 +237,13 @@ RSpec.describe OrganizationCompanyTransfer do
 
       copied = OrganizationConfigDefault.where(organization_id: destination.id).order(:version)
       source_rows = OrganizationConfigDefault.current.where(organization_id: source.id).order(:version)
-      expect(copied.map { |row| row.attributes.slice("effective_on", "ends_on", "version", "options", "reason", "superseded_at") })
-        .to eq(source_rows.map { |row| row.attributes.slice("effective_on", "ends_on", "version", "options", "reason", "superseded_at") })
+      expect(copied.map { |row| row.attributes.slice("effective_on", "ends_on", "version", "options", "superseded_at") })
+        .to eq(source_rows.map { |row| row.attributes.slice("effective_on", "ends_on", "version", "options", "superseded_at") })
+      # The source's own reasons stay private to the source firm.
+      expect(copied.pluck(:reason)).to eq(source_rows.map do |row|
+        "Copied from the previous organization's firm defaults on company transfer (v#{row.version})"
+      end)
+      expect(copied.pluck(:reason).join).not_to include("Synthetic firm default")
       expect(copied.first.effective_on).to be < today
       # Only a user who moved with the company stays as the author.
       expect(copied.pluck(:changed_by_id)).to eq([ nil, client_user.id, nil ])
@@ -315,6 +339,28 @@ RSpec.describe OrganizationCompanyTransfer do
       expect(AuditLog.find_by!(organization_id: source.id, action: "organizations#company_transferred_out").metadata)
         .to include("removed_checklist_overrides" => 2)
     end
+  end
+
+  it "clears checklist users and leaves empty references untouched when no home users move" do
+    CompanyAssignment.where(user: client_user).delete_all
+    client_user.update_columns(company_id: primary_company.id)
+    custom = CompanyChecklistItemOverride.create!(company: company, organization: source, item_key: "company_child_support",
+      source: "company_custom", label: "Child support remittance", category: "garnishment_remittance", default_assignee: staff)
+    pay_period = create(:pay_period, company: company)
+    untouched = PayPeriodCustomChecklistItem.create!(company: company, pay_period: pay_period, item_key: "company_union_dues",
+      label: "Union dues", category: "garnishment_remittance")
+    assigned = PayPeriodCustomChecklistItem.create!(company: company, pay_period: pay_period, item_key: "company_other",
+      label: "Other", category: "garnishment_remittance", assignee: staff)
+    ctid = -> { PayPeriodCustomChecklistItem.where(id: untouched.id).pick(Arel.sql("ctid::text")) }
+    before_ctid = ctid.call
+
+    destination = transfer!
+
+    expect(User.where(organization_id: destination.id)).to be_empty
+    expect(custom.reload).to have_attributes(organization_id: destination.id, default_assignee_id: nil)
+    expect(assigned.reload.assignee_id).to be_nil
+    # An UPDATE writes a new row version even when the value doesn't change.
+    expect(ctid.call).to eq(before_ctid)
   end
 
   it "moves the company only through the audited rehome function and never rewrites audit rows" do

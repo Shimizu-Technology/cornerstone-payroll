@@ -198,14 +198,16 @@ class OrganizationCompanyTransfer
     if open_keys.any?
       modules = open_keys.flat_map { |key| organization_modules_for(key) }.uniq
                          .map { |key| PlatformModuleCatalog.module_definition(key)[:label] }
-      switches = open_keys.map { |key| ModuleSwitch::LABELS[key] || key }
-      issues << "Turn off switches that rely on the source organization's #{modules.to_sentence} before transfer: #{switches.join(', ')}"
+      switches = open_keys.map { |key| ModuleSwitch::LABELS[key] || key.split(".").last.humanize }
+      issues << "Turn off switches that need #{modules.to_sentence} before transfer (the new organization starts without it): " \
+                "#{switches.join(', ')}"
     end
     issues
   end
 
+  # Invoices move only with a selected billing profile.
   def moves_invoices?
-    billing_profile.present? || selected_invoices.exists?
+    billing_profile.present?
   end
 
   def source_enforcement_mode
@@ -248,7 +250,9 @@ class OrganizationCompanyTransfer
     firm_default_versions_to_copy.to_a.each do |row|
       OrganizationConfigDefault.create!(
         organization: destination, effective_on: row.effective_on, ends_on: row.ends_on, version: row.version,
-        options: row.options, reason: row.reason, allow_historical_effective_on: true,
+        options: row.options, allow_historical_effective_on: true,
+        # The source's reason can hold the firm's internal notes.
+        reason: "Copied from the previous organization's firm defaults on company transfer (v#{row.version})",
         changed_by_id: (row.changed_by_id if destination_user_ids.include?(row.changed_by_id))
       )
     end.size
@@ -261,18 +265,20 @@ class OrganizationCompanyTransfer
   end
 
   # Runs after home users move, so the destination's users are final.
+  # Pending run items already generated from source-firm templates stay open
+  # (unassigned) for in-flight pay periods; later runs no longer use them.
   def clean_up_checklists!(destination)
     destination_users = User.where(organization_id: destination.id).select(:id)
     removed = firm_checklist_overrides.delete_all
     overrides = CompanyChecklistItemOverride.where(company_id: company.id)
     overrides.update_all(organization_id: destination.id, updated_at: Time.current)
-    overrides.where.not(default_assignee_id: destination_users).update_all(default_assignee_id: nil)
-    overrides.where.not(updated_by_id: destination_users).update_all(updated_by_id: nil)
+    overrides.where.not(default_assignee_id: nil).where.not(default_assignee_id: destination_users).update_all(default_assignee_id: nil)
+    overrides.where.not(updated_by_id: nil).where.not(updated_by_id: destination_users).update_all(updated_by_id: nil)
 
     items = PayPeriodCustomChecklistItem.where(company_id: company.id)
-    items.where.not(assignee_id: destination_users).update_all(assignee_id: nil)
+    items.where.not(assignee_id: nil).where.not(assignee_id: destination_users).update_all(assignee_id: nil)
     # completed_by_name keeps a completed item readable.
-    items.where.not(completed_by_id: destination_users).update_all(completed_by_id: nil)
+    items.where.not(completed_by_id: nil).where.not(completed_by_id: destination_users).update_all(completed_by_id: nil)
     removed
   end
 
