@@ -43,6 +43,7 @@ class PayPeriodLifecycleService
         validate_go_live_gate!
         validate_run_eligibility!
         validate_expected_entries!
+        validate_loan_schedule_lines!
         validate_payroll_participation!
         validate_variable_period_pay!
         validate_employee_readiness!
@@ -111,6 +112,7 @@ class PayPeriodLifecycleService
         end
         validate_run_eligibility!
         validate_expected_entries!
+        validate_loan_schedule_cards!
         unless pay_period.payroll_items.exists?
           raise EmptyPayPeriodError, "Cannot commit pay period with no payroll items"
         end
@@ -220,6 +222,25 @@ class PayPeriodLifecycleService
     return if outstanding.empty?
 
     raise InvalidTransitionError, "Resolve expected entries before approval or commit: #{outstanding.join('; ')}."
+  end
+
+  # docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §5.5: approve refuses a run with
+  # a scheduled-loan question or hard blocker, then checks the saved lines
+  # against a fresh computation (commit step 1, without the loan locks).
+  def validate_loan_schedule_lines!
+    validate_loan_schedule_cards!
+    LoanSchedules::CommitEffects.new(pay_period).validate!
+  rescue LoanSchedules::CommitEffects::Changed, ArgumentError => e
+    raise InvalidTransitionError, e.message
+  end
+
+  def validate_loan_schedule_cards!
+    blocked = PayrollItemLoanScheduleLine.where(pay_period_id: pay_period.id, slot_status: %w[needs_review blocked])
+    return unless blocked.exists?
+
+    messages = LoanSchedules::RunBoard.new(pay_period).blocking_messages
+    messages = [ "Scheduled loan deductions need review on this payroll." ] if messages.empty?
+    raise InvalidTransitionError, "Resolve scheduled loan deductions before approval or commit: #{messages.join(' ')}"
   end
 
   def validate_employer_contribution_tracking!
@@ -566,9 +587,17 @@ class PayPeriodLifecycleService
     employee_ytds.values.sort_by(&:employee_id).each(&:lock!)
     company_ytd.lock!
     EmployeeLoan.where(employee_id: employee_ids).order(:employee_id, :id).lock.load
+    # Scheduled loans (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §5.5): step 1
+    # checks every line under these locks, step 2 writes the dues; each
+    # paycheck's payments then use the checked lines.
+    schedule_lines = begin
+      LoanSchedules::CommitEffects.new(pay_period).apply!
+    rescue LoanSchedules::CommitEffects::Changed, ArgumentError => e
+      raise InvalidTransitionError, e.message
+    end
 
     committed_items.each do |item|
-      PayrollCalculator.for(item.employee, item).apply_loan_payments!(actor: actor)
+      PayrollCalculator.for(item.employee, item).apply_loan_payments!(actor: actor, schedule_lines: schedule_lines.fetch(item.id, {}))
       employee_ytds.fetch(item.employee_id).add_payroll_item!(item)
       company_ytd.add_payroll_item!(item)
     end

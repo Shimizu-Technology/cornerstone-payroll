@@ -17,6 +17,10 @@
 #
 class PayrollCalculator
   attr_reader :employee, :payroll_item
+  # Scheduled-loan lines worked out by this calculation, saved by
+  # PayrollItem#calculate! once the paycheck has an id (nil for a historical
+  # recalculation, which never consults the schedule).
+  attr_reader :loan_schedule_lines
 
   def self.for(employee, payroll_item, employment_type: nil, calculation_context: nil, annual_fica_context: nil, preserve_entered_pay_rates: false)
     AnnualTaxConfig.require_verified!(payroll_item.pay_period.pay_date.year, lock: true) if calculation_context.blank?
@@ -50,9 +54,11 @@ class PayrollCalculator
     raise NotImplementedError, "Subclasses must implement #calculate"
   end
 
-  def apply_loan_payments!(actor: nil)
-    PayrollLoanConfigurationGuard.validate!(employee: employee, payroll_item: payroll_item)
-    ApplicationRecord.transaction { process_loan_payments(actor: actor) }
+  # schedule_lines: { loan_id => saved line } that commit step 1 checked for
+  # this paycheck (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §5.5 steps 3-4).
+  def apply_loan_payments!(actor: nil, schedule_lines: nil)
+    PayrollLoanConfigurationGuard.validate!(employee: employee, payroll_item: payroll_item, schedule_lines: schedule_lines)
+    ApplicationRecord.transaction { process_loan_payments(actor: actor, schedule_lines: schedule_lines) }
   end
 
   protected
@@ -333,7 +339,12 @@ class PayrollCalculator
       amount = retirement_adjusted_deduction_amount(ed)
       loan = historical_calculation? ? nil : loan_for_deduction_type(dt.id)
       next if loan && payroll_item.named_loan_payments.key?(loan.id.to_s)
-      amount = loan.scheduled_payment_for(pay_date: pay_period.pay_date, requested_amount: loan.payment_amount || amount) if loan
+      if loan && LoanSchedules.applies?(loan)
+        amount = loan.scheduled_payment_for(pay_date: pay_period.pay_date, requested_amount: :scheduled,
+          pay_period: pay_period, schedule_line: schedule_line_for(loan))
+      elsif loan
+        amount = loan.scheduled_payment_for(pay_date: pay_period.pay_date, requested_amount: loan.payment_amount || amount)
+      end
       next if amount.zero?
 
       payroll_item.payroll_item_deductions.build(
@@ -375,7 +386,11 @@ class PayrollCalculator
 
     record_payroll_field_employee_deductions
     apply_named_loan_repayments! unless historical_calculation?
-    PayrollLoanConfigurationGuard.validate!(employee: employee, payroll_item: payroll_item) unless historical_calculation?
+    # Before the guard, so a collect run with a direct loan amount calculates (R2-S3).
+    apply_scheduled_loan_collections! unless historical_calculation?
+    unless historical_calculation?
+      PayrollLoanConfigurationGuard.validate!(employee: employee, payroll_item: payroll_item, schedule_line_for: method(:schedule_line_for))
+    end
     record_payroll_field_employer_contributions
 
     # Update aggregate fields for backward compatibility with existing code
@@ -384,21 +399,23 @@ class PayrollCalculator
   end
 
   # Process loan balance tracking for any loan-type deductions
-  def process_loan_payments(actor: nil)
+  def process_loan_payments(actor: nil, schedule_lines: nil)
     recorded_loan_ids = Set.new
     payroll_item.payroll_item_deductions.select { |pid| pid.deduction_type&.loan? }.each do |pid|
       loan = pid.employee_loan || find_active_loan_for_deduction(pid)
       next unless loan
       raise ArgumentError, "A loan appears more than once on this paycheck; correct its repayment schedules and recalculate" unless recorded_loan_ids.add?(loan.id)
 
-      loan.record_payment!(
+      payment = {
         amount: pid.amount,
         pay_period: pay_period,
         payroll_item: payroll_item,
         date: pay_period.pay_date,
         schedule_snapshot: pid.loan_schedule_snapshot,
         recorded_by: actor
-      )
+      }
+      payment[:schedule_line] = schedule_lines.to_h[loan.id] if LoanSchedules.applies?(loan)
+      loan.record_payment!(**payment)
     end
   end
 
@@ -499,10 +516,15 @@ class PayrollCalculator
   end
 
   def apply_named_loan_repayments!
-    NamedPayrollLoanInput.validate!(payroll_item)
+    NamedPayrollLoanInput.validate!(payroll_item, schedule_line_for: method(:schedule_line_for))
     payroll_item.named_loan_payments.each do |id, requested|
       loan = employee.employee_loans.find(id)
-      amount = loan.scheduled_payment_for(pay_date: pay_period.pay_date, requested_amount: requested)
+      amount = if LoanSchedules.applies?(loan)
+        loan.scheduled_payment_for(pay_date: pay_period.pay_date, requested_amount: requested, pay_period: pay_period,
+          schedule_line: schedule_line_for(loan))
+      else
+        loan.scheduled_payment_for(pay_date: pay_period.pay_date, requested_amount: requested)
+      end
       next unless amount.positive?
       type = loan.deduction_type || find_or_create_payroll_field_deduction_type(loan.name,
         category: "post_tax", sub_category: "loan", reporting_group: nil)
@@ -512,6 +534,32 @@ class PayrollCalculator
       payroll_item.payroll_item_deductions.build(company_id: pay_period.company_id, deduction_type: type, employee_loan: loan,
         amount: amount, category: "post_tax", label: loan.name,
         loan_schedule_snapshot: loan_schedule_snapshot(loan, default: false))
+    end
+  end
+
+  # §5.3 step 3 (B1): on a run with "collect carried loan amounts", each
+  # eligible scheduled loan with a carry and no row yet is collected the way a
+  # worksheet amount is, even with recurring items off. An explicit worksheet
+  # amount stays the override (lower it, or 0 to skip).
+  def apply_scheduled_loan_collections!
+    return if scheduled_loans.empty? || schedule_context.slot[:status] != "collect_only"
+
+    explicit = payroll_item.named_loan_payments.to_h
+    scheduled_loans.each do |loan|
+      next if explicit.key?(loan.id.to_s)
+      next if payroll_item.payroll_item_deductions.any? { |row| row.employee_loan_id == loan.id }
+
+      line = schedule_line_for(loan)
+      next unless line&.collect_only? && line.target.positive?
+
+      type = loan.deduction_type || find_or_create_payroll_field_deduction_type(loan.name,
+        category: "post_tax", sub_category: "loan", reporting_group: nil)
+      unless type.active? && type.post_tax? && type.loan?
+        raise ArgumentError, "#{loan.name}: linked loan deduction must be active and post-tax"
+      end
+      payroll_item.payroll_item_deductions.build(company_id: pay_period.company_id, deduction_type: type, employee_loan: loan,
+        amount: line.target, category: "post_tax", label: loan.name,
+        loan_schedule_snapshot: loan_schedule_snapshot(loan, default: true))
     end
   end
 
@@ -589,6 +637,7 @@ class PayrollCalculator
       non_taxable_additions_total
     ).round(2)
     payroll_item.net_pay = 0.0 if payroll_item.net_pay.negative? && !payroll_item.correction_entry?
+    collect_loan_schedule_lines! unless historical_calculation?
   end
 
   def reconcile_available_pay!
@@ -818,13 +867,97 @@ class PayrollCalculator
   end
 
   def loan_schedule_snapshot(loan, default:)
-    {
+    snapshot = {
       "default" => default,
       "tracking_mode" => loan.tracking_mode,
       "payment_amount" => loan.payment_amount.to_s,
       "first_deduction_date" => loan.first_deduction_date.to_s,
       "scheduled_request" => NamedPayrollLoanInput.scheduled_request(loan, pay_period.pay_date).to_d.to_s("F")
     }
+    line = schedule_line_for(loan)
+    return snapshot unless line
+
+    # §5.4: scheduled loans only; every-payday rows keep the five keys above.
+    snapshot.merge(
+      "deduction_schedule" => loan.deduction_schedule,
+      "slot" => { "month" => line.slot_month.iso8601, "status" => line.slot_status, "basis" => line.slot_basis,
+        "decision_id" => line.decision_id },
+      "scheduled_amount" => format("%.2f", line.scheduled_amount), "missed_amount" => format("%.2f", line.missed_amount),
+      "carried_in" => format("%.2f", line.carried_in), "target" => format("%.2f", line.target),
+      "switch_activation_id" => line.switch_activation_id
+    )
+  end
+
+  def schedule_context
+    @schedule_context ||= LoanSchedules::RunContext.new(pay_period)
+  end
+
+  # The calculation's line for a scheduled loan, or nil (every-payday loan,
+  # ineligible loan, historical recalculation).
+  def schedule_line_for(loan)
+    return if historical_calculation? || !LoanSchedules.applies?(loan)
+
+    @schedule_line_cache ||= {}
+    return @schedule_line_cache[loan.id] if @schedule_line_cache.key?(loan.id)
+
+    @schedule_line_cache[loan.id] = schedule_context.line_for(loan, payroll_item: payroll_item)
+  end
+
+  def scheduled_loans
+    return [] if historical_calculation?
+
+    @scheduled_loans ||= employee.employee_loans.select { |loan| LoanSchedules.applies?(loan) }
+  end
+
+  def scheduled_loan_amount_on_paycheck?
+    ids = scheduled_loans.map(&:id)
+    return false if ids.empty?
+
+    payroll_item.payroll_item_deductions.any? { |row| ids.include?(row.employee_loan_id) && row.amount.to_d.positive? } ||
+      payroll_item.payroll_field_entries_for_calculation.any? do |entry|
+        entry.active? && entry.amount.to_d.positive? && ids.include?(entry.metadata.to_h["employee_loan_id"].to_i)
+      end
+  end
+
+  def protected_field_entry?(entry)
+    entry.tax_treatment == "pre_tax_deduction" || entry.category.in?(%w[garnishment child_support])
+  end
+
+  # A field's mirror row is protected by its source field: a child-support
+  # field can mirror into a same-name type whose sub_category is "other".
+  # A standalone row goes by its deduction type.
+  def protected_deduction_row?(row)
+    return true if row.pre_tax?
+
+    source = mirror_source_entry(row)
+    source ? protected_field_entry?(source) : row.deduction_type&.garnishment? == true
+  end
+
+  # The active field entry this calculation mirrored into row
+  # (record_payroll_field_employee_deductions records the identity).
+  def mirror_source_entry(row)
+    treatment = row.category == "pre_tax" ? "pre_tax_deduction" : "post_tax_deduction"
+    payroll_item.payroll_field_entries_for_calculation.find do |entry|
+      entry.active? && entry.tax_treatment == treatment &&
+        entry.metadata.to_h.dig(PayrollComponentMirrors::IDENTITY_KEY, "deduction_type_id").to_i == row.deduction_type_id
+    end
+  end
+
+  # §5.3 step 6: one line per eligible scheduled loan, whatever its status;
+  # taken is the final row amount after the net-pay floor.
+  def collect_loan_schedule_lines!
+    @loan_schedule_lines = scheduled_loans.filter_map do |loan|
+      line = schedule_line_for(loan)
+      next unless line
+
+      taken = payroll_item.payroll_item_deductions.select { |row| row.employee_loan_id == loan.id && !row.employer_contribution? }
+        .sum(0.to_d) { |row| row.amount.to_d }
+      { line: line, taken: taken, requested: requested_schedule_amount(loan) }
+    end
+  end
+
+  def requested_schedule_amount(loan)
+    LoanSchedules.explicit_request(payroll_item, loan)
   end
 
   def loan_for_deduction_type(type_id)
@@ -844,11 +977,31 @@ class PayrollCalculator
 
       requested = entry.source == "employee_default" ? (loan.payment_amount || entry.amount) : (entry.metadata || {}).fetch("loan_requested_amount", entry.amount)
       entry.metadata = entry.metadata.to_h.merge("loan_requested_amount" => requested.to_s)
+      named = payroll_item.named_loan_payments.key?(loan.id.to_s)
       requested = payroll_item.named_loan_payments.fetch(loan.id.to_s, requested)
       eligible = assignment.active? && (assignment.start_date.blank? || assignment.start_date <= pay_period.pay_date) && (assignment.end_date.blank? || assignment.end_date >= pay_period.pay_date)
-      entry.amount = eligible ? loan.scheduled_payment_for(pay_date: pay_period.pay_date, requested_amount: requested) : 0.to_d
+      entry.amount = if LoanSchedules.applies?(loan)
+        scheduled_field_amount(loan, entry, requested, named: named, eligible: eligible)
+      else
+        eligible ? loan.scheduled_payment_for(pay_date: pay_period.pay_date, requested_amount: requested) : 0.to_d
+      end
       entry.metadata = (entry.metadata || {}).merge("employee_loan_id" => loan.id, "loan_schedule_snapshot" => loan_schedule_snapshot(loan, default: entry.source == "employee_default"))
     end
+  end
+
+  # §5.3 steps 1-2 for a payroll field linked to a scheduled loan: the
+  # default asks for the target; a manual or import amount (and a worksheet
+  # amount) may lower or skip it, never exceed it (R2-S4).
+  def scheduled_field_amount(loan, entry, requested, named:, eligible:)
+    return 0.to_d unless eligible
+
+    line = schedule_line_for(loan)
+    request = named || entry.source != "employee_default" ? requested.to_d : :scheduled
+    if line && request != :scheduled && request.positive? && !named
+      raise ArgumentError, LoanSchedules.not_scheduled_message(loan) if line.target.zero?
+      raise ArgumentError, LoanSchedules.over_target_message(loan, line) if request > line.target
+    end
+    loan.scheduled_payment_for(pay_date: pay_period.pay_date, requested_amount: request, pay_period: pay_period, schedule_line: line)
   end
 
   def find_active_loan_for_deduction(payroll_item_deduction)
@@ -904,7 +1057,16 @@ class PayrollCalculator
     had_itemized_deductions = payroll_item.payroll_item_deductions.any?
     had_direct_loan_deduction = payroll_item.loan_deduction.to_f.positive?
 
-    remaining = reduce_custom_deductions_by!(excess)
+    remaining = excess
+    # B6: while a scheduled loan still has an amount on this paycheck,
+    # garnishment, child-support and pre-tax rows wait until it is cut to 0.
+    # A carried catch-up carries again when cut; they can't.
+    if scheduled_loan_amount_on_paycheck?
+      remaining = reduce_custom_deductions_by!(remaining)
+      remaining = reduce_payroll_field_deductions_by!(remaining, skip: method(:protected_field_entry?))
+      remaining = reduce_payroll_item_deductions_by!(remaining, skip: method(:protected_deduction_row?))
+    end
+    remaining = reduce_custom_deductions_by!(remaining)
     remaining = reduce_payroll_field_deductions_by!(remaining)
     remaining = reduce_payroll_item_deductions_by!(remaining)
     sync_aggregate_deductions_from_itemized! if had_itemized_deductions
@@ -957,7 +1119,7 @@ class PayrollCalculator
     amount
   end
 
-  def reduce_payroll_field_deductions_by!(amount)
+  def reduce_payroll_field_deductions_by!(amount, skip: nil)
     return amount unless amount.positive?
 
     deductions = payroll_item.payroll_field_entries_for_calculation.select do |entry|
@@ -967,6 +1129,8 @@ class PayrollCalculator
     ActiveRecord::Associations::Preloader.new(records: payroll_item.payroll_item_deductions, associations: :deduction_type).call
 
     deductions.reverse_each do |entry|
+      next if skip&.call(entry)
+
       current = entry.amount.to_f
       # A $0 entry (an ended linked loan field) has nothing to give back. Its
       # loan ID must not zero the named repayment row for the same loan; that
@@ -1005,10 +1169,11 @@ class PayrollCalculator
     amount
   end
 
-  def reduce_payroll_item_deductions_by!(amount)
+  def reduce_payroll_item_deductions_by!(amount, skip: nil)
     return amount unless amount.positive?
 
     employee_deductions = payroll_item.payroll_item_deductions.select { |deduction| deduction.pre_tax? || deduction.post_tax? }
+    employee_deductions = employee_deductions.reject { |deduction| skip.call(deduction) } if skip
 
     employee_deductions.reverse_each do |deduction|
       current = deduction.amount.to_f

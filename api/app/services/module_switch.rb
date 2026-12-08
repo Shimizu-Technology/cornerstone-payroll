@@ -38,7 +38,8 @@ module ModuleSwitch
   # switch state that a concurrent turn-off cannot change underneath it.
   PAYROLL_LIFECYCLE_LOCK_KEYS = [
     FILING_CORRECTIONS_AND_NOTICES_KEY,
-    FIRM_OPS_KEY
+    FIRM_OPS_KEY,
+    LOAN_DEDUCTION_SCHEDULES_KEY
   ].sort.freeze
 
   PARENTS = {
