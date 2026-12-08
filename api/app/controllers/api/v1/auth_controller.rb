@@ -22,7 +22,10 @@ module Api
           current_user.company_id
         end
         links = (Current.view_as_grant || current_user.tax_only?) ? [] : openable_employee_links
-        tax_staff = !Current.view_as_grant && current_user.active_tax_staff_access_grant?
+        # Tax Practice refuses View-As and Clerk-impersonated (act claim) sessions,
+        # so /auth/me never advertises the workspace for either.
+        tax_staff = !Current.view_as_grant && @clerk_token_payload&.key?("act") != true &&
+          current_user.active_tax_staff_access_grant?
         payload = {
           user: {
             id: current_user.id,

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -76,7 +76,7 @@ describe('Private details', () => {
     const panel = (await screen.findByRole('heading', { name: 'Private details' })).closest('section') as HTMLElement;
     expect(within(panel).getByText('****0021')).toBeTruthy();
     expect(within(panel).getByText('****6789')).toBeTruthy();
-    expect(within(panel).getAllByText('****-**-**').length).toBe(1);
+    expect(within(panel).getAllByText('****-**-**').length).toBe(2);
     expect(within(panel).queryByText('021000021')).toBeNull();
 
     mocks.api.revealSensitive.mockResolvedValue({ id: 5, date_of_birth: '1980-01-02', spouse_dob: null, bank_routing_number: '021000021', bank_account_number: '123456789', dependents: [] });
@@ -87,6 +87,39 @@ describe('Private details', () => {
     await act(async () => { vi.advanceTimersByTime(60_000); });
     await waitFor(() => expect(within(panel).queryByText('021000021')).toBeNull());
     expect(within(panel).getByText('****0021')).toBeTruthy();
+  });
+
+  it('keeps dependents’ dates of birth masked until shown, then masks them again on Hide and on a client switch', async () => {
+    mocks.api.getClient.mockImplementation((id: number) => Promise.resolve(id === 5 ? record() : record({ id: 6, display_name: 'Second Taxpayer' })));
+    mocks.api.revealSensitive.mockResolvedValue({
+      id: 5, date_of_birth: '1980-01-02', spouse_dob: null, bank_routing_number: '021000021', bank_account_number: '123456789',
+      dependents: [{ id: 41, date_of_birth: '2015-06-07' }],
+    });
+    renderDetail();
+    const panel = (await screen.findByRole('heading', { name: 'Private details' })).closest('section') as HTMLElement;
+    expect(within(panel).getByText('Sample Dependent’s date of birth')).toBeTruthy();
+    expect(within(panel).queryByText('2015-06-07')).toBeNull();
+
+    await userEvent.click(within(panel).getByRole('button', { name: /Show for 60 seconds/ }));
+    expect(await within(panel).findByText('2015-06-07')).toBeTruthy();
+
+    await userEvent.click(within(panel).getByRole('button', { name: 'Hide' }));
+    expect(within(panel).queryByText('2015-06-07')).toBeNull();
+    expect(within(panel).getAllByText('****-**-**').length).toBe(2);
+
+    await userEvent.click(within(panel).getByRole('button', { name: /Show for 60 seconds/ }));
+    expect(await within(panel).findByText('2015-06-07')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Open client 6' }));
+    expect(await screen.findByRole('heading', { name: 'Second Taxpayer' })).toBeTruthy();
+    expect(screen.queryByText('2015-06-07')).toBeNull();
+  });
+
+  it('adds no dependent rows to the private details when the client has none', async () => {
+    mocks.api.getClient.mockResolvedValue(record({ dependents: [] }));
+    renderDetail();
+    const panel = (await screen.findByRole('heading', { name: 'Private details' })).closest('section') as HTMLElement;
+    // Only the client's own and the spouse's rows.
+    expect(within(panel).getAllByText(/date of birth/i, { selector: 'dt' }).length).toBe(2);
   });
 
   it('hides one client’s revealed details the moment another client opens, even with the same timestamp', async () => {
@@ -201,6 +234,17 @@ describe('Client sections', () => {
     expect(screen.queryByLabelText('Add a service')).toBeNull();
     expect(screen.queryByRole('button', { name: /Remove Tax preparation/ })).toBeNull();
     expect(mocks.api.listServiceTypes).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes an open archive dialog when history moves to another client', async () => {
+    mocks.api.getClient.mockImplementation((id: number) => Promise.resolve(id === 5 ? record() : record({ id: 6, display_name: 'Second Taxpayer' })));
+    renderDetail();
+    await userEvent.click(await screen.findByRole('button', { name: /Archive/ }));
+    expect(screen.getByRole('dialog', { name: 'Archive Sample Taxpayer?' })).toBeTruthy();
+    // The open dialog makes the page inert, so move the way browser history would.
+    fireEvent.click(screen.getByRole('button', { name: 'Open client 6', hidden: true }));
+    expect(await screen.findByRole('heading', { name: 'Second Taxpayer' })).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('archives a client after confirming', async () => {

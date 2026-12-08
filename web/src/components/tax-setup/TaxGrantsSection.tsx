@@ -61,6 +61,7 @@ export function TaxGrantsSection({ organizationId }: { organizationId: number })
     setLoadError(undefined);
     Promise.all([taxPracticeAdminApi.grants(organizationId, controller.signal), usersApi.list()])
       .then(([nextGrants, users]) => {
+        if (controller.signal.aborted) return;
         setGrants(nextGrants);
         setPeople(users.data.filter((person) => person.organization_id === organizationId && person.active !== false));
       })

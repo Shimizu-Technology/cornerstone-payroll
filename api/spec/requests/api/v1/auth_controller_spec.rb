@@ -297,4 +297,50 @@ RSpec.describe "Api::V1::Auth", type: :request do
       expect(roles_for(tax_only)).to include("tax_staff" => true, "tax_workspace_active" => true)
     end
   end
+
+  # Tax Practice refuses Clerk-impersonated sessions (act claim), so /auth/me
+  # must not tell the web to open it for one.
+  describe "GET /api/v1/auth/me under Clerk impersonation" do
+    let(:organization) { create(:organization) }
+    let(:company) { create(:company, organization: organization) }
+    let(:org_admin) do
+      create(:user, organization: organization, company: company, role: :org_admin, clerk_id: "user_auth_me_act")
+    end
+
+    around do |example|
+      original = ENV.fetch("REQUIRE_MFA", nil)
+      ENV["REQUIRE_MFA"] = "false"
+      example.run
+    ensure
+      original.nil? ? ENV.delete("REQUIRE_MFA") : ENV["REQUIRE_MFA"] = original
+    end
+
+    before do
+      allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(false)
+      TenantScope.as_system(reason: "Spec Tax grant") do
+        TaxStaffAccessGrant.create!(organization: organization, user: org_admin, tax_role: "employee", status: "active",
+          granted_at: Time.current)
+        OrganizationModuleSwitch.create!(organization: organization, key: OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY,
+          turned_on_at: 1.minute.ago)
+      end
+    end
+
+    def me_roles(act: nil)
+      payload = { "sub" => org_admin.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 0 ],
+                  "two_factor_enabled" => true, "sid" => "sess_auth_me" }
+      payload["act"] = act if act
+      allow_any_instance_of(ApplicationController).to receive(:verify_clerk_token).and_return(payload)
+      get "/api/v1/auth/me", headers: { "Authorization" => "Bearer fake.jwt.token" }
+      expect(response).to have_http_status(:ok)
+      response.parsed_body.fetch("roles")
+    end
+
+    it "reports the Tax workspace for a normal granted session" do
+      expect(me_roles).to include("tax_staff" => true, "tax_workspace_active" => true)
+    end
+
+    it "forces tax_staff and tax_workspace_active false when the Clerk token carries an act claim" do
+      expect(me_roles(act: { "sub" => "user_support" })).to include("tax_staff" => false, "tax_workspace_active" => false)
+    end
+  end
 end
