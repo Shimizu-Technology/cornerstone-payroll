@@ -25,13 +25,14 @@ module Timekeeping
       end
 
       # Live read-only readiness preview (writes no rows).
-      def readiness(native_effective_on:, shadow_differences: [])
+      def readiness(native_effective_on:, shadow_differences: [], lookback_days: ReadinessEvaluator::DEFAULT_LOOKBACK_DAYS)
         effective_on = HandoffRehearsal.parse_effective_on!(native_effective_on)
         HandoffRehearsal.validate_effective_date!(company: @company, effective_on: effective_on)
         ReadinessEvaluator.evaluate(
           company: @company,
           native_effective_on: effective_on,
           shadow_differences: shadow_differences,
+          lookback_days: lookback_days,
           now: @now
         )
       end
@@ -39,7 +40,8 @@ module Timekeeping
       # Runs all 6 checks and persists an immutable gate evaluation / clearance
       # receipt tied to the exact native_effective_on, fence generation, and
       # inventory checksum.
-      def evaluate!(request_id:, native_effective_on:, reason:, mode: "readiness_check", shadow_differences: [])
+      def evaluate!(request_id:, native_effective_on:, reason:, mode: "readiness_check", shadow_differences: [],
+                    lookback_days: ReadinessEvaluator::DEFAULT_LOOKBACK_DAYS)
         key = validate_request_id!(request_id)
         clean_reason = validate_reason!(reason)
         effective_on = HandoffRehearsal.parse_effective_on!(native_effective_on)
@@ -55,6 +57,7 @@ module Timekeeping
             native_effective_on: effective_on,
             fence: fence,
             shadow_differences: shadow_differences,
+            lookback_days: lookback_days,
             now: @now
           )
           rehearsal = persist_rehearsal!(
@@ -95,7 +98,8 @@ module Timekeeping
             )
           end
 
-          drafts = PayPeriod.where(company_id: locked_company.id, status: "draft", correction_status: nil)
+          drafts = PayPeriod.where(company_id: locked_company.id)
+            .where("correction_status IS DISTINCT FROM 'voided'")
             .where("start_date >= ?", effective_on).order(:start_date, :id).to_a
 
           attached_imports = TimeTrackingImport.where(company_id: locked_company.id, pay_period_id: drafts.map(&:id))
@@ -109,15 +113,24 @@ module Timekeeping
             )
           end
 
+          candidate_fence = TimekeepingPeriodOwnershipFence.new(
+            company_id: locked_company.id,
+            native_effective_on: effective_on,
+            state: "native_active",
+            activation_generation: (Timekeeping::PeriodOwnershipFence.fence_for(locked_company)&.activation_generation || 0) + 1
+          )
           pinned = drafts.map do |draft|
             auth = NativeTimePayAuthorization.covering(locked_company.id, draft.start_date, draft.end_date)
+            refusal = Timekeeping::PeriodOwnershipFence.external_block_for_fence(fence: candidate_fence, pay_period: draft)
             {
               "pay_period_id" => draft.id,
               "start_date" => draft.start_date.iso8601,
               "end_date" => draft.end_date.iso8601,
               "pay_date" => draft.pay_date.iso8601,
+              "period_status" => draft.status,
               "pinned_source" => "native_timekeeping",
-              "external_claim_refused_code" => Timekeeping::PeriodOwnershipFence::NATIVE_OWNED_CODE,
+              "external_claim_refused" => refusal.present?,
+              "external_claim_refused_code" => refusal ? Timekeeping::PeriodOwnershipFence::NATIVE_OWNED_CODE : nil,
               "native_time_pay_authorized" => auth.present?
             }
           end
@@ -312,7 +325,7 @@ module Timekeeping
 
           legacy_period = PayPeriod.where(company_id: company.id)
             .where("correction_status IS DISTINCT FROM 'voided'")
-            .where("end_date < ?", effective_on).order(end_date: :desc).first ||
+            .where(end_date: legacy_end).order(id: :desc).first ||
             PayPeriod.create!(
               company: company,
               start_date: legacy_start,
@@ -322,7 +335,9 @@ module Timekeeping
               committed_at: @now
             )
 
-          native_draft = PayPeriod.where(company_id: company.id, status: "draft", correction_status: nil)
+          native_draft = PayPeriod.where(company_id: company.id)
+            .where("correction_status IS DISTINCT FROM 'voided'")
+            .where(status: "draft")
             .where("start_date >= ?", effective_on).order(:start_date, :id).first ||
             PayPeriod.create!(
               company: company,
@@ -332,8 +347,21 @@ module Timekeeping
               status: "draft"
             )
 
-          # Applicable deadline for the routed-forward obligation (timely on native_draft.pay_date).
-          routed_deadline = native_draft.pay_date
+          # Timely native off-cycle/corrective paycheck period whose pay_date
+          # satisfies Guam's 7-day statutory wage deadline (22 GCA § 3201) for
+          # legacy_period.end_date, even when the next regular native payday is
+          # beyond 7 days.
+          statutory_deadline = legacy_period.end_date + GUAM_WAGE_DEADLINE_DAYS.days
+          timely_corrective_period = PayPeriod.create!(
+            company: company,
+            start_date: effective_on,
+            end_date: effective_on + 1.day,
+            pay_date: timely_pay_date,
+            cycle: "regular",
+            run_purpose: "adjustment",
+            run_purpose_source: "operator_selected",
+            status: "draft"
+          )
 
           # Build verified p3.14 snapshot & records inside the savepoint.
           snapshot, records = create_drill_snapshot!(company: company, actor: actor, effective_on: effective_on)
@@ -376,33 +404,23 @@ module Timekeeping
             now: @now
           )
 
-          # Prove p3.16 activation is hard-stopped when failing checks exist!
-          switch_stopped_code = nil
-          if fence.nil? || fence.state == "legacy_only"
-            begin
-              Timekeeping::PeriodOwnershipFence::Transitions.new(
-                company: company,
-                authorize: ->(_locked) { actor },
-                now: @now
-              ).begin_activation(
-                request_id: SecureRandom.uuid,
-                native_effective_on: effective_on.iso8601,
-                expected_generation: fence&.activation_generation || 0,
-                reason: "Rehearsal Phase A: verify failed checks stop switch"
-              )
-            rescue Timekeeping::PeriodOwnershipFence::Error => e
-              switch_stopped_code = e.code
-            end
-          else
-            switch_stopped_code = failing_eval.blocked? ? "handoff_readiness_blocked" : nil
-          end
+          # Prove p3.16 activation is hard-stopped by actually invoking
+          # PeriodOwnershipFence::Transitions inside a nested rolled-back savepoint.
+          phase_a_proof = verify_phase_a_switch_stopped!(
+            company: company,
+            actor: actor,
+            fence: fence,
+            effective_on: effective_on
+          )
+          switch_stopped_code = phase_a_proof[:code]
 
           phases["phase_a_failing_checks"] = {
             "outcome" => failing_eval.outcome,
             "blocking_count" => failing_eval.blocking_count,
             "blocking_codes" => failing_eval.blocking_codes,
             "switch_stopped" => switch_stopped_code == "handoff_readiness_blocked",
-            "switch_stopped_code" => switch_stopped_code
+            "switch_stopped_code" => switch_stopped_code,
+            "transitions_step" => phase_a_proof[:step]
           }
 
           # ── Phase B: Resolve blockers + pin draft + cutoff + routed item ──
@@ -416,14 +434,15 @@ module Timekeeping
           ob_undelivered.update!(obligation_status: "settled")
           ob_delayed.update!(obligation_status: "settled")
 
-          # Add a legacy owed item routed forward to the first native draft period.
+          # Add a legacy owed item routed forward to the timely native
+          # corrective paycheck period (paying within Guam's 7-day deadline).
           routed_obligation = create_drill_obligation!(
             company: company, snapshot: snapshot, record: records[:routed],
             kind: "excluded_hours_obligation", status: "routed_to_next_period",
             checksum_status: "verified", disposition: "converted", reconciliation_status: "reconciled",
-            pay_period: legacy_period, target_pay_period: native_draft,
-            destination_kind: "regular", work_date: legacy_period.end_date,
-            action_due_on: routed_deadline, owner: actor,
+            pay_period: legacy_period, target_pay_period: timely_corrective_period,
+            destination_kind: "supplemental", work_date: legacy_period.end_date,
+            action_due_on: statutory_deadline, owner: actor,
             evidence_summary: {
               "owner_user_id" => actor.id,
               "owner_label" => actor.name,
@@ -475,9 +494,10 @@ module Timekeeping
 
           # ── Phase C: Execute p3.16 fence activation + post-activation proof
           if cleared_evaluation.cleared? && (fence.nil? || fence.state == "legacy_only")
-            # Evaluate the DB-backed inventory (without transient rehearsal shadow
-            # comparison inputs) and persist a savepoint clearance row so p3.16
-            # Transitions verifies the real clearance_digest against the DB!
+            # Evaluate the DB-backed inventory and persist a savepoint-only
+            # readiness_check clearance row (rolled back at end of drill) so
+            # p3.16 Transitions verifies the real mode='readiness_check'
+            # clearance_digest against the DB!
             db_clearance = ReadinessEvaluator.evaluate(
               company: company,
               native_effective_on: effective_on,
@@ -489,8 +509,8 @@ module Timekeeping
               fence: fence,
               actor_user: actor,
               request_id: SecureRandom.uuid,
-              mode: "rehearsal_dry_run",
-              rehearsal_only: true,
+              mode: "readiness_check",
+              rehearsal_only: false,
               disburses_money: false,
               native_effective_on: effective_on,
               fence_generation: db_clearance.fence_generation,
@@ -525,7 +545,12 @@ module Timekeeping
               clearance_digest: db_clearance.clearance_digest
             )
 
-            external_native_refusal = Timekeeping::PeriodOwnershipFence.external_block(pay_period: native_draft)
+            prior_calendar_refusal_code = begin
+              Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: native_draft)
+              nil
+            rescue Timekeeping::PeriodOwnershipFence::PeriodOwnedByNative => e
+              e.code
+            end
             external_legacy_block = Timekeeping::PeriodOwnershipFence.external_block(pay_period: legacy_period)
             native_open_block = Timekeeping::PeriodOwnershipFence.native_block(
               company: company, work_dates: [ effective_on ], kind: :open
@@ -537,8 +562,8 @@ module Timekeeping
             phases["phase_c_activation_and_fence_proof"] = {
               "activated_state" => completed.fence.state,
               "activation_generation" => completed.fence.activation_generation,
-              "prior_calendar_refused_on_native_draft" => external_native_refusal.present?,
-              "prior_calendar_refusal_code" => external_native_refusal ? Timekeeping::PeriodOwnershipFence::NATIVE_OWNED_CODE : nil,
+              "prior_calendar_refused_on_native_draft" => prior_calendar_refusal_code.present?,
+              "prior_calendar_refusal_code" => prior_calendar_refusal_code,
               "delayed_legacy_receipt_path_open" => external_legacy_block.nil?,
               "native_clock_open_on_effective_date" => native_open_block.nil?,
               "native_clock_blocked_on_legacy_date" => native_legacy_block&.code == Timekeeping::PeriodOwnershipFence::BLOCKED_CODE
@@ -575,6 +600,71 @@ module Timekeeping
         end
 
         { phases: phases, cleared_evaluation: cleared_evaluation }
+      end
+
+      def verify_phase_a_switch_stopped!(company:, actor:, fence:, effective_on:)
+        result = { code: nil, step: nil }
+        ApplicationRecord.transaction(requires_new: true) do
+          transitions = Timekeeping::PeriodOwnershipFence::Transitions.new(
+            company: company,
+            authorize: ->(_locked) { actor },
+            now: @now
+          )
+          begin
+            if fence.nil? || fence.state == "legacy_only"
+              result[:step] = "begin_activation"
+              transitions.begin_activation(
+                request_id: SecureRandom.uuid,
+                native_effective_on: effective_on.iso8601,
+                expected_generation: fence&.activation_generation || 0,
+                reason: "Rehearsal Phase A: verify failed checks stop switch"
+              )
+            elsif fence.state == "activating_native"
+              result[:step] = "complete_activation"
+              transitions.complete_activation(
+                request_id: SecureRandom.uuid,
+                expected_generation: fence.activation_generation,
+                external_fence_verification: nil,
+                reason: "Rehearsal Phase A: verify failed checks stop switch"
+              )
+            elsif fence.state == "native_active"
+              result[:step] = "rollback_then_begin_activation"
+              rb_begun = transitions.begin_rollback(
+                request_id: SecureRandom.uuid,
+                expected_generation: fence.activation_generation,
+                reason: "Rehearsal Phase A: savepoint rollback to test activation gate"
+              )
+              rb_done = transitions.complete_rollback(
+                request_id: SecureRandom.uuid,
+                expected_generation: rb_begun.fence.activation_generation,
+                reason: "Rehearsal Phase A: savepoint complete rollback"
+              )
+              transitions.begin_activation(
+                request_id: SecureRandom.uuid,
+                native_effective_on: effective_on.iso8601,
+                expected_generation: rb_done.fence.activation_generation,
+                reason: "Rehearsal Phase A: verify failed checks stop switch"
+              )
+            elsif fence.state == "rolling_back_to_legacy"
+              result[:step] = "complete_rollback_then_begin_activation"
+              rb_done = transitions.complete_rollback(
+                request_id: SecureRandom.uuid,
+                expected_generation: fence.activation_generation,
+                reason: "Rehearsal Phase A: savepoint complete rollback"
+              )
+              transitions.begin_activation(
+                request_id: SecureRandom.uuid,
+                native_effective_on: effective_on.iso8601,
+                expected_generation: rb_done.fence.activation_generation,
+                reason: "Rehearsal Phase A: verify failed checks stop switch"
+              )
+            end
+          rescue Timekeeping::PeriodOwnershipFence::Error => e
+            result[:code] = e.code
+          end
+          raise ActiveRecord::Rollback
+        end
+        result
       end
 
       def create_drill_snapshot!(company:, actor:, effective_on:)

@@ -14,6 +14,8 @@ module Timekeeping
     #
     # Never mutates payroll, sends emails, or moves money.
     class ReadinessEvaluator
+      DEFAULT_LOOKBACK_DAYS = 90
+
       Evaluation = Data.define(
         :company_id, :native_effective_on, :fence_generation, :fence_state,
         :outcome, :blocking_count, :blocking_codes, :inventory_checksum,
@@ -28,21 +30,26 @@ module Timekeeping
         end
       end
 
-      def self.evaluate(company:, native_effective_on:, fence: :load, shadow_differences: [], now: Time.current)
+      def self.evaluate(company:, native_effective_on:, fence: :load, shadow_differences: [],
+                        lookback_days: DEFAULT_LOOKBACK_DAYS, now: Time.current)
         new(
           company: company,
           native_effective_on: native_effective_on,
           fence: fence,
           shadow_differences: shadow_differences,
+          lookback_days: lookback_days,
           now: now
         ).evaluate
       end
 
-      def initialize(company:, native_effective_on:, fence: :load, shadow_differences: [], now: Time.current)
+      def initialize(company:, native_effective_on:, fence: :load, shadow_differences: [],
+                     lookback_days: DEFAULT_LOOKBACK_DAYS, now: Time.current)
         @company = company
         @effective_on = native_effective_on
         @fence = fence == :load ? Timekeeping::PeriodOwnershipFence.fence_for(company) : fence
         @shadow_differences = Array(shadow_differences)
+        @lookback_days = parse_lookback_days(lookback_days)
+        @lookback_cutoff = @lookback_days ? (@effective_on - @lookback_days.days) : nil
         @now = now
         @today = @now.in_time_zone(PayrollBusinessClock::TIME_ZONE).to_date
       end
@@ -68,12 +75,19 @@ module Timekeeping
         checks = build_check_summary(sorted_items)
         invariants = build_invariants(sorted_items)
 
+        # Ad-hoc caller-supplied shadow_differences gate evaluation outcome when
+        # unexplained, while inventory_checksum hashes only the persisted DB
+        # inventory so an explained ad-hoc shadow check preserves checksum parity
+        # with PeriodOwnershipFence::Transitions#begin_activation/#complete_activation.
+        persisted_items = sorted_items.reject { |item| item[:ad_hoc_shadow] }
+        ad_hoc_shadow_items = sorted_items.select { |item| item[:ad_hoc_shadow] }
+
         canonical_inventory = {
           "contract_version" => CONTRACT_VERSION,
           "company_id" => @company.id,
           "native_effective_on" => @effective_on.iso8601,
           "boundary_spanning_period_ids" => @boundary_spanning_ids,
-          "items" => sorted_items.map { |item| canonical_item(item) }
+          "items" => persisted_items.map { |item| canonical_item(item) }
         }
         inventory_checksum = TimeTracking::CanonicalPayload.checksum(canonical_inventory)
         clearance = if outcome == "cleared"
@@ -91,10 +105,18 @@ module Timekeeping
           "blocking_codes" => blocking_codes,
           "rehearsal_only" => false,
           "disburses_money" => false,
+          "lookback_days" => @lookback_days,
+          "lookback_cutoff_on" => @lookback_cutoff&.iso8601,
+          "ad_hoc_shadow_count" => ad_hoc_shadow_items.size,
+          "ad_hoc_shadow_checksum" => (
+            if ad_hoc_shadow_items.any?
+              TimeTracking::CanonicalPayload.checksum("items" => ad_hoc_shadow_items.map { |item| canonical_item(item) })
+            end
+          ),
           "precreated_draft_count" => @precreated_drafts.size,
           "boundary_spanning_period_ids" => @boundary_spanning_ids,
           "invariants" => invariants
-        }
+        }.compact
 
         Evaluation.new(
           company_id: @company.id,
@@ -127,7 +149,9 @@ module Timekeeping
       end
 
       def evaluate_parallel_run_reviews
-        PayrollParallelRunReview.where(company_id: @company.id).order(:id).find_each do |review|
+        scope = PayrollParallelRunReview.joins(:pay_period).where(company_id: @company.id)
+        scope = scope.where("pay_periods.end_date >= ?", @lookback_cutoff) if @lookback_cutoff
+        scope.order(:id).find_each do |review|
           diff_gross = (review.cornerstone_gross_pay.to_d - review.source_gross_pay.to_d).round(2)
           diff_net = (review.cornerstone_net_pay.to_d - review.source_net_pay.to_d).round(2)
           diff_taxes = (review.cornerstone_taxes.to_d - review.source_taxes.to_d).round(2)
@@ -166,7 +190,9 @@ module Timekeeping
       end
 
       def evaluate_unverified_snapshots
-        ExternalWorkforceSnapshot.where(company_id: @company.id).where.not(status: "verified").order(:id).find_each do |snap|
+        scope = ExternalWorkforceSnapshot.where(company_id: @company.id).where.not(status: "verified")
+        scope = scope.where("created_at >= ?", @lookback_cutoff.beginning_of_day) if @lookback_cutoff
+        scope.order(:id).find_each do |snap|
           add_item(
             check_code: "unexplained_difference",
             item_key: "unverified_snapshot:#{snap.id}",
@@ -188,9 +214,14 @@ module Timekeeping
       end
 
       def evaluate_statement_record_discrepancies
-        ExternalWorkforceStatementRecord.where(company_id: @company.id)
+        ExternalWorkforceStatementRecord.includes(:pay_period, :external_workforce_snapshot)
+          .where(company_id: @company.id)
           .where("checksum_status = 'mismatch' OR reconciliation_status <> 'reconciled' OR disposition IN ('pending_review', 'checksum_mismatch')")
           .order(:id).find_each do |record|
+            if @lookback_cutoff
+              anchor_date = record.pay_period&.end_date || record.work_period_end || record.created_at.to_date
+              next if anchor_date < @lookback_cutoff
+            end
             add_item(
               check_code: "unexplained_difference",
               item_key: "statement_record:#{record.id}",
@@ -281,7 +312,10 @@ module Timekeeping
       end
 
       def evaluate_classification_reconciliations
-        TimeTrackingClassificationReconciliation.where(company_id: @company.id, status: "pending").order(:id).find_each do |rec|
+        scope = TimeTrackingClassificationReconciliation.joins(:pay_period)
+          .where(company_id: @company.id, status: "pending")
+        scope = scope.where("pay_periods.end_date >= ?", @lookback_cutoff) if @lookback_cutoff
+        scope.order(:id).find_each do |rec|
           checksum = canonical_checksum("classification_reconciliation", rec.id, rec.gross_wage_difference.to_s("F"))
           add_item(
             check_code: "unexplained_difference",
@@ -342,8 +376,10 @@ module Timekeeping
             details: {
               "hours_diff" => hours_diff.to_s("F"),
               "amount_cents_diff" => amount_cents_diff,
-              "explained" => explained
-            }
+              "explained" => explained,
+              "ad_hoc_shadow" => true
+            },
+            ad_hoc_shadow: true
           )
         end
       end
@@ -707,9 +743,24 @@ module Timekeeping
       end
 
       def verify_pre_boundary_legacy_completion_path
+        fence = effective_enforcing_fence
+        native_block = Timekeeping::PeriodOwnershipFence.external_block_for_fence(
+          fence: fence,
+          pay_period: native_probe_period
+        )
+        native_fenced = native_block.present?
+
         legacy_pay_periods.each do |period|
-          ownership = hypothetical_ownership(period)
-          legacy_open = ownership == :legacy
+          ownership = Timekeeping::PeriodOwnershipFence.ownership_for(
+            company: @company,
+            period: period,
+            fence: fence
+          )
+          legacy_block = Timekeeping::PeriodOwnershipFence.external_block_for_fence(
+            fence: fence,
+            pay_period: period
+          )
+          legacy_open = ownership == :legacy && legacy_block.nil? && native_fenced
           checksum = canonical_checksum("pre_boundary_path", period.id, period.start_date.iso8601, period.end_date.iso8601, @effective_on.iso8601)
           add_item(
             check_code: "delayed_receipt",
@@ -730,7 +781,10 @@ module Timekeeping
               "start_date" => period.start_date.iso8601,
               "end_date" => period.end_date.iso8601,
               "ownership" => ownership.to_s,
-              "reopens_native_periods" => false
+              "fence_external_write_allowed" => legacy_block.nil?,
+              "native_period_fenced" => native_fenced,
+              "native_period_refusal_code" => native_fenced ? Timekeeping::PeriodOwnershipFence::NATIVE_OWNED_CODE : nil,
+              "reopens_native_periods" => !native_fenced
             }
           )
         end
@@ -766,7 +820,11 @@ module Timekeeping
           )
         end
 
-        @precreated_drafts = PayPeriod.where(company_id: @company.id, status: "draft", correction_status: nil)
+        # Inventory every non-voided native pay period (start_date >= native_effective_on),
+        # including draft, calculated, approved, and correction runs, so an external import
+        # attached to a calculated/approved native run cannot slip past the readiness gate.
+        @precreated_drafts = PayPeriod.where(company_id: @company.id)
+          .where("correction_status IS DISTINCT FROM 'voided'")
           .where("start_date >= ?", @effective_on)
           .order(:start_date, :id).to_a
 
@@ -774,23 +832,36 @@ module Timekeeping
 
         imports_by_period = TimeTrackingImport.where(company_id: @company.id, pay_period_id: @precreated_drafts.map(&:id))
           .where(status: %w[previewed applied]).group_by(&:pay_period_id)
+        fence = effective_enforcing_fence
 
         @precreated_drafts.each do |draft|
           external_imports = imports_by_period[draft.id] || []
           native_auth = NativeTimePayAuthorization.covering(@company.id, draft.start_date, draft.end_date)
-          ownership = hypothetical_ownership(draft)
+          ownership = Timekeeping::PeriodOwnershipFence.ownership_for(company: @company, period: draft, fence: fence)
+          refusal = Timekeeping::PeriodOwnershipFence.external_block_for_fence(fence: fence, pay_period: draft)
+          external_claim_refused = refusal.present?
+          external_claim_refused_code = external_claim_refused ? Timekeeping::PeriodOwnershipFence::NATIVE_OWNED_CODE : nil
           has_external_claim = external_imports.any?
-          checksum = canonical_checksum("precreated_draft", draft.id, draft.start_date.iso8601, draft.end_date.iso8601, has_external_claim)
+          blocking = has_external_claim || !external_claim_refused
+          checksum = canonical_checksum("precreated_draft", draft.id, draft.status, draft.start_date.iso8601, draft.end_date.iso8601, has_external_claim, external_claim_refused)
+
+          disposition = if has_external_claim
+            "precreated_draft_has_external_import"
+          elsif !external_claim_refused
+            "native_period_not_fenced"
+          else
+            "pinned_to_native_timekeeping"
+          end
 
           add_item(
             check_code: "precreated_draft",
             item_key: "precreated_draft:#{draft.id}",
             source_record_type: "PayPeriod",
             source_record_id: draft.id.to_s,
-            status: has_external_claim ? "blocking" : "pinned",
-            blocking: has_external_claim,
-            blocking_code: has_external_claim ? "precreated_draft" : nil,
-            disposition: has_external_claim ? "precreated_draft_has_external_import" : "pinned_to_native_timekeeping",
+            status: blocking ? "blocking" : "pinned",
+            blocking: blocking,
+            blocking_code: blocking ? "precreated_draft" : nil,
+            disposition: disposition,
             owner_user_id: nil,
             owner_label: "Native Payroll timekeeping",
             deadline_on: draft.pay_date,
@@ -801,8 +872,11 @@ module Timekeeping
               "start_date" => draft.start_date.iso8601,
               "end_date" => draft.end_date.iso8601,
               "pay_date" => draft.pay_date.iso8601,
+              "period_status" => draft.status,
+              "correction_status" => draft.correction_status,
               "ownership" => ownership.to_s,
-              "external_claim_refused_code" => Timekeeping::PeriodOwnershipFence::NATIVE_OWNED_CODE,
+              "external_claim_refused" => external_claim_refused,
+              "external_claim_refused_code" => external_claim_refused_code,
               "external_import_ids" => external_imports.map(&:id),
               "native_time_pay_authorized" => native_auth.present?
             }
@@ -838,24 +912,30 @@ module Timekeeping
           )
         end
 
+        fence = effective_enforcing_fence
         AirePayrollCalendarPeriod.includes(:pay_period, :publications)
           .where(company_id: @company.id).order(:id).find_each do |cal|
             period = cal.pay_period
             next if period.end_date < @effective_on
 
-            ownership = hypothetical_ownership(period)
+            ownership = Timekeeping::PeriodOwnershipFence.ownership_for(company: @company, period: period, fence: fence)
+            refusal = Timekeeping::PeriodOwnershipFence.external_block_for_fence(fence: fence, pay_period: period)
+            external_claim_refused = refusal.present?
+            external_claim_refused_code = external_claim_refused ? Timekeeping::PeriodOwnershipFence::NATIVE_OWNED_CODE : nil
             latest_pub = cal.latest_publication
             undelivered = cal.undelivered_publication
             pending_delivery = undelivered.present? && !undelivered.supersedable?(@now) && !(@fence&.enforcing?)
             spanning = ownership == :boundary_overlap
-            blocking = spanning || pending_delivery
+            blocking = spanning || pending_delivery || !external_claim_refused
             cutoff = cutoff_by_period[period.id]
-            checksum = latest_pub&.payload_checksum || canonical_checksum("published_calendar", cal.id, period.id, ownership.to_s)
+            checksum = latest_pub&.payload_checksum || canonical_checksum("published_calendar", cal.id, period.id, ownership.to_s, external_claim_refused)
 
             disposition = if spanning
               "published_calendar_spans_boundary"
             elsif pending_delivery
               "published_calendar_pending_delivery"
+            elsif !external_claim_refused
+              "published_calendar_not_fenced"
             else
               "fenced_cannot_claim_native_period"
             end
@@ -880,7 +960,8 @@ module Timekeeping
                 "start_date" => period.start_date.iso8601,
                 "end_date" => period.end_date.iso8601,
                 "ownership" => ownership.to_s,
-                "external_claim_refused_code" => Timekeeping::PeriodOwnershipFence::NATIVE_OWNED_CODE,
+                "external_claim_refused" => external_claim_refused,
+                "external_claim_refused_code" => external_claim_refused_code,
                 "latest_schedule_version" => latest_pub&.schedule_version,
                 "latest_delivery_status" => latest_pub&.delivery_status,
                 "carried_cutoff_present" => cutoff.present?,
@@ -899,10 +980,16 @@ module Timekeeping
       end
 
       def evaluate_routed_forward_obligations
-        obligations = ExternalWorkforcePayrollObligation.includes(:pay_period, :target_pay_period, :external_workforce_snapshot)
+        # Include settled obligations alongside open/pending ones when checking
+        # duplicate paying paths so an already-settled legacy obligation plus a
+        # routed-forward native obligation for the same work is caught as a
+        # double-pay risk. Exclude only non-paying statuses (not_payable/superseded).
+        paying_obligations = ExternalWorkforcePayrollObligation.includes(:pay_period, :target_pay_period, :external_workforce_snapshot)
           .where(company_id: @company.id)
-          .where.not(obligation_status: ExternalWorkforcePayrollObligation::CLOSED_STATUSES)
+          .where.not(obligation_status: %w[not_payable superseded])
           .order(:id).to_a
+
+        obligations = paying_obligations.reject { |ob| ob.obligation_status.in?(ExternalWorkforcePayrollObligation::CLOSED_STATUSES) }
 
         obligations.each do |obligation|
           routed = obligation.obligation_status == "routed_to_next_period" ||
@@ -921,7 +1008,7 @@ module Timekeeping
           deadline_ok = deadline.present? && target_ok && target.pay_date <= deadline
           owner_ok = owner_id.present? || owner_lbl.present?
 
-          path_count = count_paying_paths_for_obligation(obligation, obligations, target_ok)
+          path_count = count_paying_paths_for_obligation(obligation, paying_obligations, target_ok)
           paying_path = if path_count > 1
             "conflict_multiple_paths"
           elsif path_count == 0
@@ -981,17 +1068,33 @@ module Timekeeping
           target = disp.effective_target_pay_period
           next unless target.present? && target.start_date >= @effective_on
 
+          target_ok = target.company_id == @company.id && target.correction_status != "voided" && target.start_date >= @effective_on
           deadline = disp.deliver_by
-          deadline_ok = !disp.overdue?(@today) && target.pay_date <= deadline
+          deadline_ok = target_ok && !disp.overdue?(@today) && target.pay_date <= deadline
           owner_ok = disp.approved_by_id.present?
           evidence_ok = disp.observed_source_digest.to_s.match?(TimekeepingHandoffRehearsal::SHA256_FORMAT)
-          duplicate_count = dispositions.count do |other|
-            !other.delivered? && other.payroll_source_seal_id == disp.payroll_source_seal_id &&
-              other.base_source_digest == disp.base_source_digest
+          duplicate_count = if !target_ok
+            0
+          elsif disp.payroll_source_seal_id.present?
+            dispositions.count do |other|
+              other.payroll_source_seal_id.present? &&
+                other.payroll_source_seal_id == disp.payroll_source_seal_id &&
+                other.base_source_digest == disp.base_source_digest
+            end
+          else
+            1
           end
-          path_count = duplicate_count > 1 ? duplicate_count : 1
+          path_count = if !target_ok
+            0
+          elsif duplicate_count > 1
+            duplicate_count
+          else
+            1
+          end
           paying_path = if path_count > 1
             "conflict_multiple_paths"
+          elsif path_count == 0
+            "none"
           elsif disp.paying_path == "corrective_paycheck"
             "native_corrective_paycheck"
           else
@@ -999,9 +1102,11 @@ module Timekeeping
           end
 
           failures = []
+          failures << "missing_or_invalid_target_period" unless target_ok
           failures << "evidence_checksum_unverified" unless evidence_ok
           failures << "misses_guam_wage_deadline" unless deadline_ok
           failures << "missing_owner" unless owner_ok
+          failures << "no_paying_path" if path_count == 0
           failures << "multiple_paying_paths" if path_count > 1
           blocking = failures.any?
 
@@ -1039,18 +1144,41 @@ module Timekeeping
           .order(:id).find_each do |alloc|
             next unless alloc.pay_period.start_date >= @effective_on
 
+            target_ok = alloc.pay_period.company_id == @company.id && alloc.pay_period.correction_status != "voided"
             deadline = alloc.original_work_date + GUAM_WAGE_DEADLINE_DAYS.days
-            deadline_ok = alloc.pay_period.pay_date <= deadline
+            deadline_ok = target_ok && alloc.pay_period.pay_date <= deadline
             owner_ok = alloc.created_by_id.present?
             checksum = canonical_checksum("routed_manual_allocation", alloc.id, alloc.commit_command_id, alloc.original_work_date.iso8601)
-            legacy_dup = TimeTrackingManualAllocation.joins(:pay_period)
-              .where(company_id: @company.id, employee_id: alloc.employee_id, source_time_entry_id: alloc.source_time_entry_id)
-              .where.not(id: alloc.id, status: "voided")
-              .exists?
-            path_count = legacy_dup ? 2 : 1
+            legacy_dup = if alloc.source_time_entry_id.present?
+              TimeTrackingManualAllocation.joins(:pay_period)
+                .where(company_id: @company.id, employee_id: alloc.employee_id, source_time_entry_id: alloc.source_time_entry_id)
+                .where.not(id: alloc.id)
+                .where.not(status: "voided")
+                .where("pay_periods.end_date < ?", @effective_on)
+                .where("pay_periods.correction_status IS DISTINCT FROM 'voided'")
+                .exists?
+            else
+              false
+            end
+            path_count = if !target_ok
+              0
+            elsif legacy_dup
+              2
+            else
+              1
+            end
+            paying_path = if path_count > 1
+              "conflict_multiple_paths"
+            elsif path_count == 0
+              "none"
+            else
+              "native_next_regular"
+            end
             failures = []
+            failures << "missing_or_invalid_target_period" unless target_ok
             failures << "misses_guam_wage_deadline" unless deadline_ok
             failures << "missing_owner" unless owner_ok
+            failures << "no_paying_path" if path_count == 0
             failures << "multiple_paying_paths" if path_count > 1
             blocking = failures.any?
 
@@ -1066,7 +1194,7 @@ module Timekeeping
               owner_user_id: alloc.created_by_id,
               owner_label: user_label(alloc.created_by_id),
               deadline_on: deadline,
-              paying_path: path_count > 1 ? "conflict_multiple_paths" : "native_next_regular",
+              paying_path: paying_path,
               paying_path_count: path_count,
               evidence_checksum: checksum,
               details: {
@@ -1081,18 +1209,52 @@ module Timekeeping
       end
 
       # ── Helpers ───────────────────────────────────────────────────────────
-      def legacy_pay_periods
-        @legacy_pay_periods ||= PayPeriod.where(company_id: @company.id)
+      def parse_lookback_days(raw)
+        return nil if raw.nil?
+
+        days = Integer(raw.to_s, 10)
+        raise ArgumentError, "lookback_days must be positive" unless days.positive?
+
+        days
+      end
+
+      def effective_enforcing_fence
+        @effective_enforcing_fence ||= if @fence&.enforcing? && @fence.native_effective_on == @effective_on
+          @fence
+        else
+          TimekeepingPeriodOwnershipFence.new(
+            company_id: @company.id,
+            native_effective_on: @effective_on,
+            state: "native_active",
+            activation_generation: (@fence&.activation_generation || 0) + 1
+          )
+        end
+      end
+
+      def native_probe_period
+        @native_probe_period ||= PayPeriod.where(company_id: @company.id)
           .where("correction_status IS DISTINCT FROM 'voided'")
-          .where("end_date < ?", @effective_on)
-          .order(:start_date, :id).to_a
+          .where("start_date >= ?", @effective_on)
+          .order(:start_date, :id).first ||
+          PayPeriod.new(company_id: @company.id, start_date: @effective_on, end_date: @effective_on + 1.day)
+      end
+
+      def legacy_pay_periods
+        @legacy_pay_periods ||= begin
+          scope = PayPeriod.where(company_id: @company.id)
+            .where("correction_status IS DISTINCT FROM 'voided'")
+            .where("end_date < ?", @effective_on)
+          scope = scope.where("end_date >= ?", @lookback_cutoff) if @lookback_cutoff
+          scope.order(:start_date, :id).to_a
+        end
       end
 
       def hypothetical_ownership(period)
-        return :legacy if period.end_date < @effective_on
-        return :native if period.start_date >= @effective_on
-
-        :boundary_overlap
+        Timekeeping::PeriodOwnershipFence.ownership_for(
+          company: @company,
+          period: period,
+          fence: effective_enforcing_fence
+        )
       end
 
       def delayed_receipt_obligation?(obligation)
@@ -1110,11 +1272,13 @@ module Timekeeping
         false
       end
 
+      # Statutory Guam 7-day wage deadline (22 GCA § 3201) ALWAYS caps the
+      # obligation deadline: an operator-supplied action_due_on can tighten
+      # the deadline, never relax it past statutory_deadline.
       def obligation_deadline(obligation)
-        return obligation.action_due_on if obligation.action_due_on.present?
-
         anchor = obligation.work_period_end || obligation.original_work_date || obligation.pay_period&.end_date
-        anchor ? anchor + GUAM_WAGE_DEADLINE_DAYS.days : @effective_on
+        statutory_deadline = anchor ? anchor + GUAM_WAGE_DEADLINE_DAYS.days : nil
+        [ statutory_deadline, obligation.action_due_on ].compact.min || @effective_on
       end
 
       def obligation_owner_id(obligation)
@@ -1131,28 +1295,45 @@ module Timekeeping
         user_label(obligation_owner_id(obligation))
       end
 
-      def count_paying_paths_for_obligation(obligation, all_obligations, target_ok)
+      def count_paying_paths_for_obligation(obligation, paying_obligations, target_ok)
         return 0 unless target_ok && obligation.destination_kind.in?(%w[regular supplemental])
 
         paths = 1
-        # Check for a duplicate open obligation covering the same worker & work date.
-        if obligation.employee_id.present? && obligation.original_work_date.present?
-          duplicate_obligations = all_obligations.count do |other|
-            other.id != obligation.id &&
-              other.employee_id == obligation.employee_id &&
-              other.original_work_date == obligation.original_work_date &&
-              other.obligation_kind == obligation.obligation_kind
-          end
-          paths += duplicate_obligations
+        duplicate_obligations = paying_obligations.count do |other|
+          next false if other.id == obligation.id
 
-          # Check if a legacy manual allocation ALSO pays the same employee & work date in a legacy period.
-          legacy_allocation_exists = TimeTrackingManualAllocation.joins(:pay_period)
+          same_worker_and_date = obligation.employee_id.present? && obligation.original_work_date.present? &&
+            other.employee_id == obligation.employee_id &&
+            other.original_work_date == obligation.original_work_date &&
+            other.obligation_kind == obligation.obligation_kind
+
+          same_source_ref = (obligation.raw_source_id.present? && other.raw_source_id == obligation.raw_source_id) ||
+            (obligation.source_record_id.present? && other.source_record_id == obligation.source_record_id)
+
+          same_worker_and_date || same_source_ref
+        end
+        paths += duplicate_obligations
+
+        # Check if a non-voided legacy manual allocation ALSO pays the same work
+        # (by employee + original_work_date, or by source reference when date/employee is absent).
+        legacy_allocation_exists = if obligation.employee_id.present? && obligation.original_work_date.present?
+          TimeTrackingManualAllocation.joins(:pay_period)
             .where(company_id: @company.id, employee_id: obligation.employee_id, original_work_date: obligation.original_work_date)
             .where.not(status: "voided")
             .where("pay_periods.end_date < ?", @effective_on)
+            .where("pay_periods.correction_status IS DISTINCT FROM 'voided'")
             .exists?
-          paths += 1 if legacy_allocation_exists
+        elsif obligation.raw_source_id.present?
+          TimeTrackingManualAllocation.joins(:pay_period)
+            .where(company_id: @company.id, source_time_entry_id: obligation.raw_source_id)
+            .where.not(status: "voided")
+            .where("pay_periods.end_date < ?", @effective_on)
+            .where("pay_periods.correction_status IS DISTINCT FROM 'voided'")
+            .exists?
+        else
+          false
         end
+        paths += 1 if legacy_allocation_exists
         paths
       end
 
@@ -1193,6 +1374,8 @@ module Timekeeping
           "blocking" => item[:blocking],
           "blocking_code" => item[:blocking_code],
           "disposition" => item[:disposition],
+          "owner_user_id" => item[:owner_user_id],
+          "owner_label" => item[:owner_label],
           "deadline_on" => item[:deadline_on]&.iso8601,
           "paying_path" => item[:paying_path],
           "paying_path_count" => item[:paying_path_count],
@@ -1218,12 +1401,17 @@ module Timekeeping
         routed = sorted_items.select { |item| item[:check_code] == "legacy_item_routed_forward" }
         calendars = sorted_items.select { |item| item[:check_code] == "published_calendar" }
         drafts = sorted_items.select { |item| item[:check_code] == "precreated_draft" }
+        published_cals = calendars.select { |item| item[:item_key].start_with?("published_calendar:") }
+        pinned_drafts = drafts.select { |item| item[:item_key].start_with?("precreated_draft:") }
         pre_boundary = sorted_items.select { |item| item[:item_key].start_with?("pre_boundary_path:") }
 
         {
           "disburses_money" => false,
           "boundary_spanning_periods_clear" => @boundary_spanning_ids.empty?,
-          "prior_calendar_cannot_claim_native_time" => calendars.none? { |item| item[:blocking] } && drafts.none? { |item| item[:blocking] },
+          "prior_calendar_cannot_claim_native_time" => calendars.none? { |item| item[:blocking] } &&
+            drafts.none? { |item| item[:blocking] } &&
+            published_cals.all? { |item| item.dig(:details, "external_claim_refused_code") == Timekeeping::PeriodOwnershipFence::NATIVE_OWNED_CODE } &&
+            pinned_drafts.all? { |item| item.dig(:details, "external_claim_refused_code") == Timekeeping::PeriodOwnershipFence::NATIVE_OWNED_CODE },
           "pre_boundary_legacy_completion_open" => pre_boundary.none? { |item| item[:blocking] },
           "all_routed_items_single_timely_path" => routed.all? { |item| !item[:blocking] && item[:paying_path_count] == 1 },
           "all_routed_items_preserve_evidence_and_deadline" => routed.all? { |item| !item[:blocking] && item[:evidence_checksum].present? && item[:deadline_on].present? }

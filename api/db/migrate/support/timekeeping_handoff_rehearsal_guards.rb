@@ -39,8 +39,15 @@ module TimekeepingHandoffRehearsalGuards
       CREATE OR REPLACE FUNCTION guard_timekeeping_handoff_rehearsal_demo_only() RETURNS trigger
       LANGUAGE plpgsql AS $$
       BEGIN
-        IF NOT EXISTS (SELECT 1 FROM companies WHERE id = NEW.company_id AND demo = true) THEN
-          RAISE EXCEPTION 'Clock handoff rehearsals are available only for demo companies during Phase 3'
+        IF NOT EXISTS (
+          SELECT 1 FROM companies
+          WHERE id = NEW.company_id
+            AND demo = true
+            AND payroll_environment = 'live'
+            AND test_workspace_purpose IS NULL
+            AND migration_source_company_id IS NULL
+        ) THEN
+          RAISE EXCEPTION 'Clock handoff rehearsals are available only for non-practice demo companies during Phase 3'
             USING ERRCODE = 'check_violation';
         END IF;
         RETURN NEW;

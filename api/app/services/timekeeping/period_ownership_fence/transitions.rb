@@ -62,13 +62,14 @@ module Timekeeping
           # undelivered payments, delayed legacy receipts, or invalid
           # routed-forward obligations MUST stop the switch before any fence
           # row is created or advanced.
-          enforce_handoff_readiness!(
+          readiness_error = handoff_readiness_error(
             company: ctx.company,
             effective_on: effective_on,
             fence: fence,
             clearance_digest: clearance_digest,
             allowed_generations: [ ctx.generation ]
           )
+          raise readiness_error if readiness_error
 
           attributes = {
             native_effective_on: effective_on, state: "activating_native",
@@ -261,13 +262,14 @@ module Timekeeping
             status: :conflict, details: { native_in_flight: inventory.slice("open_shifts") })
         end
 
-        enforce_handoff_readiness!(
+        readiness_error = handoff_readiness_error(
           company: company,
           effective_on: fence.native_effective_on,
           fence: fence,
           clearance_digest: clearance_digest,
           allowed_generations: [ fence.activation_generation, [ fence.activation_generation - 1, 0 ].max ].uniq
         )
+        return readiness_error if readiness_error
 
         # A company without an external source has nothing to fence on that side.
         return local_proof(fence) unless source
@@ -277,7 +279,7 @@ module Timekeeping
         e
       end
 
-      def enforce_handoff_readiness!(company:, effective_on:, fence:, clearance_digest:, allowed_generations:)
+      def handoff_readiness_error(company:, effective_on:, fence:, clearance_digest:, allowed_generations:)
         evaluation = Timekeeping::HandoffRehearsal::ReadinessEvaluator.evaluate(
           company: company,
           native_effective_on: effective_on,
@@ -285,7 +287,7 @@ module Timekeeping
           now: @now
         )
         if evaluation.blocked?
-          raise Error.new(
+          return Error.new(
             "handoff_readiness_blocked",
             "Resolve blocking handoff readiness checks (#{evaluation.blocking_codes.join(', ')}) before activating native timekeeping.",
             status: :conflict,
@@ -297,20 +299,21 @@ module Timekeeping
           )
         end
 
-        return if clearance_digest.blank?
+        return nil if clearance_digest.blank?
 
         digest = clearance_digest.to_s.strip.downcase
         matching = TimekeepingHandoffRehearsal.where(
           company_id: company.id,
           native_effective_on: effective_on,
+          mode: "readiness_check",
           outcome: "cleared",
           clearance_digest: digest,
           fence_generation: allowed_generations
         ).order(id: :desc).first
 
-        return if matching && ActiveSupport::SecurityUtils.secure_compare(matching.inventory_checksum, evaluation.inventory_checksum)
+        return nil if matching && ActiveSupport::SecurityUtils.secure_compare(matching.inventory_checksum, evaluation.inventory_checksum)
 
-        raise Error.new(
+        Error.new(
           "stale_handoff_clearance",
           "The rehearsal clearance no longer matches the current handoff inventory. Re-run readiness evaluation before activating.",
           status: :conflict,

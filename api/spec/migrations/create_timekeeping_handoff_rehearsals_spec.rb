@@ -79,9 +79,31 @@ RSpec.describe CreateTimekeepingHandoffRehearsals do
   end
 
   describe "database guards" do
-    it "refuses rehearsal rows for non-demo companies at the database level" do
+    it "refuses rehearsal rows for non-demo companies and practice copies at the database level" do
       expect { create_rehearsal!(company: live_company) }
         .to raise_error(ActiveRecord::StatementInvalid, /demo companies during Phase 3/)
+
+      practice_copy = create(
+        :company,
+        organization: live_company.organization,
+        name: "Practice Copy Co",
+        payroll_environment: "migration_rehearsal",
+        demo: false,
+        test_workspace_purpose: "sandbox",
+        migration_source_company: live_company,
+        migration_rehearsal_status: "ready"
+      )
+      expect(practice_copy).to be_practice_copy
+      expect { create_rehearsal!(company: practice_copy) }
+        .to raise_error(ActiveRecord::StatementInvalid, /non-practice demo companies during Phase 3/)
+
+      fn_def = ApplicationRecord.connection.select_value(
+        "SELECT pg_get_functiondef('guard_timekeeping_handoff_rehearsal_demo_only()'::regprocedure)"
+      )
+      expect(fn_def).to include("demo = true")
+      expect(fn_def).to include("payroll_environment = 'live'")
+      expect(fn_def).to include("test_workspace_purpose IS NULL")
+      expect(fn_def).to include("migration_source_company_id IS NULL")
     end
 
     it "enforces disburses_money = false and outcome/clearance check constraints" do

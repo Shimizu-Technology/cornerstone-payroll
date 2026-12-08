@@ -142,6 +142,12 @@ module Timekeeping
     # period, late legacy receipts, corrections and payment attestations.
     def external_block(pay_period:, lock: "FOR SHARE")
       fence = fence_for(pay_period.company_id, lock: lock)
+      external_block_for_fence(fence: fence, pay_period: pay_period)
+    end
+
+    # Pure evaluation of external-write fencing against an explicit fence
+    # instance (loaded or candidate target fence for readiness evaluation).
+    def external_block_for_fence(fence:, pay_period:)
       return unless fence&.enforcing?
       return if ownership_for(company: pay_period.company_id, period: pay_period, fence: fence) == :legacy
 
