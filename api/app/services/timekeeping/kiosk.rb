@@ -1318,6 +1318,8 @@ module Timekeeping
 
         occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee)))
         calendar = resolve_calendar(locked_company.id, occurred_at)
+        Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: calendar[:work_date], to: calendar[:work_date],
+          error_class: ConflictError)
 
         overlapping = subject.shifts.where(company_id: locked_company.id)
           .overlapping_raw_or_effective_interval(occurred_at, nil)
@@ -1338,6 +1340,29 @@ module Timekeeping
             action_key: key,
             fingerprint: fingerprint
           )
+        end
+
+        # The kiosk follows the company's scheduled clocking rules once either
+        # is set (p3.02): the early window and, when required, a scheduled
+        # shift. Without them it clocks in as before.
+        rules = Timekeeping::ClockRules.for(locked_company)
+        if rules.scheduled_rules_on?
+          attendance = Timekeeping::Attendance.evaluate_clock_in(company: locked_company, clock_subject: subject, at: occurred_at, rules: rules)
+          if attendance.refused?
+            next record_rejected_outcome!(
+              action_type: "clock_in",
+              code: attendance.code,
+              message: attendance.message,
+              details: attendance.details,
+              company: locked_company,
+              subject: subject,
+              employee: employee,
+              device: device,
+              session: session,
+              action_key: key,
+              fingerprint: fingerprint
+            )
+          end
         end
 
         shift = TimekeepingShift.create!(
@@ -1427,6 +1452,11 @@ module Timekeeping
           .lock("FOR UPDATE")
           .first
         occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee)))
+        if shift
+          Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: shift.clock_in_work_date,
+            to: [ shift.clock_in_work_date, PayrollBusinessClock.date_for(occurred_at) ].max, error_class: ConflictError)
+        end
+
         reject = lambda do |code, message, details = nil|
           record_rejected_outcome!(
             action_type: "clock_out",
@@ -3321,6 +3351,18 @@ module Timekeeping
         )
       else
         shift.work_choice_record
+      end
+
+      if action_type == "clock_out"
+        shift.association(:punches).reset
+        Timekeeping::AutoApproval.evaluate_and_approve!(
+          company: company,
+          activation: activation,
+          subject: subject,
+          shift: shift,
+          occurred_at: occurred_at,
+          capture_channel: "kiosk"
+        )
       end
 
       punches = existing_punches ? existing_punches + [ punch ] : shift.punches.order(:occurred_at, :id).to_a

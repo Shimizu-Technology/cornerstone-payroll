@@ -61,6 +61,9 @@ class StaffRolePolicy
     manage_organization_modules: %w[super_admin org_admin],
     # Organization-level Tax staff shared login feature gate (#866).
     manage_tax_staff_shared_login: %w[super_admin org_admin],
+    # External workforce history snapshots and worker identity decisions
+    # (p3.12): firm admins only, never managers, accountants or supervisors.
+    manage_external_workforce_history: %w[super_admin org_admin admin],
     manage_platform: %w[super_admin]
   }.freeze
 
@@ -99,10 +102,12 @@ class StaffRolePolicy
     manage_employee_app_switch: "Only organization admins can change the employee app switch",
     manage_organization_modules: "Only organization admins can manage organization module switches",
     manage_tax_staff_shared_login: "Only organization admins can change Tax staff shared login settings",
+    manage_external_workforce_history: "Firm admin access required for external workforce history",
     manage_platform: "Super admin access required"
   }.freeze
 
   CONTROLLER_CAPABILITIES = {
+    "api/v1/admin/external_workforce_history" => :manage_external_workforce_history,
     "api/v1/admin/overrides_report" => :manage_client_administration,
     "api/v1/admin/payroll_entry_resolutions" => :payroll_operations,
     "api/v1/admin/payroll_standing_changes" => :manage_client_configuration,
@@ -141,9 +146,19 @@ class StaffRolePolicy
     "api/v1/admin/timekeeping_kiosk_pins" => :manage_client_administration,
     "api/v1/admin/timekeeping_reviews" => :manage_client_configuration,
     "api/v1/admin/timekeeping_roles_access" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_location_rules" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_practice_choices" => :manage_client_administration,
+    # Explicit firm authorization for time-only contributors (p2.01).
+    "api/v1/admin/timekeeping_time_only_grants" => :manage_organization,
+    "api/v1/admin/timekeeping_work_details" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_clock_rules" => :manage_client_configuration,
     "api/v1/admin/timekeeping_native_hours_previews" => :manage_client_configuration,
     "api/v1/admin/timekeeping_activity_history" => :manage_client_configuration,
     "api/v1/admin/timekeeping_workforce_exports" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_schedule_boards" => :manage_client_administration,
+    "api/v1/admin/timekeeping_team_views" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_leave_requests" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_period_locks" => :manage_client_configuration,
     "api/v1/admin/employee_tax_forms" => :manage_client_administration,
     "api/v1/admin/payroll_submission_periods" => :payroll_operations,
     "api/v1/admin/record_activities" => :view_record_activity,

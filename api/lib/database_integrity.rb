@@ -9,11 +9,20 @@ require_relative "../db/migrate/support/payroll_bridge_overlap_evidence_guards"
 require_relative "../db/migrate/support/timekeeping_phone_clock_guards"
 require_relative "../db/migrate/support/timekeeping_breaks_and_recovery_guards"
 require_relative "../db/migrate/support/timekeeping_assignment_guards"
+require_relative "../db/migrate/support/timekeeping_practice_choice_guards"
 require_relative "../db/migrate/support/timekeeping_kiosk_guards"
 require_relative "../db/migrate/support/timekeeping_policy_settings_guards"
 require_relative "../db/migrate/support/timekeeping_shift_review_guards"
+require_relative "../db/migrate/support/timekeeping_time_only_guards"
+require_relative "../db/migrate/support/timekeeping_work_line_guards"
+require_relative "../db/migrate/support/timekeeping_schedule_board_guards"
+require_relative "../db/migrate/support/timekeeping_leave_request_guards"
+require_relative "../db/migrate/support/timekeeping_period_lock_guards"
+require_relative "../db/migrate/support/timekeeping_clock_rule_guards"
+require_relative "../db/migrate/support/timekeeping_review_batch_guards"
 require_relative "../db/migrate/support/audit_log_append_only_guards"
 require_relative "../db/migrate/support/company_organization_move_guard"
+require_relative "../db/migrate/support/external_workforce_history_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -101,8 +110,17 @@ module DatabaseIntegrity
         include_delivery: true, include_leaving_reports: true) +
       TimekeepingPolicySettingsGuards.schema_sql +
       TimekeepingShiftReviewGuards.schema_sql +
+      TimekeepingPracticeChoiceGuards.schema_sql +
+      TimekeepingTimeOnlyGuards.schema_sql +
+      TimekeepingWorkLineGuards.schema_sql +
+      TimekeepingScheduleBoardGuards.schema_sql +
+      TimekeepingLeaveRequestGuards.schema_sql +
+      TimekeepingPeriodLockGuards.schema_sql +
+      TimekeepingClockRuleGuards.schema_sql +
+      TimekeepingReviewBatchGuards.schema_sql +
       AuditLogAppendOnlyGuards.schema_sql(schema) +
-      CompanyOrganizationMoveGuard.schema_sql(schema)
+      CompanyOrganizationMoveGuard.schema_sql(schema) +
+      ExternalWorkforceHistoryGuards.schema_sql
   end
 
   def self.normalize_trigger(definition, namespace)

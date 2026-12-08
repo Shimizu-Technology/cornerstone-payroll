@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 class TimekeepingShiftReviewDecision < ApplicationRecord
-  REVIEW_STATUSES = %w[approved denied needs_correction].freeze
+  MANUAL_REVIEW_STATUSES = %w[approved denied needs_correction].freeze
+  REVIEW_STATUSES = %w[approved denied needs_correction pending].freeze
+  DECISION_SOURCES = %w[manual bulk_batch batch_undo auto_approval].freeze
   OVERTIME_AUTHORIZATION_STATUSES = %w[not_applicable pending approved denied_unauthorized].freeze
   DIGEST_PATTERN = /\A[0-9a-f]{64}\z/
 
@@ -11,9 +13,10 @@ class TimekeepingShiftReviewDecision < ApplicationRecord
   belongs_to :shift, class_name: "TimekeepingShift"
   belongs_to :module_switch, class_name: "CompanyModuleSwitch"
   belongs_to :review_group, class_name: "TimekeepingReviewGroup"
-  belongs_to :actor_user, class_name: "User"
+  belongs_to :actor_user, class_name: "User", optional: true
   belongs_to :supersedes_decision, class_name: "TimekeepingShiftReviewDecision", optional: true
   belongs_to :shift_correction, class_name: "TimekeepingShiftCorrection", optional: true
+  belongs_to :review_batch, class_name: "TimekeepingReviewBatch", optional: true
 
   scope :chronological, -> { order(decision_number: :asc, id: :asc) }
   scope :latest_first, -> { order(decision_number: :desc, id: :desc) }
@@ -23,20 +26,53 @@ class TimekeepingShiftReviewDecision < ApplicationRecord
   validates :decision_number, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
   validates :target_source_revision, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
   validates :review_status, inclusion: { in: REVIEW_STATUSES }
+  validates :decision_source, inclusion: { in: DECISION_SOURCES }
   validates :overtime_authorization_status, inclusion: { in: OVERTIME_AUTHORIZATION_STATUSES }
   validates :compensable_worked_seconds, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
   validates :reason, :action_key, :request_fingerprint, :decided_at, presence: true
   validates :reason, length: { maximum: 1000 }
   validates :action_key, length: { maximum: 128 }
   validates :request_fingerprint, format: { with: DIGEST_PATTERN }
+  validate :source_and_actor_consistent
   validate :lineage_consistent
   validate :source_revision_consistent
   validate :tenant_relations_match
+
+  def auto_approval?
+    decision_source == "auto_approval"
+  end
+
+  def batch_undo?
+    decision_source == "batch_undo"
+  end
+
+  def bulk_batch?
+    decision_source == "bulk_batch"
+  end
 
   private
 
   def assign_employee_from_subject
     self.employee_id ||= clock_subject&.employee_id
+  end
+
+  def source_and_actor_consistent
+    if auto_approval?
+      errors.add(:actor_user, "must be blank for system auto-approval") if actor_user_id.present?
+      errors.add(:review_status, "must be approved for auto-approval") unless review_status == "approved"
+    elsif actor_user_id.blank?
+      errors.add(:actor_user, "must be present for reviewer decisions")
+    end
+
+    if %w[bulk_batch batch_undo].include?(decision_source)
+      errors.add(:review_batch, "must reference a review batch") if review_batch_id.blank?
+    elsif review_batch_id.present?
+      errors.add(:review_batch, "must be blank unless created by a review batch")
+    end
+
+    if review_status == "pending" && !batch_undo?
+      errors.add(:review_status, "pending can only be recorded by a batch undo")
+    end
   end
 
   def lineage_consistent
@@ -74,6 +110,9 @@ class TimekeepingShiftReviewDecision < ApplicationRecord
     end
     if review_group && company_id && review_group.company_id != company_id
       errors.add(:review_group, "must belong to the same company")
+    end
+    if review_batch && company_id && review_batch.company_id != company_id
+      errors.add(:review_batch, "must belong to the same company")
     end
     if shift_correction && (shift_correction.company_id != company_id || shift_correction.shift_id != shift_id)
       errors.add(:shift_correction, "must belong to the same company and shift")

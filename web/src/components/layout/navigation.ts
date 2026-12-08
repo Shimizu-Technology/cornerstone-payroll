@@ -3,12 +3,15 @@
 // CommandPalette.tsx.
 import {
   Activity,
+  AlarmClockCheck,
   ArchiveRestore,
   Bell,
   Building,
   Building2,
   CalendarCheck,
   CalendarDays,
+  CalendarOff,
+  CalendarRange,
   ClipboardCheck,
   ClipboardList,
   FileBarChart2,
@@ -23,6 +26,7 @@ import {
   ListPlus,
   Mail,
   MailCheck,
+  MapPin,
   MessagesSquare,
   Package,
   PieChart,
@@ -38,6 +42,7 @@ import {
   ToggleRight,
   UserCog,
   Users,
+  UsersRound,
   WalletCards,
   Wrench,
   type LucideIcon,
@@ -143,6 +148,8 @@ export interface NavigationEntry {
   icon: LucideIcon;
   keywords: string[];
   count?: (ctx: NavigationContext) => number | undefined;
+  /** A short second line that tells two similar names apart. */
+  hint?: string;
   /** For entries that open one tab of a page (?tab=): whether the page's current tab is this entry's. */
   matchesTab?: (tab: string | null) => boolean;
   /** Whether child paths under this entry's path inherit its scope in the phone header. */
@@ -662,8 +669,24 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     href: (ctx) =>
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-assignments` : '/timekeeping-assignments',
     visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
+    hint: 'Sites and work categories for hourly staff',
     icon: CalendarDays,
     keywords: ['timekeeping', 'schedules', 'assignments', 'work choices'],
+  },
+  {
+    id: 'timekeeping-practice-choices',
+    label: 'Client & task choices',
+    description: "Manage the practice's clients, categories and tasks for time entry.",
+    group: 'settings',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId
+        ? `/companies/${ctx.activeCompanyId}/timekeeping-practice-choices`
+        : '/timekeeping-practice-choices',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
+    hint: 'The practice’s clients, categories and tasks',
+    icon: ListPlus,
+    keywords: ['timekeeping', 'clients', 'categories', 'tasks', 'practice', 'choices'],
   },
   {
     id: 'timekeeping-kiosks',
@@ -690,6 +713,19 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     keywords: ['timekeeping', 'shift review', 'corrections', 'punches'],
   },
   {
+    id: 'timekeeping-workforce-history',
+    label: 'Workforce history',
+    description: 'Review imported external workforce history snapshots and worker identity mappings.',
+    group: 'settings',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/workforce-history` : '/workforce-history',
+    visible: (ctx) =>
+      permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.hasCapability('manage_external_workforce_history'),
+    icon: ArchiveRestore,
+    keywords: ['workforce', 'history', 'snapshot', 'import', 'identity mapping', 'timekeeping'],
+  },
+  {
     id: 'timekeeping-roles-access',
     label: 'Roles & access',
     description: 'Manage timekeeping supervisor roles and access.',
@@ -700,6 +736,82 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
     icon: ShieldCheck,
     keywords: ['timekeeping', 'roles', 'access', 'supervisors'],
+  },
+  {
+    id: 'timekeeping-work-details',
+    label: 'Work details & Unassigned',
+    description: 'Review required client, category and task details on logged time.',
+    group: 'settings',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-work-details` : '/timekeeping-work-details',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    hint: 'Required client, category and task',
+    icon: ListChecks,
+    keywords: ['timekeeping', 'work details', 'unassigned', 'client', 'category', 'task'],
+  },
+  {
+    id: 'timekeeping-schedule',
+    label: 'Weekly schedule',
+    description: 'Build the weekly team schedule and reusable shift presets.',
+    group: 'settings',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-schedule` : '/timekeeping-schedule',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
+    icon: CalendarRange,
+    keywords: ['timekeeping', 'schedule', 'weekly', 'presets', 'shifts'],
+  },
+  {
+    id: 'timekeeping-clock-rules',
+    label: 'Clock rules & hours alerts',
+    description: 'Set the early clock-in window, required schedule and hours alerts.',
+    group: 'settings',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-clock-rules` : '/timekeeping-clock-rules',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    hint: 'Early window, required schedule, hours alerts',
+    icon: AlarmClockCheck,
+    keywords: ['timekeeping', 'clock rules', 'hours alerts', 'early window', 'schedule required'],
+  },
+  {
+    id: 'timekeeping-team',
+    label: "Who's working & team activity",
+    description: "See who is working now and recent team clock activity.",
+    group: 'settings',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-team` : '/timekeeping-team',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    icon: UsersRound,
+    keywords: ['timekeeping', 'team', 'whos working', 'activity', 'attendance'],
+  },
+  {
+    id: 'timekeeping-leave',
+    label: 'Leave requests',
+    description: 'Review and decide worker leave requests.',
+    group: 'settings',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-leave` : '/timekeeping-leave',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    icon: CalendarOff,
+    keywords: ['timekeeping', 'leave', 'time off', 'requests'],
+  },
+  {
+    id: 'timekeeping-location-rules',
+    label: 'Site location rules',
+    description: 'Configure site location rules and geofence pins for phone clock-ins.',
+    group: 'settings',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId
+        ? `/companies/${ctx.activeCompanyId}/timekeeping-location-rules`
+        : '/timekeeping-location-rules',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    icon: MapPin,
+    keywords: ['timekeeping', 'location', 'location rules', 'site location rules', 'geofence', 'pins', 'phone'],
   },
   {
     id: 'timekeeping-workforce-exports',

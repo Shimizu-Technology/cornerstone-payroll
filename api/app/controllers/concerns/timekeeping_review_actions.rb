@@ -7,16 +7,19 @@
 module TimekeepingReviewActions
   extend ActiveSupport::Concern
 
+  include RecentVerification
+
   included do
     rescue_from ModuleSwitch::Off, with: :render_module_switched_off
     rescue_from Timekeeping::ShiftReview::Error, with: :render_review_error
     rescue_from Timekeeping::PhoneClock::Error, with: :render_clock_error
 
+    prepend_before_action :set_no_store_cache_headers
     before_action :require_module_enabled!
+    before_action :forbid_impersonated_writes!, except: %i[index show_shift batches]
   end
 
   def index
-    response.headers["Cache-Control"] = "private, no-store"
     render json: review_service.workspace_payload(
       company: current_company,
       actor: current_user,
@@ -25,12 +28,51 @@ module TimekeepingReviewActions
   end
 
   def show_shift
-    response.headers["Cache-Control"] = "private, no-store"
     render json: review_service.shift_detail_payload(
       company: current_company,
       actor: current_user,
       shift_id: params[:shift_id]
     )
+  end
+
+  def bulk_decisions
+    return render_view_as_forbidden if Current.view_as_grant.present?
+
+    skip_default_audit_log!
+    input = request.request_parameters
+    result = review_service.bulk_decide!(
+      company: current_company,
+      actor: current_user,
+      action_key: extract_action_key!,
+      review_status: input["review_status"],
+      reason: input["reason"],
+      items: input["items"]
+    )
+    response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+    render json: result.payload, status: result.status_code
+  end
+
+  def batches
+    render json: review_service.list_batches(
+      company: current_company,
+      actor: current_user
+    )
+  end
+
+  def undo_batch
+    return render_view_as_forbidden if Current.view_as_grant.present?
+
+    skip_default_audit_log!
+    input = request.request_parameters
+    result = review_service.undo_batch!(
+      company: current_company,
+      actor: current_user,
+      batch_id: params[:batch_id],
+      action_key: extract_action_key!,
+      reason: input["reason"]
+    )
+    response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+    render json: result.payload, status: result.status_code
   end
 
   def create_decision
@@ -48,7 +90,8 @@ module TimekeepingReviewActions
       reason: input["reason"],
       expected_correction_revision: input["expected_correction_revision"],
       expected_decision_number: input["expected_decision_number"],
-      expected_revision_token: input["expected_revision_token"]
+      expected_revision_token: input["expected_revision_token"],
+      locked_period_override: input["locked_period_override"]
     )
     response.headers["X-Idempotent-Replay"] = "true" if result.replayed
     render json: result.payload, status: result.status_code
@@ -72,7 +115,8 @@ module TimekeepingReviewActions
       reason: input["reason"],
       expected_correction_revision: input["expected_correction_revision"],
       expected_decision_number: input["expected_decision_number"],
-      expected_revision_token: input["expected_revision_token"]
+      expected_revision_token: input["expected_revision_token"],
+      locked_period_override: input["locked_period_override"]
     )
     response.headers["X-Idempotent-Replay"] = "true" if result.replayed
     render json: result.payload, status: result.status_code
@@ -84,6 +128,10 @@ module TimekeepingReviewActions
     @review_service ||= Timekeeping::ShiftReview.new
   end
 
+  def set_no_store_cache_headers
+    response.headers["Cache-Control"] = "private, no-store"
+  end
+
   def require_module_enabled!
     return if ModuleSwitch.on?(current_company, Timekeeping::ShiftReview::SWITCH_KEY)
 
@@ -91,7 +139,7 @@ module TimekeepingReviewActions
   end
 
   def index_filters
-    params.permit(:review_group_id, :employee_id, :status, :exceptions_only, :work_date_from, :work_date_to, :cursor)
+    params.permit(:review_group_id, :employee_id, :status, :exceptions_only, :flag, :sort, :work_date_from, :work_date_to, :cursor)
   end
 
   def extract_action_key!
@@ -109,6 +157,16 @@ module TimekeepingReviewActions
     end
 
     body_value.presence || header_value
+  end
+
+  # View As keeps its own refusal; a Clerk "Sign in as" (an "act" claim)
+  # session is read-only here, like locking and unlocking periods.
+  def forbid_impersonated_writes!
+    return unless impersonated_session?
+    return render_view_as_forbidden if Current.view_as_grant.present?
+
+    render json: { code: "impersonation_forbidden", error: "Exit Sign in as before reviewing or correcting time." },
+      status: :forbidden
   end
 
   def render_view_as_forbidden

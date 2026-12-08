@@ -27,6 +27,8 @@ require Rails.root.join("db/migrate/20261205212100_extend_timekeeping_clock_for_
 require Rails.root.join("db/migrate/20261205213000_create_timekeeping_shift_review_tables")
 require Rails.root.join("db/migrate/20261207040000_add_payroll_firm_ops_module_switch_key")
 require Rails.root.join("db/migrate/20261207040050_validate_payroll_firm_ops_module_switch_key")
+require Rails.root.join("db/migrate/20261207030500_create_timekeeping_practice_choices")
+require Rails.root.join("db/migrate/20261207050000_create_timekeeping_schedule_board")
 require Rails.root.join("db/migrate/20261207100000_create_timekeeping_kiosk_lock_events")
 require Rails.root.join("db/migrate/20261207110000_create_timekeeping_kiosk_settings")
 require Rails.root.join("db/migrate/20261207110100_add_pin_lookup_digest_to_kiosk_credentials")
@@ -43,12 +45,20 @@ require Rails.root.join("db/migrate/20261207140000_create_timekeeping_kiosk_acti
 require Rails.root.join("db/migrate/20261207140100_index_kiosk_intent_references")
 require Rails.root.join("db/migrate/20261207140200_link_kiosk_intents_to_clock_actions")
 require Rails.root.join("db/migrate/20261207140300_create_timekeeping_kiosk_leaving_reports")
+require Rails.root.join("db/migrate/20261208000000_add_site_location_rules")
+require Rails.root.join("db/migrate/20261208000100_add_location_blocked_recovery_source")
+require Rails.root.join("db/migrate/20261208050000_create_timekeeping_leave_requests")
+require Rails.root.join("db/migrate/20261207160000_create_timekeeping_work_lines")
+require Rails.root.join("db/migrate/20261207210000_create_timekeeping_period_locks_and_auto_closures")
+require Rails.root.join("db/migrate/20261208060000_create_timekeeping_clock_rules_and_category_switches")
+require Rails.root.join("db/migrate/20261208070000_add_timekeeping_auto_approval_and_review_batches")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
   # their keys reference the kiosk sessions, so they roll back before them.
   def later_kiosk_migrations
     [
+      AddLocationBlockedRecoverySource.new, AddSiteLocationRules.new,
       CreateTimekeepingKioskLeavingReports.new, LinkKioskIntentsToClockActions.new,
       KioskPlainIndexMigration.wrap(IndexKioskIntentReferences.new), CreateTimekeepingKioskActionIntents.new,
       AddRenewalRemindersToKioskDevices.new, AllowKioskSessionExtension.new,
@@ -87,9 +97,23 @@ RSpec.describe CreateCompanyModuleSwitches do
         limit_worked_seconds = LimitTimekeepingShiftWorkedSeconds.new
         assignments_tables = CreateTimekeepingAssignmentsTables.new
         shift_review_tables = CreateTimekeepingShiftReviewTables.new
+        practice_choices = CreateTimekeepingPracticeChoices.new
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        auto_approval_batches = AddTimekeepingAutoApprovalAndReviewBatches.new
+        auto_approval_batches.suppress_messages { auto_approval_batches.down }
+        clock_rules = CreateTimekeepingClockRulesAndCategorySwitches.new
+        clock_rules.suppress_messages { clock_rules.down }
+        period_locks = CreateTimekeepingPeriodLocksAndAutoClosures.new
+        period_locks.suppress_messages { period_locks.down }
+        work_lines = CreateTimekeepingWorkLines.new
+        work_lines.suppress_messages { work_lines.down }
+        schedule_board = CreateTimekeepingScheduleBoard.new
+        leave_requests = CreateTimekeepingLeaveRequests.new
+        leave_requests.suppress_messages { leave_requests.down }
         later_kiosk = later_kiosk_migrations
         later_kiosk.each { |migration| migration.suppress_messages { migration.down } }
+        schedule_board.suppress_messages { schedule_board.down }
+        practice_choices.suppress_messages { practice_choices.down }
         shift_review_tables.suppress_messages { shift_review_tables.down }
         kiosk_tables = CreateTimekeepingKioskTables.new
         kiosk_clock_evidence = ExtendTimekeepingClockForKiosk.new
@@ -180,9 +204,16 @@ RSpec.describe CreateCompanyModuleSwitches do
         kiosk_pin_lookup.suppress_messages { kiosk_pin_lookup.up }
         kiosk_pin_lookup_index.suppress_messages { kiosk_pin_lookup_index.up }
         shift_review_tables.suppress_messages { shift_review_tables.up }
+        practice_choices.suppress_messages { practice_choices.up }
+        schedule_board.suppress_messages { schedule_board.up }
         firm_ops_key.suppress_messages { firm_ops_key.up }
         validate_firm_ops_key.suppress_messages { validate_firm_ops_key.up }
         later_kiosk.reverse_each { |migration| migration.suppress_messages { migration.up } }
+        leave_requests.suppress_messages { leave_requests.up }
+        work_lines.suppress_messages { work_lines.up }
+        period_locks.suppress_messages { period_locks.up }
+        clock_rules.suppress_messages { clock_rules.up }
+        auto_approval_batches.suppress_messages { auto_approval_batches.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
@@ -197,6 +228,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         TimekeepingKioskDevice.reset_column_information
         TimekeepingBreak.reset_column_information
         TimekeepingShiftException.reset_column_information
+        TimekeepingSite.reset_column_information
       end
     end
   end
@@ -214,7 +246,15 @@ RSpec.describe CreateCompanyModuleSwitches do
       tables = CreateTimekeepingPhoneClockTables::TABLES
       child_tables = CreateTimekeepingBreaksAndRecoveryTables::NEW_TABLES
       migration = CreateTimekeepingPhoneClockTables.new
-      dependent_migrations = later_kiosk_migrations + [
+      dependent_migrations = [
+        AddTimekeepingAutoApprovalAndReviewBatches.new,
+        CreateTimekeepingClockRulesAndCategorySwitches.new,
+        CreateTimekeepingPeriodLocksAndAutoClosures.new,
+        CreateTimekeepingWorkLines.new,
+        CreateTimekeepingLeaveRequests.new
+      ] + later_kiosk_migrations + [
+        CreateTimekeepingScheduleBoard.new,
+        CreateTimekeepingPracticeChoices.new,
         CreateTimekeepingShiftReviewTables.new,
         KioskPlainIndexMigration.wrap(IndexKioskCredentialsPinLookup.new),
         AddPinLookupDigestToKioskCredentials.new,
@@ -227,7 +267,12 @@ RSpec.describe CreateCompanyModuleSwitches do
       ]
       all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES +
         CreateTimekeepingKioskTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES +
-        [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s ]
+        [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s, AddSiteLocationRules::TABLE.to_s ] +
+        CreateTimekeepingPracticeChoices::TABLES + CreateTimekeepingScheduleBoard::TABLES +
+        CreateTimekeepingLeaveRequests::TABLES +
+        CreateTimekeepingPeriodLocksAndAutoClosures::TABLES + CreateTimekeepingWorkLines::TABLES +
+        CreateTimekeepingClockRulesAndCategorySwitches::TABLES +
+        AddTimekeepingAutoApprovalAndReviewBatches::TABLES
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")

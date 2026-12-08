@@ -5,6 +5,11 @@
 // the API sends, drops entries it can't use, and never throws, so a field the
 // API adds or renames later degrades to "hidden" instead of a broken screen.
 
+import { parseScheduleWindow, type ClockScheduleWindow } from './schedule-contracts';
+import {
+  parseClockRules, parseHoursAlerts, parseWorkCategory, type ClockHoursAlerts, type ClockRulesInfo, type ClockWorkCategory,
+} from './clock-rules-contracts';
+
 /** Money arrives as a decimal string ("1234.50"), as EmployeePayStatements::Presenter#money writes it. */
 export type Money = string;
 
@@ -907,7 +912,33 @@ export function isClockReviewException(type: ClockRecordedExceptionType): type i
   return (CLOCK_REVIEW_EXCEPTION_TYPES as readonly string[]).includes(type);
 }
 export type ClockRecoveryKind = 'outage_shift' | 'missed_clock_out';
-export type ClockRecoverySource = 'outage' | 'missed_punch' | 'device_offline';
+export type ClockRecoverySource = 'outage' | 'missed_punch' | 'device_offline' | 'location_blocked';
+
+/**
+ * Site location rules (p3.03): what the phone sends with a clock-in while the
+ * employer's rules are on. One reading at the punch, never tracked otherwise.
+ */
+export type ClockLocationReading =
+  | { status: 'captured'; latitude: number; longitude: number; accuracyMeters: number }
+  | { status: 'refused' }
+  | { status: 'unavailable'; reason: 'timeout' | 'position_unavailable' | 'unsupported' };
+
+/** Employee::ClockController#show location_rules; null while the rules are off. */
+export interface ClockLocationRules {
+  enforcement: 'flag' | 'require';
+  unavailableAction: 'block' | 'flag';
+  pinnedSiteIds: string[];
+  notice: string;
+}
+
+/** The stored result of one clock-in location check: never coordinates. */
+export interface ClockLocationCheck {
+  result: 'inside' | 'outside' | 'refused' | 'unavailable' | 'no_site_pin';
+  decision: 'allowed' | 'allowed_flagged' | 'blocked';
+  siteName: string | null;
+  distanceMeters: number | null;
+  radiusMeters: number | null;
+}
 export type ClockActionType =
   | 'clock_in'
   | 'clock_out'
@@ -924,6 +955,7 @@ export interface ClockPunch {
   workDate: string;
   workweekStartedOn: string;
   timezone: string;
+  locationCheck?: ClockLocationCheck | null;
 }
 
 export interface ClockBreak {
@@ -1079,6 +1111,44 @@ export interface ClockAvailableWorkChoices {
   allowedWorkCategories: ClockWorkCategoryOption[];
 }
 
+/** A client, category or task Cornerstone Tax maintains, offered for new time. */
+export interface ClockPracticeOption {
+  id: string;
+  name: string;
+  internal: boolean;
+}
+
+export interface ClockPracticeTaskOption {
+  id: string;
+  categoryId: string;
+  name: string;
+}
+
+export interface ClockPracticeChoices {
+  revision: string | null;
+  syncedAt: string | null;
+  stale: boolean;
+  clients: ClockPracticeOption[];
+  categories: ClockPracticeOption[];
+  tasks: ClockPracticeTaskOption[];
+}
+
+/** What a shift was recorded under. Names are the recorded ones; a status other than active means Tax has since archived or merged it. */
+export interface ClockPracticeChoice {
+  id: string;
+  clientId: string;
+  clientName: string;
+  clientStatus: string | null;
+  internal: boolean;
+  categoryId: string | null;
+  categoryName: string | null;
+  categoryStatus: string | null;
+  taskId: string | null;
+  taskName: string | null;
+  taskStatus: string | null;
+  workDate: string;
+}
+
 export interface ClockShift {
   id: string;
   status: ClockShiftStatus;
@@ -1096,6 +1166,7 @@ export interface ClockShift {
   breakTotals: ClockBreakTotals;
   activeBreak: ClockBreak | null;
   workChoice?: ClockWorkChoice | null;
+  practiceChoice?: ClockPracticeChoice | null;
   punches: ClockPunch[];
   breaks: ClockBreak[];
   exceptions: ClockShiftException[];
@@ -1112,6 +1183,15 @@ export interface PhoneClockState {
   activeShift: ClockShift | null;
   recentShifts: ClockShift[];
   workChoices?: ClockAvailableWorkChoices;
+  locationRules?: ClockLocationRules | null;
+  practiceChoices?: ClockPracticeChoices | null;
+  scheduleWindow?: ClockScheduleWindow | null;
+  /** The company's scheduled clocking rules (p3.02). */
+  clockRules?: ClockRulesInfo;
+  /** Today's and this workweek's hours against the company's alerts; null when none is set. */
+  hoursAlerts?: ClockHoursAlerts | null;
+  /** The open shift's current work category and its switches. */
+  workCategory?: ClockWorkCategory | null;
 }
 
 export interface PhoneClockActionResult {
@@ -1139,6 +1219,46 @@ function nonNegativeInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
 }
 
+export function parseClockLocationCheck(value: unknown): ClockLocationCheck | null {
+  const row = record(value);
+  const result = oneOf(row?.result, ['inside', 'outside', 'refused', 'unavailable', 'no_site_pin'] as const);
+  const decision = oneOf(row?.decision, ['allowed', 'allowed_flagged', 'blocked'] as const);
+  if (!row || !result || !decision) return null;
+  return {
+    result,
+    decision,
+    siteName: text(row.site_name),
+    distanceMeters: nonNegativeInt(row.distance_meters),
+    radiusMeters: nonNegativeInt(row.radius_meters),
+  };
+}
+
+export function parseClockLocationRules(value: unknown): ClockLocationRules | null {
+  const row = record(value);
+  const enforcement = oneOf(row?.enforcement, ['flag', 'require'] as const);
+  const unavailableAction = oneOf(row?.unavailable_action, ['block', 'flag'] as const);
+  if (!row || !enforcement || !unavailableAction) return null;
+  return {
+    enforcement,
+    unavailableAction,
+    pinnedSiteIds: list(row.pinned_site_ids, 'pinned_site_ids').flatMap((item) => id(item) ?? []),
+    notice: text(row.notice) ?? 'Your employer checks your location once, when you clock in.',
+  };
+}
+
+/** The request shape Employee::ClockController#clock_in reads as location. */
+export function locationBody(reading: ClockLocationReading): Record<string, unknown> {
+  if (reading.status === 'captured') {
+    return {
+      status: 'captured',
+      latitude: reading.latitude,
+      longitude: reading.longitude,
+      accuracy_meters: reading.accuracyMeters,
+    };
+  }
+  return reading.status === 'unavailable' ? { status: 'unavailable', reason: reading.reason } : { status: 'refused' };
+}
+
 export function parseClockPunch(value: unknown): ClockPunch | null {
   const row = record(value);
   const punchId = id(row?.id);
@@ -1156,6 +1276,7 @@ export function parseClockPunch(value: unknown): ClockPunch | null {
     workDate,
     workweekStartedOn,
     timezone,
+    locationCheck: parseClockLocationCheck(row.location_check),
   };
 }
 
@@ -1250,7 +1371,7 @@ export function parseClockRecovery(value: unknown): ClockRecoveryEvent | null {
   const row = record(value);
   const recoveryId = id(row?.id);
   const recoveryKind = oneOf(row?.recovery_kind, ['outage_shift', 'missed_clock_out'] as const);
-  const recoverySource = oneOf(row?.recovery_source, ['outage', 'missed_punch', 'device_offline'] as const);
+  const recoverySource = oneOf(row?.recovery_source, ['outage', 'missed_punch', 'device_offline', 'location_blocked'] as const);
   const reason = text(row?.reason);
   const occurredAt = isoInstant(row?.occurred_at);
   const workDate = isoDate(row?.work_date);
@@ -1366,6 +1487,63 @@ function parseClockWorkChoice(value: unknown): ClockWorkChoice | null {
   };
 }
 
+function parsePracticeOptions(value: unknown, withInternal = true): ClockPracticeOption[] {
+  return Array.isArray(value)
+    ? value.flatMap((item) => {
+      const entry = record(item);
+      const optionId = id(entry?.id);
+      const name = text(entry?.name);
+      return entry && optionId && name ? [{ id: optionId, name, internal: withInternal && entry.internal === true }] : [];
+    })
+    : [];
+}
+
+function parseClockPracticeChoices(value: unknown): ClockPracticeChoices | null {
+  const row = record(value);
+  if (!row) return null;
+  const catalog = record(row.catalog);
+  return {
+    revision: text(catalog?.revision),
+    syncedAt: text(catalog?.synced_at),
+    stale: catalog?.stale === true,
+    clients: parsePracticeOptions(row.clients),
+    categories: parsePracticeOptions(row.categories),
+    tasks: Array.isArray(row.tasks)
+      ? row.tasks.flatMap((item) => {
+        const entry = record(item);
+        const taskId = id(entry?.id);
+        const categoryId = id(entry?.category_id);
+        const name = text(entry?.name);
+        return entry && taskId && categoryId && name ? [{ id: taskId, categoryId, name }] : [];
+      })
+      : [],
+  };
+}
+
+function parseClockPracticeChoice(value: unknown): ClockPracticeChoice | null {
+  const row = record(value);
+  if (!row) return null;
+  const choiceId = id(row.id);
+  const clientId = id(row.client_id);
+  const clientName = text(row.client_name);
+  const workDate = isoDate(row.work_date);
+  if (!choiceId || !clientId || !clientName || !workDate) return null;
+  return {
+    id: choiceId,
+    clientId,
+    clientName,
+    clientStatus: text(row.client_status),
+    internal: row.internal === true,
+    categoryId: id(row.category_id),
+    categoryName: text(row.category_name),
+    categoryStatus: text(row.category_status),
+    taskId: id(row.task_id),
+    taskName: text(row.task_name),
+    taskStatus: text(row.task_status),
+    workDate,
+  };
+}
+
 function parseClockAvailableWorkChoices(value: unknown): ClockAvailableWorkChoices | undefined {
   const row = record(value);
   if (!row) return undefined;
@@ -1435,6 +1613,7 @@ export function parseClockShift(value: unknown): ClockShift | null {
     breakTotals: parseClockBreakTotals(row.break_totals, paidBreakSeconds, unpaidBreakSeconds),
     activeBreak: parseClockBreak(row.active_break) ?? breaks.find((item) => item.status === 'active') ?? null,
     workChoice: parseClockWorkChoice(row.work_choice),
+    practiceChoice: parseClockPracticeChoice(row.practice_choice),
     punches,
     breaks,
     exceptions,
@@ -1459,6 +1638,12 @@ export function parseClockState(data: unknown): PhoneClockState | null {
     activeShift: parseClockShift(body.active_shift),
     recentShifts: list(body.recent_shifts, 'recent_shifts').flatMap((item) => parseClockShift(item) ?? []),
     workChoices: parseClockAvailableWorkChoices(body.work_choices),
+    locationRules: parseClockLocationRules(body.location_rules),
+    practiceChoices: parseClockPracticeChoices(body.practice_choices),
+    scheduleWindow: parseScheduleWindow(body.schedule_window),
+    clockRules: parseClockRules(body.clock_rules),
+    hoursAlerts: parseHoursAlerts(body.hours_alerts),
+    workCategory: parseWorkCategory(body.work_category),
   };
 }
 

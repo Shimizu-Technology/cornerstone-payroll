@@ -1,16 +1,20 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router';
 import { KioskLockedBanner, KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
+import { LocationRulesSummary } from '@/components/timekeeping/LocationRulesSummary';
 import { RolesAccessGuidePanel } from '@/components/timekeeping/RolesAccessGuidePanel';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
 import TimekeepingActivityHistory from '@/pages/TimekeepingActivityHistory';
+import TimekeepingLeave from '@/pages/TimekeepingLeave';
 import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
 import TimekeepingWorkforceExports from '@/pages/TimekeepingWorkforceExports';
 import api from '@/services/api';
 import { supervisorActivityHistoryApi } from '@/services/timekeeping-activity-history';
 import { supervisorKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
+import { timekeepingLocationRulesApi, type LocationRules } from '@/services/timekeeping-location-rules';
+import { supervisorTimekeepingLeaveApi } from '@/services/timekeeping-leave';
 import {
   supervisorTimekeepingReviewsApi,
   timekeepingRolesAccessApi,
@@ -46,6 +50,33 @@ function SupervisorRolesAccess(): ReactElement {
   );
 }
 
+/** Read-only site location rules (p3.03), so a supervisor knows why a clock-in was refused. */
+function SupervisorLocationRules(): ReactElement {
+  const [rules, setRules] = useState<LocationRules | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    timekeepingLocationRulesApi.getForSupervisor().then(
+      (result) => { if (!cancelled) setRules(result); },
+      () => { if (!cancelled) setFailed(true); },
+    );
+    return () => { cancelled = true; };
+  }, []);
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold">Site location rules</h1>
+        <p className="text-sm text-muted-foreground">Where phone clock-ins count as on site. Your firm administrator changes these.</p>
+      </div>
+      {failed && <Alert tone="error">Site location rules did not load. Refresh the page to try again.</Alert>}
+      {!rules && !failed && <p role="status" className="text-sm text-neutral-600">Loading…</p>}
+      {rules && <LocationRulesSummary rules={rules} />}
+    </div>
+  );
+}
+
 function singleView(url: string | null | undefined): EmployeeViewLink[] {
   return url ? [{ company_id: 0, company_name: '', url }] : [];
 }
@@ -72,6 +103,7 @@ function SupervisorKioskPins(): ReactElement {
  * team hours exports and activity history (#883), time clock PIN help for
  * their review groups (#877), and the Roles & access
  * guide, nothing else. The API decides every company,
+ * team leave requests (#878),
  * review group and self-review question; this shell only chooses a company.
  */
 export default function SupervisorWorkspace(): ReactElement {
@@ -154,7 +186,9 @@ export default function SupervisorWorkspace(): ReactElement {
               <NavLink to="/supervisor/hours" className={navLinkClass}>Team hours</NavLink>
               <NavLink to="/supervisor/activity" className={navLinkClass}>Activity</NavLink>
               <NavLink to={KIOSK_PINS_PATH} className={navLinkClass}>Time clock PINs</NavLink>
+              <NavLink to="/supervisor/leave" className={navLinkClass}>Leave requests</NavLink>
               <NavLink to="/supervisor/roles-access" className={navLinkClass}>Roles &amp; access</NavLink>
+              <NavLink to="/supervisor/location-rules" className={navLinkClass}>Location rules</NavLink>
             </nav>
             {context.companies.length > 1 && (
               <label className="flex shrink-0 items-center gap-2 text-sm text-neutral-700">
@@ -196,7 +230,12 @@ export default function SupervisorWorkspace(): ReactElement {
               element={<TimekeepingActivityHistory key={companyId} audience="supervisor" historyApi={supervisorActivityHistoryApi} />}
             />
             <Route path={KIOSK_PINS_PATH} element={<SupervisorKioskPins key={companyId} />} />
+            <Route
+              path="/supervisor/leave"
+              element={<TimekeepingLeave key={companyId} audience="supervisor" leaveApi={supervisorTimekeepingLeaveApi} />}
+            />
             <Route path="/supervisor/roles-access" element={<SupervisorRolesAccess key={companyId} />} />
+            <Route path="/supervisor/location-rules" element={<SupervisorLocationRules key={companyId} />} />
             <Route path="*" element={<Navigate to="/supervisor" replace />} />
           </Routes>
         )}

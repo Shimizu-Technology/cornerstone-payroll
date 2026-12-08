@@ -41,6 +41,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   // Company-scoped time supervisor workspace (#874)
   { path: '/supervisor' },
   { path: '/supervisor/roles-access' },
+  { path: '/supervisor/location-rules' },
   { path: '/supervisor/hours' },
   { path: '/supervisor/activity' },
   { path: '/employees' },
@@ -71,11 +72,19 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
       { path: 'employee-app/status' },
       { path: 'employee-app/switch' },
       { path: 'timekeeping-assignments' },
+      { path: 'timekeeping-practice-choices' },
       { path: 'timekeeping-kiosks' },
       { path: 'timekeeping-review' },
       { path: 'timekeeping-roles-access' },
+      { path: 'timekeeping-location-rules' },
       { path: 'timekeeping-workforce-exports' },
       { path: 'timekeeping-activity-history' },
+      { path: 'timekeeping-schedule' },
+      { path: 'timekeeping-team' },
+      { path: 'timekeeping-leave' },
+      { path: 'timekeeping-work-details' },
+      { path: 'timekeeping-clock-rules' },
+      { path: 'workforce-history' },
       { path: 'messages' },
       { path: 'documents' },
       { path: 'change-requests' },
@@ -170,8 +179,10 @@ export const EMPLOYEE_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/help' },
   { path: '/go-paperless' },
   { path: '/clock' },
+  { path: '/clock/work' },
   { path: '/kiosk' },
   { path: '/schedule' },
+  { path: '/leave' },
 ];
 
 /**
