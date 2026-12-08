@@ -6,6 +6,7 @@ import { DemoBadge } from '@/components/ui/demo-badge';
 import { Sidebar } from './Sidebar';
 import { CommandPalette } from './CommandPalette';
 import { FinanceWriteNotice } from '@/components/finance/FinanceWriteNotice';
+import { MajorReleaseBanner } from '@/components/release-notes/MajorReleaseBanner';
 import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
@@ -17,6 +18,7 @@ import { supportToken } from '@/support/grant';
 
 const ORGANIZATION_WIDE_PATHS = [
   '/app/notifications',
+  '/app/whats-new',
   '/settings/activity',
   '/settings/clients',
   '/settings/organizations',
@@ -244,6 +246,7 @@ export function Layout() {
               <ViewOnlyNotice className="mx-auto max-w-screen-2xl" message="Your access is view-only. Ask a company manager or Cornerstone for changes." />
             </div>
           )}
+          <MajorReleaseBanner />
           <div
             className={`min-h-full transition-opacity duration-200 ease-out ${
               isSwitchingCompany ? 'opacity-55' : 'opacity-100'

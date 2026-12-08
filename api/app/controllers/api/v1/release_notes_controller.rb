@@ -1,0 +1,110 @@
+# frozen_string_literal: true
+
+module Api
+  module V1
+    # Signed-in "What's new" read API for firm staff and client portal users.
+    # Visibility filtering runs server-side against organization, audience,
+    # capabilities, platform entitlements, and module switches.
+    class ReleaseNotesController < ApplicationController
+      include CompanyRlsScoped
+
+      DEFAULT_PER_PAGE = 20
+      MAX_PER_PAGE = 50
+
+      before_action :require_release_notes_user!
+
+      # GET /api/v1/release_notes
+      def index
+        visibility = policy.visibility
+        regular = visibility.visible_regular_notes
+        earlier = visibility.visible_earlier_changes
+
+        page = parse_positive_int(params[:page], default: 1)
+        per_page = parse_positive_int(params[:per_page], default: DEFAULT_PER_PAGE).clamp(1, MAX_PER_PAGE)
+        total_count = regular.size
+        total_pages = total_count.zero? ? 1 : (total_count.to_f / per_page).ceil
+        offset = (page - 1) * per_page
+        page_items = regular.slice(offset, per_page) || []
+
+        render json: {
+          release_notes: page_items.map { |note| ReleaseNotes::Presenter.as_json(note, unread: visibility.note_unread?(note)) },
+          earlier_changes: earlier.map { |note| ReleaseNotes::Presenter.as_json(note, unread: false) },
+          pagination: {
+            page: page,
+            per_page: per_page,
+            total_count: total_count,
+            total_pages: total_pages,
+            has_more: page < total_pages
+          },
+          unread_count: visibility.unread_count,
+          last_seen_at: visibility.last_seen_at&.iso8601
+        }
+      end
+
+      # GET /api/v1/release_notes/unread_count
+      def unread_count
+        visibility = policy.visibility
+        count = visibility.unread_count
+
+        render json: {
+          unread_count: count,
+          has_unread: count.positive?,
+          major_note: ReleaseNotes::Presenter.major_banner_json(visibility.major_banner_note)
+        }
+      end
+
+      # POST /api/v1/release_notes/mark_read
+      def mark_read
+        visibility = policy.visibility
+
+        if params[:dismiss_major_note_id].present?
+          note_id = parse_positive_int(params[:dismiss_major_note_id], default: nil)
+          unless note_id && visibility.dismiss_major_note!(note_id)
+            return render json: { error: "Release note not found" }, status: :not_found
+          end
+        else
+          visibility.mark_all_read!
+        end
+
+        count = visibility.unread_count
+        render json: {
+          unread_count: count,
+          has_unread: count.positive?,
+          last_seen_at: visibility.last_seen_at&.iso8601,
+          major_note: ReleaseNotes::Presenter.major_banner_json(visibility.major_banner_note)
+        }
+      end
+
+      private
+
+      def policy
+        @policy ||= ReleaseNotePolicy.new(current_user, company: current_company)
+      end
+
+      def require_release_notes_user!
+        unless current_user
+          return render json: { error: "Not authenticated" }, status: :unauthorized
+        end
+
+        return if policy.can_view_feed?
+
+        render json: { error: "Release notes are not available for this account" }, status: :forbidden
+      end
+
+      def rls_system_reason
+        return unless current_user&.staff_member?
+
+        "Evaluate release note visibility across the staff member's accessible companies"
+      end
+
+      def parse_positive_int(raw, default:)
+        return default if raw.blank?
+
+        str = raw.to_s.strip
+        return default unless str.match?(/\A[1-9]\d*\z/)
+
+        str.to_i
+      end
+    end
+  end
+end

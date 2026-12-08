@@ -89,6 +89,12 @@ Rails.application.routes.draw do
       post "cable_ticket", to: "cable_tickets#create" if payroll_routes
       post "activity/heartbeat", to: "activity_heartbeats#create" if payroll_routes
       resource :notification_settings, only: [ :show, :update ] if payroll_routes
+      resources :release_notes, only: [ :index ], format: false do
+        collection do
+          get :unread_count
+          post :mark_read
+        end
+      end if payroll_routes
       get "companies", to: "companies#index" if payroll_routes
 
       resources :form_500s, only: [] do

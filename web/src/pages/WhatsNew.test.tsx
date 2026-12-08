@@ -1,0 +1,224 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WhatsNew } from './WhatsNew';
+import {
+  resolveReleaseNotePath,
+  type ReleaseNotesIndexResponse,
+  type ReleaseNotesMarkReadResponse,
+} from '@/services/release-notes-api';
+
+const listMock = vi.hoisted(() => vi.fn());
+const markReadMock = vi.hoisted(() => vi.fn());
+const authState = vi.hoisted(() => ({ role: 'admin', id: 10 }));
+const companyState = vi.hoisted(() => ({ activeCompanyId: 42 as number | null }));
+
+vi.mock('@/services/release-notes-api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/release-notes-api')>();
+  return {
+    ...actual,
+    releaseNotesApi: {
+      ...actual.releaseNotesApi,
+      list: listMock,
+      markRead: markReadMock,
+    },
+  };
+});
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: { id: authState.id, role: authState.role, name: 'Test User' } }),
+}));
+vi.mock('@/contexts/CompanyContext', () => ({
+  useCompany: () => ({
+    activeCompanyId: companyState.activeCompanyId,
+    activeCompany: { id: companyState.activeCompanyId, name: 'Harbor Foods' },
+  }),
+}));
+
+beforeEach(() => {
+  listMock.mockReset();
+  markReadMock.mockReset();
+  authState.role = 'admin';
+  authState.id = 10;
+  companyState.activeCompanyId = 42;
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe('WhatsNew page', () => {
+  it('shows the empty state when no notes have been published', async () => {
+    const empty: ReleaseNotesIndexResponse = {
+      release_notes: [],
+      earlier_changes: [],
+      pagination: { page: 1, per_page: 20, total_count: 0, total_pages: 1, has_more: false },
+      unread_count: 0,
+      last_seen_at: null,
+    };
+    listMock.mockResolvedValue(empty);
+
+    render(<MemoryRouter><WhatsNew /></MemoryRouter>);
+
+    expect(await screen.findByText('No updates yet.')).toBeTruthy();
+    expect(markReadMock).not.toHaveBeenCalled();
+  });
+
+  it('renders release notes with plain-language fields, Take me there button, Earlier changes, and marks read', async () => {
+    const payload: ReleaseNotesIndexResponse = {
+      release_notes: [
+        {
+          id: 201,
+          title: 'Faster remittance check-off',
+          what_changed: 'You can now mark a remittance as paid directly from the queue.',
+          why: 'Saves extra clicks when recording weekly tax deposits.',
+          where_label: 'Remittance Queue',
+          where_path: '/app/remittance-queue',
+          who_it_affects: 'Firm staff using Remittance queue',
+          audience: 'firm_staff',
+          category: 'new',
+          released_on: '2026-12-08',
+          published_at: '2026-12-08T03:00:00Z',
+          major: true,
+          unread: true,
+          screenshots: [],
+        },
+        {
+          id: 200,
+          title: 'Company policies moved to one screen',
+          what_changed: 'Policy versions and employee sign-offs now live on one page.',
+          why: 'Makes it easier to see who still needs to sign.',
+          where_label: 'Company Policies',
+          where_path: '/companies/:companyId/policies',
+          who_it_affects: 'Firm staff using Policies',
+          audience: 'firm_staff',
+          category: 'moved',
+          released_on: '2026-12-04',
+          published_at: '2026-12-04T03:00:00Z',
+          major: false,
+          unread: false,
+          screenshots: [],
+        },
+      ],
+      earlier_changes: [
+        {
+          id: 150,
+          title: 'November 2026 summary',
+          what_changed: 'Added clearer pay run previews and faster document uploads.',
+          why: 'Roundup of improvements shipped in November.',
+          where_label: null,
+          where_path: null,
+          who_it_affects: 'Firm staff',
+          audience: 'firm_staff',
+          category: 'summary',
+          released_on: '2026-11-30',
+          published_at: '2026-11-30T23:00:00Z',
+          major: false,
+          unread: false,
+          screenshots: [],
+        },
+      ],
+      pagination: { page: 1, per_page: 20, total_count: 2, total_pages: 1, has_more: false },
+      unread_count: 1,
+      last_seen_at: null,
+    };
+    const markReadResp: ReleaseNotesMarkReadResponse = {
+      unread_count: 0,
+      has_unread: false,
+      last_seen_at: '2026-12-08T04:00:00Z',
+      major_note: null,
+    };
+    listMock.mockResolvedValue(payload);
+    markReadMock.mockResolvedValue(markReadResp);
+
+    render(<MemoryRouter><WhatsNew /></MemoryRouter>);
+
+    expect(await screen.findByText('Faster remittance check-off')).toBeTruthy();
+    expect(screen.getByText('December 8, 2026')).toBeTruthy();
+    expect(screen.getByText('New')).toBeTruthy();
+    expect(screen.getByText('Moved')).toBeTruthy();
+    expect(screen.getByText('You can now mark a remittance as paid directly from the queue.')).toBeTruthy();
+    expect(screen.getByText('Saves extra clicks when recording weekly tax deposits.')).toBeTruthy();
+    expect(screen.getByText('Firm staff using Remittance queue')).toBeTruthy();
+
+    const firstLink = screen.getByRole('link', { name: 'Take me there: Remittance Queue' });
+    expect(firstLink.getAttribute('href')).toBe('/app/remittance-queue');
+
+    const scopedLink = screen.getByRole('link', { name: 'Take me there: Company Policies' });
+    expect(scopedLink.getAttribute('href')).toBe('/companies/42/policies');
+
+    expect(screen.getByRole('heading', { name: 'Earlier changes' })).toBeTruthy();
+    expect(screen.getByText('November 2026 summary')).toBeTruthy();
+
+    await waitFor(() => expect(markReadMock).toHaveBeenCalledWith({}, undefined));
+  });
+
+  it('loads the next page when Show older updates is clicked', async () => {
+    listMock
+      .mockResolvedValueOnce({
+        release_notes: [
+          {
+            id: 301,
+            title: 'Page one note',
+            what_changed: 'First page detail.',
+            why: 'Reason one.',
+            where_label: null,
+            where_path: null,
+            who_it_affects: 'Firm staff',
+            audience: 'firm_staff',
+            category: 'changed',
+            released_on: '2026-12-08',
+            published_at: '2026-12-08T03:00:00Z',
+            major: false,
+            unread: false,
+            screenshots: [],
+          },
+        ],
+        earlier_changes: [],
+        pagination: { page: 1, per_page: 1, total_count: 2, total_pages: 2, has_more: true },
+        unread_count: 0,
+        last_seen_at: '2026-12-08T03:00:00Z',
+      })
+      .mockResolvedValueOnce({
+        release_notes: [
+          {
+            id: 300,
+            title: 'Page two note',
+            what_changed: 'Second page detail.',
+            why: 'Reason two.',
+            where_label: null,
+            where_path: null,
+            who_it_affects: 'Firm staff',
+            audience: 'firm_staff',
+            category: 'fixed',
+            released_on: '2026-12-01',
+            published_at: '2026-12-01T03:00:00Z',
+            major: false,
+            unread: false,
+            screenshots: [],
+          },
+        ],
+        earlier_changes: [],
+        pagination: { page: 2, per_page: 1, total_count: 2, total_pages: 2, has_more: false },
+        unread_count: 0,
+        last_seen_at: '2026-12-08T03:00:00Z',
+      });
+
+    render(<MemoryRouter><WhatsNew /></MemoryRouter>);
+
+    expect(await screen.findByText('Page one note')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show older updates' }));
+    expect(await screen.findByText('Page two note')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Show older updates' })).toBeNull();
+  });
+
+  it('rejects external or protocol-relative paths in resolveReleaseNotePath', () => {
+    expect(resolveReleaseNotePath('/pay-periods', 42)).toBe('/pay-periods');
+    expect(resolveReleaseNotePath('/companies/:companyId/policies', 42)).toBe('/companies/42/policies');
+    expect(resolveReleaseNotePath('/companies/:companyId/policies', null)).toBeNull();
+    expect(resolveReleaseNotePath('https://evil.example', 42)).toBeNull();
+    expect(resolveReleaseNotePath('//evil.example/path', 42)).toBeNull();
+    expect(resolveReleaseNotePath('javascript:alert(1)', 42)).toBeNull();
+  });
+});

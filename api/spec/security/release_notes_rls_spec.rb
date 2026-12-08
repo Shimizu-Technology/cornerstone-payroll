@@ -1,0 +1,101 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe "Release notes RLS isolation", :rls, type: :model do
+  include EnforcedRlsHelpers
+
+  let(:connection) { ActiveRecord::Base.connection }
+  let!(:org_a) { create(:organization) }
+  let!(:org_b) { create(:organization) }
+  let!(:company_a1) { create(:company, organization: org_a) }
+  let!(:company_a2) { create(:company, organization: org_a) }
+  let!(:company_b) { create(:company, organization: org_b) }
+  let!(:admin_a) { create(:user, organization: org_a, company: company_a1, role: "admin") }
+  let!(:admin_b) { create(:user, organization: org_b, company: company_b, role: "admin") }
+
+  before do
+    allow(RlsContextGuard).to receive(:mode).and_return("raise")
+  end
+
+  it "dual-registers release_notes and release_note_reads in RLS_PROTECTED_TABLES and RLS_ORG_PROTECTED_TABLES" do
+    %w[release_notes release_note_reads].each do |table|
+      expect(RlsTables::RLS_PROTECTED_TABLES).to include(table)
+      expect(RlsTables::RLS_ORG_PROTECTED_TABLES).to include(table)
+      expect(RlsTables::RLS_PARENT_PROTECTED_TABLES).not_to have_key(table)
+      expect(RlsTables::RLS_EXEMPT_TABLES).not_to include(table)
+    end
+
+    TenantScope.as_system(reason: "Verify release notes RLS policies") do
+      RlsDatabase.install!(connection)
+      expect(RlsDatabase.policy_mismatches(connection, %w[release_notes release_note_reads])).to be_empty
+    end
+
+    %w[release_notes release_note_reads].each do |table|
+      policy = RlsDatabase.policy_definitions(connection, "public.#{table}")
+        .map { |row| row["qual"].to_s }
+        .join(" ")
+      expect(policy).to include("organization_id")
+    end
+  end
+
+  it "isolates release_notes and release_note_reads across organizations under payroll_app NOBYPASSRLS" do
+    enforce_as_runtime_role!
+
+    note_a = TenantScope.with_company(company_a1.id) do
+      create(:release_note, :published, organization: org_a, title: "Org A update")
+    end
+    note_b = TenantScope.with_company(company_b.id) do
+      create(:release_note, :published, organization: org_b, title: "Org B update")
+    end
+    read_a = TenantScope.with_company(company_a1.id) do
+      ReleaseNoteRead.mark_all_seen!(organization_id: org_a.id, user: admin_a, audience: "firm_staff")
+    end
+    read_b = TenantScope.with_company(company_b.id) do
+      ReleaseNoteRead.mark_all_seen!(organization_id: org_b.id, user: admin_b, audience: "firm_staff")
+    end
+
+    # Any company in org_a sees org_a's notes and reads, never org_b's.
+    [ company_a1, company_a2 ].each do |company|
+      TenantScope.with_company(company.id) do
+        expect(ReleaseNote.where(id: note_a.id).count).to eq(1)
+        expect(ReleaseNote.where(id: note_b.id).count).to eq(0)
+        expect(ReleaseNote.where(id: note_b.id).update_all(title: "Tampered")).to eq(0)
+
+        expect(ReleaseNoteRead.where(id: read_a.id).count).to eq(1)
+        expect(ReleaseNoteRead.where(id: read_b.id).count).to eq(0)
+        expect(ReleaseNoteRead.where(id: read_b.id).update_all(last_seen_at: Time.current)).to eq(0)
+
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            create(:release_note, :published, organization: org_b, title: "Cross-org insert")
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /row-level security policy/)
+
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            ReleaseNoteRead.insert_all!([
+              {
+                organization_id: org_b.id,
+                user_id: admin_b.id,
+                audience: "client_portal",
+                created_at: Time.current,
+                updated_at: Time.current
+              }
+            ])
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /row-level security policy/)
+      end
+    end
+
+    # Missing tenant context is refused before querying Postgres.
+    expect { ReleaseNote.limit(1).load }.to raise_error(TenantScope::MissingContextError, /release_notes/)
+    expect { ReleaseNoteRead.limit(1).load }.to raise_error(TenantScope::MissingContextError, /release_note_reads/)
+
+    # System scope sees across organizations.
+    TenantScope.as_system(reason: "Verify release notes across organizations") do
+      expect(ReleaseNote.where(id: [ note_a.id, note_b.id ]).count).to eq(2)
+      expect(ReleaseNoteRead.where(id: [ read_a.id, read_b.id ]).count).to eq(2)
+    end
+  end
+end

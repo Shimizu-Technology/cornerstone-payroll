@@ -45,9 +45,11 @@ import {
   Package,
   MailCheck,
   ListChecks,
+  Sparkles,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
+import { canViewReleaseNotes, useReleaseNotesUnread } from '@/hooks/useReleaseNotesUnread';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
 import { useAuth } from '@/contexts/AuthContext';
@@ -315,6 +317,8 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const isSuperAdmin = user?.role === 'super_admin';
   const isClient = user?.role === 'client';
+  const showWhatsNew = canViewReleaseNotes(user?.role);
+  const { hasUnread: hasUnreadReleaseNotes } = useReleaseNotesUnread();
   const hasDemoCompany = companies?.some((company) => company.demo) ?? false;
   const w2cCorrectionsAvailable = useW2cCorrectionsAvailability(activeCompanyId, !isClient && hasCapability('payroll_operations'));
   const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
@@ -630,6 +634,23 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                 <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
                 Account &amp; security
               </NavLink>
+              {showWhatsNew && (
+                <NavLink
+                  to="/app/whats-new"
+                  onClick={() => { setUserMenuOpen(false); onNavigate?.(); }}
+                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+                >
+                  <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="flex-1">What&apos;s new</span>
+                  {hasUnreadReleaseNotes && (
+                    <span
+                      data-testid="whats-new-unread-dot"
+                      className="h-2.5 w-2.5 shrink-0 rounded-full bg-primary-600"
+                      aria-label="Unread updates"
+                    />
+                  )}
+                </NavLink>
+              )}
               {user?.role !== 'employee' && (
                 <NavLink
                   to="/app/notifications"
@@ -659,8 +680,15 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
             )}
             aria-label="Open account menu"
           >
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-100 text-sm font-semibold text-primary-700">
+            <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-100 text-sm font-semibold text-primary-700">
               {(user?.name || 'User').charAt(0).toUpperCase()}
+              {showWhatsNew && hasUnreadReleaseNotes && (
+                <span
+                  data-testid="account-menu-unread-dot"
+                  className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-primary-600 ring-2 ring-white"
+                  aria-hidden="true"
+                />
+              )}
             </div>
             {!collapsed && (
               <div className="min-w-0 flex-1 text-left">
