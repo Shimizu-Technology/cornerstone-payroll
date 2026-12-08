@@ -114,7 +114,7 @@ module ViewAsEnforcement
     controller_path.start_with?("api/v1/client/") ||
       (controller_path == "api/v1/auth" && action_name == "me") ||
       (controller_path == "api/v1/companies" && action_name == "index") ||
-      (controller_path == "api/v1/release_notes" && %w[index unread_count].include?(action_name))
+      (controller_path == "api/v1/release_notes" && %w[index unread_count screenshot].include?(action_name))
   end
 
   def prevent_view_as_writes

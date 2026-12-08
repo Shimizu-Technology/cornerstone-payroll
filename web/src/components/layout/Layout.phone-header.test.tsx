@@ -80,6 +80,7 @@ describe('Behavior fix 2: Phone header shows active client name only on client-s
     '/settings/tax-config',
     '/settings/users',
     '/settings/demo-access',
+    '/settings/release-notes',
     '/settings/audit-logs',
     '/tools/finance',
     '/tools/finance/agent-access',

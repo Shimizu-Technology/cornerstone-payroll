@@ -978,6 +978,17 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     keywords: ['demo', 'allow list', 'approved emails', 'invites'],
   },
   {
+    id: 'release-notes-admin',
+    label: 'Release Notes',
+    description: "Draft, approve, and publish What's new updates for firm staff and client portal users.",
+    group: 'administration',
+    scope: 'firm',
+    href: () => '/settings/release-notes',
+    visible: (ctx) => ctx.isAdmin && ctx.hasCapability('manage_release_notes'),
+    icon: Sparkles,
+    keywords: ["what's new", 'whats new', 'release notes', 'changelog', 'drafts', 'approve', 'publish', 'updates'],
+  },
+  {
     id: 'admin-audit-logs',
     label: 'Activity History',
     description: 'Review organization activity and security events.',
