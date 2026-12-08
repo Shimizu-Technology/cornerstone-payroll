@@ -199,7 +199,7 @@ export function PayRunLoanScheduleCards({
           />
         </label>
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" size="sm" className="min-h-11 whitespace-normal text-left" disabled={submitting}>
+          <Button type="submit" size="sm" wrap className="min-h-11 text-left" disabled={submitting}>
             {submitting ? 'Saving…' : pendingDecision.submitLabel}
           </Button>
           <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => setPendingDecision(null)} disabled={submitting}>
@@ -258,7 +258,7 @@ export function PayRunLoanScheduleCards({
                   </fieldset>
                   {isEditable && card.actions.includes('create_draft_payroll') && (
                     <div>
-                      <Button type="button" size="sm" className="min-h-11 whitespace-normal text-left" disabled={submitting} onClick={() => void handleCreateYearEndDraft()}>
+                      <Button type="button" size="sm" wrap className="min-h-11 text-left" disabled={submitting} onClick={() => void handleCreateYearEndDraft()}>
                         {submitting
                           ? 'Creating draft…'
                           : `Create the ${formatLoanPeriodRange(yearEnd.period_start, yearEnd.period_end)} draft payroll with this pay date`}
@@ -412,7 +412,8 @@ export function PayRunLoanScheduleCards({
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="min-h-11 whitespace-normal text-left border-danger-300 bg-white text-danger-900 hover:bg-danger-100"
+                    wrap
+                    className="min-h-11 text-left border-danger-300 bg-white text-danger-900 hover:bg-danger-100"
                     disabled={submitting}
                     onClick={() => openDecisionPrompt({
                       key: formKey,
@@ -463,7 +464,8 @@ export function PayRunLoanScheduleCards({
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="min-h-11 whitespace-normal text-left border-danger-300 bg-white text-danger-900 hover:bg-danger-100"
+                    wrap
+                    className="min-h-11 text-left border-danger-300 bg-white text-danger-900 hover:bg-danger-100"
                     disabled={submitting}
                     onClick={() => openDecisionPrompt({
                       key: notScheduledKey,
@@ -491,7 +493,7 @@ export function PayRunLoanScheduleCards({
     );
   };
 
-  const needsRecalculation = Boolean(loanSchedule.editable) && (loanSchedule.lines ?? []).some((line) => line.stale);
+  const needsRecalculation = isEditable && (loanSchedule.lines ?? []).some((line) => line.stale);
 
   const hasVisibleContent = Boolean(
     loanSchedule.correction_notice
@@ -557,7 +559,8 @@ export function PayRunLoanScheduleCards({
                 type="button"
                 size="sm"
                 variant="outline"
-                className="min-h-11 whitespace-normal text-left"
+                wrap
+                className="min-h-11 text-left"
                 disabled={submitting}
                 onClick={() => openDecisionPrompt({
                   key: 'collect_carried',

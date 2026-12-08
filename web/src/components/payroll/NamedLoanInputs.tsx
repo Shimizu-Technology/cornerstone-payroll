@@ -134,9 +134,11 @@ export function NamedLoanInputs({ options, drafts, includesRecurring, onChange }
               )}
               {!canOverridePositive && draft.mode === 'override' && Number(draft.amount) > 0 && (
                 <p role="alert" className="text-xs text-red-800">
-                  {option.eligible
-                    ? `${option.name} deducts on the second payday of each month; this payroll isn't one. Choose no repayment or enter zero, then recalculate.`
-                    : 'This saved repayment is no longer available. Choose no repayment or enter zero, then recalculate.'}
+                  {!option.eligible
+                    ? 'This saved repayment is no longer available. Choose no repayment or enter zero, then recalculate.'
+                    : awaitingDecision
+                      ? `${option.name} is waiting for a decision on this payroll, so this saved repayment can't be taken yet. Decide on the scheduled loan card above, or choose no repayment or enter zero, then recalculate.`
+                      : `${option.name} deducts on the second payday of each month; this payroll isn't one. Choose no repayment or enter zero, then recalculate.`}
                 </p>
               )}
               {draft.mode === 'override' && draft.amount === 0 && (

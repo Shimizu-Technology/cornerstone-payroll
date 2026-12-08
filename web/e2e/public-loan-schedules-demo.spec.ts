@@ -11,6 +11,27 @@ const demoEmployees = [
   { id: 104, first_name: 'Employee', last_name: 'Delta', status: 'active', employment_type: 'hourly', pay_rate: 25 },
 ];
 
+// Long card labels must wrap inside a 375px phone screen, not run off it.
+async function expectWrapsOnPhone(page: Page, button: ReturnType<Page['getByRole']>) {
+  await page.setViewportSize({ width: 375, height: 800 });
+  await expect(button).toBeVisible();
+  const metrics = await button.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return {
+      wrapMode: getComputedStyle(el).getPropertyValue('text-wrap-mode'),
+      overflow: el.scrollWidth - el.clientWidth,
+      left: box.left,
+      right: box.right,
+      viewport: document.documentElement.clientWidth,
+    };
+  });
+  expect(metrics.wrapMode).toBe('wrap');
+  expect(metrics.overflow).toBeLessThanOrEqual(0);
+  expect(metrics.left).toBeGreaterThanOrEqual(0);
+  expect(metrics.right).toBeLessThanOrEqual(metrics.viewport);
+  await page.setViewportSize({ width: 1280, height: 900 });
+}
+
 async function installBaseRoutes(
   page: Page,
   handlers: {
@@ -573,6 +594,7 @@ test('demo script: first payday, off-cycle collect override, missed-month card, 
 
   // Step 6: Mar 5 bonus run -> accountant opts in to collect carried amounts
   await page.goto(`/companies/${companyId}/pay-runs/11/work`);
+  await expectWrapsOnPhone(page, page.getByRole('button', { name: 'Collect carried loan amounts on this run' }));
   await page.getByRole('button', { name: 'Collect carried loan amounts on this run' }).click();
   await page.getByLabel(/Reason/).fill('Collect carried balances on March bonus run');
   await page.getByRole('button', { name: 'Collect carried loan amounts' }).click();
@@ -582,6 +604,7 @@ test('demo script: first payday, off-cycle collect override, missed-month card, 
   await page.goto(`/companies/${companyId}/pay-runs/12/work`);
   await expect(page.getByText(/Dec 31, 2027 is a bank holiday\. Will the Dec 16–31 payroll be paid on/)).toBeVisible();
   await page.getByLabel('Mon Jan 3, 2028 (2028 W-2)').check();
+  await expectWrapsOnPhone(page, page.getByRole('button', { name: 'Create the Dec 16–31 draft payroll with this pay date' }));
   await page.getByRole('button', { name: 'Create the Dec 16–31 draft payroll with this pay date' }).click();
 
   await expect.poll(() => createdPeriods.length).toBe(1);
@@ -591,8 +614,10 @@ test('demo script: first payday, off-cycle collect override, missed-month card, 
   });
 
   await expect(page.getByText(/November's scheduled payday was Nov 15/)).toBeVisible();
+  await expectWrapsOnPhone(page, page.getByRole('button', { name: "Take November's installment on this payroll" }));
   await page.getByRole('button', { name: "Take November's installment on this payroll" }).click();
   await page.getByLabel(/Reason/).fill('Take missed November installment on Dec 15 run');
+  await expectWrapsOnPhone(page, page.getByRole('button', { name: "Take November's installment on this payroll" }).first());
   await page.getByRole('button', { name: "Take November's installment on this payroll" }).first().click();
 
   await expect.poll(() => decisionsRecorded.some((d) => d.decision === 'take_missed_month')).toBe(true);

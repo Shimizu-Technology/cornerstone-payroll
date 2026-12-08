@@ -180,6 +180,17 @@ it('says a needs-review or blocked payday is waiting for a decision instead of n
   expect(screen.getByText(/Waiting for a decision on this payroll/)).toBeTruthy();
 });
 
+it('explains a saved positive repayment that is waiting for a decision, not a non-scheduled payday', () => {
+  const { rerender } = render(
+    <NamedLoanInputs options={[{ ...scheduledBase, slot_status: 'needs_review', target: 0, line_scheduled_amount: 0, mode: 'override', requested_amount: 60 }]} drafts={{}} includesRecurring onChange={vi.fn()} />
+  );
+  expect(screen.getByRole('alert').textContent).toMatch(/waiting for a decision on this payroll, so this saved repayment can't be taken yet/);
+  expect(screen.queryByText(/this payroll isn't one/)).toBeNull();
+
+  rerender(<NamedLoanInputs options={[{ ...scheduledBase, slot_status: 'not_scheduled', target: 0, line_scheduled_amount: 0, mode: 'override', requested_amount: 60 }]} drafts={{}} includesRecurring onChange={vi.fn()} />);
+  expect(screen.getByRole('alert').textContent).toMatch(/this payroll isn't one/);
+});
+
 it('starts an override at the current target, not an older default amount', () => {
   const onChange = vi.fn();
   render(
