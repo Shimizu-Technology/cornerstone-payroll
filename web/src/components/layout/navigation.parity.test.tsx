@@ -452,6 +452,7 @@ const TIMEKEEPING_DEMO_SETTINGS: RenderedSidebarItem[] = [
   { label: 'Site kiosks', href: '/companies/7/timekeeping-kiosks', icon: 'lucide-smartphone' },
   { label: 'Shift review & corrections', href: '/companies/7/timekeeping-review', icon: 'lucide-clipboard-check' },
   { label: 'Roles & access', href: '/companies/7/timekeeping-roles-access', icon: 'lucide-shield-check' },
+  { label: 'Site location rules', href: '/companies/7/timekeeping-location-rules', icon: 'lucide-map-pin' },
   { label: 'Hours exports', href: '/companies/7/timekeeping-workforce-exports', icon: 'lucide-file-spreadsheet' },
   { label: 'Timekeeping activity', href: '/companies/7/timekeeping-activity-history', icon: 'lucide-clipboard-list' },
 ];

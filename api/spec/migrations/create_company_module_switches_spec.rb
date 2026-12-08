@@ -43,12 +43,15 @@ require Rails.root.join("db/migrate/20261207140000_create_timekeeping_kiosk_acti
 require Rails.root.join("db/migrate/20261207140100_index_kiosk_intent_references")
 require Rails.root.join("db/migrate/20261207140200_link_kiosk_intents_to_clock_actions")
 require Rails.root.join("db/migrate/20261207140300_create_timekeeping_kiosk_leaving_reports")
+require Rails.root.join("db/migrate/20261208000000_add_site_location_rules")
+require Rails.root.join("db/migrate/20261208000100_add_location_blocked_recovery_source")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
   # their keys reference the kiosk sessions, so they roll back before them.
   def later_kiosk_migrations
     [
+      AddLocationBlockedRecoverySource.new, AddSiteLocationRules.new,
       CreateTimekeepingKioskLeavingReports.new, LinkKioskIntentsToClockActions.new,
       KioskPlainIndexMigration.wrap(IndexKioskIntentReferences.new), CreateTimekeepingKioskActionIntents.new,
       AddRenewalRemindersToKioskDevices.new, AllowKioskSessionExtension.new,
@@ -197,6 +200,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         TimekeepingKioskDevice.reset_column_information
         TimekeepingBreak.reset_column_information
         TimekeepingShiftException.reset_column_information
+        TimekeepingSite.reset_column_information
       end
     end
   end
@@ -227,7 +231,7 @@ RSpec.describe CreateCompanyModuleSwitches do
       ]
       all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES +
         CreateTimekeepingKioskTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES +
-        [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s ]
+        [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s, AddSiteLocationRules::TABLE.to_s ]
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")

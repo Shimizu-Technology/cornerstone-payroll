@@ -52,7 +52,7 @@ module RlsTables
     timecards timekeeping_breaks timekeeping_clock_actions timekeeping_clock_subjects
     timekeeping_kiosk_action_intent_reviews timekeeping_kiosk_action_intents timekeeping_kiosk_devices
     timekeeping_kiosk_leaving_reports timekeeping_kiosk_lock_events timekeeping_kiosk_sessions timekeeping_kiosk_settings
-    timekeeping_kiosk_worker_credentials timekeeping_policy_settings
+    timekeeping_kiosk_worker_credentials timekeeping_location_policies timekeeping_policy_settings
     timekeeping_punches timekeeping_recovery_events timekeeping_review_group_reviewers
     timekeeping_review_groups timekeeping_schedules timekeeping_shift_corrections
     timekeeping_shift_exceptions timekeeping_shift_review_decisions timekeeping_shifts

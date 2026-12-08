@@ -42,6 +42,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   // Company-scoped time supervisor workspace (#874)
   { path: '/supervisor' },
   { path: '/supervisor/roles-access' },
+  { path: '/supervisor/location-rules' },
   { path: '/supervisor/hours' },
   { path: '/supervisor/activity' },
   { path: '/employees' },
@@ -75,6 +76,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
       { path: 'timekeeping-kiosks' },
       { path: 'timekeeping-review' },
       { path: 'timekeeping-roles-access' },
+      { path: 'timekeeping-location-rules' },
       { path: 'timekeeping-workforce-exports' },
       { path: 'timekeeping-activity-history' },
       { path: 'messages' },

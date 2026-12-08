@@ -23,6 +23,7 @@ import {
   ListPlus,
   Mail,
   MailCheck,
+  MapPin,
   MessagesSquare,
   Package,
   PieChart,
@@ -702,6 +703,20 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
     icon: ShieldCheck,
     keywords: ['timekeeping', 'roles', 'access', 'supervisors'],
+  },
+  {
+    id: 'timekeeping-location-rules',
+    label: 'Site location rules',
+    description: 'Configure site location rules and geofence pins for phone clock-ins.',
+    group: 'settings',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId
+        ? `/companies/${ctx.activeCompanyId}/timekeeping-location-rules`
+        : '/timekeeping-location-rules',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    icon: MapPin,
+    keywords: ['timekeeping', 'location', 'location rules', 'site location rules', 'geofence', 'pins', 'phone'],
   },
   {
     id: 'timekeeping-workforce-exports',
