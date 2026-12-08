@@ -19,7 +19,6 @@ class CreateTaxTransmittalsNotificationsAndSettings < ActiveRecord::Migration[8.
   TABLES = TaxTransmittalGuards::TABLES
   MAX_CENTS = 99_999_999_999
   SLUG = "^[a-z][a-z0-9_]{0,59}$"
-  RETURN_CLIENT_KEY = "idx_tax_returns_client_tenant_key"
 
   def up
     execute "SET LOCAL lock_timeout = '5s'"
@@ -54,8 +53,10 @@ class CreateTaxTransmittalsNotificationsAndSettings < ActiveRecord::Migration[8.
       end
     end
 
-    # A transmittal's or notification's return must belong to its client.
-    add_index :tax_returns, %i[id tax_client_id organization_id], unique: true, name: RETURN_CLIENT_KEY
+    # A transmittal's or notification's return must belong to its client. The
+    # (id, tax_client_id, organization_id) key on tax_returns these foreign
+    # keys point at, idx_tax_returns_client_tenant_key, is created and dropped
+    # by 20261208060000_create_tax_return_documents (p2.06).
 
     create_table :tax_transmittals do |t|
       t.references :organization, null: false, index: false, foreign_key: { on_delete: :restrict }
@@ -194,7 +195,6 @@ class CreateTaxTransmittalsNotificationsAndSettings < ActiveRecord::Migration[8.
     execute TaxTransmittalGuards.drop_sql(current_schema)
     drop_table :tax_practice_notifications
     drop_table :tax_transmittals
-    remove_index :tax_returns, name: RETURN_CLIENT_KEY
     drop_table :tax_practice_settings
   end
 

@@ -3888,8 +3888,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.bigint "organization_id", null: false
     t.text "payment_terms"
     t.string "template_type", default: "standard", null: false
-    t.boolean "tax_practice_origin", default: false, null: false
     t.datetime "updated_at", null: false
+    t.boolean "tax_practice_origin", default: false, null: false
     t.index ["company_id", "name"], name: "index_invoice_recipients_on_company_id_and_name"
     t.index ["company_id"], name: "index_invoice_recipients_on_company_id"
     t.index ["finance_book_id"], name: "index_invoice_recipients_on_finance_book_id"
@@ -5799,12 +5799,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.string "legacy_source_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "id", "organization_id" ], name: "idx_practice_client_operation_assignments_tenant_key", unique: true
-    t.index [ "organization_id", "is_active", "auto_generate" ], name: "idx_practice_client_operation_assignments_auto"
-    t.index [ "organization_id", "legacy_source_id" ], name: "idx_practice_client_operation_assignments_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
-    t.index [ "organization_id", "tax_client_id", "practice_operation_template_id" ], name: "idx_practice_client_operation_assignments_unique", unique: true
-    t.index [ "practice_operation_template_id", "organization_id" ], name: "idx_practice_client_operation_assignments_template"
-    t.index [ "tax_client_id", "organization_id" ], name: "idx_practice_client_operation_assignments_client"
+    t.index ["id", "organization_id"], name: "idx_practice_client_operation_assignments_tenant_key", unique: true
+    t.index ["organization_id", "is_active", "auto_generate"], name: "idx_practice_client_operation_assignments_auto"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_practice_client_operation_assignments_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index ["organization_id", "tax_client_id", "practice_operation_template_id"], name: "idx_practice_client_operation_assignments_unique", unique: true
+    t.index ["practice_operation_template_id", "organization_id"], name: "idx_practice_client_operation_assignments_template"
+    t.index ["tax_client_id", "organization_id"], name: "idx_practice_client_operation_assignments_client"
     t.check_constraint "NOT legacy_readonly OR NOT is_active AND NOT auto_generate", name: "practice_client_operation_assignments_legacy_inactive"
     t.check_constraint "active_from IS NULL OR active_until IS NULL OR active_until >= active_from", name: "practice_client_operation_assignments_window_check"
     t.check_constraint "cadence_interval IS NULL OR cadence_interval >= 1 AND cadence_interval <= 366", name: "practice_client_operation_assignments_interval_check"
@@ -5834,17 +5834,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.string "legacy_source_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "completed_by_id", "organization_id" ], name: "idx_practice_daily_tasks_completed_by", where: "(completed_by_id IS NOT NULL)"
-    t.index [ "created_by_id", "organization_id" ], name: "idx_practice_daily_tasks_creator", where: "(created_by_id IS NOT NULL)"
-    t.index [ "id", "organization_id" ], name: "idx_practice_daily_tasks_tenant_key", unique: true
-    t.index [ "organization_id", "assigned_to_id", "task_date" ], name: "idx_practice_daily_tasks_assignee"
-    t.index [ "organization_id", "copied_from_id", "task_date" ], name: "idx_practice_daily_tasks_copy_once", unique: true, where: "(copied_from_id IS NOT NULL)"
-    t.index [ "organization_id", "legacy_source_id" ], name: "idx_practice_daily_tasks_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
-    t.index [ "organization_id", "status", "due_on" ], name: "idx_practice_daily_tasks_status_due"
-    t.index [ "organization_id", "task_date", "position" ], name: "idx_practice_daily_tasks_board"
-    t.index [ "practice_service_type_id", "organization_id" ], name: "idx_practice_daily_tasks_service_type", where: "(practice_service_type_id IS NOT NULL)"
-    t.index [ "tax_client_id", "organization_id" ], name: "idx_practice_daily_tasks_client", where: "(tax_client_id IS NOT NULL)"
-    t.index [ "tax_return_id", "organization_id" ], name: "idx_practice_daily_tasks_return", where: "(tax_return_id IS NOT NULL)"
+    t.index ["completed_by_id", "organization_id"], name: "idx_practice_daily_tasks_completed_by", where: "(completed_by_id IS NOT NULL)"
+    t.index ["created_by_id", "organization_id"], name: "idx_practice_daily_tasks_creator", where: "(created_by_id IS NOT NULL)"
+    t.index ["id", "organization_id"], name: "idx_practice_daily_tasks_tenant_key", unique: true
+    t.index ["organization_id", "assigned_to_id", "task_date"], name: "idx_practice_daily_tasks_assignee"
+    t.index ["organization_id", "copied_from_id", "task_date"], name: "idx_practice_daily_tasks_copy_once", unique: true, where: "(copied_from_id IS NOT NULL)"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_practice_daily_tasks_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index ["organization_id", "status", "due_on"], name: "idx_practice_daily_tasks_status_due"
+    t.index ["organization_id", "task_date", "position"], name: "idx_practice_daily_tasks_board"
+    t.index ["practice_service_type_id", "organization_id"], name: "idx_practice_daily_tasks_service_type", where: "(practice_service_type_id IS NOT NULL)"
+    t.index ["tax_client_id", "organization_id"], name: "idx_practice_daily_tasks_client", where: "(tax_client_id IS NOT NULL)"
+    t.index ["tax_return_id", "organization_id"], name: "idx_practice_daily_tasks_return", where: "(tax_return_id IS NOT NULL)"
     t.check_constraint "(status::text = ANY (ARRAY['completed'::character varying, 'filed_with_drt'::character varying, 'filed_with_irs'::character varying]::text[])) = (completed_at IS NOT NULL)", name: "practice_daily_tasks_completed_check"
     t.check_constraint "\"position\" >= 0 AND \"position\" <= 100000", name: "practice_daily_tasks_position_check"
     t.check_constraint "char_length(btrim(title::text)) >= 1 AND char_length(btrim(title::text)) <= 300", name: "practice_daily_tasks_title_check"
@@ -5877,13 +5877,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.string "legacy_source_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "id", "organization_id" ], name: "idx_practice_operation_cycles_tenant_key", unique: true
-    t.index [ "organization_id", "legacy_source_id" ], name: "idx_practice_operation_cycles_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
-    t.index [ "organization_id", "status", "category", "due_on" ], name: "idx_practice_operation_cycles_board"
-    t.index [ "organization_id", "tax_client_id", "practice_operation_template_id", "period_key" ], name: "idx_practice_operation_cycles_unique_period", unique: true
-    t.index [ "practice_client_operation_assignment_id", "organization_id" ], name: "idx_practice_operation_cycles_assignment", where: "(practice_client_operation_assignment_id IS NOT NULL)"
-    t.index [ "practice_operation_template_id", "organization_id" ], name: "idx_practice_operation_cycles_template"
-    t.index [ "tax_client_id", "organization_id", "period_start" ], name: "idx_practice_operation_cycles_client"
+    t.index ["id", "organization_id"], name: "idx_practice_operation_cycles_tenant_key", unique: true
+    t.index ["organization_id", "legacy_source_id"], name: "idx_practice_operation_cycles_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index ["organization_id", "status", "category", "due_on"], name: "idx_practice_operation_cycles_board"
+    t.index ["organization_id", "tax_client_id", "practice_operation_template_id", "period_key"], name: "idx_practice_operation_cycles_unique_period", unique: true
+    t.index ["practice_client_operation_assignment_id", "organization_id"], name: "idx_practice_operation_cycles_assignment", where: "(practice_client_operation_assignment_id IS NOT NULL)"
+    t.index ["practice_operation_template_id", "organization_id"], name: "idx_practice_operation_cycles_template"
+    t.index ["tax_client_id", "organization_id", "period_start"], name: "idx_practice_operation_cycles_client"
     t.check_constraint "category::text <> 'payroll'::text OR legacy_readonly", name: "practice_operation_cycles_payroll_legacy_only"
     t.check_constraint "category::text = ANY (ARRAY['payroll'::character varying, 'bookkeeping'::character varying, 'compliance'::character varying, 'general'::character varying, 'custom'::character varying]::text[])", name: "practice_operation_cycles_category_check"
     t.check_constraint "char_length(btrim(cycle_label::text)) >= 1 AND char_length(btrim(cycle_label::text)) <= 300", name: "practice_operation_cycles_label_check"
@@ -5919,14 +5919,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.string "legacy_source_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "completed_by_id", "organization_id" ], name: "idx_practice_operation_tasks_completed_by", where: "(completed_by_id IS NOT NULL)"
-    t.index [ "id", "organization_id" ], name: "idx_practice_operation_tasks_tenant_key", unique: true
-    t.index [ "organization_id", "assigned_to_id", "status" ], name: "idx_practice_operation_tasks_assignee"
-    t.index [ "organization_id", "legacy_source_id" ], name: "idx_practice_operation_tasks_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
-    t.index [ "organization_id", "legacy_time_entry_id" ], name: "idx_practice_operation_tasks_legacy_time_entry", where: "(legacy_time_entry_id IS NOT NULL)"
-    t.index [ "organization_id", "linked_time_entry_id" ], name: "idx_practice_operation_tasks_time_entry", unique: true, where: "(linked_time_entry_id IS NOT NULL)"
-    t.index [ "practice_operation_cycle_id", "organization_id", "position" ], name: "idx_practice_operation_tasks_cycle_order"
-    t.index [ "practice_operation_template_task_id", "organization_id" ], name: "idx_practice_operation_tasks_template_task", where: "(practice_operation_template_task_id IS NOT NULL)"
+    t.index ["completed_by_id", "organization_id"], name: "idx_practice_operation_tasks_completed_by", where: "(completed_by_id IS NOT NULL)"
+    t.index ["id", "organization_id"], name: "idx_practice_operation_tasks_tenant_key", unique: true
+    t.index ["organization_id", "assigned_to_id", "status"], name: "idx_practice_operation_tasks_assignee"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_practice_operation_tasks_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index ["organization_id", "legacy_time_entry_id"], name: "idx_practice_operation_tasks_legacy_time_entry", where: "(legacy_time_entry_id IS NOT NULL)"
+    t.index ["organization_id", "linked_time_entry_id"], name: "idx_practice_operation_tasks_time_entry", unique: true, where: "(linked_time_entry_id IS NOT NULL)"
+    t.index ["practice_operation_cycle_id", "organization_id", "position"], name: "idx_practice_operation_tasks_cycle_order"
+    t.index ["practice_operation_template_task_id", "organization_id"], name: "idx_practice_operation_tasks_template_task", where: "(practice_operation_template_task_id IS NOT NULL)"
     t.check_constraint "(status::text = 'done'::text) = (completed_at IS NOT NULL)", name: "practice_operation_tasks_completed_check"
     t.check_constraint "\"position\" >= 0 AND \"position\" <= 10000", name: "practice_operation_tasks_position_check"
     t.check_constraint "char_length(btrim(title::text)) >= 1 AND char_length(btrim(title::text)) <= 200", name: "practice_operation_tasks_title_check"
@@ -5960,10 +5960,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index "practice_operation_template_id, organization_id, lower((title)::text)", name: "idx_practice_operation_template_tasks_template_title", unique: true
-    t.index [ "default_assignee_id", "organization_id" ], name: "idx_practice_operation_template_tasks_assignee", where: "(default_assignee_id IS NOT NULL)"
-    t.index [ "id", "organization_id" ], name: "idx_practice_operation_template_tasks_tenant_key", unique: true
-    t.index [ "organization_id", "legacy_source_id" ], name: "idx_practice_operation_template_tasks_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
-    t.index [ "organization_id", "practice_operation_template_id", "position" ], name: "idx_practice_operation_template_tasks_order"
+    t.index ["default_assignee_id", "organization_id"], name: "idx_practice_operation_template_tasks_assignee", where: "(default_assignee_id IS NOT NULL)"
+    t.index ["id", "organization_id"], name: "idx_practice_operation_template_tasks_tenant_key", unique: true
+    t.index ["organization_id", "legacy_source_id"], name: "idx_practice_operation_template_tasks_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index ["organization_id", "practice_operation_template_id", "position"], name: "idx_practice_operation_template_tasks_order"
     t.check_constraint "\"position\" >= 0 AND \"position\" <= 10000", name: "practice_operation_template_tasks_position_check"
     t.check_constraint "char_length(btrim(title::text)) >= 1 AND char_length(btrim(title::text)) <= 200", name: "practice_operation_template_tasks_title_check"
     t.check_constraint "description IS NULL OR char_length(description) <= 2000", name: "practice_operation_template_tasks_description_check"
@@ -5989,9 +5989,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index "organization_id, lower((name)::text)", name: "idx_practice_operation_templates_org_name", unique: true
-    t.index [ "id", "organization_id" ], name: "idx_practice_operation_templates_tenant_key", unique: true
-    t.index [ "organization_id", "category", "is_active" ], name: "idx_practice_operation_templates_org_category"
-    t.index [ "organization_id", "legacy_source_id" ], name: "idx_practice_operation_templates_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index ["id", "organization_id"], name: "idx_practice_operation_templates_tenant_key", unique: true
+    t.index ["organization_id", "category", "is_active"], name: "idx_practice_operation_templates_org_category"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_practice_operation_templates_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.check_constraint "NOT legacy_readonly OR NOT is_active AND NOT auto_generate", name: "practice_operation_templates_legacy_inactive"
     t.check_constraint "category::text <> 'payroll'::text OR legacy_readonly", name: "practice_operation_templates_payroll_legacy_only"
     t.check_constraint "category::text = ANY (ARRAY['payroll'::character varying, 'bookkeeping'::character varying, 'compliance'::character varying, 'general'::character varying, 'custom'::character varying]::text[])", name: "practice_operation_templates_category_check"
@@ -6013,8 +6013,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index "practice_service_type_id, lower(btrim((name)::text))", name: "idx_practice_service_tasks_type_name", unique: true
-    t.index [ "id", "organization_id" ], name: "idx_practice_service_tasks_tenant_key", unique: true
-    t.index [ "organization_id", "practice_service_type_id", "position" ], name: "idx_practice_service_tasks_org_type"
+    t.index ["id", "organization_id"], name: "idx_practice_service_tasks_tenant_key", unique: true
+    t.index ["organization_id", "practice_service_type_id", "position"], name: "idx_practice_service_tasks_org_type"
     t.check_constraint "\"position\" >= 0 AND \"position\" <= 10000", name: "practice_service_tasks_position_check"
     t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 120", name: "practice_service_tasks_name_check"
     t.check_constraint "description IS NULL OR char_length(description) <= 2000", name: "practice_service_tasks_description_check"
@@ -6030,8 +6030,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index "organization_id, lower(btrim((name)::text))", name: "idx_practice_service_types_org_name", unique: true
-    t.index [ "id", "organization_id" ], name: "idx_practice_service_types_tenant_key", unique: true
-    t.index [ "organization_id", "is_active", "position" ], name: "idx_practice_service_types_org_active"
+    t.index ["id", "organization_id"], name: "idx_practice_service_types_tenant_key", unique: true
+    t.index ["organization_id", "is_active", "position"], name: "idx_practice_service_types_org_active"
     t.check_constraint "\"position\" >= 0 AND \"position\" <= 10000", name: "practice_service_types_position_check"
     t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 120", name: "practice_service_types_name_check"
     t.check_constraint "color IS NULL OR color::text ~ '^#[0-9A-Fa-f]{6}$'::text", name: "practice_service_types_color_check"
@@ -6412,11 +6412,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.string "legacy_source_id"
     t.string "legacy_actor_name"
     t.string "legacy_actor_email"
-    t.index [ "actor_user_id", "occurred_at" ], name: "idx_tax_audit_logs_actor_occurred_at", order: { occurred_at: :desc }
-    t.index [ "organization_id", "event_category", "occurred_at" ], name: "idx_tax_audit_logs_org_category_occurred_at", order: { occurred_at: :desc }
-    t.index [ "organization_id", "legacy_source_id" ], name: "idx_tax_audit_logs_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
-    t.index [ "organization_id", "occurred_at" ], name: "idx_tax_audit_logs_org_occurred_at", order: { occurred_at: :desc }
-    t.index [ "organization_id", "tax_client_id", "occurred_at" ], name: "idx_tax_audit_logs_org_client_occurred_at", order: { occurred_at: :desc }
+    t.index ["actor_user_id", "occurred_at"], name: "idx_tax_audit_logs_actor_occurred_at", order: { occurred_at: :desc }
+    t.index ["organization_id", "event_category", "occurred_at"], name: "idx_tax_audit_logs_org_category_occurred_at", order: { occurred_at: :desc }
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_audit_logs_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index ["organization_id", "occurred_at"], name: "idx_tax_audit_logs_org_occurred_at", order: { occurred_at: :desc }
+    t.index ["organization_id", "tax_client_id", "occurred_at"], name: "idx_tax_audit_logs_org_client_occurred_at", order: { occurred_at: :desc }
     t.check_constraint "actor_type::text = ANY (ARRAY['staff'::character varying, 'tax_client'::character varying, 'public_intake'::character varying, 'system'::character varying, 'anonymous'::character varying]::text[])", name: "tax_audit_logs_actor_type_check"
     t.check_constraint "char_length(btrim(action::text)) >= 1 AND char_length(btrim(action::text)) <= 200", name: "tax_audit_logs_action_check"
     t.check_constraint "event_category::text = ANY (ARRAY['read'::character varying, 'download'::character varying, 'upload'::character varying, 'export'::character varying, 'mutation'::character varying, 'security'::character varying, 'system_scope'::character varying]::text[])", name: "tax_audit_logs_event_category_check"
@@ -6454,8 +6454,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.boolean "is_primary", default: false, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "organization_id", "tax_client_id" ], name: "idx_tax_client_contacts_org_client"
-    t.index [ "tax_client_id" ], name: "idx_tax_client_contacts_one_primary", unique: true, where: "is_primary"
+    t.index ["organization_id", "tax_client_id"], name: "idx_tax_client_contacts_org_client"
+    t.index ["tax_client_id"], name: "idx_tax_client_contacts_one_primary", unique: true, where: "is_primary"
     t.check_constraint "char_length(btrim(first_name::text)) >= 1 AND char_length(btrim(first_name::text)) <= 100", name: "tax_client_contacts_first_name_check"
     t.check_constraint "char_length(btrim(last_name::text)) >= 1 AND char_length(btrim(last_name::text)) <= 100", name: "tax_client_contacts_last_name_check"
     t.check_constraint "role IS NULL OR char_length(role::text) <= 100", name: "tax_client_contacts_role_check"
@@ -6467,8 +6467,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.bigint "practice_service_type_id", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "organization_id", "practice_service_type_id" ], name: "idx_tax_client_service_types_org_type"
-    t.index [ "tax_client_id", "practice_service_type_id" ], name: "idx_tax_client_service_types_unique", unique: true
+    t.index ["organization_id", "practice_service_type_id"], name: "idx_tax_client_service_types_org_type"
+    t.index ["tax_client_id", "practice_service_type_id"], name: "idx_tax_client_service_types_unique", unique: true
   end
 
   create_table "tax_clients", force: :cascade do |t|
@@ -6508,12 +6508,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.index "organization_id, lower((business_name)::text)", name: "idx_tax_clients_org_business_name", where: "(business_name IS NOT NULL)"
     t.index "organization_id, lower((last_name)::text), lower((first_name)::text)", name: "idx_tax_clients_org_name"
     t.index "organization_id, lower(btrim((email)::text))", name: "idx_tax_clients_org_email", where: "(email IS NOT NULL)"
-    t.index [ "archived_by_id" ], name: "idx_tax_clients_archived_by", where: "(archived_by_id IS NOT NULL)"
-    t.index [ "id", "organization_id" ], name: "idx_tax_clients_tenant_key", unique: true
-    t.index [ "linked_company_id" ], name: "idx_tax_clients_linked_company", where: "(linked_company_id IS NOT NULL)"
-    t.index [ "organization_id", "archived_at" ], name: "idx_tax_clients_org_archived"
-    t.index [ "organization_id", "legacy_source_id" ], name: "idx_tax_clients_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
-    t.index [ "organization_id" ], name: "idx_tax_clients_one_internal_per_organization", unique: true, where: "(system_kind IS NOT NULL)"
+    t.index ["archived_by_id"], name: "idx_tax_clients_archived_by", where: "(archived_by_id IS NOT NULL)"
+    t.index ["id", "organization_id"], name: "idx_tax_clients_tenant_key", unique: true
+    t.index ["linked_company_id"], name: "idx_tax_clients_linked_company", where: "(linked_company_id IS NOT NULL)"
+    t.index ["organization_id", "archived_at"], name: "idx_tax_clients_org_archived"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_clients_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index ["organization_id"], name: "idx_tax_clients_one_internal_per_organization", unique: true, where: "(system_kind IS NOT NULL)"
     t.check_constraint "(archived_at IS NULL) = (archived_by_id IS NULL)", name: "tax_clients_archive_fields"
     t.check_constraint "bank_account_type IS NULL OR (bank_account_type::text = ANY (ARRAY['checking'::character varying, 'savings'::character varying]::text[]))", name: "tax_clients_bank_account_type_check"
     t.check_constraint "business_name IS NULL OR char_length(business_name::text) <= 200", name: "tax_clients_business_name_length"
@@ -6555,7 +6555,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.boolean "can_be_claimed_by_other", default: false, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "organization_id", "tax_client_id" ], name: "idx_tax_dependents_org_client"
+    t.index ["organization_id", "tax_client_id"], name: "idx_tax_dependents_org_client"
     t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 200", name: "tax_dependents_name_check"
     t.check_constraint "months_lived_with_client IS NULL OR months_lived_with_client >= 0 AND months_lived_with_client <= 12", name: "tax_dependents_months_check"
     t.check_constraint "relationship IS NULL OR char_length(relationship::text) <= 100", name: "tax_dependents_relationship_check"
@@ -6581,12 +6581,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.string "legacy_source_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "created_by_id", "organization_id" ], name: "idx_tax_practice_notifications_created_by", where: "(created_by_id IS NOT NULL)"
-    t.index [ "organization_id", "legacy_source_id" ], name: "idx_tax_practice_notifications_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
-    t.index [ "organization_id", "status", "created_at" ], name: "idx_tax_practice_notifications_org_status"
-    t.index [ "tax_client_id", "organization_id" ], name: "idx_tax_practice_notifications_client", where: "(tax_client_id IS NOT NULL)"
-    t.index [ "tax_return_id", "tax_client_id", "organization_id" ], name: "idx_tax_practice_notifications_return", where: "(tax_return_id IS NOT NULL)"
-    t.index [ "tax_transmittal_id", "tax_client_id", "organization_id" ], name: "idx_tax_practice_notifications_transmittal", where: "(tax_transmittal_id IS NOT NULL)"
+    t.index ["created_by_id", "organization_id"], name: "idx_tax_practice_notifications_created_by", where: "(created_by_id IS NOT NULL)"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_practice_notifications_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index ["organization_id", "status", "created_at"], name: "idx_tax_practice_notifications_org_status"
+    t.index ["tax_client_id", "organization_id"], name: "idx_tax_practice_notifications_client", where: "(tax_client_id IS NOT NULL)"
+    t.index ["tax_return_id", "tax_client_id", "organization_id"], name: "idx_tax_practice_notifications_return", where: "(tax_return_id IS NOT NULL)"
+    t.index ["tax_transmittal_id", "tax_client_id", "organization_id"], name: "idx_tax_practice_notifications_transmittal", where: "(tax_transmittal_id IS NOT NULL)"
     t.check_constraint "body_preview IS NULL OR char_length(body_preview) <= 2000", name: "tax_practice_notifications_body_preview_length"
     t.check_constraint "channel::text <> 'email'::text OR recipient_email IS NOT NULL", name: "tax_practice_notifications_email_recipient"
     t.check_constraint "channel::text = ANY (ARRAY['email'::character varying, 'in_app'::character varying, 'manual'::character varying]::text[])", name: "tax_practice_notifications_channel_check"
@@ -6619,7 +6619,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.boolean "notify_on_transmittal_acknowledged", default: false, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "organization_id" ], name: "index_tax_practice_settings_on_organization_id", unique: true
+    t.index ["organization_id"], name: "index_tax_practice_settings_on_organization_id", unique: true
     t.check_constraint "default_tax_year IS NULL OR default_tax_year >= 1990 AND default_tax_year <= 2100", name: "tax_practice_settings_default_tax_year_check"
     t.check_constraint "firm_address IS NULL OR char_length(firm_address) <= 500", name: "tax_practice_settings_firm_address_length"
     t.check_constraint "firm_email IS NULL OR char_length(firm_email::text) <= 320", name: "tax_practice_settings_firm_email_length"
@@ -6658,14 +6658,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.string "revocation_reason"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "created_by_id" ], name: "idx_tax_return_consents_created_by", where: "(created_by_id IS NOT NULL)"
-    t.index [ "id", "organization_id" ], name: "idx_tax_return_consents_tenant_key", unique: true
-    t.index [ "organization_id", "tax_client_id", "purpose_key", "consent_kind", "expires_at" ], name: "idx_tax_return_consents_active_lookup", where: "(revoked_at IS NULL)"
-    t.index [ "revoked_by_id" ], name: "idx_tax_return_consents_revoked_by", where: "(revoked_by_id IS NOT NULL)"
-    t.index [ "signature_evidence_document_id", "organization_id" ], name: "idx_tax_return_consents_evidence_document", where: "(signature_evidence_document_id IS NOT NULL)"
-    t.index [ "signer_user_id" ], name: "idx_tax_return_consents_signer_user", where: "(signer_user_id IS NOT NULL)"
-    t.index [ "tax_client_id", "organization_id", "id" ], name: "idx_tax_return_consents_client"
-    t.index [ "tax_return_id", "tax_client_id", "organization_id" ], name: "idx_tax_return_consents_return", where: "(tax_return_id IS NOT NULL)"
+    t.index ["created_by_id"], name: "idx_tax_return_consents_created_by", where: "(created_by_id IS NOT NULL)"
+    t.index ["id", "organization_id"], name: "idx_tax_return_consents_tenant_key", unique: true
+    t.index ["organization_id", "tax_client_id", "purpose_key", "consent_kind", "expires_at"], name: "idx_tax_return_consents_active_lookup", where: "(revoked_at IS NULL)"
+    t.index ["revoked_by_id"], name: "idx_tax_return_consents_revoked_by", where: "(revoked_by_id IS NOT NULL)"
+    t.index ["signature_evidence_document_id", "organization_id"], name: "idx_tax_return_consents_evidence_document", where: "(signature_evidence_document_id IS NOT NULL)"
+    t.index ["signer_user_id"], name: "idx_tax_return_consents_signer_user", where: "(signer_user_id IS NOT NULL)"
+    t.index ["tax_client_id", "organization_id", "id"], name: "idx_tax_return_consents_client"
+    t.index ["tax_return_id", "tax_client_id", "organization_id"], name: "idx_tax_return_consents_return", where: "(tax_return_id IS NOT NULL)"
     t.check_constraint "char_length(btrim(disclosure_version::text)) >= 1 AND char_length(btrim(disclosure_version::text)) <= 50", name: "tax_return_consents_disclosure_version_check"
     t.check_constraint "char_length(btrim(signer_name::text)) >= 1 AND char_length(btrim(signer_name::text)) <= 200", name: "tax_return_consents_signer_name_check"
     t.check_constraint "consent_kind::text = 'disclosure'::text AND recipient_name IS NOT NULL AND char_length(btrim(recipient_name::text)) >= 1 AND char_length(btrim(recipient_name::text)) <= 200 OR consent_kind::text = 'use'::text AND recipient_name IS NULL", name: "tax_return_consents_recipient_check"
@@ -6709,17 +6709,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.bigint "deleted_by_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "deleted_by_id", "organization_id" ], name: "idx_tax_return_documents_deleted_by", where: "(deleted_by_id IS NOT NULL)"
-    t.index [ "id", "organization_id" ], name: "idx_tax_return_documents_tenant_key", unique: true
-    t.index [ "id", "tax_client_id", "organization_id" ], name: "idx_tax_return_documents_client_tenant_key", unique: true
-    t.index [ "id" ], name: "idx_tax_return_documents_clean_cursor", where: "(((scan_status)::text = 'clean'::text) AND (deleted_at IS NULL))"
-    t.index [ "organization_id", "id" ], name: "idx_tax_return_documents_pending_scan", where: "(((scan_status)::text = 'pending'::text) AND (deleted_at IS NULL))"
-    t.index [ "organization_id", "tax_return_id", "id" ], name: "idx_tax_return_documents_org_return"
-    t.index [ "quarantine_key" ], name: "idx_tax_return_documents_quarantine_key", unique: true, where: "(quarantine_key IS NOT NULL)"
-    t.index [ "storage_key" ], name: "idx_tax_return_documents_storage_key", unique: true, where: "(storage_key IS NOT NULL)"
-    t.index [ "tax_client_id", "organization_id" ], name: "idx_tax_return_documents_client"
-    t.index [ "tax_return_id", "tax_client_id", "organization_id" ], name: "idx_tax_return_documents_return_client"
-    t.index [ "uploaded_by_id", "organization_id" ], name: "idx_tax_return_documents_uploaded_by", where: "(uploaded_by_id IS NOT NULL)"
+    t.index ["deleted_by_id", "organization_id"], name: "idx_tax_return_documents_deleted_by", where: "(deleted_by_id IS NOT NULL)"
+    t.index ["id", "organization_id"], name: "idx_tax_return_documents_tenant_key", unique: true
+    t.index ["id", "tax_client_id", "organization_id"], name: "idx_tax_return_documents_client_tenant_key", unique: true
+    t.index ["id"], name: "idx_tax_return_documents_clean_cursor", where: "(((scan_status)::text = 'clean'::text) AND (deleted_at IS NULL))"
+    t.index ["organization_id", "id"], name: "idx_tax_return_documents_pending_scan", where: "(((scan_status)::text = 'pending'::text) AND (deleted_at IS NULL))"
+    t.index ["organization_id", "tax_return_id", "id"], name: "idx_tax_return_documents_org_return"
+    t.index ["quarantine_key"], name: "idx_tax_return_documents_quarantine_key", unique: true, where: "(quarantine_key IS NOT NULL)"
+    t.index ["storage_key"], name: "idx_tax_return_documents_storage_key", unique: true, where: "(storage_key IS NOT NULL)"
+    t.index ["tax_client_id", "organization_id"], name: "idx_tax_return_documents_client"
+    t.index ["tax_return_id", "tax_client_id", "organization_id"], name: "idx_tax_return_documents_return_client"
+    t.index ["uploaded_by_id", "organization_id"], name: "idx_tax_return_documents_uploaded_by", where: "(uploaded_by_id IS NOT NULL)"
     t.check_constraint "byte_size >= 1 AND byte_size <= 52428800", name: "tax_return_documents_byte_size_check"
     t.check_constraint "category::text = ANY (ARRAY['w2'::character varying, '1099'::character varying, 'id'::character varying, 'prior_return'::character varying, 'draft_return'::character varying, 'final_return'::character varying, 'tax_notice'::character varying, 'organizer'::character varying, 'supporting_statement'::character varying, 'other'::character varying]::text[])", name: "tax_return_documents_category_check"
     t.check_constraint "char_length(btrim(filename::text)) >= 1 AND char_length(btrim(filename::text)) <= 255 AND filename::text !~ '[/\\\\[:cntrl:]]'::text", name: "tax_return_documents_filename_check"
@@ -6746,8 +6746,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.text "notes"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "organization_id", "tax_return_id" ], name: "idx_tax_return_income_sources_org_return"
-    t.index [ "tax_return_id", "organization_id" ], name: "idx_tax_return_income_sources_return"
+    t.index ["organization_id", "tax_return_id"], name: "idx_tax_return_income_sources_org_return"
+    t.index ["tax_return_id", "organization_id"], name: "idx_tax_return_income_sources_return"
     t.check_constraint "char_length(btrim(payer_name::text)) >= 1 AND char_length(btrim(payer_name::text)) <= 200", name: "tax_return_income_sources_payer_name_check"
     t.check_constraint "notes IS NULL OR char_length(notes) <= 2000", name: "tax_return_income_sources_notes_check"
     t.check_constraint "source_type IS NULL OR (source_type::text = ANY (ARRAY['w2'::character varying, '1099'::character varying, '1099_misc'::character varying, '1099_int'::character varying, '1099_div'::character varying, '1099_nec'::character varying, '1099_r'::character varying, '1099_ssa'::character varying, 'business'::character varying, 'rental'::character varying, 'investment'::character varying, 'retirement'::character varying, 'social_security'::character varying, 'other'::character varying]::text[]))", name: "tax_return_income_sources_source_type_check"
@@ -6769,9 +6769,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.string "legacy_actor_email"
     t.timestamptz "occurred_at", default: -> { "CURRENT_TIMESTAMP" }, null: false
     t.timestamptz "created_at", default: -> { "CURRENT_TIMESTAMP" }, null: false
-    t.index [ "actor_user_id" ], name: "idx_tax_return_workflow_events_actor", where: "(actor_user_id IS NOT NULL)"
-    t.index [ "organization_id", "tax_return_id", "occurred_at" ], name: "idx_tax_return_workflow_events_org_return_occurred"
-    t.index [ "tax_return_id", "organization_id" ], name: "idx_tax_return_workflow_events_return"
+    t.index ["actor_user_id"], name: "idx_tax_return_workflow_events_actor", where: "(actor_user_id IS NOT NULL)"
+    t.index ["organization_id", "tax_return_id", "occurred_at"], name: "idx_tax_return_workflow_events_org_return_occurred"
+    t.index ["tax_return_id", "organization_id"], name: "idx_tax_return_workflow_events_return"
     t.check_constraint "(actor_type::text = ANY (ARRAY['staff'::character varying, 'tax_client'::character varying]::text[])) AND actor_user_id IS NOT NULL OR actor_type::text = 'legacy'::text AND COALESCE(char_length(btrim(legacy_actor_name::text)), 0) >= 1 OR actor_type::text = 'system'::text", name: "tax_return_workflow_events_actor_attribution"
     t.check_constraint "actor_email IS NULL OR char_length(actor_email::text) <= 320", name: "tax_return_workflow_events_actor_email_length"
     t.check_constraint "actor_name IS NULL OR char_length(actor_name::text) <= 200", name: "tax_return_workflow_events_actor_name_length"
@@ -6832,18 +6832,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.bigint "linked_invoice_id"
-    t.index [ "id", "organization_id" ], name: "idx_tax_returns_tenant_key", unique: true
-    t.index [ "id", "tax_client_id", "organization_id" ], name: "idx_tax_returns_client_tenant_key", unique: true
-    t.index [ "linked_invoice_id" ], name: "idx_tax_returns_linked_invoice", unique: true, where: "(linked_invoice_id IS NOT NULL)"
-    t.index [ "organization_id", "assigned_to_id" ], name: "idx_tax_returns_org_assignee"
-    t.index [ "organization_id", "due_on" ], name: "idx_tax_returns_org_due_on"
-    t.index [ "organization_id", "legacy_source_id" ], name: "idx_tax_returns_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
-    t.index [ "organization_id", "tax_client_id", "tax_year", "return_type", "form_type" ], name: "idx_tax_returns_unique_work_item", unique: true
-    t.index [ "organization_id", "tax_workflow_stage_id" ], name: "idx_tax_returns_org_stage"
-    t.index [ "organization_id", "tax_year", "return_type" ], name: "idx_tax_returns_org_year_type"
-    t.index [ "related_tax_return_id", "organization_id" ], name: "idx_tax_returns_related", where: "(related_tax_return_id IS NOT NULL)"
-    t.index [ "reviewed_by_id", "organization_id" ], name: "idx_tax_returns_reviewer", where: "(reviewed_by_id IS NOT NULL)"
-    t.index [ "tax_client_id", "organization_id" ], name: "idx_tax_returns_client"
+    t.index ["id", "organization_id"], name: "idx_tax_returns_tenant_key", unique: true
+    t.index ["id", "tax_client_id", "organization_id"], name: "idx_tax_returns_client_tenant_key", unique: true
+    t.index ["linked_invoice_id"], name: "idx_tax_returns_linked_invoice", unique: true, where: "(linked_invoice_id IS NOT NULL)"
+    t.index ["organization_id", "assigned_to_id"], name: "idx_tax_returns_org_assignee"
+    t.index ["organization_id", "due_on"], name: "idx_tax_returns_org_due_on"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_returns_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index ["organization_id", "tax_client_id", "tax_year", "return_type", "form_type"], name: "idx_tax_returns_unique_work_item", unique: true
+    t.index ["organization_id", "tax_workflow_stage_id"], name: "idx_tax_returns_org_stage"
+    t.index ["organization_id", "tax_year", "return_type"], name: "idx_tax_returns_org_year_type"
+    t.index ["related_tax_return_id", "organization_id"], name: "idx_tax_returns_related", where: "(related_tax_return_id IS NOT NULL)"
+    t.index ["reviewed_by_id", "organization_id"], name: "idx_tax_returns_reviewer", where: "(reviewed_by_id IS NOT NULL)"
+    t.index ["tax_client_id", "organization_id"], name: "idx_tax_returns_client"
     t.check_constraint "(signature_status::text = ANY (ARRAY['signed'::character varying, 'waived'::character varying]::text[])) OR (filing_status::text <> ALL (ARRAY['filed_drt'::character varying, 'filed_irs'::character varying, 'paper_filed'::character varying, 'accepted'::character varying, 'rejected'::character varying]::text[])) AND filed_at IS NULL", name: "tax_returns_signature_before_filing"
     t.check_constraint "(tax_outcome_status::text = ANY (ARRAY['refund'::character varying, 'tax_due'::character varying]::text[])) OR tax_outcome_amount_cents = 0", name: "tax_returns_tax_outcome_amount_status"
     t.check_constraint "\nCASE\n    WHEN jsonb_typeof(fee_line_items) = 'array'::text THEN jsonb_array_length(fee_line_items) <= 50 AND NOT jsonb_path_exists(fee_line_items, '$[*]?(((((((@.type() != \"object\" || !(exists (@.\"amount_cents\"))) || @.\"amount_cents\".type() != \"number\") || @.\"amount_cents\" < 0) || @.\"amount_cents\" > 99999999999) || @.\"amount_cents\" != @.\"amount_cents\".floor()) || !(exists (@.\"label\"))) || @.\"label\".type() != \"string\")'::jsonpath)\n    ELSE false\nEND", name: "tax_returns_fee_line_items_check"
@@ -6945,15 +6945,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.string "legacy_source_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "created_by_id", "organization_id" ], name: "idx_tax_transmittals_created_by", where: "(created_by_id IS NOT NULL)"
-    t.index [ "id", "organization_id" ], name: "idx_tax_transmittals_tenant_key", unique: true
-    t.index [ "id", "tax_client_id", "organization_id" ], name: "idx_tax_transmittals_client_tenant_key", unique: true
-    t.index [ "organization_id", "legacy_source_id" ], name: "idx_tax_transmittals_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
-    t.index [ "organization_id", "sequence_year", "sequence_number" ], name: "idx_tax_transmittals_org_sequence", unique: true, where: "(sequence_year IS NOT NULL)"
-    t.index [ "organization_id", "status", "created_at" ], name: "idx_tax_transmittals_org_status"
-    t.index [ "organization_id", "transmittal_number" ], name: "idx_tax_transmittals_org_number", unique: true
-    t.index [ "tax_client_id", "organization_id" ], name: "idx_tax_transmittals_client"
-    t.index [ "tax_return_id", "tax_client_id", "organization_id" ], name: "idx_tax_transmittals_return", where: "(tax_return_id IS NOT NULL)"
+    t.index ["created_by_id", "organization_id"], name: "idx_tax_transmittals_created_by", where: "(created_by_id IS NOT NULL)"
+    t.index ["id", "organization_id"], name: "idx_tax_transmittals_tenant_key", unique: true
+    t.index ["id", "tax_client_id", "organization_id"], name: "idx_tax_transmittals_client_tenant_key", unique: true
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_transmittals_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index ["organization_id", "sequence_year", "sequence_number"], name: "idx_tax_transmittals_org_sequence", unique: true, where: "(sequence_year IS NOT NULL)"
+    t.index ["organization_id", "status", "created_at"], name: "idx_tax_transmittals_org_status"
+    t.index ["organization_id", "transmittal_number"], name: "idx_tax_transmittals_org_number", unique: true
+    t.index ["tax_client_id", "organization_id"], name: "idx_tax_transmittals_client"
+    t.index ["tax_return_id", "tax_client_id", "organization_id"], name: "idx_tax_transmittals_return", where: "(tax_return_id IS NOT NULL)"
     t.check_constraint "\nCASE\n    WHEN jsonb_typeof(items) = 'array'::text THEN jsonb_array_length(items) <= 50 AND octet_length(items::text) <= 100000 AND NOT jsonb_path_exists(items, '$[*]?(((((((@.type() != \"object\" || !(exists (@.\"title\"))) || @.\"title\".type() != \"string\") || !(exists (@.\"kind\"))) || @.\"kind\".type() != \"string\") || exists (@.\"description\") && @.\"description\".type() != \"string\") || exists (@.\"quantity\") && (((@.\"quantity\".type() != \"number\" || @.\"quantity\" < 1) || @.\"quantity\" > 9999) || @.\"quantity\" != @.\"quantity\".floor())) || exists (@.\"amount_cents\") && (((@.\"amount_cents\".type() != \"number\" || @.\"amount_cents\" < 0) || @.\"amount_cents\" > 99999999999) || @.\"amount_cents\" != @.\"amount_cents\".floor()))'::jsonpath)\n    ELSE false\nEND", name: "tax_transmittals_items_check"
     t.check_constraint "legacy_created_by_name IS NULL OR char_length(legacy_created_by_name::text) <= 200", name: "tax_transmittals_legacy_created_by_name_length"
     t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_transmittals_legacy_source_id_check"
@@ -6982,10 +6982,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.string "platform_default_key"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index [ "id", "organization_id" ], name: "idx_tax_workflow_stages_tenant_key", unique: true
-    t.index [ "organization_id", "is_active", "position" ], name: "idx_tax_workflow_stages_org_active"
-    t.index [ "organization_id", "platform_default_key" ], name: "idx_tax_workflow_stages_org_default_key", unique: true, where: "(platform_default_key IS NOT NULL)"
-    t.index [ "organization_id", "slug" ], name: "idx_tax_workflow_stages_org_slug", unique: true
+    t.index ["id", "organization_id"], name: "idx_tax_workflow_stages_tenant_key", unique: true
+    t.index ["organization_id", "is_active", "position"], name: "idx_tax_workflow_stages_org_active"
+    t.index ["organization_id", "platform_default_key"], name: "idx_tax_workflow_stages_org_default_key", unique: true, where: "(platform_default_key IS NOT NULL)"
+    t.index ["organization_id", "slug"], name: "idx_tax_workflow_stages_org_slug", unique: true
     t.check_constraint "\"position\" >= 0 AND \"position\" <= 10000", name: "tax_workflow_stages_position_check"
     t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 80", name: "tax_workflow_stages_name_check"
     t.check_constraint "color IS NULL OR color::text ~ '^#[0-9A-Fa-f]{6}$'::text", name: "tax_workflow_stages_color_check"
@@ -9427,34 +9427,34 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
   add_foreign_key "portal_thread_read_receipts", "client_portal_threads"
   add_foreign_key "portal_thread_read_receipts", "users"
   add_foreign_key "practice_client_operation_assignments", "organizations", on_delete: :restrict
-  add_foreign_key "practice_client_operation_assignments", "practice_operation_templates", column: [ "practice_operation_template_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_client_op_assignments_template_tenant", on_delete: :restrict
-  add_foreign_key "practice_client_operation_assignments", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_client_op_assignments_tax_client_tenant", on_delete: :restrict
-  add_foreign_key "practice_client_operation_assignments", "users", column: [ "created_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_client_op_assignments_created_by_tenant", on_delete: :restrict
+  add_foreign_key "practice_client_operation_assignments", "practice_operation_templates", column: ["practice_operation_template_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_client_op_assignments_template_tenant", on_delete: :restrict
+  add_foreign_key "practice_client_operation_assignments", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_client_op_assignments_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "practice_client_operation_assignments", "users", column: ["created_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_client_op_assignments_created_by_tenant", on_delete: :restrict
   add_foreign_key "practice_daily_tasks", "organizations", on_delete: :restrict
-  add_foreign_key "practice_daily_tasks", "practice_daily_tasks", column: [ "copied_from_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_daily_tasks_copied_from_tenant", on_delete: :restrict
-  add_foreign_key "practice_daily_tasks", "practice_service_types", column: [ "practice_service_type_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_daily_tasks_practice_service_type_tenant", on_delete: :restrict
-  add_foreign_key "practice_daily_tasks", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_daily_tasks_tax_client_tenant", on_delete: :restrict
-  add_foreign_key "practice_daily_tasks", "tax_returns", column: [ "tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_daily_tasks_tax_return_tenant", on_delete: :restrict
-  add_foreign_key "practice_daily_tasks", "users", column: [ "assigned_to_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_daily_tasks_assigned_to_tenant", on_delete: :restrict
-  add_foreign_key "practice_daily_tasks", "users", column: [ "completed_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_daily_tasks_completed_by_tenant", on_delete: :restrict
-  add_foreign_key "practice_daily_tasks", "users", column: [ "created_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_daily_tasks_created_by_tenant", on_delete: :restrict
+  add_foreign_key "practice_daily_tasks", "practice_daily_tasks", column: ["copied_from_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_daily_tasks_copied_from_tenant", on_delete: :restrict
+  add_foreign_key "practice_daily_tasks", "practice_service_types", column: ["practice_service_type_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_daily_tasks_practice_service_type_tenant", on_delete: :restrict
+  add_foreign_key "practice_daily_tasks", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_daily_tasks_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "practice_daily_tasks", "tax_returns", column: ["tax_return_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_daily_tasks_tax_return_tenant", on_delete: :restrict
+  add_foreign_key "practice_daily_tasks", "users", column: ["assigned_to_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_daily_tasks_assigned_to_tenant", on_delete: :restrict
+  add_foreign_key "practice_daily_tasks", "users", column: ["completed_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_daily_tasks_completed_by_tenant", on_delete: :restrict
+  add_foreign_key "practice_daily_tasks", "users", column: ["created_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_daily_tasks_created_by_tenant", on_delete: :restrict
   add_foreign_key "practice_operation_cycles", "organizations", on_delete: :restrict
-  add_foreign_key "practice_operation_cycles", "practice_client_operation_assignments", column: [ "practice_client_operation_assignment_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_cycles_assignment_tenant", on_delete: :restrict
-  add_foreign_key "practice_operation_cycles", "practice_operation_templates", column: [ "practice_operation_template_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_cycles_template_tenant", on_delete: :restrict
-  add_foreign_key "practice_operation_cycles", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_cycles_tax_client_tenant", on_delete: :restrict
-  add_foreign_key "practice_operation_cycles", "users", column: [ "generated_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_cycles_generated_by_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_cycles", "practice_client_operation_assignments", column: ["practice_client_operation_assignment_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_op_cycles_assignment_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_cycles", "practice_operation_templates", column: ["practice_operation_template_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_op_cycles_template_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_cycles", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_op_cycles_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_cycles", "users", column: ["generated_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_op_cycles_generated_by_tenant", on_delete: :restrict
   add_foreign_key "practice_operation_tasks", "organizations", on_delete: :restrict
-  add_foreign_key "practice_operation_tasks", "practice_operation_cycles", column: [ "practice_operation_cycle_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_tasks_cycle_tenant", on_delete: :restrict
-  add_foreign_key "practice_operation_tasks", "practice_operation_template_tasks", column: [ "practice_operation_template_task_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_tasks_template_task_tenant", on_delete: :restrict
-  add_foreign_key "practice_operation_tasks", "users", column: [ "assigned_to_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_tasks_assigned_to_tenant", on_delete: :restrict
-  add_foreign_key "practice_operation_tasks", "users", column: [ "completed_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_tasks_completed_by_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_tasks", "practice_operation_cycles", column: ["practice_operation_cycle_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_op_tasks_cycle_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_tasks", "practice_operation_template_tasks", column: ["practice_operation_template_task_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_op_tasks_template_task_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_tasks", "users", column: ["assigned_to_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_op_tasks_assigned_to_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_tasks", "users", column: ["completed_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_op_tasks_completed_by_tenant", on_delete: :restrict
   add_foreign_key "practice_operation_template_tasks", "organizations", on_delete: :restrict
-  add_foreign_key "practice_operation_template_tasks", "practice_operation_templates", column: [ "practice_operation_template_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_template_tasks_template_tenant", on_delete: :restrict
-  add_foreign_key "practice_operation_template_tasks", "users", column: [ "default_assignee_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_template_tasks_default_assignee_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_template_tasks", "practice_operation_templates", column: ["practice_operation_template_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_op_template_tasks_template_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_template_tasks", "users", column: ["default_assignee_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_op_template_tasks_default_assignee_tenant", on_delete: :restrict
   add_foreign_key "practice_operation_templates", "organizations", on_delete: :restrict
-  add_foreign_key "practice_operation_templates", "users", column: [ "created_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_templates_created_by_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_templates", "users", column: ["created_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_op_templates_created_by_tenant", on_delete: :restrict
   add_foreign_key "practice_service_tasks", "organizations", on_delete: :restrict
-  add_foreign_key "practice_service_tasks", "practice_service_types", column: [ "practice_service_type_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_service_tasks_practice_service_type_tenant", on_delete: :restrict
+  add_foreign_key "practice_service_tasks", "practice_service_types", column: ["practice_service_type_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_practice_service_tasks_practice_service_type_tenant", on_delete: :restrict
   add_foreign_key "practice_service_types", "organizations", on_delete: :restrict
   add_foreign_key "printer_profiles", "organizations"
   add_foreign_key "printer_profiles", "printer_profiles", column: "source_profile_id", on_delete: :nullify
@@ -9498,57 +9498,57 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
   add_foreign_key "tax_audit_logs", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "tax_brackets", "filing_status_configs"
   add_foreign_key "tax_client_contacts", "organizations", on_delete: :restrict
-  add_foreign_key "tax_client_contacts", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_client_contacts_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_client_contacts", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_client_contacts_tax_client_tenant", on_delete: :restrict
   add_foreign_key "tax_client_service_types", "organizations", on_delete: :restrict
-  add_foreign_key "tax_client_service_types", "practice_service_types", column: [ "practice_service_type_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_client_service_types_practice_service_type_tenant", on_delete: :restrict
-  add_foreign_key "tax_client_service_types", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_client_service_types_tax_client_tenant", on_delete: :restrict
-  add_foreign_key "tax_clients", "companies", column: [ "linked_company_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_clients_linked_company_tenant", on_delete: :restrict
+  add_foreign_key "tax_client_service_types", "practice_service_types", column: ["practice_service_type_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_client_service_types_practice_service_type_tenant", on_delete: :restrict
+  add_foreign_key "tax_client_service_types", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_client_service_types_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_clients", "companies", column: ["linked_company_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_clients_linked_company_tenant", on_delete: :restrict
   add_foreign_key "tax_clients", "organizations", on_delete: :restrict
   add_foreign_key "tax_clients", "users", column: "archived_by_id", on_delete: :restrict
   add_foreign_key "tax_config_audit_logs", "annual_tax_configs"
   add_foreign_key "tax_dependents", "organizations", on_delete: :restrict
-  add_foreign_key "tax_dependents", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_dependents_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_dependents", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_dependents_tax_client_tenant", on_delete: :restrict
   add_foreign_key "tax_practice_notifications", "organizations", on_delete: :restrict
-  add_foreign_key "tax_practice_notifications", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_practice_notifications_tax_client_tenant", on_delete: :restrict
-  add_foreign_key "tax_practice_notifications", "tax_returns", column: [ "tax_return_id", "tax_client_id", "organization_id" ], primary_key: [ "id", "tax_client_id", "organization_id" ], name: "fk_tax_practice_notifications_tax_return_client", on_delete: :restrict
-  add_foreign_key "tax_practice_notifications", "tax_transmittals", column: [ "tax_transmittal_id", "tax_client_id", "organization_id" ], primary_key: [ "id", "tax_client_id", "organization_id" ], name: "fk_tax_practice_notifications_tax_transmittal_client", on_delete: :restrict
-  add_foreign_key "tax_practice_notifications", "users", column: [ "created_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_practice_notifications_created_by_tenant", on_delete: :restrict
+  add_foreign_key "tax_practice_notifications", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_practice_notifications_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_practice_notifications", "tax_returns", column: ["tax_return_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_practice_notifications_tax_return_client", on_delete: :restrict
+  add_foreign_key "tax_practice_notifications", "tax_transmittals", column: ["tax_transmittal_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_practice_notifications_tax_transmittal_client", on_delete: :restrict
+  add_foreign_key "tax_practice_notifications", "users", column: ["created_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_practice_notifications_created_by_tenant", on_delete: :restrict
   add_foreign_key "tax_practice_settings", "organizations", on_delete: :restrict
   add_foreign_key "tax_return_consents", "organizations", on_delete: :restrict
-  add_foreign_key "tax_return_consents", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_consents_tax_client_tenant", on_delete: :restrict
-  add_foreign_key "tax_return_consents", "tax_return_documents", column: [ "signature_evidence_document_id", "tax_client_id", "organization_id" ], primary_key: [ "id", "tax_client_id", "organization_id" ], name: "fk_tax_return_consents_evidence_document_client_tenant", on_delete: :restrict
-  add_foreign_key "tax_return_consents", "tax_returns", column: [ "tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_consents_tax_return_tenant", on_delete: :restrict
-  add_foreign_key "tax_return_consents", "tax_returns", column: [ "tax_return_id", "tax_client_id", "organization_id" ], primary_key: [ "id", "tax_client_id", "organization_id" ], name: "fk_tax_return_consents_tax_return_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_consents", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_return_consents_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_consents", "tax_return_documents", column: ["signature_evidence_document_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_return_consents_evidence_document_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_consents", "tax_returns", column: ["tax_return_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_return_consents_tax_return_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_consents", "tax_returns", column: ["tax_return_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_return_consents_tax_return_client_tenant", on_delete: :restrict
   add_foreign_key "tax_return_consents", "users", column: "created_by_id", name: "fk_tax_return_consents_created_by", on_delete: :restrict
   add_foreign_key "tax_return_consents", "users", column: "revoked_by_id", name: "fk_tax_return_consents_revoked_by", on_delete: :restrict
   add_foreign_key "tax_return_consents", "users", column: "signer_user_id", name: "fk_tax_return_consents_signer_user", on_delete: :restrict
   add_foreign_key "tax_return_documents", "organizations", on_delete: :restrict
-  add_foreign_key "tax_return_documents", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_documents_tax_client_tenant", on_delete: :restrict
-  add_foreign_key "tax_return_documents", "tax_returns", column: [ "tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_documents_tax_return_tenant", on_delete: :restrict
-  add_foreign_key "tax_return_documents", "tax_returns", column: [ "tax_return_id", "tax_client_id", "organization_id" ], primary_key: [ "id", "tax_client_id", "organization_id" ], name: "fk_tax_return_documents_tax_return_client_tenant", on_delete: :restrict
-  add_foreign_key "tax_return_documents", "users", column: [ "deleted_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_documents_deleted_by_tenant", on_delete: :restrict
-  add_foreign_key "tax_return_documents", "users", column: [ "uploaded_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_documents_uploaded_by_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_documents", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_return_documents_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_documents", "tax_returns", column: ["tax_return_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_return_documents_tax_return_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_documents", "tax_returns", column: ["tax_return_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_return_documents_tax_return_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_documents", "users", column: ["deleted_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_return_documents_deleted_by_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_documents", "users", column: ["uploaded_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_return_documents_uploaded_by_tenant", on_delete: :restrict
   add_foreign_key "tax_return_income_sources", "organizations", on_delete: :restrict
-  add_foreign_key "tax_return_income_sources", "tax_returns", column: [ "tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_income_sources_tax_return_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_income_sources", "tax_returns", column: ["tax_return_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_return_income_sources_tax_return_tenant", on_delete: :restrict
   add_foreign_key "tax_return_workflow_events", "organizations", on_delete: :restrict
-  add_foreign_key "tax_return_workflow_events", "tax_returns", column: [ "tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_workflow_events_tax_return_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_workflow_events", "tax_returns", column: ["tax_return_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_return_workflow_events_tax_return_tenant", on_delete: :restrict
   add_foreign_key "tax_return_workflow_events", "users", column: "actor_user_id", on_delete: :restrict
-  add_foreign_key "tax_returns", "invoices", column: [ "linked_invoice_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_returns_linked_invoice_tenant", on_delete: :restrict
+  add_foreign_key "tax_returns", "invoices", column: ["linked_invoice_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_returns_linked_invoice_tenant", on_delete: :restrict
   add_foreign_key "tax_returns", "organizations", on_delete: :restrict
-  add_foreign_key "tax_returns", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_returns_tax_client_tenant", on_delete: :restrict
-  add_foreign_key "tax_returns", "tax_returns", column: [ "related_tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_returns_related_tax_return_tenant", on_delete: :restrict
-  add_foreign_key "tax_returns", "tax_workflow_stages", column: [ "tax_workflow_stage_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_returns_tax_workflow_stage_tenant", on_delete: :restrict
-  add_foreign_key "tax_returns", "users", column: [ "assigned_to_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_returns_assigned_to_tenant", on_delete: :restrict
-  add_foreign_key "tax_returns", "users", column: [ "reviewed_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_returns_reviewed_by_tenant", on_delete: :restrict
+  add_foreign_key "tax_returns", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_returns_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_returns", "tax_returns", column: ["related_tax_return_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_returns_related_tax_return_tenant", on_delete: :restrict
+  add_foreign_key "tax_returns", "tax_workflow_stages", column: ["tax_workflow_stage_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_returns_tax_workflow_stage_tenant", on_delete: :restrict
+  add_foreign_key "tax_returns", "users", column: ["assigned_to_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_returns_assigned_to_tenant", on_delete: :restrict
+  add_foreign_key "tax_returns", "users", column: ["reviewed_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_returns_reviewed_by_tenant", on_delete: :restrict
   add_foreign_key "tax_staff_access_grants", "organizations", on_delete: :restrict
   add_foreign_key "tax_staff_access_grants", "users", column: "granted_by_id", on_delete: :nullify
   add_foreign_key "tax_staff_access_grants", "users", column: "revoked_by_id", on_delete: :nullify
   add_foreign_key "tax_staff_access_grants", "users", column: ["user_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_staff_access_grants_user_organization", on_delete: :restrict
   add_foreign_key "tax_staff_access_grants", "users", on_delete: :restrict
   add_foreign_key "tax_transmittals", "organizations", on_delete: :restrict
-  add_foreign_key "tax_transmittals", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_transmittals_tax_client_tenant", on_delete: :restrict
-  add_foreign_key "tax_transmittals", "tax_returns", column: [ "tax_return_id", "tax_client_id", "organization_id" ], primary_key: [ "id", "tax_client_id", "organization_id" ], name: "fk_tax_transmittals_tax_return_client", on_delete: :restrict
-  add_foreign_key "tax_transmittals", "users", column: [ "created_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_transmittals_created_by_tenant", on_delete: :restrict
+  add_foreign_key "tax_transmittals", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_transmittals_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_transmittals", "tax_returns", column: ["tax_return_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_transmittals_tax_return_client", on_delete: :restrict
+  add_foreign_key "tax_transmittals", "users", column: ["created_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_transmittals_created_by_tenant", on_delete: :restrict
   add_foreign_key "tax_workflow_stages", "organizations", on_delete: :restrict
   add_foreign_key "time_tracking_category_mappings", "companies"
   add_foreign_key "time_tracking_category_mappings", "time_tracking_sources"
