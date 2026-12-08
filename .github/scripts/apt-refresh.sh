@@ -23,6 +23,25 @@ disable_microsoft_repo() {
 }
 disable_microsoft_repo
 
+# Hosted runners read their Ubuntu mirrors from a mirror list that names the
+# runner's EC2 regional mirror. When that mirror stalls, each package waits out
+# a long timeout before apt moves on, and the install outlasts the job. List
+# other mirrors ahead of the runner's own and give up on a stalled one sooner.
+prefer_responsive_mirrors() {
+  local list=/etc/apt/apt-mirrors.txt
+  [ -f "$list" ] || return 0
+  {
+    printf 'http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n'
+    printf 'http://archive.ubuntu.com/ubuntu/\tpriority:2\n'
+    awk 'NF { sub(/[ \t]+priority:[0-9]+/, ""); print $0 "\tpriority:3" }' "$list"
+  } > /tmp/apt-mirrors.txt
+  sudo mv /tmp/apt-mirrors.txt "$list"
+  echo 'Acquire::http::Timeout "15";' | sudo tee /etc/apt/apt.conf.d/81-timeout >/dev/null
+  echo "Mirror list:"
+  cat "$list"
+}
+prefer_responsive_mirrors
+
 use_public_dns() {
   echo "::warning::Package index refresh keeps failing; switching this runner to public DNS resolvers."
   sudo mkdir -p /etc/systemd/resolved.conf.d
