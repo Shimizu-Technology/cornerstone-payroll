@@ -6,30 +6,40 @@ class CompanyPayScheduleChangeService
   FIRM_DEADLINE_OFFSET_KEYS = %i[client_files_due_days_before_payday client_approval_due_days_before_payday].freeze
   FIRM_OPS_OFF_ERROR = "Turn on Run deadlines & cycle reminders for this company before changing Files due or Approve by."
 
-  def self.call!(company:, actor:, effective_on:, schedule_attributes:, workweek_attributes:)
+  def self.call!(company:, actor:, effective_on:, schedule_attributes:, workweek_attributes:,
+    payday_non_business_day_rule: nil, operating_profile_lock_version: nil)
     new(
       company: company,
       actor: actor,
       effective_on: effective_on,
       schedule_attributes: schedule_attributes,
-      workweek_attributes: workweek_attributes
+      workweek_attributes: workweek_attributes,
+      payday_non_business_day_rule: payday_non_business_day_rule,
+      operating_profile_lock_version: operating_profile_lock_version
     ).call!
   end
 
-  def initialize(company:, actor:, effective_on:, schedule_attributes:, workweek_attributes:)
+  def initialize(company:, actor:, effective_on:, schedule_attributes:, workweek_attributes:,
+    payday_non_business_day_rule: nil, operating_profile_lock_version: nil)
     @company = company
     @actor = actor
     @effective_on = effective_on
     @schedule_attributes = schedule_attributes
     @workweek_attributes = workweek_attributes
+    @payday_non_business_day_rule = payday_non_business_day_rule.presence&.to_s
+    @operating_profile_lock_version = operating_profile_lock_version
   end
 
   def call!
     raise ChangeError, "Effective date is required" if @effective_on.blank?
 
+    # Acquire FOR SHARE up front when a holiday-rule update may delegate to
+    # ClientOperatingProfiles::UpdateService, preventing OrganizationLock::NestedUpgradeError.
+    org_lock = @payday_non_business_day_rule.present? ? "FOR SHARE" : "FOR KEY SHARE"
     ModuleSwitch.with_open_locks(
       @company,
       [ ModuleSwitch::FIRM_OPS_KEY ],
+      organization_lock: org_lock,
       expected_organization_id: @company.organization_id,
       requires_new: true
     ) do |locked|
@@ -45,6 +55,7 @@ class CompanyPayScheduleChangeService
       requested_workweek = CompanyWorkweek.new(workweek_attrs)
       validate_no_queued_configuration!(current_schedule, current_workweek)
       validate_effective_date!(current_schedule, current_workweek)
+      validate_nth_weekday_effective_on!(current_schedule, current_workweek)
       validate_overtime_threshold_boundary!(current_workweek, requested_workweek)
       validate_published_calendars!
       validate_workweek_periods!(ends_on: nil, requested: requested_workweek) if @effective_on < configuration_date
@@ -93,11 +104,28 @@ class CompanyPayScheduleChangeService
                       offset_days: schedule.pay_date_offset_days, effective_on: schedule.effective_on }
         )
       end
+      update_payday_non_business_day_rule!(schedule)
       [ schedule, workweek ]
     end
   end
 
   private
+
+  def update_payday_non_business_day_rule!(schedule)
+    return if @payday_non_business_day_rule.blank?
+
+    current_rule = PaydayRule.settings_for(@company, on: @effective_on).first
+    return if current_rule == @payday_non_business_day_rule
+
+    ClientOperatingProfiles::UpdateService.new(
+      company: @company,
+      actor: @actor,
+      effective_on: @effective_on.iso8601,
+      changes: { PaydayRule::RULE_SETTING => @payday_non_business_day_rule },
+      reason: schedule.notes,
+      lock_version: @operating_profile_lock_version
+    ).call
+  end
 
   def confirm_workweek_only!
     if @effective_on > configuration_date
@@ -274,6 +302,29 @@ class CompanyPayScheduleChangeService
     return if latest_effective_on.blank? || @effective_on > latest_effective_on
 
     raise ChangeError, "Effective date must be after the current configuration's effective date (#{latest_effective_on})"
+  end
+
+  def validate_nth_weekday_effective_on!(*records)
+    return unless @schedule_attributes[:period_rule].to_s == "semimonthly_nth_weekdays"
+
+    candidate = CompanyPaySchedule.new(
+      @schedule_attributes.slice(
+        :period_rule, :pay_date_rule, :pay_date_offset_days,
+        :semimonthly_weekday, :semimonthly_first_ordinal, :semimonthly_second_ordinal
+      )
+    )
+    return unless PaySchedule::NthWeekdayCalendar.configured?(candidate)
+
+    period = PaySchedule::NthWeekdayCalendar.period_containing(candidate, @effective_on)
+    return if period && period.first == @effective_on
+
+    latest_effective_on = records.compact.map(&:effective_on).compact.max
+    nearest = [ period&.first, period&.last&.next_day ].compact.select do |date|
+      latest_effective_on.nil? || date > latest_effective_on
+    end
+    examples = nearest.map { |date| date.strftime("%a %b %-d, %Y") }.join(" or ")
+    suffix = examples.present? ? " (for example #{examples})" : ""
+    raise ChangeError, "Start this schedule on the first day of a pay period#{suffix}."
   end
 
   def validate_published_calendars!

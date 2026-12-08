@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_09_100000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_09_110100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1050,6 +1050,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_100000) do
     t.datetime "updated_at", null: false
     t.text "payday_exception_reason"
     t.date "payday_exception_ends_on"
+    t.integer "semimonthly_weekday"
+    t.integer "semimonthly_first_ordinal"
+    t.integer "semimonthly_second_ordinal"
     t.index ["company_id", "effective_on"], name: "idx_company_pay_schedules_effective", unique: true
     t.index ["company_id"], name: "idx_company_pay_schedules_one_current", unique: true, where: "(ends_on IS NULL)"
     t.index ["company_id"], name: "index_company_pay_schedules_on_company_id"
@@ -1067,8 +1070,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_100000) do
     t.check_constraint "payroll_cutoff_days_before = 7", name: "company_pay_schedules_cutoff_days_check"
     t.check_constraint "period_anchor_date IS NULL OR period_start_weekday IS NULL OR EXTRACT(dow FROM period_anchor_date)::integer = period_start_weekday", name: "company_pay_schedules_anchor_weekday_check"
     t.check_constraint "period_rule::text <> 'biweekly'::text OR period_anchor_date IS NOT NULL", name: "company_pay_schedules_biweekly_anchor_check"
-    t.check_constraint "period_rule::text = ANY (ARRAY['manual'::character varying::text, 'weekly'::character varying::text, 'biweekly'::character varying::text, 'semimonthly'::character varying::text])", name: "company_pay_schedules_period_rule_check"
+    t.check_constraint "period_rule::text <> 'semimonthly_nth_weekdays'::text AND semimonthly_weekday IS NULL AND semimonthly_first_ordinal IS NULL AND semimonthly_second_ordinal IS NULL OR period_rule::text = 'semimonthly_nth_weekdays'::text AND frequency::text = 'semimonthly'::text AND pay_date_rule::text = 'days_after_period_end'::text AND pay_date_offset_days IS NOT NULL AND semimonthly_weekday IS NOT NULL AND semimonthly_first_ordinal IS NOT NULL AND semimonthly_second_ordinal IS NOT NULL AND period_start_weekday IS NULL AND period_anchor_date IS NULL", name: "company_pay_schedules_semimonthly_nth_weekdays_check"
+    t.check_constraint "period_rule::text = ANY (ARRAY['manual'::character varying, 'weekly'::character varying, 'biweekly'::character varying, 'semimonthly'::character varying, 'semimonthly_nth_weekdays'::character varying]::text[])", name: "company_pay_schedules_period_rule_check"
     t.check_constraint "period_start_weekday IS NULL OR period_start_weekday >= 0 AND period_start_weekday <= 6", name: "company_pay_schedules_weekday_check"
+    t.check_constraint "semimonthly_first_ordinal IS NULL AND semimonthly_second_ordinal IS NULL OR (semimonthly_first_ordinal = ANY (ARRAY[1, 2])) AND (semimonthly_second_ordinal = ANY (ARRAY[3, 4, '-1'::integer])) AND (semimonthly_second_ordinal = '-1'::integer OR semimonthly_second_ordinal >= (semimonthly_first_ordinal + 2))", name: "company_pay_schedules_semimonthly_ordinals_check"
+    t.check_constraint "semimonthly_weekday IS NULL OR semimonthly_weekday >= 0 AND semimonthly_weekday <= 6", name: "company_pay_schedules_semimonthly_weekday_check"
     t.check_constraint "source::text = ANY (ARRAY['operator_confirmed'::character varying::text, 'production_inferred'::character varying::text, 'legacy_system_default'::character varying::text])", name: "company_pay_schedules_source_check"
     t.check_constraint "time_tracking_cutoff_days >= 0 AND time_tracking_cutoff_days <= 31", name: "company_pay_schedules_time_cutoff_days_check"
     t.check_constraint "time_tracking_cutoff_rule::text = ANY (ARRAY['before_pay_date'::character varying::text, 'after_previous_regular_payday'::character varying::text])", name: "company_pay_schedules_time_cutoff_rule_check"

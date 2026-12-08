@@ -98,7 +98,7 @@ class PayrollReminderService
 
       return unless last_period
 
-      expected = calculate_next_period(company.pay_frequency, last_period)
+      expected = next_expected_period(company, last_period, today)
       return unless expected
 
       expected_pay_date = expected[:pay_date]
@@ -199,6 +199,24 @@ class PayrollReminderService
       last_period = live_periods.order(end_date: :desc).first
       expected = last_period && calculate_next_period(company.pay_frequency, last_period)
       (scheduled + (expected ? [ expected ] : [])).uniq { |cycle| [ cycle[:start_date], cycle[:end_date] ] }
+    end
+
+    def next_expected_period(company, last_period, today)
+      next_start = last_period.end_date + 1.day
+      schedule = CompanyPaySchedule.for_date(company.id, next_start)
+      active = CompanyPaySchedule.for_date(company.id, today)
+      nth_schedule = schedule&.nth_weekday_schedule? ? schedule : (active if active&.nth_weekday_schedule?)
+
+      if nth_schedule
+        catalog = PayrollSubmissions::Catalog.new(company: company, today: today)
+        on_or_after = [ next_start, nth_schedule.effective_on ].max
+        entry = catalog.next_scheduled_entry(on_or_after: on_or_after)
+        return nil unless entry&.pay_date
+
+        return { start_date: entry.start_date, end_date: entry.end_date, pay_date: entry.pay_date }
+      end
+
+      calculate_next_period(company.pay_frequency, last_period)
     end
 
     def calculate_next_period(frequency, last_period)

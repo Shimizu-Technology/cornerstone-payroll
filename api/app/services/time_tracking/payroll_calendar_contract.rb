@@ -79,6 +79,8 @@ module TimeTracking
       when "semimonthly"
         (@period.start_date.day == 1 && @period.end_date == @period.start_date.change(day: 15)) ||
           (@period.start_date.day == 16 && @period.end_date == @period.start_date.end_of_month)
+      when "semimonthly_nth_weekdays"
+        PaySchedule::NthWeekdayCalendar.period_start_for(schedule, @period.end_date) == @period.start_date
       when "manual"
         @period.end_date >= @period.start_date
       else
