@@ -100,4 +100,32 @@ namespace :workforce_history do
       end
     end
   end
+
+  desc "Preview (default) or APPLY=true convert historical statements and payroll obligations: COMPANY_ID SNAPSHOT_KEY [ACTOR_USER_ID]"
+  task convert_statements_obligations: :environment do
+    company = WorkforceHistoryTask.company!
+    abort "Set SNAPSHOT_KEY" if ENV["SNAPSHOT_KEY"].blank?
+
+    WorkforceHistoryTask.run do
+      TenantScope.with_company(company.id) do
+        snapshot = ExternalWorkforceSnapshot.find_by(
+          company_id: company.id,
+          source_system: ENV.fetch("SOURCE_SYSTEM", "aire"),
+          snapshot_key: ENV.fetch("SNAPSHOT_KEY")
+        )
+        abort "Snapshot #{ENV['SNAPSHOT_KEY']} not found for company #{company.id}" unless snapshot
+
+        converter = ExternalWorkforceHistory::StatementObligationConverter.new
+        result = if ENV["APPLY"] == "true"
+          abort "FAILED: the phone clock is not on for this company." unless ExternalWorkforceHistory::Gate.enabled?(company)
+
+          converter.convert!(company: company, snapshot_id: snapshot.id, authorize: WorkforceHistoryTask.authorizer)
+        else
+          converter.preview(company: company, snapshot_id: snapshot.id)
+        end
+        puts JSON.pretty_generate(result)
+        puts("DRY RUN ONLY. Re-run with APPLY=true and ACTOR_USER_ID after reviewing the preview.") unless result[:apply]
+      end
+    end
+  end
 end

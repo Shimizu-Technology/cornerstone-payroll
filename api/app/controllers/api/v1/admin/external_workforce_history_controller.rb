@@ -78,6 +78,63 @@ module Api
           render json: { mapping: workspace.mapping(company: current_company, mapping: mapping) }
         end
 
+        def preview_statement_obligation_conversion
+          render json: statement_obligation_converter.preview(company: current_company, snapshot_id: params[:id])
+        end
+
+        def convert_statements_obligations
+          skip_default_audit_log!
+          render json: statement_obligation_converter.convert!(
+            company: current_company,
+            snapshot_id: params[:id],
+            authorize: write_authorizer
+          )
+        end
+
+        def statements_obligations
+          render json: statement_obligation_evidence.index(
+            company: current_company,
+            filters: {
+              snapshot_id: params[:snapshot_id],
+              employee_id: params[:employee_id],
+              pay_period_id: params[:pay_period_id],
+              record_kind: params[:record_kind],
+              obligation_kind: params[:obligation_kind],
+              disposition: params[:disposition],
+              checksum_status: params[:checksum_status],
+              open_only: params[:open_only],
+              page: params[:page]
+            }
+          )
+        end
+
+        def employee_period_evidence
+          skip_default_audit_log!
+          payload = statement_obligation_evidence.employee_period_evidence(
+            company: current_company,
+            employee_id: params[:employee_id],
+            pay_period_id: params[:pay_period_id],
+            period_start: params[:period_start],
+            period_end: params[:period_end]
+          )
+          AuditLog.record!(
+            user: current_user,
+            organization_id: current_company.organization_id,
+            company_id: current_company.id,
+            action: "external_workforce_history#employee_period_evidence_retrieved",
+            record_type: "Employee",
+            record_id: payload.dig(:employee, :id),
+            event_category: "document_access",
+            metadata: {
+              pay_period_id: payload.dig(:pay_period, :id),
+              total_records: payload.dig(:reconciliation_summary, :total_records),
+              open_obligation_count: payload.dig(:reconciliation_summary, :open_obligation_count),
+              payment_authority: false
+            }
+          )
+          render json: payload
+        end
+
         private
 
         def workspace
@@ -86,6 +143,14 @@ module Api
 
         def mapper
           @mapper ||= ExternalWorkforceHistory::IdentityMapper.new
+        end
+
+        def statement_obligation_converter
+          @statement_obligation_converter ||= ExternalWorkforceHistory::StatementObligationConverter.new
+        end
+
+        def statement_obligation_evidence
+          @statement_obligation_evidence ||= ExternalWorkforceHistory::StatementObligationEvidence.new
         end
 
         def write_authorizer
