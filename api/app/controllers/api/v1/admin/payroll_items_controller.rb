@@ -234,8 +234,10 @@ module Api
               exclusion.excluded_by = current_user
               exclusion.reason = "Removed from pay period"
             end
-            @payroll_item.destroy!
+            # Invalidate an approval before the paycheck (and its frozen loan
+            # schedule lines) is removed.
             invalidate_prior_calculation!("A payroll employee row was removed after calculation.")
+            @payroll_item.destroy!
           end
 
           head :no_content

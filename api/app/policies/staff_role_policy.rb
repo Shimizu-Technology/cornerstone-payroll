@@ -23,6 +23,9 @@ class StaffRolePolicy
     view_record_activity: %w[super_admin org_admin admin manager accountant],
     review_payroll_history: %w[super_admin org_admin admin],
     manage_filing_review: %w[super_admin org_admin admin manager accountant],
+    # Waive a carried scheduled loan amount and make run decisions for
+    # scheduled loan deductions (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §6.1).
+    manage_loan_schedule_exceptions: %w[super_admin org_admin admin accountant],
     view_audit_history: %w[super_admin org_admin admin accountant],
     manage_client_configuration: %w[super_admin org_admin admin manager],
     # Lock now or move an AIRE pay period's lock time. Deliberately narrower
@@ -84,6 +87,7 @@ class StaffRolePolicy
     view_record_activity: "Record activity access required",
     review_payroll_history: "Payroll history review access required",
     manage_filing_review: "Filing review access required",
+    manage_loan_schedule_exceptions: "Admin, organization admin or accountant access required for scheduled loan exceptions",
     view_audit_history: "Admin or accountant access required",
     manage_client_configuration: "Manager, admin, or Client management access required",
     manage_time_tracking_lock: "Only organization admins can change the time tracking lock time",

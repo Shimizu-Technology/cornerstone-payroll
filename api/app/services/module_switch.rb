@@ -3,6 +3,9 @@
 module ModuleSwitch
   FILING_CORRECTIONS_AND_NOTICES_KEY = "payroll.filing_corrections_and_notices"
   FIRM_OPS_KEY = "payroll.firm_ops"
+  # docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8. A general client feature, so
+  # it doesn't join NEW_SHAPE_DEMO_ONLY_KEYS.
+  LOAN_DEDUCTION_SCHEDULES_KEY = "payroll.loan_deduction_schedules"
 
   KEYS = %w[
     hr.checklists
@@ -26,6 +29,7 @@ module ModuleSwitch
     payroll.filing_corrections_and_notices
     timekeeping.phone_clock
     payroll.firm_ops
+    payroll.loan_deduction_schedules
   ].freeze
 
   # Switch keys acquired in canonical sorted order at payroll commit, corrective
@@ -55,10 +59,13 @@ module ModuleSwitch
     "Staff checklists", "Client checklists", "Paper I-9 dates", "New-hire reporting", "Policies",
     "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue",
-    "Corrected filings, notices & commit receipts", "Phone clock", "Run deadlines & cycle reminders"
+    "Corrected filings, notices & commit receipts", "Phone clock", "Run deadlines & cycle reminders",
+    "Scheduled loan deductions"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
+  LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER =
+    "Confirm an automatic pay schedule for this client before turning on scheduled loan deductions."
   DEMO_ONLY_KEYS = %w[timekeeping.phone_clock].freeze
   DEMO_ONLY_KEY_BLOCKER = "Phone clock is available for demo companies only during Phase 1."
   DEMO_SETUP_REASON = "Demo company setup"
@@ -74,7 +81,9 @@ module ModuleSwitch
 
   # Keys whose behaviour ships in a later update. They can be turned on, and
   # the status shows this note until the behaviour arrives.
-  NOTES = {}.freeze
+  NOTES = {
+    LOAN_DEDUCTION_SCHEDULES_KEY => "Not usable yet: screens and calculations arrive in follow-up releases."
+  }.freeze
 
   CHECKS = {
     "hr.checklists.client_view" => { "staff_script" => "Staff checklist walkthrough passed for this client" },
@@ -97,7 +106,11 @@ module ModuleSwitch
     },
     "payroll.remittance_recording" => { "payer" => "Approved payer for each recipient" },
     "payroll.remittance_tax_dates" => { "deposit_schedule" => "Confirmed deposit schedule" },
-    "payroll.remittance_client_view" => { "recording_period" => "Full pay period with remittance recording in use" }
+    "payroll.remittance_client_view" => { "recording_period" => "Full pay period with remittance recording in use" },
+    LOAN_DEDUCTION_SCHEDULES_KEY => {
+      "pay_schedule" => "Confirmed automatic pay schedule reviewed for this client",
+      "demo_script" => "Demo test payroll script passed (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §10)"
+    }
   }.freeze
 
   class Error < StandardError; end
@@ -344,7 +357,8 @@ module ModuleSwitch
       reason = reason.strip if reason.is_a?(String)
       raise Invalid, "Enter a reason of up to 500 characters" unless reason.is_a?(String) && reason.present? && reason.length <= 500
 
-      transition(company, key, actor, expected_id, currently_on: true) do |activation, _locked_company|
+      transition(company, key, actor, expected_id, currently_on: true) do |activation, locked_company|
+        validate_turn_off!(locked_company, key)
         children = CompanyModuleSwitch.where(company_id: company.id, key: descendant_keys(key))
           .open.order(:id).lock.to_a
         now = Time.current
@@ -356,6 +370,15 @@ module ModuleSwitch
 
     def family_root_key(key)
       ancestor_keys(key).last || key
+    end
+
+    # The one blocker message for both the switch screen and turning on, so
+    # they can't disagree (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md R2-N4).
+    def loan_schedules_activation_blocker(company)
+      schedule = CompanyPaySchedule.for_date(company.id, PayrollBusinessClock.today)
+      return if schedule&.confirmed? && !schedule.manual_dates?
+
+      LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER
     end
 
     # Acquires module-switch family advisory locks in strictly deterministic
@@ -472,6 +495,34 @@ module ModuleSwitch
         raise Invalid, "Turn on #{LABELS.fetch(parent)} first"
       end
       raise Invalid, "PTO handoff requires an effective payroll PTO setting" if key == "hr.pto_handoff"
+      if key == LOAN_DEDUCTION_SCHEDULES_KEY && (blocker = loan_schedules_activation_blocker(company))
+        raise Invalid, blocker
+      end
+    end
+
+    # Runs under #transition's locks, with the activation locked FOR UPDATE:
+    # a loan write holding it FOR SHARE (LoanSchedules.with_open_switch!) has
+    # either committed, and is seen here, or waits and then finds it closed.
+    def validate_turn_off!(company, key)
+      return unless key == LOAN_DEDUCTION_SCHEDULES_KEY
+
+      loans = EmployeeLoan.where(company_id: company.id)
+      scheduled = loans.where.not(deduction_schedule: LoanSchedules::EVERY_PAYDAY).count
+      carried = loans.where(id: EmployeeLoanScheduleEntry.where(company_id: company.id).select(:employee_loan_id))
+        .count { |loan| LoanSchedules::Ledger.owed(loan).positive? }
+      return if scheduled.zero? && carried.zero?
+
+      parts = []
+      parts << "#{loans_text(scheduled)} #{scheduled == 1 ? 'is' : 'are'} still on the second payday of the month" if scheduled.positive?
+      parts << "#{loans_text(carried)} #{carried == 1 ? 'has' : 'have'} a carried amount" if carried.positive?
+      steps = []
+      steps << "collect or waive the carried amounts" if carried.positive?
+      steps << "switch #{scheduled == 1 ? 'that loan' : 'those loans'} to every payday" if scheduled.positive?
+      raise Invalid, "#{parts.join(', and ')}. To turn this off, #{steps.join(' and ')} first."
+    end
+
+    def loans_text(count)
+      "#{count} #{count == 1 ? 'loan' : 'loans'}"
     end
 
     # The kiosk and the phone clock share the phone clock switch. A real
