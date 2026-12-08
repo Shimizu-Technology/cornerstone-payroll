@@ -189,8 +189,10 @@ module Api
           end
 
           if key == "hr.credentials" && !CompanyCredentialType.where(company_id: @module_company.id, status: "active").exists?
-            ModuleSwitch::CREDENTIALS_BLOCKER
+            return ModuleSwitch::CREDENTIALS_BLOCKER
           end
+
+          ModuleSwitch.loan_schedules_activation_blocker(@module_company) if key == ModuleSwitch::LOAN_DEDUCTION_SCHEDULES_KEY
         end
 
         def missed_notifications

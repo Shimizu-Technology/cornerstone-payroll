@@ -174,7 +174,7 @@ module TestWorkspace
         cutoff_attributes = loan_attributes_at_cutoff(loan)
         result[loan.id] = copy_record!(
           loan,
-          cutoff_attributes.merge(
+          cutoff_attributes.merge(practice_schedule_attributes(loan)).merge(
             company: target_company,
             employee: employee_map.fetch(loan.employee_id),
             deduction_type: loan.deduction_type_id && deduction_type_map.fetch(loan.deduction_type_id),
@@ -183,6 +183,21 @@ module TestWorkspace
           )
         )
       end
+    end
+
+    PRACTICE_SCHEDULE_NOTE = "Practice copy: in the live client this loan deducts on the second payday of each month. " \
+      "Scheduled loan deductions don't run in practice copies, so here it deducts every payday."
+
+    # A switch is never on in a practice copy, so a scheduled loan there could
+    # never calculate or be reset: copy it as every payday and say so in its
+    # notes (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8, R2-B4). A sealed,
+    # read-only backup snapshot never runs payroll and must match the live
+    # client, so it keeps the schedule and notes (R3-S1). No schedule ledger
+    # rows are copied either way.
+    def practice_schedule_attributes(loan)
+      return {} if target_company.backup_snapshot? || !LoanSchedules.applies?(loan)
+
+      { deduction_schedule: LoanSchedules::EVERY_PAYDAY, notes: [ loan.notes.presence, PRACTICE_SCHEDULE_NOTE ].compact.join("\n\n") }
     end
 
     def loan_attributes_at_cutoff(loan)

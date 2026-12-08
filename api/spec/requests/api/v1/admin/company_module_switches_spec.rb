@@ -25,6 +25,29 @@ RSpec.describe "Staff module switches", type: :request do
     response.parsed_body.fetch("modules").find { |item| item.fetch("key") == key }
   end
 
+  describe "scheduled loan deductions (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md R2-N4)" do
+    let(:key) { LoanSchedules::SCHEDULE_KEY }
+
+    it "shows and enforces the same confirmed-schedule blocker" do
+      sign_in(actor)
+      get path, headers: headers
+      expect(module_status).to include("on" => false, "activation_blocker" => ModuleSwitch::LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER,
+        "required_checks" => ModuleSwitch::CHECKS.fetch(key))
+
+      checks = ModuleSwitch::CHECKS.fetch(key).transform_values { "Verified on a synthetic company" }
+      expect { toggle_module(on: true, expected_id: nil, checks: checks) }.not_to change(CompanyModuleSwitch, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq(ModuleSwitch::LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER)
+
+      create(:company_pay_schedule, company: company, confirmed_by: actor, effective_on: Date.new(2024, 1, 1))
+      get path, headers: headers
+      expect(module_status).to include("activation_blocker" => nil)
+      toggle_module(on: true, expected_id: nil, checks: checks)
+      expect(response).to have_http_status(:ok)
+      expect(ModuleSwitch.on?(company, key)).to be(true)
+    end
+  end
+
   it "reports every key off without creating switch or configuration rows" do
     sign_in(actor)
     expect { get path, headers: headers }.not_to change(CompanyModuleSwitch, :count)

@@ -43,6 +43,9 @@ require Rails.root.join("db/migrate/20261207140000_create_timekeeping_kiosk_acti
 require Rails.root.join("db/migrate/20261207140100_index_kiosk_intent_references")
 require Rails.root.join("db/migrate/20261207140200_link_kiosk_intents_to_clock_actions")
 require Rails.root.join("db/migrate/20261207140300_create_timekeeping_kiosk_leaving_reports")
+require Rails.root.join("db/migrate/20261208100000_create_loan_deduction_schedules")
+require Rails.root.join("db/migrate/20261208100100_add_loan_deduction_schedules_module_switch_key")
+require Rails.root.join("db/migrate/20261208100200_validate_loan_deduction_schedules_module_switch_key")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
@@ -55,6 +58,15 @@ RSpec.describe CreateCompanyModuleSwitches do
       ValidateReviewExceptionConstraints.new, KioskPlainIndexMigration.wrap(IndexReviewExceptions.new),
       AllowReviewExceptions.new, ValidateKioskBreakConstraints.new, KioskPlainIndexMigration.wrap(IndexKioskBreaksDevice.new),
       AddKioskToTimekeepingBreaks.new
+    ]
+  end
+
+  # Loan deduction schedules, newest first: the calculation lines reference
+  # the switch activation, so they roll back before the switch table.
+  def loan_schedule_migrations
+    [
+      CreateLoanDeductionSchedules.new, ValidateLoanDeductionSchedulesModuleSwitchKey.new,
+      AddLoanDeductionSchedulesModuleSwitchKey.new
     ]
   end
 
@@ -89,6 +101,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         shift_review_tables = CreateTimekeepingShiftReviewTables.new
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
         later_kiosk = later_kiosk_migrations
+        loan_schedules = loan_schedule_migrations
+        loan_schedules.each { |migration| migration.suppress_messages { migration.down } }
         later_kiosk.each { |migration| migration.suppress_messages { migration.down } }
         shift_review_tables.suppress_messages { shift_review_tables.down }
         kiosk_tables = CreateTimekeepingKioskTables.new
@@ -183,6 +197,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         firm_ops_key.suppress_messages { firm_ops_key.up }
         validate_firm_ops_key.suppress_messages { validate_firm_ops_key.up }
         later_kiosk.reverse_each { |migration| migration.suppress_messages { migration.up } }
+        loan_schedules.reverse_each { |migration| migration.suppress_messages { migration.up } }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
@@ -192,6 +207,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         ClientDocument.reset_column_information
         User.reset_column_information
         CompanyModuleSwitch.reset_column_information
+        EmployeeLoan.reset_column_information
         TimekeepingKioskWorkerCredential.reset_column_information
         TimekeepingKioskSession.reset_column_information
         TimekeepingKioskDevice.reset_column_information

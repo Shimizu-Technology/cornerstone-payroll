@@ -1,0 +1,74 @@
+# frozen_string_literal: true
+
+module LoanSchedules
+  # Reads and appends the append-only schedule ledger
+  # (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §3.1, §3.4):
+  #
+  #   owed = Σ due + Σ payment_reversal + Σ waiver_reversal − Σ payment − Σ waiver
+  #
+  # Invariants, checked under the loan row lock on every append: owed ≥ 0, and
+  # for a balance-tracked loan owed ≤ current_balance.
+  class Ledger
+    class InvariantViolation < StandardError; end
+
+    SIGNS = {
+      "due" => 1, "payment_reversal" => 1, "waiver_reversal" => 1,
+      "payment" => -1, "waiver" => -1
+    }.freeze
+
+    class << self
+      # During a commit, the run being committed and any entry it already
+      # wrote are left out (R2-B1).
+      def owed(loan, excluding_pay_period_id: nil)
+        sums = entries(loan, excluding_pay_period_id: excluding_pay_period_id).group(:entry_type).sum(:amount)
+        SIGNS.sum(0.to_d) { |type, sign| sign * sums.fetch(type, 0).to_d }.round(2)
+      end
+
+      # The uncovered dues, oldest first, with the pay date of the payday each
+      # belonged to: total credits are applied to dues by month. Frozen into a
+      # calculation line so a posted stub never changes later.
+      def carried_from(loan, excluding_pay_period_id: nil)
+        rows = entries(loan, excluding_pay_period_id: excluding_pay_period_id).to_a
+        credits = rows.reject(&:due?).sum(0.to_d) { |entry| -SIGNS.fetch(entry.entry_type) * entry.amount }
+        raise InvariantViolation, "#{loan.name}: more reversed than was paid or waived" if credits.negative?
+
+        rows.select(&:due?).sort_by { |entry| [ entry.due_month, entry.id ] }.filter_map do |due|
+          applied = [ credits, due.amount ].min
+          credits -= applied
+          left = due.amount - applied
+          { pay_date: due.slot_pay_date, amount: left.round(2) } if left.positive?
+        end
+      end
+
+      # Appends one entry under the loan row lock and re-checks the invariants
+      # in the same transaction, so a write that breaks them rolls back. The
+      # loan must have no unsaved changes (the lock reloads it).
+      def append!(loan, **attributes)
+        EmployeeLoan.transaction do
+          loan.lock!
+          entry = EmployeeLoanScheduleEntry.create!(attributes.merge(employee_loan: loan))
+          check_invariants!(loan)
+          entry
+        end
+      end
+
+      def check_invariants!(loan)
+        owed = owed(loan)
+        raise InvariantViolation, "#{loan.name}: carried amount can't be below $0.00" if owed.negative?
+        return unless loan.balance_tracked? && owed > loan.current_balance.to_d
+
+        raise InvariantViolation,
+          "#{loan.name}: carried amount #{format('$%.2f', owed)} can't be more than the balance #{format('$%.2f', loan.current_balance)}"
+      end
+
+      private
+
+      def entries(loan, excluding_pay_period_id:)
+        scope = EmployeeLoanScheduleEntry.where(employee_loan_id: loan.id)
+        return scope unless excluding_pay_period_id
+
+        scope.where("pay_period_id IS NULL OR pay_period_id <> ?", excluding_pay_period_id)
+      end
+    end
+  end
+end
