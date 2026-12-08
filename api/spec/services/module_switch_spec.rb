@@ -534,7 +534,8 @@ RSpec.describe ModuleSwitch do
 
     it "leaves every other key's turn-on unchanged without session claims" do
       (described_class::KEYS - described_class::SECOND_FACTOR_KEYS - described_class::DEMO_ONLY_KEYS - %w[hr.w4_summary hr.pto_handoff hr.credentials
-        payroll.remittance_estimates payroll.remittance_tax_dates payroll.remittance_queue]).each do |module_key|
+        payroll.remittance_estimates payroll.remittance_tax_dates payroll.remittance_queue
+        payroll.loan_deduction_schedules]).each do |module_key|
         checks = described_class::CHECKS.fetch(module_key, {}).transform_values { "Verified fixture" }
         expect(described_class.turn_on!(company, module_key, actor: actor, expected_id: nil, checks: checks)).to be_persisted
       end
