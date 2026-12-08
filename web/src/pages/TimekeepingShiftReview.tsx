@@ -91,6 +91,35 @@ function formatGuamTime(iso: string): string {
   });
 }
 
+/** Full Guam date and time for admin reading, e.g. "Dec 8, 2026, 6:50 PM ChST" (raw ISO stays in dateTime/title). */
+function formatGuamDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${date.toLocaleString('en-US', {
+    timeZone: 'Pacific/Guam', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
+  })} ChST`;
+}
+
+/** "needs_confirmation" -> "Needs confirmation". */
+function humanizeStatus(value: string | null | undefined): string {
+  if (!value) return 'Unconfirmed';
+  const words = value.replaceAll('_', ' ').trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+const ENTRY_SOURCE_LABEL: Record<string, string> = {
+  phone: 'Phone',
+  kiosk: 'Kiosk',
+  manual_recovery: 'Manual recovery',
+};
+
+/** Kiosk shifts are stored with the phone default; the opening punch records the real channel. */
+function shiftSourceLabel(shift: TimekeepingShiftReviewItem): string {
+  const opening = shift.punches.find((punch) => punch.punch_type === 'clock_in');
+  const source = shift.entry_source === 'phone' && opening?.capture_channel === 'kiosk' ? 'kiosk' : shift.entry_source;
+  return ENTRY_SOURCE_LABEL[source] ?? humanizeStatus(source);
+}
+
 function derivePairedShiftId(
   exc: { shift_id?: string | null; related_shift_id?: string | null },
   selectedShiftId: string,
@@ -171,7 +200,7 @@ function OriginalShiftEvidence({ shift }: { shift: TimekeepingShiftReviewItem })
               {shift.punches.map((punch) => (
                 <li key={punch.id} className="py-1.5">
                   <span className="capitalize">{punch.punch_type.replaceAll('_', ' ')} ({punch.capture_channel.replaceAll('_', ' ')})</span>
-                  <time dateTime={punch.occurred_at} className="ml-2 text-muted-foreground">{punch.occurred_at}</time>
+                  <time dateTime={punch.occurred_at} title={punch.occurred_at} className="ml-2 text-muted-foreground">{formatGuamDateTime(punch.occurred_at)}</time>
                   {punch.notes && <p>{punch.notes}</p>}
                   {punch.location_check && (
                     <p className={punch.location_check.decision === 'allowed_flagged' ? 'text-warning-800' : 'text-muted-foreground'}>
@@ -190,7 +219,7 @@ function OriginalShiftEvidence({ shift }: { shift: TimekeepingShiftReviewItem })
             <ul className="divide-y">
               {shift.location_block_attempts!.map((attempt, index) => (
                 <li key={`${attempt.attempted_at}:${attempt.code}:${index}`} className="py-1.5">
-                  <time dateTime={attempt.attempted_at}>{attempt.attempted_at}</time>
+                  <time dateTime={attempt.attempted_at} title={attempt.attempted_at}>{formatGuamDateTime(attempt.attempted_at)}</time>
                   {attempt.location_check && <p className="text-muted-foreground">{locationCheckText(attempt.location_check)}</p>}
                 </li>
               ))}
@@ -209,10 +238,10 @@ function OriginalShiftEvidence({ shift }: { shift: TimekeepingShiftReviewItem })
                     {shiftBreak.qualifying_unpaid_meal && ' · Qualifying unpaid meal'}
                   </p>
                   <p className="text-muted-foreground">
-                    <time dateTime={shiftBreak.started_at}>{shiftBreak.started_at}</time>
+                    <time dateTime={shiftBreak.started_at} title={shiftBreak.started_at}>{formatGuamDateTime(shiftBreak.started_at)}</time>
                     {' → '}
                     {shiftBreak.ended_at
-                      ? <time dateTime={shiftBreak.ended_at}>{shiftBreak.ended_at}</time>
+                      ? <time dateTime={shiftBreak.ended_at} title={shiftBreak.ended_at}>{formatGuamDateTime(shiftBreak.ended_at)}</time>
                       : shiftBreak.status.replaceAll('_', ' ')}
                   </p>
                   {shiftBreak.notes && <p>{shiftBreak.notes}</p>}
@@ -228,7 +257,7 @@ function OriginalShiftEvidence({ shift }: { shift: TimekeepingShiftReviewItem })
               {shift.recovery_events.map((event) => (
                 <li key={event.id} className="py-1.5">
                   <span className="capitalize">{event.recovery_kind.replaceAll('_', ' ')} ({event.recovery_source.replaceAll('_', ' ')})</span>
-                  <time dateTime={event.occurred_at} className="ml-2 text-muted-foreground">{event.occurred_at}</time>
+                  <time dateTime={event.occurred_at} title={event.occurred_at} className="ml-2 text-muted-foreground">{formatGuamDateTime(event.occurred_at)}</time>
                   <p>{event.reason}</p>
                   <p className="text-muted-foreground">Recorded by user {event.actor_user_id}</p>
                 </li>
@@ -999,11 +1028,11 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                       <div className="grid gap-3 md:grid-cols-2">
                         <div className="rounded-md border p-3">
                           <p className="font-medium text-xs uppercase text-muted-foreground">Original capture (immutable)</p>
-                          <p className="mt-1">In: {selectedShift.original.clocked_in_at}</p>
-                          <p>Out: {selectedShift.original.clocked_out_at || 'Still active'}</p>
+                          <p className="mt-1" title={selectedShift.original.clocked_in_at}>In: {formatGuamDateTime(selectedShift.original.clocked_in_at)}</p>
+                          <p title={selectedShift.original.clocked_out_at ?? undefined}>Out: {selectedShift.original.clocked_out_at ? formatGuamDateTime(selectedShift.original.clocked_out_at) : 'Still active'}</p>
                           <p>Worked: {formatSecondsAsHours(selectedShift.original.worked_seconds)}</p>
                           <p className="text-xs text-muted-foreground">
-                            Source: {selectedShift.entry_source} · Work date: {selectedShift.original.clock_in_work_date}
+                            Source: {shiftSourceLabel(selectedShift)} · Work date: {selectedShift.original.clock_in_work_date}
                           </p>
                         </div>
 
@@ -1038,16 +1067,16 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                       <div className="rounded-md border p-3 text-xs space-y-1">
                         <p className="font-medium uppercase text-muted-foreground">Pay-policy facts</p>
                         <p>
-                          Workweek starts: {WEEKDAY_NAMES[selectedShift.pay_policy.workweek.starts_on_weekday] ?? 'Sunday'} ({selectedShift.pay_policy.workweek.workweek_started_on}, {selectedShift.pay_policy.workweek.confirmation_status})
+                          Workweek starts: {WEEKDAY_NAMES[selectedShift.pay_policy.workweek.starts_on_weekday] ?? 'Sunday'} ({selectedShift.pay_policy.workweek.workweek_started_on}, {humanizeStatus(selectedShift.pay_policy.workweek.confirmation_status)})
                         </p>
                         <p>
                           {audience === 'supervisor' || selectedShift.pay_policy.work_profile.overtime_review_applies !== undefined ? (
                             <>
-                              Overtime review: {selectedShift.pay_policy.work_profile.overtime_review_applies ? 'Applies' : 'Not required'} ({selectedShift.pay_policy.work_profile.confirmation_status || 'unconfirmed'})
+                              Overtime review: {selectedShift.pay_policy.work_profile.overtime_review_applies ? 'Applies' : 'Not required'} ({humanizeStatus(selectedShift.pay_policy.work_profile.confirmation_status)})
                             </>
                           ) : (
                             <>
-                              Work profile: {selectedShift.pay_policy.work_profile.pay_basis || 'unconfirmed'} · OT status: {selectedShift.pay_policy.work_profile.overtime_status} ({selectedShift.pay_policy.work_profile.confirmation_status || 'unconfirmed'})
+                              Work profile: {selectedShift.pay_policy.work_profile.pay_basis || 'unconfirmed'} · OT status: {humanizeStatus(selectedShift.pay_policy.work_profile.overtime_status)} ({humanizeStatus(selectedShift.pay_policy.work_profile.confirmation_status)})
                             </>
                           )}
                         </p>
@@ -1320,7 +1349,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                                         {formatGuamTime(source.ended_at)} ({formatDurationWords(source.duration_seconds)})
                                       </span>
                                     </label>
-                                    <div className="grid gap-3 sm:grid-cols-3">
+                                    <div className="grid gap-3 sm:grid-cols-2">
                                       <label className="space-y-1 text-sm">
                                         <span>Real break start (Pacific/Guam)</span>
                                         <Input
@@ -1343,7 +1372,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                                           onChange={(e) => updateRealBreak(source.source_break_id, { end: e.target.value })}
                                         />
                                       </label>
-                                      <label className="space-y-1 text-sm">
+                                      <label className="space-y-1 text-sm sm:col-span-2">
                                         <span>How you know they did no work</span>
                                         <select
                                           aria-label={fieldName('How you know they did no work')}

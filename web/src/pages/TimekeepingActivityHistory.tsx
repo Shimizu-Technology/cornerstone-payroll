@@ -259,28 +259,28 @@ function ActivityHistoryPage({
               <Table stickyHeader containerClassName="max-h-[40rem]">
                 <TableHeader>
                   <TableRow>
-                    <TableHead stickyLeft>When</TableHead>
-                    <TableHead>What happened</TableHead>
-                    <TableHead>Who</TableHead>
-                    <TableHead>Worker</TableHead>
-                    <TableHead>Review group</TableHead>
-                    <TableHead>Details</TableHead>
+                    <TableHead stickyLeft className="px-3">When</TableHead>
+                    <TableHead className="px-3">What happened</TableHead>
+                    <TableHead className="px-3">Who</TableHead>
+                    <TableHead className="px-3">Worker</TableHead>
+                    <TableHead className="px-3">Review group</TableHead>
+                    <TableHead className="px-3">Details</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {events.map((event) => (
                     <TableRow key={event.id} className="bg-white">
-                      <TableCell stickyLeft className="tabular-nums">{formatGuamDateTimeShort(event.occurred_at)}</TableCell>
-                      <TableCell>
+                      <TableCell stickyLeft className="px-3 tabular-nums">{formatGuamDateTimeShort(event.occurred_at)}</TableCell>
+                      <TableCell className="px-3 whitespace-normal">
                         <span className="block font-medium text-neutral-950">{event.action_label}</span>
                         <span className="block text-xs text-neutral-600">
                           {event.category_label}{event.channel_label ? ` · ${event.channel_label}` : ''}
                         </span>
                       </TableCell>
-                      <TableCell>{event.actor.name}</TableCell>
-                      <TableCell>{event.worker?.name ?? '—'}</TableCell>
-                      <TableCell>{event.review_group?.name ?? '—'}</TableCell>
-                      <TableCell className="max-w-[28rem] whitespace-normal break-words text-neutral-700">{event.detail ?? ''}</TableCell>
+                      <TableCell className="px-3 whitespace-normal">{event.actor.name}</TableCell>
+                      <TableCell className="px-3 whitespace-normal">{event.worker?.name ?? '—'}</TableCell>
+                      <TableCell className="px-3 whitespace-normal">{event.review_group?.name ?? '—'}</TableCell>
+                      <TableCell className="min-w-[14rem] max-w-[28rem] px-3 whitespace-normal break-words text-neutral-700">{event.detail ?? ''}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

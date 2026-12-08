@@ -258,6 +258,37 @@ function formatClockDateTime(iso: string, timezone = 'Pacific/Guam'): string {
   }
 }
 
+/** Live wall-clock time in the company's timezone, offset-corrected to the server's `serverNow`. */
+function LiveClockTime({ timezone, serverNow }: { timezone: string; serverNow: string }): ReactElement {
+  const [offsetMs] = useState(() => {
+    const server = Date.parse(serverNow);
+    return Number.isNaN(server) ? 0 : server - Date.now();
+  });
+  const [now, setNow] = useState(() => Date.now() + offsetMs);
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now() + offsetMs), 5000);
+    return () => window.clearInterval(id);
+  }, [offsetMs]);
+  let label: string;
+  try {
+    label = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone,
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(new Date(now));
+  } catch {
+    label = '';
+  }
+  return (
+    <span className="emp-hint tabular-nums" data-testid="clock-live-time">
+      {label ? `${label} ${timezoneLabel(timezone)}` : timezoneLabel(timezone)}
+    </span>
+  );
+}
+
 function formatDuration(seconds: number | null): string | null {
   if (seconds === null || seconds < 0) return null;
   if (seconds < 60) return '< 1m';
@@ -619,8 +650,8 @@ function usePhoneClock(refreshOnEntry = false) {
       if (isRetryableClockError(error)) {
         setErrorNotice(
           error instanceof EmployeeApiError && error.kind === 'offline'
-            ? "You're offline. We couldn't confirm whether your punch saved. Tap Retry once connected to confirm without creating a duplicate punch."
-            : "We couldn't confirm whether your punch saved. Tap Retry to safely confirm without creating a duplicate punch.",
+            ? "You're offline. We don't know if your punch saved. Tap Retry once connected to check without creating a duplicate punch."
+            : "We don't know if your punch saved. Tap Retry to check safely without creating a duplicate punch.",
         );
         return;
       }
@@ -777,7 +808,7 @@ function usePhoneClock(refreshOnEntry = false) {
         return { ok: false, error: `This record was not saved. ${EMPLOYEE_APP_UNAVAILABLE_MESSAGE} Tap Retry when it's back.` };
       }
       if (isRetryableClockError(error)) {
-        return { ok: false, error: "We couldn't confirm whether this record saved. Tap Retry to send the same request safely." };
+        return { ok: false, error: "We don't know if this record saved. Tap Retry to send the same request safely." };
       }
       clearAttempt();
       if (attempt.action === 'recovery' && error instanceof EmployeeApiError &&
@@ -903,7 +934,7 @@ function ClockActionControls({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Chip tone={chip.tone} data-testid="clock-status-chip">{chip.label}</Chip>
-        <span className="emp-hint">{timezoneLabel(data.timezone)}</span>
+        <LiveClockTime timezone={data.timezone} serverNow={data.serverNow} />
       </div>
 
       {active ? (
@@ -932,48 +963,6 @@ function ClockActionControls({
         <p className="text-neutral-700">
           {canSubmit ? 'Ready to start your shift.' : 'No active shift right now.'}
         </p>
-      )}
-
-      {savedNotice && (
-        <FormMessage tone="good">
-          <span className="inline-flex items-start gap-2">
-            <CheckCircle2 aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
-            <span>{savedNotice}</span>
-          </span>
-        </FormMessage>
-      )}
-
-      {locating && <FormMessage tone="info">Checking your location for this clock-in…</FormMessage>}
-      {saving && !savedNotice && <FormMessage tone="info">Saving your punch…</FormMessage>}
-
-      {!submitting && (errorNotice || (pending && canSubmit)) && (
-        <FormMessage tone={errorNotice ? 'bad' : 'info'}>
-          <div className="space-y-2">
-            <p>{errorNotice ?? pendingRecoveryMessage(pending!)}</p>
-            {locationBlock && canSubmit && data.status === 'clocked_out' && (
-              onRecoverLocation ? (
-                <EmpButton variant="secondary" className="emp-btn-small" onClick={onRecoverLocation}>
-                  <Wrench aria-hidden="true" className="size-4" />
-                  Record the time I worked
-                </EmpButton>
-              ) : (
-                <Link to="/clock?recover=location_blocked" className="emp-link" onClick={focusHeadingOnNextScreen}>
-                  Record the time I worked
-                </Link>
-              )
-            )}
-            {pending && canSubmit && (
-              <EmpButton
-                variant="secondary"
-                className="emp-btn-small"
-                onClick={retryPending}
-              >
-                <RefreshCw aria-hidden="true" className="size-4" />
-                {`Retry ${pendingActionLabel(pending)}`}
-              </EmpButton>
-            )}
-          </div>
-        </FormMessage>
       )}
 
       {canSubmit && data.status === 'clocked_out' && hasChoices && (
@@ -1108,6 +1097,49 @@ function ClockActionControls({
             </div>
           )}
         </div>
+      )}
+
+      {/* Feedback sits below the action buttons so mounting a banner never moves the primary tap target (UI-07). */}
+      {savedNotice && (
+        <FormMessage tone="good">
+          <span className="inline-flex items-start gap-2">
+            <CheckCircle2 aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
+            <span>{savedNotice}</span>
+          </span>
+        </FormMessage>
+      )}
+
+      {locating && <FormMessage tone="info">Checking your location for this clock-in…</FormMessage>}
+      {saving && !savedNotice && <FormMessage tone="info">Saving your punch…</FormMessage>}
+
+      {!submitting && (errorNotice || (pending && canSubmit)) && (
+        <FormMessage tone={errorNotice ? 'bad' : 'info'}>
+          <div className="space-y-2">
+            <p>{errorNotice ?? pendingRecoveryMessage(pending!)}</p>
+            {locationBlock && canSubmit && data.status === 'clocked_out' && (
+              onRecoverLocation ? (
+                <EmpButton variant="secondary" className="emp-btn-small" onClick={onRecoverLocation}>
+                  <Wrench aria-hidden="true" className="size-4" />
+                  Record the time I worked
+                </EmpButton>
+              ) : (
+                <Link to="/clock?recover=location_blocked" className="emp-link" onClick={focusHeadingOnNextScreen}>
+                  Record the time I worked
+                </Link>
+              )
+            )}
+            {pending && canSubmit && (
+              <EmpButton
+                variant="secondary"
+                className="emp-btn-small"
+                onClick={retryPending}
+              >
+                <RefreshCw aria-hidden="true" className="size-4" />
+                {`Retry ${pendingActionLabel(pending)}`}
+              </EmpButton>
+            )}
+          </div>
+        </FormMessage>
       )}
 
       {showHistoryLink && (
@@ -1473,7 +1505,7 @@ function ShiftHistoryRow({
         <div className="mt-2.5">
           <button
             type="button"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-700 underline hover:text-neutral-950"
+            className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-medium text-neutral-700 underline hover:text-neutral-950"
             onClick={() => setShowExceptionForm(true)}
           >
             <ShieldAlert aria-hidden="true" className="size-3.5" />

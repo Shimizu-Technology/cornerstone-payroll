@@ -206,6 +206,24 @@ describe('TimekeepingShiftReview', () => {
     );
   });
 
+  it('shows Guam times, plain status words and the kiosk source instead of raw ISO text (audit NIT-1)', async () => {
+    const shift = buildShift();
+    shift.entry_source = 'phone';
+    shift.punches[0].capture_channel = 'kiosk';
+    shift.original.clocked_in_at = '2026-12-08T18:50:57.121539+10:00';
+    shift.original.clocked_out_at = null;
+    shift.pay_policy.work_profile.overtime_status = 'needs_review';
+    shift.pay_policy.work_profile.confirmation_status = 'needs_confirmation';
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText('In: Dec 8, 2026, 6:50 PM ChST')).toBeTruthy();
+    expect(screen.queryByText(/121539/)).toBeNull();
+    expect(screen.getByText(/Source: Kiosk ·/)).toBeTruthy();
+    expect(screen.getByText(/OT status: Needs review \(Needs confirmation\)/)).toBeTruthy();
+    expect(screen.queryByText(/needs_review/)).toBeNull();
+  });
+
   it('shows original capture evidence and identifies a review-group workweek subtotal', async () => {
     const shift = buildShift();
     shift.compensable_time.weekly_totals_scope = 'review_group_scoped';
@@ -1156,11 +1174,11 @@ describe('TimekeepingShiftReview', () => {
     vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift: exemptSupervisorShift });
 
     render(<TimekeepingShiftReview audience="supervisor" />);
-    expect(await screen.findByText('Overtime review: Applies (confirmed)')).toBeTruthy();
+    expect(await screen.findByText('Overtime review: Applies (Confirmed)')).toBeTruthy();
     expect(screen.queryByText(/Work profile:/)).toBeNull();
     expect(screen.queryByText(/OT status:/)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Ben Santos/ }));
-    expect(await screen.findByText('Overtime review: Not required (confirmed)')).toBeTruthy();
+    expect(await screen.findByText('Overtime review: Not required (Confirmed)')).toBeTruthy();
   });
 });

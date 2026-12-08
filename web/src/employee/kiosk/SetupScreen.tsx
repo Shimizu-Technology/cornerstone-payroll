@@ -179,9 +179,9 @@ export function SetupScreen({
         ) : null}
         <h1 ref={headingRef} tabIndex={-1} className="k-mgr-h">{t('setup.title')}</h1>
         <ol className="k-steps">
-          <li>{withBold(t('setup.step1'), 'Site kiosks')}</li>
-          <li>{withBold(t('setup.step2'), 'Create pairing code')}</li>
-          <li>{t('setup.step3')}</li>
+          <li><span className="k-step-text">{withBold(t('setup.step1'), 'Site kiosks')}</span></li>
+          <li><span className="k-step-text">{withBold(t('setup.step2'), 'Create pairing code')}</span></li>
+          <li><span className="k-step-text">{t('setup.step3')}</span></li>
         </ol>
         {fromStop ? null : <p className="k-muted k-setup-workers">{t('setup.workers')}</p>}
       </section>

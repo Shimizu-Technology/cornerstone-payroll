@@ -703,6 +703,8 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       get "/api/v1/admin/pay_periods/#{real_period.id}/native_hours_preview", headers: staff_headers(org_admin, target_company: home_company)
       expect(response).to have_http_status(:not_found)
       expect(response.parsed_body["code"]).to eq("module_switched_off")
+      # The dark-gate 404 is never cacheable either (audit SF-6).
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
     end
 
     it "preserves external, manual, OCR, and schedule workflows when timekeeping is switched off (J4) and blocks crafted payable writes" do
