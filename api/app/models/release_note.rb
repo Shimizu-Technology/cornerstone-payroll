@@ -26,6 +26,7 @@ class ReleaseNote < ApplicationRecord
   belongs_to :created_by, class_name: "User", optional: true
   belongs_to :updated_by, class_name: "User", optional: true
   belongs_to :published_by, class_name: "User", optional: true
+  has_many :release_note_reads, dependent: :delete_all
 
   before_validation :normalize_fields
   before_validation :default_published_at

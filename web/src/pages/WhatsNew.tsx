@@ -8,6 +8,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { supportToken } from '@/support/grant';
 import {
+  buildReleaseNotesIdentity,
   notifyReleaseNotesChanged,
   releaseNotesApi,
   resolveReleaseNotePath,
@@ -139,6 +140,7 @@ export function WhatsNew(): ReactElement {
   const location = useLocation();
   const isClient = user?.role === 'client';
   const companyScope = isClient ? activeCompanyId : undefined;
+  const identity = buildReleaseNotesIdentity(user?.id, user?.role, activeCompanyId);
 
   const [notes, setNotes] = useState<ReleaseNoteItem[]>([]);
   const [earlierChanges, setEarlierChanges] = useState<ReleaseNoteItem[]>([]);
@@ -148,6 +150,9 @@ export function WhatsNew(): ReactElement {
   const [error, setError] = useState<string | null>(null);
 
   const loadGenRef = useRef(0);
+  const markReadGenRef = useRef(0);
+  const scrolledTargetRef = useRef<number | null>(null);
+  const lastAutoPageRef = useRef(1);
   const mountedRef = useRef(false);
 
   useEffect(() => {
@@ -162,6 +167,8 @@ export function WhatsNew(): ReactElement {
     if (append) {
       setLoadingMore(true);
     } else {
+      lastAutoPageRef.current = 1;
+      scrolledTargetRef.current = null;
       setLoading(true);
     }
     setError(null);
@@ -170,20 +177,34 @@ export function WhatsNew(): ReactElement {
       const response = await releaseNotesApi.list({ page, per_page: 20 }, companyScope);
       if (!isCurrent()) return;
 
-      setNotes((prev) => (append ? [...prev, ...response.release_notes] : response.release_notes));
+      setNotes((prev) => {
+        if (!append) return response.release_notes;
+        const seen = new Set(prev.map((item) => item.id));
+        return [...prev, ...response.release_notes.filter((item) => !seen.has(item.id))];
+      });
       if (!append) {
         setEarlierChanges(response.earlier_changes);
       }
       setPagination(response.pagination);
 
-      if (!append && !supportToken && response.unread_count > 0) {
+      const unreadNoteIds = response.release_notes
+        .filter((note) => note.unread)
+        .map((note) => note.id);
+
+      if (!supportToken && unreadNoteIds.length > 0) {
+        const markGen = ++markReadGenRef.current;
+        const requestIdentity = identity;
         void releaseNotesApi
-          .markRead({}, companyScope)
+          .markRead({ note_ids: unreadNoteIds }, companyScope)
           .then((updated) => {
+            if (markGen !== markReadGenRef.current) return;
             notifyReleaseNotesChanged({
-              unread_count: updated.unread_count,
-              has_unread: updated.has_unread,
-              major_note: updated.major_note,
+              identity: requestIdentity,
+              summary: {
+                unread_count: updated.unread_count,
+                has_unread: updated.has_unread,
+                major_note: updated.major_note,
+              },
             });
           })
           .catch(() => {
@@ -200,24 +221,48 @@ export function WhatsNew(): ReactElement {
         setLoadingMore(false);
       }
     }
-  }, [companyScope]);
+  }, [companyScope, identity]);
 
   useEffect(() => {
+    scrolledTargetRef.current = null;
+    lastAutoPageRef.current = 1;
     void loadPage(1, false);
     return () => { loadGenRef.current += 1; };
   }, [loadPage]);
 
-  const highlightedId = location.hash.startsWith('#note-')
-    ? Number(location.hash.slice('#note-'.length))
-    : null;
+  const hashMatch = /^#note-([1-9]\d*)$/.exec(location.hash);
+  const highlightedId = hashMatch ? Number(hashMatch[1]) : null;
 
   useEffect(() => {
-    if (!highlightedId || loading) return;
-    const target = document.getElementById(`note-${highlightedId}`);
-    if (target && typeof target.scrollIntoView === 'function') {
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    lastAutoPageRef.current = 1;
+  }, [highlightedId]);
+
+  useEffect(() => {
+    if (!highlightedId || loading || error) return;
+
+    const isLoaded =
+      notes.some((note) => note.id === highlightedId) ||
+      earlierChanges.some((note) => note.id === highlightedId);
+
+    if (isLoaded) {
+      if (scrolledTargetRef.current !== highlightedId) {
+        const target = document.getElementById(`note-${highlightedId}`);
+        if (target) {
+          scrolledTargetRef.current = highlightedId;
+          if (typeof target.scrollIntoView === 'function') {
+            target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        }
+      }
+      return;
     }
-  }, [highlightedId, loading, notes.length]);
+
+    const nextPage = pagination ? pagination.page + 1 : null;
+    if (pagination?.has_more && nextPage && !loadingMore && lastAutoPageRef.current < nextPage) {
+      lastAutoPageRef.current = nextPage;
+      void loadPage(nextPage, true);
+    }
+  }, [highlightedId, loading, loadingMore, error, notes, earlierChanges, pagination, loadPage]);
 
   const hasAnyNotes = notes.length > 0 || earlierChanges.length > 0;
 

@@ -50,7 +50,6 @@ export interface ReleaseNotesIndexResponse {
   earlier_changes: ReleaseNoteItem[];
   pagination: ReleaseNotesPagination;
   unread_count: number;
-  last_seen_at: string | null;
 }
 
 export interface ReleaseNotesUnreadResponse {
@@ -59,16 +58,28 @@ export interface ReleaseNotesUnreadResponse {
   major_note: MajorReleaseBannerNote | null;
 }
 
-export interface ReleaseNotesMarkReadResponse extends ReleaseNotesUnreadResponse {
-  last_seen_at: string | null;
+export type ReleaseNotesMarkReadResponse = ReleaseNotesUnreadResponse;
+
+export interface ReleaseNotesChangedDetail {
+  identity: string;
+  summary: ReleaseNotesUnreadResponse;
 }
 
 export const RELEASE_NOTES_CHANGED_EVENT = 'release-notes-changed';
 
-export function notifyReleaseNotesChanged(summary?: ReleaseNotesUnreadResponse): void {
+export function buildReleaseNotesIdentity(
+  userId: number | string | null | undefined,
+  role: string | null | undefined,
+  activeCompanyId: number | null | undefined,
+): string {
+  const isClient = role === 'client';
+  return `${userId ?? 'anon'}:${role ?? 'none'}:${isClient ? (activeCompanyId ?? 'none') : 'staff'}`;
+}
+
+export function notifyReleaseNotesChanged(detail?: ReleaseNotesChangedDetail): void {
   globalThis.window?.dispatchEvent(
-    new CustomEvent<ReleaseNotesUnreadResponse | undefined>(RELEASE_NOTES_CHANGED_EVENT, {
-      detail: summary,
+    new CustomEvent<ReleaseNotesChangedDetail | undefined>(RELEASE_NOTES_CHANGED_EVENT, {
+      detail,
     }),
   );
 }
@@ -109,7 +120,7 @@ export const releaseNotesApi = {
     ),
 
   markRead: (
-    payload: { dismiss_major_note_id?: number } = {},
+    payload: { note_ids?: number[]; dismiss_major_note_id?: number } = {},
     companyId?: number | null,
   ): Promise<ReleaseNotesMarkReadResponse> =>
     apiClient.post<ReleaseNotesMarkReadResponse>(

@@ -159,24 +159,92 @@ RSpec.describe ReleaseNote, type: :model do
   end
 
   describe ReleaseNoteRead do
-    it "tracks last_seen_at monotonically and records dismissed major notes per user and audience" do
+    it "tracks per-note read_at and monotonic dismissed_at without regressing or losing state" do
       note = create(:release_note, :published, :major, organization: organization, published_at: 2.hours.ago)
+      dismiss_time = 90.minutes.ago.change(usec: 0)
 
-      read = described_class.dismiss_major!(organization_id: organization.id, user: admin, audience: "firm_staff", note: note)
-      expect(read.last_seen_at).to be_nil
-      expect(read.dismissed_major_note_id).to eq(note.id)
+      read = described_class.dismiss_major!(
+        organization_id: organization.id,
+        user: admin,
+        note: note,
+        dismissed_at: dismiss_time
+      )
+      expect(read.read_at).to be_nil
+      expect(read.dismissed_at).to eq(dismiss_time)
 
-      seen_time = 1.hour.ago.change(usec: 0)
-      read = described_class.mark_all_seen!(organization_id: organization.id, user: admin, audience: "firm_staff", seen_at: seen_time)
-      expect(read.last_seen_at).to eq(seen_time)
+      # Earlier dismissal timestamp must not regress dismissed_at.
+      earlier_dismiss = 3.hours.ago.change(usec: 0)
+      read_earlier = described_class.dismiss_major!(
+        organization_id: organization.id,
+        user: admin,
+        note: note,
+        dismissed_at: earlier_dismiss
+      )
+      expect(read_earlier.dismissed_at).to eq(dismiss_time)
 
-      earlier_time = 3.hours.ago.change(usec: 0)
-      read_again = described_class.mark_all_seen!(organization_id: organization.id, user: admin, audience: "firm_staff", seen_at: earlier_time)
-      expect(read_again.last_seen_at).to eq(seen_time)
+      # Later dismissal timestamp advances dismissed_at atomically in the DB.
+      later_dismiss = 45.minutes.ago.change(usec: 0)
+      read_later = described_class.dismiss_major!(
+        organization_id: organization.id,
+        user: admin,
+        note: note,
+        dismissed_at: later_dismiss
+      )
+      expect(read_later.dismissed_at).to eq(later_dismiss)
 
-      later_time = 15.minutes.ago.change(usec: 0)
-      read_later = described_class.mark_all_seen!(organization_id: organization.id, user: admin, audience: "firm_staff", seen_at: later_time)
-      expect(read_later.last_seen_at).to eq(later_time)
+      # Marking read after dismissal sets read_at while preserving dismissed_at.
+      first_read_time = 30.minutes.ago.change(usec: 0)
+      described_class.mark_read!(
+        organization_id: organization.id,
+        user: admin,
+        release_note_ids: [ note.id ],
+        read_at: first_read_time
+      )
+      receipt = described_class.find_by!(user_id: admin.id, release_note_id: note.id)
+      expect(receipt.read_at).to eq(first_read_time)
+      expect(receipt.dismissed_at).to eq(later_dismiss)
+
+      # Repeated mark_read! calls preserve the original read_at timestamp.
+      described_class.mark_read!(
+        organization_id: organization.id,
+        user: admin,
+        release_note_ids: [ note.id ],
+        read_at: 5.minutes.ago.change(usec: 0)
+      )
+      expect(receipt.reload.read_at).to eq(first_read_time)
+    end
+
+    it "rejects cross-organization user or note contexts with RecordInvalid" do
+      other_org = create(:organization)
+      other_company = create(:company, organization: other_org)
+      other_admin = create(:user, organization: other_org, company: other_company, role: "admin")
+      note = create(:release_note, :published, :major, organization: organization)
+
+      expect do
+        described_class.dismiss_major!(organization_id: organization.id, user: other_admin, note: note)
+      end.to raise_error(ActiveRecord::RecordInvalid)
+
+      expect do
+        described_class.mark_read!(organization_id: organization.id, user: other_admin, release_note_ids: [ note.id ])
+      end.to raise_error(ActiveRecord::RecordInvalid)
+    end
+
+    it "enforces that either read_at or dismissed_at is set at the DB level" do
+      note = create(:release_note, :published, organization: organization)
+
+      expect do
+        described_class.insert_all!([
+          {
+            organization_id: organization.id,
+            user_id: admin.id,
+            release_note_id: note.id,
+            read_at: nil,
+            dismissed_at: nil,
+            created_at: Time.current,
+            updated_at: Time.current
+          }
+        ])
+      end.to raise_error(ActiveRecord::StatementInvalid, /release_note_reads_state_present_check/)
     end
   end
 end

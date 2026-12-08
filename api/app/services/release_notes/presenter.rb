@@ -26,9 +26,9 @@ module ReleaseNotes
       "view_client_profitability" => "Firm administrators",
       "view_system_activity" => "Firm administrators",
       "manage_i9_verification" => "Firm administrators",
-      "manage_client_configuration" => "Payroll managers and administrators",
-      "manage_client_administration" => "Payroll managers and administrators",
-      "manage_client_check_settings" => "Payroll managers and administrators"
+      "manage_client_configuration" => "Staff with access to client configuration",
+      "manage_client_administration" => "Staff with access to client administration",
+      "manage_client_check_settings" => "Staff with access to client check settings"
     }.freeze
 
     def self.as_json(note, unread:)

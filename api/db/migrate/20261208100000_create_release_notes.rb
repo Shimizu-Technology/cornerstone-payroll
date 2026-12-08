@@ -77,22 +77,21 @@ class CreateReleaseNotes < ActiveRecord::Migration[8.1]
 
     create_table :release_note_reads do |t|
       t.references :organization, null: false, index: false, foreign_key: { on_delete: :restrict }
-      t.references :user, null: false, index: true, foreign_key: { on_delete: :cascade }
-      t.string :audience, null: false
-      t.datetime :last_seen_at
-      t.references :dismissed_major_note, foreign_key: { to_table: :release_notes, on_delete: :nullify }, index: false
-      t.datetime :dismissed_major_at
+      t.references :user, null: false, index: false, foreign_key: { on_delete: :cascade }
+      t.references :release_note, null: false, index: true, foreign_key: { on_delete: :cascade }
+      t.datetime :read_at
+      t.datetime :dismissed_at
       t.timestamps null: false
 
-      t.check_constraint "audience IN (#{AUDIENCES.map { |v| "'#{v}'" }.join(', ')})", name: "release_note_reads_audience_check"
+      t.check_constraint "read_at IS NOT NULL OR dismissed_at IS NOT NULL",
+        name: "release_note_reads_state_present_check"
     end
 
-    add_index :release_note_reads, %i[organization_id user_id audience],
+    add_index :release_note_reads, %i[user_id release_note_id],
       unique: true,
-      name: "idx_release_note_reads_org_user_audience"
-    add_index :release_note_reads, :dismissed_major_note_id,
-      where: "dismissed_major_note_id IS NOT NULL",
-      name: "idx_release_note_reads_dismissed_major"
+      name: "idx_release_note_reads_user_note"
+    add_index :release_note_reads, %i[organization_id user_id],
+      name: "idx_release_note_reads_org_user"
 
     TABLES.each { |table| install_rls_policy(table) }
   end

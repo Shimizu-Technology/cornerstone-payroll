@@ -62,6 +62,12 @@ RSpec.describe "Api::V1::ReleaseNotes", type: :request do
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body["release_notes"].map { |n| n["id"] }).to eq([ older.id ])
       expect(response.parsed_body["pagination"]).to include("page" => 2, "has_more" => false)
+
+      # Oversized page/per_page values return an empty page cleanly without raising RangeError.
+      get "/api/v1/release_notes", params: { page: "1000000000000000000000000000000", per_page: "999999999999999999999999" }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["release_notes"]).to eq([])
+      expect(response.parsed_body["pagination"]).to include("per_page" => 50, "has_more" => false)
     end
   end
 
@@ -103,6 +109,8 @@ RSpec.describe "Api::V1::ReleaseNotes", type: :request do
         title: "Staff checklist improvement")
       admin_only_note = create(:release_note, :published, organization: organization, required_capability: "manage_organization",
         title: "Admin settings update")
+      config_note = create(:release_note, :published, organization: organization, required_capability: "manage_client_configuration",
+        title: "Client setup update")
 
       ModuleSwitch.turn_on!(company_b, "hr.checklists", actor: admin, expected_id: nil)
       create(:company_assignment, user: accountant, company: company_a)
@@ -110,10 +118,14 @@ RSpec.describe "Api::V1::ReleaseNotes", type: :request do
 
       act_as(admin)
       get "/api/v1/release_notes"
-      expect(response.parsed_body["release_notes"].map { |n| n["id"] }).to contain_exactly(switch_note.id, admin_only_note.id)
-      # Plain-language who_it_affects labels never leak raw switch keys
+      expect(response.parsed_body["release_notes"].map { |n| n["id"] }).to contain_exactly(switch_note.id, admin_only_note.id, config_note.id)
+      # Plain-language who_it_affects labels never leak raw switch keys and include delegated accountants.
       labels = response.parsed_body["release_notes"].map { |n| n["who_it_affects"] }
-      expect(labels).to include("Firm staff using Staff checklists", "Firm administrators")
+      expect(labels).to include(
+        "Firm staff using Staff checklists",
+        "Firm administrators",
+        "Staff with access to client configuration"
+      )
 
       act_as(accountant.reload)
       get "/api/v1/release_notes"
@@ -153,13 +165,12 @@ RSpec.describe "Api::V1::ReleaseNotes", type: :request do
       expect(response.parsed_body["major_note"]).to be_nil
       expect(response.parsed_body["unread_count"]).to eq(2)
 
-      # Visiting What's new and calling mark_read clears unread count using the newest visible published_at
-      post "/api/v1/release_notes/mark_read", as: :json
+      # Visiting What's new and sending the loaded note_ids clears unread count for those exact notes
+      post "/api/v1/release_notes/mark_read", params: { note_ids: [ regular.id, major.id ] }, as: :json
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body["unread_count"]).to eq(0)
       expect(response.parsed_body["has_unread"]).to be(false)
       expect(response.parsed_body["major_note"]).to be_nil
-      expect(Time.iso8601(response.parsed_body["last_seen_at"])).to be_within(1.second).of(major.published_at)
 
       # A newer published note (in the past, after major.published_at) makes unread_count 1 again
       newer_major = create(:release_note, :published, :major, organization: organization, title: "Even newer major update",
@@ -172,6 +183,25 @@ RSpec.describe "Api::V1::ReleaseNotes", type: :request do
       expect(response.parsed_body["unread_count"]).to eq(1)
       expect(response.parsed_body.dig("major_note", "id")).to eq(newer_major.id)
       expect(regular.id).not_to eq(newer_major.id)
+    end
+
+    it "marks only the explicit visible note_ids submitted so intervening publications stay unread" do
+      loaded_note = create(:release_note, :published, organization: organization, title: "Loaded note",
+        published_at: 2.hours.ago)
+      intervening_note = create(:release_note, :published, :major, organization: organization, title: "Went live after GET",
+        published_at: 1.minute.ago)
+      other_org_note = create(:release_note, :published, organization: other_organization, title: "Other org note",
+        published_at: 2.hours.ago)
+
+      act_as(admin)
+      post "/api/v1/release_notes/mark_read", params: { note_ids: [ loaded_note.id, other_org_note.id ] }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["unread_count"]).to eq(1)
+      expect(response.parsed_body["has_unread"]).to be(true)
+      expect(response.parsed_body.dig("major_note", "id")).to eq(intervening_note.id)
+
+      # Never creates a receipt for invisible/cross-org note IDs
+      expect(ReleaseNoteRead.where(user_id: admin.id).pluck(:release_note_id)).to eq([ loaded_note.id ])
     end
 
     it "never exposes stored arbitrary screenshot URLs in the API response" do
@@ -193,20 +223,23 @@ RSpec.describe "Api::V1::ReleaseNotes", type: :request do
     end
 
     it "leaves other users' read rows untouched when one user calls mark_read" do
+      earlier_note = create(:release_note, :published, organization: organization, published_at: 5.hours.ago)
       note = create(:release_note, :published, organization: organization, published_at: 2.hours.ago)
-      other_read = ReleaseNoteRead.mark_all_seen!(
+      accountant_read_at = 4.hours.ago.change(usec: 0)
+      ReleaseNoteRead.mark_read!(
         organization_id: organization.id,
         user: accountant,
-        audience: "firm_staff",
-        seen_at: 4.hours.ago.change(usec: 0)
+        release_note_ids: [ earlier_note.id ],
+        read_at: accountant_read_at
       )
+      other_read = ReleaseNoteRead.find_by!(user_id: accountant.id, release_note_id: earlier_note.id)
 
       act_as(admin)
-      post "/api/v1/release_notes/mark_read", as: :json
+      post "/api/v1/release_notes/mark_read", params: { note_ids: [ earlier_note.id, note.id ] }, as: :json
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body["unread_count"]).to eq(0)
 
-      expect(other_read.reload.last_seen_at).to eq(4.hours.ago.change(usec: 0))
+      expect(other_read.reload.read_at).to eq(accountant_read_at)
 
       act_as(accountant)
       get "/api/v1/release_notes/unread_count"

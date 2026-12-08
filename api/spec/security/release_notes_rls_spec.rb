@@ -49,10 +49,12 @@ RSpec.describe "Release notes RLS isolation", :rls, type: :model do
       create(:release_note, :published, organization: org_b, title: "Org B update")
     end
     read_a = TenantScope.with_company(company_a1.id) do
-      ReleaseNoteRead.mark_all_seen!(organization_id: org_a.id, user: admin_a, audience: "firm_staff")
+      ReleaseNoteRead.mark_read!(organization_id: org_a.id, user: admin_a, release_note_ids: [ note_a.id ])
+      ReleaseNoteRead.find_by!(user_id: admin_a.id, release_note_id: note_a.id)
     end
     read_b = TenantScope.with_company(company_b.id) do
-      ReleaseNoteRead.mark_all_seen!(organization_id: org_b.id, user: admin_b, audience: "firm_staff")
+      ReleaseNoteRead.mark_read!(organization_id: org_b.id, user: admin_b, release_note_ids: [ note_b.id ])
+      ReleaseNoteRead.find_by!(user_id: admin_b.id, release_note_id: note_b.id)
     end
 
     # Any company in org_a sees org_a's notes and reads, never org_b's.
@@ -64,7 +66,7 @@ RSpec.describe "Release notes RLS isolation", :rls, type: :model do
 
         expect(ReleaseNoteRead.where(id: read_a.id).count).to eq(1)
         expect(ReleaseNoteRead.where(id: read_b.id).count).to eq(0)
-        expect(ReleaseNoteRead.where(id: read_b.id).update_all(last_seen_at: Time.current)).to eq(0)
+        expect(ReleaseNoteRead.where(id: read_b.id).update_all(read_at: Time.current)).to eq(0)
 
         expect do
           ActiveRecord::Base.transaction(requires_new: true) do
@@ -78,7 +80,8 @@ RSpec.describe "Release notes RLS isolation", :rls, type: :model do
               {
                 organization_id: org_b.id,
                 user_id: admin_b.id,
-                audience: "client_portal",
+                release_note_id: note_b.id,
+                read_at: Time.current,
                 created_at: Time.current,
                 updated_at: Time.current
               }

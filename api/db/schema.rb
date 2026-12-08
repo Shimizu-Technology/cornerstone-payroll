@@ -5925,16 +5925,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
   create_table "release_note_reads", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.bigint "user_id", null: false
-    t.string "audience", null: false
-    t.datetime "last_seen_at"
-    t.bigint "dismissed_major_note_id"
-    t.datetime "dismissed_major_at"
+    t.bigint "release_note_id", null: false
+    t.datetime "read_at"
+    t.datetime "dismissed_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index ["dismissed_major_note_id"], name: "idx_release_note_reads_dismissed_major", where: "(dismissed_major_note_id IS NOT NULL)"
-    t.index ["organization_id", "user_id", "audience"], name: "idx_release_note_reads_org_user_audience", unique: true
-    t.index ["user_id"], name: "index_release_note_reads_on_user_id"
-    t.check_constraint "audience::text = ANY (ARRAY['firm_staff'::character varying, 'client_portal'::character varying, 'employee'::character varying]::text[])", name: "release_note_reads_audience_check"
+    t.index ["organization_id", "user_id"], name: "idx_release_note_reads_org_user"
+    t.index ["release_note_id"], name: "index_release_note_reads_on_release_note_id"
+    t.index ["user_id", "release_note_id"], name: "idx_release_note_reads_user_note", unique: true
+    t.check_constraint "read_at IS NOT NULL OR dismissed_at IS NOT NULL", name: "release_note_reads_state_present_check"
   end
 
   create_table "release_notes", force: :cascade do |t|
@@ -8791,7 +8790,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
   add_foreign_key "quarterly_compliance_tasks", "users", column: "assigned_to_id"
   add_foreign_key "quarterly_compliance_tasks", "users", column: "reviewed_by_id"
   add_foreign_key "release_note_reads", "organizations", on_delete: :restrict
-  add_foreign_key "release_note_reads", "release_notes", column: "dismissed_major_note_id", on_delete: :nullify
+  add_foreign_key "release_note_reads", "release_notes", on_delete: :cascade
   add_foreign_key "release_note_reads", "users", on_delete: :cascade
   add_foreign_key "release_notes", "organizations", on_delete: :restrict
   add_foreign_key "release_notes", "users", column: "approved_by_id", on_delete: :restrict

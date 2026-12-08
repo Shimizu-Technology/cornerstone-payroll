@@ -10,6 +10,7 @@ module Api
 
       DEFAULT_PER_PAGE = 20
       MAX_PER_PAGE = 50
+      MAX_PAGE = 10_000
 
       before_action :require_release_notes_user!
 
@@ -19,12 +20,12 @@ module Api
         regular = visibility.visible_regular_notes
         earlier = visibility.visible_earlier_changes
 
-        page = parse_positive_int(params[:page], default: 1)
-        per_page = parse_positive_int(params[:per_page], default: DEFAULT_PER_PAGE).clamp(1, MAX_PER_PAGE)
+        page = parse_positive_int(params[:page], default: 1, max: MAX_PAGE)
+        per_page = parse_positive_int(params[:per_page], default: DEFAULT_PER_PAGE, max: MAX_PER_PAGE).clamp(1, MAX_PER_PAGE)
         total_count = regular.size
         total_pages = total_count.zero? ? 1 : (total_count.to_f / per_page).ceil
         offset = (page - 1) * per_page
-        page_items = regular.slice(offset, per_page) || []
+        page_items = offset >= total_count ? [] : (regular.slice(offset, per_page) || [])
 
         render json: {
           release_notes: page_items.map { |note| ReleaseNotes::Presenter.as_json(note, unread: visibility.note_unread?(note)) },
@@ -36,8 +37,7 @@ module Api
             total_pages: total_pages,
             has_more: page < total_pages
           },
-          unread_count: visibility.unread_count,
-          last_seen_at: visibility.last_seen_at&.iso8601
+          unread_count: visibility.unread_count
         }
       end
 
@@ -63,14 +63,14 @@ module Api
             return render json: { error: "Release note not found" }, status: :not_found
           end
         else
-          visibility.mark_all_read!
+          raw_ids = params[:note_ids].is_a?(Array) ? params[:note_ids] : []
+          visibility.mark_read!(note_ids: raw_ids)
         end
 
         count = visibility.unread_count
         render json: {
           unread_count: count,
           has_unread: count.positive?,
-          last_seen_at: visibility.last_seen_at&.iso8601,
           major_note: ReleaseNotes::Presenter.major_banner_json(visibility.major_banner_note)
         }
       end
@@ -97,11 +97,13 @@ module Api
         "Evaluate release note visibility across the staff member's accessible companies"
       end
 
-      def parse_positive_int(raw, default:)
+      def parse_positive_int(raw, default:, max: nil)
         return default if raw.blank?
 
         str = raw.to_s.strip
         return default unless str.match?(/\A[1-9]\d*\z/)
+        return max if max && (str.length > max.to_s.length || str.to_i > max)
+        return default if max.nil? && str.length > 18
 
         str.to_i
       end

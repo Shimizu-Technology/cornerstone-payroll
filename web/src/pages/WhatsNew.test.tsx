@@ -55,7 +55,6 @@ describe('WhatsNew page', () => {
       earlier_changes: [],
       pagination: { page: 1, per_page: 20, total_count: 0, total_pages: 1, has_more: false },
       unread_count: 0,
-      last_seen_at: null,
     };
     listMock.mockResolvedValue(empty);
 
@@ -121,12 +120,10 @@ describe('WhatsNew page', () => {
       ],
       pagination: { page: 1, per_page: 20, total_count: 2, total_pages: 1, has_more: false },
       unread_count: 1,
-      last_seen_at: null,
     };
     const markReadResp: ReleaseNotesMarkReadResponse = {
       unread_count: 0,
       has_unread: false,
-      last_seen_at: '2026-12-08T04:00:00Z',
       major_note: null,
     };
     listMock.mockResolvedValue(payload);
@@ -153,7 +150,7 @@ describe('WhatsNew page', () => {
     expect(screen.getByRole('heading', { name: 'Earlier changes' })).toBeTruthy();
     expect(screen.getByText('November 2026 summary')).toBeTruthy();
 
-    await waitFor(() => expect(markReadMock).toHaveBeenCalledWith({}, undefined));
+    await waitFor(() => expect(markReadMock).toHaveBeenCalledWith({ note_ids: [201] }, undefined));
   });
 
   it('loads the next page when Show older updates is clicked', async () => {
@@ -179,8 +176,7 @@ describe('WhatsNew page', () => {
         ],
         earlier_changes: [],
         pagination: { page: 1, per_page: 1, total_count: 2, total_pages: 2, has_more: true },
-        unread_count: 0,
-        last_seen_at: '2026-12-08T03:00:00Z',
+        unread_count: 1,
       })
       .mockResolvedValueOnce({
         release_notes: [
@@ -197,22 +193,94 @@ describe('WhatsNew page', () => {
             released_on: '2026-12-01',
             published_at: '2026-12-01T03:00:00Z',
             major: false,
-            unread: false,
+            unread: true,
             screenshots: [],
           },
         ],
         earlier_changes: [],
         pagination: { page: 2, per_page: 1, total_count: 2, total_pages: 2, has_more: false },
-        unread_count: 0,
-        last_seen_at: '2026-12-08T03:00:00Z',
+        unread_count: 1,
       });
+    markReadMock.mockResolvedValue({
+      unread_count: 0,
+      has_unread: false,
+      major_note: null,
+    });
 
     render(<MemoryRouter><WhatsNew /></MemoryRouter>);
 
     expect(await screen.findByText('Page one note')).toBeTruthy();
+    expect(markReadMock).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Show older updates' }));
     expect(await screen.findByText('Page two note')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Show older updates' })).toBeNull();
+    await waitFor(() => expect(markReadMock).toHaveBeenCalledWith({ note_ids: [300] }, undefined));
+  });
+
+  it('auto-pages until a hash-linked major note is found and scrolls to it', async () => {
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    listMock
+      .mockResolvedValueOnce({
+        release_notes: [
+          {
+            id: 501,
+            title: 'Newer non-major note',
+            what_changed: 'Detail 1.',
+            why: 'Reason 1.',
+            where_label: null,
+            where_path: null,
+            who_it_affects: 'Firm staff',
+            audience: 'firm_staff',
+            category: 'changed',
+            released_on: '2026-12-08',
+            published_at: '2026-12-08T03:00:00Z',
+            major: false,
+            unread: false,
+            screenshots: [],
+          },
+        ],
+        earlier_changes: [],
+        pagination: { page: 1, per_page: 1, total_count: 3, total_pages: 3, has_more: true },
+        unread_count: 1,
+      })
+      .mockResolvedValueOnce({
+        release_notes: [
+          {
+            id: 500,
+            title: 'Older linked major note',
+            what_changed: 'Major change detail.',
+            why: 'Major reason.',
+            where_label: null,
+            where_path: null,
+            who_it_affects: 'Firm staff',
+            audience: 'firm_staff',
+            category: 'new',
+            released_on: '2026-12-02',
+            published_at: '2026-12-02T03:00:00Z',
+            major: true,
+            unread: true,
+            screenshots: [],
+          },
+        ],
+        earlier_changes: [],
+        pagination: { page: 2, per_page: 1, total_count: 3, total_pages: 3, has_more: true },
+        unread_count: 1,
+      });
+    markReadMock.mockResolvedValue({
+      unread_count: 0,
+      has_unread: false,
+      major_note: null,
+    });
+
+    render(<MemoryRouter initialEntries={['/app/whats-new#note-500']}><WhatsNew /></MemoryRouter>);
+
+    expect(await screen.findByText('Older linked major note')).toBeTruthy();
+    await waitFor(() => expect(scrollIntoViewMock).toHaveBeenCalledTimes(1));
+    // Stops auto-paging once the target is loaded even though page 3 still exists.
+    expect(listMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('release-note-500').className).toContain('border-primary-400');
   });
 
   it('does not render arbitrary screenshot URLs before PR B private serving exists', async () => {
@@ -238,7 +306,6 @@ describe('WhatsNew page', () => {
       earlier_changes: [],
       pagination: { page: 1, per_page: 20, total_count: 1, total_pages: 1, has_more: false },
       unread_count: 0,
-      last_seen_at: null,
     });
 
     const { container } = render(<MemoryRouter><WhatsNew /></MemoryRouter>);

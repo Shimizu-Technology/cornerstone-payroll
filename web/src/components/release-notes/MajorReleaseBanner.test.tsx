@@ -57,7 +57,6 @@ describe('MajorReleaseBanner', () => {
     markReadMock.mockResolvedValue({
       unread_count: 2,
       has_unread: true,
-      last_seen_at: null,
       major_note: null,
     });
 

@@ -51,26 +51,29 @@ module ReleaseNotes
       gates_pass?(note)
     end
 
-    def read_record
-      return nil unless eligible_context?
-      return @read_record if defined?(@read_record)
+    def receipts_by_note_id
+      return {} unless eligible_context?
+      return @receipts_by_note_id if defined?(@receipts_by_note_id)
 
-      @read_record = ReleaseNoteRead.for_user_and_audience(
-        organization_id: organization.id,
-        user_id: user.id,
-        audience: audience
-      ).first
-    end
-
-    def last_seen_at
-      read_record&.last_seen_at
+      note_ids = visible_regular_notes.map(&:id)
+      @receipts_by_note_id = if note_ids.empty?
+        {}
+      else
+        ReleaseNoteRead
+          .for_user(organization_id: organization.id, user_id: user.id)
+          .where(release_note_id: note_ids)
+          .pluck(:release_note_id, :read_at, :dismissed_at)
+          .each_with_object({}) do |(note_id, read_at, dismissed_at), map|
+            map[note_id] = { read_at: read_at, dismissed_at: dismissed_at }
+          end
+      end
     end
 
     def note_unread?(note)
       return false if note.summary?
       return false unless note.published_at.present?
 
-      last_seen_at.nil? || note.published_at > last_seen_at
+      receipts_by_note_id.dig(note.id, :read_at).nil?
     end
 
     def unread_count
@@ -78,29 +81,32 @@ module ReleaseNotes
     end
 
     def major_banner_note
-      dismissed_id = read_record&.dismissed_major_note_id
-      dismissed_at = read_record&.dismissed_major_at
-
       visible_regular_notes.find do |note|
         note.major? &&
           note_unread?(note) &&
-          note.id != dismissed_id &&
-          (dismissed_at.nil? || note.published_at > dismissed_at)
+          receipts_by_note_id.dig(note.id, :dismissed_at).nil?
       end
     end
 
-    def mark_all_read!
-      return nil unless eligible_context?
+    def mark_read!(note_ids:)
+      return [] unless eligible_context?
 
-      latest_published = visible_regular_notes.filter_map(&:published_at).max
-      return read_record if latest_published.nil?
+      requested_ids = Array(note_ids).filter_map do |raw|
+        str = raw.to_s.strip
+        str.to_i if str.match?(/\A[1-9]\d{0,17}\z/)
+      end.uniq
+      return [] if requested_ids.empty?
 
-      @read_record = ReleaseNoteRead.mark_all_seen!(
+      eligible_ids = visible_regular_notes.map(&:id) & requested_ids
+      return [] if eligible_ids.empty?
+
+      ReleaseNoteRead.mark_read!(
         organization_id: organization.id,
         user: user,
-        audience: audience,
-        seen_at: latest_published
+        release_note_ids: eligible_ids
       )
+      remove_instance_variable(:@receipts_by_note_id) if defined?(@receipts_by_note_id)
+      eligible_ids
     end
 
     def dismiss_major_note!(note_id)
@@ -109,12 +115,12 @@ module ReleaseNotes
       note = visible_regular_notes.find { |candidate| candidate.id == note_id && candidate.major? }
       return nil unless note
 
-      @read_record = ReleaseNoteRead.dismiss_major!(
+      ReleaseNoteRead.dismiss_major!(
         organization_id: organization.id,
         user: user,
-        audience: audience,
         note: note
       )
+      remove_instance_variable(:@receipts_by_note_id) if defined?(@receipts_by_note_id)
       note
     end
 

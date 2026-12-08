@@ -190,8 +190,10 @@ RSpec.describe ReleaseNotePolicy, type: :policy do
       emp_note = create(:release_note, :published, organization: organization, module_switch_key: "employee_portal_enabled")
       subdomain_note = create(:release_note, :published, organization: organization, module_switch_key: "subdomain_enabled")
       stubs_note = create(:release_note, :published, organization: organization, module_switch_key: "employee_portal.features.stubs")
-      switch_note = create(:release_note, :published, organization: organization, module_switch_key: "hr.checklists")
+      switch_note = create(:release_note, :published, :major, organization: organization, module_switch_key: "hr.checklists")
       entitlement_note = create(:release_note, :published, organization: organization, platform_module_key: "company.timekeeping")
+
+      ReleaseNoteRead.mark_read!(organization_id: organization.id, user: admin, release_note_ids: [ portal_note.id ])
 
       queries = []
       callback = lambda do |_name, _start, _finish, _id, payload|
@@ -202,14 +204,62 @@ RSpec.describe ReleaseNotePolicy, type: :policy do
       end
 
       visibility = described_class.new(admin, company: company_a).visibility
-      visible_ids = ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
-        visibility.visible_notes.map(&:id)
+      visible_ids = nil
+      unread_total = nil
+      banner_note = nil
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        visible_ids = visibility.visible_notes.map(&:id)
+        unread_total = visibility.unread_count
+        banner_note = visibility.major_banner_note
       end
 
       expect(visible_ids).to include(portal_note.id, emp_note.id, subdomain_note.id, stubs_note.id, switch_note.id, entitlement_note.id)
-      # Across 12 companies and 6 gated notes, batched queries must stay strictly bounded
-      # rather than issuing ~2 queries per company (which would exceed 25+ queries).
-      expect(queries.size).to be <= 15
+      expect(unread_total).to eq(5)
+      expect(banner_note&.id).to eq(switch_note.id)
+      # Across 12 companies and 6 gated notes, visibility + single receipt query for
+      # unread_count and major_banner_note must stay strictly bounded.
+      receipt_queries = queries.select { |sql| sql.include?("release_note_reads") }
+      expect(receipt_queries.size).to eq(1)
+      expect(queries.size).to be <= 16
+    end
+
+    it "keeps an older note unread when its switch is enabled later or when a client switches companies" do
+      older_gated_staff = create(:release_note, :published, organization: organization,
+        module_switch_key: "hr.checklists", published_at: 3.days.ago)
+      newer_staff = create(:release_note, :published, organization: organization, published_at: 1.day.ago)
+
+      # Admin reads the newer note while older_gated_staff is still gated off.
+      staff_vis_before = described_class.new(admin, company: company_a).visibility
+      expect(staff_vis_before.visible_regular_notes.map(&:id)).to eq([ newer_staff.id ])
+      staff_vis_before.mark_read!(note_ids: [ newer_staff.id ])
+      expect(staff_vis_before.unread_count).to eq(0)
+
+      # Turning on the switch makes older_gated_staff visible and unread.
+      ModuleSwitch.turn_on!(company_b, "hr.checklists", actor: admin, expected_id: nil)
+      staff_vis_after = described_class.new(admin, company: company_a).visibility
+      expect(staff_vis_after.unread_count).to eq(1)
+      expect(staff_vis_after.note_unread?(older_gated_staff)).to be(true)
+      expect(staff_vis_after.note_unread?(newer_staff)).to be(false)
+
+      # Multi-company client reads a newer note in company_a, then switches to company_b with an older gated note.
+      create(:company_assignment, user: client_a, company: company_b)
+      client_a.reload
+      ModuleSwitch.turn_on!(company_b, "hr.checklists.client_view", actor: admin, expected_id: nil,
+        checks: { "staff_script" => "Passed walkthrough" })
+
+      older_company_b_note = create(:release_note, :published_client_portal, organization: organization, approver: admin,
+        module_switch_key: "hr.checklists.client_view", published_at: 4.days.ago)
+      newer_client_note = create(:release_note, :published_client_portal, organization: organization, approver: admin,
+        published_at: 1.day.ago)
+
+      client_vis_a = described_class.new(client_a, company: company_a).visibility
+      client_vis_a.mark_read!(note_ids: client_vis_a.visible_regular_notes.map(&:id))
+      expect(client_vis_a.unread_count).to eq(0)
+
+      client_vis_b = described_class.new(client_a, company: company_b).visibility
+      expect(client_vis_b.unread_count).to eq(1)
+      expect(client_vis_b.note_unread?(older_company_b_note)).to be(true)
+      expect(client_vis_b.note_unread?(newer_client_note)).to be(false)
     end
   end
 end

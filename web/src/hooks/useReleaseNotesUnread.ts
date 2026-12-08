@@ -1,12 +1,14 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { supportToken } from '@/support/grant';
 import {
   RELEASE_NOTES_CHANGED_EVENT,
+  buildReleaseNotesIdentity,
   notifyReleaseNotesChanged,
   releaseNotesApi,
   type MajorReleaseBannerNote,
+  type ReleaseNotesChangedDetail,
   type ReleaseNotesUnreadResponse,
 } from '@/services/release-notes-api';
 
@@ -46,15 +48,34 @@ export function useReleaseNotesUnreadSource(enabled = true): ReleaseNotesUnreadS
   const role = user?.role;
   const isClient = role === 'client';
   const eligible = enabled && !supportToken && Boolean(userId) && canViewReleaseNotes(role) && (!isClient || Boolean(activeCompanyId));
-  const identity = `${userId ?? 'anon'}:${role ?? 'none'}:${isClient ? (activeCompanyId ?? 'none') : 'staff'}`;
+  const identity = buildReleaseNotesIdentity(userId, role, activeCompanyId);
 
   const [state, setState] = useState<{ identity: string; data: ReleaseNotesUnreadResponse } | null>(null);
+  const requestGenRef = useRef(0);
+  const identityRef = useRef(identity);
+  const mountedRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestGenRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    identityRef.current = identity;
+    requestGenRef.current += 1;
+  }, [identity]);
 
   const refresh = useCallback(async () => {
     if (!eligible) return;
+    const generation = ++requestGenRef.current;
     try {
       const data = await releaseNotesApi.unreadCount(isClient ? activeCompanyId : undefined);
-      setState({ identity, data });
+      if (mountedRef.current && generation === requestGenRef.current && identityRef.current === identity) {
+        setState({ identity, data });
+      }
     } catch {
       // Leave unread state quiet if the network check fails.
     }
@@ -66,9 +87,12 @@ export function useReleaseNotesUnreadSource(enabled = true): ReleaseNotesUnreadS
 
     const load = async () => {
       if (document.visibilityState === 'hidden') return;
+      const generation = ++requestGenRef.current;
       try {
         const data = await releaseNotesApi.unreadCount(isClient ? activeCompanyId : undefined);
-        if (active) setState({ identity, data });
+        if (active && generation === requestGenRef.current && identityRef.current === identity) {
+          setState({ identity, data });
+        }
       } catch {
         // Ignore transient errors so navigation stays unaffected.
       }
@@ -77,9 +101,11 @@ export function useReleaseNotesUnreadSource(enabled = true): ReleaseNotesUnreadS
     void load();
 
     const onChanged = (event: Event) => {
-      const custom = event as CustomEvent<ReleaseNotesUnreadResponse | undefined>;
+      const custom = event as CustomEvent<ReleaseNotesChangedDetail | undefined>;
       if (custom.detail) {
-        if (active) setState({ identity, data: custom.detail });
+        if (custom.detail.identity !== identity) return;
+        requestGenRef.current += 1;
+        if (active) setState({ identity, data: custom.detail.summary });
       } else {
         void load();
       }
@@ -92,6 +118,7 @@ export function useReleaseNotesUnreadSource(enabled = true): ReleaseNotesUnreadS
 
     return () => {
       active = false;
+      requestGenRef.current += 1;
       window.removeEventListener(RELEASE_NOTES_CHANGED_EVENT, onChanged);
       window.removeEventListener('focus', onFocus);
     };
@@ -101,6 +128,7 @@ export function useReleaseNotesUnreadSource(enabled = true): ReleaseNotesUnreadS
 
   const dismissMajorNote = useCallback(async (noteId: number) => {
     if (!eligible) return;
+    requestGenRef.current += 1;
     // Optimistically hide the banner so the click feels immediate.
     const optimistic: ReleaseNotesUnreadResponse = {
       unread_count: current.unread_count,
@@ -108,7 +136,7 @@ export function useReleaseNotesUnreadSource(enabled = true): ReleaseNotesUnreadS
       major_note: null,
     };
     setState({ identity, data: optimistic });
-    notifyReleaseNotesChanged(optimistic);
+    notifyReleaseNotesChanged({ identity, summary: optimistic });
 
     try {
       const updated = await releaseNotesApi.markRead(
@@ -120,8 +148,13 @@ export function useReleaseNotesUnreadSource(enabled = true): ReleaseNotesUnreadS
         has_unread: updated.has_unread,
         major_note: updated.major_note,
       };
-      setState({ identity, data: summary });
-      notifyReleaseNotesChanged(summary);
+      if (identityRef.current === identity) {
+        requestGenRef.current += 1;
+        if (mountedRef.current) {
+          setState({ identity, data: summary });
+        }
+      }
+      notifyReleaseNotesChanged({ identity, summary });
     } catch {
       // Keep banner hidden for this view if the dismiss request fails transiently.
     }
