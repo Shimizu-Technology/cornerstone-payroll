@@ -4,7 +4,9 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WhatsNew } from './WhatsNew';
 import {
+  RELEASE_NOTES_CHANGED_EVENT,
   resolveReleaseNotePath,
+  type ReleaseNotesChangedDetail,
   type ReleaseNotesIndexResponse,
   type ReleaseNotesMarkReadResponse,
 } from '@/services/release-notes-api';
@@ -55,6 +57,7 @@ describe('WhatsNew page', () => {
       earlier_changes: [],
       pagination: { page: 1, per_page: 20, total_count: 0, total_pages: 1, has_more: false },
       unread_count: 0,
+      snapshot_unread_note_ids: [],
     };
     listMock.mockResolvedValue(empty);
 
@@ -120,6 +123,7 @@ describe('WhatsNew page', () => {
       ],
       pagination: { page: 1, per_page: 20, total_count: 2, total_pages: 1, has_more: false },
       unread_count: 1,
+      snapshot_unread_note_ids: [201],
     };
     const markReadResp: ReleaseNotesMarkReadResponse = {
       unread_count: 0,
@@ -177,6 +181,7 @@ describe('WhatsNew page', () => {
         earlier_changes: [],
         pagination: { page: 1, per_page: 1, total_count: 2, total_pages: 2, has_more: true },
         unread_count: 1,
+        snapshot_unread_note_ids: [300],
       })
       .mockResolvedValueOnce({
         release_notes: [
@@ -199,7 +204,7 @@ describe('WhatsNew page', () => {
         ],
         earlier_changes: [],
         pagination: { page: 2, per_page: 1, total_count: 2, total_pages: 2, has_more: false },
-        unread_count: 1,
+        unread_count: 0,
       });
     markReadMock.mockResolvedValue({
       unread_count: 0,
@@ -210,11 +215,11 @@ describe('WhatsNew page', () => {
     render(<MemoryRouter><WhatsNew /></MemoryRouter>);
 
     expect(await screen.findByText('Page one note')).toBeTruthy();
-    expect(markReadMock).not.toHaveBeenCalled();
+    await waitFor(() => expect(markReadMock).toHaveBeenCalledWith({ note_ids: [300] }, undefined));
     fireEvent.click(screen.getByRole('button', { name: 'Show older updates' }));
     expect(await screen.findByText('Page two note')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Show older updates' })).toBeNull();
-    await waitFor(() => expect(markReadMock).toHaveBeenCalledWith({ note_ids: [300] }, undefined));
+    expect(markReadMock).toHaveBeenCalledTimes(1);
   });
 
   it('auto-pages until a hash-linked major note is found and scrolls to it', async () => {
@@ -244,6 +249,7 @@ describe('WhatsNew page', () => {
         earlier_changes: [],
         pagination: { page: 1, per_page: 1, total_count: 3, total_pages: 3, has_more: true },
         unread_count: 1,
+        snapshot_unread_note_ids: [500],
       })
       .mockResolvedValueOnce({
         release_notes: [
@@ -281,6 +287,163 @@ describe('WhatsNew page', () => {
     // Stops auto-paging once the target is loaded even though page 3 still exists.
     expect(listMock).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId('release-note-500').className).toContain('border-primary-400');
+  });
+
+  it('stops auto-paging when has_more is false and the banner target never appears', async () => {
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    listMock
+      .mockResolvedValueOnce({
+        release_notes: [
+          {
+            id: 601,
+            title: 'First page update',
+            what_changed: 'Detail 1.',
+            why: 'Reason 1.',
+            where_label: null,
+            where_path: null,
+            who_it_affects: 'Firm staff',
+            audience: 'firm_staff',
+            category: 'changed',
+            released_on: '2026-12-08',
+            published_at: '2026-12-08T03:00:00Z',
+            major: false,
+            unread: false,
+            screenshots: [],
+          },
+        ],
+        earlier_changes: [],
+        pagination: { page: 1, per_page: 1, total_count: 2, total_pages: 2, has_more: true },
+        unread_count: 0,
+        snapshot_unread_note_ids: [],
+      })
+      .mockResolvedValueOnce({
+        release_notes: [
+          {
+            id: 600,
+            title: 'Last page update',
+            what_changed: 'Detail 2.',
+            why: 'Reason 2.',
+            where_label: null,
+            where_path: null,
+            who_it_affects: 'Firm staff',
+            audience: 'firm_staff',
+            category: 'fixed',
+            released_on: '2026-12-01',
+            published_at: '2026-12-01T03:00:00Z',
+            major: false,
+            unread: false,
+            screenshots: [],
+          },
+        ],
+        earlier_changes: [],
+        pagination: { page: 2, per_page: 1, total_count: 2, total_pages: 2, has_more: false },
+        unread_count: 0,
+      });
+
+    render(<MemoryRouter initialEntries={['/app/whats-new#note-999']}><WhatsNew /></MemoryRouter>);
+
+    expect(await screen.findByText('Last page update')).toBeTruthy();
+    await waitFor(() => expect(listMock).toHaveBeenCalledTimes(2));
+    expect(listMock).toHaveBeenNthCalledWith(1, { page: 1, per_page: 20 }, undefined);
+    expect(listMock).toHaveBeenNthCalledWith(2, { page: 2, per_page: 20 }, undefined);
+    expect(scrollIntoViewMock).not.toHaveBeenCalled();
+    expect(markReadMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the page-1 mark-read response when page-2 auto-paging starts and only marks read once per load', async () => {
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    let resolveMarkRead!: (value: ReleaseNotesMarkReadResponse) => void;
+    markReadMock.mockImplementation(
+      () => new Promise<ReleaseNotesMarkReadResponse>((resolve) => {
+        resolveMarkRead = resolve;
+      }),
+    );
+
+    const events: ReleaseNotesChangedDetail[] = [];
+    const onChanged = (event: Event) => {
+      const custom = event as CustomEvent<ReleaseNotesChangedDetail | undefined>;
+      if (custom.detail) events.push(custom.detail);
+    };
+    window.addEventListener(RELEASE_NOTES_CHANGED_EVENT, onChanged);
+
+    listMock
+      .mockResolvedValueOnce({
+        release_notes: [
+          {
+            id: 701,
+            title: 'Newest update',
+            what_changed: 'Detail 1.',
+            why: 'Reason 1.',
+            where_label: null,
+            where_path: null,
+            who_it_affects: 'Firm staff',
+            audience: 'firm_staff',
+            category: 'changed',
+            released_on: '2026-12-08',
+            published_at: '2026-12-08T03:00:00Z',
+            major: false,
+            unread: true,
+            screenshots: [],
+          },
+        ],
+        earlier_changes: [],
+        pagination: { page: 1, per_page: 1, total_count: 2, total_pages: 2, has_more: true },
+        unread_count: 2,
+        snapshot_unread_note_ids: [701, 700],
+      })
+      .mockResolvedValueOnce({
+        release_notes: [
+          {
+            id: 700,
+            title: 'Older major update',
+            what_changed: 'Detail 2.',
+            why: 'Reason 2.',
+            where_label: null,
+            where_path: null,
+            who_it_affects: 'Firm staff',
+            audience: 'firm_staff',
+            category: 'new',
+            released_on: '2026-12-02',
+            published_at: '2026-12-02T03:00:00Z',
+            major: true,
+            unread: true,
+            screenshots: [],
+          },
+        ],
+        earlier_changes: [],
+        pagination: { page: 2, per_page: 1, total_count: 2, total_pages: 2, has_more: false },
+        unread_count: 2,
+      });
+
+    try {
+      render(<MemoryRouter initialEntries={['/app/whats-new#note-700']}><WhatsNew /></MemoryRouter>);
+
+      // Wait until page 2 auto-paging has both started and finished while page-1 markRead is still in flight.
+      expect(await screen.findByText('Older major update')).toBeTruthy();
+      expect(markReadMock).toHaveBeenCalledTimes(1);
+      expect(markReadMock).toHaveBeenCalledWith({ note_ids: [701, 700] }, undefined);
+      expect(events).toHaveLength(0);
+
+      // Resolving page-1 markRead after page 2 loaded still broadcasts the cleared unread summary.
+      resolveMarkRead({
+        unread_count: 0,
+        has_unread: false,
+        major_note: null,
+      });
+
+      await waitFor(() => expect(events).toHaveLength(1));
+      expect(events[0].summary).toEqual({
+        unread_count: 0,
+        has_unread: false,
+        major_note: null,
+      });
+    } finally {
+      window.removeEventListener(RELEASE_NOTES_CHANGED_EVENT, onChanged);
+    }
   });
 
   it('does not render arbitrary screenshot URLs before PR B private serving exists', async () => {

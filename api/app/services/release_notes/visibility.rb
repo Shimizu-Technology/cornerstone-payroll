@@ -14,6 +14,8 @@ module ReleaseNotes
   #    accessible company in the organization, and for client users strictly for
   #    their active company context.
   class Visibility
+    MAX_MARK_READ_IDS = 200
+
     attr_reader :user, :organization, :audience, :company
 
     def initialize(user:, organization:, audience:, company: nil)
@@ -80,6 +82,13 @@ module ReleaseNotes
       visible_regular_notes.count { |note| note_unread?(note) }
     end
 
+    def snapshot_unread_note_ids(limit: MAX_MARK_READ_IDS)
+      visible_regular_notes
+        .select { |note| note_unread?(note) }
+        .first(limit)
+        .map(&:id)
+    end
+
     def major_banner_note
       visible_regular_notes.find do |note|
         note.major? &&
@@ -91,7 +100,7 @@ module ReleaseNotes
     def mark_read!(note_ids:)
       return [] unless eligible_context?
 
-      requested_ids = Array(note_ids).filter_map do |raw|
+      requested_ids = Array(note_ids).first(MAX_MARK_READ_IDS).filter_map do |raw|
         str = raw.to_s.strip
         str.to_i if str.match?(/\A[1-9]\d{0,17}\z/)
       end.uniq

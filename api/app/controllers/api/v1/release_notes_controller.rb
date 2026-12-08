@@ -11,6 +11,7 @@ module Api
       DEFAULT_PER_PAGE = 20
       MAX_PER_PAGE = 50
       MAX_PAGE = 10_000
+      MAX_MARK_READ_IDS = ReleaseNotes::Visibility::MAX_MARK_READ_IDS
 
       before_action :require_release_notes_user!
 
@@ -27,7 +28,7 @@ module Api
         offset = (page - 1) * per_page
         page_items = offset >= total_count ? [] : (regular.slice(offset, per_page) || [])
 
-        render json: {
+        payload = {
           release_notes: page_items.map { |note| ReleaseNotes::Presenter.as_json(note, unread: visibility.note_unread?(note)) },
           earlier_changes: earlier.map { |note| ReleaseNotes::Presenter.as_json(note, unread: false) },
           pagination: {
@@ -39,6 +40,9 @@ module Api
           },
           unread_count: visibility.unread_count
         }
+        payload[:snapshot_unread_note_ids] = visibility.snapshot_unread_note_ids if page == 1
+
+        render json: payload
       end
 
       # GET /api/v1/release_notes/unread_count
@@ -64,6 +68,11 @@ module Api
           end
         else
           raw_ids = params[:note_ids].is_a?(Array) ? params[:note_ids] : []
+          if raw_ids.length > MAX_MARK_READ_IDS
+            return render json: { error: "Too many note_ids (maximum #{MAX_MARK_READ_IDS})" },
+              status: :unprocessable_content
+          end
+
           visibility.mark_read!(note_ids: raw_ids)
         end
 

@@ -25,9 +25,12 @@ class ReleaseNoteRead < ApplicationRecord
 
     validate_user_organization!(organization_id: organization_id, user: user)
 
+    scoped_ids = ReleaseNote.where(organization_id: organization_id, id: ids).pluck(:id)
+    return [] if scoped_ids.empty?
+
     timestamp = (read_at || Time.current).utc
     now = Time.current.utc
-    rows = ids.map do |note_id|
+    rows = scoped_ids.map do |note_id|
       {
         organization_id: organization_id,
         user_id: user.id,
@@ -51,7 +54,7 @@ class ReleaseNoteRead < ApplicationRecord
       SQL
     )
 
-    ids
+    scoped_ids
   end
 
   def self.dismiss_major!(organization_id:, user:, note:, dismissed_at: Time.current)

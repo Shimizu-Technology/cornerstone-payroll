@@ -50,6 +50,7 @@ export interface ReleaseNotesIndexResponse {
   earlier_changes: ReleaseNoteItem[];
   pagination: ReleaseNotesPagination;
   unread_count: number;
+  snapshot_unread_note_ids?: number[];
 }
 
 export interface ReleaseNotesUnreadResponse {

@@ -229,6 +229,27 @@ RSpec.describe ReleaseNote, type: :model do
       end.to raise_error(ActiveRecord::RecordInvalid)
     end
 
+    it "filters out cross-organization note IDs in mark_read! so it never writes a cross-org receipt" do
+      org_b = create(:organization)
+      org_a_note = create(:release_note, :published, organization: organization)
+      org_b_note = create(:release_note, :published, organization: org_b)
+
+      marked = described_class.mark_read!(
+        organization_id: organization.id,
+        user: admin,
+        release_note_ids: [ org_a_note.id, org_b_note.id ]
+      )
+
+      expect(marked).to eq([ org_a_note.id ])
+      expect(described_class.where(user_id: admin.id).pluck(:release_note_id)).to eq([ org_a_note.id ])
+      expect(described_class.where(release_note_id: org_b_note.id)).to be_empty
+
+      expect(
+        described_class.mark_read!(organization_id: organization.id, user: admin, release_note_ids: [ org_b_note.id ])
+      ).to eq([])
+      expect(described_class.where(release_note_id: org_b_note.id)).to be_empty
+    end
+
     it "enforces that either read_at or dismissed_at is set at the DB level" do
       note = create(:release_note, :published, organization: organization)
 

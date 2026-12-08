@@ -187,29 +187,28 @@ export function WhatsNew(): ReactElement {
       }
       setPagination(response.pagination);
 
-      const unreadNoteIds = response.release_notes
-        .filter((note) => note.unread)
-        .map((note) => note.id);
-
-      if (!supportToken && unreadNoteIds.length > 0) {
-        const markGen = ++markReadGenRef.current;
-        const requestIdentity = identity;
-        void releaseNotesApi
-          .markRead({ note_ids: unreadNoteIds }, companyScope)
-          .then((updated) => {
-            if (markGen !== markReadGenRef.current) return;
-            notifyReleaseNotesChanged({
-              identity: requestIdentity,
-              summary: {
-                unread_count: updated.unread_count,
-                has_unread: updated.has_unread,
-                major_note: updated.major_note,
-              },
+      if (!append && !supportToken) {
+        const snapshotIds = response.snapshot_unread_note_ids ?? [];
+        if (snapshotIds.length > 0) {
+          const markGen = ++markReadGenRef.current;
+          const requestIdentity = identity;
+          void releaseNotesApi
+            .markRead({ note_ids: snapshotIds }, companyScope)
+            .then((updated) => {
+              if (markGen !== markReadGenRef.current) return;
+              notifyReleaseNotesChanged({
+                identity: requestIdentity,
+                summary: {
+                  unread_count: updated.unread_count,
+                  has_unread: updated.has_unread,
+                  major_note: updated.major_note,
+                },
+              });
+            })
+            .catch(() => {
+              // Keep the page readable even if mark-read fails transiently.
             });
-          })
-          .catch(() => {
-            // Keep the page readable even if mark-read fails transiently.
-          });
+        }
       }
     } catch (caught) {
       if (isCurrent()) {

@@ -31,6 +31,7 @@ RSpec.describe "Api::V1::ReleaseNotes", type: :request do
       expect(body["release_notes"]).to eq([])
       expect(body["earlier_changes"]).to eq([])
       expect(body["unread_count"]).to eq(0)
+      expect(body["snapshot_unread_note_ids"]).to eq([])
 
       get "/api/v1/release_notes/unread_count"
       expect(response).to have_http_status(:ok)
@@ -57,11 +58,13 @@ RSpec.describe "Api::V1::ReleaseNotes", type: :request do
       expect(body["earlier_changes"].map { |n| n["id"] }).to eq([ summary.id ])
       expect(body["pagination"]).to include("page" => 1, "per_page" => 2, "total_count" => 3, "total_pages" => 2, "has_more" => true)
       expect(body["unread_count"]).to eq(3)
+      expect(body["snapshot_unread_note_ids"]).to eq([ newest.id, newer.id, older.id ])
 
       get "/api/v1/release_notes", params: { page: 2, per_page: 2 }
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body["release_notes"].map { |n| n["id"] }).to eq([ older.id ])
       expect(response.parsed_body["pagination"]).to include("page" => 2, "has_more" => false)
+      expect(response.parsed_body).not_to have_key("snapshot_unread_note_ids")
 
       # Oversized page/per_page values return an empty page cleanly without raising RangeError.
       get "/api/v1/release_notes", params: { page: "1000000000000000000000000000000", per_page: "999999999999999999999999" }
@@ -202,6 +205,141 @@ RSpec.describe "Api::V1::ReleaseNotes", type: :request do
 
       # Never creates a receipt for invisible/cross-org note IDs
       expect(ReleaseNoteRead.where(user_id: admin.id).pluck(:release_note_id)).to eq([ loaded_note.id ])
+    end
+
+    it "marks all >20 unread notes from the first-page snapshot read while leaving an intervening publication unread" do
+      base_time = 2.days.ago.change(usec: 0)
+      created_notes = 25.times.map do |idx|
+        create(
+          :release_note,
+          :published,
+          organization: organization,
+          title: "Update ##{idx + 1}",
+          released_on: Date.new(2026, 12, 1) + (idx / 5).days,
+          published_at: base_time + idx.minutes
+        )
+      end
+
+      act_as(admin)
+      get "/api/v1/release_notes"
+      expect(response).to have_http_status(:ok)
+      body = response.parsed_body
+      expect(body["release_notes"].size).to eq(20)
+      expect(body["pagination"]).to include("page" => 1, "per_page" => 20, "total_count" => 25, "has_more" => true)
+      expect(body["unread_count"]).to eq(25)
+
+      expected_newest_first = ReleaseNote.for_organization(organization).newest_first.pluck(:id)
+      snapshot_ids = body["snapshot_unread_note_ids"]
+      expect(snapshot_ids).to eq(expected_newest_first)
+      expect(snapshot_ids.size).to eq(25)
+
+      # A note goes live between GET and POST mark_read.
+      intervening = create(
+        :release_note,
+        :published,
+        :major,
+        organization: organization,
+        title: "Published right after GET",
+        released_on: Date.new(2026, 12, 8),
+        published_at: Time.current
+      )
+
+      post "/api/v1/release_notes/mark_read", params: { note_ids: snapshot_ids }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["unread_count"]).to eq(1)
+      expect(response.parsed_body["has_unread"]).to be(true)
+      expect(response.parsed_body.dig("major_note", "id")).to eq(intervening.id)
+
+      read_ids = ReleaseNoteRead.where(user_id: admin.id).pluck(:release_note_id)
+      expect(read_ids).to match_array(created_notes.map(&:id))
+      expect(read_ids).not_to include(intervening.id)
+    end
+
+    it "binds the mark_read snapshot to the reader and current company context, ignoring other users' or companies' IDs" do
+      create(:company_assignment, user: client_a, company: company_b)
+      client_a.reload
+
+      ModuleSwitch.turn_on!(company_b, "hr.checklists", actor: admin, expected_id: nil)
+      ModuleSwitch.turn_on!(company_b, "hr.checklists.client_view", actor: admin, expected_id: nil,
+        checks: { "staff_script" => "Walkthrough complete" })
+
+      staff_note = create(:release_note, :published, organization: organization, audience: "firm_staff",
+        title: "Staff-only update", published_at: 3.hours.ago)
+      company_b_note = create(:release_note, :published_client_portal, organization: organization, approver: admin,
+        module_switch_key: "hr.checklists.client_view", title: "Company B gated update", published_at: 2.hours.ago)
+      shared_client_note = create(:release_note, :published_client_portal, organization: organization, approver: admin,
+        title: "General client update", published_at: 1.hour.ago)
+
+      act_as(admin)
+      get "/api/v1/release_notes"
+      expect(response.parsed_body["snapshot_unread_note_ids"]).to eq([ staff_note.id ])
+
+      act_as(client_a)
+      get "/api/v1/release_notes", headers: { "X-Company-Id" => company_b.id.to_s }
+      expect(response.parsed_body["snapshot_unread_note_ids"]).to eq([ shared_client_note.id, company_b_note.id ])
+
+      # Submitting admin's staff_note and company_b's gated note while in company_a context
+      # only marks notes visible to client_a in company_a.
+      post "/api/v1/release_notes/mark_read",
+        params: { note_ids: [ staff_note.id, company_b_note.id, shared_client_note.id ] },
+        as: :json,
+        headers: { "X-Company-Id" => company_a.id.to_s }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["unread_count"]).to eq(0)
+
+      expect(ReleaseNoteRead.where(user_id: client_a.id).pluck(:release_note_id)).to eq([ shared_client_note.id ])
+
+      # Company B's gated note remains unread when client_a switches to company_b.
+      get "/api/v1/release_notes/unread_count", headers: { "X-Company-Id" => company_b.id.to_s }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["unread_count"]).to eq(1)
+
+      # Admin's staff note remains unread for admin.
+      act_as(admin)
+      get "/api/v1/release_notes/unread_count"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["unread_count"]).to eq(1)
+    end
+
+    it "caps snapshot_unread_note_ids at 200 newest-first and rejects >200 note_ids on mark_read with 422" do
+      now = Time.current.change(usec: 0)
+      base_time = now - 210.minutes
+      rows = 205.times.map do |idx|
+        {
+          organization_id: organization.id,
+          title: "Bulk note #{idx + 1}",
+          what_changed: "Changed #{idx + 1}",
+          why: "Reason #{idx + 1}",
+          audience: "firm_staff",
+          category: "changed",
+          released_on: Date.new(2026, 12, 8),
+          status: "published",
+          published_at: base_time + idx.minutes,
+          major: false,
+          screenshots: [],
+          created_at: now,
+          updated_at: now
+        }
+      end
+      ReleaseNote.insert_all!(rows)
+
+      act_as(admin)
+      get "/api/v1/release_notes"
+      expect(response).to have_http_status(:ok)
+      expected_top_200 = ReleaseNote.for_organization(organization).newest_first.limit(200).pluck(:id)
+      snapshot_ids = response.parsed_body["snapshot_unread_note_ids"]
+      expect(snapshot_ids.size).to eq(200)
+      expect(snapshot_ids).to eq(expected_top_200)
+
+      # Rejects >200 note_ids with 422 and writes no receipts.
+      post "/api/v1/release_notes/mark_read", params: { note_ids: snapshot_ids + [ 999_999_999 ] }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(ReleaseNoteRead.where(user_id: admin.id)).to be_empty
+
+      # Accepts exactly 200 note_ids.
+      post "/api/v1/release_notes/mark_read", params: { note_ids: snapshot_ids }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["unread_count"]).to eq(5)
     end
 
     it "never exposes stored arbitrary screenshot URLs in the API response" do
