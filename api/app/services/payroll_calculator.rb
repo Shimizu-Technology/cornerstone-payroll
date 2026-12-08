@@ -953,6 +953,11 @@ class PayrollCalculator
 
     deductions.reverse_each do |entry|
       current = entry.amount.to_f
+      # A $0 entry (an ended linked loan field) has nothing to give back. Its
+      # loan ID must not zero the named repayment row for the same loan; that
+      # row is capped below with the other itemized deductions.
+      next unless current.positive?
+
       reduction = [ current, amount ].min
       metadata = entry.metadata || {}
       entry.metadata = metadata.merge("uncapped_amount" => current.round(2)) if reduction.positive? && !metadata.key?("uncapped_amount")
