@@ -80,9 +80,14 @@ class EmployeeLoanScheduleEntry < ApplicationRecord
   # A payment entry lowers the carried amount, so it must name money the
   # employee actually repaid: never an advance, an adjustment or a reversal.
   def payment_transaction_is_payment
-    return if loan_transaction.transaction_type == "payment" && loan_transaction.reverses_transaction_id.nil?
+    unless loan_transaction.transaction_type == "payment" && loan_transaction.reverses_transaction_id.nil?
+      errors.add(:loan_transaction, "must be a loan payment")
+    end
+    # A smaller amount is allowed: a manual payment can be larger than the
+    # part of it applied to the schedule, never smaller.
+    return if amount.blank? || loan_transaction.amount.blank? || amount <= loan_transaction.amount
 
-    errors.add(:loan_transaction, "must be a loan payment")
+    errors.add(:amount, "can't exceed the loan payment's amount")
   end
 
   def payroll_item_on_same_employee_and_run

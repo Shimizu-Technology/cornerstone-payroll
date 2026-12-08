@@ -202,6 +202,32 @@ RSpec.describe "Loan deduction schedule schema" do
         expect(LoanSchedules::Ledger.owed(loan)).to eq(70)
       end
 
+      # The entry is the part of a repayment applied to the schedule, so it
+      # can be smaller than the payment, never larger.
+      it "refuses a payment entry larger than its loan payment at the database and in the model" do
+        small = loan_payment!(amount: 30)
+        sql_error("loan_schedule_entries_payment_amount") { insert_entry(**base, amount: 100, loan_transaction_id: small.id) }
+        entry = EmployeeLoanScheduleEntry.new(employee_loan: loan, entry_type: "payment", amount: 100, loan_transaction: small)
+        expect(errors_for(entry, :amount)).to include("can't exceed the loan payment's amount")
+        expect { LoanSchedules::Ledger.append!(loan, entry_type: "payment", amount: 100, loan_transaction: small) }
+          .to raise_error(ActiveRecord::RecordInvalid)
+        expect(LoanSchedules::Ledger.owed(loan)).to eq(100)
+      end
+
+      it "allows a payment entry smaller than a larger manual payment" do
+        manual = loan_payment!(amount: 300)
+        entry = EmployeeLoanScheduleEntry.new(employee_loan: loan, entry_type: "payment", amount: 100, loan_transaction: manual)
+        expect(entry).to be_valid
+        LoanSchedules::Ledger.append!(loan, entry_type: "payment", amount: 100, loan_transaction: manual)
+        expect(LoanSchedules::Ledger.owed(loan)).to eq(0)
+      end
+
+      it "allows a payment entry equal to or smaller than its loan payment at the database" do
+        insert_entry(**base, amount: 30, loan_transaction_id: loan_payment!(amount: 30).id)
+        insert_entry(**base, amount: 70, loan_transaction_id: loan_payment!(amount: 300).id)
+        expect(LoanSchedules::Ledger.owed(loan)).to eq(0)
+      end
+
       it "rejects a payment reversal that doesn't name the reversal of that payment's transaction at the database" do
         payment = loan_payment!(amount: 30)
         other = loan_payment!(amount: 30)

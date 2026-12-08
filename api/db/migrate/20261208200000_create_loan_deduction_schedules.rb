@@ -14,6 +14,11 @@ class CreateLoanDeductionSchedules < ActiveRecord::Migration[8.1]
   # transaction on its own loan and a line's pay schedule on its own company.
   LOAN_TRANSACTION_KEY = "idx_loan_transactions_loan_key"
   PAY_SCHEDULE_KEY = "idx_company_pay_schedules_tenant_key"
+  # Canonical top-down order: foreign key parents before their children.
+  ROLLBACK_LOCK_ORDER = (%i[
+    companies users company_module_switches company_pay_schedules pay_periods payroll_items
+    employee_loans loan_transactions
+  ] + TABLES).freeze
 
   def up
     execute "SET LOCAL lock_timeout = '5s'"
@@ -40,13 +45,15 @@ class CreateLoanDeductionSchedules < ActiveRecord::Migration[8.1]
   def down
     execute "SET LOCAL lock_timeout = '5s'"
     execute "SET LOCAL row_security = off"
-    # Held to the end of the migration, so no write can commit between the
-    # checks below and the drops (as the switch-key rollback does for
-    # company_module_switches). The drops need these locks anyway.
-    execute <<~SQL.squish
-      LOCK TABLE employee_loans, loan_transactions, company_pay_schedules, #{TABLES.join(', ')}
-        IN ACCESS EXCLUSIVE MODE
-    SQL
+    # Every table the drops touch, foreign key parents included (dropping a
+    # child's foreign key removes triggers on its parent, which needs an
+    # ACCESS EXCLUSIVE lock there), is locked before the first check, in
+    # ROLLBACK_LOCK_ORDER and with NOWAIT. Taking them one by one as each drop
+    # runs deadlocked live payroll transactions; against live traffic the
+    # rollback now fails at once and is retried in a quiet window. The locks
+    # are held to the end of the migration, so no write can commit between
+    # the checks below and the drops.
+    execute "LOCK TABLE #{ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE NOWAIT"
     if connection.select_value("SELECT EXISTS (SELECT 1 FROM employee_loan_schedule_entries)") ||
         connection.select_value("SELECT EXISTS (SELECT 1 FROM pay_period_loan_schedule_decisions)") ||
         connection.select_value("SELECT EXISTS (SELECT 1 FROM payroll_item_loan_schedule_lines)") ||

@@ -4,9 +4,10 @@
 #
 # employee_loan_schedule_entries is the append-only ledger that carried
 # amounts are derived from, so no row may change or disappear. A payment entry
-# names a real loan payment (not an advance, an adjustment or a reversal), and
-# a reversal names an entry of the type it reverses, for its full amount; a
-# payment reversal's loan transaction reverses that payment's transaction.
+# names a real loan payment (not an advance, an adjustment or a reversal), for
+# no more than that payment's amount, and a reversal names an entry of the
+# type it reverses, for its full amount; a payment reversal's loan transaction
+# reverses that payment's transaction.
 #
 # pay_period_loan_schedule_decisions keep their staff answer and reason; after
 # insert only the revoke columns can be set, once, and only while the run is a
@@ -43,16 +44,21 @@ module LoanScheduleGuards
       DECLARE
         v_transaction_type text;
         v_reverses_transaction_id bigint;
+        v_transaction_amount numeric;
         v_target_type text;
         v_target_amount numeric;
         v_target_transaction_id bigint;
       BEGIN
         IF NEW.entry_type = 'payment' AND NEW.loan_transaction_id IS NOT NULL THEN
-          SELECT transaction_type, reverses_transaction_id
-            INTO v_transaction_type, v_reverses_transaction_id
+          SELECT transaction_type, reverses_transaction_id, amount
+            INTO v_transaction_type, v_reverses_transaction_id, v_transaction_amount
             FROM loan_transactions WHERE id = NEW.loan_transaction_id FOR SHARE;
           IF NOT FOUND OR v_transaction_type <> 'payment' OR v_reverses_transaction_id IS NOT NULL THEN
             RAISE EXCEPTION 'loan_schedule_entries_payment_transaction_kind: a payment entry must name a loan payment'
+              USING ERRCODE = 'check_violation';
+          END IF;
+          IF NEW.amount > v_transaction_amount THEN
+            RAISE EXCEPTION 'loan_schedule_entries_payment_amount: a payment entry can''t exceed its loan payment''s amount'
               USING ERRCODE = 'check_violation';
           END IF;
         END IF;

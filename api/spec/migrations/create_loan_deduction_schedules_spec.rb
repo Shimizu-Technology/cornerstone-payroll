@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "timeout"
 require Rails.root.join("db/migrate/20261208200000_create_loan_deduction_schedules")
 require Rails.root.join("db/migrate/20261208200100_add_loan_deduction_schedules_module_switch_key")
 require Rails.root.join("db/migrate/20261208200200_validate_loan_deduction_schedules_module_switch_key")
@@ -74,9 +75,12 @@ RSpec.describe CreateLoanDeductionSchedules, :ddl do
 
   # A write that commits between the checks and the drops would be dropped
   # with the tables, so the rollback locks out writers before its first check
-  # and holds the locks through the drops.
-  it "locks the schedule tables and loans against writes before checking, and keeps the locks" do
-    locked = %w[employee_loans loan_transactions company_pay_schedules] + described_class::TABLES.map(&:to_s)
+  # and holds the locks through the drops. It locks the foreign key parents
+  # too, parents first, so it never waits on a lock while holding another.
+  it "locks every table it drops from, parents first, before checking, and keeps the locks" do
+    locked = described_class::ROLLBACK_LOCK_ORDER.map(&:to_s)
+    expect(locked.first(8)).to eq(%w[companies users company_module_switches company_pay_schedules pay_periods
+      payroll_items employee_loans loan_transactions])
     statements = []
     subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") { |*, payload| statements << payload[:sql] }
     rolled_back do
@@ -85,7 +89,7 @@ RSpec.describe CreateLoanDeductionSchedules, :ddl do
 
       lock = statements.index { |sql| sql.start_with?("LOCK TABLE") }
       expect(lock).to be < statements.index { |sql| sql.include?("SELECT EXISTS") }
-      expect(statements[lock]).to include("IN ACCESS EXCLUSIVE MODE", *locked)
+      expect(statements[lock]).to eq("LOCK TABLE #{locked.join(', ')} IN ACCESS EXCLUSIVE MODE NOWAIT")
       held = connection.select_values(<<~SQL)
         SELECT c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
         WHERE l.pid = pg_backend_pid() AND l.mode = 'AccessExclusiveLock' AND l.granted
@@ -94,6 +98,60 @@ RSpec.describe CreateLoanDeductionSchedules, :ddl do
     end
   ensure
     ActiveSupport::Notifications.unsubscribe(subscriber)
+  end
+
+  # Taking no lock beyond those up front means the rollback never upgrades a
+  # lock mid-way, which is what deadlocked live payroll transactions.
+  it "takes no table lock after the up-front LOCK TABLE" do
+    rolled_back do
+      validate_key.down
+      add_key.down
+      create_tables.down
+      held = connection.select_values(<<~SQL)
+        SELECT DISTINCT c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+        WHERE l.pid = pg_backend_pid() AND l.granted AND c.relkind IN ('r', 'p')
+          AND l.mode IN ('ShareLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock')
+          AND c.relnamespace = current_schema()::regnamespace
+      SQL
+      expect(held).to match_array(described_class::ROLLBACK_LOCK_ORDER.map(&:to_s) - described_class::TABLES.map(&:to_s))
+    end
+  end
+
+  # Against live payroll traffic the rollback fails at once instead of
+  # queueing behind (and deadlocking with) payroll transactions.
+  [ "pay_periods", "companies", "loan_transactions" ].each do |table|
+    it "fails at once with NOWAIT while another session holds a row lock on #{table}" do
+      holding = Queue.new
+      release = Queue.new
+      holder = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do |other|
+          other.transaction do
+            other.execute("SELECT id FROM #{table} ORDER BY id LIMIT 1 FOR UPDATE")
+            holding << other.select_value("SELECT pg_backend_pid()")
+            release.pop
+          end
+        end
+      rescue StandardError => error
+        holding << error
+      end
+      pid = Timeout.timeout(10) { holding.pop }
+      raise pid if pid.is_a?(Exception)
+
+      expect(connection.select_value(<<~SQL)).to be(true)
+        SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = #{pid.to_i} AND relation = '#{table}'::regclass
+          AND mode = 'RowShareLock' AND granted)
+      SQL
+      rolled_back do
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        expect { create_tables.down }.to raise_error(ActiveRecord::LockWaitTimeout, /could not obtain lock on relation "#{table}"/)
+        # lock_timeout is 5s; NOWAIT doesn't wait for it.
+        expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 2
+      end
+      expect(described_class::TABLES.map { |name| table?(name.to_s) }).to all(be(true))
+    ensure
+      release << true
+      holder&.join(10)
+    end
   end
 
   # The key migration is newer, so it rolls back, and refuses, before the
