@@ -47,7 +47,7 @@ module ExternalWorkforceHistory
           batch_items = (children_by_type["review_batch_item"] || []).sort_by { |item| item.source_id.to_i }
           timeline, revision_states, placement = build_timeline(row, record, interval, breaks, revisions)
 
-          needs_group = approval || overtime != "not_applicable" || batch_items.any? || timeline.size > 1
+          needs_group = approval || batch_items.any? || timeline.size > 1
           group = needs_group ? ctx.review_group_for(worker, row["user_id"]) : nil
           if needs_group && group.nil?
             raise Unmatched.new("no_review_group",
@@ -75,7 +75,9 @@ module ExternalWorkforceHistory
             "meal_rule_paid_break_seconds" => meal_rule_paid,
             "entry_method" => row["entry_method"], "clock_source" => row["clock_source"], "attendance_status" => row["attendance_status"],
             "admin_override" => row["admin_override"], "source_status" => row["status"], "approval_status" => row["approval_status"],
-            "overtime_status" => row["overtime_status"], "approval" => approval || "pending", "overtime_authorization" => overtime,
+            "overtime_status" => row["overtime_status"], "approval" => approval || "pending",
+            # An unreviewed entry has no decision to carry an overtime status; the source status stays in "overtime_status".
+            "overtime_authorization" => approval ? overtime : "not_applicable",
             "corrections" => corrections.size, "decisions" => decisions.size, "break_seconds" => timeline.last.break_seconds,
             "source_lock_version" => row["lock_version"]
           }
@@ -367,9 +369,11 @@ module ExternalWorkforceHistory
         end
 
         # AIRE's overtime decision lives on the review decision. A pending entry has none to
-        # hang it on, so an overtime status without an approval would be silently dropped.
+        # hang it on, so a decided overtime status (approved or denied) without an approval
+        # would be silently dropped. An unreviewed pending/pending shift is ordinary: it stays
+        # pending with no decision, and its source overtime status is kept in the item facts.
         def assert_overtime_has_approval!(record, approval, overtime)
-          return unless approval.nil? && overtime != "not_applicable"
+          return unless approval.nil? && overtime.in?(%w[approved denied_unauthorized])
 
           raise Unmatched.new("overtime_without_approval", "AIRE time entry #{record.source_id} is not approved or denied yet but carries an overtime status (#{overtime.tr('_', ' ')}). It cannot be kept without guessing; settle the entry in AIRE and import a new snapshot.",
             owner: "source_data")

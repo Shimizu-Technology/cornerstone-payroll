@@ -249,10 +249,30 @@ RSpec.describe "Converting historical time entries (p3.13 / #886)" do
   end
 
   describe "overtime on an entry that is not decided" do
-    it "refuses to drop an overtime status that has no approval to hang on" do
-      snapshot = convert!([ rec.call("time_entry", aire_entry(544, user_id: 11, approval_status: "pending", overtime_status: "approved")) ])
+    it "refuses to drop a decided overtime status that has no approval to hang on" do
+      snapshot = convert!([ rec.call("time_entry", aire_entry(544, user_id: 11, approval_status: "pending", overtime_status: "approved")),
+                            rec.call("time_entry", aire_entry(547, user_id: 11, clock_in_at: "2026-11-04T22:00:00.000Z", clock_out_at: "2026-11-05T06:30:00.000Z",
+                              approval_status: "pending", overtime_status: "denied_unauthorized")) ])
       expect(item(snapshot, "time_entry", 544)).to have_attributes(disposition: "unmatched", reason_code: "overtime_without_approval", owner: "source_data")
+      expect(item(snapshot, "time_entry", 547)).to have_attributes(disposition: "unmatched", reason_code: "overtime_without_approval", owner: "source_data")
       expect(in_company.call { TimekeepingShift.count }).to eq(0)
+    end
+
+    it "converts an unreviewed pending/pending overtime shift with no decision and reconciles it, even for a worker with no review group" do
+      lone = aire_worker(12, first_name: "Ben", last_name: "Santos", uuid: "22222222-2222-4222-8222-222222222222")
+      ben = create(:employee, company: company, first_name: "Ben", last_name: "Santos")
+      snapshot = import_history!(company, admin, [ rec.call("worker", lone),
+        rec.call("time_entry", aire_entry(548, user_id: 12, approval_status: "pending", overtime_status: "pending")) ])
+      match_worker!(company, admin, 12, ben)
+      convert_snapshot!(company, admin, snapshot)
+
+      shift_item = item(snapshot, "time_entry", 548)
+      expect(shift_item).to have_attributes(disposition: "converted", target_type: "TimekeepingShift")
+      expect(shift_item.facts).to include("overtime_status" => "pending", "approval" => "pending", "overtime_authorization" => "not_applicable")
+      expect(in_company.call { TimekeepingShiftReviewDecision.where(shift_id: shift_item.target_id).count }).to eq(0)
+      report = reconcile(company, snapshot)
+      expect(report[:approvals]).to include(unexplained_difference: 0)
+      expect(report).to include(reconciled: true, unexplained_difference_total: 0)
     end
 
     it "still converts a pending entry with no overtime" do

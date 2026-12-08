@@ -392,6 +392,28 @@ RSpec.describe ExternalWorkforceHistory::Conversion::Runner do
       expect(in_company.call { TimekeepingLocationPolicy.sole.enforcement }).to eq("flag")
     end
 
+    it "converts a location rule on a retry once its blocking native rule is cleared, without making the site again" do
+      in_company.call { TimekeepingLocationPolicy.create!(company: company, enforcement: "off", unavailable_action: "block", updated_by_user: admin) }
+      records = worker_rows + settings([ 81, "site_name", "Harbor Finch Cafe" ], [ 82, "location_enforcement", "flag" ])
+      snapshot, = convert_ready!(records)
+      items = conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.index_by(&:source_id)
+      expect(items["81"]).to have_attributes(disposition: "converted", target_type: "TimekeepingSite")
+      expect(items["82"]).to have_attributes(disposition: "unmatched", reason_code: "location_policy_not_converted")
+      site_id = items["81"].target_id
+
+      in_company.call { TimekeepingLocationPolicy.where(company_id: company.id).delete_all }
+      retried = convert_snapshot!(company, admin, snapshot)
+
+      expect(retried).to include(status: "completed")
+      items = conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.index_by(&:source_id)
+      expect(items["81"]).to have_attributes(disposition: "converted", target_id: site_id, attempt_count: 1)
+      expect(items["82"]).to have_attributes(disposition: "converted", target_type: "TimekeepingLocationPolicy", attempt_count: 2)
+      in_company.call do
+        expect(TimekeepingSite.where(name: "Harbor Finch Cafe").pluck(:id)).to eq([ site_id ])
+        expect(TimekeepingLocationPolicy.sole.enforcement).to eq("flag")
+      end
+    end
+
     it "keeps the whole unit unmatched when nothing in it can convert" do
       records = worker_rows + settings([ 80, "location_foo", "x" ])
       snapshot, = convert_ready!(records)

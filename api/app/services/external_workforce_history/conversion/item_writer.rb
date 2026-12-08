@@ -122,7 +122,7 @@ module ExternalWorkforceHistory
       rescue ExternalWorkforceHistory::Error, ModuleSwitch::Off
         raise
       rescue StandardError => error
-        ctx.forget_items(todo.map(&:id)) if todo
+        ctx.forget_items([ record.id ] + todo.map(&:id)) if todo
         failure, disposition = refusal_for(error, record)
         todo&.each { |child| write_item(child, disposition, unmatched: failure) }
       end

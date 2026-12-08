@@ -13,6 +13,10 @@ module ExternalWorkforceHistory
         POLICY_KEYS = %w[location_enforcement location_unavailable_action].freeze
         KNOWN_KEYS = (SITE_KEYS + PIN_KEYS + POLICY_KEYS).freeze
 
+        # A location setting that did not convert (a rule blocked by an existing native rule, say)
+        # is re-attempted on its own once the lead has converted.
+        def self.retryable_child_types = %w[setting]
+
         # One unit: the planned lead setting plus every other location setting.
         # The site and the location rules are built independently, so one that
         # cannot be made (a name conflict, an unrecognized or incomplete key)
@@ -46,6 +50,20 @@ module ExternalWorkforceHistory
           end
 
           Result.new(target: nil, facts: {}, children: others, unmatched: lead.unmatched)
+        end
+
+        # The lead already converted: the site and rules it made are reused, whichever is
+        # missing is attempted again, and only the settings that did not convert get an outcome.
+        def retry_children(record, parent_item, todo, children_by_type)
+          records = [ record ] + (children_by_type["setting"] || [])
+          values = records.to_h { |row| [ data(row)["key"].to_s, data(row)["value"] ] }
+          earlier = records.filter_map { |row| ctx.items[row.id] if ctx.items[row.id]&.done? }
+
+          site_error = policy_error = nil
+          site = earlier_target(earlier, "TimekeepingSite") || attempt(-> { build_site(values) }) { |error| site_error = error }
+          policy = earlier_target(earlier, "TimekeepingLocationPolicy") || attempt(-> { build_policy(values) }) { |error| policy_error = error }
+          pin_ok = site&.location_set_at.present?
+          todo.map { |row| outcome_for(row, site: site, policy: policy, pin_ok: pin_ok, site_error: site_error, policy_error: policy_error, values: values) }
         end
 
         private
