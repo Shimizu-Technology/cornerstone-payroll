@@ -38,7 +38,7 @@ namespace :release_notes do
     puts "[release_notes:draft] done organizations=#{organizations.size} created=#{total_created} skipped=#{total_skipped}"
   rescue JSON::ParserError => e
     abort("Invalid JSON: #{e.message}")
-  rescue ReleaseNotes::DraftImporter::InvalidInput, ActiveRecord::RecordInvalid => e
+  rescue ReleaseNotes::DraftImporter::InvalidInput, ReleaseNotes::DraftImporter::ConflictError, ActiveRecord::RecordInvalid => e
     abort("Could not import release notes: #{e.message}")
   end
 

@@ -296,6 +296,27 @@ RSpec.describe ReleaseNote, type: :model do
       expect(note.approved_by).to be_nil
     end
 
+    it "preserves original published_at and published_by when publish! is called on an already-published note" do
+      original_time = 3.hours.ago.change(usec: 0)
+      note = create(:release_note, :published, organization: organization, published_at: original_time, published_by: admin)
+      other_admin = create(:user, organization: organization, company: company, role: "org_admin")
+
+      note.publish!(by: other_admin, at: Time.current)
+      expect(note.reload.published_at).to eq(original_time)
+      expect(note.published_by).to eq(admin)
+    end
+
+    it "keeps Presenter.gate_options capability audience_label aligned with Presenter.as_json who_it_affects" do
+      gate_caps = ReleaseNotes::Presenter.gate_options[:required_capabilities].index_by { |c| c[:key] }
+
+      ReleaseNote::ALLOWED_CAPABILITIES.each do |capability|
+        note = build(:release_note, organization: organization, audience: "firm_staff", required_capability: capability)
+        live_label = ReleaseNotes::Presenter.as_json(note, unread: false)[:who_it_affects]
+        expect(gate_caps.dig(capability, :audience_label)).to eq(live_label),
+          "expected gate_options audience_label for #{capability} to match #{live_label}"
+      end
+    end
+
     it "validates ReleaseNoteScreenshot caption, content type, size, sha256, and organization consistency" do
       other_org = create(:organization)
       note = create(:release_note, organization: organization)

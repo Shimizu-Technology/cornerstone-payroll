@@ -8,6 +8,7 @@ class AddAuthoringAndScreenshotsToReleaseNotes < ActiveRecord::Migration[8.1]
     execute "SET LOCAL lock_timeout = '5s'"
 
     add_column :release_notes, :external_key, :string, limit: 120
+    add_column :release_notes, :lock_version, :integer, null: false, default: 0
     add_check_constraint :release_notes,
       "external_key IS NULL OR (char_length(btrim(external_key)) BETWEEN 1 AND 120 AND external_key ~ '^[A-Za-z0-9._:/-]+$')",
       name: "release_notes_external_key_check"
@@ -64,6 +65,7 @@ class AddAuthoringAndScreenshotsToReleaseNotes < ActiveRecord::Migration[8.1]
     drop_table :release_note_screenshots
     remove_index :release_notes, name: "idx_release_notes_org_external_key"
     remove_check_constraint :release_notes, name: "release_notes_external_key_check"
+    remove_column :release_notes, :lock_version
     remove_column :release_notes, :external_key
   end
 

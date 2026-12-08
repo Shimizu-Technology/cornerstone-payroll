@@ -102,12 +102,13 @@ class ReleaseNote < ApplicationRecord
     )
   end
 
-  # Helper for PR B publishing workflow.
+  # Helper for PR B publishing workflow. Preserves original published_at and
+  # published_by if already published.
   def publish!(by: nil, at: Time.current)
     update!(
       status: "published",
-      published_at: at,
-      published_by: by,
+      published_at: published_at || at,
+      published_by: published_by || by,
       updated_by: by || updated_by
     )
   end
@@ -131,6 +132,16 @@ class ReleaseNote < ApplicationRecord
       approved_by: nil,
       approved_at: nil,
       updated_by: by || updated_by
+    )
+  end
+
+  # Always advances updated_at and lock_version when attached media changes so
+  # any reviewer holding an older version gets a conflict before approving.
+  def touch_for_media_change!(by: nil)
+    next_updated_at = updated_at ? [ updated_at + 0.000001, Time.current ].max : Time.current
+    update!(
+      updated_by: by || updated_by,
+      updated_at: next_updated_at
     )
   end
 

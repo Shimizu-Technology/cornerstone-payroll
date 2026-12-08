@@ -106,6 +106,9 @@ module Api
           filename: attachment.safe_filename,
           type: attachment.content_type,
           disposition: "inline"
+      rescue R2StorageService::DownloadError, R2StorageService::ConfigurationError => e
+        Rails.logger.warn("[ReleaseNotes::Screenshot] Download failed for screenshot #{attachment&.id}: #{e.class}: #{e.message}")
+        render json: { error: "Screenshot could not be loaded right now" }, status: :bad_gateway
       end
 
       private

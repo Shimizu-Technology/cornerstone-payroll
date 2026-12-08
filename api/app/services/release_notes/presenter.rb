@@ -70,9 +70,11 @@ module ReleaseNotes
           }
         end,
         required_capabilities: ReleaseNote::ALLOWED_CAPABILITIES.map do |key|
+          audience_label = CAPABILITY_AUDIENCE_LABELS[key] || "Firm staff"
           {
             key: key,
-            label: CAPABILITY_AUDIENCE_LABELS[key] ? "#{key.humanize} (#{CAPABILITY_AUDIENCE_LABELS[key]})" : key.humanize
+            label: CAPABILITY_AUDIENCE_LABELS[key] ? "#{key.humanize} (#{CAPABILITY_AUDIENCE_LABELS[key]})" : key.humanize,
+            audience_label: audience_label
           }
         end
       }
@@ -136,6 +138,7 @@ module ReleaseNotes
         required_capability: @note.required_capability,
         major: @note.major,
         screenshots: serialize_screenshots(url_prefix: "/api/v1/admin/release_notes/#{@note.id}/screenshots", include_admin_fields: true),
+        lock_version: @note.lock_version,
         created_at: @note.created_at&.iso8601,
         updated_at: @note.updated_at&.iso8601
       }

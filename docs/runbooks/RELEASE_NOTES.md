@@ -55,7 +55,7 @@ Build a JSON array of notes using each PR number as the idempotent `external_key
 ```
 
 Supported JSON fields:
-- `external_key` (optional, recommended): unique per organization (for example `"pr-1121"`). Re-running with the same `external_key` skips the existing note without duplicating or overwriting manual edits.
+- `external_key` (required): unique per organization (for example `"pr-1121"`). Re-running with the same `external_key` skips the existing note without duplicating or overwriting manual edits.
 - `title` (required, max 200 chars)
 - `what` or `what_changed` (required)
 - `why` (required)

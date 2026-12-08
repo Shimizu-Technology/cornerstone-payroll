@@ -109,6 +109,147 @@ RSpec.describe "ReleaseNotes services (DraftImporter, EarlierChangesBackfill, Sc
       expect(result.created.first.status).to eq("draft")
       expect(result.created.first.published_at).to be_nil
     end
+
+    it "requires external_key, trims whitespace before lookup, and rolls back the org batch on invalid items" do
+      importer = described_class.new(organization: organization, user: super_admin, publish_staff: true)
+
+      # Trimmed external_key creates canonical key and skips subsequent padded lookups
+      first = importer.import!([
+        {
+          external_key: "  pr-trim-42  ",
+          title: "Trimmed key note",
+          what: "Leading and trailing spaces should trim.",
+          why: "Avoids accidental duplicates.",
+          audience: "firm_staff"
+        }
+      ])
+      expect(first.created.first.external_key).to eq("pr-trim-42")
+
+      second = importer.import!([
+        {
+          external_key: "\tpr-trim-42\n",
+          title: "Duplicate trimmed key note",
+          what: "Should be skipped.",
+          why: "Idempotency check.",
+          audience: "firm_staff"
+        }
+      ])
+      expect(second.created).to be_empty
+      expect(second.skipped.map(&:id)).to eq([ first.created.first.id ])
+
+      # Missing external_key rejects the entire batch atomically
+      expect do
+        importer.import!([
+          {
+            external_key: "pr-rollback-1",
+            title: "First valid item",
+            what: "Should roll back when second fails.",
+            why: "Atomic batch.",
+            audience: "firm_staff"
+          },
+          {
+            external_key: "   ",
+            title: "Blank key item",
+            what: "Invalid.",
+            why: "No key.",
+            audience: "firm_staff"
+          }
+        ])
+      end.to raise_error(described_class::InvalidInput, /missing a required external_key/)
+      expect(ReleaseNote.where(organization: organization, external_key: "pr-rollback-1")).to be_empty
+
+      # Model validation failure on a later item rolls back earlier items in the same org transaction
+      expect do
+        importer.import!([
+          {
+            external_key: "pr-rollback-2",
+            title: "Valid item before invalid one",
+            what: "Should roll back on RecordInvalid.",
+            why: "Atomic batch.",
+            audience: "firm_staff"
+          },
+          {
+            external_key: "pr-invalid-title",
+            title: "",
+            what: "Missing title.",
+            why: "Invalid model.",
+            audience: "firm_staff"
+          }
+        ])
+      end.to raise_error(ActiveRecord::RecordInvalid)
+      expect(ReleaseNote.where(organization: organization, external_key: "pr-rollback-2")).to be_empty
+    end
+
+    it "rescues RecordNotUnique from concurrent imports into skip when present or ConflictError when absent" do
+      importer = described_class.new(organization: organization, user: super_admin, publish_staff: false)
+      existing = create(:release_note, organization: organization, external_key: "pr-race-existing", title: "Winner")
+
+      # Simulate race: initial find_by misses, save! raises RecordNotUnique, recovery find_by sees winner
+      find_calls = 0
+      allow(ReleaseNote).to receive(:find_by).and_wrap_original do |orig, **kwargs|
+        if kwargs[:external_key] == "pr-race-existing"
+          find_calls += 1
+          find_calls == 1 ? nil : orig.call(**kwargs)
+        else
+          orig.call(**kwargs)
+        end
+      end
+      allow_any_instance_of(ReleaseNote).to receive(:save!).and_wrap_original do |orig, *args, **kwargs|
+        if orig.receiver.external_key == "pr-race-existing"
+          raise ActiveRecord::RecordNotUnique, "duplicate key"
+        end
+        orig.call(*args, **kwargs)
+      end
+
+      result = importer.import!([
+        {
+          external_key: "pr-race-existing",
+          title: "Loser",
+          what: "Raced with existing.",
+          why: "Should skip cleanly.",
+          audience: "firm_staff"
+        }
+      ])
+      expect(result.created).to be_empty
+      expect(result.skipped).to eq([ existing ])
+
+      # When the conflicting row still cannot be found, raises ConflictError cleanly
+      allow_any_instance_of(ReleaseNote).to receive(:save!).and_raise(ActiveRecord::RecordNotUnique, "duplicate key")
+      expect do
+        importer.import!([
+          {
+            external_key: "pr-race-missing",
+            title: "Conflict",
+            what: "Raced with uncommitted row.",
+            why: "Raises ConflictError.",
+            audience: "firm_staff"
+          }
+        ])
+      end.to raise_error(described_class::ConflictError, /pr-race-missing/)
+    end
+
+    it "ignores status and approved_by_id inputs and never publishes client_portal notes even with publish: true" do
+      importer = described_class.new(organization: organization, user: super_admin, publish_staff: false)
+      result = importer.import!([
+        {
+          external_key: "pr-client-ignored-fields",
+          title: "Client note with forged fields",
+          what: "Should stay draft.",
+          why: "Safety invariant.",
+          audience: "client_portal",
+          publish: true,
+          status: "published",
+          approved_by_id: super_admin.id,
+          approved_at: Time.current
+        }
+      ])
+
+      note = result.created.first
+      expect(note.status).to eq("draft")
+      expect(note.approved_by_id).to be_nil
+      expect(note.approved_at).to be_nil
+      expect(note.published_at).to be_nil
+    end
   end
 
   describe ReleaseNotes::EarlierChangesBackfill do
@@ -157,6 +298,16 @@ RSpec.describe "ReleaseNotes services (DraftImporter, EarlierChangesBackfill, Sc
       svg = uploaded_io('<svg xmlns="http://www.w3.org/2000/svg"></svg>', filename: "evil.svg", content_type: "image/svg+xml")
       expect do
         service.attach!(note: note, file: svg, caption: "Should fail", uploaded_by: super_admin)
+      end.to raise_error(described_class::InvalidImage, /PNG, JPEG, or WebP/)
+
+      html = uploaded_io("<!DOCTYPE html><html><body><script>alert(1)</script></body></html>", filename: "evil.html", content_type: "text/html")
+      expect do
+        service.attach!(note: note, file: html, caption: "Should fail", uploaded_by: super_admin)
+      end.to raise_error(described_class::InvalidImage, /PNG, JPEG, or WebP/)
+
+      spoofed_html = uploaded_io("<!DOCTYPE html><html><body><script>alert(1)</script></body></html>", filename: "spoof.png", content_type: "image/png")
+      expect do
+        service.attach!(note: note, file: spoofed_html, caption: "Should fail", uploaded_by: super_admin)
       end.to raise_error(described_class::InvalidImage, /PNG, JPEG, or WebP/)
 
       valid_png = uploaded_io(png_bytes, filename: "ok.png", content_type: "image/png")

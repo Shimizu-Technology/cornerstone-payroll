@@ -14,10 +14,12 @@ import { Button } from '@/components/ui/button';
 import { ActionFeedback } from '@/components/ui/action-feedback';
 import { ReleaseNoteCard } from '@/components/release-notes/ReleaseNoteCard';
 import { useCompany } from '@/contexts/CompanyContext';
+import { ApiError } from '@/services/api';
 import {
   adminReleaseNotesApi,
   formatReleaseDate,
   notifyReleaseNotesChanged,
+  resolveReleaseNoteWhoItAffects,
   type AdminReleaseNoteItem,
   type AdminReleaseNoteWritePayload,
   type ReleaseNoteAudience,
@@ -117,19 +119,12 @@ function formFromNote(note: AdminReleaseNoteItem): EditorFormState {
   };
 }
 
-function previewWhoLabel(form: EditorFormState, gateOptions: ReleaseNoteGateOptions): string {
-  if (form.who_it_affects.trim()) return form.who_it_affects.trim();
-
-  const base = form.audience === 'client_portal' ? 'Client portal users' : 'Firm staff';
-  if (form.module_switch_key) {
-    const found = gateOptions.module_switch_keys.find((opt) => opt.key === form.module_switch_key);
-    if (found) return `${base} using ${found.label}`;
-  }
-  if (form.platform_module_key) {
-    const found = gateOptions.platform_module_keys.find((opt) => opt.key === form.platform_module_key);
-    if (found) return `${base} using ${found.label}`;
-  }
-  return base;
+function extractReleaseNoteFromError(error: ApiError): AdminReleaseNoteItem | null {
+  if (!error.data || typeof error.data !== 'object') return null;
+  const candidate = (error.data as { release_note?: unknown }).release_note;
+  if (!candidate || typeof candidate !== 'object') return null;
+  if (typeof (candidate as { id?: unknown }).id !== 'number') return null;
+  return candidate as AdminReleaseNoteItem;
 }
 
 export function ReleaseNotesAdmin(): ReactElement {
@@ -276,15 +271,29 @@ export function ReleaseNotesAdmin(): ReactElement {
     setBusyNoteId(note.id);
     setFeedback(null);
     try {
-      const response = await adminReleaseNotesApi.approve(note.id);
+      const response = await adminReleaseNotesApi.approve(note.id, note.lock_version);
       upsertNote(response.release_note);
       if (editingNoteId === note.id) setForm(formFromNote(response.release_note));
       setFeedback({ tone: 'success', message: `Approved "${response.release_note.title}" for client portal publishing.` });
     } catch (caught) {
-      setFeedback({
-        tone: 'error',
-        message: caught instanceof Error ? caught.message : 'Could not approve release note.',
-      });
+      if (caught instanceof ApiError && caught.status === 409) {
+        const freshNote = extractReleaseNoteFromError(caught);
+        if (freshNote) {
+          upsertNote(freshNote);
+          if (editingNoteId === note.id) setForm(formFromNote(freshNote));
+        } else {
+          void loadNotes();
+        }
+        setFeedback({
+          tone: 'error',
+          message: 'This note changed since you opened it, review it again',
+        });
+      } else {
+        setFeedback({
+          tone: 'error',
+          message: caught instanceof Error ? caught.message : 'Could not approve release note.',
+        });
+      }
     } finally {
       setBusyNoteId(null);
     }
@@ -300,6 +309,13 @@ export function ReleaseNotesAdmin(): ReactElement {
       notifyReleaseNotesChanged();
       setFeedback({ tone: 'success', message: `Published "${response.release_note.title}".` });
     } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 409) {
+        const freshNote = extractReleaseNoteFromError(caught);
+        if (freshNote) {
+          upsertNote(freshNote);
+          if (editingNoteId === note.id) setForm(formFromNote(freshNote));
+        }
+      }
       setFeedback({
         tone: 'error',
         message: caught instanceof Error ? caught.message : 'Could not publish release note.',
@@ -402,7 +418,7 @@ export function ReleaseNotesAdmin(): ReactElement {
       why: form.why.trim(),
       where_label: form.where_label.trim() || null,
       where_path: form.where_path.trim() || null,
-      who_it_affects: previewWhoLabel(form, gateOptions),
+      who_it_affects: resolveReleaseNoteWhoItAffects(form, gateOptions),
       audience: form.audience,
       category: form.category,
       released_on: form.released_on || todayIsoDate(),

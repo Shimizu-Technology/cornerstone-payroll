@@ -5989,6 +5989,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_120000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.string "external_key", limit: 120
+    t.integer "lock_version", default: 0, null: false
     t.index ["approved_by_id"], name: "idx_release_notes_approved_by", where: "(approved_by_id IS NOT NULL)"
     t.index ["created_by_id"], name: "idx_release_notes_created_by", where: "(created_by_id IS NOT NULL)"
     t.index ["organization_id", "audience", "status", "released_on", "published_at"], name: "idx_release_notes_org_audience_feed"

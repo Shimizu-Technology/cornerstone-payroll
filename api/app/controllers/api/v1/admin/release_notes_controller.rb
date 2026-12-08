@@ -11,6 +11,8 @@ module Api
       #   delete draft, upload/view/delete screenshots, publish, unpublish, import_drafts
       # - approve_release_notes (super_admin): approve client_portal notes
       class ReleaseNotesController < BaseController
+        STALE_NOTE_MESSAGE = "This note changed since you opened it, review it again"
+
         skip_before_action :enforce_company_access!
         prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
         before_action :forbid_view_as!
@@ -82,86 +84,119 @@ module Api
         def update
           skip_default_audit_log!
           attrs = release_note_params.to_h
-          previous_status = @release_note.status
-          previous_audience = @release_note.audience
+          error_response = nil
 
-          if @release_note.published? && attrs.key?("audience") && attrs["audience"].to_s != @release_note.audience
-            return render json: { error: "Unpublish this release note before changing its audience" },
-              status: :unprocessable_content
-          end
+          @release_note.with_lock do
+            previous_status = @release_note.status
+            previous_audience = @release_note.audience
 
-          if @release_note.client_portal? && @release_note.published? && !can_approve_notes?
-            return render json: {
-              error: "Only super admins can edit a published client-facing note. Unpublish it first to edit as a draft."
-            }, status: :forbidden
-          end
+            if @release_note.published? && attrs.key?("audience") && attrs["audience"].to_s != @release_note.audience
+              error_response = {
+                json: { error: "Unpublish this release note before changing its audience" },
+                status: :unprocessable_content
+              }
+              next
+            end
 
-          @release_note.assign_attributes(attrs.merge(updated_by: current_user))
-          approval_reset = false
+            if @release_note.client_portal? && @release_note.published? && !can_approve_notes?
+              error_response = {
+                json: {
+                  error: "Only super admins can edit a published client-facing note. Unpublish it first to edit as a draft."
+                },
+                status: :forbidden
+              }
+              next
+            end
 
-          if @release_note.client_portal?
-            if @release_note.approved? && @release_note.changed?
+            @release_note.assign_attributes(attrs.merge(updated_by: current_user))
+            approval_reset = false
+
+            if @release_note.client_portal?
+              if @release_note.approved? && @release_note.changed?
+                @release_note.status = "draft"
+                @release_note.approved_by = nil
+                @release_note.approved_at = nil
+                approval_reset = true
+              elsif @release_note.published? && @release_note.changed? && can_approve_notes?
+                @release_note.approved_by = current_user
+                @release_note.approved_at = Time.current
+              end
+            elsif @release_note.approved?
+              # Moving an approved client note to firm_staff returns it to draft.
               @release_note.status = "draft"
               @release_note.approved_by = nil
               @release_note.approved_at = nil
               approval_reset = true
-            elsif @release_note.published? && @release_note.changed? && can_approve_notes?
-              @release_note.approved_by = current_user
-              @release_note.approved_at = Time.current
             end
-          elsif @release_note.approved?
-            # Moving an approved client note to firm_staff returns it to draft.
-            @release_note.status = "draft"
-            @release_note.approved_by = nil
-            @release_note.approved_at = nil
-            approval_reset = true
+
+            unless @release_note.save
+              error_response = {
+                json: { error: @release_note.errors.full_messages.to_sentence, details: @release_note.errors.messages },
+                status: :unprocessable_content
+              }
+              next
+            end
+
+            record_audit!(@release_note, "release_notes#update", metadata: {
+              previous_status: previous_status,
+              status: @release_note.status,
+              previous_audience: previous_audience,
+              audience: @release_note.audience,
+              approval_reset: approval_reset
+            })
           end
 
-          unless @release_note.save
-            return render json: { error: @release_note.errors.full_messages.to_sentence, details: @release_note.errors.messages },
-              status: :unprocessable_content
-          end
-
-          record_audit!(@release_note, "release_notes#update", metadata: {
-            previous_status: previous_status,
-            status: @release_note.status,
-            previous_audience: previous_audience,
-            audience: @release_note.audience,
-            approval_reset: approval_reset
-          })
+          return render(**error_response) if error_response
 
           render json: { release_note: ReleaseNotes::Presenter.admin_json(@release_note.reload) }
+        rescue ActiveRecord::StaleObjectError
+          render json: {
+            error: STALE_NOTE_MESSAGE,
+            code: "stale_release_note",
+            release_note: ReleaseNotes::Presenter.admin_json(@release_note.reload)
+          }, status: :conflict
         end
 
         # DELETE /api/v1/admin/release_notes/:id
         def destroy
           skip_default_audit_log!
-          unless @release_note.draft?
-            return render json: { error: "Unpublish or return this release note to draft before deleting it" },
-              status: :unprocessable_content
+          storage_keys = []
+          error_response = nil
+
+          @release_note.with_lock do
+            unless @release_note.draft?
+              error_response = {
+                json: { error: "Unpublish or return this release note to draft before deleting it" },
+                status: :unprocessable_content
+              }
+              next
+            end
+
+            storage_keys = @release_note.release_note_screenshots.pluck(:storage_key)
+            note_id = @release_note.id
+            note_title = @release_note.title
+            org_id = @release_note.organization_id
+            audience = @release_note.audience
+
+            @release_note.destroy!
+
+            AuditLog.record!(
+              user: current_user,
+              organization_id: org_id,
+              company_id: nil,
+              action: "release_notes#destroy",
+              record_type: "ReleaseNote",
+              record_id: note_id,
+              subject_name: note_title,
+              event_category: "activity",
+              metadata: { audience: audience, deleted_screenshots: storage_keys.size }
+            )
           end
 
-          storage_keys = @release_note.release_note_screenshots.pluck(:storage_key)
-          note_id = @release_note.id
-          note_title = @release_note.title
-          org_id = @release_note.organization_id
-          audience = @release_note.audience
+          return render(**error_response) if error_response
 
-          @release_note.destroy!
           storage = ReleaseNotes::ScreenshotStorageService.new
           storage_keys.each { |key| storage.delete_object(key) }
-
-          AuditLog.record!(
-            user: current_user,
-            organization_id: org_id,
-            company_id: nil,
-            action: "release_notes#destroy",
-            record_type: "ReleaseNote",
-            record_id: note_id,
-            subject_name: note_title,
-            event_category: "activity",
-            metadata: { audience: audience, deleted_screenshots: storage_keys.size }
-          )
 
           head :no_content
         end
@@ -169,19 +204,46 @@ module Api
         # POST /api/v1/admin/release_notes/:id/approve
         def approve
           skip_default_audit_log!
-          unless @release_note.client_portal?
-            return render json: { error: "Only client-facing release notes require approval" },
+          expected_lock_version = parse_expected_lock_version
+          if expected_lock_version.nil? || expected_lock_version == :invalid
+            return render json: { error: "lock_version is required to approve a release note" },
               status: :unprocessable_content
           end
 
-          previous_status = @release_note.status
-          @release_note.approve!(by: current_user)
+          error_response = nil
 
-          record_audit!(@release_note, "release_notes#approve", metadata: {
-            audience: @release_note.audience,
-            previous_status: previous_status,
-            status: @release_note.status
-          })
+          @release_note.with_lock do
+            unless @release_note.client_portal?
+              error_response = {
+                json: { error: "Only client-facing release notes require approval" },
+                status: :unprocessable_content
+              }
+              next
+            end
+
+            if @release_note.lock_version != expected_lock_version
+              error_response = {
+                json: {
+                  error: STALE_NOTE_MESSAGE,
+                  code: "stale_release_note",
+                  release_note: ReleaseNotes::Presenter.admin_json(@release_note)
+                },
+                status: :conflict
+              }
+              next
+            end
+
+            previous_status = @release_note.status
+            @release_note.approve!(by: current_user)
+
+            record_audit!(@release_note, "release_notes#approve", metadata: {
+              audience: @release_note.audience,
+              previous_status: previous_status,
+              status: @release_note.status
+            })
+          end
+
+          return render(**error_response) if error_response
 
           render json: { release_note: ReleaseNotes::Presenter.admin_json(@release_note.reload) }
         rescue ActiveRecord::RecordInvalid => e
@@ -192,14 +254,32 @@ module Api
         # POST /api/v1/admin/release_notes/:id/publish
         def publish
           skip_default_audit_log!
-          previous_status = @release_note.status
-          @release_note.publish!(by: current_user)
+          error_response = nil
 
-          record_audit!(@release_note, "release_notes#publish", metadata: {
-            audience: @release_note.audience,
-            previous_status: previous_status,
-            status: @release_note.status
-          })
+          @release_note.with_lock do
+            if @release_note.published?
+              error_response = {
+                json: {
+                  error: "Release note is already published",
+                  code: "already_published",
+                  release_note: ReleaseNotes::Presenter.admin_json(@release_note)
+                },
+                status: :conflict
+              }
+              next
+            end
+
+            previous_status = @release_note.status
+            @release_note.publish!(by: current_user)
+
+            record_audit!(@release_note, "release_notes#publish", metadata: {
+              audience: @release_note.audience,
+              previous_status: previous_status,
+              status: @release_note.status
+            })
+          end
+
+          return render(**error_response) if error_response
 
           render json: { release_note: ReleaseNotes::Presenter.admin_json(@release_note.reload) }
         rescue ActiveRecord::RecordInvalid => e
@@ -210,18 +290,28 @@ module Api
         # POST /api/v1/admin/release_notes/:id/unpublish
         def unpublish
           skip_default_audit_log!
-          unless @release_note.published?
-            return render json: { error: "Release note is not published" }, status: :unprocessable_content
+          error_response = nil
+
+          @release_note.with_lock do
+            unless @release_note.published?
+              error_response = {
+                json: { error: "Release note is not published" },
+                status: :unprocessable_content
+              }
+              next
+            end
+
+            previous_status = @release_note.status
+            @release_note.unpublish!(by: current_user)
+
+            record_audit!(@release_note, "release_notes#unpublish", metadata: {
+              audience: @release_note.audience,
+              previous_status: previous_status,
+              status: @release_note.status
+            })
           end
 
-          previous_status = @release_note.status
-          @release_note.unpublish!(by: current_user)
-
-          record_audit!(@release_note, "release_notes#unpublish", metadata: {
-            audience: @release_note.audience,
-            previous_status: previous_status,
-            status: @release_note.status
-          })
+          return render(**error_response) if error_response
 
           render json: { release_note: ReleaseNotes::Presenter.admin_json(@release_note.reload) }
         rescue ActiveRecord::RecordInvalid => e
@@ -253,6 +343,8 @@ module Api
           }, status: result.created.any? ? :created : :ok
         rescue ReleaseNotes::DraftImporter::InvalidInput => e
           render json: { error: e.message }, status: :unprocessable_content
+        rescue ReleaseNotes::DraftImporter::ConflictError => e
+          render json: { error: e.message, code: "import_conflict" }, status: :conflict
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages.to_sentence, details: e.record.errors.messages },
             status: :unprocessable_content
@@ -261,30 +353,47 @@ module Api
         # POST /api/v1/admin/release_notes/:id/screenshots
         def create_screenshot
           skip_default_audit_log!
-          if @release_note.client_portal? && @release_note.published? && !can_approve_notes?
-            return render json: {
-              error: "Only super admins can modify screenshots on a published client-facing note. Unpublish it first."
-            }, status: :forbidden
+          storage = ReleaseNotes::ScreenshotStorageService.new
+          screenshot = nil
+          error_response = nil
+
+          begin
+            @release_note.with_lock do
+              if @release_note.client_portal? && @release_note.published? && !can_approve_notes?
+                error_response = {
+                  json: {
+                    error: "Only super admins can modify screenshots on a published client-facing note. Unpublish it first."
+                  },
+                  status: :forbidden
+                }
+                next
+              end
+
+              screenshot = storage.attach!(
+                note: @release_note,
+                file: params[:file],
+                caption: params[:caption],
+                uploaded_by: current_user
+              )
+
+              if @release_note.client_portal? && @release_note.approved? && !can_approve_notes?
+                @release_note.revoke_approval!(by: current_user)
+              else
+                @release_note.touch_for_media_change!(by: current_user)
+              end
+
+              record_audit!(@release_note, "release_notes#upload_screenshot", metadata: {
+                screenshot_id: screenshot.id,
+                content_type: screenshot.content_type,
+                byte_size: screenshot.byte_size
+              })
+            end
+          rescue StandardError
+            storage.delete_object(screenshot.storage_key) if screenshot&.storage_key.present?
+            raise
           end
 
-          screenshot = ReleaseNotes::ScreenshotStorageService.new.attach!(
-            note: @release_note,
-            file: params[:file],
-            caption: params[:caption],
-            uploaded_by: current_user
-          )
-
-          if @release_note.client_portal? && @release_note.approved? && !can_approve_notes?
-            @release_note.revoke_approval!(by: current_user)
-          else
-            @release_note.update!(updated_by: current_user)
-          end
-
-          record_audit!(@release_note, "release_notes#upload_screenshot", metadata: {
-            screenshot_id: screenshot.id,
-            content_type: screenshot.content_type,
-            byte_size: screenshot.byte_size
-          })
+          return render(**error_response) if error_response
 
           render json: {
             release_note: ReleaseNotes::Presenter.admin_json(@release_note.reload),
@@ -315,35 +424,56 @@ module Api
             filename: attachment.safe_filename,
             type: attachment.content_type,
             disposition: "inline"
+        rescue R2StorageService::DownloadError, R2StorageService::ConfigurationError => e
+          Rails.logger.warn("[ReleaseNotes::AdminScreenshot] Download failed for screenshot #{attachment&.id}: #{e.class}: #{e.message}")
+          render json: { error: "Screenshot could not be loaded right now" }, status: :bad_gateway
         end
 
         # DELETE /api/v1/admin/release_notes/:id/screenshots/:screenshot_id
         def destroy_screenshot
           skip_default_audit_log!
-          if @release_note.client_portal? && @release_note.published? && !can_approve_notes?
-            return render json: {
-              error: "Only super admins can modify screenshots on a published client-facing note. Unpublish it first."
-            }, status: :forbidden
+          storage_key = nil
+          error_response = nil
+
+          @release_note.with_lock do
+            if @release_note.client_portal? && @release_note.published? && !can_approve_notes?
+              error_response = {
+                json: {
+                  error: "Only super admins can modify screenshots on a published client-facing note. Unpublish it first."
+                },
+                status: :forbidden
+              }
+              next
+            end
+
+            screenshot_id = parse_positive_id(params[:screenshot_id])
+            attachment = screenshot_id ? @release_note.release_note_screenshots.find_by(id: screenshot_id) : nil
+            unless attachment
+              error_response = {
+                json: { error: "Screenshot not found" },
+                status: :not_found
+              }
+              next
+            end
+
+            storage_key = attachment.storage_key
+            deleted_id = attachment.id
+            attachment.destroy!
+
+            if @release_note.client_portal? && @release_note.approved? && !can_approve_notes?
+              @release_note.revoke_approval!(by: current_user)
+            else
+              @release_note.touch_for_media_change!(by: current_user)
+            end
+
+            record_audit!(@release_note, "release_notes#delete_screenshot", metadata: {
+              screenshot_id: deleted_id
+            })
           end
 
-          screenshot_id = parse_positive_id(params[:screenshot_id])
-          attachment = screenshot_id ? @release_note.release_note_screenshots.find_by(id: screenshot_id) : nil
-          return render json: { error: "Screenshot not found" }, status: :not_found unless attachment
+          return render(**error_response) if error_response
 
-          storage_key = attachment.storage_key
-          deleted_id = attachment.id
-          attachment.destroy!
-          ReleaseNotes::ScreenshotStorageService.new.delete_object(storage_key)
-
-          if @release_note.client_portal? && @release_note.approved? && !can_approve_notes?
-            @release_note.revoke_approval!(by: current_user)
-          else
-            @release_note.update!(updated_by: current_user)
-          end
-
-          record_audit!(@release_note, "release_notes#delete_screenshot", metadata: {
-            screenshot_id: deleted_id
-          })
+          ReleaseNotes::ScreenshotStorageService.new.delete_object(storage_key) if storage_key.present?
 
           render json: { release_note: ReleaseNotes::Presenter.admin_json(@release_note.reload) }
         end
@@ -437,6 +567,17 @@ module Api
             event_category: "activity",
             metadata: metadata
           )
+        end
+
+        def parse_expected_lock_version
+          raw = params[:lock_version]
+          raw = params.dig(:release_note, :lock_version) if raw.nil? && params[:release_note].is_a?(ActionController::Parameters)
+          return nil if raw.nil? || raw.to_s.strip.empty?
+
+          str = raw.to_s.strip
+          return :invalid unless str.match?(/\A\d{1,9}\z/)
+
+          str.to_i
         end
 
         def parse_positive_id(raw)

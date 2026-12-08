@@ -59,6 +59,7 @@ export interface AdminReleaseNoteItem {
   required_capability: string | null;
   major: boolean;
   screenshots: ReleaseNoteScreenshot[];
+  lock_version: number;
   created_at: string;
   updated_at: string;
 }
@@ -66,6 +67,7 @@ export interface AdminReleaseNoteItem {
 export interface ReleaseNoteGateOption {
   key: string;
   label: string;
+  audience_label?: string;
 }
 
 export interface ReleaseNoteGateOptions {
@@ -187,6 +189,41 @@ export function resolveReleaseNotePath(wherePath: string | null | undefined, act
   return trimmed;
 }
 
+export function resolveReleaseNoteWhoItAffects(
+  note: {
+    who_it_affects?: string | null;
+    audience: ReleaseNoteAudience;
+    required_capability?: string | null;
+    module_switch_key?: string | null;
+    platform_module_key?: string | null;
+  },
+  gateOptions: ReleaseNoteGateOptions,
+): string {
+  const custom = note.who_it_affects?.trim();
+  if (custom) return custom;
+
+  let base: string;
+  if (note.audience === 'client_portal') {
+    base = 'Client portal users';
+  } else if (note.audience === 'employee') {
+    base = 'Employees';
+  } else {
+    const capabilityOption = note.required_capability
+      ? gateOptions.required_capabilities.find((opt) => opt.key === note.required_capability)
+      : undefined;
+    base = capabilityOption?.audience_label || 'Firm staff';
+  }
+
+  let feature: string | undefined;
+  if (note.module_switch_key) {
+    feature = gateOptions.module_switch_keys.find((opt) => opt.key === note.module_switch_key)?.label;
+  } else if (note.platform_module_key) {
+    feature = gateOptions.platform_module_keys.find((opt) => opt.key === note.platform_module_key)?.label;
+  }
+
+  return feature ? `${base} using ${feature}` : base;
+}
+
 function normalizeScreenshotEndpoint(url: string): string {
   if (url.startsWith('/api/v1/')) {
     return url.slice('/api/v1'.length);
@@ -253,10 +290,10 @@ export const adminReleaseNotesApi = {
   destroy: (id: number): Promise<void> =>
     apiClient.delete<void>(`/admin/release_notes/${id}`, { companyId: null }),
 
-  approve: (id: number): Promise<{ release_note: AdminReleaseNoteItem }> =>
+  approve: (id: number, lockVersion: number): Promise<{ release_note: AdminReleaseNoteItem }> =>
     apiClient.post<{ release_note: AdminReleaseNoteItem }>(
       `/admin/release_notes/${id}/approve`,
-      {},
+      { lock_version: lockVersion },
       { companyId: null },
     ),
 

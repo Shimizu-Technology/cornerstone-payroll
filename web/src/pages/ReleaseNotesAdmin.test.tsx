@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReleaseNotesAdmin } from './ReleaseNotesAdmin';
+import { ApiError } from '@/services/api';
 import {
   adminReleaseNotesApi,
   releaseNotesApi,
@@ -61,7 +62,8 @@ const GATE_OPTIONS: ReleaseNoteGateOptions = {
     { key: 'org.firm_ops', label: 'Firm Operations' },
   ],
   required_capabilities: [
-    { key: 'manage_organization', label: 'Manage organization (Firm administrators)' },
+    { key: 'manage_platform', label: 'Manage platform (Platform administrators)', audience_label: 'Platform administrators' },
+    { key: 'manage_organization', label: 'Manage organization (Firm administrators)', audience_label: 'Firm administrators' },
   ],
 };
 
@@ -92,6 +94,7 @@ function makeNote(overrides: Partial<AdminReleaseNoteItem> = {}): AdminReleaseNo
     required_capability: null,
     major: false,
     screenshots: [],
+    lock_version: 0,
     created_at: '2026-12-08T01:00:00Z',
     updated_at: '2026-12-08T01:00:00Z',
     ...overrides,
@@ -201,6 +204,15 @@ describe('ReleaseNotesAdmin', () => {
     expect(within(preview).getByText(/Firm staff using Staff checklists/i)).toBeTruthy();
     expect(within(preview).getByText(/Open Printer Settings/i)).toBeTruthy();
 
+    await user.selectOptions(screen.getByLabelText('Staff capability'), 'manage_platform');
+    expect(within(preview).getByText(/Platform administrators using Staff checklists/i)).toBeTruthy();
+
+    await user.selectOptions(screen.getByLabelText('Feature switch'), '');
+    expect(within(preview).getByText(/Platform administrators/i)).toBeTruthy();
+
+    await user.selectOptions(screen.getByLabelText('Staff capability'), '');
+    await user.selectOptions(screen.getByLabelText('Feature switch'), 'hr.checklists');
+
     await user.click(screen.getByRole('button', { name: 'Create draft' }));
     await waitFor(() => {
       expect(adminReleaseNotesApi.create).toHaveBeenCalledWith(
@@ -272,13 +284,54 @@ describe('ReleaseNotesAdmin', () => {
 
     const superCard = await screen.findByTestId('admin-release-note-21');
     await user.click(within(superCard).getByRole('button', { name: 'Approve' }));
-    await waitFor(() => expect(adminReleaseNotesApi.approve).toHaveBeenCalledWith(21));
+    await waitFor(() => expect(adminReleaseNotesApi.approve).toHaveBeenCalledWith(21, 0));
 
     await user.click(within(screen.getByTestId('admin-release-note-21')).getByRole('button', { name: 'Publish' }));
     await waitFor(() => expect(adminReleaseNotesApi.publish).toHaveBeenCalledWith(21));
 
     await user.click(within(screen.getByTestId('admin-release-note-21')).getByRole('button', { name: 'Unpublish' }));
     await waitFor(() => expect(adminReleaseNotesApi.unpublish).toHaveBeenCalledWith(21));
+  });
+
+  it('shows stale-version conflict message and refreshes the note when approve returns 409', async () => {
+    const user = userEvent.setup();
+    const staleDraft = makeNote({
+      id: 44,
+      title: 'Initial draft copy',
+      audience: 'client_portal',
+      status: 'draft',
+      lock_version: 2,
+    });
+    const refreshedDraft = makeNote({
+      ...staleDraft,
+      title: 'Updated draft copy from another admin',
+      lock_version: 3,
+    });
+
+    vi.mocked(adminReleaseNotesApi.list).mockResolvedValue({
+      release_notes: [staleDraft],
+      gate_options: GATE_OPTIONS,
+      permissions: { can_approve: true },
+    });
+    vi.mocked(adminReleaseNotesApi.approve).mockRejectedValueOnce(
+      new ApiError('This note changed since you opened it, review it again', 409, undefined, {
+        code: 'stale_release_note',
+        release_note: refreshedDraft,
+      }),
+    );
+
+    render(
+      <MemoryRouter>
+        <ReleaseNotesAdmin />
+      </MemoryRouter>,
+    );
+
+    const card = await screen.findByTestId('admin-release-note-44');
+    await user.click(within(card).getByRole('button', { name: 'Approve' }));
+
+    await waitFor(() => expect(adminReleaseNotesApi.approve).toHaveBeenCalledWith(44, 2));
+    expect(await screen.findByText('This note changed since you opened it, review it again')).toBeTruthy();
+    expect(await screen.findByText('Updated draft copy from another admin')).toBeTruthy();
   });
 
   it('requires alt text caption to upload a private screenshot and allows removing it', async () => {

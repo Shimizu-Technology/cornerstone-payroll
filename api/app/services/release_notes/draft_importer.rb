@@ -5,14 +5,21 @@ module ReleaseNotes
   # deploy time) keyed by external_key per organization.
   #
   # Rules:
+  # - Every imported item MUST supply a non-blank external_key (trimmed before lookup).
   # - Idempotent by (organization_id, external_key): an existing note with the
   #   same external_key is left unchanged and reported as skipped.
+  # - Atomic per organization: all items run in a single transaction so any
+  #   invalid item rolls back the entire organization batch.
+  # - Concurrent imports hitting the unique index on (organization_id, external_key)
+  #   recover via savepoint and skip the existing note, or raise ConflictError (409).
   # - Client-facing notes (`client_portal`) are ALWAYS created as drafts that
-  #   require super-admin approval before publishing, even if publish_staff is set.
+  #   require super-admin approval before publishing, even if publish_staff or
+  #   per-item publish is set.
   # - Staff-facing notes (`firm_staff`) are created as drafts by default, or
   #   published immediately when publish_staff (or the item's publish flag) is true.
   class DraftImporter
     class InvalidInput < StandardError; end
+    class ConflictError < StandardError; end
 
     Result = Data.define(:created, :skipped)
 
@@ -29,17 +36,32 @@ module ReleaseNotes
       created = []
       skipped = []
 
-      list.each_with_index do |raw, index|
-        attrs = extract_attributes(raw, index: index)
-        external_key = attrs[:external_key]
+      ReleaseNote.transaction do
+        list.each_with_index do |raw, index|
+          attrs = extract_attributes(raw, index: index)
+          external_key = attrs[:external_key]
 
-        if external_key.present? && (existing = ReleaseNote.find_by(organization_id: @organization.id, external_key: external_key))
-          skipped << existing
-          next
+          if (existing = ReleaseNote.find_by(organization_id: @organization.id, external_key: external_key))
+            skipped << existing
+            next
+          end
+
+          note = begin
+            ReleaseNote.transaction(requires_new: true) do
+              create_note!(attrs, item_publish: item_publish_flag(raw))
+            end
+          rescue ActiveRecord::RecordNotUnique
+            existing = ReleaseNote.find_by(organization_id: @organization.id, external_key: external_key)
+            if existing
+              skipped << existing
+              next
+            end
+
+            raise ConflictError, "Concurrent import conflicted on external_key '#{external_key}'. Retry the import."
+          end
+
+          created << note
         end
-
-        note = create_note!(attrs, item_publish: item_publish_flag(raw))
-        created << note
       end
 
       Result.new(created: created, skipped: skipped)
@@ -74,12 +96,17 @@ module ReleaseNotes
       data = data.with_indifferent_access
       gates = data[:gates].is_a?(Hash) ? data[:gates].with_indifferent_access : {}
 
+      external_key = data[:external_key].to_s.strip.presence
+      if external_key.blank?
+        raise InvalidInput, "Item #{index + 1} is missing a required external_key"
+      end
+
       audience = data[:audience].presence || "firm_staff"
       category = data[:category].presence || "new"
       released_on = parse_released_on(data[:released_on], index: index)
 
       {
-        external_key: data[:external_key].presence&.to_s,
+        external_key: external_key,
         title: data[:title].to_s,
         what_changed: (data[:what_changed].presence || data[:what]).to_s,
         why: data[:why].to_s,

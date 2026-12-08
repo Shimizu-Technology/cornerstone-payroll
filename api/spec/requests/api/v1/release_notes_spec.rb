@@ -586,5 +586,20 @@ RSpec.describe "Api::V1::ReleaseNotes", type: :request do
       get "/api/v1/release_notes/#{other_org_note.id}/screenshots/#{other_org_shot.id}"
       expect(response).to have_http_status(:not_found)
     end
+
+    it "returns a clean 502 without stack trace when R2StorageService::DownloadError occurs on reader screenshot proxy" do
+      visible_client_note = create(:release_note, :published_client_portal, organization: organization, approver: admin,
+        title: "Visible client note with download error")
+      visible_shot = attach_screenshot(visible_client_note, caption: "Demo portal dashboard")
+      allow_any_instance_of(R2StorageService).to receive(:download_with_limit)
+        .and_raise(R2StorageService::DownloadError, "Upstream R2 error details")
+
+      act_as(client_a)
+      get "/api/v1/release_notes/#{visible_client_note.id}/screenshots/#{visible_shot.id}",
+        headers: { "X-Company-Id" => company_a.id.to_s }
+      expect(response).to have_http_status(:bad_gateway)
+      expect(response.parsed_body).to eq("error" => "Screenshot could not be loaded right now")
+      expect(response.body).not_to include("Upstream R2", "backtrace", ".rb:")
+    end
   end
 end
