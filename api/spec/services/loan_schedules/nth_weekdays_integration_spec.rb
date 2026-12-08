@@ -175,6 +175,45 @@ RSpec.describe "Loan schedules with semimonthly_nth_weekdays and prior-provider 
       result = LoanSchedules::MonthPaydays.calendar(nov25)
       expect(result).to have_attributes(status: "needs_review", reason: "recorded_run_off_new_schedule")
     end
+
+    context "with a classic 1st–15th / 16th–EOM semimonthly schedule" do
+      let(:classic_company) { create(:company, name: "Synthetic Classic Semimonthly Co", pay_frequency: "semimonthly") }
+      let(:classic_actor) { create(:user, company: classic_company, role: "admin", name: "Synthetic Classic Admin") }
+
+      before do
+        attributes = ClientOperatingProfiles::LegacyProfileBuilder.attributes_for(classic_company, effective_on: d("2020-01-01"))
+        attributes[:options] = attributes.fetch(:options).merge("payday" => { "non_business_day_rule" => "next_business_day", "calendar" => "fed_and_guam" })
+        ClientOperatingProfile.create!(attributes)
+        create(:company_pay_schedule,
+          company: classic_company,
+          confirmed_by: classic_actor,
+          frequency: "semimonthly",
+          period_rule: "semimonthly",
+          pay_date_rule: "days_after_period_end",
+          pay_date_offset_days: 0,
+          effective_on: d("2026-11-01"))
+      end
+
+      it "does not storm on prior-month non-straddling off-grid history" do
+        # Unretired off-grid October run ending in [window_begin=Oct 25, g=Nov 1) and paid in October
+        regular_run!(classic_company, "2026-10-10", "2026-10-28", "2026-10-28", status: "calculated")
+
+        # Nov 15 is Sunday -> shifted to Mon Nov 16 under next_business_day; Nov 30 is Monday
+        nov16 = regular_run!(classic_company, "2026-11-01", "2026-11-15", "2026-11-16")
+        nov30 = regular_run!(classic_company, "2026-11-16", "2026-11-30", "2026-11-30")
+
+        expect(LoanSchedules::MonthPaydays.calendar(nov16)).to have_attributes(status: "not_scheduled", position: 1, reason: nil)
+        expect(LoanSchedules::MonthPaydays.calendar(nov30)).to have_attributes(status: "scheduled", position: 2, reason: nil)
+      end
+
+      it "still flags an off-grid run whose pay_date falls inside the target month" do
+        regular_run!(classic_company, "2026-10-10", "2026-10-28", "2026-11-03", status: "calculated")
+        nov30 = regular_run!(classic_company, "2026-11-16", "2026-11-30", "2026-11-30")
+
+        result = LoanSchedules::MonthPaydays.calendar(nov30)
+        expect(result).to have_attributes(status: "needs_review", reason: "recorded_run_off_new_schedule")
+      end
+    end
   end
 
   describe "schedule version edits with and without payday column changes" do

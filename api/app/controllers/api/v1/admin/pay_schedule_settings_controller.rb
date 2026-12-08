@@ -5,7 +5,9 @@ module Api
     module Admin
       class PayScheduleSettingsController < BaseController
         def show
-          render json: current_payload
+          render json: current_payload(preview_effective_on: parsed_preview_effective_on)
+        rescue Date::Error, ArgumentError, TypeError => e
+          render json: { error: "Invalid effective date: #{e.message}" }, status: :unprocessable_entity
         end
 
         def update
@@ -73,9 +75,9 @@ module Api
           schedule && !schedule.manual_dates? && schedule.pay_date_rule != "manual"
         end
 
-        def current_payload
+        def current_payload(preview_effective_on: nil)
           upcoming = current_company.company_pay_schedules.where(effective_on: (configuration_date + 1)..).order(:effective_on).first
-          payload(current_schedule, current_workweek, upcoming: upcoming)
+          payload(current_schedule, current_workweek, upcoming: upcoming, preview_effective_on: preview_effective_on)
         end
 
         def settings_params
@@ -117,6 +119,13 @@ module Api
           raise ClientOperatingProfiles::UpdateService::Invalid, "Provide a valid lock_version."
         end
 
+        def parsed_preview_effective_on
+          raw = params[:effective_on].presence
+          return nil unless raw
+
+          Date.iso8601(raw.to_s)
+        end
+
         def workweek_params
           settings_params.fetch(:workweek).to_h.symbolize_keys
         end
@@ -133,8 +142,9 @@ module Api
           PayrollBusinessClock.today
         end
 
-        def payload(schedule, workweek, upcoming: nil)
+        def payload(schedule, workweek, upcoming: nil, preview_effective_on: nil)
           firm_ops = ModuleSwitch.on?(current_company, ModuleSwitch::FIRM_OPS_KEY)
+          history_cutoff = preview_effective_on || schedule&.effective_on || upcoming&.effective_on || configuration_date
           {
             pay_schedule_settings: {
               aire_connected: current_company.time_tracking_sources.active.exists?(source_type: "aire_services"),
@@ -148,10 +158,10 @@ module Api
                 max_days_before_payday: PayrollOperationalDeadlines::MAX_DAYS_BEFORE_PAYDAY
               },
               next_firm_schedule: (next_firm_schedule if firm_ops),
-              payday_rule: payday_rule_payload(on: [ configuration_date, schedule&.effective_on ].compact.max),
+              payday_rule: payday_rule_payload(on: payday_rule_effective_date(schedule)),
               operating_profile_lock_version: operating_profile_lock_version,
               suggested_period: suggested_period_payload(schedule),
-              open_calculated_history_runs: open_calculated_history_runs_payload
+              open_calculated_history_runs: open_calculated_history_runs_payload(history_cutoff)
             }
           }
         end
@@ -180,6 +190,12 @@ module Api
           { rule: rule, rule_label: PaydayRule::RULE_LABELS.fetch(rule), calendar: calendar }
         end
 
+        def payday_rule_effective_date(schedule)
+          return configuration_date unless schedule&.nth_weekday_schedule?
+
+          [ configuration_date, schedule.effective_on ].compact.max
+        end
+
         def operating_profile_lock_version
           current_company.client_operating_profiles.history_order.limit(1).pick(:lock_version) || 0
         end
@@ -188,20 +204,25 @@ module Api
           return nil unless schedule&.nth_weekday_schedule?
 
           reference = [ configuration_date, schedule.effective_on ].compact.max
-          period = PaySchedule::NthWeekdayCalendar.period_containing(schedule, reference)
-          return nil unless period
+          entry = PayrollSubmissions::Catalog.new(company: current_company, today: configuration_date)
+            .next_scheduled_entry(on_or_after: reference)
+          return nil unless entry
 
-          start_date, end_date = period
-          pay_date = PaydayRule.proposed_pay_date(schedule, end_date)
-          { start_date: start_date.iso8601, end_date: end_date.iso8601, pay_date: pay_date&.iso8601 }
+          {
+            start_date: entry.start_date.iso8601,
+            end_date: entry.end_date.iso8601,
+            pay_date: entry.pay_date&.iso8601
+          }
         end
 
         # Non-retired, uncommitted calculated regular runs that should be
         # recorded as prior-provider history before live payroll begins.
-        def open_calculated_history_runs_payload
-          current_company.pay_periods
+        def open_calculated_history_runs_payload(cutoff_date)
+          scope = current_company.pay_periods
             .where(status: "calculated", committed_at: nil, cycle: "regular", run_purpose: "regular",
               correction_status: [ nil, "correction" ], parallel_run: false, test_workspace_role: nil)
+          scope = scope.where("start_date < ?", cutoff_date) if cutoff_date
+          scope
             .order(:end_date, :id)
             .pluck(:id, :start_date, :end_date, :pay_date)
             .map do |id, start_date, end_date, pay_date|
