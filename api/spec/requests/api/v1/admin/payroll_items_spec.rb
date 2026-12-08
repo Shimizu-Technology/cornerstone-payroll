@@ -1063,5 +1063,24 @@ RSpec.describe "Api::V1::Admin::PayrollItems", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
       expect(pay_period.payroll_items.where(employee_id: employee.id)).to exist
     end
+
+    # The approval is invalidated before the paycheck is removed, inside the
+    # same transaction, so a failed removal leaves the run approved.
+    it "keeps an approved run approved if removing the payroll item fails" do
+      ensure_verified_test_tax_years(2024, 2026)
+      approved_at = 1.hour.ago.change(usec: 0)
+      pay_period.update!(status: "approved", approved_by_id: admin_user.id, approved_at: approved_at)
+      allow_any_instance_of(PayrollItem).to receive(:destroy!)
+        .and_raise(ActiveRecord::RecordNotDestroyed.new("Could not remove payroll item", payroll_item))
+
+      expect {
+        delete "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_items/#{payroll_item.id}"
+      }.not_to change(PayPeriodExcludedEmployee, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(pay_period.reload).to have_attributes(status: "approved", approved_at: approved_at,
+        approved_by_id: admin_user.id, unapproved_at: nil)
+      expect(pay_period.payroll_items.where(employee_id: employee.id)).to exist
+    end
   end
 end
