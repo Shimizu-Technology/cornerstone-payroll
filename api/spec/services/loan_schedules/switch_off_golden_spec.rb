@@ -23,6 +23,8 @@ RSpec.describe "Loan schedules switch-off golden output" do
 
   let(:recording) { ENV["LOAN_SCHEDULES_GOLDEN_RECORD"] == "1" }
 
+  # ALTER SEQUENCE ... RESTART is transactional (setval is not), so the
+  # example's rollback puts every sequence back where it was.
   def pin_ids!
     connection = ActiveRecord::Base.connection
     connection.select_values(<<~SQL).each do |sequence|
@@ -30,7 +32,7 @@ RSpec.describe "Loan schedules switch-off golden output" do
       FROM information_schema.sequences
       WHERE sequence_schema = current_schema()
     SQL
-      connection.execute("SELECT setval(#{connection.quote(sequence)}, #{ID_BASE}, false)")
+      connection.execute("ALTER SEQUENCE #{sequence} RESTART WITH #{ID_BASE}")
     end
     FactoryBot.rewind_sequences
     Faker::Config.random = Random.new(20_261_208)

@@ -186,7 +186,7 @@ module TestWorkspace
     end
 
     PRACTICE_SCHEDULE_NOTE = "Practice copy: in the live client this loan deducts on the second payday of each month. " \
-      "Scheduled loan deductions don't run in practice copies, so here it deducts every payday."
+      "Scheduled loan deductions don't run in practice copies, so here it uses the every-payday schedule when the loan is eligible."
 
     # A switch is never on in a practice copy, so a scheduled loan there could
     # never calculate or be reset: copy it as every payday and say so in its

@@ -1036,6 +1036,22 @@ RSpec.describe "Api::V1::Admin::PayrollItems", type: :request do
       end
     end
 
+    # Loan schedule lines are frozen while a run is approved, so removal
+    # invalidates the approval before it deletes the paycheck and its lines.
+    it "invalidates an approval before removing a paycheck with loan schedule lines" do
+      loan = scheduled_loan!(employee, actor: admin_user)
+      line = schedule_line!(item: payroll_item, loan: loan, activation: schedule_activation!(company, admin_user))
+      ensure_verified_test_tax_years(2024, 2026)
+      pay_period.update!(status: "approved", approved_by_id: admin_user.id, approved_at: Time.current)
+
+      delete "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_items/#{payroll_item.id}"
+
+      expect(response).to have_http_status(:no_content), response.body
+      expect(pay_period.reload).to have_attributes(status: "draft", approved_at: nil)
+      expect(PayrollItemLoanScheduleLine.where(id: line.id)).to be_empty
+      expect(PayrollItem.where(id: payroll_item.id)).to be_empty
+    end
+
     it "rolls back the exclusion if removing the payroll item fails" do
       allow_any_instance_of(PayrollItem).to receive(:destroy!)
         .and_raise(ActiveRecord::RecordNotDestroyed.new("Could not remove payroll item", payroll_item))

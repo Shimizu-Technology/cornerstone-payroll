@@ -37,6 +37,18 @@ RSpec.describe LoanSchedules::Ledger do
       "VALUES (#{values.values.map { |value| connection.quote(value) }.join(', ')})")
   end
 
+  # The insert trigger refuses a reversal of a different amount; with it off
+  # (inside a savepoint that rolls back), the ledger's own invariant check is
+  # the second line of defense.
+  def without_link_trigger
+    connection = ActiveRecord::Base.connection
+    ActiveRecord::Base.transaction(requires_new: true) do
+      connection.execute("ALTER TABLE employee_loan_schedule_entries DISABLE TRIGGER employee_loan_schedule_entries_links")
+      yield
+      raise ActiveRecord::Rollback
+    end
+  end
+
   def waiver!(amount)
     described_class.append!(loan, entry_type: "waiver", amount: amount, reason: "Approved hardship waiver", recorded_by: actor)
   end
@@ -112,6 +124,19 @@ RSpec.describe LoanSchedules::Ledger do
       .to eq([ { pay_date: Date.new(2024, 1, 31), amount: 100.to_d } ])
   end
 
+  # A waiver with no run, recorded after the left-out run, applied to that
+  # run's due: the leftover credit isn't carried, and both readers agree.
+  it "stops an excluded owed at zero when a later waiver covered the left-out run's due" do
+    jan = period_on(Date.new(2024, 1, 31))
+    due_entry!(loan, pay_period: jan)
+    waiver!(40.to_d)
+    expect(described_class.owed(loan)).to eq(60)
+    expect(described_class.carried_from(loan)).to eq([ { pay_date: Date.new(2024, 1, 31), amount: 60.to_d } ])
+
+    expect(described_class.owed(loan, excluding_pay_period_id: jan.id)).to eq(0)
+    expect(described_class.carried_from(loan, excluding_pay_period_id: jan.id)).to eq([])
+  end
+
   it "refuses an entry that would make owed negative and rolls it back" do
     expect { waiver!(10.to_d) }.to raise_error(described_class::InvariantViolation, /below \$0.00/)
     expect(loan.schedule_entries.count).to eq(0)
@@ -148,23 +173,27 @@ RSpec.describe LoanSchedules::Ledger do
       reversal = loan.loan_transactions.create!(transaction_type: "adjustment", source: "payroll", amount: 40,
         balance_before: loan.current_balance, balance_after: loan.current_balance + 40,
         transaction_date: Date.new(2024, 3, 2), reverses_transaction: original)
-      ActiveRecord::Base.transaction(requires_new: true) do
-        raw_entry!(entry_type: "payment_reversal", amount: 100, loan_transaction_id: reversal.id, reverses_entry_id: entry.id)
+      row = { entry_type: "payment_reversal", amount: 100, loan_transaction_id: reversal.id, reverses_entry_id: entry.id }
+      expect { ActiveRecord::Base.transaction(requires_new: true) { raw_entry!(**row) } }
+        .to raise_error(ActiveRecord::StatementInvalid, /loan_schedule_entries_reversal_target/)
+      without_link_trigger do
+        raw_entry!(**row)
         expect { described_class.check_invariants!(loan.reload) }
           .to raise_error(described_class::InvariantViolation, /more payments reversed than were recorded/)
-        raise ActiveRecord::Rollback
       end
       expect(described_class.carried_from(loan)).to eq([ { pay_date: Date.new(2024, 1, 31), amount: 60.to_d } ])
     end
 
     it "also holds for waivers" do
       waiver = waiver!(30.to_d)
-      ActiveRecord::Base.transaction(requires_new: true) do
-        raw_entry!(entry_type: "waiver_reversal", amount: 50, reason: "Waived by mistake", recorded_by_id: actor.id,
-          reverses_entry_id: waiver.id)
+      row = { entry_type: "waiver_reversal", amount: 50, reason: "Waived by mistake", recorded_by_id: actor.id,
+        reverses_entry_id: waiver.id }
+      expect { ActiveRecord::Base.transaction(requires_new: true) { raw_entry!(**row) } }
+        .to raise_error(ActiveRecord::StatementInvalid, /loan_schedule_entries_reversal_target/)
+      without_link_trigger do
+        raw_entry!(**row)
         expect { described_class.check_invariants!(loan.reload) }
           .to raise_error(described_class::InvariantViolation, /more waivers reversed than were recorded/)
-        raise ActiveRecord::Rollback
       end
     end
   end
