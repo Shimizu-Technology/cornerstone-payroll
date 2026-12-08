@@ -221,6 +221,45 @@ describe('worksheet draft autosave', () => {
     await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('conflict'));
     expect(screen.getByTestId('lock').textContent).toBe('1');
   });
+
+  it('adopts the bumped revision cleanly without conflict after own Unapprove marks reloaded', async () => {
+    api.saveWorksheetDraft.mockImplementation(async (_id: number, body: { payload: unknown }) => ({
+      ...savedState(1, body.payload),
+      worksheet_revision: 4,
+    }));
+    const approved = { ...basePeriod, status: 'approved', worksheet_revision: 3, worksheet_draft: null } as unknown as PayPeriod;
+    const unapproved = { ...basePeriod, status: 'calculated', worksheet_revision: 4, worksheet_draft: null } as unknown as PayPeriod;
+
+    function UnapproveHarness() {
+      const [payPeriod, setPayPeriod] = useState(approved);
+      const [hours, setHours] = useState(0);
+      const editable = ['draft', 'calculated'].includes(payPeriod.status);
+      const payload = useMemo<PayRunWorksheetDraftPayload>(() => ({
+        employees: Object.fromEntries(hours ? [ [ '30', { hours: { regular: hours, overtime: 0 } } ] ] : []), additional_employee_ids: [],
+      }), [hours]);
+      const onServerState = useCallback((state: PayRunWorksheetDraftState) => setPayPeriod((current) => ({ ...current, ...state })), []);
+      const draft = useWorksheetDraft({ payPeriod, editable, calculating: false, payload, onServerState });
+      return <>
+        <span data-testid="status">{draft.status}</span>
+        <button type="button" onClick={() => { setPayPeriod(unapproved); draft.markReloaded(null); }}>Unapprove</button>
+        <button type="button" onClick={() => setHours(8)}>Edit hours</button>
+      </>;
+    }
+
+    render(<UnapproveHarness />);
+    expect(screen.getByTestId('status').textContent).toBe('off');
+    fireEvent.click(screen.getByRole('button', { name: 'Unapprove' }));
+    await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('idle'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit hours' }));
+    await act(async () => { vi.advanceTimersByTime(WORKSHEET_DRAFT_AUTOSAVE_MS + 50); });
+    await waitFor(() => expect(api.saveWorksheetDraft).toHaveBeenCalledTimes(1));
+    expect(api.saveWorksheetDraft).toHaveBeenCalledWith(12, {
+      payload: { employees: { '30': { hours: { regular: 8, overtime: 0 } } }, additional_employee_ids: [] },
+      expected_lock_version: null,
+      expected_worksheet_revision: 4,
+    });
+  });
 });
 
 describe('pending-draft guard and draft prompts', () => {

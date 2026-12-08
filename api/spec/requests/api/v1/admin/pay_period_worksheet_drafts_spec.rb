@@ -473,6 +473,28 @@ RSpec.describe "B-06 pay run worksheet drafts", type: :request do
         expect(response).to have_http_status(:unprocessable_content)
         expect(body["code"]).to eq("invalid_worksheet_draft")
       end
+
+      it "preserves draft hours when a PayrollItemEditModal update keeps saved hours with unchanged holiday and PTO fields" do
+        item = create(:payroll_item, pay_period: pay_period, company: company, employee: employee,
+          hours_worked: 10, overtime_hours: 0, holiday_hours: 0, pto_hours: 0, hours_source_key: "timecard_ocr")
+        save_draft(employees_payload(employee.id => { hours: { regular: 40, overtime: 0 } }), lock: nil, revision: 0)
+
+        modal_attrs = { hours_worked: 30, overtime_hours: 0, holiday_hours: 0, pto_hours: 0, bonus: 25 }
+        patch "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_items/#{item.id}",
+          params: { payroll_item: modal_attrs }, as: :json
+        expect(response).to have_http_status(:conflict)
+        expect(body["code"]).to eq("hours_source_conflict")
+        token = body.fetch("hours_source_conflict").fetch("token")
+
+        patch "/api/v1/admin/pay_periods/#{pay_period.id}/payroll_items/#{item.id}",
+          params: {
+            payroll_item: modal_attrs,
+            hours_source_choices: { employee.id.to_s => { choice: "keep", token: token } }
+          }, as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(item.reload).to have_attributes(hours_worked: 10, bonus: 25)
+        expect(draft_for.payload["employees"]).to eq(employee.id.to_s => { "hours" => { "regular" => 40, "overtime" => 0 } })
+      end
     end
   end
 

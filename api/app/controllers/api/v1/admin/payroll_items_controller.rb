@@ -148,7 +148,10 @@ module Api
             end
           end
           touched_fields = worksheet_touched_fields
-          if kept_saved_hours && !attrs.key?(:holiday_hours) && !attrs.key?(:pto_hours)
+          holiday_or_pto_changed = %w[holiday_hours pto_hours].any? do |field|
+            attrs.key?(field.to_sym) && attrs[field.to_sym].to_d != saved_hours[field].to_d
+          end
+          if kept_saved_hours && !holiday_or_pto_changed
             touched_fields -= PayPeriodWorksheetDrafts::HOURS_FIELDS
           end
           preserve_worksheet_draft!(@payroll_item.employee_id, touched_fields)

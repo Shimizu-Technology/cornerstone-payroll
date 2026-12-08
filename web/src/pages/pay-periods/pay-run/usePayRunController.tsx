@@ -1122,6 +1122,7 @@ export function usePayRunController({
       setError(null);
       const response = await payPeriodsApi.unapprove(payPeriod.id, reason);
       setPayPeriod(response.pay_period);
+      restoreWorksheetDraft(response.pay_period);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to unapprove');
     } finally {
@@ -1252,6 +1253,7 @@ export function usePayRunController({
     setHoursMap(buildHoursMap(updatedPayPeriod.payroll_items || [], employees));
     syncDerivedPayrollState(updatedPayPeriod.payroll_items || []);
     setAdditionalEmployeeIds(new Set());
+    restoreWorksheetDraft(updatedPayPeriod);
     void loadPayPeriod(updatedPayPeriod.id, true);
   };
 
