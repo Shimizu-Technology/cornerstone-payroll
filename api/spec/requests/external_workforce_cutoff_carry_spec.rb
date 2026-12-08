@@ -43,6 +43,45 @@ RSpec.describe "External workforce cutoff carry", type: :request do
     "/api/v1/admin/external_workforce_history/snapshots/#{snapshot_id}/cutoff_carry#{suffix}"
   end
 
+  # Pairs a tablet in PIN-only mode and issues a PIN for the employee. Sets @device_token and @pin.
+  def kiosk_session!(employee = worker)
+    in_company do
+      assignments = Timekeeping::Assignments.new
+      auth = ->(_locked) { org_admin }
+      site = TimekeepingSite.find(assignments.create_site!(company: company, params: { name: "Harbor Line", code: "HL" }, authorize: auth)[:id])
+      category = TimekeepingWorkCategory.find(assignments.create_work_category!(company: company, params: { name: "Line", code: "LN" }, authorize: auth)[:id])
+      assignments.assign_worker!(company: company, employee_id: employee.id,
+        params: { site_ids: [ site.id ], primary_site_id: site.id, work_category_ids: [ category.id ] }, authorize: auth)
+      @site_id = site.id
+    end
+    put "/api/v1/admin/timekeeping_kiosks/settings", params: { identification_mode: "pin_only" }.to_json, headers: staff_headers(org_admin)
+    post "/api/v1/admin/timekeeping_kiosks", params: { site_id: @site_id, name: "Line Tablet" }.to_json, headers: staff_headers(org_admin)
+    post "/api/v1/kiosk/pair", params: { pairing_code: response.parsed_body.fetch("pairing_code") }.to_json, headers: { "CONTENT_TYPE" => "application/json" }
+    @device_token = response.parsed_body.fetch("device_token")
+    post "/api/v1/admin/timekeeping_kiosks/workers/#{employee.id}/pin", params: {}.to_json, headers: staff_headers(org_admin)
+    @pin = response.parsed_body.fetch("pin")
+  end
+
+  def kiosk_post(path, params = {}, session_token: nil)
+    headers = { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => @device_token }
+    headers["X-Kiosk-Session-Token"] = session_token if session_token
+    post path, params: params.to_json, headers: headers
+  end
+
+  def kiosk_notice
+    kiosk_post("/api/v1/kiosk/sessions", { pin: @pin })
+    expect(response).to have_http_status(:created), response.body
+    @session_token = response.parsed_body.fetch("session_token")
+    response.parsed_body.fetch("cutoff_notice")
+  end
+
+  def manager_notice(user = manager)
+    path = user.time_supervisor? ? "/api/v1/supervisor/timekeeping_cutoff" : "/api/v1/admin/timekeeping_cutoff"
+    get path, headers: staff_headers(user)
+    expect(response).to have_http_status(:ok), response.body
+    response.parsed_body
+  end
+
   describe "admin preview, run and history" do
     let!(:snapshot_id) do
       import_verified_snapshot!(aire_cutoff_records, key: "aire-cutoff-http", company: company, actor: org_admin)
@@ -70,7 +109,7 @@ RSpec.describe "External workforce cutoff carry", type: :request do
       body = response.parsed_body
       expect(body["runs"].size).to eq(2)
       expect(body["runs"].first).to include("snapshot_key" => "aire-cutoff-http", "actor_user_id" => org_admin.id)
-      expect(body["unresolved"].map { |item| [ item["source_id"], item["reason_code"] ] }).to eq([ %w[504 unmapped_actor], %w[505 notice_mismatch] ])
+      expect(body["unresolved"].map { |item| [ item["source_id"], item["reason_code"] ] }).to eq([ %w[504 unmapped_actor], %w[505 publication_not_found] ])
       expect(body["totals"]).to include({ "disposition" => "carried", "reason_code" => "carried", "count" => 5 })
       expect(in_company { AuditLog.where(action: "external_workforce_history#cutoff_carry_executed").count }).to eq(2)
     end
@@ -86,6 +125,27 @@ RSpec.describe "External workforce cutoff carry", type: :request do
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body["code"]).to eq("view_as_forbidden")
       expect(in_company { [ TimekeepingCutoffEvent.count, ExternalWorkforceCutoffCarryRun.count ] }).to eq([ 0, 0 ])
+    end
+
+    it "refuses an employee's sign-in and a support View as session, and carries nothing for either" do
+      employee_user = create(:user, role: :employee, clerk_id: "user_carry_employee")
+      in_company { EmployeeAccountLink.create!(user: employee_user, company: company, employee: worker, status: "active") }
+
+      post carry_path(snapshot_id), headers: staff_headers(employee_user)
+      expect(response).to have_http_status(:forbidden)
+      post carry_path(snapshot_id, "/preview"), headers: staff_headers(employee_user)
+      expect(response).to have_http_status(:forbidden)
+      get "/api/v1/admin/external_workforce_history/cutoff_carry", headers: staff_headers(employee_user)
+      expect(response).to have_http_status(:forbidden)
+
+      allow(Current).to receive(:view_as_grant).and_return(instance_double(ViewAsGrant, company_id: company.id, company: company))
+      post carry_path(snapshot_id), headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("view_as_forbidden")
+      get "/api/v1/admin/external_workforce_history/cutoff_carry", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:forbidden)
+      expect(in_company { [ TimekeepingCutoffEvent.count, TimekeepingCutoffAcknowledgement.count, ExternalWorkforceCutoffCarryRun.count ] })
+        .to eq([ 0, 0, 0 ])
     end
 
     it "answers 404 for a real company and for a demo company without the cutoff controls switch" do
@@ -119,45 +179,6 @@ RSpec.describe "External workforce cutoff carry", type: :request do
       end
       match_workers!
       carry(@snapshot_id)
-    end
-
-    # Pairs a tablet in PIN-only mode and signs the worker in. Returns [device_token, session_token, notice].
-    def kiosk_session!
-      in_company do
-        assignments = Timekeeping::Assignments.new
-        auth = ->(_locked) { org_admin }
-        site = TimekeepingSite.find(assignments.create_site!(company: company, params: { name: "Harbor Line", code: "HL" }, authorize: auth)[:id])
-        category = TimekeepingWorkCategory.find(assignments.create_work_category!(company: company, params: { name: "Line", code: "LN" }, authorize: auth)[:id])
-        assignments.assign_worker!(company: company, employee_id: worker.id,
-          params: { site_ids: [ site.id ], primary_site_id: site.id, work_category_ids: [ category.id ] }, authorize: auth)
-        @site_id = site.id
-      end
-      put "/api/v1/admin/timekeeping_kiosks/settings", params: { identification_mode: "pin_only" }.to_json, headers: staff_headers(org_admin)
-      post "/api/v1/admin/timekeeping_kiosks", params: { site_id: @site_id, name: "Line Tablet" }.to_json, headers: staff_headers(org_admin)
-      post "/api/v1/kiosk/pair", params: { pairing_code: response.parsed_body.fetch("pairing_code") }.to_json, headers: { "CONTENT_TYPE" => "application/json" }
-      @device_token = response.parsed_body.fetch("device_token")
-      post "/api/v1/admin/timekeeping_kiosks/workers/#{worker.id}/pin", params: {}.to_json, headers: staff_headers(org_admin)
-      @pin = response.parsed_body.fetch("pin")
-    end
-
-    def kiosk_post(path, params = {}, session_token: nil)
-      headers = { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => @device_token }
-      headers["X-Kiosk-Session-Token"] = session_token if session_token
-      post path, params: params.to_json, headers: headers
-    end
-
-    def kiosk_notice
-      kiosk_post("/api/v1/kiosk/sessions", { pin: @pin })
-      expect(response).to have_http_status(:created), response.body
-      @session_token = response.parsed_body.fetch("session_token")
-      response.parsed_body.fetch("cutoff_notice")
-    end
-
-    def manager_notice(user = manager)
-      path = user.time_supervisor? ? "/api/v1/supervisor/timekeeping_cutoff" : "/api/v1/admin/timekeeping_cutoff"
-      get path, headers: staff_headers(user)
-      expect(response).to have_http_status(:ok), response.body
-      response.parsed_body
     end
 
     it "shows the manager and the kiosk worker their carried acknowledgment while the notice and stage are unchanged" do
@@ -239,6 +260,28 @@ RSpec.describe "External workforce cutoff carry", type: :request do
       carry(@snapshot_id)
       expect(manager_notice).to eq(before)
       expect(kiosk_notice).to include("acknowledged" => true)
+    end
+  end
+
+  describe "a working manager who also clocks in, on the real manager endpoint and the real kiosk" do
+    before do
+      @snapshot_id = import_verified_snapshot!(aire_cutoff_records(dual_role: true), key: "aire-cutoff-dual", company: company, actor: org_admin)
+      match_workers!
+      carry(@snapshot_id)
+    end
+
+    it "shows the one carried acknowledgment on both surfaces, and asks again when the stage advances" do
+      kiosk_session!(manager_employee)
+      body = manager_notice
+      expect(body["cutoff"]).to include("notice_version" => 2, "stage" => "24h")
+      expect(body["notice"]).to include("stage" => "24h", "acknowledged" => true)
+      notice = kiosk_notice
+      expect(notice).to include("stage" => "24h", "acknowledged" => true, "notice_id" => body.dig("notice", "notice_id"))
+
+      travel_to(guam.local(2026, 12, 17, 18, 30))
+      expect(manager_notice.dig("notice", "acknowledged")).to be(false)
+      kiosk_post("/api/v1/kiosk/sessions", { pin: @pin })
+      expect(response.parsed_body.fetch("cutoff_notice")).to include("stage" => "4h", "acknowledged" => false)
     end
   end
 end

@@ -81,7 +81,7 @@ class CreateExternalWorkforceCutoffCarry < ActiveRecord::Migration[8.1]
       t.index %i[snapshot_record_id company_id], name: :idx_ext_cutoff_carry_records_snapshot_record
       t.index %i[first_run_id company_id], name: :idx_ext_cutoff_carry_records_first_run
       t.index %i[last_run_id company_id], name: :idx_ext_cutoff_carry_records_last_run
-      t.index :pay_period_id, where: "pay_period_id IS NOT NULL", name: :idx_ext_cutoff_carry_records_period
+      t.index %i[pay_period_id company_id], where: "pay_period_id IS NOT NULL", name: :idx_ext_cutoff_carry_records_period
 
       t.check_constraint "source_system IN ('aire')", name: :ext_cutoff_carry_records_source_check
       t.check_constraint <<~SQL.squish, name: :ext_cutoff_carry_records_type_check
@@ -112,7 +112,9 @@ class CreateExternalWorkforceCutoffCarry < ActiveRecord::Migration[8.1]
       name: :fk_ext_cutoff_carry_records_first_run, on_delete: :restrict, deferrable: :deferred
     add_foreign_key RECORDS, RUNS, column: %i[last_run_id company_id], primary_key: %i[id company_id],
       name: :fk_ext_cutoff_carry_records_last_run, on_delete: :restrict, deferrable: :deferred
-    add_foreign_key RECORDS, :pay_periods, on_delete: :restrict
+    # A ledger row can only name a pay period of its own company.
+    add_foreign_key RECORDS, :pay_periods, column: %i[pay_period_id company_id], primary_key: %i[id company_id],
+      name: :fk_ext_cutoff_carry_records_pay_period, on_delete: :restrict
 
     # A carried event keeps who set it as AIRE recorded it when that person has
     # no Payroll user. Native events still need a user.

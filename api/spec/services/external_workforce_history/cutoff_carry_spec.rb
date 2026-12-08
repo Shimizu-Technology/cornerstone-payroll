@@ -98,15 +98,15 @@ RSpec.describe ExternalWorkforceHistory::CutoffCarry do
     expect(carried.notice_digest).to eq(Digest::SHA256.hexdigest("#{pay_period.id}.2.#{guam.local(2026, 12, 17, 21).to_i}:24h"))
   end
 
-  it "records an explicit disposition for an unmapped actor and a notice that matches nothing, and attaches nothing to the wrong person" do
+  it "records an explicit disposition for an unmapped actor and a publication that is not in the snapshot, and attaches nothing to the wrong person" do
     result = carry(snapshot_id)
 
     expect(result[:counts]).to include("unresolved" => 2, "unmapped_actors" => 1)
     unresolved = ledger("payroll_cutoff_acknowledgement").select(&:unresolved?)
-    expect(unresolved.map { |row| [ row.source_id, row.reason_code ] }).to eq([ %w[504 unmapped_actor], %w[505 notice_mismatch] ])
+    expect(unresolved.map { |row| [ row.source_id, row.reason_code ] }).to eq([ %w[504 unmapped_actor], %w[505 publication_not_found] ])
     expect(unresolved.first.reason_detail).to include("AIRE user 13 is unmatched, not matched to an employee")
     expect(result[:manifest]["items"]["unresolved"].map { |item| item.slice("source_id", "reason_code") }).to contain_exactly(
-      { "source_id" => "504", "reason_code" => "unmapped_actor" }, { "source_id" => "505", "reason_code" => "notice_mismatch" }
+      { "source_id" => "504", "reason_code" => "unmapped_actor" }, { "source_id" => "505", "reason_code" => "publication_not_found" }
     )
     expect(acks.size).to eq(3)
     expect(acks.map { |ack| [ ack.user_id, ack.employee_id ] }).to all(satisfy { |ids| ids.compact.size == 1 })
@@ -127,38 +127,19 @@ RSpec.describe ExternalWorkforceHistory::CutoffCarry do
     expect(result[:counts]).to include("carried_acknowledgements" => 2)
   end
 
-  it "carries a resolved actor on a change as a Payroll user and keeps an unresolved one's own name" do
-    changer = create(:user, role: :manager, organization: organization, company: company, name: "Marge Changer")
-    in_company { CompanyAssignment.create!(user: changer, company: company, granted_by: org_admin) }
-    in_company do
-      EmployeeAccountLink.where(employee_id: manager_employee.id).update_all(user_id: changer.id)
-    end
-    changed_records = aire_cutoff_records.map do |record|
-      next record unless record["source_id"] == "402"
-
-      payload = record["payload"].merge("actor_user_id" => 12)
-      bundle_record("payroll_calendar_period_revision", payload)
-    end
-    second = import_verified_snapshot!(changed_records, key: "aire-cutoff-actor", company: company, actor: org_admin)
-
-    carry(second)
-
-    expect(events.last).to have_attributes(actor_user_id: changer.id, external_actor_label: nil, notice_version: 2)
-    expect(events.first).to have_attributes(actor_user_id: nil, external_actor_label: "Chels (org_admin, Payroll)")
-  end
-
   describe "dark gate and authorization" do
     it "writes nothing in a preview and still reports exactly what a run would do" do
       before = state
       preview = carry(snapshot_id, mode: :preview)
 
-      expect(preview).to include(dry_run: true)
+      expect(preview).to include(dry_run: true, run_id: nil)
       expect(preview[:counts]).to include("carried_events" => 2, "carried_acknowledgements" => 3, "unresolved" => 2)
       expect(state).to eq(before)
       expect(in_company { ExternalWorkforceCutoffCarryRun.count }).to eq(0)
       expect(in_company { AuditLog.where(action: "external_workforce_history#cutoff_carry_executed").count }).to eq(0)
 
       executed = carry(snapshot_id)
+      expect(executed[:run_id]).to be_present
       expect(executed[:counts]).to eq(preview[:counts])
       expect(executed[:manifest]).to eq(preview[:manifest])
     end
@@ -230,8 +211,8 @@ RSpec.describe ExternalWorkforceHistory::CutoffCarry do
       carry(snapshot_id)
       before_events = events.map(&:id)
       before_ack_ids = acks.map(&:id)
-      later_ack = bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(506, period_id: 301, user_id: 12, surface: "manager",
-        stage: "24h", cutoff_at: "2026-12-17T20:00:00+10:00", acknowledged_at: "2026-12-11T09:00:00+10:00"))
+      later_ack = bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(506, period_id: 301, user_id: 12, publication: 401,
+        stage: "24h", created_at: "2026-12-11T09:00:00+10:00"))
       refreshed = import_verified_snapshot!(aire_cutoff_records(extra: [ later_ack ]), key: "aire-cutoff-refresh", company: company, actor: org_admin)
 
       result = carry(refreshed)
@@ -297,8 +278,8 @@ RSpec.describe ExternalWorkforceHistory::CutoffCarry do
       native_id = native.id
 
       second = import_verified_snapshot!(aire_cutoff_records(extra: [
-        bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(507, period_id: 301, user_id: 12, surface: "manager", stage: "24h",
-          cutoff_at: "2026-12-17T21:00:00+10:00", acknowledged_at: "2026-12-16T23:59:00+10:00"))
+        bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(507, period_id: 301, user_id: 12, publication: 402, stage: "24h",
+          created_at: "2026-12-16T23:59:00+10:00"))
       ]), key: "aire-cutoff-dup", company: company, actor: org_admin)
 
       result = carry(second)
@@ -315,7 +296,7 @@ RSpec.describe ExternalWorkforceHistory::CutoffCarry do
       altered = aire_cutoff_records.map do |record|
         next record unless record["source_id"] == "401"
 
-        bundle_record("payroll_calendar_period_revision", record["payload"].merge("cutoff_at" => "2026-12-17T19:00:00+10:00"))
+        bundle_record("payroll_calendar_period_revision", record["payload"].merge("updated_at" => "2026-12-17T19:00:00+10:00"))
       end
       refreshed = import_verified_snapshot!(altered, key: "aire-cutoff-changed", company: company, actor: org_admin)
 
@@ -341,6 +322,234 @@ RSpec.describe ExternalWorkforceHistory::CutoffCarry do
       expect(result[:counts]).to include("carried_events" => 0, "carried_acknowledgements" => 0, "unresolved" => 8)
       expect(ledger.map(&:reason_code).uniq).to eq([ "unmapped_period" ])
       expect(state.first(3)).to eq([ [], 0, 0 ])
+    end
+  end
+
+  describe "AIRE's real revision rows" do
+    it "skips a revision whose payload column is not an object or has no cutoff, by name, and carries the rest" do
+      broken = aire_cutoff_records.map do |record|
+        next record unless record["record_type"] == "payroll_calendar_period_revision"
+
+        row = record["payload"]
+        case record["source_id"]
+        when "401" then bundle_record("payroll_calendar_period_revision", row.merge("payload" => nil))
+        when "403" then bundle_record("payroll_calendar_period_revision", row.merge("payload" => row["payload"].except("cutoff_at")))
+        else record
+        end
+      end
+      snapshot = import_verified_snapshot!(broken, key: "aire-cutoff-broken", company: company, actor: org_admin)
+
+      result = carry(snapshot)
+
+      expect(ledger("payroll_calendar_period_revision").map { |row| [ row.source_id, row.disposition, row.reason_code ] }).to eq(
+        [ %w[401 skipped source_incomplete], %w[402 carried carried], %w[403 skipped source_incomplete] ]
+      )
+      expect(result[:counts]).to include("carried_events" => 1, "skipped" => 2)
+      expect(events.map(&:notice_version)).to eq([ 1 ])
+    end
+  end
+
+  describe "an override republished by AIRE, then reset to policy" do
+    let(:override_402) do
+      aire_override(action: "change", previous: "2026-12-17T20:00:00+10:00", set_at: "2026-12-12T15:30:00+10:00",
+        reason: "Payroll cutoff moved for staffing", name: "Ben Santos", system: "aire_services", role: "owner")
+    end
+    let(:republish) do
+      bundle_record("payroll_calendar_period_revision", aire_calendar_revision(405, period_id: 301, version: 4,
+        cutoff_at: "2026-12-17T21:00:00+10:00", override: override_402, published_at: "2026-12-13T10:00:00+10:00"))
+    end
+    let(:reset) do
+      bundle_record("payroll_calendar_period_revision", aire_calendar_revision(406, period_id: 301, version: 5,
+        cutoff_at: "2026-12-17T17:00:00+10:00", published_at: "2026-12-14T09:00:00+10:00"))
+    end
+    let(:policy_republish) do
+      bundle_record("payroll_calendar_period_revision", aire_calendar_revision(407, period_id: 301, version: 6,
+        cutoff_at: "2026-12-17T17:00:00+10:00", published_at: "2026-12-15T09:00:00+10:00"))
+    end
+
+    def ack(id, user_id, publication, stage, at)
+      bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(id, period_id: 301, user_id: user_id, publication: publication,
+        stage: stage, created_at: at))
+    end
+
+    it "does not carry a republish of the same override_id as a second change, but still places its acknowledgments" do
+      snapshot = import_verified_snapshot!(aire_cutoff_records(extra: [ republish, ack(508, 12, 405, "4h", "2026-12-16T23:00:00+10:00") ]),
+        key: "aire-cutoff-republish", company: company, actor: org_admin)
+
+      result = carry(snapshot)
+
+      expect(result[:counts]).to include("carried_events" => 2, "skipped" => 2, "carried_acknowledgements" => 4)
+      expect(events.size).to eq(2)
+      expect(in_company { TimekeepingCutoff.sole.notice_version }).to eq(2)
+      expect(ledger("payroll_calendar_period_revision").find { |row| row.source_id == "405" }).to have_attributes(
+        disposition: "skipped", reason_code: "not_a_cutoff_change", notice_version: 2, pay_period_id: pay_period.id)
+      republished_ack = acks.find { |native| native.user_id == manager.id && native.stage == "4h" }
+      expect(republished_ack).to have_attributes(notice_version: 2, cutoff_at: guam.local(2026, 12, 17, 21), surface: "staff")
+      expect(ledger("payroll_cutoff_acknowledgement").find { |row| row.source_id == "508" }).to have_attributes(
+        disposition: "carried", notice_version: 2)
+
+      rerun = carry(snapshot)
+      expect(rerun[:counts]).to include("carried_events" => 0, "carried_acknowledgements" => 0)
+      expect(events.size).to eq(2)
+    end
+
+    it "carries AIRE's return to the policy cutoff as a traceable reset, so the effective cutoff matches AIRE" do
+      records = aire_cutoff_records(extra: [
+        republish, reset, policy_republish,
+        ack(509, 11, 406, "4h", "2026-12-16T23:50:00+10:00"), ack(510, 12, 407, "4h", "2026-12-16T23:55:00+10:00")
+      ])
+      snapshot = import_verified_snapshot!(records, key: "aire-cutoff-reset", company: company, actor: org_admin)
+
+      result = carry(snapshot)
+
+      expect(result[:counts]).to include("carried_events" => 3, "skipped" => 3, "carried_acknowledgements" => 5)
+      expect(events.size).to eq(3)
+      expect(events.last).to have_attributes(
+        action: "reset", notice_version: 3, previous_cutoff_at: guam.local(2026, 12, 17, 21), cutoff_at: policy_cutoff,
+        policy_cutoff_at: policy_cutoff, created_at: Time.iso8601("2026-12-14T09:00:00+10:00"), actor_user_id: nil,
+        external_actor_label: "AIRE calendar (no actor recorded)"
+      )
+      expect(events.last.reason).to include("reset to the pay schedule's policy cutoff", "schedule version 5")
+      expect(in_company { TimekeepingCutoff.sole }).to have_attributes(cutoff_source: "policy", override_cutoff_at: nil, notice_version: 3)
+      resolved = in_company { Timekeeping::Cutoff.active(company) }
+      expect(resolved).to have_attributes(cutoff_at: policy_cutoff, notice_version: 3, source: "policy")
+      expect(ledger("payroll_calendar_period_revision").map { |row| [ row.source_id, row.disposition, row.reason_code, row.notice_version ] }).to eq(
+        [ [ "401", "carried", "carried", 1 ], [ "402", "carried", "carried", 2 ], [ "403", "skipped", "not_a_cutoff_change", 0 ],
+          [ "405", "skipped", "not_a_cutoff_change", 2 ], [ "406", "carried", "carried", 3 ], [ "407", "skipped", "not_a_cutoff_change", 3 ] ]
+      )
+      # Acknowledgments of the reset and of the later policy republish land on the reset notice.
+      in_company do
+        expect(Timekeeping::Cutoff.acknowledged?(resolved, "4h", employee: worker)).to be(true)
+        expect(Timekeeping::Cutoff.acknowledged?(resolved, "4h", user: manager)).to be(true)
+        expect(Timekeeping::Cutoff.acknowledged?(resolved, "24h", user: manager)).to be(false)
+      end
+      expect(acks.select { |native| native.notice_version == 3 }.map(&:cutoff_at).uniq).to eq([ policy_cutoff ])
+    end
+
+    it "carries an override made after a reset as a new change on top of it" do
+      relock = bundle_record("payroll_calendar_period_revision", aire_calendar_revision(408, period_id: 301, version: 7,
+        cutoff_at: "2026-12-17T20:30:00+10:00",
+        override: aire_override(action: "lock_now", previous: aire_policy_cutoff, set_at: "2026-12-16T20:00:00+10:00", reason: "Lock early")))
+      snapshot = import_verified_snapshot!(aire_cutoff_records(extra: [ reset, relock ]), key: "aire-cutoff-relock", company: company, actor: org_admin)
+
+      carry(snapshot)
+
+      expect(events.map { |event| [ event.notice_version, event.action ] }).to eq([ [ 1, "change" ], [ 2, "change" ], [ 3, "reset" ], [ 4, "lock_now" ] ])
+      expect(events.last).to have_attributes(previous_cutoff_at: policy_cutoff, cutoff_at: guam.local(2026, 12, 17, 20, 30), reason: "Lock early")
+      expect(in_company { TimekeepingCutoff.sole }).to have_attributes(cutoff_source: "override", notice_version: 4,
+        override_cutoff_at: guam.local(2026, 12, 17, 20, 30))
+    end
+
+    it "leaves an acknowledgment unresolved when AIRE's cutoff matches no native notice" do
+      mismatched = aire_cutoff_records.map do |record|
+        next record unless record["record_type"] == "payroll_calendar_period_revision" && record["source_id"] == "403"
+
+        bundle_record("payroll_calendar_period_revision", aire_calendar_revision(403, period_id: 301, version: 1, cutoff_at: "2026-12-17T16:00:00+10:00"))
+      end
+      snapshot = import_verified_snapshot!(mismatched + [ ack(511, 11, 403, "24h", "2026-12-10T08:00:00+10:00") ],
+        key: "aire-cutoff-mismatch", company: company, actor: org_admin)
+
+      carry(snapshot)
+
+      expect(ledger("payroll_cutoff_acknowledgement").find { |row| row.source_id == "511" }).to have_attributes(
+        disposition: "unresolved", reason_code: "notice_mismatch")
+      expect(acks.size).to eq(3)
+    end
+  end
+
+  describe "who an acknowledgment belongs to" do
+    it "leaves a manager's acknowledgment unresolved when no active Payroll sign-in is linked to them" do
+      in_company { EmployeeAccountLink.where(employee_id: manager_employee.id).update_all(status: "revoked") }
+
+      carry(snapshot_id)
+
+      expect(ledger("payroll_cutoff_acknowledgement").find { |row| row.source_id == "501" }).to have_attributes(
+        disposition: "unresolved", reason_code: "no_staff_login")
+      expect(acks.map(&:user_id).compact).to be_empty
+    end
+
+    it "never turns an employee's acknowledgment into a manager's, whatever sign-in the employee has" do
+      carry(snapshot_id)
+
+      worker_acks = acks.select { |native| native.employee_id == worker.id }
+      expect(worker_acks.map(&:surface).uniq).to eq([ "kiosk" ])
+      expect(acks.select { |native| native.user_id == manager.id }.map(&:surface).uniq).to eq([ "staff" ])
+    end
+  end
+
+  describe "a working manager who also clocks in at the kiosk" do
+    let(:records) { aire_cutoff_records(dual_role: true) }
+
+    def native_for_manager
+      acks.select { |native| native.user_id == manager.id || native.employee_id == manager_employee.id }
+        .map { |native| [ native.notice_version, native.user_id, native.employee_id, native.surface ] }
+    end
+
+    it "carries their one AIRE acknowledgment to both the manager view and the kiosk" do
+      result = carry(snapshot_id)
+
+      expect(result[:counts]).to include("carried_acknowledgements" => 4, "unresolved" => 2)
+      expect(native_for_manager).to contain_exactly([ 2, manager.id, nil, "staff" ], [ 2, nil, manager_employee.id, "kiosk" ])
+      expect(ledger("payroll_cutoff_acknowledgement").find { |row| row.source_id == "501" }).to have_attributes(
+        disposition: "carried", reason_code: "carried", native_type: "TimekeepingCutoffAcknowledgement", notice_version: 2)
+      expect(ledger("payroll_cutoff_acknowledgement").find { |row| row.source_id == "501" }.reason_detail).to include("surfaces=staff,kiosk")
+      resolved = in_company { Timekeeping::Cutoff.active(company) }
+      in_company do
+        expect(Timekeeping::Cutoff.acknowledged?(resolved, "24h", user: manager)).to be(true)
+        expect(Timekeeping::Cutoff.acknowledged?(resolved, "24h", employee: manager_employee)).to be(true)
+      end
+    end
+
+    it "carries the surface it can, keeps the record open, and adds the missing one on retry without repeating the first" do
+      in_company do
+        mapping = ExternalWorkforceIdentityMapping.find_by!(source_worker_id: "12")
+        ExternalWorkforceIdentityMapping.where(id: mapping.id).update_all(login_link_status: "unverified",
+          login_link_verified_by_user_id: nil, login_link_verified_at: nil)
+      end
+
+      first = carry(snapshot_id)
+
+      expect(first[:counts]).to include("carried_acknowledgements" => 3, "unresolved" => 3)
+      expect(native_for_manager).to eq([ [ 2, nil, manager_employee.id, "kiosk" ] ])
+      pending = ledger("payroll_cutoff_acknowledgement").find { |row| row.source_id == "501" }
+      expect(pending).to have_attributes(disposition: "unresolved", reason_code: "login_link_unverified", native_id: nil)
+      expect(pending.reason_detail).to include("Carried so far: kiosk")
+
+      in_company do
+        mapping = ExternalWorkforceIdentityMapping.find_by!(source_worker_id: "12")
+        mapper.record_login_link!(company: company, mapping_id: mapping.id, status: "verified", note: "Confirmed", lock_version: mapping.lock_version,
+          authorize: ->(_locked) { org_admin })
+      end
+      second = carry(snapshot_id)
+
+      expect(second[:counts]).to include("carried_acknowledgements" => 1, "acknowledgements_already_native" => 1)
+      expect(native_for_manager).to contain_exactly([ 2, manager.id, nil, "staff" ], [ 2, nil, manager_employee.id, "kiosk" ])
+      expect(ledger("payroll_cutoff_acknowledgement").find { |row| row.source_id == "501" }).to have_attributes(
+        disposition: "carried", reason_code: "carried", attempts: 2)
+      expect(acks.size).to eq(4)
+    end
+  end
+
+  describe "a native change made while the carry waits for the pay period's cutoff row" do
+    it "is seen and never merged: nothing is carried on top of it" do
+      allow(TimekeepingCutoff).to receive(:create_or_find_by!).and_wrap_original do |original, *args, &block|
+        row = original.call(*args, &block)
+        # The operator's change commits right after the carry found no row.
+        TimekeepingCutoff.where(id: row.id).update_all(cutoff_source: "override", override_cutoff_at: guam.local(2026, 12, 17, 22), notice_version: 1)
+        TimekeepingCutoffEvent.create!(company_id: company.id, timekeeping_cutoff_id: row.id, pay_period: pay_period, actor_user: org_admin,
+          action: "change", previous_cutoff_at: policy_cutoff, cutoff_at: guam.local(2026, 12, 17, 22), policy_cutoff_at: policy_cutoff,
+          reason: "Native change", request_id: SecureRandom.uuid, notice_version: 1)
+        row
+      end
+
+      result = carry(snapshot_id)
+
+      expect(result[:counts]).to include("carried_events" => 0)
+      expect(ledger("payroll_calendar_period_revision").select { |row| %w[401 402].include?(row.source_id) }.map(&:reason_code)).to eq(
+        %w[native_change_exists native_change_exists]
+      )
+      expect(events.map { |event| [ event.reason, event.notice_version ] }).to eq([ [ "Native change", 1 ] ])
+      expect(in_company { TimekeepingCutoff.sole }).to have_attributes(notice_version: 1, override_cutoff_at: guam.local(2026, 12, 17, 22))
     end
   end
 

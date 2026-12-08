@@ -6,38 +6,48 @@ The feature is dark. Every endpoint returns 404 unless the company is a demo com
 
 ## What the carry does
 
-For each AIRE pay period that matches a Payroll pay period:
+For each AIRE pay period that matches a Payroll pay period, the carry walks AIRE's publications of that period in `schedule_version` order and tracks the override in effect (its `override_id` and cutoff):
 
-| AIRE record | Becomes | Notes |
+| AIRE publication | Becomes | Notes |
 |---|---|---|
-| `payroll_calendar_period_revision` with a `cutoff_override` | One append-only `timekeeping_cutoff_events` row | Keeps the action (`lock_now`, `change`, `reset`), the previous and new cutoff, the policy cutoff, the reason, the original time (`created_at` is AIRE's `set_at`) and who made it. |
-| The last carried change | The pay period's `timekeeping_cutoffs` row | `cutoff_source`, `override_cutoff_at` and `notice_version` (the count of carried changes) are what the manager view and the kiosk resolve. |
-| `payroll_cutoff_acknowledgement` | One `timekeeping_cutoff_acknowledgements` row | A manager is keyed by Payroll user, a worker by employee. |
+| A new override (`cutoff_override.override_id` not seen before) | One append-only `timekeeping_cutoff_events` row | Keeps the action (`lock_now` or `change`), the previous and new cutoff, the policy cutoff, the reason, the original time (`created_at` is the override's `set_at`) and who set it. |
+| A policy publication (`cutoff_source` `policy`, no override) while a carried override is active | One `reset` event | AIRE has no reset action: it publishes the policy cutoff with no override. The event records the cutoff the override held, the policy cutoff, the publication's `published_at`, and the label `AIRE calendar (no actor recorded)`. The pay period's cutoff row returns to `cutoff_source: policy` with no override, so the effective cutoff is the pay schedule's again. |
+| A publication that repeats the active `override_id`, or a policy publication with nothing to reset | Nothing (`skipped`, `not_a_cutoff_change`) | A calendar republish is not a cutoff change. It is still mapped to the notice in effect, and its ledger row records that notice version, so an acknowledgment of it is carried accurately. |
+| The last carried event | The pay period's `timekeeping_cutoffs` row | `cutoff_source`, `override_cutoff_at` and `notice_version` (the count of carried events) are what the manager view and the kiosk resolve. |
+| `payroll_cutoff_acknowledgements` row | One `timekeeping_cutoff_acknowledgements` row per audience (below) | A manager is keyed by Payroll user, a worker by employee. |
 
-A native acknowledgment is the tuple pay period, notice version, cutoff time, stage and person. The carry puts each AIRE acknowledgment on exactly that tuple, so:
+A native acknowledgment is the tuple pay period, notice version, cutoff time, stage and person. An AIRE acknowledgment names the publication it acknowledged (`publication_id`), the publication maps to one native notice, and the carry puts the acknowledgment on exactly that tuple, so:
 
-- a manager or kiosk worker who acknowledged the notice and stage in effect still has acknowledged it after migration, on the manager view, the kiosk and the phone;
+- a manager or kiosk worker who acknowledged the notice and stage in effect still has acknowledged it after migration, on the manager view and the kiosk;
 - a changed notice (a moved cutoff) or a later stage (24h, 4h, locked) is a different tuple, so everyone is asked again. Clocking never waits on it.
 
-An acknowledgment AIRE recorded against an earlier notice is kept against that notice, not the current one.
+An acknowledgment AIRE recorded against an earlier publication is kept against that notice, not the current one. Before it is carried, the publication's cutoff must equal the native notice's cutoff (notice 0 and a reset are the pay schedule's own cutoff); if not, it stays `unresolved` as `notice_mismatch`.
 
 ## Source contract
 
-The carry reads three record types from the `p3.12` snapshot. Their payloads are AIRE rows (every column, timestamps as ISO 8601). The fields the carry uses:
+The carry reads these record types from the `p3.12` snapshot. Their payloads are AIRE table rows (every column, timestamps as ISO 8601). The columns come from `aire-services/backend/db/structure.sql`:
 
-- `payroll_calendar_period`: `id`, `start_date`, `end_date`, `pay_date`. A demo company holds no AIRE time-tracking source, so the pay period is the one regular run with the same three dates. No match is `unmapped_period`; more than one is `ambiguous_period`.
-- `payroll_calendar_period_revision`: `id`, `payroll_calendar_period_id`, `schedule_version`, `cutoff_at`, `cutoff_source`, `policy_cutoff_at`, `cutoff_override` (`action`, `reason`, `set_at`, `previous_cutoff_at`, `set_by` with `name`, `role` and `system`), and optionally `actor_user_id` (the AIRE user). A revision without `cutoff_override` is a calendar change, not a cutoff change.
-- `payroll_cutoff_acknowledgement`: `id`, `payroll_calendar_period_id`, `user_id`, `surface` (`manager`, `kiosk` or `phone`), `stage`, `cutoff_at`, `acknowledged_at`.
+- `worker` (AIRE `users`): `id`, `role` (`owner`, `admin`, `manager`, `employee`), `kiosk_enabled`, `time_tracking_enabled`.
+- `payroll_calendar_period`: `id`, `start_date`, `end_date`, `pay_date`, and for the fallback below `publication_id`, `schedule_version`, `cutoff_at`, `cutoff_override`. A demo company holds no AIRE time-tracking source, so the pay period is the one regular run with the same three dates. No match is `unmapped_period`; more than one is `ambiguous_period`.
+- `payroll_calendar_period_revisions`: the row's own columns `id`, `payroll_calendar_period_id`, `schedule_version`, `publication_id` (UUID), `published_at` (and `created_at`), plus the jsonb column `payload`, which holds the publication body. The cutoff fields are **inside `payload`**: `cutoff_source` (`policy` or `override`), `cutoff_at`, `policy_cutoff_at` (override only) and `cutoff_override` (override only: `override_id`, `action` `lock_now` or `change`, `reason`, `set_at`, `previous_cutoff_at`, `set_by` with `name`, `system` and `role`). A revision whose `payload` is not an object, or lacks `cutoff_at`, an override's required fields, or has an override on a policy publication, is skipped as `source_incomplete`. `spec/fixtures/files/aire_cutoff_override_publication.json` is the shape of the body.
+- `payroll_cutoff_acknowledgements`: `id`, `user_id`, `payroll_calendar_period_id`, `publication_id` (UUID), `publication_version`, `stage` (`24h` or `4h`), `created_at`. There is no surface, cutoff time or `acknowledged_at` column: `created_at` is when it was acknowledged, and the publication it names gives the cutoff. `publication_version` is AIRE's own counter for the period (`lock_version`), not the schedule version, so it is validated as a whole number but never matched against `schedule_version`; the acknowledged publication is found by `publication_id`, which AIRE keeps unique, within the period.
 
-These field names come from the AIRE publication payload Payroll already exchanges (`docs/AIRE_PAYROLL_CALENDAR_SYNC.md`) and the `p3.12` contract. Confirm them against `aire-services/backend/db/structure.sql` before the first real export; a payload that lacks a field is skipped by name (`source_incomplete`), never guessed.
+A payload that lacks a field is skipped by name (`source_incomplete`), never guessed. An acknowledgment whose `publication_id` is not among the period's revisions (or, as a fallback, the period row's own current publication when its override is the one the walk ended on) stays `unresolved` as `publication_not_found`; one whose publication did not become a native notice (for example a change skipped because Payroll already had its own) stays `unresolved` as `notice_not_carried`.
 
 ## Who an acknowledgment or change belongs to
 
-Nothing is attached to a person by guess.
+Nothing is attached to a person by guess. AIRE records one acknowledgment row whichever screen it came from, so the audience follows the AIRE user's `worker` record:
 
-- **Worker acknowledgment:** the AIRE user must be matched (operator disposition `matched`) to an employee in this company.
-- **Manager acknowledgment:** the AIRE user must be matched to an employee, the operator must have recorded the login link as `verified`, and exactly one active Payroll staff sign-in linked to that employee may review this company's cutoff (`Timekeeping::ShiftReview.can_review_company?`).
-- **Change actor:** a change made by a mapped manager is attributed to that Payroll user. Otherwise the change keeps AIRE's own label, for example `Ben Santos (owner, AIRE)`, in `external_actor_label`. `actor_user_id` is empty only for these carried changes; the database refuses a native change without a user.
+| AIRE role | Carried as |
+|---|---|
+| `employee` | A kiosk acknowledgment for the matched employee (`employee_id`, surface `kiosk`) |
+| `owner`, `admin`, `manager` | A manager acknowledgment for the Payroll user (`user_id`, surface `supervisor` for a time supervisor, otherwise `staff`) |
+| `owner`, `admin`, `manager` with `kiosk_enabled` or `time_tracking_enabled` (a working manager who also clocks in) | Both: the manager acknowledgment and the kiosk acknowledgment, from the one AIRE row |
+
+- **Kiosk acknowledgment:** the AIRE user must be matched (operator disposition `matched`) to an employee in this company.
+- **Manager acknowledgment:** the AIRE user must be matched to an employee, the operator must have recorded the login link as `verified`, and exactly one active Payroll staff sign-in linked to that employee may review this company's cutoff (`Timekeeping::ShiftReview.can_review_company?`). Otherwise `login_link_unverified`, `no_staff_login` or `ambiguous_staff_login`.
+- **A working manager with one audience unresolved:** the audience that can carry does, the ledger row stays `unresolved` (its detail says what carried so far), and a later run carries only the missing audience. Nothing that already exists is repeated: an identical native acknowledgment is left as it is and counted as `acknowledgements_already_native`. Once both audiences are carried the ledger row is `carried`.
+- **Change actor:** AIRE records only a name, a role and the system (`cornerstone_payroll` or `aire_services`) for who set an override, never a user, so a carried change keeps AIRE's own label, for example `Ben Santos (owner, AIRE)`, in `external_actor_label`, and `actor_user_id` is empty. The database refuses a native change without a user.
 
 ## Dispositions
 
@@ -47,9 +57,9 @@ Every source record gets one row in the ledger (`external_workforce_cutoff_carry
 |---|---|---|
 | `carried` | `carried`, `native_exists` | Final. `native_exists` means the same acknowledgment was already made in Payroll. |
 | `skipped` | `not_a_cutoff_change`, `native_change_exists`, `source_incomplete` | Final, by rule. |
-| `unresolved` | `unmapped_actor`, `login_link_unverified`, `no_staff_login`, `ambiguous_staff_login`, `unmapped_period`, `ambiguous_period`, `period_not_in_snapshot`, `notice_mismatch` | Listed in the run receipt and retried by the next run once an operator fixes the cause. |
+| `unresolved` | `unmapped_actor`, `login_link_unverified`, `no_staff_login`, `ambiguous_staff_login`, `unmapped_period`, `ambiguous_period`, `period_not_in_snapshot`, `publication_not_found`, `notice_not_carried`, `notice_mismatch` | Listed in the run receipt and retried by the next run once an operator fixes the cause. |
 
-`notice_mismatch` means the cutoff AIRE acknowledged matches no native notice for that pay period. `native_change_exists` means Payroll already has its own cutoff change for the pay period, so a later AIRE change is not merged in.
+`notice_mismatch` means the cutoff of the publication AIRE acknowledged does not match the native notice it maps to. `native_change_exists` means Payroll already has its own cutoff change for the pay period, so a later AIRE change is not merged in.
 
 ## Reruns
 
@@ -57,10 +67,10 @@ A source record is carried once. The ledger is keyed by `(company, record type, 
 
 - rerunning the same snapshot changes nothing and reports every settled record as `unchanged`;
 - a refreshed snapshot carries only its new records;
-- a native change or acknowledgment made after migration is never overwritten: AIRE changes are carried only while every cutoff change for the pay period was itself carried, and an acknowledgment is a unique row that already exists or does not;
+- a native change or acknowledgment made after migration is never overwritten: AIRE changes are carried only while every cutoff change for the pay period was itself carried (checked under the pay period's cutoff row lock, created first when it does not exist yet, so a change an operator makes at the same moment is seen), and an acknowledgment is a unique row that already exists or does not;
 - a record whose bytes changed after it was carried is reported as a `conflict` (`source_changed`); the first result stands.
 
-The database enforces this: a carried or skipped ledger row, and every run receipt, cannot be updated or deleted.
+The database enforces this: a carried or skipped ledger row, and every run receipt, cannot be updated or deleted. Any update of a settled ledger row is refused, not only a change to its outcome.
 
 ## Admin API
 
@@ -72,12 +82,12 @@ Firm admins only (`manage_external_workforce_history`). Time supervisors, manage
 | POST | `/snapshots/:id/cutoff_carry` | Carry. Needs a `verified` snapshot. Writes one run receipt and one audit log entry |
 | GET | `/cutoff_carry` | Recent runs, ledger totals and what is still unresolved |
 
-A run reports `counts` (`carried_events`, `carried_acknowledgements`, `acknowledgements_already_native`, `unchanged`, `skipped`, `unresolved`, `conflicts`, `unmapped_actors`), the `input_sha256` of the source records it read, and a `manifest` listing each unresolved, skipped and conflicting record (first 200 of each).
+A preview reports `run_id: null` (it writes no receipt). A run reports `counts` (`carried_events`, `carried_acknowledgements`, `acknowledgements_already_native`, `unchanged`, `skipped`, `unresolved`, `conflicts`, `unmapped_actors`), the `input_sha256` of the source records it read, and a `manifest` listing each unresolved, skipped and conflicting record (first 200 of each).
 
 The audit log action is `external_workforce_history#cutoff_carry_executed`, with the snapshot ID and key, the bundle checksum, the input checksum and the counts.
 
 ## Tables
 
-`external_workforce_cutoff_carry_runs` (append-only receipt) and `external_workforce_cutoff_carry_records` (ledger) both carry `company_id`, composite tenant foreign keys and company RLS. `timekeeping_cutoff_events` gains `external_carry_record_id` and `external_actor_label`, and `actor_user_id` becomes nullable under a check that a native change still needs a user.
+`external_workforce_cutoff_carry_runs` (append-only receipt) and `external_workforce_cutoff_carry_records` (ledger) both carry `company_id`, composite tenant foreign keys (including the ledger's `(pay_period_id, company_id)` to `pay_periods`) and company RLS. `timekeeping_cutoff_events` gains `external_carry_record_id` and `external_actor_label`, and `actor_user_id` becomes nullable under a check that a native change still needs a user.
 
 Rolling the migration back is refused once any run or ledger row exists. Roll back application code instead.

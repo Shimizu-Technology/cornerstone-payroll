@@ -6,28 +6,61 @@
 # open pay period AIRE knows by its dates, a manager
 # and a kiosk worker, and AIRE users matched to them.
 module ExternalWorkforceCutoffCarryHelpers
+  POLICY_CUTOFF = "2026-12-17T17:00:00+10:00"
+
+  def aire_policy_cutoff
+    POLICY_CUTOFF
+  end
+
   def aire_calendar_period(id, start_date: "2026-12-01", end_date: "2026-12-15", pay_date: "2026-12-20")
     { "id" => id, "start_date" => start_date, "end_date" => end_date, "pay_date" => pay_date,
       "created_at" => "2026-11-20T08:00:00.000Z" }
   end
 
+  # A deterministic UUID, so a publication or override can be named by a number.
+  def aire_uuid(seed)
+    hex = Digest::SHA256.hexdigest(seed.to_s)
+    "#{hex[0, 8]}-#{hex[8, 4]}-4#{hex[13, 3]}-a#{hex[17, 3]}-#{hex[20, 12]}"
+  end
+
+  def aire_publication_id(revision_id)
+    aire_uuid("publication:#{revision_id}")
+  end
+
+  # The cutoff_override object AIRE stamps on an override publication
+  # (aire_cutoff_override_publication.json). A republish of the same override
+  # carries the same override_id.
   def aire_override(action:, previous:, set_at:, reason: "Holiday week", name: "Chels", system: "cornerstone_payroll",
-                    role: "org_admin")
-    { "action" => action, "reason" => reason, "set_at" => set_at,
+                    role: "org_admin", override_id: aire_uuid("override:#{set_at}"))
+    { "override_id" => override_id, "action" => action, "reason" => reason, "set_at" => set_at,
       "set_by" => { "name" => name, "system" => system, "role" => role }, "previous_cutoff_at" => previous }
   end
 
-  def aire_calendar_revision(id, period_id:, version:, cutoff_at:, policy_cutoff_at: "2026-12-17T17:00:00+10:00",
-                             override: nil, actor_user_id: nil)
-    { "id" => id, "payroll_calendar_period_id" => period_id, "schedule_version" => version,
-      "cutoff_source" => override && override["action"] != "reset" ? "override" : "policy",
-      "cutoff_at" => cutoff_at, "policy_cutoff_at" => policy_cutoff_at, "cutoff_override" => override,
-      "actor_user_id" => actor_user_id, "created_at" => override&.fetch("set_at") || "2026-11-20T08:00:00.000Z" }
+  # One payroll_calendar_period_revisions row. The publication's own columns
+  # (period, schedule version, publication id, published_at) sit on the row;
+  # its body, including the cutoff fields, sits in the jsonb payload column.
+  def aire_calendar_revision(id, period_id:, version:, cutoff_at:, policy_cutoff_at: POLICY_CUTOFF, override: nil, published_at: nil)
+    publication_id = aire_publication_id(id)
+    published_at ||= override ? override["set_at"] : "2026-11-20T08:00:00.000Z"
+    body = {
+      "schema_version" => "2.0", "start_date" => "2026-12-01", "end_date" => "2026-12-15", "pay_date" => "2026-12-20",
+      "cutoff_at" => cutoff_at, "time_zone" => "Pacific/Guam", "cutoff_source" => override ? "override" : "policy",
+      "lock_mode" => "scheduled", "cutoff_rule" => "before_pay_date", "cutoff_days" => 3,
+      "schedule_version" => version, "publication_id" => publication_id
+    }
+    body = body.merge("policy_cutoff_at" => policy_cutoff_at, "cutoff_override" => override) if override
+    { "id" => id, "payroll_calendar_period_id" => period_id, "schedule_version" => version, "publication_id" => publication_id,
+      "request_checksum" => Digest::SHA256.hexdigest("revision:#{id}"), "payload" => body, "published_at" => published_at,
+      "created_at" => published_at, "updated_at" => published_at }
   end
 
-  def aire_cutoff_ack(id, period_id:, user_id:, surface:, stage:, cutoff_at:, acknowledged_at:)
-    { "id" => id, "payroll_calendar_period_id" => period_id, "user_id" => user_id, "surface" => surface, "stage" => stage,
-      "cutoff_at" => cutoff_at, "acknowledged_at" => acknowledged_at, "created_at" => acknowledged_at }
+  # One payroll_cutoff_acknowledgements row: who acknowledged which
+  # publication at which stage. There is no surface and no cutoff time; the
+  # row's created_at is when it was acknowledged. publication names the
+  # revision (by id) that was acknowledged.
+  def aire_cutoff_ack(id, period_id:, user_id:, publication:, stage:, created_at:, publication_version: 1)
+    { "id" => id, "user_id" => user_id, "payroll_calendar_period_id" => period_id, "publication_id" => aire_publication_id(publication),
+      "publication_version" => publication_version, "stage" => stage, "created_at" => created_at, "updated_at" => created_at }
   end
 
   # Writes a bundle, imports it and verifies it. Returns the snapshot id.
@@ -123,35 +156,35 @@ RSpec.shared_context "cutoff carry fixture" do
   # The cutoff history AIRE had for the pay period: a change to 8 PM on Dec 10
   # (made by Chels in Payroll), a second change to 9 PM on Dec 12 (made by an
   # AIRE owner with no Payroll user), and the acknowledgments recorded against
-  # them.
-  def aire_cutoff_records(extra: [])
+  # them. AIRE user 12 is a manager; with dual_role they also clock in.
+  def aire_cutoff_records(extra: [], dual_role: false)
     [
       bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz")),
-      bundle_record("worker", aire_worker(12, first_name: "Marge", last_name: "Manager")),
+      bundle_record("worker", aire_worker(12, first_name: "Marge", last_name: "Manager", role: "manager", kiosk: dual_role)),
       bundle_record("worker", aire_worker(13, first_name: "Ben", last_name: "Santos")),
       bundle_record("payroll_calendar_period", aire_calendar_period(301)),
       bundle_record("payroll_calendar_period_revision", aire_calendar_revision(401, period_id: 301, version: 2,
         cutoff_at: "2026-12-17T20:00:00+10:00",
-        override: aire_override(action: "change", previous: "2026-12-17T17:00:00+10:00", set_at: "2026-12-10T09:00:00+10:00"))),
+        override: aire_override(action: "change", previous: aire_policy_cutoff, set_at: "2026-12-10T09:00:00+10:00"))),
       bundle_record("payroll_calendar_period_revision", aire_calendar_revision(402, period_id: 301, version: 3,
         cutoff_at: "2026-12-17T21:00:00+10:00",
         override: aire_override(action: "change", previous: "2026-12-17T20:00:00+10:00", set_at: "2026-12-12T15:30:00+10:00",
           reason: "Payroll cutoff moved for staffing", name: "Ben Santos", system: "aire_services", role: "owner"))),
       bundle_record("payroll_calendar_period_revision", aire_calendar_revision(403, period_id: 301, version: 1,
-        cutoff_at: "2026-12-17T17:00:00+10:00")),
-      # Manager and kiosk worker acknowledged the notice in effect (9 PM, 24h).
-      bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(501, period_id: 301, user_id: 12, surface: "manager",
-        stage: "24h", cutoff_at: "2026-12-17T21:00:00+10:00", acknowledged_at: "2026-12-16T22:00:00+10:00")),
-      bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(502, period_id: 301, user_id: 11, surface: "kiosk",
-        stage: "24h", cutoff_at: "2026-12-17T21:00:00+10:00", acknowledged_at: "2026-12-16T23:15:00+10:00")),
-      # The same worker acknowledged the earlier 8 PM notice on Dec 11.
-      bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(503, period_id: 301, user_id: 11, surface: "kiosk",
-        stage: "24h", cutoff_at: "2026-12-17T20:00:00+10:00", acknowledged_at: "2026-12-11T08:00:00+10:00")),
-      # A worker with no Payroll employee, and a cutoff that was never a notice.
-      bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(504, period_id: 301, user_id: 13, surface: "kiosk",
-        stage: "24h", cutoff_at: "2026-12-17T21:00:00+10:00", acknowledged_at: "2026-12-16T23:30:00+10:00")),
-      bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(505, period_id: 301, user_id: 11, surface: "kiosk",
-        stage: "24h", cutoff_at: "2026-12-17T05:00:00+10:00", acknowledged_at: "2026-12-16T23:45:00+10:00"))
+        cutoff_at: aire_policy_cutoff)),
+      # The manager and the kiosk worker acknowledged the publication in effect (9 PM, 24h).
+      bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(501, period_id: 301, user_id: 12, publication: 402,
+        stage: "24h", created_at: "2026-12-16T22:00:00+10:00")),
+      bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(502, period_id: 301, user_id: 11, publication: 402,
+        stage: "24h", created_at: "2026-12-16T23:15:00+10:00")),
+      # The same worker acknowledged the earlier 8 PM publication on Dec 11.
+      bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(503, period_id: 301, user_id: 11, publication: 401,
+        stage: "24h", created_at: "2026-12-11T08:00:00+10:00")),
+      # A worker with no Payroll employee, and a publication that is not in the snapshot.
+      bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(504, period_id: 301, user_id: 13, publication: 402,
+        stage: "24h", created_at: "2026-12-16T23:30:00+10:00")),
+      bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(505, period_id: 301, user_id: 11, publication: 999,
+        stage: "24h", created_at: "2026-12-16T23:45:00+10:00"))
     ] + extra
   end
 end

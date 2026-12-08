@@ -61,12 +61,9 @@ module ExternalWorkforceCutoffCarryGuards
             USING ERRCODE = 'check_violation';
         END IF;
 
-        IF OLD.disposition <> 'unresolved' AND
-           (NEW.disposition, NEW.reason_code, NEW.reason_detail, NEW.pay_period_id, NEW.native_type, NEW.native_id,
-            NEW.notice_version, NEW.notice_digest)
-           IS DISTINCT FROM
-           (OLD.disposition, OLD.reason_code, OLD.reason_detail, OLD.pay_period_id, OLD.native_type, OLD.native_id,
-            OLD.notice_version, OLD.notice_digest) THEN
+        -- A carried or skipped record is final: nothing about it updates, not
+        -- even its attempt count or the run that last saw it.
+        IF OLD.disposition <> 'unresolved' THEN
           RAISE EXCEPTION 'A carried or skipped cutoff carry record cannot change'
             USING ERRCODE = 'check_violation';
         END IF;

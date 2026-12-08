@@ -39,6 +39,13 @@ RSpec.describe CreateExternalWorkforceCutoffCarry do
         expect(connection.check_constraints(:timekeeping_cutoff_events).map(&:name)).to include("tk_cutoff_events_actor_check")
         ledger_index = connection.indexes(:external_workforce_cutoff_carry_records).find { |index| index.name == "idx_ext_cutoff_carry_records_source" }
         expect(ledger_index).to have_attributes(unique: true, columns: %w[company_id source_system record_type source_id])
+        # A ledger row can only name a pay period of its own company.
+        tenant_key = connection.foreign_keys(:external_workforce_cutoff_carry_records).find { |key| key.name == "fk_ext_cutoff_carry_records_pay_period" }
+        expect(tenant_key).to have_attributes(to_table: "pay_periods", column: %w[pay_period_id company_id], primary_key: %w[id company_id],
+          on_delete: :restrict)
+        expect(connection.foreign_keys(:external_workforce_cutoff_carry_records).map(&:column)).not_to include("pay_period_id")
+        period_index = connection.indexes(:external_workforce_cutoff_carry_records).find { |index| index.name == "idx_ext_cutoff_carry_records_period" }
+        expect(period_index).to have_attributes(columns: %w[pay_period_id company_id], where: "(pay_period_id IS NOT NULL)")
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         status = RlsDatabase.table_status(connection).index_by { |row| row.fetch("table") }
         tables.each { |table| expect(status.fetch(table)).to include("policy" => true, "enabled" => enforced, "forced" => enforced) }
@@ -83,6 +90,10 @@ RSpec.describe CreateExternalWorkforceCutoffCarry do
   end
 
   it "keeps runs append-only and carried records immutable at the database" do
+    other = aire_demo_company(name: "Other Carry Co", organization: organization)
+    other_period = TenantScope.as_system(reason: "Fixture") do
+      create(:pay_period, company: other, start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 15), pay_date: Date.new(2026, 12, 20))
+    end
     snapshot_id = import_verified_snapshot!(aire_cutoff_records, key: "aire-cutoff-guards", company: company, actor: org_admin)
     match_workers!
     carry(snapshot_id)
@@ -99,10 +110,20 @@ RSpec.describe CreateExternalWorkforceCutoffCarry do
         .to raise_error(ActiveRecord::StatementInvalid, /cannot change/)
       expect { ApplicationRecord.transaction(requires_new: true) { ExternalWorkforceCutoffCarryRecord.where(id: carried.id).update_all(payload_sha256: "1" * 64) } }
         .to raise_error(ActiveRecord::StatementInvalid, /immutable/)
+      # Any update of a carried or skipped record is refused, even one that only touches its bookkeeping.
+      skipped = ExternalWorkforceCutoffCarryRecord.find_by!(source_id: "403")
+      [ [ carried, { attempts: 9 } ], [ carried, { last_run_id: carried.first_run_id } ], [ skipped, { reason_detail: "again" } ],
+        [ skipped, { attempts: 9 } ] ].each do |row, changes|
+        expect { ApplicationRecord.transaction(requires_new: true) { ExternalWorkforceCutoffCarryRecord.where(id: row.id).update_all(changes) } }
+          .to raise_error(ActiveRecord::StatementInvalid, /cannot change/)
+      end
       # An unresolved record may still resolve; nothing else about its source changes.
       pending = ExternalWorkforceCutoffCarryRecord.find_by!(source_id: "504")
       expect(pending).to be_unresolved
       expect(ExternalWorkforceCutoffCarryRecord.where(id: pending.id).update_all(attempts: 5)).to eq(1)
+      # And it can only ever name a pay period of its own company.
+      expect { ApplicationRecord.transaction(requires_new: true) { ExternalWorkforceCutoffCarryRecord.where(id: pending.id).update_all(pay_period_id: other_period.id) } }
+        .to raise_error(ActiveRecord::InvalidForeignKey, /fk_ext_cutoff_carry_records_pay_period/)
       # A carried event cannot be removed from under its ledger row.
       expect { ApplicationRecord.transaction(requires_new: true) { ExternalWorkforceCutoffCarryRecord.where(id: carried.id).delete_all } }
         .to raise_error(ActiveRecord::StatementInvalid)

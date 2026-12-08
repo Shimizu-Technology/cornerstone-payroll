@@ -2887,7 +2887,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_080000) do
     t.index ["id", "company_id"], name: "idx_ext_cutoff_carry_records_identity", unique: true
     t.index ["last_run_id", "company_id"], name: "idx_ext_cutoff_carry_records_last_run"
     t.index ["native_type", "native_id"], name: "idx_ext_cutoff_carry_records_native", where: "(native_id IS NOT NULL)"
-    t.index ["pay_period_id"], name: "idx_ext_cutoff_carry_records_period", where: "(pay_period_id IS NOT NULL)"
+    t.index ["pay_period_id", "company_id"], name: "idx_ext_cutoff_carry_records_period", where: "(pay_period_id IS NOT NULL)"
     t.index ["snapshot_id", "company_id", "source_system"], name: "idx_ext_cutoff_carry_records_snapshot"
     t.index ["snapshot_record_id", "company_id"], name: "idx_ext_cutoff_carry_records_snapshot_record"
     t.check_constraint "(disposition::text = 'carried'::text) = (native_type IS NOT NULL AND native_id IS NOT NULL) AND (native_type IS NULL OR (native_type::text = ANY (ARRAY['TimekeepingCutoffEvent'::character varying, 'TimekeepingCutoffAcknowledgement'::character varying]::text[])))", name: "ext_cutoff_carry_records_native_check"
@@ -8419,7 +8419,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_080000) do
   add_foreign_key "external_workforce_cutoff_carry_records", "external_workforce_cutoff_carry_runs", column: ["last_run_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_cutoff_carry_records_last_run", on_delete: :restrict, deferrable: :deferred
   add_foreign_key "external_workforce_cutoff_carry_records", "external_workforce_snapshot_records", column: ["snapshot_record_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_cutoff_carry_records_snapshot_record", on_delete: :restrict
   add_foreign_key "external_workforce_cutoff_carry_records", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_cutoff_carry_records_snapshot", on_delete: :restrict
-  add_foreign_key "external_workforce_cutoff_carry_records", "pay_periods", on_delete: :restrict
+  add_foreign_key "external_workforce_cutoff_carry_records", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_cutoff_carry_records_pay_period", on_delete: :restrict
   add_foreign_key "external_workforce_cutoff_carry_runs", "companies", on_delete: :restrict
   add_foreign_key "external_workforce_cutoff_carry_runs", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_cutoff_carry_runs_snapshot", on_delete: :restrict
   add_foreign_key "external_workforce_cutoff_carry_runs", "users", column: "actor_user_id", on_delete: :restrict

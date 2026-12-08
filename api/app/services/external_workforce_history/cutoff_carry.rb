@@ -7,39 +7,55 @@ module ExternalWorkforceHistory
   # AIRE, never sends a notice or reminder, and never changes a pay period.
   #
   # What is carried, per pay period AIRE and Payroll share (the one regular run
-  # with the same start, end and pay dates):
-  # - every cutoff change (lock now, change, reset) becomes one append-only
-  #   TimekeepingCutoffEvent with AIRE's values, reason, actor and original
-  #   time, and the pay period's cutoff row takes the resulting cutoff and
-  #   notice version;
-  # - every manager and worker acknowledgment becomes one acknowledgment on the
-  #   native notice (pay period, notice version, cutoff time) and stage it
-  #   matches. Because a native acknowledgment is exactly that tuple, a manager
-  #   or kiosk worker who acknowledged the notice AIRE had in effect still has
-  #   acknowledged it, and a later change of notice or stage asks again.
+  # with the same start, end and pay dates). AIRE publications are walked in
+  # schedule version order, tracking the override each one carries:
+  # - a publication that brings a new override (lock now or change) becomes one
+  #   append-only TimekeepingCutoffEvent with AIRE's values, reason, actor and
+  #   original time, and the pay period's cutoff row takes the resulting cutoff
+  #   and notice version;
+  # - a policy publication while a carried override is active is AIRE's reset:
+  #   one "reset" event, and the cutoff row returns to the policy cutoff;
+  # - a publication that repeats the active override (or a policy publication
+  #   with nothing to reset) changes no cutoff. It is skipped, but still maps to
+  #   the notice in effect so an acknowledgment of it is carried accurately;
+  # - every acknowledgment names the publication it acknowledged. It becomes
+  #   one acknowledgment on the native notice that publication maps to (pay
+  #   period, notice version, cutoff time) and AIRE's stage. AIRE records no
+  #   surface, so the audience comes from the AIRE user: owners, admins and
+  #   managers acknowledge as managers (a Payroll user), employees at the kiosk
+  #   (an employee), and a manager who also clocks in acknowledged on both, so
+  #   one AIRE row carries to both.
   #
   # Nothing is guessed. An acknowledgment from someone without a matched
   # identity mapping (or, for a manager, without a verified Payroll sign-in),
-  # a record for a pay period Payroll cannot match, or a notice that does not
-  # match a native notice is recorded as unresolved in the run receipt and
-  # retried by the next run. A change AIRE made after Payroll already has its
-  # own change for that pay period is skipped, never merged: a rerun can never
-  # overwrite a native change or acknowledgment.
+  # a record for a pay period Payroll cannot match, or a publication whose
+  # cutoff does not match its native notice is recorded as unresolved in the run
+  # receipt and retried by the next run. A change AIRE made after Payroll
+  # already has its own change for that pay period is skipped, never merged: a
+  # rerun can never overwrite a native change or acknowledgment.
   #
   # A source record is carried once. The ledger (one row per source record)
   # makes reruns, including reruns from a refreshed snapshot, no-ops for what
   # is already settled.
   class CutoffCarry
-    RECORD_TYPES = %w[payroll_calendar_period payroll_calendar_period_revision payroll_cutoff_acknowledgement].freeze
+    RECORD_TYPES = %w[worker payroll_calendar_period payroll_calendar_period_revision payroll_cutoff_acknowledgement].freeze
+    WORKER = "worker"
     REVISION = "payroll_calendar_period_revision"
     ACKNOWLEDGEMENT = "payroll_cutoff_acknowledgement"
+    STAFF_ROLES = %w[owner admin manager].freeze
+    RESET_ACTOR_LABEL = "AIRE calendar (no actor recorded)"
     MANIFEST_ITEM_LIMIT = 200
     REASON_LIMIT = TimekeepingCutoffEvent::REASON_MAX
     LABEL_LIMIT = 200
     SOURCE_SYSTEM = "aire"
 
     Resolution = Data.define(:user, :employee, :code, :detail)
-    Notice = Data.define(:version, :cutoff_at, :effective_from)
+    Notice = Data.define(:version, :cutoff_at)
+    # What the walk learned about one AIRE publication: the native notice it
+    # maps to (nil when that notice was not carried) and the cutoff AIRE had.
+    Publication = Data.define(:source_id, :schedule_version, :notice_version, :cutoff_at)
+    # Where the walk of one pay period's publications stands.
+    WalkState = Struct.new(:override_id, :cutoff_at, :notice_version)
 
     def initialize(company:, snapshot_id:, authorize:, now: Time.current)
       @company = company
@@ -83,7 +99,9 @@ module ExternalWorkforceHistory
           result = carry!
           raise ActiveRecord::Rollback unless execute
         end
-        result.merge(dry_run: !execute)
+        result = result.merge(dry_run: !execute)
+        # A preview writes no run receipt, so there is no run to point at.
+        execute ? result : result.merge(run_id: nil)
       end
     end
 
@@ -118,12 +136,13 @@ module ExternalWorkforceHistory
     # --- reading the snapshot ------------------------------------------------
 
     def load_source!
+      @workers_by_source = {}
       @periods_by_source = {}
       @revisions_by_period = Hash.new { |hash, key| hash[key] = [] }
       @acks_by_period = Hash.new { |hash, key| hash[key] = [] }
       @input_lines = []
       ExternalWorkforceSnapshotRecord.where(company_id: @company.id, snapshot_id: @snapshot.id, record_type: RECORD_TYPES)
-        .order(:record_type, :source_id).find_each do |record|
+        .find_each do |record|
           unless record.checksum_verified?
             raise Error.new("record_checksum_mismatch", "#{record.record_type} #{record.source_id} no longer matches its stored checksum.",
               status: :conflict, details: { record_type: record.record_type, source_id: record.source_id })
@@ -132,9 +151,10 @@ module ExternalWorkforceHistory
           @input_lines << "#{record.record_type}\t#{record.source_id}\t#{record.payload_sha256}\n"
           payload = record.payload
           case record.record_type
+          when WORKER then @workers_by_source[record.source_id] = payload
           when "payroll_calendar_period" then @periods_by_source[record.source_id] = payload
-          when REVISION then @revisions_by_period[payload["payroll_calendar_period_id"].to_s] << [ record, payload ]
-          when ACKNOWLEDGEMENT then @acks_by_period[payload["payroll_calendar_period_id"].to_s] << [ record, payload ]
+          when REVISION then @revisions_by_period[payload["payroll_calendar_period_id"].to_s.strip] << [ record, payload ]
+          when ACKNOWLEDGEMENT then @acks_by_period[payload["payroll_calendar_period_id"].to_s.strip] << [ record, payload ]
           end
         end
     end
@@ -181,9 +201,9 @@ module ExternalWorkforceHistory
       @row = TimekeepingCutoff.where(company_id: @company.id, pay_period_id: pay_period.id).lock.first
       @events = @row ? @row.events.order(:notice_version).to_a : []
       @period_touched = false
-      parsed_revisions(revisions).each { |record, revision| carry_revision!(record, revision, pay_period) }
+      walk_revisions!(revisions, pay_period)
       acks.sort_by { |record, _payload| [ record.source_id.to_i, record.source_id ] }
-        .each { |record, payload| carry_acknowledgement!(record, payload, pay_period) }
+        .each { |record, payload| carry_acknowledgement!(record, payload, pay_period, period_source_id) }
       note_period!(pay_period) if @period_touched
     end
 
@@ -206,54 +226,119 @@ module ExternalWorkforceHistory
       [ "ambiguous_period", "More than one Payroll pay period matches AIRE period #{detail}." ]
     end
 
-    def parsed_revisions(revisions)
-      parsed = revisions.filter_map do |record, payload|
-        next if settled?(record, ledger_for(record))
-
-        [ record, Source.revision(record.source_id, payload) ]
-      rescue Source::Invalid => error
-        skipped!(record, error.code, error.message)
-        nil
-      end
-      parsed.sort_by { |record, revision| [ revision.schedule_version, record.source_id.to_i, record.source_id ] }
-    end
-
     # --- cutoff changes ----------------------------------------------------------
 
-    def carry_revision!(record, revision, pay_period)
-      existing = ledger_for(record)
-      change = revision.change
-      return skipped!(record, "not_a_cutoff_change", "This calendar revision did not change the cutoff.", existing: existing) unless change
+    # Walks the period's publications in schedule version order, tracking the
+    # override in effect. Every publication, carried or not, is remembered with
+    # the native notice it maps to so an acknowledgment of it can be placed.
+    def walk_revisions!(revisions, pay_period)
+      @publications = {}
+      state = WalkState.new(nil, nil, 0)
+      entries = revisions.filter_map do |record, payload|
+        [ record, Source.revision(record.source_id, payload) ]
+      rescue Source::Invalid => error
+        existing = ledger_for(record)
+        skipped!(record, error.code, error.message, existing: existing) unless settled?(record, existing)
+        nil
+      end
+      entries.sort_by { |record, revision| [ revision.schedule_version, record.source_id.to_i, record.source_id ] }
+        .each { |record, revision| walk_revision!(record, revision, pay_period, state) }
+      @walk_end = state
+    end
 
+    def walk_revision!(record, revision, pay_period, state)
+      existing = ledger_for(record)
+      settled = settled?(record, existing)
+      kind = revision_kind(revision, state)
+      if %i[change reset].include?(kind)
+        state.notice_version = if settled
+          existing.carried? ? existing.notice_version : nil
+        else
+          carry_revision!(record, revision, kind, pay_period, state, existing)
+        end
+        state.override_id = kind == :change ? revision.override.override_id : nil
+        state.cutoff_at = kind == :change ? revision.cutoff_at : nil
+      elsif !settled
+        skipped!(record, "not_a_cutoff_change", "This calendar revision did not change the cutoff.",
+          pay_period: pay_period, existing: existing, version: state.notice_version)
+      end
+      @publications[revision.publication_id] = Publication.new(
+        source_id: record.source_id, schedule_version: revision.schedule_version, notice_version: state.notice_version,
+        cutoff_at: revision.cutoff_at
+      )
+    end
+
+    # A publication brings a new override (change), drops the active one back
+    # to the pay schedule's cutoff (reset), or changes nothing about the cutoff:
+    # a calendar republish repeating the same override_id, or a policy
+    # publication with no override to reset.
+    def revision_kind(revision, state)
+      if revision.override
+        revision.override.override_id == state.override_id ? :republish : :change
+      else
+        state.override_id ? :reset : :policy
+      end
+    end
+
+    # Returns the native notice version the publication became, or nil when it
+    # was not carried.
+    def carry_revision!(record, revision, kind, pay_period, state, existing)
+      row = lock_cutoff_row!(pay_period)
       if native_change_exists?
-        return skipped!(record, "native_change_exists",
+        skipped!(record, "native_change_exists",
           "Payroll already has its own cutoff change for this pay period, so this AIRE change was not carried.",
           pay_period: pay_period, existing: existing)
+        return nil
       end
 
       ledger = ensure_ledger!(record, existing)
-      row = @row ||= TimekeepingCutoff.create_or_find_by!(company_id: @company.id, pay_period_id: pay_period.id)
-      row.lock!
       version = row.notice_version + 1
-      reset = change.action == "reset"
-      row.update!(cutoff_source: reset ? "policy" : "override", override_cutoff_at: reset ? nil : change.cutoff_at, notice_version: version)
+      reset = kind == :reset
+      row.update!(cutoff_source: reset ? "policy" : "override", override_cutoff_at: reset ? nil : revision.cutoff_at, notice_version: version)
 
-      actor = event_actor(change)
-      reason = change.reason.truncate(REASON_LIMIT, omission: "…")
+      values = reset ? reset_values(revision, state) : change_values(revision, state)
+      reason = values[:reason].truncate(REASON_LIMIT, omission: "…")
       event = TimekeepingCutoffEvent.create!(
-        company_id: @company.id, timekeeping_cutoff: row, pay_period: pay_period,
-        actor_user_id: actor[:user]&.id, external_actor_label: actor[:label], external_carry_record_id: ledger.id,
-        action: change.action, previous_cutoff_at: change.previous_cutoff_at, cutoff_at: change.cutoff_at,
-        policy_cutoff_at: change.policy_cutoff_at, reason: reason, request_id: request_id_for(record), notice_version: version,
-        created_at: change.set_at
+        company_id: @company.id, timekeeping_cutoff: row, pay_period: pay_period, actor_user_id: nil,
+        external_actor_label: values[:label], external_carry_record_id: ledger.id, action: values[:action],
+        previous_cutoff_at: values[:previous_cutoff_at], cutoff_at: revision.cutoff_at, policy_cutoff_at: values[:policy_cutoff_at],
+        reason: reason, request_id: request_id_for(record), notice_version: version, created_at: values[:created_at]
       )
       @events << event
-      notice_id = [ pay_period.id, version, change.cutoff_at.to_i ].join(".")
+      notice_id = [ pay_period.id, version, (native_notice_cutoff(pay_period, version) || revision.cutoff_at).to_i ].join(".")
       detail = +"notice_id=#{notice_id}"
-      detail << " reason_truncated" if reason != change.reason
+      detail << " reason_truncated" if reason != values[:reason]
       carried!(ledger, event, "carried", detail: detail, pay_period: pay_period, version: version, digest: digest(notice_id))
       @counts["carried_events"] += 1
       @period_touched = true
+      version
+    end
+
+    def change_values(revision, state)
+      override = revision.override
+      { action: override.action, reason: override.reason, label: override_label(override), created_at: override.set_at,
+        previous_cutoff_at: override.previous_cutoff_at || state.cutoff_at || revision.policy_cutoff_at,
+        policy_cutoff_at: revision.policy_cutoff_at }
+    end
+
+    # AIRE shows a reset as a policy publication: no override, no actor. The
+    # event says so, and records the cutoff the override had been holding.
+    def reset_values(revision, state)
+      { action: "reset", label: RESET_ACTOR_LABEL, created_at: revision.published_at,
+        reason: "Cutoff reset to the pay schedule's policy cutoff (AIRE schedule version #{revision.schedule_version}).",
+        previous_cutoff_at: state.cutoff_at || revision.cutoff_at, policy_cutoff_at: revision.cutoff_at }
+    end
+
+    # The cutoff row Payroll holds for the pay period, created and locked
+    # before anything is decided about it, so a native change made at the same
+    # time is seen (or waited for) rather than missed.
+    def lock_cutoff_row!(pay_period)
+      return @row if @row
+
+      row = TimekeepingCutoff.create_or_find_by!(company_id: @company.id, pay_period_id: pay_period.id)
+      row.lock!
+      @events = row.events.order(:notice_version).to_a
+      @row = row
     end
 
     # AIRE changes are carried only while Payroll has none of its own for the
@@ -262,14 +347,11 @@ module ExternalWorkforceHistory
       @events.any? { |event| !event.carried? } || (@row && @row.notice_version != @events.size)
     end
 
-    # The Payroll user behind a change, or AIRE's own label for who made it.
-    def event_actor(change)
-      user = change.actor_source_id && staff_user_for(change.actor_source_id).user
-      return { user: user, label: nil } if user
-
-      origin = change.actor_system == "cornerstone_payroll" ? "Payroll" : "AIRE"
-      label = "#{change.actor_name || 'Actor not recorded'} (#{[ change.actor_role, origin ].compact.join(', ')})"
-      { user: nil, label: label.truncate(LABEL_LIMIT) }
+    # AIRE's own label for who set an override: AIRE records a name, a role and
+    # the system that set it, never a Payroll user.
+    def override_label(override)
+      origin = override.actor_system == "cornerstone_payroll" ? "Payroll" : "AIRE"
+      "#{override.actor_name || 'Actor not recorded'} (#{[ override.actor_role, origin ].compact.join(', ')})".truncate(LABEL_LIMIT)
     end
 
     # A deterministic request id, so a carried change is its own replay key and
@@ -279,9 +361,19 @@ module ExternalWorkforceHistory
       "#{hex[0, 8]}-#{hex[8, 4]}-5#{hex[13, 3]}-a#{hex[17, 3]}-#{hex[20, 12]}"
     end
 
+    # The cutoff a native notice resolves to. Notice 0 and a reset are the pay
+    # schedule's own cutoff; any other notice is its event's cutoff.
+    def native_notice_cutoff(pay_period, version)
+      event = version.zero? ? nil : @events.find { |candidate| candidate.notice_version == version }
+      return if !version.zero? && event.nil?
+      return Timekeeping::Cutoff.policy_cutoff_at(pay_period) if event.nil? || event.action == "reset"
+
+      event.cutoff_at
+    end
+
     # --- acknowledgments ---------------------------------------------------------
 
-    def carry_acknowledgement!(record, payload, pay_period)
+    def carry_acknowledgement!(record, payload, pay_period, period_source_id)
       existing = ledger_for(record)
       return if settled?(record, existing)
 
@@ -291,53 +383,124 @@ module ExternalWorkforceHistory
         return skipped!(record, error.code, error.message, existing: existing)
       end
 
-      resolution = ack.audience == :manager ? staff_user_for(ack.user_source_id) : worker_for(ack.user_source_id)
-      unless resolution.code.nil?
+      audiences = audiences_for(ack.user_source_id)
+      if audiences.is_a?(Resolution)
         @unmapped_actors << ack.user_source_id
-        return unresolved!(record, resolution.code, resolution.detail, pay_period: pay_period, existing: existing)
+        return unresolved!(record, audiences.code, audiences.detail, pay_period: pay_period, existing: existing)
       end
 
-      notice = notice_for(pay_period, ack)
-      unless notice
-        return unresolved!(record, "notice_mismatch",
-          "AIRE acknowledged a cutoff of #{ack.cutoff_at.iso8601} that matches no native notice for this pay period.",
+      resolutions = audiences.index_with { |audience| audience == :manager ? staff_user_for(ack.user_source_id) : worker_for(ack.user_source_id) }
+      usable = resolutions.select { |_audience, resolution| resolution.code.nil? }
+      refused = resolutions.reject { |_audience, resolution| resolution.code.nil? }.values
+      @unmapped_actors << ack.user_source_id if refused.any?
+      if usable.empty?
+        return unresolved!(record, refused.first.code, refused.first.detail, pay_period: pay_period, existing: existing)
+      end
+
+      notice, code, detail = notice_for(pay_period, ack, period_source_id)
+      return unresolved!(record, code, detail, pay_period: pay_period, existing: existing) unless notice
+
+      written = usable.map { |audience, resolution| write_acknowledgement!(audience, resolution, notice, ack, pay_period) }
+      written.each { |_native, created| @counts[created ? "carried_acknowledgements" : "acknowledgements_already_native"] += 1 }
+      @period_touched = true
+      natives = written.map(&:first)
+      notice_id = [ pay_period.id, notice.version, notice.cutoff_at.to_i ].join(".")
+      surfaces = natives.map(&:surface).join(",")
+
+      if refused.any?
+        # One AIRE row can stand for two people's worth of acknowledgments (a
+        # manager who also clocks in). What carried stays carried; the record
+        # stays open until the rest can, and a retry never repeats what exists.
+        return unresolved!(record, refused.first.code, "#{refused.first.detail} Carried so far: #{surfaces}.",
           pay_period: pay_period, existing: existing)
       end
 
-      identity = { company_id: @company.id, pay_period_id: pay_period.id, notice_version: notice.version,
-                   cutoff_at: notice.cutoff_at, stage: ack.stage }
-      identity = identity.merge(resolution.user ? { user_id: resolution.user.id } : { employee_id: resolution.employee.id })
-      notice_id = [ pay_period.id, notice.version, notice.cutoff_at.to_i ].join(".")
       ledger = ensure_ledger!(record, existing)
-      native = TimekeepingCutoffAcknowledgement.find_by(identity)
-      code = "native_exists"
-      unless native
-        surface = resolution.user ? (resolution.user.time_supervisor? ? "supervisor" : "staff") : ack.surface
-        native = TimekeepingCutoffAcknowledgement.create_or_find_by!(identity) do |row|
-          row.surface = surface
-          row.acknowledged_at = ack.acknowledged_at
-        end
-        code = "carried"
-      end
-      carried!(ledger, native, code, detail: "notice_id=#{notice_id} stage=#{ack.stage}", pay_period: pay_period,
+      carried!(ledger, natives.first, written.any? { |_native, created| created } ? "carried" : "native_exists",
+        detail: "notice_id=#{notice_id} stage=#{ack.stage} surfaces=#{surfaces}", pay_period: pay_period,
         version: notice.version, digest: digest("#{notice_id}:#{ack.stage}"))
-      @counts[code == "carried" ? "carried_acknowledgements" : "acknowledgements_already_native"] += 1
-      @period_touched = true
     end
 
-    # The native notice an acknowledgment belongs to: the one in effect when
-    # AIRE recorded it if its cutoff matches, else the only notice with that
-    # cutoff. Notice 0 is the pay schedule's own cutoff.
-    def notice_for(pay_period, ack)
-      notices = [ Notice.new(version: 0, cutoff_at: Timekeeping::Cutoff.policy_cutoff_at(pay_period), effective_from: nil) ]
-      notices += @events.map { |event| Notice.new(version: event.notice_version, cutoff_at: event.cutoff_at, effective_from: event.created_at) }
-      notices = notices.select(&:cutoff_at)
-      same_cutoff = ->(notice) { notice.cutoff_at.to_i == ack.cutoff_at.to_i }
-      in_effect = notices.select { |notice| notice.effective_from.nil? || notice.effective_from <= ack.acknowledged_at }.max_by(&:version)
-      return in_effect if in_effect && same_cutoff.call(in_effect)
+    # Who an AIRE acknowledgment belongs to: AIRE has one acknowledgment row
+    # whichever screen it came from, so the audience follows the AIRE user. An
+    # employee acknowledges at the kiosk. An owner, admin or manager
+    # acknowledges as a manager and, when time tracking is on for them, also at
+    # the kiosk. Returns the audiences, or a Resolution naming why not.
+    def audiences_for(source_id)
+      worker = @workers_by_source[source_id]
+      worker ||= ExternalWorkforceSnapshotRecord.where(company_id: @company.id, id: @mappings[source_id]&.worker_record_id).first&.payload
+      unless worker.is_a?(Hash)
+        return Resolution.new(user: nil, employee: nil, code: "unmapped_actor",
+          detail: "AIRE user #{source_id} has no worker record, so who acknowledged cannot be told.")
+      end
 
-      matches = notices.select(&same_cutoff)
-      matches.one? ? matches.first : nil
+      role = worker["role"].to_s
+      return [ :worker ] if role == "employee"
+      return clocks_in?(worker) ? %i[manager worker] : [ :manager ] if STAFF_ROLES.include?(role)
+
+      Resolution.new(user: nil, employee: nil, code: "unmapped_actor",
+        detail: "AIRE user #{source_id} has role #{role.presence || 'none'}, which is not a manager or an employee.")
+    end
+
+    def clocks_in?(worker)
+      worker["kiosk_enabled"] == true || worker["time_tracking_enabled"] == true
+    end
+
+    # The native acknowledgment for one audience: [row, created]. An identical
+    # one that already exists is left exactly as it is.
+    def write_acknowledgement!(audience, resolution, notice, ack, pay_period)
+      identity = { company_id: @company.id, pay_period_id: pay_period.id, notice_version: notice.version,
+                   cutoff_at: notice.cutoff_at, stage: ack.stage }
+      identity = identity.merge(audience == :manager ? { user_id: resolution.user.id } : { employee_id: resolution.employee.id })
+      surface = audience == :manager ? (resolution.user.time_supervisor? ? "supervisor" : "staff") : "kiosk"
+      created = false
+      native = TimekeepingCutoffAcknowledgement.create_or_find_by!(identity) do |row|
+        created = true
+        row.surface = surface
+        row.acknowledged_at = ack.acknowledged_at
+      end
+      # create_or_find_by! hands back the existing row when it lost the race.
+      [ native, created && native.previously_new_record? ]
+    end
+
+    # The native notice an acknowledgment belongs to: the one the AIRE
+    # publication it names became. [notice, nil, nil] or [nil, code, detail].
+    def notice_for(pay_period, ack, period_source_id)
+      publication = @publications[ack.publication_id] || current_publication(period_source_id, ack)
+      unless publication
+        return [ nil, "publication_not_found",
+                 "AIRE acknowledged publication #{ack.publication_id}, which is not among this snapshot's publications of the period." ]
+      end
+      unless publication.notice_version
+        return [ nil, "notice_not_carried",
+                 "AIRE publication #{ack.publication_id} (schedule version #{publication.schedule_version}) did not become a native notice." ]
+      end
+
+      cutoff = native_notice_cutoff(pay_period, publication.notice_version)
+      unless cutoff && cutoff.to_i == publication.cutoff_at.to_i
+        return [ nil, "notice_mismatch",
+                 "AIRE acknowledged a cutoff of #{publication.cutoff_at.iso8601} that does not match native notice " \
+                 "#{publication.notice_version} (#{cutoff&.iso8601 || 'no cutoff'})." ]
+      end
+
+      [ Notice.new(version: publication.notice_version, cutoff_at: cutoff), nil, nil ]
+    end
+
+    # The period row is AIRE's current publication. It has a revision row too,
+    # so this is only the fallback for one that does not: usable when its
+    # override is the one the walk ended on.
+    def current_publication(period_source_id, ack)
+      payload = @periods_by_source[period_source_id]
+      return unless payload && payload["publication_id"].to_s.downcase == ack.publication_id
+
+      override = payload["cutoff_override"]
+      return unless (override.is_a?(Hash) ? override["override_id"].to_s.downcase : nil) == @walk_end.override_id
+
+      cutoff = Source.time!(payload["cutoff_at"], "cutoff_at")
+      Publication.new(source_id: period_source_id, schedule_version: payload["schedule_version"], notice_version: @walk_end.notice_version,
+        cutoff_at: cutoff)
+    rescue Source::Invalid
+      nil
     end
 
     # --- who ---------------------------------------------------------------------
@@ -434,8 +597,9 @@ module ExternalWorkforceHistory
       settle!(ledger, "carried", code, detail: detail, pay_period: pay_period, native: native, version: version, digest: digest)
     end
 
-    def skipped!(record, code, detail, pay_period: nil, existing: nil)
-      settle!(ensure_ledger!(record, existing || ledger_for(record)), "skipped", code, detail: detail, pay_period: pay_period)
+    def skipped!(record, code, detail, pay_period: nil, existing: nil, version: nil)
+      settle!(ensure_ledger!(record, existing || ledger_for(record)), "skipped", code, detail: detail, pay_period: pay_period,
+        version: version)
       @counts["skipped"] += 1
       note_item!("skipped", record, code, detail)
     end

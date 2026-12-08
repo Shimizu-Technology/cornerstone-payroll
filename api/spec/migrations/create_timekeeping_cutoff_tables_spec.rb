@@ -3,6 +3,7 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261208020000_create_timekeeping_cutoff_tables")
 require Rails.root.join("db/migrate/20261208020100_add_timekeeping_cutoff_controls_module_switch_key")
+require Rails.root.join("db/migrate/20261208080000_create_external_workforce_cutoff_carry")
 
 # p3.06 (#879): the cutoff tables, their tenant policy, and the module switch key.
 RSpec.describe "Timekeeping cutoff migrations" do
@@ -30,12 +31,18 @@ RSpec.describe "Timekeeping cutoff migrations" do
             connection.execute("ALTER TABLE non_employee_checks FORCE ROW LEVEL SECURITY")
           end
 
+          # p3.15 adds columns to timekeeping_cutoff_events and a foreign key
+          # onto it, so it comes off first and goes back on last.
+          carry = CreateExternalWorkforceCutoffCarry.new
           migration = described_class.new
+          migrate(carry, :down)
           migrate(migration, :down)
           expect(tables.none? { |table| connection.table_exists?(table) }).to be(true)
 
           migrate(migration, :up)
+          migrate(carry, :up)
           expect(tables.all? { |table| connection.table_exists?(table) }).to be(true)
+          expect(connection.columns(:timekeeping_cutoff_events).map(&:name)).to include("external_carry_record_id", "external_actor_label")
           expect(DatabaseIntegrity.verify!(connection)).to be(true)
 
           status = RlsDatabase.table_status(connection).index_by { |row| row.fetch("table") }
