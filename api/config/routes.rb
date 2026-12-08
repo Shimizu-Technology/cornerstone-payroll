@@ -1062,6 +1062,13 @@ Rails.application.routes.draw do
           resources :payroll_liabilities, only: [ :index ]
           resources :custom_checklist_items, only: [ :index, :update ], controller: "pay_periods/custom_checklist_items"
           post "fulfillment_steps/initialize", to: "pay_periods/fulfillment_steps#create", as: :initialize_fulfillment_steps
+          resources :fulfillment_steps, only: [ :index, :update ], controller: "pay_periods/fulfillment_steps" do
+            get :linkable_documents, on: :collection
+            member do
+              post :proof, action: :attach_proof
+              get "proof_documents/:document_id", action: :download_proof, as: :proof_document
+            end
+          end
           member do
             get :client_review
             post :record_client_approval
