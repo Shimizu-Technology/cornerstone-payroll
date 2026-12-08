@@ -54,7 +54,10 @@ module LoanSchedules
       calendars[[ schedule.company_id, schedule.id, year ]] ||= begin
         runs = calendars[[ :runs, schedule.company_id, year ]] ||=
           MonthPaydays.recorded_runs(schedule.company_id, Date.new(year - 1, 11, 1)..Date.new(year, 12, 31))
-        PaydayRule.year_calendar(schedule, year, recorded: runs).fetch(:pay_dates).map { |row| Date.iso8601(row.fetch(:pay_on).to_s) }
+        # year_calendar orders rows by period, not pay date, and two runs can
+        # share a pay date.
+        PaydayRule.year_calendar(schedule, year, recorded: runs).fetch(:pay_dates)
+          .map { |row| Date.iso8601(row.fetch(:pay_on).to_s) }.uniq.sort
       end
     end
   end

@@ -224,10 +224,11 @@ module PayrollImport
       LoanSchedules.release_frozen_lines!(pay_period, reason: "A payroll import was applied after approval.")
     end
 
-    # Only for an employee with a scheduled loan, so every-payday imports
-    # keep today's behavior (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8).
+    # Only for an employee with a scheduled loan, or one that had a schedule
+    # (a loan moved back to every payday after preview), so every-payday
+    # imports keep today's behavior (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8).
     def scheduled_loan_change_since_review(employee, row)
-      return unless employee.employee_loans.any? { |loan| LoanSchedules.applies?(loan) }
+      return unless employee.employee_loans.any? { |loan| LoanSchedules.applies?(loan) || loan.schedule_entries.exists? }
 
       LoanReconciliation.change_since_review(employee: employee, pay_period: pay_period, row: row)
     end

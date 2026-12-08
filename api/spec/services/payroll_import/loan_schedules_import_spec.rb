@@ -86,6 +86,24 @@ RSpec.describe "Payroll imports with scheduled loans" do
     expect(nov30.payroll_items.where(employee_id: employee.id)).to exist
   end
 
+  it "requires a new review when the loan moves back to every payday between preview and apply" do
+    commit_run!(calculate_run!(semimonthly("2026-10-31"), [ employee ], named: { employee => { loan => 0 } }), actor)
+    commit_run!(calculate_run!(semimonthly("2026-11-15"), [ employee ]), actor)
+    nov30 = semimonthly("2026-11-30")
+    service = PayrollImport::ImportService.new(nov30, actor: actor)
+    workbook = [ { last_name: "Sample", first_name: "Quinn", loan_deduction: 200, installment_payment: 200,
+      installment_beginning_balance: 1_000 } ]
+    preview = service.preview(excel_records: workbook, pdf_records: [])
+
+    # The carry is waived and the loan goes back to every payday: the
+    # previewed $200 no longer matches.
+    LoanSchedules::Waiver.call(loan: loan.reload, actor: actor, reason: "Synthetic hardship waiver")
+    loan.reload.update!(deduction_schedule: LoanSchedules::EVERY_PAYDAY)
+    result = service.apply!(matched: preview[:matched])
+    expect(result[:errors]).to contain_exactly(include(employee_id: employee.id, error: /Preview the import again before applying/))
+    expect(nov30.payroll_items.where(employee_id: employee.id)).to be_empty
+  end
+
   it "reports a collect-only amount as a mismatch, not a final payment, and keeps the final-payment warning" do
     commit_run!(calculate_run!(semimonthly("2026-10-31"), [ employee ], named: { employee => { loan => 80 } }), actor)
     bonus = regular_run!(company, "2026-11-01", "2026-11-06", "2026-11-06", run_purpose: "bonus", includes_recurring_items: false,

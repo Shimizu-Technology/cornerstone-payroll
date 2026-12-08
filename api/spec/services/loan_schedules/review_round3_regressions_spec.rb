@@ -153,6 +153,29 @@ RSpec.describe "Scheduled loan review regressions, round 3" do
       end
     end
 
+    describe "review round 4: the next scheduled payday orders a month's pay dates by date" do
+      it "counts a later period paid earlier in the month" do
+        employee = sample_employee!(company, "Ash")
+        loan = legacy_scheduled_loan!(employee, actor: actor)
+        nov15 = semimonthly("2026-11-15")
+        regular_run!(company, "2026-11-16", "2026-11-30", "2026-12-20")
+        regular_run!(company, "2026-12-01", "2026-12-15", "2026-12-15")
+
+        # December pays Dec 15, Dec 20 and Dec 31: the second is Dec 20.
+        expect(LoanSchedules::NextPayday.for(loan, after: nov15)).to eq(d("2026-12-20"))
+      end
+
+      it "skips a duplicate pay date when it finds the month's second payday" do
+        employee = sample_employee!(company, "Bay")
+        loan = legacy_scheduled_loan!(employee, actor: actor)
+        nov30 = semimonthly("2026-11-30")
+        regular_run!(company, "2026-12-01", "2026-12-15", "2026-12-15")
+        regular_run!(company, "2026-12-01", "2026-12-15", "2026-12-15")
+
+        expect(LoanSchedules::NextPayday.for(loan, after: nov30)).to eq(d("2026-12-31"))
+      end
+    end
+
     describe "thread 6: a calendar question blocks only runs with a scheduled-loan line waiting on it" do
       it "is informational on a run whose loans all deduct every payday" do
         every = sample_employee!(company, "Oak")
