@@ -25,6 +25,44 @@ class QuickbooksPayrollReportData
 
   attr_reader :pay_period, :company
 
+  # A worksheet amount for a loan linked to a payroll field is withheld as its
+  # own named-loan deduction row, and the calculator skips mirroring the field
+  # entry. The entry still carries the overridden amount, so listing both shows
+  # the repayment twice. True only for that superseded entry: one that is not
+  # itself withheld (no deduction mirrors it) while a separate, non-mirror
+  # deduction row withholds the same loan. Pass the item's mirror resolution
+  # when it is already known; otherwise it is resolved only for an item with a
+  # saved override for this entry's loan.
+  def self.overridden_loan_field_entry?(item, entry, mirrors: nil)
+    loan_id = overridden_field_loan_id(item, entry)
+    return false unless loan_id
+
+    loan_rows = item.payroll_item_deductions.select do |row|
+      row.employee_loan_id == loan_id && !row.employer_contribution? && row.amount.to_d.nonzero?
+    end
+    return false if loan_rows.empty?
+
+    mirrors ||= PayrollComponentMirrors.resolution(item, for_reporting: true)
+    return false if mirrors.value?(entry)
+
+    loan_rows.any? { |row| !mirrors.key?(row.deduction_type_id) }
+  rescue PayrollComponentMirrors::AmbiguousHistoryError
+    false
+  end
+
+  def self.field_entry_employee_loan_id(entry)
+    loan_id = Integer(entry.metadata.to_h["employee_loan_id"], exception: false)
+    loan_id if loan_id&.positive?
+  end
+
+  def self.overridden_field_loan_id(item, entry)
+    return unless entry.active? && entry.tax_treatment.in?(%w[pre_tax_deduction post_tax_deduction]) && entry.amount.to_d.nonzero?
+
+    loan_id = field_entry_employee_loan_id(entry)
+    loan_id if loan_id && item.named_loan_payments.to_h.key?(loan_id.to_s)
+  end
+  private_class_method :overridden_field_loan_id
+
   def initialize(pay_period, for_reporting: true, client_view: false)
     @client_view = client_view
     @for_reporting = for_reporting
@@ -278,24 +316,6 @@ class QuickbooksPayrollReportData
   # Calculators retain both source snapshots and materialized earning rows.
   # Consume one exact mirror per source row; equal amounts on distinct sources
   # must remain separate, and non-taxable rows must never appear in gross.
-  def field_entry_employee_loan_id(entry)
-    loan_id = Integer(entry.metadata.to_h["employee_loan_id"], exception: false)
-    loan_id if loan_id&.positive?
-  end
-
-  # A worksheet amount for a loan linked to a payroll field is withheld as its
-  # own named-loan deduction row, and the calculator skips mirroring the field
-  # entry. The entry still carries the overridden amount, so reporting both
-  # would show the repayment twice. A mirrored entry is the reported row for
-  # its loan and is never hidden here.
-  def loan_override_field_entry?(entry, mirrored_entries, reported_loan_ids)
-    return false if entry.employer_contribution?
-    return false if mirrored_entries.include?(entry)
-
-    loan_id = field_entry_employee_loan_id(entry)
-    loan_id.present? && reported_loan_ids.include?(loan_id)
-  end
-
   def remove_mirrored_earnings!(earnings, lines, category:)
     lines.each do |line|
       index = earnings.index do |earning|
@@ -335,13 +355,9 @@ class QuickbooksPayrollReportData
       "employer_contribution" => payroll_field_entries_for(item, "employer_contribution")
     }
 
-    reported_loan_ids = Set.new
-
     item.payroll_item_deductions.each do |deduction|
       next if PayrollRetirementTotals.built_in_employer_match_deduction?(item, deduction)
       next if mirrors.key?(deduction.deduction_type_id)
-
-      reported_loan_ids << deduction.employee_loan_id if deduction.employee_loan_id.present? && !deduction.employer_contribution?
 
       group = reporting_group_for_deduction(deduction)
       description = group ? PayrollReportingGroups.label(group) : deduction.label
@@ -361,10 +377,9 @@ class QuickbooksPayrollReportData
       )
     end
 
-    mirrored_entries = mirrors.values
     field_entries_by_treatment.values.flatten.each do |entry|
       next unless entry.amount.to_f.nonzero?
-      next if loan_override_field_entry?(entry, mirrored_entries, reported_loan_ids)
+      next if self.class.overridden_loan_field_entry?(item, entry, mirrors: mirrors)
 
       group = reporting_group_for_field_entry(entry)
       description = group ? PayrollReportingGroups.label(group) : entry.label
@@ -382,7 +397,7 @@ class QuickbooksPayrollReportData
         bucket: entry.employer_contribution? ? "employer_contribution" : (entry.pre_tax_deduction? ? "pre_tax" : "post_tax"),
         reporting_group: group,
         source: "payroll_field",
-        employee_loan_id: field_entry_employee_loan_id(entry)
+        employee_loan_id: self.class.field_entry_employee_loan_id(entry)
       )
     end
 
