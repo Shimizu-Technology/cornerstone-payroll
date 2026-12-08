@@ -1,0 +1,465 @@
+import { ApiError } from '@/services/api';
+import { formatDate } from '@/lib/display-date';
+import type {
+  TaxClientType, TaxConsentPurpose, TaxCopyDeliveryChannel, TaxDocumentCategory, TaxFilingStatus, TaxImportMode, TaxJurisdiction,
+  TaxNoticeCategory, TaxOutcomeStatus, TaxPaymentStatus, TaxPortalActionKind, TaxPriority, TaxReturnFilingStatus, TaxReturnType,
+  TaxScanStatus, TaxSignatureStatus,
+} from '@/services/tax-practice';
+
+export const TAX_HOME_PATH = '/tax/clients';
+export const taxClientPath = (id: number, tab?: string) => `/tax/clients/${id}${tab ? `/${tab}` : ''}`;
+export const TAX_SETUP_PATH = '/settings/tax-practice';
+export const TAX_RETURNS_PATH = '/tax/returns';
+export const TAX_STAGES_PATH = '/tax/stages';
+export const TAX_OPERATIONS_PATH = '/tax/operations';
+export const TAX_DAILY_TASKS_PATH = '/tax/daily-tasks';
+export const TAX_TRANSMITTALS_PATH = '/tax/transmittals';
+export const TAX_SETTINGS_PATH = '/tax/settings';
+export const TAX_AUDIT_LOG_PATH = '/tax/audit-logs';
+export const taxTransmittalPath = (id: number) => `${TAX_TRANSMITTALS_PATH}/${id}`;
+export const taxReturnPath = (id: number, tab?: string) => `${TAX_RETURNS_PATH}/${id}${tab ? `/${tab}` : ''}`;
+/** The returns pipeline filtered to one client, optionally opening a new return for them. */
+export const clientReturnsPipelinePath = (clientId: number, create?: 'return' | 'notice') =>
+  `${TAX_RETURNS_PATH}?client=${clientId}${create ? `&new=${create}` : ''}`;
+/**
+ * Every Tax Practice sessionStorage key starts with "tax-practice:" (sign-out
+ * clears them all) and names the user and organization, so another sign-in
+ * or organization on the same computer never sees them.
+ */
+export interface TaxStorageScope { user_id: number; organization_id: number }
+
+const storageKey = (scope: TaxStorageScope, name: string) => `tax-practice:${scope.user_id}:${scope.organization_id}:${name}`;
+
+/** Where "All clients" returns, so a client page goes back to the same search and filters (UX-05). */
+export const clientListReturnKey = (scope: TaxStorageScope) => storageKey(scope, 'client-list-search');
+
+/** The unsaved new-client draft. It never holds a date of birth or bank number. */
+export const newClientDraftKey = (scope: TaxStorageScope) => storageKey(scope, 'new-client-draft');
+
+/** Where "All returns" goes back to, so a return page returns to the same filters (UX-05). */
+export const returnListReturnKey = (scope: TaxStorageScope) => storageKey(scope, 'return-list-search');
+
+/** The unsaved new-return draft. */
+export const newReturnDraftKey = (scope: TaxStorageScope) => storageKey(scope, 'new-return-draft');
+
+/** The financial book chosen for invoicing tax returns, when the organization has more than one. */
+export const invoiceBookKey = (scope: TaxStorageScope) => storageKey(scope, 'invoice-finance-book');
+
+/** Where the Daily Task Board goes back to: its date and filters (UX-05). */
+export const dailyBoardReturnKey = (scope: TaxStorageScope) => storageKey(scope, 'daily-board-search');
+
+/** The unsaved new-task draft for one board date, so a draft never moves to another date. */
+export const dailyTaskDraftKey = (scope: TaxStorageScope, day: string) => storageKey(scope, `daily-task-draft:${day}`);
+
+/** The unsaved new-transmittal draft. It names its client, so it never reappears for another one. */
+export const newTransmittalDraftKey = (scope: TaxStorageScope) => storageKey(scope, 'new-transmittal-draft');
+
+export function readTaxSession(key: string): string | null {
+  try {
+    return globalThis.sessionStorage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeTaxSession(key: string, value: string | null): void {
+  try {
+    if (value === null) globalThis.sessionStorage?.removeItem(key);
+    else globalThis.sessionStorage?.setItem(key, value);
+  } catch {
+    // Storage can be unavailable (private mode); the page still works without it.
+  }
+}
+
+export function returnListReturnPath(scope: TaxStorageScope): string {
+  return `${TAX_RETURNS_PATH}${readTaxSession(returnListReturnKey(scope)) ?? ''}`;
+}
+
+export function clientListReturnPath(scope: TaxStorageScope): string {
+  try {
+    const search = globalThis.sessionStorage?.getItem(clientListReturnKey(scope));
+    return `${TAX_HOME_PATH}${search ?? ''}`;
+  } catch {
+    return TAX_HOME_PATH;
+  }
+}
+export const taxSetupPath = (organizationId?: number | null) =>
+  organizationId ? `${TAX_SETUP_PATH}?organization=${organizationId}` : TAX_SETUP_PATH;
+
+export const CLIENT_TYPE_LABELS: Record<TaxClientType, string> = { individual: 'Individual', business: 'Business' };
+
+export const FILING_STATUS_LABELS: Record<TaxFilingStatus, string> = {
+  single: 'Single',
+  married_filing_jointly: 'Married filing jointly',
+  married_filing_separately: 'Married filing separately',
+  head_of_household: 'Head of household',
+  qualifying_surviving_spouse: 'Qualifying surviving spouse',
+};
+
+export const IMPORT_MODE_LABELS: Record<TaxImportMode, { label: string; detail: string }> = {
+  onboarding: { label: 'Add my client list', detail: 'Your practice’s own clients. The usual choice.' },
+  sample_onboarding: { label: 'Sample or practice list', detail: 'Made-up clients for training or a demo.' },
+  live_migration: {
+    label: 'Move clients from another system',
+    detail: 'Real client records moved from another tax system. Not allowed in a demo organization.',
+  },
+};
+
+export const RETURN_TYPE_LABELS: Record<TaxReturnType | string, string> = {
+  individual: 'Individual', business: 'Business', amended: 'Amended', prior_year: 'Prior year',
+  extension: 'Extension', notice: 'Notice response', other: 'Other',
+};
+
+export const JURISDICTION_LABELS: Record<TaxJurisdiction | string, string> = {
+  guam: 'Guam (DRT)', federal: 'Federal (IRS)', both: 'Guam and federal', other: 'Other agency',
+};
+
+export const PRIORITY_LABELS: Record<TaxPriority, string> = { normal: 'Normal', high: 'High', urgent: 'Urgent' };
+
+export const RETURN_FILING_STATUS_LABELS: Record<TaxReturnFilingStatus, string> = {
+  not_filed: 'Not filed', ready_to_file: 'Ready to file', filed_drt: 'Filed with Guam DRT', filed_irs: 'Filed with the IRS',
+  paper_filed: 'Paper filed', accepted: 'Accepted', rejected: 'Rejected',
+};
+/** Recording one of these needs a signed or waived signature first. */
+export const FILED_STATUSES: TaxReturnFilingStatus[] = ['filed_drt', 'filed_irs', 'paper_filed', 'accepted', 'rejected'];
+
+export const SIGNATURE_STATUS_LABELS: Record<TaxSignatureStatus, string> = {
+  not_needed: 'Not needed yet', requested: 'Requested', signed: 'Signed', waived: 'Waived',
+};
+
+export const signatureComplete = (status?: TaxSignatureStatus | null) => status === 'signed' || status === 'waived';
+
+export const OUTCOME_LABELS: Record<TaxOutcomeStatus, string> = {
+  unknown: 'Not known yet', refund: 'Refund', tax_due: 'Tax due', no_balance: 'No balance',
+};
+
+export const PAYMENT_STATUS_LABELS: Record<TaxPaymentStatus, string> = {
+  unpaid: 'Unpaid', partially_paid: 'Partly paid', paid: 'Paid', waived: 'Fee waived',
+};
+
+export const NOTICE_CATEGORY_LABELS: Record<TaxNoticeCategory, string> = {
+  income_tax: 'Income tax', guam_grt: 'Guam GRT', other: 'Other tax notice',
+};
+
+export const INCOME_SOURCE_LABELS: Record<string, string> = {
+  w2: 'W-2 wages', '1099': '1099', '1099_misc': '1099-MISC', '1099_int': '1099-INT (interest)', '1099_div': '1099-DIV (dividends)',
+  '1099_nec': '1099-NEC (contract work)', '1099_r': '1099-R (retirement)', '1099_ssa': 'SSA-1099 (Social Security)',
+  business: 'Business income', rental: 'Rental income', investment: 'Investment income', retirement: 'Retirement income',
+  social_security: 'Social Security', other: 'Other income',
+};
+
+export const DOCUMENT_CATEGORY_LABELS: Record<TaxDocumentCategory, string> = {
+  w2: 'W-2', '1099': '1099', id: 'Photo ID', prior_return: 'Prior-year return', draft_return: 'Draft return',
+  final_return: 'Final return', tax_notice: 'Tax notice', organizer: 'Organizer', supporting_statement: 'Supporting statement',
+  other: 'Other',
+};
+
+export const SCAN_STATUS_LABELS: Record<TaxScanStatus, { label: string; detail: string; variant: 'success' | 'warning' | 'danger' | 'default' }> = {
+  clean: { label: 'Safe to open', detail: 'The malware scan found it clean.', variant: 'success' },
+  pending: { label: 'Checking for viruses', detail: 'It opens once the malware scan finds it clean, usually within a minute.', variant: 'warning' },
+  not_scanned: { label: 'Waiting for scan', detail: 'It opens once the malware scan finds it clean.', variant: 'warning' },
+  infected: { label: 'Blocked: virus found', detail: 'The malware scan found a threat, so nobody can open it. Delete it and ask for a clean copy.', variant: 'danger' },
+  error: { label: 'Scan failed', detail: 'The malware scan couldn’t finish, so it can’t be opened. Delete it and upload it again.', variant: 'danger' },
+};
+
+export const PORTAL_ACTION_LABELS: Record<TaxPortalActionKind, string> = {
+  none: 'Nothing for the client to do', documents_needed: 'Client sends documents', ready_to_sign: 'Client signs',
+  ready_for_pickup: 'Ready for client pickup',
+};
+
+export const CONSENT_PURPOSES: Record<TaxConsentPurpose, { kind: 'use' | 'disclosure'; label: string; detail: string; clientWide: boolean }> = {
+  payroll_entity_link: {
+    kind: 'use', label: 'Link this business to its Payroll company', clientWide: true,
+    detail: 'Lets your team see this business’s tax returns next to its payroll. Covers the whole client.',
+  },
+  advisory_cross_service: {
+    kind: 'use', label: 'Use tax information for other firm services', clientWide: false,
+    detail: 'For example, billing a return through Invoice Center to an existing customer, or advisory work.',
+  },
+  third_party_disclosure: {
+    kind: 'disclosure', label: 'Share tax information with a named third party', clientWide: false,
+    detail: 'For example, a lender or another adviser the taxpayer names.',
+  },
+  portal_third_party_access: {
+    kind: 'disclosure', label: 'Let someone else see the return in the client portal', clientWide: false,
+    detail: 'For a person without their own legal authority over this return.',
+  },
+};
+
+export const COPY_DELIVERY_LABELS: Record<TaxCopyDeliveryChannel, string> = {
+  email: 'By email', portal: 'In the client portal', in_person: 'In person', mail: 'By mail',
+};
+
+/** A due date is a calendar day in Guam (ChST); say so wherever it shows (UX-05). */
+export function guamDueLabel(day?: string | null): string {
+  const label = formatDate(day);
+  return label ? `${label} (Guam, ChST)` : 'No due date';
+}
+
+/** Today's calendar date in Guam (ChST), as YYYY-MM-DD. */
+export function guamToday(now = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Guam', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}
+
+/** The start of a Guam calendar day, as an ISO timestamp the server reads unambiguously. */
+export function guamDayStart(day: string): string {
+  return `${day}T00:00:00+10:00`;
+}
+
+const MONEY = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+
+export function formatCents(cents?: number | null): string {
+  return MONEY.format((cents ?? 0) / 100);
+}
+
+/** "1,234.50" or "$12" to whole cents; null for anything that isn't a non-negative amount with at most two decimals. */
+export function parseDollarsToCents(value: string): number | null {
+  const text = value.replace(/[$,\s]/g, '');
+  if (text === '') return 0;
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) return null;
+  const [whole, fraction = ''] = text.split('.');
+  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  return Number.isSafeInteger(cents) ? cents : null;
+}
+
+export function centsToDollarsInput(cents?: number | null): string {
+  if (!cents) return '';
+  return (cents / 100).toFixed(2);
+}
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} bytes`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Staff uploads to the Tax Documents Vault: 50 MB per file (TaxReturnDocument::MAX_BYTES). */
+export const TAX_DOCUMENT_MAX_BYTES = 50 * 1024 * 1024;
+
+/** Columns the importer accepts, in template order. */
+export const IMPORT_TEMPLATE_COLUMNS = [
+  'client_type', 'first_name', 'last_name', 'business_name', 'email', 'phone', 'mailing_address', 'filing_status',
+  'notification_preference', 'spouse_name', 'has_tax_returns', 'is_new_client', 'has_prior_year_return',
+  'has_crypto_transactions', 'denied_eic_actc', 'denied_eic_actc_year', 'changes_from_prior_year', 'other_income', 'comments',
+];
+
+/** A template with one fictional example row per client type. */
+export function importTemplateCsv(): string {
+  const rows = [
+    IMPORT_TEMPLATE_COLUMNS,
+    ['individual', 'Sample', 'Taxpayer', '', 'sample.taxpayer@example.com', '671-555-0100', '123 Example Street', 'single', 'email', '', 'yes', 'yes', 'no', 'no', 'no', '', '', '', ''],
+    ['business', '', '', 'Example Trading LLC', 'office@example.com', '671-555-0101', 'PO Box 100', '', 'email', '', 'yes', 'yes', 'no', 'no', 'no', '', '', '', ''],
+  ];
+  return rows.map((row) => row.join(',')).join('\n') + '\n';
+}
+
+export function errorCode(error: unknown): string | undefined {
+  if (!(error instanceof ApiError)) return undefined;
+  const data = error.data;
+  return data && typeof data === 'object' && typeof (data as { code?: unknown }).code === 'string'
+    ? (data as { code: string }).code
+    : undefined;
+}
+
+/** Field validation messages the Tax API returns with a 422, joined into one sentence. */
+export function validationMessage(error: unknown, fallback: string): string {
+  if (!(error instanceof ApiError)) return fallback;
+  const data = error.data;
+  const errors = data && typeof data === 'object' ? (data as { errors?: unknown }).errors : undefined;
+  if (Array.isArray(errors) && errors.length > 0) return `${errors.map(String).join('. ')}.`.replace(/\.\.$/, '.');
+  return error.message || fallback;
+}
+
+export type TaxAccessState =
+  | 'support_view' | 'grant_required' | 'workspace_off' | 'second_factor' | 'sign_in_again'
+  | 'organization' | 'unavailable' | 'admin_required' | 'signed_out' | 'error';
+
+export interface TaxAccessProblem {
+  state: TaxAccessState;
+  title: string;
+  detail: string;
+  /** Whether trying again could help. */
+  retry: boolean;
+}
+
+/** Why the Tax Practice workspace refused this session, and what to do next, in plain English. */
+export function taxAccessProblem(error: unknown): TaxAccessProblem {
+  const code = errorCode(error);
+  const status = error instanceof ApiError ? error.status : 0;
+  switch (code) {
+    case 'tax_view_as_prohibited':
+      return supportViewProblem;
+    case 'tax_grant_required':
+      return {
+        state: 'grant_required',
+        title: 'You don’t have Tax Practice access yet',
+        detail: 'Every Tax Practice user needs their own Tax access, even organization and platform admins. Ask an organization admin to give you Tax access in Tax Practice setup.',
+        retry: false,
+      };
+    case 'tax_workspace_off':
+      return {
+        state: 'workspace_off',
+        title: 'Tax Practice isn’t turned on for your organization',
+        detail: 'Your Tax access is ready, but the Tax Practice workspace is switched off. An organization admin can turn it on in Tax Practice setup once every readiness check passes.',
+        retry: false,
+      };
+    case 'mfa_required':
+    case 'mfa_enrollment_required':
+      return {
+        state: 'second_factor',
+        title: 'Tax Practice needs two-step sign-in',
+        detail: code === 'mfa_enrollment_required'
+          ? 'Set up two-step sign-in on your account, then sign in again to open Tax Practice.'
+          : 'Sign out and sign in again with your second step to open Tax Practice.',
+        retry: false,
+      };
+    case 'sign_in_again':
+    case 'session_revoked':
+      return {
+        state: 'sign_in_again',
+        title: 'Sign in again to open Tax Practice',
+        detail: 'This sign-in started before a change to your account, so it can’t open Tax Practice. Sign out, then sign in again.',
+        retry: false,
+      };
+    case 'organization_forbidden':
+      return {
+        state: 'organization',
+        title: 'This organization isn’t available',
+        detail: 'Tax Practice can only open your own organization while it’s active. Ask an organization admin if this looks wrong.',
+        retry: false,
+      };
+    case 'tax_isolation_unavailable':
+      return {
+        state: 'unavailable',
+        title: 'Tax Practice is briefly unavailable',
+        detail: 'Tax records are protected separately from payroll, and that protection couldn’t be confirmed just now. Nothing is lost. Try again in a few minutes.',
+        retry: true,
+      };
+    case 'tax_admin_required':
+      return {
+        state: 'admin_required',
+        title: 'This page is for Tax admins',
+        detail: 'Your Tax access is for staff work. Ask a Tax admin for help, or go back to Tax clients.',
+        retry: false,
+      };
+    default:
+      break;
+  }
+  if (status === 401) {
+    return { state: 'signed_out', title: 'Your sign-in has ended', detail: 'Sign in again to open Tax Practice.', retry: false };
+  }
+  if (status === 503) {
+    return {
+      state: 'unavailable', title: 'Tax Practice is briefly unavailable',
+      detail: 'Nothing is lost. Try again in a few minutes.', retry: true,
+    };
+  }
+  return {
+    state: 'error', title: 'Tax Practice couldn’t load',
+    detail: 'Check your connection and try again.', retry: true,
+  };
+}
+
+/** The same explanation for a refusal the web already knows from /auth/me, without asking the Tax API. */
+export function localTaxAccessProblem(code: 'tax_grant_required' | 'tax_workspace_off'): TaxAccessProblem {
+  return taxAccessProblem(new ApiError('', 403, undefined, { code }));
+}
+
+export const supportViewProblem: TaxAccessProblem = {
+  state: 'support_view',
+  title: 'Support views can’t open Tax Practice',
+  detail: 'Tax records are protected by federal tax privacy rules, so nobody can open them while viewing as another person. Leave the support view and sign in as yourself to use Tax Practice.',
+  retry: false,
+};
+
+/** "****-**-**" stays masked; any other value is a date to show. */
+export function maskedOr(value: string | null | undefined, empty = 'Not on file'): string {
+  return value ? value : empty;
+}
+
+/**
+ * A list endpoint answered 404 with no refusal code: the server doesn't have
+ * that feature yet (an older release), as opposed to a logged Tax refusal.
+ */
+export function featureUnavailable(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && errorCode(error) === undefined;
+}
+
+/** A Guam calendar day (YYYY-MM-DD) moved by whole days. */
+export function addDays(day: string, days: number): string {
+  const [year, month, date] = day.split('-').map(Number);
+  const moved = new Date(Date.UTC(year, month - 1, date + days));
+  return moved.toISOString().slice(0, 10);
+}
+
+/** A YYYY-MM-DD between 2000 and 2100, the range the Tax API accepts. */
+export function validDay(value: string | null | undefined): value is string {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const year = Number(value.slice(0, 4));
+  return year >= 2000 && year <= 2100 && addDays(value, 0) === value;
+}
+
+const GUAM_DATE_TIME = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Pacific/Guam', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
+});
+
+/** A timestamp as Guam (ChST) date and time, labelled so (UX-05). */
+export function guamDateTime(value?: string | null): string {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : `${GUAM_DATE_TIME.format(date).replace(/\s/g, ' ')} ChST`;
+}
+
+const BOARD_DATE = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' });
+
+/** A board date in full, for headings: "Tuesday, Dec 8, 2026". */
+export function boardDateLabel(day: string): string {
+  return validDay(day) ? BOARD_DATE.format(new Date(`${day}T00:00:00Z`)) : '';
+}
+
+export const OPERATION_CATEGORY_LABELS: Record<string, string> = {
+  bookkeeping: 'Bookkeeping', compliance: 'Compliance', general: 'General', custom: 'Custom', payroll: 'Payroll (history)',
+};
+
+export const RECURRENCE_LABELS: Record<string, string> = {
+  weekly: 'Weekly', biweekly: 'Every two weeks', monthly: 'Monthly', quarterly: 'Quarterly', annually: 'Yearly',
+  custom: 'Every few days (custom)',
+};
+
+export const OPERATION_TASK_STATUS_LABELS: Record<string, string> = {
+  not_started: 'Not started', in_progress: 'In progress', blocked: 'Blocked', done: 'Done',
+};
+
+export const CYCLE_STATUS_LABELS: Record<string, string> = { active: 'In progress', completed: 'Complete', cancelled: 'Cancelled' };
+
+export const DAILY_STATUS_LABELS: Record<string, string> = {
+  not_started: 'Not started', in_progress: 'In progress', in_review: 'In review', pending_info: 'Waiting on information',
+  ready_to_file: 'Ready to file', ready_for_signature: 'Ready for signature', filed_with_drt: 'Filed with Guam DRT',
+  filed_with_irs: 'Filed with the IRS', completed: 'Completed', other: 'Other',
+};
+
+export const DAILY_PRIORITY_LABELS: Record<string, string> = { low: 'Low', normal: 'Normal', high: 'High', urgent: 'Urgent' };
+
+export const TRANSMITTAL_STATUS_LABELS: Record<string, string> = { draft: 'Draft', sent: 'Sent', acknowledged: 'Acknowledged' };
+
+export const TRANSMITTAL_ITEM_KIND_LABELS: Record<string, string> = {
+  document: 'Document', tax_form: 'Tax form', check: 'Check', payment: 'Payment', other: 'Other item',
+};
+
+export const NOTIFICATION_KIND_LABELS: Record<string, string> = {
+  general: 'General', transmittal_sent: 'Transmittal sent', transmittal_acknowledged: 'Transmittal acknowledged',
+  return_update: 'Return update', document_request: 'Document request', reminder: 'Reminder',
+};
+
+export const NOTIFICATION_STATUS_LABELS: Record<string, string> = {
+  pending: 'Waiting', sent: 'Sent', failed: 'Failed', read: 'Read', dismissed: 'Dismissed',
+};
+
+export const NOTIFICATION_CHANNEL_LABELS: Record<string, string> = { in_app: 'In Tax Practice', email: 'Email', manual: 'Handled by hand' };
+
+export const AUDIT_CATEGORY_LABELS: Record<string, string> = {
+  read: 'Viewed', download: 'Downloaded', upload: 'Uploaded', export: 'Exported', mutation: 'Changed', security: 'Access check',
+  system_scope: 'System access',
+};
+
+export const AUDIT_OUTCOME_LABELS: Record<string, string> = { success: 'Allowed', denied: 'Refused', error: 'Failed' };

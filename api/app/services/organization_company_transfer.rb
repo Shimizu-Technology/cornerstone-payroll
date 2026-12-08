@@ -194,6 +194,15 @@ class OrganizationCompanyTransfer
     issues << "Recurring invoices must be paused and resolved first" if InvoiceRecurrence.where(source_invoice_id: selected_invoices.select(:id)).exists?
     issues << "Scheduled invoice email must be cancelled or resolved first" if InvoiceSendSchedule.where(invoice_id: selected_invoices.select(:id)).exists?
     issues << "Agent-created invoice drafts need manual review before transfer" if FinanceApiRequest.where(invoice_id: selected_invoices.select(:id)).exists?
+    # §7216 (#976): Tax Practice invoices and recipients, and Tax clients
+    # linked to the company, never cross into another organization. A Tax
+    # client link must be removed in Tax Practice first; p3.05 extends the
+    # check to company-scoped Website sites.
+    issues << "Selected billing profile has Tax Practice invoices" if selected_invoices.where(tax_practice_origin: true).exists?
+    if InvoiceRecipient.where(id: selected_invoices.select(:invoice_recipient_id), tax_practice_origin: true).exists?
+      issues << "Selected invoices bill a Tax Practice recipient"
+    end
+    issues << "Company is linked from Tax Practice clients; unlink them in Tax Practice first" if company_has_tax_or_website_links?
     open_keys = organization_module_switch_keys
     if open_keys.any?
       modules = open_keys.flat_map { |key| organization_modules_for(key) }.uniq
@@ -203,6 +212,14 @@ class OrganizationCompanyTransfer
                 "#{switches.join(', ')}"
     end
     issues
+  end
+
+  # Tax client rows are invisible to Payroll scopes, so the narrow SECURITY
+  # DEFINER check answers for them (TaxClientMasterGuards). A missing answer
+  # blocks the transfer.
+  def company_has_tax_or_website_links?
+    sql = ActiveRecord::Base.sanitize_sql_array([ "SELECT company_has_tax_or_website_links(?::bigint)", company.id ])
+    ActiveRecord::Base.uncached { ActiveRecord::Base.connection.select_value(sql) } != false
   end
 
   # Invoices move only with a selected billing profile.

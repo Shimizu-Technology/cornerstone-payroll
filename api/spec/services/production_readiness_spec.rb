@@ -998,13 +998,16 @@ RSpec.describe ProductionReadiness do
       end
     end
 
-    it "runs every check inside the task's system scope without an unscoped query" do
+    it "runs every check through the task with no task-wide scope and without an unscoped query" do
       report = nil
       pool = ActiveRecord::Base.connection_pool
 
       with_sample_token do
         allow(described_class).to receive(:new).and_return(full_readiness)
-        allow(full_readiness).to receive(:run).and_wrap_original { |original, **| report = original.call(live: true) }
+        allow(full_readiness).to receive(:run).and_wrap_original do |original, **|
+          expect(TenantScope.current).to be_nil
+          report = original.call(live: true)
+        end
         expect { task.invoke }.to raise_error(SystemExit).and output.to_stdout.and output.to_stderr
       end
 

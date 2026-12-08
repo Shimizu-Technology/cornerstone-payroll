@@ -17,6 +17,7 @@ import {
   Files,
   FolderOpen,
   HandCoins,
+  Landmark,
   LayoutDashboard,
   Link2,
   ListChecks,
@@ -71,6 +72,7 @@ export type NavigationGroupId =
   | 'tools'
   | 'settings'
   | 'client_portal'
+  | 'tax_practice'
   | 'activity'
   | 'administration'
   | 'account';
@@ -104,6 +106,12 @@ export interface NavigationUser {
   role?: string;
   organization_id?: number;
   client_access_level?: 'manager' | 'viewer' | null;
+  /** An active Tax staff grant (never in a support view). */
+  tax_staff?: boolean;
+  /** Tax access and the organization's Tax Practice workspace is on. */
+  tax_workspace_active?: boolean;
+  /** Organization modules in the plan, for example org.tax_practice. */
+  organization_modules?: string[];
 }
 
 export interface NavigationCounts {
@@ -157,6 +165,7 @@ export const NAVIGATION_GROUPS: readonly NavigationGroup[] = [
   { id: 'tools', label: 'Tools', commandLabel: 'Tools', icon: Wrench },
   { id: 'settings', label: 'Settings', commandLabel: 'Settings', icon: Settings },
   { id: 'client_portal', label: 'Client Portal', commandLabel: 'Client Portal', icon: FileSpreadsheet },
+  { id: 'tax_practice', label: 'Tax Practice', commandLabel: 'Tax Practice', icon: Landmark },
   { id: 'activity', label: 'Activity', commandLabel: 'Administration', icon: ClipboardList },
   {
     id: 'administration',
@@ -177,6 +186,10 @@ const permitsTimekeeping = (ctx: NavigationContext) =>
 
 const permitsFirmOps = (ctx: NavigationContext) =>
   ctx.permitsOrganizationModule('org.firm_ops', ctx.activeOrganizationId);
+
+const TAX_PRACTICE_MODULE = 'org.tax_practice';
+/** Mirrors TaxStaffAccess::GrantService::INELIGIBLE_USER_ROLES on the backend. */
+const TAX_INELIGIBLE_ROLES = new Set(['client', 'employee', 'portal_employee', 'time_supervisor']);
 
 const isDemoCompanyStaff = (ctx: NavigationContext) =>
   Boolean(ctx.activeCompanyId) && ctx.activeCompany?.demo === true && !ctx.isClient;
@@ -858,6 +871,40 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => !ctx.isClient && Boolean(ctx.verificationCompany) && ctx.hasCapability('payroll_operations'),
     icon: ClipboardCheck,
     keywords: ['to verify', 'verifications', 'queue', 'employees'],
+  },
+
+  // ── Tax Practice ─────────────────────────────────────────────────────
+  // Tax Practice opens only for someone with Tax access while the workspace is
+  // on; setup shows only to an organization or platform admin whose plan
+  // includes it. A live firm with the workspace off sees nothing new.
+  {
+    id: 'tax-practice',
+    label: 'Tax Practice',
+    description: 'Open the Tax Practice workspace: tax clients, returns, and daily work.',
+    group: 'tax_practice',
+    scope: 'tax',
+    href: () => '/tax/clients',
+    visible: (ctx) =>
+      !ctx.isClient &&
+      !TAX_INELIGIBLE_ROLES.has(ctx.user?.role ?? '') &&
+      ctx.user?.tax_staff === true &&
+      ctx.user.tax_workspace_active === true,
+    icon: Landmark,
+    keywords: ['tax practice', 'tax clients', 'tax returns', 'tax workspace', 'preparer'],
+  },
+  {
+    id: 'tax-practice-setup',
+    label: 'Tax Practice setup',
+    description: 'Turn on the Tax Practice workspace and choose who has Tax access.',
+    group: 'tax_practice',
+    scope: 'platform',
+    href: () => '/settings/tax-practice',
+    visible: (ctx) =>
+      !ctx.isClient &&
+      (ctx.user?.role === 'org_admin' || ctx.isSuperAdmin) &&
+      ctx.user?.organization_modules?.includes(TAX_PRACTICE_MODULE) === true,
+    icon: SlidersHorizontal,
+    keywords: ['tax practice setup', 'tax practice settings', 'tax access', 'tax staff', 'tax workspace'],
   },
 
   // ── Activity (accountant) ────────────────────────────────────────────

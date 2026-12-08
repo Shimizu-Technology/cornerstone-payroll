@@ -133,6 +133,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/settings/users' },
   { path: '/settings/demo-access' },
   { path: '/settings/organizations' },
+  { path: '/settings/tax-practice' },
   { path: '/settings/organization-package' },
   { path: '/settings/tax-config' },
   { path: '/settings/audit-logs' },
@@ -149,6 +150,22 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/standing-changes' },
   { path: '/pay-schedule-settings' },
   { path: '/settings/clients' },
+
+  // Tax Practice (its own shell, apart from Payroll's layout)
+  { path: '/tax' },
+  { path: '/tax/clients' },
+  { path: '/tax/clients/:clientId/:tab?' },
+  { path: '/tax/import' },
+  { path: '/tax/service-types' },
+  { path: '/tax/returns' },
+  { path: '/tax/returns/:returnId/:tab?' },
+  { path: '/tax/stages' },
+  { path: '/tax/operations' },
+  { path: '/tax/daily-tasks' },
+  { path: '/tax/transmittals' },
+  { path: '/tax/transmittals/:transmittalId' },
+  { path: '/tax/settings' },
+  { path: '/tax/audit-logs' },
 ];
 
 /**
