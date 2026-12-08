@@ -6973,6 +6973,40 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_230000) do
     t.check_constraint "worker_code::text ~ '^[A-Z0-9][A-Z0-9-]{1,23}$'::text", name: "tk_kiosk_creds_worker_code_check"
   end
 
+  create_table "timekeeping_policy_settings", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "long_break_pay_policy", default: "paid_until_reviewed", null: false
+    t.integer "long_meal_threshold_minutes", default: 90, null: false
+    t.integer "long_rest_threshold_minutes", default: 30, null: false
+    t.integer "stale_shift_hours", default: 14, null: false
+    t.integer "stale_shift_post_schedule_hours", default: 3, null: false
+    t.integer "unscheduled_long_shift_hours", default: 12, null: false
+    t.integer "late_delivery_review_seconds", default: 120, null: false
+    t.string "meal_pay_reporting_mode", default: "separate", null: false
+    t.datetime "kiosk_wording_approved_at"
+    t.bigint "kiosk_wording_approved_by_user_id"
+    t.string "kiosk_wording_approved_revision"
+    t.text "kiosk_wording_approval_note"
+    t.bigint "updated_by_user_id"
+    t.integer "version", default: 1, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id" ], name: "idx_tk_policy_settings_company", unique: true
+    t.index [ "kiosk_wording_approved_by_user_id" ], name: "idx_tk_policy_settings_wording_approver", where: "(kiosk_wording_approved_by_user_id IS NOT NULL)"
+    t.index [ "updated_by_user_id" ], name: "idx_tk_policy_settings_updated_by", where: "(updated_by_user_id IS NOT NULL)"
+    t.check_constraint "kiosk_wording_approved_at IS NULL AND kiosk_wording_approved_by_user_id IS NULL AND kiosk_wording_approved_revision IS NULL OR kiosk_wording_approved_at IS NOT NULL AND kiosk_wording_approved_by_user_id IS NOT NULL AND kiosk_wording_approved_revision IS NOT NULL AND length(btrim(kiosk_wording_approved_revision::text)) > 0", name: "tk_policy_settings_wording_approval_pair_check"
+    t.check_constraint "kiosk_wording_approval_note IS NULL OR char_length(kiosk_wording_approval_note) <= 500", name: "tk_policy_settings_wording_note_check"
+    t.check_constraint "late_delivery_review_seconds >= 60 AND late_delivery_review_seconds <= 600", name: "tk_policy_settings_late_delivery_check"
+    t.check_constraint "long_break_pay_policy::text = ANY (ARRAY['paid_until_reviewed'::character varying, 'unpaid_until_reviewed'::character varying]::text[])", name: "tk_policy_settings_long_break_pay_policy_check"
+    t.check_constraint "long_meal_threshold_minutes >= 60 AND long_meal_threshold_minutes <= 180", name: "tk_policy_settings_long_meal_check"
+    t.check_constraint "long_rest_threshold_minutes >= 20 AND long_rest_threshold_minutes <= 60", name: "tk_policy_settings_long_rest_check"
+    t.check_constraint "meal_pay_reporting_mode::text = ANY (ARRAY['separate'::character varying, 'combined'::character varying]::text[])", name: "tk_policy_settings_meal_reporting_check"
+    t.check_constraint "stale_shift_hours >= 13 AND stale_shift_hours <= 24", name: "tk_policy_settings_stale_shift_check"
+    t.check_constraint "stale_shift_post_schedule_hours >= 1 AND stale_shift_post_schedule_hours <= 8", name: "tk_policy_settings_post_schedule_check"
+    t.check_constraint "unscheduled_long_shift_hours >= 8 AND unscheduled_long_shift_hours <= 23 AND unscheduled_long_shift_hours < stale_shift_hours", name: "tk_policy_settings_unscheduled_long_shift_check"
+    t.check_constraint "version >= 1", name: "tk_policy_settings_version_check"
+  end
+
   create_table "timekeeping_punches", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "clock_subject_id", null: false
@@ -8876,6 +8910,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_230000) do
   add_foreign_key "timekeeping_kiosk_worker_credentials", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_kiosk_creds_subject", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "users", column: "configured_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "users", column: "disabled_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_policy_settings", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_policy_settings", "users", column: "kiosk_wording_approved_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_policy_settings", "users", column: "updated_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_punches_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id", "actor_user_id"], primary_key: ["id", "employee_id", "company_id", "user_id"], name: "fk_timekeeping_punches_employee_account_link", on_delete: :restrict

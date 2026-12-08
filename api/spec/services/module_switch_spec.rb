@@ -665,4 +665,78 @@ RSpec.describe ModuleSwitch do
       expect(block_ran).to be(false)
     end
   end
+
+  # p1.08 B5 (defaults-policy-research-memo 5.2): a real company needs the
+  # client's recorded wording approval before the kiosk or phone clock is
+  # turned on. Demo companies don't. The Phase 1 demo-only gate still comes
+  # first today; lifting it leaves this requirement in place.
+  describe "kiosk wording approval before switch-on" do
+    let(:phone_clock) { Timekeeping::PhoneClock::SWITCH_KEY }
+
+    def approve!(target)
+      Timekeeping::PolicySettings.record_wording_approval!(company: target, actor: actor, note: "Dafne confirmed",
+        expected_version: Timekeeping::PolicySettings.for(target).version)
+    end
+
+    it "lets a demo company turn on the phone clock without an approval" do
+      demo = create_live_demo_company(organization: company.organization)
+      expect(Timekeeping::PolicySettings.for(demo).kiosk_wording_approved?).to be(false)
+      expect(described_class.turn_on!(demo, phone_clock, actor: actor, expected_id: nil)).to be_open
+    end
+
+    it "keeps the Phase 1 demo-only blocker first for a real company" do
+      expect { described_class.turn_on!(company, phone_clock, actor: actor, expected_id: nil) }
+        .to raise_error(described_class::Invalid, described_class::DEMO_ONLY_KEY_BLOCKER)
+    end
+
+    context "once the demo-only gate is lifted" do
+      before { stub_const("ModuleSwitch::DEMO_ONLY_KEYS", []) }
+
+      it "refuses a real company without a recorded approval, then turns on once it is recorded" do
+        expect { described_class.turn_on!(company, phone_clock, actor: actor, expected_id: nil) }
+          .to raise_error(described_class::Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
+        expect(CompanyModuleSwitch.where(company: company, key: phone_clock)).to be_empty
+
+        approve!(company)
+        expect(described_class.turn_on!(company, phone_clock, actor: actor, expected_id: nil)).to be_open
+      end
+
+      it "refuses once the wording revision changes after the approval, until the new revision is approved" do
+        approve!(company)
+        stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-6")
+        expect { described_class.turn_on!(company, phone_clock, actor: actor, expected_id: nil) }
+          .to raise_error(described_class::Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
+        expect(CompanyModuleSwitch.where(company: company, key: phone_clock)).to be_empty
+
+        approve!(company)
+        expect(described_class.turn_on!(company, phone_clock, actor: actor, expected_id: nil)).to be_open
+      end
+
+      it "refuses again after the approval is withdrawn" do
+        approve!(company)
+        Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: actor, approved: false,
+          expected_version: Timekeeping::PolicySettings.for(company).version)
+        expect { described_class.turn_on!(company, phone_clock, actor: actor, expected_id: nil) }
+          .to raise_error(described_class::Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
+      end
+
+      it "reads the approval under a share lock so a withdrawal in flight can't race the switch-on" do
+        approve!(company)
+        locks = []
+        subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+          locks << payload[:sql] if payload[:sql].include?("timekeeping_policy_settings") && payload[:sql].include?("FOR SHARE")
+        end
+        begin
+          described_class.turn_on!(company, phone_clock, actor: actor, expected_id: nil)
+        ensure
+          ActiveSupport::Notifications.unsubscribe(subscriber)
+        end
+        expect(locks).not_to be_empty
+      end
+
+      it "doesn't ask other modules for it" do
+        expect(described_class.turn_on!(company, "hr.checklists", actor: actor, expected_id: nil)).to be_open
+      end
+    end
+  end
 end

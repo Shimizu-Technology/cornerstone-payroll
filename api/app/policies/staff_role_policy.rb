@@ -137,6 +137,7 @@ class StaffRolePolicy
     "api/v1/admin/employee_app_settings" => :manage_client_administration,
     "api/v1/admin/timekeeping_assignments" => :manage_client_administration,
     "api/v1/admin/timekeeping_kiosks" => :manage_client_administration,
+    "api/v1/admin/timekeeping_policy_settings" => :manage_client_administration,
     "api/v1/admin/timekeeping_kiosk_pins" => :manage_client_administration,
     "api/v1/admin/timekeeping_reviews" => :manage_client_configuration,
     "api/v1/admin/timekeeping_roles_access" => :manage_client_configuration,
@@ -407,6 +408,9 @@ class StaffRolePolicy
     "api/v1/admin/timekeeping_assignments#assign_reviewer" => :manage_organization,
     "api/v1/admin/timekeeping_assignments#revoke_reviewer" => :manage_organization,
     "api/v1/admin/timekeeping_exception_attestations#create" => :manage_client_configuration,
+    # The client's wording approval unlocks turning on the phone clock, so it
+    # needs the same access as turning a module on.
+    "api/v1/admin/timekeeping_policy_settings#wording_approval" => :manage_organization,
     "api/v1/admin/employees#review_intake_exception" => :manage_client_configuration,
     "api/v1/admin/employees#terminate" => :manage_client_configuration,
     "api/v1/admin/employees#deactivate" => :manage_employee_status,

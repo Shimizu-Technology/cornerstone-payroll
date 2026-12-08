@@ -378,6 +378,37 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       expect(revised_day.fetch("contributing_shifts").first.fetch("breaks").pluck("paid")).to eq([ true, false ])
     end
 
+    # p1.08 B5 (memo 4.3): the company's paid-meal view is presentation only.
+    it "names the company's paid-meal view and keeps both meal buckets and the manifest whichever view is set" do
+      date = "2026-12-07"
+      shift = create_completed_shift!(
+        subject: @subject_a, in_at: guam_ts(date, "08:00:00"), out_at: guam_ts(date, "16:00:00"),
+        breaks: [
+          { break_type: "unpaid_meal", paid: true, started_at: guam_ts(date, "10:00:00"), ended_at: guam_ts(date, "10:20:00") },
+          { break_type: "on_duty_meal", paid: true, started_at: guam_ts(date, "12:00:00"), ended_at: guam_ts(date, "12:30:00") }
+        ]
+      )
+      approve_shift!(shift)
+      preview_path = "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview"
+
+      get preview_path, headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:ok), response.body
+      separate = response.parsed_body
+      expect(separate.fetch("meal_pay_reporting_mode")).to eq("separate")
+
+      TenantScope.with_company(company.id) do
+        Timekeeping::PolicySettings.update!(company: company, actor: manager_north,
+          attributes: { "meal_pay_reporting_mode" => "combined" }, expected_version: 1)
+      end
+      get preview_path, headers: staff_headers(manager_north)
+      combined = response.parsed_body
+      expect(combined.fetch("meal_pay_reporting_mode")).to eq("combined")
+      day = combined.fetch("employees").first.fetch("days").first
+      expect(day.fetch("break_summary")).to include("paid_meal_seconds" => 1200, "on_duty_meal_seconds" => 1800)
+      expect(combined.fetch("employees")).to eq(separate.fetch("employees"))
+      expect(combined.dig("manifest", "manifest_digest")).to eq(separate.dig("manifest", "manifest_digest"))
+    end
+
     it "replays an approved day while an open split neighbor's span grows" do
       prior_day = "2026-12-18"
       shift = create_completed_shift!(
