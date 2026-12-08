@@ -18,61 +18,79 @@ module Timekeeping
 
     def whos_working_payload(company:, actor:)
       assigned_group_ids = authorize_reader!(company: company, actor: actor, action_name: "whos_working")
-      now = Time.current.floor(6)
+      whos_working_for_groups(company: company, assigned_group_ids: assigned_group_ids)
+    end
+
+    # Live, uncached Who's Working board for a caller's already-authorized
+    # review groups. Shared by staff Team Activity, Today attention, and the
+    # company-scoped time supervisor workspace (#881).
+    def whos_working_for_groups(company:, assigned_group_ids:, now: Time.current.floor(6))
       today = PayrollBusinessClock.date_for(now)
+      group_ids = Array(assigned_group_ids).uniq
 
-      active_shifts = TimekeepingShift.active.where(company_id: company.id)
-        .includes(:breaks, :attendance, :work_choice_record, :work_category_switches, clock_subject: :employee)
-        .order(:clocked_in_at, :id)
-        .to_a
-      active_shifts = visible_shifts(company, active_shifts, assigned_group_ids)
-
-      # Yesterday's overnight shifts still running count as today's.
-      todays_scheduled = TimekeepingScheduledShift.scheduled
-        .where(company_id: company.id, work_date: (today - 1)..today)
-        .includes(:employee)
-        .ordered
-        .to_a
-        .select { |row| row.work_date == today || row.ends_at > now }
-      todays_scheduled = visible_scheduled(company, todays_scheduled, assigned_group_ids)
-      matched_ids = TimekeepingShiftAttendance.where(company_id: company.id, scheduled_shift_id: todays_scheduled.map(&:id))
-        .distinct.pluck(:scheduled_shift_id).to_set
-      active_by_subject = active_shifts.index_by(&:clock_subject_id)
-      rules = Timekeeping::ClockRules.for(company)
-
-      # A scheduled shift the worker is clocked in for (or started working
-      # before it ended) is covered. An earlier split shift that ended before
-      # the current clock-in still shows as missed.
-      not_clocked_in = todays_scheduled.reject do |row|
-        active = active_by_subject[row.clock_subject_id]
-        matched_ids.include?(row.id) || (active && active.clocked_in_at < row.ends_at)
-      end.map do |row|
-        {
-          "employee_id" => row.employee_id,
-          "full_name" => row.employee.full_name,
-          "state" => scheduled_state(row, now, rules),
-          "scheduled_shift" => Timekeeping::Attendance.serialize_scheduled_shift(row, rules)
-        }
+      if group_ids.empty?
+        return empty_whos_working_payload(company: company, now: now, today: today, review_groups_assigned: false)
       end
 
-      categories_by_subject = assigned_categories_by_subject(company, active_shifts.map(&:clock_subject_id))
-      working = active_shifts.map { |shift| serialize_active_shift(shift, now, categories_by_subject) }
-      {
-        "company_id" => company.id,
-        "timezone" => PayrollBusinessClock::TIME_ZONE,
-        "as_of" => now.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
-        "work_date" => today.iso8601,
-        "working" => working,
-        "scheduled_not_clocked_in" => not_clocked_in,
-        "summary" => {
-          "working_count" => working.count { |row| row["status"] == "working" },
-          "on_break_count" => working.count { |row| row["status"] == "on_break" },
-          "starting_count" => not_clocked_in.count { |row| row["state"] == "starting" },
-          "late_count" => not_clocked_in.count { |row| row["state"] == "late" },
-          "missed_count" => not_clocked_in.count { |row| row["state"] == "missed" },
-          "upcoming_count" => not_clocked_in.count { |row| row["state"] == "upcoming" }
+      ActiveRecord::Base.uncached do
+        active_shifts = TimekeepingShift.active.where(company_id: company.id)
+          .includes(:breaks, :attendance, :work_category_switches,
+            work_choice_record: :schedule, clock_subject: :employee)
+          .order(:clocked_in_at, :id)
+          .to_a
+        active_shifts = visible_shifts(company, active_shifts, group_ids)
+
+        # Yesterday's overnight shifts still running count as today's.
+        todays_scheduled = TimekeepingScheduledShift.scheduled
+          .where(company_id: company.id, work_date: (today - 1)..today)
+          .includes(:employee)
+          .ordered
+          .to_a
+          .select { |row| row.work_date == today || row.ends_at > now }
+        todays_scheduled = visible_scheduled(company, todays_scheduled, group_ids)
+        matched_ids = TimekeepingShiftAttendance.where(company_id: company.id, scheduled_shift_id: todays_scheduled.map(&:id))
+          .distinct.pluck(:scheduled_shift_id).to_set
+        active_by_subject = active_shifts.index_by(&:clock_subject_id)
+        rules = Timekeeping::ClockRules.for(company)
+        policy = Timekeeping::PolicySettings.for(company)
+
+        # A scheduled shift the worker is clocked in for (or started working
+        # before it ended) is covered. An earlier split shift that ended before
+        # the current clock-in still shows as missed.
+        not_clocked_in = todays_scheduled.reject do |row|
+          active = active_by_subject[row.clock_subject_id]
+          matched_ids.include?(row.id) || (active && active.clocked_in_at < row.ends_at)
+        end.map do |row|
+          {
+            "employee_id" => row.employee_id,
+            "full_name" => row.employee.full_name,
+            "state" => scheduled_state(row, now, rules),
+            "scheduled_shift" => Timekeeping::Attendance.serialize_scheduled_shift(row, rules)
+          }
+        end
+
+        categories_by_subject = assigned_categories_by_subject(company, active_shifts.map(&:clock_subject_id))
+        working = active_shifts.map { |shift| serialize_active_shift(shift, now, categories_by_subject, policy: policy) }
+        {
+          "company_id" => company.id,
+          "timezone" => PayrollBusinessClock::TIME_ZONE,
+          "as_of" => now.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
+          "work_date" => today.iso8601,
+          "review_groups_assigned" => true,
+          "working" => working,
+          "scheduled_not_clocked_in" => not_clocked_in,
+          "summary" => {
+            "total_clocked_in" => working.size,
+            "working_count" => working.count { |row| row["status"] == "working" },
+            "on_break_count" => working.count { |row| row["status"] == "on_break" },
+            "stale_count" => working.count { |row| row["stale"] },
+            "starting_count" => not_clocked_in.count { |row| row["state"] == "starting" },
+            "late_count" => not_clocked_in.count { |row| row["state"] == "late" },
+            "missed_count" => not_clocked_in.count { |row| row["state"] == "missed" },
+            "upcoming_count" => not_clocked_in.count { |row| row["state"] == "upcoming" }
+          }
         }
-      }
+      end
     end
 
     def activity_payload(company:, actor:, week_start: nil)
@@ -306,26 +324,73 @@ module Timekeeping
         end
     end
 
-    def serialize_active_shift(shift, now, categories_by_subject = {})
+    def empty_whos_working_payload(company:, now:, today:, review_groups_assigned:)
+      {
+        "company_id" => company.id,
+        "timezone" => PayrollBusinessClock::TIME_ZONE,
+        "as_of" => now.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
+        "work_date" => today.iso8601,
+        "review_groups_assigned" => review_groups_assigned,
+        "working" => [],
+        "scheduled_not_clocked_in" => [],
+        "summary" => {
+          "total_clocked_in" => 0,
+          "working_count" => 0,
+          "on_break_count" => 0,
+          "stale_count" => 0,
+          "starting_count" => 0,
+          "late_count" => 0,
+          "missed_count" => 0,
+          "upcoming_count" => 0
+        }
+      }
+    end
+
+    def serialize_active_shift(shift, now, categories_by_subject = {}, policy: nil)
       active_break = shift.breaks.find(&:active?)
       employee = shift.clock_subject.employee
       worked = Timekeeping::PolicyEvaluator.effective_worked_seconds(shift, now: now, breaks: shift.breaks.to_a)
+      elapsed_seconds = [ (now.to_r - shift.clocked_in_at.to_r).floor, 0 ].max
+      break_elapsed_seconds = active_break ? [ (now.to_r - active_break.started_at.to_r).floor, 0 ].max : nil
       current_category_id, current_category_name = Timekeeping::CategorySwitches.current_category(shift)
+      stale_flag, stale_reason = evaluate_open_clock_risk(shift: shift, now: now, elapsed_seconds: elapsed_seconds, policy: policy)
       {
         "employee_id" => employee&.id,
         "full_name" => employee&.full_name,
         "shift_id" => shift.id.to_s,
         "status" => shift.status,
         "clocked_in_at" => shift.clocked_in_at.in_time_zone(shift.timezone).iso8601,
+        "elapsed_seconds" => elapsed_seconds,
         "worked_seconds_so_far" => worked,
         "on_break_since" => active_break&.started_at&.in_time_zone(shift.timezone)&.iso8601,
+        "break_elapsed_seconds" => break_elapsed_seconds,
         "break_type" => active_break&.break_type,
         "work_category_id" => current_category_id&.to_s,
         "work_category_name" => current_category_name,
         "allowed_work_categories" => categories_by_subject.fetch(shift.clock_subject_id, []),
         "site_name" => shift.work_choice_record&.site_name_snapshot,
+        "stale" => stale_flag,
+        "stale_reason" => stale_reason,
         "attendance" => Timekeeping::Attendance.shift_payload(shift.attendance)
       }
+    end
+
+    def evaluate_open_clock_risk(shift:, now:, elapsed_seconds:, policy:)
+      if elapsed_seconds >= Timekeeping::StuckShifts::THRESHOLD.to_i
+        return [ true, "overdue_auto_close" ]
+      end
+
+      if policy
+        check = Timekeeping::StaleShiftCheck.call(shift: shift, at: now, policy: policy)
+        return [ true, check[:reason] ] if Timekeeping::StaleShiftCheck.stale?(check)
+        return [ true, "long_unscheduled" ] if Timekeeping::StaleShiftCheck.long_unscheduled?(check)
+      end
+
+      if elapsed_seconds >= (Timekeeping::StuckShifts::THRESHOLD - 2.hours).to_i
+        return [ true, "approaching_auto_close" ]
+      end
+
+      [ false, nil ]
     end
   end
 end

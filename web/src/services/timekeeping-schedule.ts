@@ -101,8 +101,10 @@ export interface WorkingRow {
   shift_id: string;
   status: 'working' | 'on_break';
   clocked_in_at: string;
+  elapsed_seconds?: number;
   worked_seconds_so_far: number;
   on_break_since: string | null;
+  break_elapsed_seconds?: number | null;
   break_type: string | null;
   /** The current category, after any mid-shift switch (p3.02). */
   work_category_id?: string | null;
@@ -110,6 +112,8 @@ export interface WorkingRow {
   /** What the worker's assignment lets them switch to. */
   allowed_work_categories?: { id: string; name: string }[];
   site_name: string | null;
+  stale?: boolean;
+  stale_reason?: string | null;
   attendance: AttendanceSummary | null;
 }
 
@@ -128,8 +132,10 @@ export interface WhosWorking {
   working: WorkingRow[];
   scheduled_not_clocked_in: NotClockedInRow[];
   summary: {
+    total_clocked_in?: number;
     working_count: number;
     on_break_count: number;
+    stale_count?: number;
     starting_count: number;
     late_count: number;
     missed_count: number;

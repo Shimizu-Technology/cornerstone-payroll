@@ -39,6 +39,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Smartphone,
+  Sun,
   ToggleRight,
   UserCog,
   Users,
@@ -659,6 +660,18 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
       ctx.hasCapability('manage_employee_app_switch'),
     icon: ToggleRight,
     keywords: ['employee app', 'switch', 'toggle', 'features'],
+  },
+  {
+    id: 'timekeeping-today',
+    label: "Today & Who's Working",
+    description: 'Actionable timekeeping attention list and live Who’s Working board.',
+    group: 'settings',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-today` : '/timekeeping-today',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    icon: Sun,
+    keywords: ['timekeeping', 'today', 'attention', 'whos working', "who's working", 'live', 'open clocks'],
   },
   {
     id: 'timekeeping-assignments',

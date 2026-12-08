@@ -9,12 +9,14 @@ import { useAuth } from '@/contexts/AuthContext';
 import TimekeepingActivityHistory from '@/pages/TimekeepingActivityHistory';
 import TimekeepingLeave from '@/pages/TimekeepingLeave';
 import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
+import TimekeepingToday from '@/pages/TimekeepingToday';
 import TimekeepingWorkforceExports from '@/pages/TimekeepingWorkforceExports';
 import api from '@/services/api';
 import { supervisorActivityHistoryApi } from '@/services/timekeeping-activity-history';
 import { supervisorKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import { supervisorTimekeepingLeaveApi } from '@/services/timekeeping-leave';
 import { supervisorStatementsApi } from '@/services/timekeeping-statements';
+import { supervisorTimekeepingTodayApi } from '@/services/timekeeping-today';
 import {
   supervisorTimekeepingReviewsApi,
   timekeepingRolesAccessApi,
@@ -169,6 +171,7 @@ export default function SupervisorWorkspace(): ReactElement {
         {hasCompanies && (
           <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 pb-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
             <nav aria-label="Supervisor" data-scroll-row className="-mx-1 flex min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap px-1">
+              <NavLink to="/supervisor/today" className={navLinkClass}>Today</NavLink>
               <NavLink to="/supervisor" end className={navLinkClass}>Review shifts</NavLink>
               <NavLink to="/supervisor/hours" className={navLinkClass}>Team hours</NavLink>
               <NavLink to="/supervisor/activity" className={navLinkClass}>Activity</NavLink>
@@ -207,6 +210,10 @@ export default function SupervisorWorkspace(): ReactElement {
         )}
         {context && companyId !== null && (
           <Routes>
+            <Route
+              path="/supervisor/today"
+              element={<TimekeepingToday key={companyId} audience="supervisor" todayApi={supervisorTimekeepingTodayApi} />}
+            />
             <Route
               path="/supervisor"
               element={<TimekeepingShiftReview key={companyId} audience="supervisor" reviewsApi={supervisorTimekeepingReviewsApi} />}

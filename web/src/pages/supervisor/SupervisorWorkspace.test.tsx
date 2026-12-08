@@ -29,9 +29,15 @@ vi.mock('@/pages/TimekeepingLeave', () => ({
     <p>Leave page for {audience}{leaveApi ? ' with its own API' : ''}</p>
   ),
 }));
-const supervisorApis = vi.hoisted(() => ({ exports: { tag: 'exports' }, history: { tag: 'history' } }));
+vi.mock('@/pages/TimekeepingToday', () => ({
+  default: ({ audience, todayApi }: { audience: string; todayApi: unknown }) => (
+    <p>Today page for {audience}{todayApi === supervisorApis.today ? ' via supervisor API' : ''}</p>
+  ),
+}));
+const supervisorApis = vi.hoisted(() => ({ exports: { tag: 'exports' }, history: { tag: 'history' }, today: { tag: 'today' } }));
 vi.mock('@/services/timekeeping-workforce-exports', () => ({ supervisorWorkforceExportsApi: supervisorApis.exports }));
 vi.mock('@/services/timekeeping-activity-history', () => ({ supervisorActivityHistoryApi: supervisorApis.history }));
+vi.mock('@/services/timekeeping-today', () => ({ supervisorTimekeepingTodayApi: supervisorApis.today }));
 vi.mock('@/services/timekeeping-roles-access', async () => {
   const actual = await vi.importActual<typeof import('@/services/timekeeping-roles-access')>('@/services/timekeeping-roles-access');
   return {
@@ -112,7 +118,10 @@ describe('SupervisorWorkspace', () => {
     renderAt('/supervisor/hours');
     expect(await screen.findByText('Hours page for supervisor via supervisor API')).toBeTruthy();
     const nav = screen.getByRole('navigation', { name: 'Supervisor' });
-    expect(['Review shifts', 'Team hours', 'Activity', 'Roles & access'].map((name) => nav.contains(screen.getByRole('link', { name })))).toEqual([true, true, true, true]);
+    expect(['Today', 'Review shifts', 'Team hours', 'Activity', 'Roles & access'].map((name) => nav.contains(screen.getByRole('link', { name })))).toEqual([true, true, true, true, true]);
+
+    fireEvent.click(screen.getByRole('link', { name: 'Today' }));
+    expect(await screen.findByText('Today page for supervisor via supervisor API')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('link', { name: 'Activity' }));
     expect(await screen.findByText('Activity page for supervisor via supervisor API')).toBeTruthy();

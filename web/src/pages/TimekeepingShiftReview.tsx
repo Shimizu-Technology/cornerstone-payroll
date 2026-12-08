@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useInRouterContext, useLocation } from 'react-router';
 import { Alert } from '@/components/ui/alert';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
 import { BulkReviewDialog, PeriodLocksPanel, ShiftHistory } from '@/components/timekeeping/ShiftReviewExtras';
@@ -316,11 +317,30 @@ interface TimekeepingShiftReviewProps {
   cutoffApi?: TimekeepingCutoffApi;
 }
 
-export default function TimekeepingShiftReview({
+const VALID_STATUS_FILTERS = new Set(['all', 'pending', 'approved', 'denied', 'needs_correction']);
+const VALID_FLAG_FILTERS = new Set<ReviewQueueFlag>(['all', 'stuck', 'auto_closed', 'unscheduled', 'staff_assisted', 'exceptions', 'overtime', 'hours_alert']);
+
+function TimekeepingShiftReviewWithRouter(props: TimekeepingShiftReviewProps) {
+  const { search } = useLocation();
+  return <TimekeepingShiftReviewInner {...props} initialSearch={search} />;
+}
+
+export default function TimekeepingShiftReview(props: TimekeepingShiftReviewProps = {}) {
+  const inRouter = useInRouterContext();
+  return inRouter
+    ? <TimekeepingShiftReviewWithRouter {...props} />
+    : <TimekeepingShiftReviewInner {...props} initialSearch="" />;
+}
+
+function TimekeepingShiftReviewInner({
   audience = 'staff',
   reviewsApi = timekeepingReviewsApi,
   cutoffApi = audience === 'supervisor' ? supervisorCutoffApi : staffCutoffApi,
-}: TimekeepingShiftReviewProps = {}) {
+  initialSearch = '',
+}: TimekeepingShiftReviewProps & { initialSearch?: string }) {
+  const initialParams = new URLSearchParams(initialSearch);
+  const rawInitialStatus = initialParams.get('status') ?? '';
+  const rawInitialFlag = (initialParams.get('flag') ?? '') as ReviewQueueFlag;
   const canAttest = audience === 'staff';
   // Bulk review and period locks are staff actions (p2.09); supervisors review one shift at a time.
   const isStaff = audience === 'staff';
@@ -337,9 +357,9 @@ export default function TimekeepingShiftReview({
 
   // Filters
   const [groupFilter, setGroupFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState(() => (VALID_STATUS_FILTERS.has(rawInitialStatus) ? rawInitialStatus : 'all'));
   const [exceptionsOnly, setExceptionsOnly] = useState(false);
-  const [flagFilter, setFlagFilter] = useState<ReviewQueueFlag>('all');
+  const [flagFilter, setFlagFilter] = useState<ReviewQueueFlag>(() => (VALID_FLAG_FILTERS.has(rawInitialFlag) ? rawInitialFlag : 'all'));
   const [sortOrder, setSortOrder] = useState<ReviewQueueSort>('newest');
   const [pageCursors, setPageCursors] = useState<(string | undefined)[]>([undefined]);
   const pageCursor = pageCursors[pageCursors.length - 1];

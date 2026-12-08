@@ -95,7 +95,11 @@ RSpec.describe StaffRolePolicy do
     end
 
     it "gates hours exports and timekeeping activity like shift review (#883)" do
-      { "timekeeping_workforce_exports" => %w[show download], "timekeeping_activity_history" => %w[index export] }.each do |controller, actions|
+      {
+        "timekeeping_workforce_exports" => %w[show download],
+        "timekeeping_activity_history" => %w[index export],
+        "timekeeping_today" => %w[show]
+      }.each do |controller, actions|
         actions.each do |action|
           expect(described_class.capability_for(controller_path: "api/v1/admin/#{controller}", action_name: action))
             .to eq(:manage_client_configuration)

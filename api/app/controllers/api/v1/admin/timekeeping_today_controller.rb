@@ -1,0 +1,44 @@
+# frozen_string_literal: true
+
+module Api
+  module V1
+    module Admin
+      # Today attention and live Who's Working board for staff/admin reviewers (p3.08, #881).
+      class TimekeepingTodayController < BaseController
+        rescue_from ModuleSwitch::Off, with: :render_module_switched_off
+        rescue_from Timekeeping::TodayAttention::Error, with: :render_today_error
+
+        prepend_before_action :mark_private_no_store
+        before_action :require_module_enabled!
+
+        def show
+          render json: Timekeeping::TodayAttention.new.payload(
+            company: current_company,
+            actor: current_user,
+            scope: Timekeeping::TodayAttention::STAFF_SCOPE
+          )
+        end
+
+        private
+
+        def mark_private_no_store
+          response.headers["Cache-Control"] = "private, no-store"
+        end
+
+        def require_module_enabled!
+          return if current_company && ModuleSwitch.on?(current_company, Timekeeping::PhoneClock::SWITCH_KEY)
+
+          render_module_switched_off
+        end
+
+        def render_module_switched_off
+          render json: { code: "module_switched_off", error: "Phone clock is switched off for this company." }, status: :not_found
+        end
+
+        def render_today_error(error)
+          render json: { code: error.code, error: error.message }.merge(error.details), status: error.status
+        end
+      end
+    end
+  end
+end

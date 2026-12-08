@@ -153,6 +153,7 @@ class StaffRolePolicy
     "api/v1/admin/timekeeping_workforce_exports" => :manage_client_configuration,
     "api/v1/admin/timekeeping_schedule_boards" => :manage_client_administration,
     "api/v1/admin/timekeeping_team_views" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_today" => :manage_client_configuration,
     "api/v1/admin/timekeeping_period_locks" => :manage_client_configuration,
     "api/v1/admin/timekeeping_leave_requests" => :manage_client_configuration,
     "api/v1/admin/employee_tax_forms" => :manage_client_administration,
