@@ -188,6 +188,8 @@ const permitsFirmOps = (ctx: NavigationContext) =>
   ctx.permitsOrganizationModule('org.firm_ops', ctx.activeOrganizationId);
 
 const TAX_PRACTICE_MODULE = 'org.tax_practice';
+/** Mirrors TaxStaffAccess::GrantService::INELIGIBLE_USER_ROLES on the backend. */
+const TAX_INELIGIBLE_ROLES = new Set(['client', 'employee', 'portal_employee', 'time_supervisor']);
 
 const isDemoCompanyStaff = (ctx: NavigationContext) =>
   Boolean(ctx.activeCompanyId) && ctx.activeCompany?.demo === true && !ctx.isClient;
@@ -882,7 +884,11 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     group: 'tax_practice',
     scope: 'tax',
     href: () => '/tax/clients',
-    visible: (ctx) => !ctx.isClient && ctx.user?.tax_staff === true && ctx.user.tax_workspace_active === true,
+    visible: (ctx) =>
+      !ctx.isClient &&
+      !TAX_INELIGIBLE_ROLES.has(ctx.user?.role ?? '') &&
+      ctx.user?.tax_staff === true &&
+      ctx.user.tax_workspace_active === true,
     icon: Landmark,
     keywords: ['tax practice', 'tax clients', 'tax returns', 'tax workspace', 'preparer'],
   },

@@ -1574,7 +1574,7 @@ describe('Tax Practice navigation stays merge-dark per role (shared navigation.t
     { role: 'manager', expected: [TAX_PRACTICE_ITEM] },
     { role: 'accountant', expected: [TAX_PRACTICE_ITEM] },
     { role: 'client', expected: null },
-    { role: 'employee', expected: [TAX_PRACTICE_ITEM] },
+    { role: 'employee', expected: null },
   ] as const)('opens Tax Practice for granted staff once the workspace is on ($role)', ({ role, expected }) => {
     configureScenario(role, 'normal', { taxStaff: true, taxWorkspaceActive: true, taxPracticeModule: true });
     renderSidebar();
