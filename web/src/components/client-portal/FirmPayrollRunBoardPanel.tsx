@@ -38,6 +38,7 @@ const BLOCKER_LABELS: Record<string, string> = {
   unverified_lifecycle_changes: 'Employee updates to verify',
   employee_readiness: 'Employees not ready to pay',
   tax_deposit_overdue: 'Tax deposit overdue',
+  overdue_agency_notices: 'Overdue agency notice',
 };
 
 const STAGE_VARIANTS: Record<RunBoardStage, 'default' | 'warning' | 'info' | 'success' | 'danger'> = {
