@@ -15,6 +15,26 @@ module Timekeeping
     module_function
 
     def evaluate_and_approve!(company:, activation:, subject:, shift:, occurred_at:, capture_channel:)
+      TimekeepingShiftReviewDecision.transaction(requires_new: true) do
+        evaluate_and_approve_in_savepoint!(
+          company: company,
+          activation: activation,
+          subject: subject,
+          shift: shift,
+          occurred_at: occurred_at,
+          capture_channel: capture_channel
+        )
+      end
+    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
+      shift.association(:review_decisions).reset if shift.respond_to?(:association)
+      nil
+    rescue StandardError => error
+      shift.association(:review_decisions).reset if shift.respond_to?(:association)
+      Rails.error.report(error, handled: true, context: { company_id: company&.id, shift_id: shift&.id })
+      nil
+    end
+
+    def evaluate_and_approve_in_savepoint!(company:, activation:, subject:, shift:, occurred_at:, capture_channel:)
       return nil unless ModuleSwitch.on?(company, Timekeeping::PhoneClock::SWITCH_KEY)
 
       rules = Timekeeping::ClockRules.for(company)
@@ -143,8 +163,6 @@ module Timekeeping
 
       shift.association(:review_decisions).reset
       decision
-    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
-      nil
     end
 
     # Workers who also hold reviewer privileges for this company (time

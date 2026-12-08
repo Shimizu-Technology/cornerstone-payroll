@@ -899,7 +899,7 @@ module Timekeeping
           "message" => "Phone clock is switched off for this company.", "details" => {} }
       end
 
-      finalized_batch = finalize_review_batch!(
+      finalized_batch, already_finalized = finalize_review_batch!(
         company: company,
         actor: actor,
         batch_id: batch.id,
@@ -909,6 +909,7 @@ module Timekeeping
         requested_count: rows.size,
         results: results
       )
+      return build_replayed_bulk_result(finalized_batch, key) if already_finalized
 
       Result.new(
         status_code: 200,
@@ -943,18 +944,15 @@ module Timekeeping
         )
       end
 
-      candidates = TimekeepingReviewBatch
+      visible = TimekeepingReviewBatch
         .where(company_id: company.id, review_status: "approved")
         .finalized
         .where("saved_count > 0")
+        .where("cardinality(review_group_ids) > 0 AND review_group_ids <@ ARRAY[?]::bigint[]", assigned_group_ids)
         .includes(:actor_user, :undone_by_user)
         .recent_first
-        .limit(limit * 3)
+        .limit(limit)
         .to_a
-
-      visible = candidates.select do |batch|
-        batch.review_group_ids.any? && (batch.review_group_ids - assigned_group_ids).empty?
-      end.first(limit)
 
       {
         "batches" => visible.map { |batch| serialize_batch(batch) }
@@ -993,6 +991,18 @@ module Timekeeping
             locked_company.association(:organization).target = locked_organization
 
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
+              # Match the global lock order (Employee before User) used by
+              # with_locked_review_context and PhoneClock#clock_out!.
+              probed_employee_ids = TimekeepingShiftReviewDecision
+                .where(company_id: locked_company.id, review_batch_id: parsed_batch_id, decision_source: "bulk_batch")
+                .where.not(employee_id: nil)
+                .distinct
+                .order(:employee_id)
+                .pluck(:employee_id)
+              if probed_employee_ids.any?
+                Employee.where(company_id: locked_company.id, id: probed_employee_ids).order(:id).lock("FOR SHARE").load
+              end
+
               fresh_actor = User.lock("FOR SHARE").find_by(id: actor.id)
               locked_company.company_assignments.where(user_id: fresh_actor&.id).lock("FOR SHARE").load
               fresh_actor.association(:organization).target = locked_organization if fresh_actor&.organization_id == locked_organization.id
@@ -1097,7 +1107,12 @@ module Timekeeping
                 .to_a
 
               employee_ids = batch_decisions.filter_map(&:employee_id).uniq.sort
-              Employee.where(company_id: locked_company.id, id: employee_ids).order(:id).lock("FOR SHARE").load if employee_ids.any?
+              if (employee_ids - probed_employee_ids).any?
+                raise ConflictError.new(
+                  "stale_review_revision",
+                  "This review batch changed while preparing undo. Refresh and retry."
+                )
+              end
 
               subject_ids = batch_decisions.map(&:clock_subject_id).uniq.sort
               subjects_by_id = TimekeepingClockSubject
@@ -2246,7 +2261,7 @@ module Timekeeping
     end
 
     def find_or_initialize_review_batch!(company:, actor:, action_key:, review_status:, reason:, fingerprint:, requested_count:)
-      TimekeepingReviewBatch.transaction do
+      TimekeepingReviewBatch.transaction(requires_new: true) do
         ActiveRecord::Base.uncached do
           CompanyFeatures.without_cache do
             locked_org = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
@@ -2270,23 +2285,7 @@ module Timekeeping
                 end
 
                 if existing.finalized_at.present?
-                  replayed_results = Array(existing.results_snapshot).map do |row|
-                    row["outcome"] == "saved" ? row.merge("outcome" => "replayed") : row
-                  end
-                  replayed_payload = {
-                    "action" => "bulk_decide",
-                    "action_key" => action_key,
-                    "review_status" => existing.review_status,
-                    "batch" => serialize_batch(existing),
-                    "summary" => {
-                      "requested" => existing.requested_count,
-                      "saved" => 0,
-                      "replayed" => existing.saved_count,
-                      "refused" => existing.refused_count
-                    },
-                    "results" => replayed_results
-                  }
-                  next [ existing, Result.new(status_code: 200, payload: replayed_payload, replayed: true) ]
+                  next [ existing, build_replayed_bulk_result(existing, action_key) ]
                 end
 
                 next [ existing, nil ]
@@ -2314,39 +2313,44 @@ module Timekeeping
         end
       end
     rescue ActiveRecord::RecordNotUnique
-      existing = TimekeepingReviewBatch.where(company_id: company.id, action_key: action_key)
-        .includes(:actor_user, :undone_by_user)
-        .first
-      if existing && existing.actor_user_id == actor.id && existing.request_fingerprint == fingerprint
-        if existing.finalized_at.present?
-          replayed_results = Array(existing.results_snapshot).map do |row|
-            row["outcome"] == "saved" ? row.merge("outcome" => "replayed") : row
+      collision = TimekeepingReviewBatch.transaction do
+        ActiveRecord::Base.uncached do
+          existing = TimekeepingReviewBatch.where(company_id: company.id, action_key: action_key)
+            .includes(:actor_user, :undone_by_user)
+            .lock("FOR UPDATE")
+            .first
+          if existing && existing.actor_user_id == actor.id && existing.request_fingerprint == fingerprint
+            existing.finalized_at.present? ? [ existing, build_replayed_bulk_result(existing, action_key) ] : [ existing, nil ]
           end
-          return [
-            existing,
-            Result.new(
-              status_code: 200,
-              payload: {
-                "action" => "bulk_decide",
-                "action_key" => action_key,
-                "review_status" => existing.review_status,
-                "batch" => serialize_batch(existing),
-                "summary" => {
-                  "requested" => existing.requested_count,
-                  "saved" => 0,
-                  "replayed" => existing.saved_count,
-                  "refused" => existing.refused_count
-                },
-                "results" => replayed_results
-              },
-              replayed: true
-            )
-          ]
         end
-        return [ existing, nil ]
       end
+      return collision if collision
 
       raise ConflictError.new("action_key_conflict", "This action key was already used for a different bulk review.")
+    end
+
+    def build_replayed_bulk_result(batch, action_key)
+      replayed_results = Array(batch.results_snapshot).map do |row|
+        row["outcome"] == "saved" ? row.merge("outcome" => "replayed") : row
+      end
+
+      Result.new(
+        status_code: 200,
+        payload: {
+          "action" => "bulk_decide",
+          "action_key" => action_key,
+          "review_status" => batch.review_status,
+          "batch" => serialize_batch(batch),
+          "summary" => {
+            "requested" => batch.requested_count,
+            "saved" => 0,
+            "replayed" => batch.saved_count,
+            "refused" => batch.refused_count
+          },
+          "results" => replayed_results
+        },
+        replayed: true
+      )
     end
 
     def finalize_review_batch!(company:, actor:, batch_id:, action_key:, review_status:, reason:, requested_count:, results:)
@@ -2355,7 +2359,7 @@ module Timekeeping
           .includes(:actor_user, :undone_by_user)
           .lock("FOR UPDATE")
           .find(batch_id)
-        next batch if batch.finalized_at.present?
+        next [ batch, true ] if batch.finalized_at.present?
 
         saved_rows = results.select { |row| %w[saved replayed].include?(row["outcome"]) }
         refused_rows = results.select { |row| row["outcome"] == "refused" }
@@ -2394,7 +2398,7 @@ module Timekeeping
             shift_ids: saved_rows.map { |row| row["shift_id"].to_i }
           }
         )
-        batch.reload
+        [ batch.reload, false ]
       end
     end
 
@@ -2617,7 +2621,8 @@ module Timekeeping
         "saved_count" => batch.saved_count,
         "refused_count" => batch.refused_count,
         "review_group_ids" => batch.review_group_ids,
-        "created_at" => self.class.format_precise_iso8601(batch.finalized_at || batch.created_at, PayrollBusinessClock::TIME_ZONE),
+        "created_at" => self.class.format_precise_iso8601(batch.created_at, PayrollBusinessClock::TIME_ZONE),
+        "finalized_at" => self.class.format_precise_iso8601(batch.finalized_at, PayrollBusinessClock::TIME_ZONE),
         "undone_at" => self.class.format_precise_iso8601(batch.undone_at, PayrollBusinessClock::TIME_ZONE),
         "undone_by_user_id" => batch.undone_by_user_id,
         "undone_by_name" => batch.undone_by_user ? actor_label(batch.undone_by_user) : nil,

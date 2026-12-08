@@ -462,6 +462,40 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       travel_to(guam.local(2026, 12, 10, 12, 0)) { clock_out!(cara_user, cara_link, "exc-odm-out") }
       expect(shift_detail(@on_duty_shift)["current_review_status"]).to eq("pending")
     end
+
+    it "rolls back to a savepoint and leaves the shift pending when auto-approval raises an error during clock-out" do
+      setup_team!
+      ana_user, ana_link = make_worker(ana, "user_p309_ana_err")
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 240)
+      schedule!(ana, "2026-12-08", 540, 780)
+
+      shift_id = nil
+      travel_to(guam.local(2026, 12, 8, 9, 0)) { shift_id = clock_in!(ana_user, ana_link, "ana-err-in") }
+
+      allow(AuditLog).to receive(:record!).and_wrap_original do |original, **kwargs|
+        if kwargs[:action] == "timekeeping_shift_review#auto_approve"
+          TimekeepingShiftReviewDecision.connection.execute("SELECT 1 / 0")
+        else
+          original.call(**kwargs)
+        end
+      end
+      expect(Rails.error).to receive(:report).with(
+        an_instance_of(ActiveRecord::StatementInvalid),
+        handled: true,
+        context: hash_including(company_id: company.id, shift_id: shift_id.to_i)
+      )
+
+      travel_to(guam.local(2026, 12, 8, 13, 0)) do
+        out = clock_out!(ana_user, ana_link, "ana-err-out")
+        expect(out["status"]).to eq("completed")
+      end
+
+      detail = shift_detail(shift_id)
+      expect(detail["status"]).to eq("completed")
+      expect(detail["current_review_status"]).to eq("pending")
+      expect(detail["auto_approved"]).to be(false)
+      expect(detail["decisions"]).to be_empty
+    end
   end
 
   describe "reversible bulk approval batches (supervisor and admin)" do
@@ -710,6 +744,125 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       get "/api/v1/admin/timekeeping_reviews/batches", headers: staff_headers(org_admin, target_company: real_company)
       expect(response).to have_http_status(:not_found)
       expect(response.parsed_body["code"]).to eq("module_switched_off")
+    end
+
+    it "filters supervisor batch history in SQL past 60 newer out-of-group batches and exposes distinct created_at and finalized_at" do
+      setup_team!
+      s_front = create_shift!(ana, 3, 9, 13)
+
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions",
+        params: {
+          action_key: "front-batch-visible",
+          review_status: "approved",
+          reason: "Front team shift verified",
+          items: [ bulk_item(s_front, user: supervisor_front, base: "supervisor") ]
+        }.to_json,
+        headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok), response.body
+      front_batch_id = response.parsed_body.dig("batch", "id")
+
+      TenantScope.with_company(company.id) do
+        activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+        # Create 65 newer batches in Back (past RECENT_BATCHES_LIMIT * 3 = 60) plus 1 mixed-group batch.
+        65.times do |idx|
+          created = guam.local(2026, 12, 7, 10, 0, 0) + idx.seconds
+          TimekeepingReviewBatch.create!(
+            company: company,
+            module_switch: activation,
+            actor_user: supervisor_back,
+            actor_role: supervisor_back.role,
+            review_status: "approved",
+            reason: "Back batch #{idx}",
+            action_key: "back-batch-#{idx}",
+            request_fingerprint: Digest::SHA256.hexdigest("back-batch-#{idx}"),
+            status: "active",
+            requested_count: 1,
+            saved_count: 1,
+            refused_count: 0,
+            review_group_ids: [ @back.id ],
+            results_snapshot: [],
+            created_at: created,
+            updated_at: created,
+            finalized_at: created + 5.seconds
+          )
+        end
+
+        mixed_created = guam.local(2026, 12, 7, 12, 0, 0)
+        TimekeepingReviewBatch.create!(
+          company: company,
+          module_switch: activation,
+          actor_user: org_admin,
+          actor_role: org_admin.role,
+          review_status: "approved",
+          reason: "Mixed batch",
+          action_key: "mixed-batch",
+          request_fingerprint: Digest::SHA256.hexdigest("mixed-batch"),
+          status: "active",
+          requested_count: 2,
+          saved_count: 2,
+          refused_count: 0,
+          review_group_ids: [ @front.id, @back.id ].sort,
+          results_snapshot: [],
+          created_at: mixed_created,
+          updated_at: mixed_created,
+          finalized_at: mixed_created + 5.seconds
+        )
+      end
+
+      get "/api/v1/supervisor/timekeeping_reviews/batches", headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok), response.body
+      front_batches = response.parsed_body["batches"]
+      expect(front_batches.map { |b| b["id"] }).to eq([ front_batch_id ])
+      expect(front_batches.first["created_at"]).to be_present
+      expect(front_batches.first["finalized_at"]).to be_present
+
+      get "/api/v1/supervisor/timekeeping_reviews/batches", headers: staff_headers(supervisor_back)
+      expect(response).to have_http_status(:ok), response.body
+      back_batches = response.parsed_body["batches"]
+      expect(back_batches.size).to eq(Timekeeping::ShiftReview::RECENT_BATCHES_LIMIT)
+      expect(back_batches.all? { |b| b["review_group_ids"] == [ @back.id ] }).to be(true)
+      newest_back = back_batches.first
+      expect(newest_back["created_at"]).to eq(guam.local(2026, 12, 7, 10, 1, 4).iso8601)
+      expect(newest_back["finalized_at"]).to eq(guam.local(2026, 12, 7, 10, 1, 9).iso8601)
+    end
+
+    it "returns a replayed snapshot with X-Idempotent-Replay when a duplicate bulk request collides on RecordNotUnique" do
+      setup_team!
+      s_dup = create_shift!(ana, 3, 9, 13)
+      payload = {
+        action_key: "dup-collision-batch-1",
+        review_status: "approved",
+        reason: "Approve shift",
+        items: [ bulk_item(s_dup, user: supervisor_front, base: "supervisor") ]
+      }
+
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions",
+        params: payload.to_json,
+        headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.headers["X-Idempotent-Replay"]).to be_nil
+      batch_id = response.parsed_body.dig("batch", "id")
+
+      # Simulate a concurrent duplicate whose pre-insert SELECT missed the row
+      # and whose INSERT collided on the unique (company_id, action_key) index.
+      allow(TimekeepingReviewBatch).to receive(:where).and_wrap_original do |original, *args, **kwargs|
+        rel = original.call(*args, **kwargs)
+        if kwargs[:action_key] == "dup-collision-batch-1" && !@collision_injected
+          @collision_injected = true
+          TimekeepingReviewBatch.none
+        else
+          rel
+        end
+      end
+      expect_any_instance_of(Timekeeping::ShiftReview).not_to receive(:decide_shift!)
+
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions",
+        params: payload.to_json,
+        headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+      expect(response.parsed_body.dig("batch", "id")).to eq(batch_id)
+      expect(response.parsed_body["summary"]).to eq("requested" => 1, "saved" => 0, "replayed" => 1, "refused" => 0)
     end
   end
 end

@@ -276,7 +276,7 @@ export function ReviewBatchesPanel({ reviewsApi, refreshToken, onUndone }: Revie
                   </Badge>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Approved by {batch.actor_name} on {formatGuamInstant(batch.created_at)} · Reason: {batch.reason}
+                  Approved by {batch.actor_name} on {formatGuamInstant(batch.finalized_at ?? batch.created_at)} · Reason: {batch.reason}
                 </p>
                 {batch.status === 'undone' && (
                   <p className="text-xs text-muted-foreground">

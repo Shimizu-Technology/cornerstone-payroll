@@ -388,6 +388,7 @@ export interface TimekeepingReviewBatchItem {
   refused_count: number;
   review_group_ids: number[];
   created_at: string;
+  finalized_at: string | null;
   undone_at: string | null;
   undone_by_user_id: number | null;
   undone_by_name: string | null;
