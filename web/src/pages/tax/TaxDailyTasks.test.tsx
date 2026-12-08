@@ -48,13 +48,18 @@ function renderBoard(path = '/tax/daily-tasks?date=2026-12-08') {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-08T02:00:00Z')); // 2026-12-08 12:00 Guam (ChST)
   vi.resetAllMocks();
   sessionStorage.clear();
   mocks.practice.listClients.mockResolvedValue({ items: [], page: 1, perPage: 8, total: 0 });
   mocks.practice.listClientReturns.mockResolvedValue({ returns: [], meta: { total: 0 } });
   mocks.api.listDailyTasks.mockResolvedValue(board([task({}), task({ id: 2, title: 'Review sample return', priority: 'normal', tax_client_id: null, tax_client_name: null, tax_return_id: null })]));
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe('Daily Task Board', () => {
   it('labels the board date as Guam (ChST), links clients and returns, and asks for my open tasks', async () => {
