@@ -437,6 +437,7 @@ module Api
         end
 
         def calculate_with_timekeeping!(payroll_item, prepared_timekeeping: nil)
+          LoanSchedules.release_frozen_lines!(@pay_period, reason: "A payroll employee row was recalculated after approval.")
           PayrollItem.transaction(requires_new: true) do
             PayrollWageRateInput.prepare_for_recalculation!(payroll_item, @pay_period)
             if prepared_timekeeping

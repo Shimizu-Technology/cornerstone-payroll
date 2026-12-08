@@ -12,10 +12,35 @@ require "pdf/reader"
 #
 # Record it again only on a commit that changes payroll output on purpose,
 # never to make this spec pass. Later PRs add their hooks to this file.
+#
+# The extended scenario (PR 2) covers the calculator through
+# PayrollItem#calculate!, an off-cycle run with a worksheet amount, a
+# correction run's copied inputs, the three payroll-import loan checks and
+# manual payments. It was recorded on main at 96bbd6412, with main's app code
+# and schema; main's copy of this spec has no extended example, so recording
+# installs this file on the baseline first:
+#
+#   1. Check out the baseline in its own worktree, for example
+#      `git worktree add ../golden-baseline 96bbd6412` (or a later main
+#      commit, when output changed on purpose there).
+#   2. Copy only this spec file from the PR branch into that checkout:
+#      `git -C ../golden-baseline checkout <pr-branch> -- api/spec/services/loan_schedules/switch_off_golden_spec.rb`.
+#      Leave the baseline's app code, db/schema.rb, migrations and
+#      spec/support as they are. The switch-on examples skip while
+#      recording, so the baseline needs no switch.
+#   3. In ../golden-baseline/api, load the baseline schema into a scratch
+#      test database of its own and run:
+#
+#        LOAN_SCHEDULES_GOLDEN_RECORD=1 bundle exec rspec spec/services/loan_schedules/switch_off_golden_spec.rb -e extended
+#
+#   4. Copy spec/fixtures/loan_schedules/switch_off_extended_golden.json back
+#      to the PR branch and run this spec there without the variable: both
+#      extended examples must pass. Never record on the PR branch itself.
 RSpec.describe "Loan schedules switch-off golden output" do
   include ActiveSupport::Testing::TimeHelpers
 
   GOLDEN_PATH = Rails.root.join("spec/fixtures/loan_schedules/switch_off_golden.json")
+  EXTENDED_GOLDEN_PATH = Rails.root.join("spec/fixtures/loan_schedules/switch_off_extended_golden.json")
   SCHEDULE_KEY = "payroll.loan_deduction_schedules"
   # Pinned so the intake fingerprints, which hash row ids, are reproducible.
   ID_BASE = 1_500_000_000
@@ -123,22 +148,22 @@ RSpec.describe "Loan schedules switch-off golden output" do
     PDF::Reader.new(StringIO.new(PayStubGenerator.new(item).generate)).pages.map(&:text).join("\n")
   end
 
-  def snapshot
-    @period.reload
-    items = PayrollItem.where(pay_period_id: @period.id)
+  def snapshot(period = @period, stubs: true)
+    period.reload
+    items = PayrollItem.where(pay_period_id: period.id)
     {
       # Operational draft-hours revision column (#861) was added after the
       # loan-schedules golden fixture was recorded and carries no payroll math.
-      "pay_period" => @period.attributes.except(*VOLATILE, "worksheet_revision"),
+      "pay_period" => period.attributes.except(*VOLATILE, "worksheet_revision"),
       "payroll_items" => rows(items),
       "payroll_item_deductions" => rows(PayrollItemDeduction.where(payroll_item_id: items.select(:id))),
       "payroll_item_field_entries" => rows(PayrollItemFieldEntry.where(payroll_item_id: items.select(:id))),
       "loans" => loans,
       "loan_transactions" => rows(LoanTransaction.joins(:employee_loan).where(employee_loans: { company_id: @company.id })),
       "intake_fingerprints" => @employees.transform_values do |(employee, _hours)|
-        PayrollCalculationContext.intake_setup_fingerprint(employee: employee.reload, rates_on: @period.pay_date)
+        PayrollCalculationContext.intake_setup_fingerprint(employee: employee.reload, rates_on: period.pay_date)
       end,
-      "stubs" => items.reorder(:id).map do |item|
+      "stubs" => !stubs ? [] : items.reorder(:id).map do |item|
         generator = PayStubGenerator.new(item)
         {
           "statement" => JSON.parse(generator.statement.to_json),
@@ -153,11 +178,7 @@ RSpec.describe "Loan schedules switch-off golden output" do
     travel_to(Time.utc(2024, 1, 20, 2)) do
       pin_ids!
       build_fixture
-      if switch_on
-        ModuleSwitch.turn_on!(@company, SCHEDULE_KEY, actor: @actor, expected_id: nil,
-          checks: ModuleSwitch::CHECKS.fetch(SCHEDULE_KEY).transform_values { "Golden fixture" })
-        expect(ModuleSwitch.on?(@company, SCHEDULE_KEY)).to be(true)
-      end
+      turn_on_switch! if switch_on
 
       result = { "setup_intake_fingerprints" => @employees.transform_values do |(employee, _hours)|
         PayrollCalculationContext.intake_setup_fingerprint(employee: employee, rates_on: @period.pay_date)
@@ -186,12 +207,95 @@ RSpec.describe "Loan schedules switch-off golden output" do
     end
   end
 
-  def golden
-    JSON.parse(File.read(GOLDEN_PATH))
+  def turn_on_switch!
+    ModuleSwitch.turn_on!(@company, SCHEDULE_KEY, actor: @actor, expected_id: nil,
+      checks: ModuleSwitch::CHECKS.fetch(SCHEDULE_KEY).transform_values { "Golden fixture" })
+    expect(ModuleSwitch.on?(@company, SCHEDULE_KEY)).to be(true)
   end
 
-  def expect_golden(result)
-    expected = golden
+  # What the three payroll-import services say about each employee's loans.
+  def import_checks
+    rows = {
+      field_loan: { loan_deduction: 100, installment_payment: 100, installment_beginning_balance: 75 },
+      legacy_loan: { loan_deduction: 40, installment_payment: 40, installment_beginning_balance: 900 },
+      named_loan: { loan_deduction: 50, recurring_loan_deduction: 50 },
+      direct_amount: { loan_deduction: 20, one_payroll_deduction: 20 },
+      floor: { loan_deduction: 120, installment_payment: 120, installment_beginning_balance: 400 }
+    }
+    @employees.to_h do |key, (employee, _hours)|
+      employee.reload
+      restore = PayrollImport::AddBackRestore.new(pay_period: @period, employee: employee, actor: @actor)
+      [ key, {
+        "reconciliation" => PayrollImport::LoanReconciliation.new(employee: employee, pay_date: @period.pay_date,
+          source_row: rows.fetch(key)).call,
+        "configured_loan_due" => PayrollImport::ImportService.new(@period, actor: @actor).send(:configured_loan_due?, employee),
+        "add_back_amounts" => employee.employee_loans.order(:id).map { |loan| restore.send(:scheduled_amount, loan).to_s }
+      } ]
+    end
+  end
+
+  # The same paychecks as calculate!, through PayrollItem#calculate!.
+  def calculate_items!(period)
+    @employees.each do |key, (employee, hours)|
+      item = create(:payroll_item, employee: employee, company: @company, pay_period: period, pay_rate: 25, hours_worked: hours)
+      item.named_loan_payments = { @named_loan.id.to_s => 30 } if key == :named_loan
+      item.loan_deduction = 20 if key == :direct_amount
+      item.calculate!
+    end
+    period.update!(status: "calculated")
+  end
+
+  def ledger_rows
+    { "loans" => loans,
+      "loan_transactions" => rows(LoanTransaction.joins(:employee_loan).where(employee_loans: { company_id: @company.id })) }
+  end
+
+  def run_extended_scenario(switch_on:)
+    travel_to(Time.utc(2024, 1, 20, 2)) do
+      pin_ids!
+      build_fixture
+      turn_on_switch! if switch_on
+      result = { "imports" => import_checks }
+      calculate_items!(@period)
+      result["calculated"] = snapshot
+      lifecycle = PayPeriodLifecycleService.new(pay_period: @period, actor: @actor)
+      lifecycle.approve!
+      lifecycle.commit!
+      result["committed"] = snapshot
+
+      # Off-cycle: recurring items off, so only the worksheet amount (path 3) builds a loan row.
+      bonus = create(:pay_period, company: @company, start_date: @period.start_date, end_date: @period.end_date,
+        pay_date: @period.pay_date, run_purpose: "bonus", includes_recurring_items: false, includes_base_salary: false)
+      employee = @employees.fetch(:named_loan).first
+      item = create(:payroll_item, employee: employee, company: @company, pay_period: bonus, pay_rate: 25, hours_worked: 0, bonus: 300)
+      item.named_loan_payments = { @named_loan.id.to_s => 30 }
+      item.calculate!
+      result["off_cycle"] = snapshot(bonus)
+
+      # Void, then a correction run with the copied inputs, recalculated.
+      PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION),
+        pay_period: @period.reload, actor: @actor, reason: "Golden void")
+      correction = PayPeriodCorrectionService.create_correction_run!(source_pay_period: @period.reload, actor: @actor,
+        reason: "Golden correction")
+      # Stubs need calculated rows; the copy has inputs only.
+      result["correction_copied"] = snapshot(correction, stubs: false)
+      correction.payroll_items.order(:id).each { |copied| copied.calculate! }
+      result["correction_calculated"] = snapshot(correction)
+
+      # Manual ledger writes.
+      @employees.fetch(:legacy_loan).first.employee_loans.first.record_payment!(amount: 15.to_d, notes: "Golden cash", recorded_by: @actor)
+      @employees.fetch(:floor).first.employee_loans.first.mark_paid_off!(recorded_by: @actor)
+      result["manual"] = ledger_rows
+      scrub(JSON.parse(result.to_json))
+    end
+  end
+
+  def golden(path = GOLDEN_PATH)
+    JSON.parse(File.read(path))
+  end
+
+  def expect_golden(result, path = GOLDEN_PATH)
+    expected = golden(path)
     expect(result.keys).to eq(expected.keys)
     expected.each { |phase, values| expect(result.fetch(phase)).to eq(values), "#{phase} differs from main" }
   end
@@ -214,5 +318,23 @@ RSpec.describe "Loan schedules switch-off golden output" do
     skip "recorded on main, where the switch doesn't exist yet" if recording
 
     expect_golden(run_scenario(switch_on: true))
+  end
+
+  it "matches main on the extended calculator, off-cycle, correction, import and manual paths with the switch off" do
+    result = run_extended_scenario(switch_on: false)
+    expect(result.dig("off_cycle", "payroll_item_deductions")).not_to be_empty
+    expect(result.dig("correction_calculated", "payroll_items")).not_to be_empty
+
+    if recording
+      File.write(EXTENDED_GOLDEN_PATH, "#{JSON.pretty_generate(result)}\n")
+    else
+      expect_golden(result, EXTENDED_GOLDEN_PATH)
+    end
+  end
+
+  it "matches the extended output with the switch on and every loan on every payday" do
+    skip "recorded on main, where the switch doesn't exist yet" if recording
+
+    expect_golden(run_extended_scenario(switch_on: true), EXTENDED_GOLDEN_PATH)
   end
 end

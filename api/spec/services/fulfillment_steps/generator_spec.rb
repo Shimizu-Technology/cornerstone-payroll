@@ -143,7 +143,7 @@ RSpec.describe FulfillmentSteps::Generator do
 
     it "locks payroll.firm_ops with the other lifecycle switches in sorted order at commit entry" do
       expect(ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS).to eq([
-        ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, ModuleSwitch::FIRM_OPS_KEY
+        ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, ModuleSwitch::FIRM_OPS_KEY, ModuleSwitch::LOAN_DEDUCTION_SCHEDULES_KEY
       ].sort)
       add_item!
       activation = turn_on_firm_ops!

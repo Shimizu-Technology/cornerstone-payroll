@@ -5,6 +5,8 @@ class PayPeriod < ApplicationRecord
 
   # The company moved to another organization while with_financial_lock waited.
   class OrganizationChanged < StandardError; end
+  # A finalized run's calculation and approval are history (invalidate_calculation!).
+  class FinalizedRunError < StandardError; end
 
   belongs_to :created_by, class_name: "User", optional: true
 
@@ -544,6 +546,12 @@ class PayPeriod < ApplicationRecord
   end
 
   def invalidate_calculation!(reason:, at: Time.current)
+    # Every caller acts only on an editable run. Check the row too: a caller
+    # holding a stale copy must not turn a committed run back into a draft.
+    if committed? || committed_at.present? ||
+      (persisted? && self.class.where(id: id).where("status = 'committed' OR committed_at IS NOT NULL").exists?)
+      raise FinalizedRunError, "This payroll is finalized; its calculation can't be invalidated."
+    end
     return if draft? && calculated_at.blank? && payroll_review_packages.current.none?
 
     transaction do

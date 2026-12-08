@@ -851,6 +851,7 @@ class PayrollItem < ApplicationRecord
         self.calculation_context_snapshot = calculation_context_snapshot.merge(PayrollCompensationImpact::RECALCULATION_KEY => true)
       end
       save!
+      LoanSchedules::Lines.sync!(self, calculator.loan_schedule_lines) unless calculator.loan_schedule_lines.nil?
       TimeTracking::SourceEarningsConservation.validate!(self, calculated: true, employee: employee)
     end
   rescue *PayrollCalculationHistory::ERRORS => e

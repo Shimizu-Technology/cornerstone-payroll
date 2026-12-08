@@ -4,7 +4,8 @@ module Api
   module V1
     module Admin
       class EmployeeLoansController < BaseController
-        before_action :set_loan, only: [ :show, :update, :destroy, :record_payment, :record_addition, :mark_paid_off, :suspend, :reactivate, :stop ]
+        before_action :set_loan, only: [ :show, :update, :destroy, :record_payment, :record_addition, :mark_paid_off, :suspend, :reactivate, :stop,
+          :loan_schedule, :waive_scheduled_carry ]
 
         # GET /api/v1/admin/employee_loans
         def index
@@ -18,6 +19,7 @@ module Api
           loans = loans.order("employees.last_name ASC, employees.first_name ASC, employee_loans.name ASC")
 
           schedules = loan_schedule_options
+          @carried_amounts = carried_amounts(loans)
           render json: {
             loans: loans.map { |l| loan_payload(l) },
             loan_schedules: schedules,
@@ -45,10 +47,12 @@ module Api
             return render json: { error: "Employee not found" }, status: :not_found
           end
 
-          loan = EmployeeLoanSetupService.new(company: current_company, actor: current_user).create!(
-            employee: employee, attributes: attributes, setup_mode: setup_mode,
-            schedule_kind: schedule_kind, schedule_id: schedule_id, schedule_fingerprint: schedule_fingerprint
-          )
+          loan = LoanSchedules::LoanSettings.with_write_locks(company: current_company, attributes: attributes) do
+            EmployeeLoanSetupService.new(company: current_company, actor: current_user).create!(
+              employee: employee, attributes: attributes, setup_mode: setup_mode,
+              schedule_kind: schedule_kind, schedule_id: schedule_id, schedule_fingerprint: schedule_fingerprint
+            )
+          end
 
           render json: { loan: loan_payload(loan) }, status: :created
         rescue ActiveRecord::RecordNotUnique
@@ -57,6 +61,8 @@ module Api
           render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
+        rescue ModuleSwitch::Off => e
+          render json: { error: e.message, code: "loan_schedules_off" }, status: :unprocessable_entity
         end
 
         # PATCH /api/v1/admin/employee_loans/:id
@@ -64,19 +70,25 @@ module Api
           attributes = scoped_loan_attributes(loan_update_params)
           return if performed?
 
-          @loan.with_lock do
-            if attributes.key?(:deduction_type_id) && attributes[:deduction_type_id].to_s != @loan.deduction_type_id.to_s
-              return render json: { error: "A loan repayment schedule cannot be reassigned; suspend it and create a separate verified loan" }, status: :unprocessable_entity
-            end
-            if @loan.update(attributes)
-              sync_repayment_amount!(@loan)
-              render json: { loan: loan_payload(@loan) }
-            else
-              render json: { errors: @loan.errors.full_messages }, status: :unprocessable_entity
+          LoanSchedules::LoanSettings.with_write_locks(company: current_company, attributes: attributes, loan: @loan) do
+            @loan.with_lock do
+              if attributes.key?(:deduction_type_id) && attributes[:deduction_type_id].to_s != @loan.deduction_type_id.to_s
+                return render json: { error: "A loan repayment schedule cannot be reassigned; suspend it and create a separate verified loan" }, status: :unprocessable_entity
+              end
+              schedule_before = @loan.deduction_schedule
+              if @loan.update(attributes)
+                sync_repayment_amount!(@loan)
+                record_schedule_change!(@loan, schedule_before)
+                render json: { loan: loan_payload(@loan) }
+              else
+                render json: { errors: @loan.errors.full_messages }, status: :unprocessable_entity
+              end
             end
           end
         rescue ActiveRecord::RecordInvalid => e
           render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
+        rescue ModuleSwitch::Off => e
+          render json: { error: e.message, code: "loan_schedules_off" }, status: :unprocessable_entity
         end
 
         # DELETE /api/v1/admin/employee_loans/:id
@@ -101,11 +113,16 @@ module Api
             amount: amount,
             date: params[:date].present? ? Date.parse(params[:date]) : nil,
             notes: params[:notes],
-            recorded_by: current_user
+            recorded_by: current_user,
+            # "Apply to carried amount" (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §6.4); omitted, it applies
+            # when scheduled loan deductions are on.
+            apply_to_carried: params.key?(:apply_to_carried_amount) ? ActiveModel::Type::Boolean.new.cast(params[:apply_to_carried_amount]) : nil
           )
           render json: { loan: loan_payload(@loan.reload, include_transactions: true), amount_applied: actual }
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
+        rescue ModuleSwitch::Off => e
+          render json: { error: e.message, code: "loan_schedules_off" }, status: :unprocessable_entity
         end
 
         # POST /api/v1/admin/employee_loans/:id/record_addition
@@ -150,6 +167,25 @@ module Api
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
+        # GET /api/v1/admin/employee_loans/:id/loan_schedule
+        # The loan detail's "Scheduled deductions" panel (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §6.3).
+        def loan_schedule
+          skip_default_audit_log!
+          render json: { loan_schedule: LoanSchedules::LoanSettings.detail(@loan) }
+        end
+
+        # POST /api/v1/admin/employee_loans/:id/waive_scheduled_carry { amount: (optional, default all), reason: }
+        def waive_scheduled_carry
+          skip_default_audit_log!
+          entry = LoanSchedules::Waiver.call(loan: @loan, actor: current_user, reason: params[:reason], amount: params[:amount])
+          render json: { waiver: { id: entry.id, amount: format("%.2f", entry.amount), reason: entry.reason },
+            loan: loan_payload(@loan.reload, include_transactions: true), loan_schedule: LoanSchedules::LoanSettings.detail(@loan) }
+        rescue LoanSchedules::Waiver::Invalid, LoanSchedules::Ledger::InvariantViolation => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        rescue ModuleSwitch::Off => e
+          render json: { error: e.message, code: "loan_schedules_off" }, status: :unprocessable_entity
+        end
+
         # POST /api/v1/admin/employee_loans/:id/stop
         def stop
           ApplicationRecord.transaction do
@@ -175,14 +211,35 @@ module Api
             :employee_id, :name, :original_amount, :payment_amount,
             :start_date, :first_deduction_date, :deduction_type_id, :notes,
             :opening_balance, :balance_as_of, :balance_source,
-            :principal_amount_known, :tracking_mode, :balance_setup_mode, :schedule_kind, :schedule_id, :schedule_fingerprint
+            :principal_amount_known, :tracking_mode, :balance_setup_mode, :schedule_kind, :schedule_id, :schedule_fingerprint,
+            :deduction_schedule
           )
         end
 
         def loan_update_params
           params.require(:employee_loan).permit(
-            :name, :payment_amount, :first_deduction_date, :notes, :deduction_type_id
+            :name, :payment_amount, :first_deduction_date, :notes, :deduction_type_id, :deduction_schedule
           )
+        end
+
+        # docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §6.2: a schedule change is
+        # audited with the setting before and after.
+        def record_schedule_change!(loan, before)
+          return if loan.deduction_schedule == before
+
+          AuditLog.record!(user: current_user, company_id: loan.company_id, action: "employee_loans#update",
+            record_type: "EmployeeLoan", record_id: loan.id, subject_name: loan.name,
+            metadata: { changed_fields: loan.saved_changes.keys - %w[updated_at],
+              before_values: loan.saved_changes.except("updated_at").transform_values(&:first),
+              after_values: loan.saved_changes.except("updated_at").transform_values(&:last),
+              deduction_schedule: { before: before, after: loan.deduction_schedule } })
+        end
+
+        # One grouped query for the list: carried amounts of loans with schedule entries.
+        def carried_amounts(loans)
+          signs = LoanSchedules::Ledger::SIGNS
+          EmployeeLoanScheduleEntry.where(employee_loan_id: loans.map(&:id)).group(:employee_loan_id, :entry_type).sum(:amount)
+            .each_with_object(Hash.new(0.to_d)) { |((loan_id, type), amount), totals| totals[loan_id] += signs.fetch(type) * amount.to_d }
         end
 
         def scoped_loan_attributes(raw_params)
@@ -312,6 +369,8 @@ module Api
             stopped_by_name: loan.stopped_by&.name,
             status: loan.status,
             deduction_type_id: loan.deduction_type_id,
+            deduction_schedule: loan.deduction_schedule,
+            carried_amount: format("%.2f", @carried_amounts ? @carried_amounts[loan.id] : carried_amounts([ loan ])[loan.id]),
             notes: loan.notes,
             created_at: loan.created_at,
             updated_at: loan.updated_at

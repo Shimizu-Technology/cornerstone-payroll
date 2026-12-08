@@ -190,12 +190,18 @@ module PaydayRule
     # Without a forced rule or calendar, each period uses the settings in
     # effect on its own period end (as decide_for does); the header shows the
     # settings in effect today, or at the year's edge.
-    def year_calendar(schedule, year, rule: nil, calendar: nil)
+    #
+    # recorded: the saved runs to merge, instead of the default (one regular
+    # run per end date). Scheduled loan deductions pass every eligible regular
+    # run, duplicates included, and correction runs standing in for a voided
+    # one (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §4.2). Runs outside this
+    # calendar's window are ignored.
+    def year_calendar(schedule, year, rule: nil, calendar: nil, recorded: nil)
       header_on = PayrollBusinessClock.today.clamp(Date.new(year, 1, 1), Date.new(year, 12, 31))
       header_rule, header_calendar = settings_for(schedule.company, on: header_on) if rule.nil? || calendar.nil?
       window = Date.new(year - 1, 11, 1)..Date.new(year, 12, 31)
       ends = period_ends(schedule, from: window.begin, to: window.end)
-      recorded = recorded_periods(schedule.company_id, window)
+      recorded = recorded ? recorded.select { |run| window.cover?(run.end_date) } : recorded_periods(schedule.company_id, window)
       by_end = recorded.group_by(&:end_date).transform_values(&:first)
       tracking = tracking_for(schedule.company)
       rows = ends.filter_map do |period_end|
@@ -252,6 +258,12 @@ module PaydayRule
         [ { code: "short_payday_year", year: year, count: count, expected: expected,
             message: "#{year} has #{count} #{frequency} pay dates instead of #{expected}." } ]
       end
+    end
+
+    # The first day of the period that ends on period_end, by the schedule's
+    # period rule.
+    def period_start_for(schedule, period_end)
+      period_start(schedule, period_end)
     end
 
     private

@@ -542,8 +542,9 @@ class CheckGenerator
     earnings_ytd_breakdown.pay_ytd_total(ytd[:gross])
   end
 
-  # A contractor paycheck has no employee taxes or deductions. The paycheck's
-  # saved type decides, not the worker's current one, as on the statement.
+  # A contractor paycheck has no employee taxes. The paycheck's saved type
+  # decides, not the worker's current one, as on the statement. Its payroll
+  # field and custom deductions still print below, as on the statement.
   def tax_rows
     return [] if payroll_item.contractor?
     rows = []
@@ -604,7 +605,6 @@ class CheckGenerator
   end
 
   def deduction_rows
-    return [] if payroll_item.contractor?
     rows = statement_deduction_rows.map do |row|
       [ stub_label(PayrollLabels.deduction(row)), fn(row.current), fn(row.ytd) ]
     end
@@ -624,8 +624,6 @@ class CheckGenerator
   end
 
   def statement_deduction_rows
-    return [] if payroll_item.contractor?
-
     statement_ytd_breakdown.deductions
   end
 
