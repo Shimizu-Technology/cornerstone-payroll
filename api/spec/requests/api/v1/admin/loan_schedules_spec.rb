@@ -146,6 +146,11 @@ RSpec.describe "Scheduled loan deductions admin API", type: :request do
       expect(bonus.reload.status).to eq("draft")
       expect(AuditLog.where(action: "pay_periods#loan_schedule_decision", record_id: bonus.id).count).to eq(1)
 
+      post "/api/v1/admin/pay_periods/#{bonus.id}/loan_schedule/decisions",
+        params: { decision: "collect_carried_on_run", reason: "Collect on the bonus run" }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq("This payroll already has an active scheduled loan decision. Revoke it first.")
+
       decision_id = body.dig("decision", "id")
       post "/api/v1/admin/pay_periods/#{bonus.id}/loan_schedule/decisions/#{decision_id}/revoke",
         params: { reason: "Not this run after all" }, as: :json

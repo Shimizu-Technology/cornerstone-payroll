@@ -87,9 +87,10 @@ module LoanSchedules
       when "collect_carried_on_run"
         raise Invalid, "Carried loan amounts are collected on off-cycle and correction payrolls only" unless context.collect_allowed?
       end
-      return if %w[scheduled_payday not_scheduled_payday].exclude?(decision) || context.decisions.none? { |active| active.decision.in?(%w[scheduled_payday not_scheduled_payday]) }
+      # One active slot decision per run (the database's partial unique index).
+      return if context.decisions.none? { |active| PayPeriodLoanScheduleDecision::SLOT_DECISIONS.include?(active.decision) }
 
-      raise Invalid, "This payroll already has an answer. Revoke it first."
+      raise Invalid, "This payroll already has an active scheduled loan decision. Revoke it first."
     end
 
     # Only (loan, month) pairs that are missed and not yet covered on this
