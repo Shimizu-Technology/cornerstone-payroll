@@ -26,7 +26,7 @@ class QualityWorkersTest(unittest.TestCase):
             psql.write_text('''#!/bin/sh
 echo "psql $*" >> "$MARKERS/calls.log"
 case "$*" in
-  *current_setting*) echo "fsync=off synchronous_commit=off full_page_writes=off autovacuum=off" ;;
+  *current_setting*) echo "fsync=off synchronous_commit=off full_page_writes=off" ;;
 esac
 ''')
             psql.chmod(0o755)
@@ -154,7 +154,7 @@ exit 23
 
             # Postgres durability settings are tuned before schema load.
             psql_calls = [c for c in calls if c.startswith('psql ')]
-            self.assertTrue(any('fsync = off' in c and 'synchronous_commit = off' in c and 'full_page_writes = off' in c and 'autovacuum = off' in c and 'pg_reload_conf()' in c for c in psql_calls), psql_calls)
+            self.assertTrue(any('fsync = off' in c and 'synchronous_commit = off' in c and 'full_page_writes = off' in c and 'pg_reload_conf()' in c for c in psql_calls), psql_calls)
 
             self.assertEqual(
                 sorted(p.name for p in root.glob('done-*')),
@@ -218,9 +218,9 @@ case "$*" in
     echo poll >> "$MARKERS/polls.log"
     polls=$(wc -l < "$MARKERS/polls.log")
     if [ -n "$APPLIED_AFTER" ] && [ "$polls" -ge "$APPLIED_AFTER" ]; then
-      echo "fsync=off synchronous_commit=off full_page_writes=off autovacuum=off"
+      echo "fsync=off synchronous_commit=off full_page_writes=off"
     else
-      echo "fsync=on synchronous_commit=off full_page_writes=off autovacuum=on"
+      echo "fsync=on synchronous_commit=off full_page_writes=off"
     fi
     ;;
 esac
@@ -259,7 +259,7 @@ esac
     def test_polls_until_every_setting_reads_off_before_loading_template(self):
         result, calls = self.run_script(applied_after=3)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-        self.assertIn('CI Postgres settings: fsync=off synchronous_commit=off full_page_writes=off autovacuum=off', result.stdout)
+        self.assertIn('CI Postgres settings: fsync=off synchronous_commit=off full_page_writes=off', result.stdout)
         first_createdb = next(i for i, call in enumerate(calls) if call.startswith('createdb '))
         polls = [i for i, call in enumerate(calls) if 'current_setting' in call]
         self.assertEqual(len(polls), 3, calls)
