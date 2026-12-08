@@ -691,10 +691,13 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       # Unassigned manager gets 403
       get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(unassigned_manager)
       expect(response).to have_http_status(:forbidden)
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
 
       # Cross-org admin gets 403
       get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(cross_org_admin, target_company: company)
       expect(response).to have_http_status(:forbidden)
+      # Refusals inherited from Admin::BaseController are never cacheable either (audit SF-6).
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
 
       # Real (non-demo) company has switch off and returns 404
       real_period = TenantScope.with_company(home_company.id) do

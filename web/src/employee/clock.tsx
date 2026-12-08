@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -259,13 +259,14 @@ function formatClockDateTime(iso: string, timezone = 'Pacific/Guam'): string {
 }
 
 /** Live wall-clock time in the company's timezone, offset-corrected to the server's `serverNow`. */
-function LiveClockTime({ timezone, serverNow }: { timezone: string; serverNow: string }): ReactElement {
-  const [offsetMs] = useState(() => {
+function LiveClockTime({ timezone, serverNow, observedAtMs }: { timezone: string; serverNow: string; observedAtMs: number }): ReactElement {
+  const offsetMs = useMemo(() => {
     const server = Date.parse(serverNow);
-    return Number.isNaN(server) ? 0 : server - Date.now();
-  });
+    return Number.isNaN(server) ? 0 : server - observedAtMs;
+  }, [serverNow, observedAtMs]);
   const [now, setNow] = useState(() => Date.now() + offsetMs);
   useEffect(() => {
+    setNow(Date.now() + offsetMs);
     const id = window.setInterval(() => setNow(Date.now() + offsetMs), 5000);
     return () => window.clearInterval(id);
   }, [offsetMs]);
@@ -502,7 +503,7 @@ function pendingRecoveryMessage(attempt: PendingClockAttempt): string {
     : attempt.action === 'clock_out'
       ? 'clock-out'
       : pendingActionLabel(attempt);
-  return `Your previous ${label} wasn't confirmed before this page reloaded. Tap Retry to safely confirm without creating a duplicate punch.`;
+  return `We don't know if your previous ${label} saved before this page reloaded. Tap Retry to check safely without creating a duplicate punch.`;
 }
 
 /** Convert a local Guam date (YYYY-MM-DD) and time (HH:MM) to a Pacific/Guam ISO-8601 instant (+10:00). */
@@ -934,7 +935,7 @@ function ClockActionControls({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Chip tone={chip.tone} data-testid="clock-status-chip">{chip.label}</Chip>
-        <LiveClockTime timezone={data.timezone} serverNow={data.serverNow} />
+        <LiveClockTime timezone={data.timezone} serverNow={data.serverNow} observedAtMs={data.observedAtMs} />
       </div>
 
       {active ? (

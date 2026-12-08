@@ -320,7 +320,7 @@ describe('employee phone clock UI', () => {
     const home = render(<EmployeeApp />);
     await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
     expect(await screen.findByText('Saving your punch…')).toBeTruthy();
-    expect(screen.queryByText(/wasn't confirmed before this page reloaded/)).toBeNull();
+    expect(screen.queryByText(/saved before this page reloaded/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Retry clock in' })).toBeNull();
 
     // The clock has moved on at the server while Home still shows the old state.
@@ -627,7 +627,7 @@ describe('employee phone clock UI', () => {
     firstRender.unmount();
     render(<EmployeeApp />);
 
-    expect(await screen.findByText(/Your previous clock-in wasn't confirmed before this page reloaded/)).toBeTruthy();
+    expect(await screen.findByText(/We don't know if your previous clock-in saved before this page reloaded/)).toBeTruthy();
     const retryButton = await screen.findByRole('button', { name: 'Retry clock in' });
     await userEvent.click(retryButton);
 

@@ -1135,6 +1135,8 @@ export interface PhoneClockState {
   canClock: boolean;
   timezone: string;
   serverNow: string;
+  /** Browser time (ms) when this response was received; pairs with `serverNow` so a cached remount still reads the right offset. */
+  observedAtMs: number;
   localDate: string;
   activeShift: ClockShift | null;
   recentShifts: ClockShift[];
@@ -1524,6 +1526,7 @@ export function parseClockState(data: unknown): PhoneClockState | null {
     canClock: bool(body.can_clock),
     timezone: text(body.timezone) ?? 'Pacific/Guam',
     serverNow,
+    observedAtMs: Date.now(),
     localDate,
     activeShift: parseClockShift(body.active_shift),
     recentShifts: list(body.recent_shifts, 'recent_shifts').flatMap((item) => parseClockShift(item) ?? []),

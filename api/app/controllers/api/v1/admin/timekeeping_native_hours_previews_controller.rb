@@ -8,7 +8,7 @@ module Api
         rescue_from Timekeeping::ShiftReview::Error, with: :render_timekeeping_error
         rescue_from Timekeeping::PhoneClock::Error, with: :render_timekeeping_error
 
-        before_action :set_private_no_store_headers
+        prepend_before_action :set_private_no_store_headers
         before_action :require_module_enabled!
 
         def show

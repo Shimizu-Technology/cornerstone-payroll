@@ -256,31 +256,31 @@ function ActivityHistoryPage({
             {events.length === 0 ? (
               <p className="px-6 py-6 text-sm text-neutral-600">No activity matches these filters.</p>
             ) : (
-              <Table stickyHeader containerClassName="max-h-[40rem]">
+              <Table stickyHeader containerClassName="max-h-[40rem]" className="[&_th]:px-4 [&_td]:px-4 [&_td]:whitespace-normal [&_td:first-child]:whitespace-nowrap">
                 <TableHeader>
                   <TableRow>
-                    <TableHead stickyLeft className="px-3">When</TableHead>
-                    <TableHead className="px-3">What happened</TableHead>
-                    <TableHead className="px-3">Who</TableHead>
-                    <TableHead className="px-3">Worker</TableHead>
-                    <TableHead className="px-3">Review group</TableHead>
-                    <TableHead className="px-3">Details</TableHead>
+                    <TableHead stickyLeft>When</TableHead>
+                    <TableHead>What happened</TableHead>
+                    <TableHead>Who</TableHead>
+                    <TableHead>Worker</TableHead>
+                    <TableHead>Review group</TableHead>
+                    <TableHead>Details</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {events.map((event) => (
                     <TableRow key={event.id} className="bg-white">
-                      <TableCell stickyLeft className="px-3 tabular-nums">{formatGuamDateTimeShort(event.occurred_at)}</TableCell>
-                      <TableCell className="px-3 whitespace-normal">
+                      <TableCell stickyLeft className="tabular-nums">{formatGuamDateTimeShort(event.occurred_at)}</TableCell>
+                      <TableCell>
                         <span className="block font-medium text-neutral-950">{event.action_label}</span>
                         <span className="block text-xs text-neutral-600">
                           {event.category_label}{event.channel_label ? ` · ${event.channel_label}` : ''}
                         </span>
                       </TableCell>
-                      <TableCell className="px-3 whitespace-normal">{event.actor.name}</TableCell>
-                      <TableCell className="px-3 whitespace-normal">{event.worker?.name ?? '—'}</TableCell>
-                      <TableCell className="px-3 whitespace-normal">{event.review_group?.name ?? '—'}</TableCell>
-                      <TableCell className="min-w-[14rem] max-w-[28rem] px-3 whitespace-normal break-words text-neutral-700">{event.detail ?? ''}</TableCell>
+                      <TableCell>{event.actor.name}</TableCell>
+                      <TableCell>{event.worker?.name ?? '—'}</TableCell>
+                      <TableCell>{event.review_group?.name ?? '—'}</TableCell>
+                      <TableCell className="min-w-[14rem] max-w-[28rem] break-words text-neutral-700">{event.detail ?? ''}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

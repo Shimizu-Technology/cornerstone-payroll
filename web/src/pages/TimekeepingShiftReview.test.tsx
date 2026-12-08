@@ -217,7 +217,7 @@ describe('TimekeepingShiftReview', () => {
     vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
 
     render(<TimekeepingShiftReview />);
-    expect(await screen.findByText('In: Dec 8, 2026, 6:50 PM ChST')).toBeTruthy();
+    expect(await screen.findByText('In: Dec 8, 2026, 6:50:57 PM ChST')).toBeTruthy();
     expect(screen.queryByText(/121539/)).toBeNull();
     expect(screen.getByText(/Source: Kiosk ·/)).toBeTruthy();
     expect(screen.getByText(/OT status: Needs review \(Needs confirmation\)/)).toBeTruthy();

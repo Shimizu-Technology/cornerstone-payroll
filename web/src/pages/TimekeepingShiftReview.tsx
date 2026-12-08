@@ -91,12 +91,12 @@ function formatGuamTime(iso: string): string {
   });
 }
 
-/** Full Guam date and time for admin reading, e.g. "Dec 8, 2026, 6:50 PM ChST" (raw ISO stays in dateTime/title). */
+/** Full Guam date and time for admin reading, e.g. "Dec 8, 2026, 6:50:57 PM ChST" (raw ISO stays in dateTime/title). */
 function formatGuamDateTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return `${date.toLocaleString('en-US', {
-    timeZone: 'Pacific/Guam', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
+    timeZone: 'Pacific/Guam', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit',
   })} ChST`;
 }
 
