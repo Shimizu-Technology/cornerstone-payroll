@@ -9,12 +9,13 @@ const actor = vi.hoisted(() => ({ role: 'admin', entitlements: undefined as unkn
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: (capability: string) => capability !== 'manage_client_configuration' || actor.clientConfiguration }));
 vi.mock('@/support/grant', () => ({ supportToken: null }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
+  user: { role: actor.role, client_access_level: 'manager' },
   isAdmin: actor.role === 'admin', isSuperAdmin: false, isAccountant: actor.role === 'accountant', isClient: actor.role === 'client',
   entitlements: actor.entitlements,
   hasCapability: (capability: string) => actor.role !== 'client' && (capability === 'manage_employee_app_switch' || actor.capabilities.includes(capability)),
 }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
-  companies: [], activeCompany: { id: 7 }, activeOrganizationId: actor.organizationId, canSwitchCompany: false, switchCompany: vi.fn(),
+  companies: [], activeCompany: { id: 7 }, activeCompanyId: 7, activeOrganizationId: actor.organizationId, canViewClientManagement: actor.role !== 'client', canSwitchCompany: false, switchCompany: vi.fn(),
 }) }));
 
 const staff = (overrides: Record<string, unknown> = {}) => ({
