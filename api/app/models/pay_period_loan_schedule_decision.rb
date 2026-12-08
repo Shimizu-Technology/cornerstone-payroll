@@ -38,19 +38,34 @@ class PayPeriodLoanScheduleDecision < ApplicationRecord
     errors.add(:reason, "must be 5 to 500 characters") unless REASON_LENGTH.cover?(reason.to_s.strip.length)
   end
 
-  # R3-S4: a missed-month decision names the (loan, month) pairs it covers; no
-  # other decision names any.
+  # R3-S4: a missed-month decision names the (loan, month) pairs it covers,
+  # each once and each month a real first of the month; no other decision
+  # names any.
   def covers_shape
     if take_missed_month?
-      valid = covers.is_a?(Array) && covers.any? && covers.all? do |pair|
-        pair.is_a?(Hash) && pair.keys.map(&:to_s).sort == %w[employee_loan_id month] &&
-          Integer(pair.with_indifferent_access[:employee_loan_id], exception: false)&.positive? &&
-          pair.with_indifferent_access[:month].to_s.match?(/\A\d{4}-\d{2}-01\z/)
-      end
-      errors.add(:covers, "must list each covered loan and month") unless valid
+      pairs = covers.is_a?(Array) && covers.any? ? covers.map { |pair| covered_pair(pair) } : [ nil ]
+      errors.add(:covers, "must list each covered loan and month") if pairs.include?(nil)
+      errors.add(:covers, "must name each loan and month once") if pairs.compact.uniq.size < pairs.compact.size
     elsif covers != []
       errors.add(:covers, "is only for a missed-month decision")
     end
+  end
+
+  # [loan id, first of the month], or nil when the pair isn't well formed.
+  def covered_pair(pair)
+    return unless pair.is_a?(Hash) && pair.keys.map(&:to_s).sort == %w[employee_loan_id month]
+
+    pair = pair.with_indifferent_access
+    loan_id = pair[:employee_loan_id]
+    loan_id = Integer(loan_id, exception: false) if loan_id.is_a?(String)
+    return unless loan_id.is_a?(Integer) && loan_id.positive?
+
+    month = pair[:month]
+    return unless month.is_a?(String) && month.match?(/\A\d{4}-\d{2}-01\z/)
+
+    [ loan_id, Date.iso8601(month) ]
+  rescue Date::Error
+    nil
   end
 
   def revoke_shape

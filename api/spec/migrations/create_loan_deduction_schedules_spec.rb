@@ -37,19 +37,22 @@ RSpec.describe CreateLoanDeductionSchedules, :ddl do
     definition.scan(/'([a-z_.]+)'/).flatten
   end
 
+  # The three migrations run as db:rollback and db:migrate run them: newest
+  # first on the way down, oldest first on the way up.
   it "rolls back cleanly when nothing uses it, and comes back up with its guards, RLS and key" do
     rolled_back do
-      create_tables.down
       validate_key.down
       add_key.down
+      expect(allowed_keys).not_to include(LoanSchedules::SCHEDULE_KEY)
+      create_tables.down
       expect(described_class::TABLES.map { |table| table?(table.to_s) }).to all(be(false))
       expect(connection.column_exists?(:employee_loans, :deduction_schedule)).to be(false)
       expect(allowed_keys).not_to include(LoanSchedules::SCHEDULE_KEY)
       expect(allowed_keys).to include("payroll.firm_ops", "hr.checklists")
 
+      create_tables.up
       add_key.up
       validate_key.up
-      create_tables.up
       expect(allowed_keys).to include(LoanSchedules::SCHEDULE_KEY, "payroll.firm_ops")
       expect(described_class::TABLES.map { |table| table?(table.to_s) }).to all(be(true))
       expect(DatabaseIntegrity.verify!(connection)).to be(true)
@@ -69,13 +72,16 @@ RSpec.describe CreateLoanDeductionSchedules, :ddl do
     end
   end
 
-  it "refuses to roll back the key while its activation history exists" do
+  # The key migration is newer, so it rolls back, and refuses, before the
+  # tables migration runs its own down.
+  it "refuses to roll back the key while its activation history exists, before the tables roll back" do
     rolled_back do
       company = create(:company)
       schedule_activation!(company, create(:user, company: company))
-      create_tables.down
+      validate_key.down
       expect { add_key.down }.to raise_error(ActiveRecord::IrreversibleMigration, /history must be retained/)
       expect(allowed_keys).to include(LoanSchedules::SCHEDULE_KEY)
+      expect(described_class::TABLES.map { |table| table?(table.to_s) }).to all(be(true))
     end
   end
 end

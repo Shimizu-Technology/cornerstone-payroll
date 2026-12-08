@@ -28,11 +28,12 @@ RSpec.describe "Staff module switches", type: :request do
   describe "scheduled loan deductions (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md R2-N4)" do
     let(:key) { LoanSchedules::SCHEDULE_KEY }
 
-    it "shows and enforces the same confirmed-schedule blocker" do
+    it "shows and enforces the same confirmed-schedule blocker, with a not-usable-yet note" do
       sign_in(actor)
       get path, headers: headers
       expect(module_status).to include("on" => false, "activation_blocker" => ModuleSwitch::LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER,
-        "required_checks" => ModuleSwitch::CHECKS.fetch(key))
+        "required_checks" => ModuleSwitch::CHECKS.fetch(key),
+        "note" => "Not usable yet: screens and calculations arrive in follow-up releases.")
 
       checks = ModuleSwitch::CHECKS.fetch(key).transform_values { "Verified on a synthetic company" }
       expect { toggle_module(on: true, expected_id: nil, checks: checks) }.not_to change(CompanyModuleSwitch, :count)

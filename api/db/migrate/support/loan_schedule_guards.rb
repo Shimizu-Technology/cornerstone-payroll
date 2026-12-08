@@ -6,9 +6,11 @@
 # amounts are derived from, so no row may change or disappear.
 #
 # pay_period_loan_schedule_decisions keep their staff answer and reason; after
-# insert only the revoke columns can be set, once. A decision is deleted only
+# insert only the revoke columns can be set, once, and only while the run is a
+# draft or calculated run that was never committed. A decision is deleted only
 # with its own run, while that run is a draft or calculated run that was never
-# approved, unapproved or committed (PayPeriod#deletable_unapproved_run?).
+# approved, unapproved or committed (PayPeriod#deletable_unapproved_run?). Both
+# read the run FOR SHARE, so a concurrent approve or commit waits for them.
 module LoanScheduleGuards
   def self.schema_sql
     <<~SQL
@@ -56,13 +58,20 @@ module LoanScheduleGuards
             RAISE EXCEPTION 'Only the revoke fields of a loan schedule decision can change'
               USING ERRCODE = 'check_violation';
           END IF;
-          RETURN NEW;
+          SELECT status, committed_at
+            INTO v_status, v_committed_at
+            FROM pay_periods WHERE id = OLD.pay_period_id AND company_id = OLD.company_id FOR SHARE;
+          IF v_status IN ('draft', 'calculated') AND v_committed_at IS NULL THEN
+            RETURN NEW;
+          END IF;
+          RAISE EXCEPTION 'A loan schedule decision can be revoked only on a draft or calculated payroll that was never committed'
+            USING ERRCODE = 'check_violation';
         END IF;
 
         IF TG_OP = 'DELETE' THEN
           SELECT status, committed_at, approved_at, unapproved_at
             INTO v_status, v_committed_at, v_approved_at, v_unapproved_at
-            FROM pay_periods WHERE id = OLD.pay_period_id;
+            FROM pay_periods WHERE id = OLD.pay_period_id AND company_id = OLD.company_id FOR SHARE;
           IF v_status IN ('draft', 'calculated') AND v_committed_at IS NULL AND v_approved_at IS NULL
             AND v_unapproved_at IS NULL THEN
             RETURN OLD;

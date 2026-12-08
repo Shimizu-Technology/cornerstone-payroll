@@ -80,7 +80,8 @@ RSpec.describe "Loan schedules switch-off golden output" do
     # The direct one-time loan amount on the worksheet.
     employee.call(:direct_amount, "Dev", 80)
 
-    # Net-pay floor: the loan doesn't fit beside a garnishment and is cut.
+    # Net-pay floor: the loan and a garnishment don't both fit. The loan is
+    # taken in full and the garnishment is cut to what's left.
     eve = employee.call(:floor, "Eve", 6)
     EmployeeLoan.create!(employee: eve, company: @company, name: "Tool loan", deduction_type: tool, original_amount: 400,
       current_balance: 400, opening_balance: 400, balance_as_of: Date.new(2024, 1, 1), payment_amount: 120,

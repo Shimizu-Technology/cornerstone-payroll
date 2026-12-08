@@ -64,12 +64,13 @@ RSpec.describe CreateCompanyModuleSwitches do
     ]
   end
 
-  # Loan deduction schedules, newest first: the calculation lines reference
-  # the switch activation, so they roll back before the switch table.
+  # Loan deduction schedules, newest first as db:rollback runs them: the
+  # calculation lines reference the switch activation, so they roll back
+  # before the switch table. Brought back up oldest first.
   def loan_schedule_migrations
     [
-      CreateLoanDeductionSchedules.new, ValidateLoanDeductionSchedulesModuleSwitchKey.new,
-      AddLoanDeductionSchedulesModuleSwitchKey.new
+      ValidateLoanDeductionSchedulesModuleSwitchKey.new, AddLoanDeductionSchedulesModuleSwitchKey.new,
+      CreateLoanDeductionSchedules.new
     ]
   end
 
