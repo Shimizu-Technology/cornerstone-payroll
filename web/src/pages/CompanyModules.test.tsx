@@ -462,5 +462,29 @@ describe('CompanyModules', () => {
       expect(await screen.findByText('Phone clock is available for demo companies only during Phase 1.')).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Turn on Phone clock' })).toBeNull();
     });
+
+    it('renders "paid on period end" for remittance readiness when days after period end is 0', async () => {
+      const remittanceZero: CompanyModule = {
+        ...off,
+        key: 'payroll.remittance_estimates',
+        label: 'Remittance estimates',
+        remittance_readiness: {
+          schedule_id: 31,
+          schedule_frequency: 'semimonthly',
+          pay_date_rule: 'days_after_period_end',
+          pay_date_offset_days: 0,
+          statutory_cap_warning: false,
+          recipients: [],
+          generic_order_recipients: [],
+        },
+      };
+      vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [remittanceZero] });
+      const user = userEvent.setup();
+      render(<CompanyModules companyId={7} canManage />);
+
+      await user.click(await screen.findByRole('button', { name: 'Turn on Remittance estimates' }));
+      expect(screen.getByText('Confirmed semimonthly schedule · paid on period end')).toBeTruthy();
+      expect(screen.queryByText(/payday 0 days after period end/)).toBeNull();
+    });
   });
 });
