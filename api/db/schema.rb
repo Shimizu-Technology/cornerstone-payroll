@@ -4591,7 +4591,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_110000) do
     t.datetime "updated_at", null: false
     t.index ["company_id"], name: "idx_pay_period_worksheet_drafts_company"
     t.index ["pay_period_id"], name: "idx_pay_period_worksheet_drafts_pay_period", unique: true
-    t.index ["updated_by_id"], name: "idx_pay_period_worksheet_drafts_on_updated_by_id"
+    t.index ["updated_by_id"], name: "index_pay_period_worksheet_drafts_on_updated_by_id"
     t.check_constraint "jsonb_typeof(payload) = 'object'::text", name: "pay_period_worksheet_drafts_payload_object"
     t.check_constraint "lock_version >= 0", name: "pay_period_worksheet_drafts_lock_version_check"
   end
