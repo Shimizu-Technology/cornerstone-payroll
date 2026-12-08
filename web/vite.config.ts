@@ -3,6 +3,7 @@ import { employeeIndexHtml } from './build/employee-html'
 import { defineConfig, loadEnv, type UserConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { sentryVitePlugin } from '@sentry/vite-plugin'
 import path from 'path'
 
 // https://vite.dev/config/
@@ -36,7 +37,11 @@ export default defineConfig(({ mode, command }): UserConfig => {
     }
   })()
 
+  const sentryAuthToken = env.SENTRY_AUTH_TOKEN?.trim()
+  const uploadSentrySourceMaps = command === 'build' && Boolean(sentryAuthToken)
+
   return {
+    ...(uploadSentrySourceMaps ? { build: { sourcemap: 'hidden' as const } } : {}),
     // A separate dependency cache lets the employee dev server run beside the staff one.
     ...(surface === 'employee' ? {
       cacheDir: 'node_modules/.vite-employee',
@@ -70,6 +75,16 @@ export default defineConfig(({ mode, command }): UserConfig => {
       stagingBrowserContainment(env.VITE_DEPLOYMENT_ENV === 'staging'),
       react(),
       tailwindcss(),
+      uploadSentrySourceMaps && sentryVitePlugin({
+        authToken: sentryAuthToken,
+        org: env.SENTRY_ORG?.trim(),
+        project: env.SENTRY_PROJECT?.trim(),
+        release: env.COMMIT_REF?.trim() ? { name: env.COMMIT_REF.trim() } : undefined,
+        sourcemaps: {
+          delete: true,
+        },
+        telemetry: false,
+      }),
     ],
     resolve: {
       alias: [
