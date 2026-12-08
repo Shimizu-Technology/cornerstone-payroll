@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_08_070000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_080000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -3875,11 +3875,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_070000) do
     t.bigint "organization_id", null: false
     t.text "payment_terms"
     t.string "template_type", default: "standard", null: false
+    t.boolean "tax_practice_origin", default: false, null: false
     t.datetime "updated_at", null: false
     t.index ["company_id", "name"], name: "index_invoice_recipients_on_company_id_and_name"
     t.index ["company_id"], name: "index_invoice_recipients_on_company_id"
     t.index ["finance_book_id"], name: "index_invoice_recipients_on_finance_book_id"
     t.index ["id", "finance_book_id"], name: "index_invoice_recipients_on_id_and_finance_book_id", unique: true
+    t.index ["id"], name: "idx_invoice_recipients_tax_practice_origin", where: "tax_practice_origin"
     t.index ["organization_id", "name"], name: "index_invoice_recipients_on_org_name"
     t.index ["organization_id"], name: "index_invoice_recipients_on_organization_id"
   end
@@ -3980,6 +3982,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_070000) do
     t.datetime "voided_at"
     t.boolean "due_date_manual", default: false, null: false
     t.boolean "service_period_manual", default: false, null: false
+    t.boolean "tax_practice_origin", default: false, null: false
     t.index "invoice_billing_profile_id, ltrim((invoice_number)::text, '0'::text)", name: "index_invoices_on_billing_profile_normalized_number", unique: true, where: "((invoice_number)::text ~ '^[0-9]+$'::text)"
     t.index ["company_id", "invoice_date"], name: "index_invoices_on_company_id_and_invoice_date"
     t.index ["company_id", "status"], name: "index_invoices_on_company_id_and_status"
@@ -3987,6 +3990,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_070000) do
     t.index ["created_by_id"], name: "index_invoices_on_created_by_id"
     t.index ["finance_book_id"], name: "index_invoices_on_finance_book_id"
     t.index ["id", "finance_book_id"], name: "index_invoices_on_id_and_finance_book_id", unique: true
+    t.index ["id", "organization_id"], name: "idx_invoices_tenant_key", unique: true
+    t.index ["id"], name: "idx_invoices_tax_practice_origin", where: "tax_practice_origin"
     t.index ["invoice_billing_profile_id", "invoice_number"], name: "index_invoices_on_billing_profile_invoice_number", unique: true
     t.index ["invoice_billing_profile_id", "status", "due_date"], name: "idx_invoices_on_profile_status_due_date"
     t.index ["invoice_billing_profile_id"], name: "index_invoices_on_invoice_billing_profile_id"
@@ -6506,8 +6511,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_070000) do
     t.string "legacy_source_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "linked_invoice_id"
     t.index [ "id", "organization_id" ], name: "idx_tax_returns_tenant_key", unique: true
     t.index [ "id", "tax_client_id", "organization_id" ], name: "idx_tax_returns_client_tenant_key", unique: true
+    t.index [ "linked_invoice_id" ], name: "idx_tax_returns_linked_invoice", unique: true, where: "(linked_invoice_id IS NOT NULL)"
     t.index [ "organization_id", "assigned_to_id" ], name: "idx_tax_returns_org_assignee"
     t.index [ "organization_id", "due_on" ], name: "idx_tax_returns_org_due_on"
     t.index [ "organization_id", "legacy_source_id" ], name: "idx_tax_returns_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
@@ -9050,6 +9057,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_070000) do
   add_foreign_key "tax_return_workflow_events", "organizations", on_delete: :restrict
   add_foreign_key "tax_return_workflow_events", "tax_returns", column: [ "tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_return_workflow_events_tax_return_tenant", on_delete: :restrict
   add_foreign_key "tax_return_workflow_events", "users", column: "actor_user_id", on_delete: :restrict
+  add_foreign_key "tax_returns", "invoices", column: [ "linked_invoice_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_returns_linked_invoice_tenant", on_delete: :restrict
   add_foreign_key "tax_returns", "organizations", on_delete: :restrict
   add_foreign_key "tax_returns", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_returns_tax_client_tenant", on_delete: :restrict
   add_foreign_key "tax_returns", "tax_returns", column: [ "related_tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_tax_returns_related_tax_return_tenant", on_delete: :restrict

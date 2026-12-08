@@ -139,6 +139,10 @@ Rails.application.routes.draw do
           resources :documents, controller: "tax_return_documents", only: %i[index show create update destroy] do
             member { post :download_url }
           end
+          # §7216-safe Invoice Center link and one-click payment sync (#976).
+          resource :invoice_link, controller: "tax_return_invoice_links", only: %i[show create destroy] do
+            post :sync_payment
+          end
         end
         # The Tax audit log viewer and export, Tax admins only (#981).
         resources :audit_logs, only: :index do

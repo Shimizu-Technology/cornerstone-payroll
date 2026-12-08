@@ -3,6 +3,9 @@
 module Api
   module V1
     module Admin
+      # The invoice assistant sends recipients to an AI model, so Tax Practice
+      # invoices and recipients (#976) never reach it: sessions, recipient
+      # lookups and previews use the payroll_visible scopes for everyone.
       class InvoiceChatSessionsController < BaseController
         MAX_ATTACHMENTS = 4
 
@@ -11,8 +14,7 @@ module Api
         before_action :set_session, only: [ :show, :update, :destroy, :message, :confirm, :restore, :restore_preview ]
 
         def index
-          sessions = InvoiceChatSession
-            .where(finance_book_id: current_finance_book.id)
+          sessions = session_scope
             .includes(:invoice_recipient, :invoice)
             .recent
           sessions = sessions.where(archived: false) unless include_archived_sessions?
@@ -130,7 +132,7 @@ module Api
             raise ArgumentError, "Cannot confirm an archived session" if @session.archived? || @session.status == "archived"
 
             if (created_invoice_id = current_preview_created_invoice_id)
-              invoice = Invoice.find_by(id: created_invoice_id, finance_book_id: current_finance_book.id)
+              invoice = Invoice.payroll_visible.find_by(id: created_invoice_id, finance_book_id: current_finance_book.id)
               raise ArgumentError, "Invoice already created for this preview but could not be found" unless invoice
               next
             end
@@ -196,14 +198,21 @@ module Api
 
         private
 
+        def session_scope
+          InvoiceChatSession.where(finance_book_id: current_finance_book.id)
+            .where("invoice_chat_sessions.invoice_id IS NULL OR invoice_chat_sessions.invoice_id IN (?)", Invoice.payroll_visible.select(:id))
+            .where("invoice_chat_sessions.invoice_recipient_id IS NULL OR invoice_chat_sessions.invoice_recipient_id IN (?)",
+                   InvoiceRecipient.payroll_visible.select(:id))
+        end
+
         def include_archived_sessions?
           ActiveModel::Type::Boolean.new.cast(params[:include_archived])
         end
 
         def set_session
-          @session = InvoiceChatSession
+          @session = session_scope
             .includes(:invoice_recipient, :invoice, :messages)
-            .find_by(id: params[:id], finance_book_id: current_finance_book.id)
+            .find_by(id: params[:id])
           return if @session
 
           render json: { error: "Invoice chat session not found" }, status: :not_found
@@ -216,7 +225,7 @@ module Api
         def session_attributes
           raw = params.fetch(:invoice_chat_session, ActionController::Parameters.new).permit(:title, :invoice_recipient_id)
           if raw[:invoice_recipient_id].present?
-            recipient = InvoiceRecipient.find_by(id: raw[:invoice_recipient_id], finance_book_id: current_finance_book.id, active: true)
+            recipient = InvoiceRecipient.payroll_visible.find_by(id: raw[:invoice_recipient_id], finance_book_id: current_finance_book.id, active: true)
             raise ArgumentError, "Invoice recipient not found" unless recipient
           end
           raw
@@ -265,7 +274,7 @@ module Api
 
         def recipient_from_preview!(preview)
           if preview["invoice_recipient_id"].present?
-            recipient = InvoiceRecipient.find_by(
+            recipient = InvoiceRecipient.payroll_visible.find_by(
               id: preview["invoice_recipient_id"],
               finance_book_id: current_finance_book.id,
               active: true

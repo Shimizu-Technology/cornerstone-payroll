@@ -50,6 +50,10 @@ class TaxReturn < ApplicationRecord
   belongs_to :assigned_to, class_name: "User", optional: true
   belongs_to :reviewed_by, class_name: "User", optional: true
   belongs_to :related_tax_return, class_name: "TaxReturn", optional: true
+  # The optional Invoice Center invoice (#976), set and cleared only by
+  # TaxReturnInvoiceLinksController; require_tax_practice_linked_invoice keeps
+  # it a Tax Practice invoice of this organization.
+  belongs_to :linked_invoice, class_name: "Invoice", optional: true
   has_many :income_sources, class_name: "TaxReturnIncomeSource", dependent: :restrict_with_error
   has_many :workflow_events, class_name: "TaxReturnWorkflowEvent", dependent: :restrict_with_error
   has_many :documents, class_name: "TaxReturnDocument", dependent: :restrict_with_error

@@ -43,6 +43,7 @@ module TaxReturnPayload
       gross_fee_cents: tax_return.gross_fee_cents, discount_amount_cents: tax_return.discount_amount_cents,
       discount_reason: tax_return.discount_reason, amount_paid_cents: tax_return.amount_paid_cents,
       credit_cents: tax_return.credit_cents, paid_at: tax_return.paid_at&.iso8601, payment_notes: tax_return.payment_notes,
+      linked_invoice_id: tax_return.linked_invoice_id,
       notes: tax_return.notes, notice_number: tax_return.notice_number,
       notice_received_on: tax_return.notice_received_on&.iso8601,
       payroll_notice_reference: tax_return.payroll_notice_reference, related_tax_return_id: tax_return.related_tax_return_id,
