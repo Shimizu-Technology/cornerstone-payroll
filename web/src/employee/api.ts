@@ -507,6 +507,17 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     async deliveryConsents(linkId: string, signal?: AbortSignal): Promise<DeliveryConsentsState> {
       return parseDeliveryConsents(await request<unknown>('/employee/delivery_consents', { linkId, signal }));
     },
+    /** #879: null while the employer's cutoff notices are off or nothing is due yet. */
+    async cutoffNotice(linkId: string, signal?: AbortSignal): Promise<PhoneCutoffNotice | null> {
+      const data = await request<{ cutoff_notice?: unknown }>('/employee/clock/cutoff_notice', { linkId, signal });
+      return parseCutoffNotice(data?.cutoff_notice);
+    },
+    async acknowledgeCutoffNotice(linkId: string, notice: Pick<PhoneCutoffNotice, 'noticeId' | 'stage'>): Promise<PhoneCutoffNotice | null> {
+      const data = await request<{ cutoff_notice?: unknown }>('/employee/clock/cutoff_notice/acknowledge', {
+        linkId, method: 'POST', body: { notice_id: notice.noticeId, stage: notice.stage },
+      });
+      return parseCutoffNotice(data?.cutoff_notice);
+    },
     async clockStatus(linkId: string, signal?: AbortSignal): Promise<PhoneClockState> {
       const parsed = parseClockState(await request<unknown>('/employee/clock', { linkId, signal }));
       if (!parsed) throw new EmployeeApiError('server');
@@ -837,4 +848,31 @@ export function chooseLink(links: EmployeeLink[], today: string, tenantSlug: str
   if (chosen) return chosen;
   if (!tenantSlug && usable.length > 1) return 'choose';
   return usable[0];
+}
+
+/** The employer's active timekeeping cutoff notice (#879). Dates only. */
+export interface PhoneCutoffNotice {
+  noticeId: string;
+  stage: '24h' | '4h' | 'locked';
+  cutoffAt: string;
+  timeZone: string;
+  period: { startDate: string; endDate: string };
+  acknowledged: boolean;
+}
+
+export function parseCutoffNotice(raw: unknown): PhoneCutoffNotice | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Record<string, unknown>;
+  const period = value.period && typeof value.period === 'object' ? value.period as Record<string, unknown> : null;
+  if (typeof value.notice_id !== 'string' || typeof value.cutoff_at !== 'string' || typeof value.time_zone !== 'string') return null;
+  if (value.stage !== '24h' && value.stage !== '4h' && value.stage !== 'locked') return null;
+  if (!period || typeof period.start_date !== 'string' || typeof period.end_date !== 'string') return null;
+  return {
+    noticeId: value.notice_id,
+    stage: value.stage,
+    cutoffAt: value.cutoff_at,
+    timeZone: value.time_zone,
+    period: { startDate: period.start_date, endDate: period.end_date },
+    acknowledged: value.acknowledged === true,
+  };
 }

@@ -103,6 +103,8 @@ export interface EmployeeContextInfo {
     withholding?: boolean;
     w4Drafts?: boolean;
     phoneClock?: boolean;
+    /** Email one of your own pay stubs to your verified address as a link (#880). */
+    statementEmail?: boolean;
   };
   /** Present only for a time supervisor who also works here: their team review, same sign-in (#874). */
   supervisorWorkspaceUrl?: string;
@@ -128,6 +130,7 @@ export function parseContext(data: unknown): EmployeeContextInfo {
       ...(features.withholding === true ? { withholding: true } : {}),
       ...(features.w4_drafts === true ? { w4Drafts: true } : {}),
       ...(features.phone_clock === true ? { phoneClock: true } : {}),
+      ...(features.statement_email === true ? { statementEmail: true } : {}),
       profileRequests: bool(features.profile_requests),
       deliveryConsent: bool(features.delivery_consent),
     },

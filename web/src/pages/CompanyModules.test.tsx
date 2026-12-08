@@ -454,12 +454,12 @@ describe('CompanyModules', () => {
         ...off,
         key: 'timekeeping.phone_clock',
         label: 'Phone clock',
-        activation_blocker: 'Phone clock is available for demo companies only during Phase 1.',
+        activation_blocker: 'This timekeeping module is available for demo companies only during Phase 1.',
       };
       vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [phoneClockBlocked] });
       render(<CompanyModules companyId={7} canManage />);
 
-      expect(await screen.findByText('Phone clock is available for demo companies only during Phase 1.')).toBeTruthy();
+      expect(await screen.findByText('This timekeeping module is available for demo companies only during Phase 1.')).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Turn on Phone clock' })).toBeNull();
     });
   });

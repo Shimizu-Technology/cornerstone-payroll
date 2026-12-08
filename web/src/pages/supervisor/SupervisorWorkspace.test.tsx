@@ -7,6 +7,7 @@ import api from '@/services/api';
 import { supervisorKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import { timekeepingLocationRulesApi } from '@/services/timekeeping-location-rules';
 import { timekeepingRolesAccessApi } from '@/services/timekeeping-roles-access';
+import { supervisorStatementsApi, type StatementsHelp } from '@/services/timekeeping-statements';
 
 const signOut = vi.fn();
 const authUser = vi.hoisted(() => ({ value: { name: 'Sam Supervisor', employee_app_url: null as string | null } }));
@@ -50,6 +51,16 @@ vi.mock('@/services/timekeeping-kiosk-pins', async () => {
   return { ...actual, supervisorKioskPinHelpApi: { getHelp: vi.fn(), unlock: vi.fn(), reset: vi.fn() } };
 });
 
+vi.mock('@/services/timekeeping-statements', async () => {
+  const actual = await vi.importActual<typeof import('@/services/timekeeping-statements')>('@/services/timekeeping-statements');
+  return { ...actual, supervisorStatementsApi: { getHelp: vi.fn(), getWorker: vi.fn(), send: vi.fn(), dismiss: vi.fn() } };
+});
+
+const NO_STUB_REQUESTS: StatementsHelp = {
+  scope: 'review_groups', review_groups_assigned: true, open_request_count: 0, requests: [], workers: [],
+  limits: { link_hours: 72, uses_per_link: 3, sends_per_worker_per_day: 10, sends_per_statement_per_day: 3 },
+};
+
 function renderAt(path: string) {
   return render(<MemoryRouter initialEntries={[path]}><SupervisorWorkspace /></MemoryRouter>);
 }
@@ -60,6 +71,7 @@ describe('SupervisorWorkspace', () => {
     vi.mocked(supervisorKioskPinHelpApi.getHelp).mockResolvedValue({
       scope: 'review_groups', review_groups_assigned: true, module_open: true, can_reset: true, identification_mode: 'worker_code_and_pin', kiosk_pauses: { company_paused: false, paused_device_count: 0, requires_manager: false }, locked_count: 0, workers: [],
     });
+    vi.mocked(supervisorStatementsApi.getHelp).mockResolvedValue(NO_STUB_REQUESTS);
     authUser.value = { name: 'Sam Supervisor', employee_app_url: null };
     api.setActiveCompanyId(null);
   });
@@ -223,5 +235,28 @@ describe('SupervisorWorkspace', () => {
     expect(await screen.findByRole('heading', { name: 'Time clock PINs', level: 1 })).toBeTruthy();
     expect(await screen.findByRole('button', { name: 'Give Kai Reyes a new PIN' })).toBeTruthy();
     expect(screen.queryByText('Kai Reyes is locked out of the time clock.')).toBeNull();
+  });
+
+  it('flags a pay stub request from the time clock and opens blind pay stub delivery for its groups (#880)', async () => {
+    vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
+      user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
+      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true }],
+      employee_app_url: null,
+    });
+    vi.mocked(supervisorStatementsApi.getHelp).mockResolvedValue({
+      ...NO_STUB_REQUESTS,
+      open_request_count: 1,
+      requests: [{ id: '31', employee_id: '7', full_name: 'Kai Reyes', source: 'kiosk', status: 'open', requested_at: '2026-12-07T23:15:00Z', resolved_at: null }],
+      workers: [{ employee_id: '7', full_name: 'Kai Reyes', email_on_file: true, open_request_id: '31' }],
+    });
+    renderAt('/supervisor');
+    expect(await screen.findByText('1 worker asked for a pay stub at the time clock.')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('link', { name: 'Send pay stubs' }));
+    expect(await screen.findByRole('heading', { name: 'Pay stubs', level: 1 })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Send Kai Reyes a pay stub' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Pay stubs' }).getAttribute('href')).toBe('/supervisor/pay-stubs');
+    expect(screen.queryByText('1 worker asked for a pay stub at the time clock.')).toBeNull();
+    expect(screen.getByText(/you never see the stub or the pay on it/)).toBeTruthy();
   });
 });

@@ -45,6 +45,10 @@ require Rails.root.join("db/migrate/20261207140200_link_kiosk_intents_to_clock_a
 require Rails.root.join("db/migrate/20261207140300_create_timekeeping_kiosk_leaving_reports")
 require Rails.root.join("db/migrate/20261208000000_add_site_location_rules")
 require Rails.root.join("db/migrate/20261208000100_add_location_blocked_recovery_source")
+require Rails.root.join("db/migrate/20261208020000_create_timekeeping_cutoff_tables")
+require Rails.root.join("db/migrate/20261208020100_add_timekeeping_cutoff_controls_module_switch_key")
+require Rails.root.join("db/migrate/20261208080000_create_external_workforce_cutoff_carry")
+require Rails.root.join("db/migrate/20261208100010_create_timekeeping_period_ownership_fences")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
@@ -91,6 +95,14 @@ RSpec.describe CreateCompanyModuleSwitches do
         assignments_tables = CreateTimekeepingAssignmentsTables.new
         shift_review_tables = CreateTimekeepingShiftReviewTables.new
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        cutoff_tables = CreateTimekeepingCutoffTables.new
+        cutoff_key = AddTimekeepingCutoffControlsModuleSwitchKey.new
+        cutoff_carry = CreateExternalWorkforceCutoffCarry.new
+        cutoff_carry.suppress_messages { cutoff_carry.down }
+        fence_tables = CreateTimekeepingPeriodOwnershipFences.new
+        fence_tables.suppress_messages { fence_tables.down }
+        cutoff_key.suppress_messages { cutoff_key.down }
+        cutoff_tables.suppress_messages { cutoff_tables.down }
         later_kiosk = later_kiosk_migrations
         later_kiosk.each { |migration| migration.suppress_messages { migration.down } }
         shift_review_tables.suppress_messages { shift_review_tables.down }
@@ -186,8 +198,23 @@ RSpec.describe CreateCompanyModuleSwitches do
         firm_ops_key.suppress_messages { firm_ops_key.up }
         validate_firm_ops_key.suppress_messages { validate_firm_ops_key.up }
         later_kiosk.reverse_each { |migration| migration.suppress_messages { migration.up } }
+        cutoff_tables.suppress_messages { cutoff_tables.up }
+        cutoff_key.suppress_messages { cutoff_key.up }
+        cutoff_carry.suppress_messages { cutoff_carry.up }
+        fence_tables.suppress_messages { fence_tables.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
+        cutoff_status = RlsDatabase.table_status(connection).select { |row| CreateTimekeepingCutoffTables::TABLES.map(&:to_s).include?(row.fetch("table")) }
+        expect(cutoff_status.size).to eq(CreateTimekeepingCutoffTables::TABLES.size)
+        expect(cutoff_status).to all(include("policy" => true))
+        carry_status = RlsDatabase.table_status(connection).select { |row| CreateExternalWorkforceCutoffCarry::RECORDS.to_s == row.fetch("table") || CreateExternalWorkforceCutoffCarry::RUNS.to_s == row.fetch("table") }
+        expect(carry_status.size).to eq(2)
+        expect(carry_status).to all(include("policy" => true))
+        fence_status = RlsDatabase.table_status(connection).select do |row|
+          [ "timekeeping_period_ownership_fences", "timekeeping_period_ownership_fence_events" ].include?(row.fetch("table"))
+        end
+        expect(fence_status.size).to eq(2)
+        expect(fence_status).to all(include("policy" => true))
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
           .to include("policy" => true, "enabled" => enforced, "forced" => enforced)
       ensure

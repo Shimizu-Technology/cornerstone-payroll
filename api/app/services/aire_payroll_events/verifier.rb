@@ -47,6 +47,9 @@ module AirePayrollEvents
         return { event_id: event.id, status: "rejected" } if event.verification_status == "rejected"
         return { event_id: event.id, status: "skipped" } if event.next_verification_attempt_at&.>(@now)
 
+        fenced = fence_refusal(event)
+        next fenced if fenced
+
         event.update!(
           verification_attempts: event.verification_attempts + 1,
           verification_enqueued_until: nil,
@@ -80,7 +83,11 @@ module AirePayrollEvents
 
     def mark_verified!(event, payload)
       event.with_lock do
-        return { event_id: event.id, status: "verified" } if event.verified?
+        next { event_id: event.id, status: "verified" } if event.verified?
+
+        # The fence may have closed while the batch was being fetched.
+        fenced = fence_refusal(event)
+        next fenced if fenced
 
         event.update!(
           verification_status: "verified",
@@ -98,8 +105,27 @@ module AirePayrollEvents
           }
         )
         event.aire_payroll_calendar_period.time_tracking_source.update!(last_synced_at: @now)
+        { event_id: event.id, status: "verified" }
       end
-      { event_id: event.id, status: "verified" }
+    end
+
+    # An event for a period native timekeeping now owns is stopped for good
+    # (rejected, never retried), like a delayed calendar delivery: the external
+    # source's finalized batch must not be verified against it (p3.16, #889).
+    # Events for legacy periods carry on. Takes the fence row FOR SHARE, so it
+    # must run inside the caller's transaction.
+    def fence_refusal(event)
+      pay_period = event.aire_payroll_calendar_period.pay_period
+      refusal = Timekeeping::PeriodOwnershipFence.external_block(pay_period: pay_period)
+      return unless refusal
+
+      event.update!(
+        verification_status: "rejected",
+        verification_enqueued_until: nil,
+        next_verification_attempt_at: nil,
+        last_error: "#{Timekeeping::PeriodOwnershipFence::NATIVE_OWNED_CODE}: #{refusal.fetch(:message)}".truncate(1_000)
+      )
+      { event_id: event.id, status: "fenced" }
     end
 
     def mark_retryable_failure!(error)

@@ -13,6 +13,7 @@ import {
   ClipboardList,
   FileBarChart2,
   FileSpreadsheet,
+  FileText,
   FileWarning,
   Files,
   FolderOpen,
@@ -745,6 +746,31 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
     icon: ClipboardList,
     keywords: ['timekeeping', 'activity', 'history', 'audit'],
+  },
+  {
+    id: 'timekeeping-pay-stubs',
+    label: 'Pay stub requests',
+    description: 'Manage worker pay stub requests and blind delivery.',
+    group: 'settings',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-pay-stubs` : '/timekeeping-pay-stubs',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    icon: FileText,
+    keywords: ['timekeeping', 'pay stubs', 'statements', 'worker statements'],
+  },
+  {
+    id: 'workforce-history',
+    label: 'Workforce history',
+    description: 'Review snapshotted external workforce history and converted obligations.',
+    group: 'settings',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/workforce-history` : '/workforce-history',
+    visible: (ctx) =>
+      permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.hasCapability('manage_external_workforce_history'),
+    icon: ArchiveRestore,
+    keywords: ['workforce', 'history', 'external', 'obligations', 'migration'],
   },
   {
     id: 'check-settings',

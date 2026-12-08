@@ -38,6 +38,7 @@ describe('errors.ts', () => {
     expect(mapErrorCode('clock_action_key_reused').logged).toBe(true);
     expect(mapErrorCode('meal_relief_required')).toMatchObject({ titleKey: 'meal.over30', next: 'mealQuestion' });
     expect(mapErrorCode('worker_ineligible')).toMatchObject({ titleKey: 'error.noAccess.t', next: 'idleNoAccess' });
+    expect(mapErrorCode('period_ownership_fence_blocked', { kind: 'clock_in' })).toMatchObject({ titleKey: 'notSaved.clock_in', bodyKey: 'notice.generic.b', next: 'sameScreen' });
     expect(mapErrorCode('kiosk_device_unauthorized')).toMatchObject({ stop: 'revoked', removeToken: true });
     expect(mapErrorCode('kiosk_device_expired')).toMatchObject({ stop: 'expired', removeToken: true });
     expect(mapErrorCode('module_switched_off')).toMatchObject({ stop: 'switchedOff', removeToken: true });

@@ -93,6 +93,9 @@ export function apiErrorMessage(
   if (status === 403 && isMfaRequiredCode(payload.code)) return message;
   if (status === 403 && payload.code === 'contained_company_restricted') return message;
   if (status === 409 && payload.code === 'sign_up_accepted') return message;
+  // Changed employee time (p2.10) carries its own next step; a reload would
+  // only show the same refusal again.
+  if (status === 409 && typeof payload.code === 'string' && SOURCE_TIME_CODES.has(payload.code)) return message;
   // These outcomes have a definite recovery step regardless of the endpoint.
   const recovery: Record<number, string> = {
     401: 'Sign in again, then retry.',
@@ -110,9 +113,16 @@ export function apiErrorMessage(
 
 import type { ConnectorHealth } from '@/lib/connector-health';
 import { WRITE_MAINTENANCE_EVENT } from './write-maintenance';
+import { isPayrollReleaseRefusal, notifyPayrollSourceFreshness } from '@/lib/payroll-source-freshness-event';
 import { requestHoursSourceChoice, type HoursSourceChoice, type HoursSourceConflict } from './hours-source-choice';
 
 export const MFA_REQUIRED_EVENT = 'payroll:mfa-required';
+const SOURCE_TIME_CODES = new Set([
+  'payroll_time_changed', 'payroll_source_changed', 'payroll_source_unsealed', 'payroll_revision_changed',
+  // Apply Payroll time (p2.11) refusals carry their own next step.
+  'stale_manifest', 'already_on_another_run', 'projection_pending', 'payroll_approved', 'payroll_committed',
+  'payroll_time_stale', 'payroll_time_not_authorized',
+]);
 export const MFA_REQUIRED_CODES = new Set(['mfa_required', 'mfa_enrollment_required']);
 
 export function isMfaRequiredCode(code: unknown): code is 'mfa_required' | 'mfa_enrollment_required' {
@@ -202,6 +212,7 @@ async function readApiError(response: Response, options?: { readOnly?: boolean; 
   if (response.status === 403 && isMfaRequiredCode(payload.code)) {
     globalThis.window?.dispatchEvent(new CustomEvent(MFA_REQUIRED_EVENT, { detail: { code: payload.code, message } }));
   }
+  if (isPayrollReleaseRefusal(response.url, response.status)) notifyPayrollSourceFreshness();
   if (error.isWriteMaintenance) {
     const seconds = Number(response.headers.get('Retry-After'));
     error.retryAfterMs = Number.isSafeInteger(seconds) && seconds > 0 ? seconds * 1000 : 60_000;
@@ -1742,6 +1753,23 @@ export const payPeriodsApi = {
     api.get<{ receipt: PayrollRunReceipt }>(`/admin/pay_periods/${id}/receipt`, undefined, { companyId }),
   receiptPdf: (id: number, companyId?: number) =>
     api.getBlobWithParams(`/admin/pay_periods/${id}/receipt/pdf`, undefined, { companyId }),
+  sourceFreshness: (id: number, companyId?: number) =>
+    api.get<{ source_freshness: import('@/types').PayrollSourceFreshness }>(
+      `/admin/pay_periods/${id}/source_freshness`, undefined, { companyId }
+    ),
+  recordLateCorrection: (
+    id: number,
+    companyId: number,
+    body: { expected_source_digest: string; paying_path: string; deliver_by: string; reason: string; target_pay_period_id?: number }
+  ) =>
+    api.post<{ disposition_id: number; source_freshness: import('@/types').PayrollSourceFreshness }>(
+      `/admin/pay_periods/${id}/source_freshness/dispositions`, body, { companyId }
+    ),
+  linkLateCorrectionPayroll: (id: number, companyId: number, dispositionId: number, targetPayPeriodId: number) =>
+    api.post<{ delivery_id: number; source_freshness: import('@/types').PayrollSourceFreshness }>(
+      `/admin/pay_periods/${id}/source_freshness/dispositions/${dispositionId}/deliveries`,
+      { target_pay_period_id: targetPayPeriodId }, { companyId }
+    ),
   reviewWageWarning: (id: number, companyId: number, warningKey: string, reason: string) =>
     api.post<{ wage_warnings: import('@/types').PayrollWageWarning[] }>(
       `/admin/pay_periods/${id}/review_wage_warning`, { warning_key: warningKey, reason }, { companyId }

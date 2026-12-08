@@ -13,6 +13,8 @@ RSpec.describe "Clerk MFA route coverage" do
       api/v1/assisted_w4/sessions
       api/v1/employee_portal/activations
       api/v1/kiosk/kiosks
+      api/v1/public/statement_links
+      api/v1/kiosk/cutoff_notices
       api/v1/finance/access
       api/v1/integrations/aire/events
       api/v1/integrations/aire/cutoff_changes

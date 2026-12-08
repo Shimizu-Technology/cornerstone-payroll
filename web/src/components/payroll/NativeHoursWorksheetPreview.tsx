@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Card } from '@/components/ui/card';
 import { formatCurrency } from '@/lib/utils';
+import { ApplyPayrollTime } from '@/components/payroll/ApplyPayrollTime';
 import {
   nativeHoursPreviewApi,
   type NativeHoursDayTrace,
@@ -10,6 +11,11 @@ import {
 
 interface NativeHoursWorksheetPreviewProps {
   payPeriodId: number;
+  // True only when the company has dated authorization to pay Payroll time
+  // for this period (p2.11). Otherwise the preview stays non-payable.
+  payable?: boolean;
+  hasStagedChanges?: boolean;
+  onApplied?: () => void;
 }
 
 type MealView = NonNullable<NativeHoursWorksheetPreviewResponse['meal_pay_reporting_mode']>;
@@ -63,7 +69,7 @@ function formatHourlyRate(rate: number): string {
   return `$${rate.toFixed(4)}`;
 }
 
-export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorksheetPreviewProps) {
+export function NativeHoursWorksheetPreview({ payPeriodId, payable = false, hasStagedChanges = false, onApplied }: NativeHoursWorksheetPreviewProps) {
   const [data, setData] = useState<NativeHoursWorksheetPreviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [projecting, setProjecting] = useState(false);
@@ -121,11 +127,13 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="font-semibold text-neutral-900">Native Hours Preview</h3>
             <span className="rounded-full border border-indigo-300 bg-indigo-100 px-2 py-0.5 text-xs font-medium text-indigo-800">
-              Demo · Preview only · Non-payable
+              {payable ? 'Demo · Authorized to pay' : 'Demo · Preview only · Non-payable'}
             </span>
           </div>
           <p className="mt-1 text-xs text-neutral-600">
-            Read-only trace of reviewed native timekeeping days projected to DailyTimeRecord (native_clock). Preview rows cannot pay anyone or modify payroll items.
+            {payable
+              ? 'Reviewed phone clock days, shown the way payroll would pay them. These hours reach payroll only when you apply them below.'
+              : 'Read-only trace of reviewed phone clock days. Preview rows cannot pay anyone or modify payroll items.'}
           </p>
           {data && (
             <p className="mt-1 text-xs text-neutral-600" data-testid="native-preview-manifest">
@@ -174,6 +182,18 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
           {busy ? 'Refreshing...' : 'Refresh preview'}
         </button>
       </div>
+
+      {payable && (
+        <ApplyPayrollTime
+          payPeriodId={payPeriodId}
+          manifestDigest={data?.manifest.manifest_digest ?? null}
+          pendingDayCount={data?.manifest.pending_projection_day_count ?? 0}
+          heldDayCount={data?.manifest.held_day_count ?? 0}
+          hasStagedChanges={hasStagedChanges}
+          previewBusy={busy}
+          onApplied={onApplied}
+        />
+      )}
 
       <div className="p-4">
         {error && (
