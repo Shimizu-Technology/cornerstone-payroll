@@ -20,6 +20,7 @@ RSpec.describe "Loan deduction schedule tables RLS isolation", :rls, type: :mode
       loan = scheduled_loan!(employee, actor: actor)
       activation = schedule_activation!(company, actor)
       {
+        loan: loan, period: period,
         entry: due_entry!(loan, pay_period: period),
         decision: PayPeriodLoanScheduleDecision.create!(pay_period: period, decided_by: actor, decision: "scheduled_payday",
           reason: "Confirmed with the client"),
@@ -62,6 +63,32 @@ RSpec.describe "Loan deduction schedule tables RLS isolation", :rls, type: :mode
           connection.execute("DELETE FROM employee_loan_schedule_entries WHERE id = #{@a.fetch(:entry).id}")
         end
       end.to raise_error(ActiveRecord::StatementInvalid, /employee_loan_schedule_entries are append-only/)
+    end
+
+    TenantScope.as_system(reason: "Verify authorized system-scope read across tenants") do
+      expect(EmployeeLoanScheduleEntry.where(id: [ @a.fetch(:entry).id, @b.fetch(:entry).id ]).count).to eq(2)
+    end
+  end
+
+  # The insert and freeze guards read loan transactions, entries and runs
+  # FOR SHARE, which must work under the runtime role and its policies.
+  it "runs the payment, reversal and line freeze guards under payroll_app" do
+    TenantScope.with_company(company_a.id) do
+      loan = EmployeeLoan.find(@a.fetch(:loan).id)
+      paid = loan.loan_transactions.create!(transaction_type: "payment", source: "manual", amount: 30, balance_before: 1_000,
+        balance_after: 970, transaction_date: Date.new(2024, 1, 19))
+      payment = LoanSchedules::Ledger.append!(loan, entry_type: "payment", amount: 30, loan_transaction: paid)
+      reversal = loan.loan_transactions.create!(transaction_type: "adjustment", source: "payroll", amount: 30,
+        balance_before: 970, balance_after: 1_000, transaction_date: Date.new(2024, 1, 20), reverses_transaction: paid)
+      LoanSchedules::Ledger.append!(loan.reload, entry_type: "payment_reversal", amount: 30, loan_transaction: reversal,
+        reverses_entry: payment)
+      expect(LoanSchedules::Ledger.owed(loan)).to eq(100)
+
+      line = PayrollItemLoanScheduleLine.find(@a.fetch(:line).id)
+      line.update!(taken: 50)
+      @a.fetch(:period).update_columns(status: "approved", approved_at: Time.current)
+      expect { ActiveRecord::Base.transaction(requires_new: true) { line.update!(taken: 0) } }
+        .to raise_error(ActiveRecord::StatementInvalid, /loan_schedule_lines_frozen/)
     end
 
     TenantScope.as_system(reason: "Verify authorized system-scope read across tenants") do

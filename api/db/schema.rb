@@ -1054,6 +1054,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_200200) do
     t.index ["company_id"], name: "idx_company_pay_schedules_one_current", unique: true, where: "(ends_on IS NULL)"
     t.index ["company_id"], name: "index_company_pay_schedules_on_company_id"
     t.index ["confirmed_by_id"], name: "index_company_pay_schedules_on_confirmed_by_id"
+    t.index ["id", "company_id"], name: "idx_company_pay_schedules_tenant_key", unique: true
     t.check_constraint "client_approval_due_days_before_payday IS NULL OR client_approval_due_days_before_payday >= 0 AND client_approval_due_days_before_payday <= 31", name: "company_pay_schedules_approval_due_offset_check"
     t.check_constraint "client_files_due_days_before_payday IS NULL OR client_approval_due_days_before_payday IS NULL OR client_files_due_days_before_payday >= client_approval_due_days_before_payday", name: "company_pay_schedules_deadline_offsets_ordered"
     t.check_constraint "client_files_due_days_before_payday IS NULL OR client_files_due_days_before_payday >= 0 AND client_files_due_days_before_payday <= 31", name: "company_pay_schedules_files_due_offset_check"
@@ -1944,7 +1945,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_200200) do
     t.check_constraint "(entry_type::text <> ALL (ARRAY['waiver'::character varying, 'waiver_reversal'::character varying]::text[])) OR reason IS NOT NULL AND char_length(btrim(reason)) >= 5 AND char_length(btrim(reason)) <= 500 AND recorded_by_id IS NOT NULL", name: "loan_schedule_entries_waiver_reason"
     t.check_constraint "(entry_type::text = ANY (ARRAY['payment'::character varying, 'payment_reversal'::character varying]::text[])) = (loan_transaction_id IS NOT NULL)", name: "loan_schedule_entries_payment_transaction"
     t.check_constraint "(entry_type::text = ANY (ARRAY['payment_reversal'::character varying, 'waiver_reversal'::character varying]::text[])) = (reverses_entry_id IS NOT NULL)", name: "loan_schedule_entries_reversal_link"
-    t.check_constraint "amount > 0::numeric", name: "loan_schedule_entries_amount_positive"
+    t.check_constraint "amount > 0::numeric AND amount <> 'NaN'::numeric", name: "loan_schedule_entries_amount_positive"
     t.check_constraint "entry_type::text = 'due'::text AND due_month IS NOT NULL AND slot_pay_date IS NOT NULL AND pay_period_id IS NOT NULL AND EXTRACT(day FROM due_month) = 1::numeric AND date_trunc('month'::text, slot_pay_date::timestamp without time zone)::date = due_month OR entry_type::text <> 'due'::text AND due_month IS NULL AND slot_pay_date IS NULL", name: "loan_schedule_entries_due_shape"
     t.check_constraint "entry_type::text = ANY (ARRAY['due'::character varying, 'payment'::character varying, 'payment_reversal'::character varying, 'waiver'::character varying, 'waiver_reversal'::character varying]::text[])", name: "loan_schedule_entries_type_check"
     t.check_constraint "reverses_entry_id IS NULL OR reverses_entry_id <> id", name: "loan_schedule_entries_not_self_reversal"
@@ -1984,7 +1985,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_200200) do
     t.index ["id", "company_id"], name: "index_employee_loans_on_id_and_company_id", unique: true
     t.index ["stopped_by_id"], name: "index_employee_loans_on_stopped_by_id"
     t.check_constraint "balance_source::text = ANY (ARRAY['new_loan'::character varying::text, 'quickbooks'::character varying::text, 'statement'::character varying::text, 'employee_confirmation'::character varying::text, 'other_verified'::character varying::text])", name: "employee_loans_balance_source_check"
-    t.check_constraint "deduction_schedule::text = 'every_payday'::text OR payment_amount IS NOT NULL AND payment_amount > 0::numeric", name: "employee_loans_scheduled_payment_amount"
+    t.check_constraint "deduction_schedule::text = 'every_payday'::text OR payment_amount IS NOT NULL AND payment_amount > 0::numeric AND payment_amount <> 'NaN'::numeric", name: "employee_loans_scheduled_payment_amount"
     t.check_constraint "deduction_schedule::text = ANY (ARRAY['every_payday'::character varying, 'second_payday_of_month'::character varying]::text[])", name: "employee_loans_deduction_schedule_check"
     t.check_constraint "status::text = 'stopped'::text AND stopped_at IS NOT NULL OR status::text <> 'stopped'::text AND stopped_at IS NULL", name: "employee_loans_stopped_shape"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'paid_off'::character varying::text, 'suspended'::character varying::text, 'stopped'::character varying::text])", name: "employee_loans_status_check"
@@ -4111,6 +4112,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_200200) do
     t.index ["employee_loan_id", "pay_period_id"], name: "idx_loan_txns_on_loan_and_pp"
     t.index ["employee_loan_id", "payroll_item_id"], name: "idx_loan_txns_unique_payroll_payment", unique: true, where: "(((source)::text = 'payroll'::text) AND ((transaction_type)::text = 'payment'::text) AND (payroll_item_id IS NOT NULL))"
     t.index ["employee_loan_id"], name: "index_loan_transactions_on_employee_loan_id"
+    t.index ["id", "employee_loan_id", "company_id"], name: "idx_loan_transactions_loan_key", unique: true
     t.index ["pay_period_id"], name: "index_loan_transactions_on_pay_period_id"
     t.index ["payroll_item_id"], name: "index_loan_transactions_on_payroll_item_id"
     t.index ["recorded_by_id"], name: "index_loan_transactions_on_recorded_by_id"
@@ -5218,6 +5220,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_200200) do
     t.index ["switch_activation_id"], name: "idx_loan_schedule_lines_activation"
     t.check_constraint "EXTRACT(day FROM slot_month) = 1::numeric", name: "loan_schedule_lines_month_start"
     t.check_constraint "jsonb_typeof(month_paydays) = 'array'::text AND jsonb_typeof(missed) = 'array'::text AND jsonb_typeof(carried_from) = 'array'::text", name: "loan_schedule_lines_json_arrays"
+    t.check_constraint "scheduled_amount <> 'NaN'::numeric AND missed_amount <> 'NaN'::numeric AND carried_in <> 'NaN'::numeric AND target <> 'NaN'::numeric AND taken <> 'NaN'::numeric AND (requested IS NULL OR requested <> 'NaN'::numeric)", name: "loan_schedule_lines_amounts_finite"
     t.check_constraint "scheduled_amount >= 0::numeric AND missed_amount >= 0::numeric AND carried_in >= 0::numeric AND target >= 0::numeric AND taken >= 0::numeric AND (requested IS NULL OR requested >= 0::numeric) AND taken <= target", name: "loan_schedule_lines_amounts"
     t.check_constraint "slot_basis::text = ANY (ARRAY['schedule'::character varying, 'staff_decision'::character varying, 'run_override'::character varying]::text[])", name: "loan_schedule_lines_basis_check"
     t.check_constraint "slot_status::text = 'blocked'::text AND blocked_reason IS NOT NULL AND (blocked_reason::text = ANY (ARRAY['already_recorded'::character varying, 'later_month_recorded'::character varying, 'missed_month'::character varying, 'duplicate_period'::character varying]::text[])) OR slot_status::text <> 'blocked'::text AND blocked_reason IS NULL", name: "loan_schedule_lines_blocked_reason"
@@ -8451,7 +8454,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_200200) do
   add_foreign_key "employee_loan_schedule_entries", "companies", on_delete: :restrict
   add_foreign_key "employee_loan_schedule_entries", "employee_loan_schedule_entries", column: ["reverses_entry_id", "employee_loan_id", "company_id"], primary_key: ["id", "employee_loan_id", "company_id"], name: "fk_loan_schedule_entries_reverses", on_delete: :restrict
   add_foreign_key "employee_loan_schedule_entries", "employee_loans", column: ["employee_loan_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_loan_schedule_entries_loan", on_delete: :restrict
-  add_foreign_key "employee_loan_schedule_entries", "loan_transactions", name: "fk_loan_schedule_entries_loan_transaction", on_delete: :restrict
+  add_foreign_key "employee_loan_schedule_entries", "loan_transactions", column: ["loan_transaction_id", "employee_loan_id", "company_id"], primary_key: ["id", "employee_loan_id", "company_id"], name: "fk_loan_schedule_entries_loan_transaction", on_delete: :restrict
   add_foreign_key "employee_loan_schedule_entries", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_loan_schedule_entries_pay_period", on_delete: :restrict
   add_foreign_key "employee_loan_schedule_entries", "payroll_items", column: ["payroll_item_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_loan_schedule_entries_payroll_item", on_delete: :restrict
   add_foreign_key "employee_loan_schedule_entries", "users", column: "recorded_by_id", name: "fk_loan_schedule_entries_recorded_by", on_delete: :restrict
@@ -8908,7 +8911,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_200200) do
   add_foreign_key "payroll_item_legacy_dispositions", "users", column: "created_by_id", on_delete: :restrict
   add_foreign_key "payroll_item_loan_schedule_lines", "companies", on_delete: :restrict
   add_foreign_key "payroll_item_loan_schedule_lines", "company_module_switches", column: ["switch_activation_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_loan_schedule_lines_activation", on_delete: :restrict
-  add_foreign_key "payroll_item_loan_schedule_lines", "company_pay_schedules", name: "fk_loan_schedule_lines_pay_schedule", on_delete: :restrict
+  add_foreign_key "payroll_item_loan_schedule_lines", "company_pay_schedules", column: ["company_pay_schedule_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_loan_schedule_lines_pay_schedule", on_delete: :restrict
   add_foreign_key "payroll_item_loan_schedule_lines", "employee_loans", column: ["employee_loan_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_loan_schedule_lines_loan", on_delete: :restrict
   add_foreign_key "payroll_item_loan_schedule_lines", "pay_period_loan_schedule_decisions", column: ["decision_id", "pay_period_id", "company_id"], primary_key: ["id", "pay_period_id", "company_id"], name: "fk_loan_schedule_lines_decision", on_delete: :restrict
   add_foreign_key "payroll_item_loan_schedule_lines", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_loan_schedule_lines_pay_period", on_delete: :restrict

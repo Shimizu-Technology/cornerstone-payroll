@@ -72,6 +72,30 @@ RSpec.describe CreateLoanDeductionSchedules, :ddl do
     end
   end
 
+  # A write that commits between the checks and the drops would be dropped
+  # with the tables, so the rollback locks out writers before its first check
+  # and holds the locks through the drops.
+  it "locks the schedule tables and loans against writes before checking, and keeps the locks" do
+    locked = %w[employee_loans loan_transactions company_pay_schedules] + described_class::TABLES.map(&:to_s)
+    statements = []
+    subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") { |*, payload| statements << payload[:sql] }
+    rolled_back do
+      scheduled_loan!(create(:employee, company: create(:company)))
+      expect { create_tables.down }.to raise_error(ActiveRecord::IrreversibleMigration)
+
+      lock = statements.index { |sql| sql.start_with?("LOCK TABLE") }
+      expect(lock).to be < statements.index { |sql| sql.include?("SELECT EXISTS") }
+      expect(statements[lock]).to include("IN ACCESS EXCLUSIVE MODE", *locked)
+      held = connection.select_values(<<~SQL)
+        SELECT c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+        WHERE l.pid = pg_backend_pid() AND l.mode = 'AccessExclusiveLock' AND l.granted
+      SQL
+      expect(held).to include(*locked)
+    end
+  ensure
+    ActiveSupport::Notifications.unsubscribe(subscriber)
+  end
+
   # The key migration is newer, so it rolls back, and refuses, before the
   # tables migration runs its own down.
   it "refuses to roll back the key while its activation history exists, before the tables roll back" do

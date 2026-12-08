@@ -13,6 +13,7 @@ RSpec.describe "Loan schedule concurrency", :postgres_concurrency do
 
   before do
     @workers = []
+    @releases = []
     token = SecureRandom.hex(4)
     @organization = Organization.create!(name: "Loan Schedule Concurrency #{token}")
     @company = create(:company, organization: @organization, name: "Loan Schedule Co #{token}")
@@ -27,7 +28,7 @@ RSpec.describe "Loan schedule concurrency", :postgres_concurrency do
   end
 
   after do
-    @workers.each { |thread| Timeout.timeout(10) { thread.join } }
+    finish_workers
     ActiveRecord::Base.transaction do
       connection = ActiveRecord::Base.connection
       with_trigger_disabled(connection, "employee_loan_schedule_entries", "employee_loan_schedule_entries_append_only") do
@@ -57,6 +58,23 @@ RSpec.describe "Loan schedule concurrency", :postgres_concurrency do
     connection.execute("ALTER TABLE #{table} DISABLE TRIGGER #{trigger}")
     yield
     connection.execute("ALTER TABLE #{table} ENABLE TRIGGER #{trigger}")
+  end
+
+  # A failed example can leave a worker paused in release.pop with an open
+  # transaction. Release every paused worker, give each time to finish, and
+  # stop any that still can't, so the cleanup below always runs.
+  def finish_workers
+    @releases.each { |release| release << true }
+    @workers.each do |thread|
+      next if thread.join(10)
+
+      thread.kill
+      thread.join(5)
+    end
+  end
+
+  def release_queue
+    Queue.new.tap { |release| @releases << release }
   end
 
   def worker(results)
@@ -89,7 +107,7 @@ RSpec.describe "Loan schedule concurrency", :postgres_concurrency do
 
   def pause_first(target, method)
     ready = Queue.new
-    release = Queue.new
+    release = release_queue
     paused = false
     mutex = Mutex.new
     allow(target).to receive(method).and_wrap_original do |original, *args, **kwargs|
@@ -169,7 +187,7 @@ RSpec.describe "Loan schedule concurrency", :postgres_concurrency do
 
     it "makes turn-off wait for the write, then refuse" do
       ready = Queue.new
-      release = Queue.new
+      release = release_queue
       results = Queue.new
       writer = worker(results) do
         LoanSchedules.with_open_switch!(Company.find(@company.id)) do
@@ -217,7 +235,7 @@ RSpec.describe "Loan schedule concurrency", :postgres_concurrency do
 
     it "holds the activation for a write on an every-payday loan without raising (R3-S2)" do
       ready = Queue.new
-      release = Queue.new
+      release = release_queue
       results = Queue.new
       writer = worker(results) do
         LoanSchedules.with_schedule_locks(Company.find(@company.id)) do |locked|
