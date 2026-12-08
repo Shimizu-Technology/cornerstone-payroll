@@ -46,6 +46,17 @@ module Timekeeping
           source = bind_source!(ctx.company, time_tracking_source_id)
           validate_effective_date!(ctx.company, effective_on, source)
 
+          # An open native shift would deadlock the handoff: once the fence is
+          # up the worker may not be able to clock out the way the boundary
+          # needs. Refuse before any fence row is created or changed so the
+          # worker can clock out and the operator can retry cleanly.
+          open_shifts = TimekeepingShift.where(company_id: ctx.company.id).active.count
+          if open_shifts.positive?
+            raise Error.new("native_in_flight_unaccounted",
+              "Close active native shifts before beginning a period ownership handoff.",
+              status: :conflict, details: { native_in_flight: { "open_shifts" => open_shifts } })
+          end
+
           attributes = {
             native_effective_on: effective_on, state: "activating_native",
             activation_generation: ctx.generation + 1, time_tracking_source: source,
@@ -140,7 +151,11 @@ module Timekeeping
         end
 
         expected = parse_generation!(raw_generation)
-        outcome = Timekeeping::Cutoff.with_enabled_company(@company) do |locked_company|
+        # FOR NO KEY UPDATE conflicts with the phone clock and kiosk's Company
+        # FOR SHARE lock, so a first fence row cannot be created while a
+        # concurrent clock_in! is deciding there is no fence. It stays
+        # compatible with FOR KEY SHARE holders and keeps the lock order.
+        outcome = Timekeeping::Cutoff.with_enabled_company(@company, company_lock: "FOR NO KEY UPDATE") do |locked_company|
           actor = @authorize.call(locked_company)
           fence = TimekeepingPeriodOwnershipFence.where(company_id: locked_company.id).lock("FOR UPDATE").first
           replay = replay_result(locked_company, fence, name, request_id)
@@ -158,7 +173,7 @@ module Timekeeping
 
         outcome
       rescue ActiveRecord::RecordNotUnique
-        replay = Timekeeping::Cutoff.with_enabled_company(@company) do |locked_company|
+        replay = Timekeeping::Cutoff.with_enabled_company(@company, company_lock: "FOR NO KEY UPDATE") do |locked_company|
           authorized_replay(locked_company, name, request_id)
         end
         return replay if replay

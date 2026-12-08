@@ -417,12 +417,29 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
       end
     end
 
-    it "refuses an activation while a native shift is open, and records the refusal" do
+    it "refuses begin_activation while a native shift is open, creates no fence row, and succeeds after the worker clocks out" do
       at(14)
       clock_in("pof-open-in")
       expect(response).to have_http_status(:created), response.body
       begin_activation
-      expect(response).to have_http_status(:created)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "native_in_flight_unaccounted")
+      expect(response.parsed_body.dig("native_in_flight", "open_shifts")).to eq(1)
+      expect(fence_row).to be_nil
+      clock_out("pof-open-out")
+      expect(response).to have_http_status(:ok), response.body
+      begin_activation
+      expect(response).to have_http_status(:created), response.body
+      expect(fence_row).to have_attributes(state: "activating_native", activation_generation: 1)
+    end
+
+    it "refuses complete_activation while a native shift is open (defense in depth), and records the refusal" do
+      at(14)
+      clock_in("pof-open-in")
+      expect(response).to have_http_status(:created), response.body
+      # begin_activation refuses an open shift, so the interrupted-activation
+      # state with a still-open shift is a DB fixture (the fence row is forced).
+      force_fence!(company, org_admin, state: "activating_native")
       step("complete_activation", expected_generation: 1)
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body).to include("code" => "native_in_flight_unaccounted")

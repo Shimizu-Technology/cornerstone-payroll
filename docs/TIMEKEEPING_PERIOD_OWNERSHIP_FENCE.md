@@ -111,7 +111,7 @@ Every POST sends `request_id` (UUID), `expected_generation` (the generation the 
 - `fenced_at` and `accounted_at` are ISO 8601 and not in the future (5 minutes of skew allowed).
 - `signature` is required; a source without a shared secret cannot be verified and is refused (`external_proof_unverifiable`).
 
-Payroll also requires zero open native shifts. On success the fence becomes `native_active` and records `external_fenced_at`, `external_fence_checksum`, `external_in_flight_accounted_at`, `native_in_flight_accounted_at` and `activated_at`.
+Payroll also requires zero open native shifts. `begin_activation` itself rejects `409 native_in_flight_unaccounted` (details `native_in_flight.open_shifts`) if any native shift is open, before it creates or changes the fence row, so the worker can clock out and the operator can retry cleanly; `complete_activation` re-checks as defense in depth. Every handoff step takes the Company row `FOR NO KEY UPDATE`, which waits for a concurrent phone clock or kiosk `clock_in!` (they hold `FOR SHARE`), so a first fence row cannot be created while a clock-in is deciding there is no fence. On success the fence becomes `native_active` and records `external_fenced_at`, `external_fence_checksum`, `external_in_flight_accounted_at`, `native_in_flight_accounted_at` and `activated_at`.
 
 | Refusal (state stays `activating_native`, recorded as `activation_refused`) | Code | Status |
 |---|---|---|
