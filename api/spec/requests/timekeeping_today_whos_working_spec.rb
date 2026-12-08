@@ -686,7 +686,9 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
   end
 
   describe "review finding regressions (B1, SF1, SF2, SF3)" do
-    it "B1: counts only completed pending/needs_correction missing-category shifts for workers with assigned categories, matches review_path 1:1, and clears on approval" do
+    let(:setup_time) { guam.local(2026, 10, 1, 9, 0, 0) }
+
+    it "B1: counts only completed pending/needs_correction missing-category shifts for workers with assigned categories, aligns across 45-day window 1:1 with review_path, excludes self-review from Today count, and clears on approval" do
       travel_to(now_guam)
 
       # Create an optional-category worker (assigned to North Kitchen with NO work categories)
@@ -708,6 +710,17 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
         @needs_corr_missing = create_completed_shift(
           employee: ana, clocked_in_at: guam.local(2026, 12, 13, 9, 0, 0),
           clocked_out_at: guam.local(2026, 12, 13, 13, 0, 0), with_category: false
+        )
+        # Counted: Ana 45-day-old pending shift missing category (within 90-day lookback, beyond old 30-day mismatch)
+        @older_45d_missing = create_completed_shift(
+          employee: ana, clocked_in_at: guam.local(2026, 11, 2, 9, 0, 0),
+          clocked_out_at: guam.local(2026, 11, 2, 13, 0, 0), with_category: false
+        )
+        # Self-review: Sam Supervisor's OWN pending missing-category shift.
+        # Excluded from Sam's actionable Today count, while shown read-only as self_review_blocked in ShiftReview.
+        @sam_self_missing = create_completed_shift(
+          employee: sam_emp, clocked_in_at: guam.local(2026, 12, 14, 10, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 14, 12, 0, 0), with_category: false
         )
         # NOT counted: Ana approved shift missing category
         @approved_missing = create_completed_shift(
@@ -738,35 +751,40 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       decide_shift!(@approved_missing, actor: org_admin, review_status: "approved", reason: "Approved anyway")
       decide_shift!(@denied_missing, actor: org_admin, review_status: "denied", reason: "Duplicate entry")
 
-      # Check Today attention for supervisor (North Kitchen)
+      # Check Today attention for supervisor (North Kitchen): counts Ana's 3 shifts (including 45d-old) and excludes Sam's own shift
       get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
       expect(response).to have_http_status(:ok), response.body
       missing_cat = response.parsed_body["attention_items"].find { |row| row["category"] == "missing_work_categories" }
-      expect(missing_cat["count"]).to eq(2)
+      expect(missing_cat["count"]).to eq(3)
       expect(missing_cat["review_path"]).to eq("/supervisor?status=needs_review&flag=missing_category")
 
-      # Following the emitted filter query returns the EXACT 2 missing-category shifts (pending + needs_correction)
+      # Following the emitted filter query returns Ana's exact 3 actionable shifts plus Sam's own shift flagged self_review_blocked
       query = URI.parse(missing_cat["review_path"]).query
       get "/api/v1/supervisor/timekeeping_reviews?#{query}", headers: staff_headers(supervisor)
       expect(response).to have_http_status(:ok), response.body
-      returned_ids = response.parsed_body["shifts"].map { |row| row["id"].to_i }
-      expect(returned_ids).to contain_exactly(@pending_missing.id, @needs_corr_missing.id)
+      returned_shifts = response.parsed_body["shifts"]
+      actionable_ids = returned_shifts.reject { |row| row["self_review_blocked"] }.map { |row| row["id"].to_i }
+      blocked_ids = returned_shifts.select { |row| row["self_review_blocked"] }.map { |row| row["id"].to_i }
+      expect(actionable_ids).to contain_exactly(@pending_missing.id, @needs_corr_missing.id, @older_45d_missing.id)
+      expect(blocked_ids).to eq([ @sam_self_missing.id ])
 
-      # Same 1:1 parity on staff endpoint
+      # Same 1:1 parity on staff endpoint (org_admin is not Sam, so all 4 shifts are actionable and counted 1:1)
       get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
       expect(response).to have_http_status(:ok), response.body
       staff_missing = response.parsed_body["attention_items"].find { |row| row["category"] == "missing_work_categories" }
-      expect(staff_missing["count"]).to eq(2)
+      expect(staff_missing["count"]).to eq(4)
       expect(staff_missing["review_path"]).to eq("/companies/#{company.id}/timekeeping-review?status=needs_review&flag=missing_category")
 
       staff_query = URI.parse(staff_missing["review_path"]).query
       get "/api/v1/admin/timekeeping_reviews?#{staff_query}", headers: staff_headers(org_admin)
       expect(response).to have_http_status(:ok), response.body
-      expect(response.parsed_body["shifts"].map { |row| row["id"].to_i }).to contain_exactly(@pending_missing.id, @needs_corr_missing.id)
+      expect(response.parsed_body["shifts"].map { |row| row["id"].to_i })
+        .to contain_exactly(@pending_missing.id, @needs_corr_missing.id, @older_45d_missing.id, @sam_self_missing.id)
 
-      # Approving both clears missing_work_categories count to 0
+      # Approving Ana's 3 missing-category shifts clears supervisor's missing_work_categories count to 0
       decide_shift!(@pending_missing, actor: org_admin, review_status: "approved", reason: "Confirmed")
       decide_shift!(@needs_corr_missing, actor: org_admin, review_status: "approved", reason: "Confirmed")
+      decide_shift!(@older_45d_missing, actor: org_admin, review_status: "approved", reason: "Confirmed")
 
       get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
       expect(response).to have_http_status(:ok), response.body
@@ -930,6 +948,94 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       end
 
       # With SHIFT_SCAN_LIMIT=2, the 3 newer South shifts and 3 newer approved North shifts MUST NOT hide Ana's Dec 11 pending shift!
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      pending_cat = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(pending_cat).to be_present
+      expect(pending_cat["count"]).to eq(1)
+      expect(pending_cat["details"]["pending_approval_count"]).to eq(1)
+    end
+
+    it "SF3: bounds stale-decision candidate SQL to the affected workweek neighborhood and prioritizes unapproved shifts ahead of same-week staleness checks" do
+      # Week 0 (Nov 18): older genuinely pending shift that MUST never be hidden.
+      travel_to(guam.local(2026, 11, 18, 18, 0, 0))
+      TenantScope.with_company(company.id) do
+        @oldest_pending = create_completed_shift(
+          employee: ana, clocked_in_at: guam.local(2026, 11, 18, 9, 0, 0),
+          clocked_out_at: guam.local(2026, 11, 18, 13, 0, 0), with_category: true
+        )
+      end
+
+      # Week 1 (Nov 23-25): 3 shifts created and approved in Week 1 BEFORE later weeks exist.
+      travel_to(guam.local(2026, 11, 25, 18, 0, 0))
+      TenantScope.with_company(company.id) do
+        @week1_approved = [ 23, 24, 25 ].map do |day|
+          create_completed_shift(
+            employee: ana, clocked_in_at: guam.local(2026, 11, day, 9, 0, 0),
+            clocked_out_at: guam.local(2026, 11, day, 13, 0, 0), with_category: true
+          )
+        end
+      end
+      @week1_approved.each do |shift|
+        decide_shift!(shift, actor: org_admin, review_status: "approved", reason: "Week 1 approved")
+      end
+
+      # Week 3 (Dec 14): 2 shifts created and approved on Monday/Tuesday, THEN a Wednesday shift is
+      # created AFTER their approval (same workweek -> triggers Priority 1 staleness check on Mon/Tue,
+      # AND creates shifts AFTER Week 1's approvals!).
+      travel_to(guam.local(2026, 12, 15, 18, 0, 0))
+      TenantScope.with_company(company.id) do
+        @week3_approved = [ 14, 15 ].map do |day|
+          create_completed_shift(
+            employee: ana, clocked_in_at: guam.local(2026, 12, day, 9, 0, 0),
+            clocked_out_at: guam.local(2026, 12, day, 13, 0, 0), with_category: true
+          )
+        end
+      end
+      @week3_approved.each do |shift|
+        decide_shift!(shift, actor: org_admin, review_status: "approved", reason: "Early Week 3 approved")
+      end
+
+      # Now on Dec 17: create a later same-week shift (approved right after), plus future-dated
+      # work profile and workweek rows that do NOT overlap Week 1.
+      travel_to(now_guam)
+      TenantScope.with_company(company.id) do
+        @week3_wed = create_completed_shift(
+          employee: ana, clocked_in_at: guam.local(2026, 12, 16, 9, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 16, 13, 0, 0), with_category: true
+        )
+        EmployeeWorkProfile.create!(
+          company: company, employee: ana, effective_on: Date.new(2027, 2, 1),
+          pay_basis: "hourly", overtime_status: "nonexempt", confirmation_status: "confirmed",
+          confirmed_by: org_admin, confirmed_at: Time.current, source: "operator_confirmed"
+        )
+        CompanyWorkweek.where(company_id: company.id, ends_on: nil).update_all(ends_on: Date.new(2027, 1, 31))
+        CompanyWorkweek.create!(
+          company: company, starts_on_weekday: 1, starts_at_minutes: 0, timezone: "Pacific/Guam",
+          effective_on: Date.new(2027, 2, 1), source: "operator_confirmed", confirmation_status: "confirmed",
+          confirmed_by: org_admin, confirmed_at: Time.current, notes: "Future Monday workweek"
+        )
+      end
+      decide_shift!(@week3_wed, actor: org_admin, review_status: "approved", reason: "Week 3 Wed approved")
+
+      # Verify in SQL that Week 1 approved shifts are NOT returned as candidates at all!
+      TenantScope.with_company(company.id) do
+        service = Timekeeping::TodayAttention.new
+        base_scope = Timekeeping::ShiftReview.new.authorized_shifts_scope(
+          company_id: company.id,
+          target_group_ids: [ @north ],
+          from_date: PayrollBusinessClock.date_for(now_guam) - Timekeeping::TodayAttention::PENDING_LOOKBACK_DAYS,
+          to_date: PayrollBusinessClock.date_for(now_guam)
+        ).where(status: "completed").joins(:clock_subject).where.not(timekeeping_clock_subjects: { employee_id: nil })
+
+        candidate_ids = service.send(:filter_candidate_actionable_shifts, base_scope).pluck(:id)
+        expect(candidate_ids).to include(@oldest_pending.id)
+        expect(candidate_ids).not_to include(*@week1_approved.map(&:id))
+      end
+
+      # Even with SHIFT_SCAN_LIMIT=1, Priority 0 (@oldest_pending) MUST NOT be crowded out by the
+      # newer same-week Priority 1 staleness candidates (@week3_approved)!
+      stub_const("Timekeeping::TodayAttention::SHIFT_SCAN_LIMIT", 1)
       get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
       expect(response).to have_http_status(:ok), response.body
       pending_cat = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }

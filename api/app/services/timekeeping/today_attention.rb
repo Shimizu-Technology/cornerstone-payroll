@@ -31,22 +31,29 @@ module Timekeeping
     SCOPES = [ STAFF_SCOPE, SUPERVISOR_SCOPE ].freeze
 
     PENDING_LOOKBACK_DAYS = 90
-    MISSING_CATEGORY_LOOKBACK_DAYS = 30
     SHIFT_SCAN_LIMIT = 500
-    EPOCH_FALLBACK = Time.utc(1970, 1, 1).freeze
-    CANDIDATE_ACTIONABLE_SQL = <<~SQL.squish.freeze
+    DIRECT_ACTIONABLE_SQL = <<~SQL.squish.freeze
       (
         ta_latest_dec.id IS NULL
         OR ta_latest_dec.review_status = 'needs_correction'
         OR (ta_latest_dec.review_status = 'approved' AND ta_latest_dec.overtime_authorization_status = 'pending')
         OR ta_latest_dec.target_source_revision != COALESCE(ta_latest_corr.revision_number, 0)
         OR ta_latest_dec.shift_correction_id IS DISTINCT FROM ta_latest_corr.id
-        OR timekeeping_shifts.updated_at > ta_latest_dec.decided_at
+      )
+    SQL
+    STALE_DECISION_SQL = <<~SQL.squish.freeze
+      (
+        timekeeping_shifts.updated_at > ta_latest_dec.decided_at
         OR EXISTS (
           SELECT 1 FROM timekeeping_shift_exceptions ex
           WHERE ex.company_id = timekeeping_shifts.company_id
             AND ex.clock_subject_id = timekeeping_shifts.clock_subject_id
             AND ex.recorded_at > ta_latest_dec.decided_at
+            AND (
+              ex.shift_id = timekeeping_shifts.id
+              OR ex.related_shift_id = timekeeping_shifts.id
+              OR (ex.work_date >= ta_window.window_from AND ex.work_date <= ta_window.window_to)
+            )
         )
         OR EXISTS (
           SELECT 1 FROM timekeeping_shifts ns
@@ -54,22 +61,46 @@ module Timekeeping
             AND ns.clock_subject_id = timekeeping_shifts.clock_subject_id
             AND ns.id != timekeeping_shifts.id
             AND ns.updated_at > ta_latest_dec.decided_at
+            AND ns.clock_in_work_date <= ta_window.window_to
+            AND (
+              ns.clock_out_work_date >= ta_window.window_from
+              OR (ns.clock_out_work_date IS NULL AND ns.clock_in_work_date >= (ta_window.window_from - 2))
+            )
         )
         OR EXISTS (
           SELECT 1 FROM timekeeping_shift_corrections nc
+          INNER JOIN timekeeping_shifts ncs
+            ON ncs.id = nc.shift_id AND ncs.company_id = nc.company_id
+          LEFT JOIN timekeeping_shift_corrections ncp
+            ON ncp.id = nc.supersedes_correction_id AND ncp.company_id = nc.company_id
           WHERE nc.company_id = timekeeping_shifts.company_id
             AND nc.clock_subject_id = timekeeping_shifts.clock_subject_id
             AND nc.recorded_at > ta_latest_dec.decided_at
+            AND (
+              (nc.corrected_clock_in_work_date <= ta_window.window_to AND nc.corrected_clock_out_work_date >= ta_window.window_from)
+              OR (ncs.clock_in_work_date <= ta_window.window_to AND COALESCE(ncs.clock_out_work_date, ncs.clock_in_work_date) >= ta_window.window_from)
+              OR (ncp.id IS NOT NULL AND ncp.corrected_clock_in_work_date <= ta_window.window_to AND ncp.corrected_clock_out_work_date >= ta_window.window_from)
+            )
         )
         OR EXISTS (
           SELECT 1 FROM employee_work_profiles ewp
           WHERE ewp.company_id = timekeeping_shifts.company_id
             AND ewp.employee_id = timekeeping_clock_subjects.employee_id
             AND ewp.updated_at > ta_latest_dec.decided_at
+            AND ewp.effective_on <= ta_window.eff_in
+            AND (ewp.ends_on IS NULL OR ewp.ends_on >= ta_window.eff_in)
         )
-        OR ta_latest_dec.decided_at < ?
+        OR EXISTS (
+          SELECT 1 FROM company_workweeks cw
+          WHERE cw.company_id = timekeeping_shifts.company_id
+            AND cw.updated_at > ta_latest_dec.decided_at
+            AND cw.effective_on <= ta_window.window_to
+            AND (cw.ends_on IS NULL OR cw.ends_on >= ta_window.window_from)
+        )
       )
     SQL
+    CANDIDATE_ACTIONABLE_SQL = "(#{DIRECT_ACTIONABLE_SQL} OR #{STALE_DECISION_SQL})".freeze
+    CANDIDATE_PRIORITY_ORDER_SQL = "CASE WHEN #{DIRECT_ACTIONABLE_SQL} THEN 0 ELSE 1 END ASC".freeze
     SEVERITY_RANK = { "critical" => 0, "warning" => 1, "info" => 2 }.freeze
     CATEGORY_ORDER = %w[
       cutoff_problems
@@ -291,12 +322,12 @@ module Timekeeping
 
       today = PayrollBusinessClock.date_for(now)
       since_date = today - PENDING_LOOKBACK_DAYS
-      missing_since_date = today - MISSING_CATEGORY_LOOKBACK_DAYS
       shift_review = Timekeeping::ShiftReview.new
-      latest_workweek_updated_at = CompanyWorkweek.where(company_id: company.id).maximum(:updated_at)
 
-      # Scope by authorized review groups, exclude self-review shifts, and filter to
-      # candidate actionable / potentially stale shifts in SQL BEFORE applying any limit.
+      # Scope by authorized review groups, exclude self-review shifts (self-review
+      # shifts remain visible as read-only self_review_blocked rows in ShiftReview,
+      # but are never counted as viewer-actionable in Today attention), and filter
+      # to candidate actionable / workweek-bounded stale shifts in SQL BEFORE limit.
       scope_rel = shift_review.authorized_shifts_scope(
         company_id: company.id,
         target_group_ids: assigned_group_ids,
@@ -310,10 +341,7 @@ module Timekeeping
         scope_rel = scope_rel.where.not(timekeeping_clock_subjects: { employee_id: self_employee_ids.to_a })
       end
 
-      scoped_shifts = filter_candidate_actionable_shifts(
-        scope_rel,
-        latest_workweek_updated_at: latest_workweek_updated_at
-      )
+      scoped_shifts = filter_candidate_actionable_shifts(scope_rel)
         .includes(
           :breaks,
           :punches,
@@ -326,6 +354,7 @@ module Timekeeping
           { work_choice_record: %i[site work_category schedule review_group] },
           { clock_subject: :employee }
         )
+        .order(Arel.sql(CANDIDATE_PRIORITY_ORDER_SQL))
         .recent_first
         .limit(SHIFT_SCAN_LIMIT)
         .to_a
@@ -343,27 +372,26 @@ module Timekeeping
         review_states: review_states
       )
 
-      missing_window_shifts = scoped_shifts.select do |shift|
-        effective_date = review_states.dig(shift.id, :latest_correction)&.corrected_clock_in_work_date || shift.clock_in_work_date
-        effective_date >= missing_since_date
-      end
-
+      # Evaluate missing categories over the exact same candidate pending/needs_correction
+      # shift set so counts align 1:1 with ShiftReview ?status=needs_review&flag=missing_category.
       missing_entry = build_missing_work_categories_category(
         company: company,
         actor: actor,
         scope: scope,
-        scoped_completed_shifts: missing_window_shifts,
+        scoped_completed_shifts: scoped_shifts,
         review_states: review_states
       )
 
       [ pending_entry, missing_entry ]
     end
 
-    def filter_candidate_actionable_shifts(scope_rel, latest_workweek_updated_at:)
+    def filter_candidate_actionable_shifts(scope_rel)
       scope_rel
         .joins(
           "LEFT JOIN LATERAL (" \
-          "  SELECT c.id, c.revision_number " \
+          "  SELECT c.id, c.revision_number, " \
+          "         c.corrected_clock_in_work_date, c.corrected_clock_out_work_date, " \
+          "         c.corrected_workweek_started_on " \
           "  FROM timekeeping_shift_corrections c " \
           "  WHERE c.company_id = timekeeping_shifts.company_id " \
           "    AND c.shift_id = timekeeping_shifts.id " \
@@ -382,7 +410,22 @@ module Timekeeping
           "  LIMIT 1" \
           ") ta_latest_dec ON TRUE"
         )
-        .where(CANDIDATE_ACTIONABLE_SQL, latest_workweek_updated_at || EPOCH_FALLBACK)
+        .joins(
+          "CROSS JOIN LATERAL (" \
+          "  SELECT eff_in, eff_out, " \
+          "         LEAST(eff_ww, eff_in - 1) AS window_from, " \
+          "         CASE WHEN eff_out > (eff_ww + 6) THEN eff_out + 6 " \
+          "              ELSE GREATEST(eff_ww + 6, eff_out + 1) END AS window_to " \
+          "  FROM (" \
+          "    SELECT " \
+          "      COALESCE(ta_latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date) AS eff_in, " \
+          "      COALESCE(ta_latest_corr.corrected_clock_out_work_date, timekeeping_shifts.clock_out_work_date, " \
+          "               ta_latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date) AS eff_out, " \
+          "      COALESCE(ta_latest_corr.corrected_workweek_started_on, timekeeping_shifts.workweek_started_on) AS eff_ww" \
+          "  ) ta_eff_dates" \
+          ") ta_window"
+        )
+        .where(CANDIDATE_ACTIONABLE_SQL)
     end
 
     def build_pending_time_category(company:, scope:, scoped_shifts:, review_states:)

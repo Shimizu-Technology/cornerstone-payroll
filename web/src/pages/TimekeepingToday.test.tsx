@@ -409,6 +409,126 @@ describe('TimekeepingToday', () => {
     expect(screen.getByRole('list', { name: 'Today attention items' })).toBeTruthy();
   });
 
+  it('clears the Who’s Working spinner when a full refresh supersedes an in-flight Who’s Working poll', async () => {
+    const initial = makePayload({ scope: 'staff' });
+    const fullRefreshPayload = makePayload({
+      scope: 'staff',
+      as_of: '2026-12-17T10:20:00+10:00',
+      whos_working: {
+        ...initial.whos_working,
+        as_of: '2026-12-17T10:20:00+10:00',
+        working: [initial.whos_working.working[0]],
+        summary: {
+          ...initial.whos_working.summary,
+          total_clocked_in: 1,
+          working_count: 1,
+          on_break_count: 0,
+          stale_count: 0,
+        },
+      },
+    });
+
+    let resolveStaleWhosWorking!: (value: TimekeepingTodayPayload['whos_working']) => void;
+    const staleWhosWorkingPromise = new Promise<TimekeepingTodayPayload['whos_working']>((resolve) => {
+      resolveStaleWhosWorking = resolve;
+    });
+
+    const getToday = vi.fn().mockResolvedValueOnce(initial).mockResolvedValueOnce(fullRefreshPayload);
+    const getWhosWorking = vi.fn().mockReturnValueOnce(staleWhosWorkingPromise);
+    const apiMock: TimekeepingTodayApi = { getToday, getWhosWorking };
+
+    render(
+      <MemoryRouter>
+        <TimekeepingToday audience="staff" todayApi={apiMock} />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole('list', { name: 'Today attention items' });
+
+    // Start an in-flight Who's Working poll -> board Refresh button becomes disabled "Refreshing…"
+    const [topRefreshButton, boardRefreshButton] = screen.getAllByRole('button', { name: /Refresh/ });
+    fireEvent.click(boardRefreshButton);
+    expect(getWhosWorking).toHaveBeenCalledTimes(1);
+    expect((boardRefreshButton as HTMLButtonElement).disabled).toBe(true);
+    expect(boardRefreshButton.textContent).toContain('Refreshing…');
+
+    // Full refresh completes while the older Who's Working request is still in flight ->
+    // board Refresh button MUST clear its spinner immediately instead of staying stuck!
+    fireEvent.click(topRefreshButton);
+    await waitFor(() => expect(getToday).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect((boardRefreshButton as HTMLButtonElement).disabled).toBe(false));
+    expect(boardRefreshButton.textContent).toContain('Refresh');
+    expect(boardRefreshButton.textContent).not.toContain('Refreshing…');
+    expect(screen.queryByText('Ben Santos')).toBeNull();
+
+    // Settling the superseded Who's Working promise later neither re-sticks the spinner nor overwrites newer data
+    await act(async () => {
+      resolveStaleWhosWorking(initial.whos_working);
+      await Promise.resolve();
+    });
+    expect((boardRefreshButton as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText('Ben Santos')).toBeNull();
+  });
+
+  it('preserves an existing Today attention refresh error when a subsequent Who’s Working poll succeeds', async () => {
+    const initial = makePayload({ scope: 'staff' });
+    const updatedWhosWorking = {
+      ...initial.whos_working,
+      as_of: '2026-12-17T10:25:00+10:00',
+      working: [initial.whos_working.working[0]],
+      summary: {
+        ...initial.whos_working.summary,
+        total_clocked_in: 1,
+        working_count: 1,
+        on_break_count: 0,
+        stale_count: 0,
+      },
+    };
+
+    const getToday = vi.fn()
+      .mockResolvedValueOnce(initial)
+      .mockRejectedValueOnce(new ApiError('Today attention temporarily unavailable', 503))
+      .mockResolvedValueOnce(initial);
+    const getWhosWorking = vi.fn()
+      .mockResolvedValueOnce(updatedWhosWorking)
+      .mockRejectedValueOnce(new ApiError('Who’s Working feed hiccup', 503))
+      .mockResolvedValueOnce(updatedWhosWorking);
+    const apiMock: TimekeepingTodayApi = { getToday, getWhosWorking };
+
+    render(
+      <MemoryRouter>
+        <TimekeepingToday audience="staff" todayApi={apiMock} />
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole('list', { name: 'Today attention items' });
+    const [topRefreshButton, boardRefreshButton] = screen.getAllByRole('button', { name: /Refresh/ });
+
+    // Full attention refresh fails -> attention error alert appears
+    fireEvent.click(topRefreshButton);
+    expect(await screen.findByText('Today attention temporarily unavailable')).toBeTruthy();
+
+    // Subsequent successful Who's Working poll updates the board WITHOUT clearing the attention error
+    fireEvent.click(boardRefreshButton);
+    await waitFor(() => expect(getWhosWorking).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByText('Ben Santos')).toBeNull());
+    expect(screen.getByText('Today attention temporarily unavailable')).toBeTruthy();
+
+    // A Who's Working error displays separately without overwriting the attention error
+    fireEvent.click(boardRefreshButton);
+    expect(await screen.findByText('Who’s Working feed hiccup')).toBeTruthy();
+    expect(screen.getByText('Today attention temporarily unavailable')).toBeTruthy();
+
+    // A successful Who's Working poll clears only the Who's Working error
+    fireEvent.click(boardRefreshButton);
+    await waitFor(() => expect(screen.queryByText('Who’s Working feed hiccup')).toBeNull());
+    expect(screen.getByText('Today attention temporarily unavailable')).toBeTruthy();
+
+    // A successful full Today refresh clears the attention error
+    fireEvent.click(topRefreshButton);
+    await waitFor(() => expect(screen.queryByText('Today attention temporarily unavailable')).toBeNull());
+  });
+
   it('only shows Phone clock switched off for 404 module_switched_off, not a generic 404', async () => {
     render(
       <MemoryRouter>

@@ -62,7 +62,8 @@ export default function TimekeepingToday({
   const [refreshing, setRefreshing] = useState(false);
   const [whosWorkingRefreshing, setWhosWorkingRefreshing] = useState(false);
   const [switchedOff, setSwitchedOff] = useState(false);
-  const [error, setError] = useState('');
+  const [attentionError, setAttentionError] = useState('');
+  const [whosWorkingError, setWhosWorkingError] = useState('');
   const todaySeqRef = useRef(0);
   const whosWorkingSeqRef = useRef(0);
   const lastFullRefreshAtRef = useRef(0);
@@ -78,22 +79,28 @@ export default function TimekeepingToday({
       const next = await todayApi.getToday();
       if (seq !== todaySeqRef.current) return;
       whosWorkingSeqRef.current += 1;
+      setWhosWorkingRefreshing(false);
       lastFullRefreshAtRef.current = Date.now();
       setData(next);
       setSwitchedOff(false);
-      setError('');
+      setAttentionError('');
+      setWhosWorkingError('');
     } catch (err) {
       if (seq !== todaySeqRef.current) return;
       if (isModuleSwitchedOff(err)) {
+        whosWorkingSeqRef.current += 1;
+        setWhosWorkingRefreshing(false);
         setSwitchedOff(true);
         setData(null);
-        setError('');
+        setAttentionError('');
+        setWhosWorkingError('');
       } else {
         setSwitchedOff(false);
         if (!quiet) {
           setData(null);
+          setWhosWorkingError('');
         }
-        setError(accessMessage(err));
+        setAttentionError(accessMessage(err));
       }
     } finally {
       if (seq === todaySeqRef.current) {
@@ -111,16 +118,17 @@ export default function TimekeepingToday({
       if (seq !== whosWorkingSeqRef.current) return;
       setData((prev) => (prev ? { ...prev, whos_working: nextWhosWorking } : prev));
       setSwitchedOff(false);
-      setError('');
+      setWhosWorkingError('');
     } catch (err) {
       if (seq !== whosWorkingSeqRef.current) return;
       if (isModuleSwitchedOff(err)) {
         setSwitchedOff(true);
         setData(null);
-        setError('');
+        setAttentionError('');
+        setWhosWorkingError('');
       } else {
         setSwitchedOff(false);
-        setError(accessMessage(err));
+        setWhosWorkingError(accessMessage(err));
       }
     } finally {
       if (seq === whosWorkingSeqRef.current) {
@@ -178,7 +186,7 @@ export default function TimekeepingToday({
   if (!data) {
     return (
       <div className={audience === 'staff' ? 'p-6' : ''}>
-        <Alert tone="error">{error || 'Unable to load Today attention.'}</Alert>
+        <Alert tone="error">{attentionError || whosWorkingError || 'Unable to load Today attention.'}</Alert>
       </div>
     );
   }
@@ -205,7 +213,7 @@ export default function TimekeepingToday({
         </Button>
       </div>
 
-      {error && <Alert tone="error">{error}</Alert>}
+      {attentionError && <Alert tone="error">{attentionError}</Alert>}
 
       {!data.review_groups_assigned && (
         <Alert tone="info">
@@ -285,6 +293,8 @@ export default function TimekeepingToday({
           )}
         </CardContent>
       </Card>
+
+      {whosWorkingError && <Alert tone="error">{whosWorkingError}</Alert>}
 
       <WhosWorkingBoard
         data={data.whos_working}
