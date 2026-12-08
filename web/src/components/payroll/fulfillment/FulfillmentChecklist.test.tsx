@@ -338,3 +338,43 @@ it('keeps the pay-run fulfillment panel hidden without crashing on an unrecogniz
   await waitFor(() => expect(mocks.get).toHaveBeenCalledWith(7, 41));
   expect(screen.getByTestId('pay-run-fulfillment-panel').hidden).toBe(true);
 });
+
+it('reveals the pay-run fulfillment panel with Retry when initial load fails with a 500', async () => {
+  mocks.get.mockRejectedValueOnce(new Error('Server unavailable'));
+  render(<MemoryRouter><PayRunFulfillmentPanel companyId={7} payPeriodId={41} /></MemoryRouter>);
+  const panel = screen.getByTestId('pay-run-fulfillment-panel');
+  await waitFor(() => expect(panel.hidden).toBe(false));
+  expect(within(panel).getByRole('alert').textContent).toContain('Server unavailable');
+  expect(within(panel).getByRole('button', { name: 'Retry' })).toBeTruthy();
+});
+
+it('shows inline refresh errors, saved custom proof notes, per-check tax signals, and staff file search', async () => {
+  const view = fulfillmentView({
+    custom_items: [
+      { ...fulfillmentView().custom_items[0], status: 'completed', editable: false, proof_required: true, proof_notes: 'EFTPS #99102' },
+    ],
+    live_signals: {
+      ...fulfillmentView().live_signals,
+      tax_checks: {
+        count: 1, printed_count: 0, paid_count: 0, link: '/companies/7/pay-runs/41/checks',
+        items: [{ id: 81, check_type: 'tax_deposit', fit_deposit: true, payable_to: 'Treasurer of Guam', amount: '450.00', check_number: '2041', status: 'prepared', printed_at: null, paid_at: null }],
+      },
+    },
+  });
+  mocks.get.mockResolvedValueOnce(view).mockRejectedValueOnce(new Error('Temporary refresh failure'));
+  mocks.linkableDocuments.mockResolvedValue({ data: [{ id: 90, title: 'DRT Receipt Oct', file_name: 'drt-oct.pdf', created_at: '2026-10-01T00:00:00Z' }] });
+  renderChecklist();
+
+  expect(await screen.findByText('Proof: EFTPS #99102')).toBeTruthy();
+  expect(screen.getByText(/Treasurer of Guam \(#2041\) — prepared/)).toBeTruthy();
+
+  const drop = await card('drop_tax_checks');
+  fireEvent.click(within(drop).getByRole('button', { name: /Link staff file/ }));
+  await waitFor(() => expect(mocks.linkableDocuments).toHaveBeenCalledWith(7, 41, undefined));
+  fireEvent.change(within(drop).getByLabelText('Search staff-only files'), { target: { value: 'DRT' } });
+  fireEvent.click(within(drop).getByRole('button', { name: 'Search files' }));
+  await waitFor(() => expect(mocks.linkableDocuments).toHaveBeenCalledWith(7, 41, 'DRT'));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('Temporary refresh failure');
+});

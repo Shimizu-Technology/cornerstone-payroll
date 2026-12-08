@@ -143,39 +143,50 @@ export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId:
                   <p className="min-w-0 font-semibold text-neutral-950 [overflow-wrap:anywhere]">{CORE_STEP_LABELS[step.step_key] ?? step.label}</p>
                   <span className="text-xs text-neutral-600">{inherited ? 'Will use the firm default' : SOURCE_LABELS[step.source ?? ''] ?? ''}</span>
                 </div>
-                <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                  <label className="flex min-h-11 items-center gap-2 text-sm text-neutral-800">
-                    <input type="checkbox" className="h-5 w-5 accent-primary-700" checked={draft.enabled} onChange={event => setDraft(step.step_key, { enabled: event.target.checked })} />
-                    Use this step
-                  </label>
-                  <label className="flex min-h-11 items-center gap-2 text-sm text-neutral-800">
-                    <input type="checkbox" className="h-5 w-5 accent-primary-700" checked={draft.proof_required} onChange={event => setDraft(step.step_key, { proof_required: event.target.checked })} />
-                    Proof required
-                  </label>
-                  <label className="text-sm font-medium text-neutral-800">
-                    Due (days from payday)
-                    <Select className="min-h-11" value={String(draft.due_offset_days_from_payday)}
-                      onChange={event => setDraft(step.step_key, { due_offset_days_from_payday: Number(event.target.value) })}>
-                      {offsets.map(days => <option key={days} value={days}>{offsetLabel(days)}</option>)}
-                    </Select>
-                  </label>
-                  <label className="text-sm font-medium text-neutral-800">
-                    Default owner
-                    <Select className="min-h-11" value={draft.default_assignee_id === null ? '' : String(draft.default_assignee_id)}
-                      onChange={event => setDraft(step.step_key, { default_assignee_id: event.target.value ? Number(event.target.value) : null })}>
-                      <option value="">Unassigned</option>
-                      {!assigneeKnown && step.default_assignee && (
-                        <option value={step.default_assignee.id}>{step.default_assignee.name ?? 'Former staff member'} (no longer eligible)</option>
-                      )}
-                      {data.eligible_assignees.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
-                    </Select>
-                  </label>
-                </div>
-                <p className="mt-1 text-xs text-neutral-600">A weekend or Guam holiday moves the due date to a business day.</p>
-                {step.source === 'company' && !inherited && (
-                  <Button variant="ghost" className="mt-1 min-h-11 sm:min-h-11" onClick={() => setInherit(current => new Set(current).add(step.step_key))}>
-                    Use the firm default
-                  </Button>
+                {inherited ? (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-neutral-50 px-3 py-2 text-sm text-neutral-700">
+                    <span>This step will revert to the firm default when you save.</span>
+                    <Button variant="ghost" className="min-h-11 sm:min-h-11" onClick={() => setInherit(current => { const next = new Set(current); next.delete(step.step_key); return next; })}>
+                      Keep client settings
+                    </Button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                      <label className="flex min-h-11 items-center gap-2 text-sm text-neutral-800">
+                        <input type="checkbox" className="h-5 w-5 accent-primary-700" checked={draft.enabled} onChange={event => setDraft(step.step_key, { enabled: event.target.checked })} />
+                        Use this step
+                      </label>
+                      <label className="flex min-h-11 items-center gap-2 text-sm text-neutral-800">
+                        <input type="checkbox" className="h-5 w-5 accent-primary-700" checked={draft.proof_required} onChange={event => setDraft(step.step_key, { proof_required: event.target.checked })} />
+                        Proof required
+                      </label>
+                      <label className="text-sm font-medium text-neutral-800">
+                        Due (days from payday)
+                        <Select className="min-h-11" value={String(draft.due_offset_days_from_payday)}
+                          onChange={event => setDraft(step.step_key, { due_offset_days_from_payday: Number(event.target.value) })}>
+                          {offsets.map(days => <option key={days} value={days}>{offsetLabel(days)}</option>)}
+                        </Select>
+                      </label>
+                      <label className="text-sm font-medium text-neutral-800">
+                        Default owner
+                        <Select className="min-h-11" value={draft.default_assignee_id === null ? '' : String(draft.default_assignee_id)}
+                          onChange={event => setDraft(step.step_key, { default_assignee_id: event.target.value ? Number(event.target.value) : null })}>
+                          <option value="">Unassigned</option>
+                          {!assigneeKnown && step.default_assignee && (
+                            <option value={step.default_assignee.id}>{step.default_assignee.name ?? 'Former staff member'} (no longer eligible)</option>
+                          )}
+                          {data.eligible_assignees.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
+                        </Select>
+                      </label>
+                    </div>
+                    <p className="mt-1 text-xs text-neutral-600">A weekend or Guam holiday moves the due date to a business day.</p>
+                    {step.source === 'company' && (
+                      <Button variant="ghost" className="mt-1 min-h-11 sm:min-h-11" onClick={() => setInherit(current => new Set(current).add(step.step_key))}>
+                        Use the firm default
+                      </Button>
+                    )}
+                  </>
                 )}
               </div>
             );

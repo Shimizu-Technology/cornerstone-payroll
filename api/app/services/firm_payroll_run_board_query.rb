@@ -101,7 +101,9 @@ class FirmPayrollRunBoardQuery
     check_budget!
     rows = runs.map { |run| serialize(run, packages[run.pay_period&.id]) }
     check_budget!
-    rows += committed_rows
+    rows_by_key = rows.index_by { |row| row[:key] }
+    committed_rows.each { |row| rows_by_key[row[:key]] = row }
+    rows = rows_by_key.values
     rows.sort_by! { |row| [ row[:overdue] ? 0 : 1, row[:pay_date] || "9999-12-31", row[:company_name].to_s.downcase, row[:key] ] }
     check_budget!
 

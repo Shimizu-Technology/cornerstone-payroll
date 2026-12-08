@@ -67,7 +67,7 @@ module FulfillmentSteps
     def tax_check_status(check)
       return "paid" if check.paid_at.present?
       return "printed" if check.printed_at.present?
-      return "prepared" if check.prepared_at.present?
+      return "prepared" if check.prepared?
 
       "not_printed"
     end

@@ -83,6 +83,8 @@ interface FulfillmentChecklistProps {
   /** Opens a deep link; defaults to in-app navigation. */
   onOpenLink?: (path: string) => void;
   onLoaded?: (view: FulfillmentView) => void;
+  /** Called when an initial load fails with a real (non-403/404) error. */
+  onLoadError?: (failed: boolean) => void;
   /** Quietly hide instead of showing a load error on 403/404 before first load (embedded panel). */
   hideOnUnavailable?: boolean;
 }
@@ -99,7 +101,7 @@ function isFulfillmentView(value: unknown): value is FulfillmentView {
   return Array.isArray(data.steps) && Array.isArray(data.custom_items) && Boolean(data.progress && typeof data.progress === 'object');
 }
 
-export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpenLink, onLoaded, hideOnUnavailable = false }: FulfillmentChecklistProps): ReactElement | null {
+export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpenLink, onLoaded, onLoadError, hideOnUnavailable = false }: FulfillmentChecklistProps): ReactElement | null {
   const [view, setView] = useState<FulfillmentView | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -110,31 +112,39 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
   const navigate = useNavigate();
   const loaded = useRef(onLoaded);
   loaded.current = onLoaded;
+  const loadErrored = useRef(onLoadError);
+  loadErrored.current = onLoadError;
 
-  const load = useCallback(async (): Promise<void> => {
+  const load = useCallback(async (): Promise<boolean> => {
     const current = ++request.current;
     setLoadError(null);
     setUnavailable(false);
     try {
       const next = await fulfillmentStepsApi.get(companyId, payPeriodId);
-      if (request.current !== current) return;
+      if (request.current !== current) return false;
       if (!isFulfillmentView(next)) {
         hasView.current = false;
         setView(null);
         setUnavailable(true);
-        return;
+        loadErrored.current?.(false);
+        return false;
       }
       hasView.current = true;
       setView(next);
+      loadErrored.current?.(false);
       loaded.current?.(next);
+      return true;
     } catch (error) {
-      if (request.current !== current) return;
+      if (request.current !== current) return false;
       const status = httpStatus(error);
       if (hideOnUnavailable && !hasView.current && (status === 403 || status === 404)) {
         setUnavailable(true);
-        return;
+        loadErrored.current?.(false);
+        return false;
       }
       setLoadError(error instanceof Error ? error.message : 'Could not load fulfillment steps.');
+      if (!hasView.current) loadErrored.current?.(true);
+      return false;
     }
   }, [companyId, hideOnUnavailable, payPeriodId]);
 
@@ -142,6 +152,7 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
     hasView.current = false;
     setView(null);
     setUnavailable(false);
+    loadErrored.current?.(false);
     void load();
     return () => { request.current += 1; };
   }, [load]);
@@ -149,16 +160,25 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
   const run = async (key: string, action: () => Promise<FulfillmentView | unknown>, success: string): Promise<boolean> => {
     setBusy(key);
     setFeedback(null);
+    // Invalidate any in-flight GET so an older snapshot cannot overwrite this mutation's result.
+    const mutationRequest = ++request.current;
     try {
       const result = await action();
       if (isFulfillmentView(result)) {
-        hasView.current = true;
-        setView(result);
-        loaded.current?.(result);
+        if (request.current === mutationRequest) {
+          hasView.current = true;
+          setLoadError(null);
+          setView(result);
+          loadErrored.current?.(false);
+          loaded.current?.(result);
+        }
+        setFeedback({ tone: 'success', message: success });
       } else {
-        await load();
+        const refreshed = await load();
+        setFeedback(refreshed
+          ? { tone: 'success', message: success }
+          : { tone: 'error', message: `${success} Could not refresh the checklist — reload to see the latest status.` });
       }
-      setFeedback({ tone: 'success', message: success });
       onChanged?.();
       return true;
     } catch (error) {
@@ -205,6 +225,12 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
         <Button variant="outline" className={TOUCH} disabled={busy !== null} onClick={() => void load()}>Refresh</Button>
       </div>
       {!view.firm_ops_enabled && <p className="text-sm text-neutral-700">{OFF_NOTE}</p>}
+      {loadError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger-200 bg-danger-50/40 px-3 py-2 text-sm text-danger-800">
+          <span>{loadError}</span>
+          <Button variant="outline" size="sm" className={TOUCH} disabled={busy !== null} onClick={() => void load()}>Retry</Button>
+        </div>
+      )}
 
       {/* Reserved status height so feedback never moves the controls (UI-07). */}
       <p role="status" aria-live="polite" data-testid="fulfillment-feedback"
@@ -274,7 +300,9 @@ function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, o
   const [linking, setLinking] = useState(false);
   const [linkable, setLinkable] = useState<LinkableProofDocument[] | null>(null);
   const [linkChoice, setLinkChoice] = useState('');
+  const [linkSearch, setLinkSearch] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
+  const linkRequest = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const disabled = busy !== null;
   const waiting = step.prerequisite && !step.prerequisite.satisfied;
@@ -284,22 +312,34 @@ function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, o
   useEffect(() => { setBlocker(step.blocker_reason ?? ''); }, [step.blocker_reason]);
   useEffect(() => { setReceipt(step.proof_note ?? ''); }, [step.proof_note]);
 
-  const toggleLinking = async (): Promise<void> => {
-    if (linking) {
-      setLinking(false);
-      setLinkChoice('');
-      return;
-    }
-    setLinking(true);
+  const loadLinkable = async (search?: string): Promise<void> => {
+    const current = ++linkRequest.current;
     setLinkable(null);
     setLinkError(null);
     try {
-      const response = await fulfillmentStepsApi.linkableDocuments(companyId, payPeriodId);
+      const trimmed = search?.trim();
+      const response = await fulfillmentStepsApi.linkableDocuments(companyId, payPeriodId, trimmed || undefined);
+      if (linkRequest.current !== current) return;
       setLinkable(response.data);
     } catch (error) {
+      if (linkRequest.current !== current) return;
       setLinkable([]);
       setLinkError(error instanceof Error ? error.message : 'Could not load staff files.');
     }
+  };
+
+  const toggleLinking = async (): Promise<void> => {
+    if (linking) {
+      linkRequest.current += 1;
+      setLinking(false);
+      setLinkChoice('');
+      setLinkSearch('');
+      return;
+    }
+    setLinking(true);
+    setLinkChoice('');
+    setLinkSearch('');
+    await loadLinkable();
   };
 
   const download = async (document: FulfillmentProofDocument): Promise<void> => {
@@ -437,19 +477,34 @@ function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, o
             </Button>
           </div>
           {linking && (
-            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
-              <label className="min-w-0 flex-1 text-sm font-medium text-neutral-800">
-                Staff-only file
-                <Select className={TOUCH} value={linkChoice} onChange={event => setLinkChoice(event.target.value)} disabled={!linkable?.length}>
-                  <option value="">{linkError ? 'Files could not be loaded' : linkable ? (linkable.length ? 'Choose a file' : 'No staff-only files yet') : 'Loading files…'}</option>
-                  {(linkable ?? []).map(document => <option key={document.id} value={document.id}>{document.title}</option>)}
-                </Select>
-              </label>
-              <Button className={TOUCH} disabled={disabled || !linkChoice}
-                onClick={() => void onRun(`step:${step.id}`, () => fulfillmentStepsApi.linkProof(companyId, payPeriodId, step, Number(linkChoice)), 'Proof linked.').then(ok => { if (ok) { setLinking(false); setLinkChoice(''); } })}>
-                Link file
-              </Button>
-              {linkError && <p role="alert" className="text-sm text-danger-800 sm:basis-full">{linkError}</p>}
+            <div className="space-y-2">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                <label className="min-w-0 flex-1 text-sm font-medium text-neutral-800">
+                  Search staff-only files
+                  <input className={cn('mt-1.5 w-full rounded-xl border border-neutral-300 px-3 text-base sm:text-sm', TOUCH)}
+                    value={linkSearch} placeholder="Filter by title or filename" maxLength={120}
+                    onChange={event => setLinkSearch(event.target.value)}
+                    onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); setLinkChoice(''); void loadLinkable(linkSearch); } }} />
+                </label>
+                <Button variant="outline" className={TOUCH} disabled={disabled}
+                  onClick={() => { setLinkChoice(''); void loadLinkable(linkSearch); }}>
+                  Search files
+                </Button>
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
+                <label className="min-w-0 flex-1 text-sm font-medium text-neutral-800">
+                  Staff-only file
+                  <Select className={TOUCH} value={linkChoice} onChange={event => setLinkChoice(event.target.value)} disabled={!linkable?.length}>
+                    <option value="">{linkError ? 'Files could not be loaded' : linkable ? (linkable.length ? 'Choose a file' : (linkSearch.trim() ? 'No matching staff-only files' : 'No staff-only files yet')) : 'Loading files…'}</option>
+                    {(linkable ?? []).map(document => <option key={document.id} value={document.id}>{document.title}</option>)}
+                  </Select>
+                </label>
+                <Button className={TOUCH} disabled={disabled || !linkChoice}
+                  onClick={() => void onRun(`step:${step.id}`, () => fulfillmentStepsApi.linkProof(companyId, payPeriodId, step, Number(linkChoice)), 'Proof linked.').then(ok => { if (ok) { setLinking(false); setLinkChoice(''); setLinkSearch(''); } })}>
+                  Link file
+                </Button>
+                {linkError && <p role="alert" className="text-sm text-danger-800 sm:basis-full">{linkError}</p>}
+              </div>
             </div>
           )}
         </div>
@@ -503,6 +558,9 @@ function CustomItemRow({ item, busy, onSave }: { item: FulfillmentCustomItem; bu
         </p>
       )}
       {item.due_on && <p className="mt-1 text-xs text-neutral-600">Due {formatDate(item.due_on)}</p>}
+      {item.proof_notes && (!item.editable || !pending) && (
+        <p className="mt-1 text-xs text-neutral-700 [overflow-wrap:anywhere]">Proof: {item.proof_notes}</p>
+      )}
       {item.editable && (
         <div className="mt-2 space-y-2">
           {pending && item.proof_required && (
@@ -555,6 +613,16 @@ function LiveSignalsPanel({ signals, onOpenLink }: { signals: FulfillmentLiveSig
       <div className="divide-y divide-neutral-200">
         <SignalRow label="FIT/GRT and tax deposit checks" link={tax.link} onOpenLink={onOpenLink}>
           {tax.count === 0 ? 'No tax checks linked to this run' : `${tax.count} ${tax.count === 1 ? 'check' : 'checks'} · ${tax.printed_count} printed · ${tax.paid_count} paid`}
+          {tax.items.length > 0 && (
+            <ul className="mt-1 space-y-0.5 text-xs text-neutral-600">
+              {tax.items.map(check => (
+                <li key={check.id}>
+                  {check.payable_to || (check.fit_deposit ? 'FIT deposit' : check.check_type.replaceAll('_', ' '))}
+                  {check.check_number ? ` (#${check.check_number})` : ''} — {check.status.replaceAll('_', ' ')}
+                </li>
+              ))}
+            </ul>
+          )}
         </SignalRow>
         <SignalRow label="Guam Form 500" link={signals.form_500.link} onOpenLink={onOpenLink}>
           {signals.form_500.status ? `Status: ${signals.form_500.status}${signals.form_500.payment_date ? ` · paid ${formatDate(signals.form_500.payment_date)}` : ''}` : 'Not started'}

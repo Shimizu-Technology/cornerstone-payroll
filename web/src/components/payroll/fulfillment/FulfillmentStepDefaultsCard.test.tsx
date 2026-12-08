@@ -81,3 +81,16 @@ it('stays hidden without crashing when the response lacks fulfillment step defau
   await waitFor(() => expect(mocks.defaults).toHaveBeenCalledWith(7));
   expect(container.firstChild).toBeNull();
 });
+
+it('hides superseded company controls while inheritance is pending and allows keeping client settings', async () => {
+  render(<FulfillmentStepDefaultsCard companyId={7} canEdit />);
+  const drop = await screen.findByTestId('defaults-drop_tax_checks');
+  expect(within(drop).getByLabelText('Use this step')).toBeTruthy();
+
+  fireEvent.click(within(drop).getByRole('button', { name: 'Use the firm default' }));
+  expect(within(drop).queryByLabelText('Use this step')).toBeNull();
+  expect(within(drop).getByText('This step will revert to the firm default when you save.')).toBeTruthy();
+
+  fireEvent.click(within(drop).getByRole('button', { name: 'Keep client settings' }));
+  expect(within(drop).getByLabelText('Use this step')).toBeTruthy();
+});
