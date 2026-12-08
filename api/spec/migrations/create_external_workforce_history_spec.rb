@@ -3,6 +3,7 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261207230010_create_external_workforce_snapshots")
 require Rails.root.join("db/migrate/20261207230100_create_external_workforce_identity_mappings")
+require Rails.root.join("db/migrate/20261208130000_create_external_workforce_conversion")
 
 RSpec.describe "External workforce history migrations" do
   include ExternalWorkforceHistoryHelpers
@@ -18,7 +19,9 @@ RSpec.describe "External workforce history migrations" do
     migration.suppress_messages { migration.public_send(direction) }
   end
 
+  # p3.13's conversion tables point at the snapshot tables, so they roll back first and reinstall last.
   def roll_back_both
+    migrate(CreateExternalWorkforceConversion, :down)
     migrate(CreateExternalWorkforceIdentityMappings, :down)
     migrate(CreateExternalWorkforceSnapshots, :down)
   end
@@ -26,6 +29,7 @@ RSpec.describe "External workforce history migrations" do
   def reinstall_both
     migrate(CreateExternalWorkforceSnapshots, :up)
     migrate(CreateExternalWorkforceIdentityMappings, :up)
+    migrate(CreateExternalWorkforceConversion, :up)
   end
 
   [ false, true ].each do |enforced|
