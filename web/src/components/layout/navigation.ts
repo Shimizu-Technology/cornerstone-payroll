@@ -69,7 +69,8 @@ export type NavigationGroupId =
   | 'settings'
   | 'client_portal'
   | 'activity'
-  | 'administration';
+  | 'administration'
+  | 'account';
 
 export interface NavigationGroup {
   id: NavigationGroupId;
@@ -79,6 +80,8 @@ export interface NavigationGroup {
   commandLabel: string;
   /** Icon rendered in the sidebar section divider. */
   icon?: LucideIcon;
+  /** Where the group renders in the sidebar: main `<nav>` (default) or the footer account menu. */
+  placement?: 'sidebar' | 'account_menu';
 }
 
 export interface NavigationCompany {
@@ -158,6 +161,7 @@ export const NAVIGATION_GROUPS: readonly NavigationGroup[] = [
     commandLabel: 'Administration',
     icon: Shield,
   },
+  { id: 'account', commandLabel: 'Account', placement: 'account_menu' },
 ];
 
 export const NAVIGATION_GROUP_ORDER: readonly NavigationGroupId[] = NAVIGATION_GROUPS.map((group) => group.id);
@@ -967,6 +971,30 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     icon: ClipboardList,
     keywords: ['audit', 'logs', 'history', 'activity'],
   },
+
+  // ── Account (sidebar account menu + ⌘K) ──────────────────────────────
+  {
+    id: 'account-security',
+    label: 'Account & security',
+    description: 'Manage your sign-in methods, MFA, and security settings.',
+    group: 'account',
+    scope: 'personal',
+    href: () => '/app/account-security',
+    visible: () => true,
+    icon: ShieldCheck,
+    keywords: ['account', 'security', 'mfa', 'password', 'two-factor', '2fa', 'profile'],
+  },
+  {
+    id: 'notifications',
+    label: 'Notifications',
+    description: 'Configure your personal email and in-app notification preferences.',
+    group: 'account',
+    scope: 'personal',
+    href: () => '/app/notifications',
+    visible: (ctx) => ctx.user?.role !== 'employee',
+    icon: Bell,
+    keywords: ['notifications', 'alerts', 'email preferences', 'account'],
+  },
 ];
 
 export interface BuildNavigationContextInput {
@@ -1041,8 +1069,12 @@ export interface VisibleNavigationGroup {
   entries: NavigationEntry[];
 }
 
-export function getVisibleNavigationGroups(ctx: NavigationContext): VisibleNavigationGroup[] {
+export function getVisibleNavigationGroups(
+  ctx: NavigationContext,
+  options: { includeAccountMenu?: boolean } = {},
+): VisibleNavigationGroup[] {
   return NAVIGATION_GROUPS.flatMap((group) => {
+    if (group.placement === 'account_menu' && !options.includeAccountMenu) return [];
     const entries = NAVIGATION_ENTRIES.filter((entry) => entry.group === group.id && entry.visible(ctx));
     if (entries.length === 0) return [];
     const label = typeof group.label === 'function' ? group.label(ctx) : group.label;
@@ -1050,11 +1082,12 @@ export function getVisibleNavigationGroups(ctx: NavigationContext): VisibleNavig
   });
 }
 
-export function getVisibleNavigationEntries(ctx: NavigationContext): NavigationEntry[] {
-  return getVisibleNavigationGroups(ctx).flatMap(({ entries }) => entries);
+export function getVisibleNavigationEntries(
+  ctx: NavigationContext,
+  options?: { includeAccountMenu?: boolean },
+): NavigationEntry[] {
+  return getVisibleNavigationGroups(ctx, options).flatMap(({ entries }) => entries);
 }
-
-const PERSONAL_UTILITY_PATHS = new Set(['/app/notifications', '/app/account-security']);
 
 const normalizePath = (path: string): string => {
   const withoutQuery = path.split('?')[0] ?? path;
@@ -1111,10 +1144,6 @@ export function resolveNavigationScope(
   if (normalized === '/settings/audit-logs') {
     const hasCompanyFilter = Boolean(Number(new URLSearchParams(search).get('company_id')));
     return options.isAdmin && !hasCompanyFilter ? 'firm' : 'client';
-  }
-
-  if (PERSONAL_UTILITY_PATHS.has(normalized)) {
-    return 'personal';
   }
 
   const normalizedCompanyPath = normalizeCompanySegment(normalized);

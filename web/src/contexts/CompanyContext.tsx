@@ -81,7 +81,7 @@ function applyCompanyResponse(
 export function CompanyProvider({ children }: { children: ReactNode }) {
   const location = useLocation();
   const [scopeChangeLocationKey, setScopeChangeLocationKey] = useState<string | null>(null);
-  const { isAuthenticated, isLoading: authLoading, user, entitlements, refreshEntitlements } = useAuth();
+  const { isAuthenticated, isLoading: authLoading, user, entitlements, entitlementsCompanyId, refreshEntitlements } = useAuth();
   const userId = user?.id ?? null;
   const [companies, setCompanies] = useState<CompanyListItem[]>([]);
   const [billingCompanyIds, setBillingCompanyIds] = useState<number[] | null>(null);
@@ -198,17 +198,48 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
   // /auth/me answers entitlements for the client selected when it loaded. Re-read them
   // when the selection changes so navigation never adapts to another client's plan.
   const entitlementCompanyRef = useRef<number | null>(null);
+  const [failedEntitlementCompanyId, setFailedEntitlementCompanyId] = useState<number | null>(null);
+  const refreshingEntitlementRef = useRef(false);
+
+  const runEntitlementRefresh = useCallback((companyId: number) => {
+    if (!refreshEntitlements) return;
+    refreshingEntitlementRef.current = true;
+    void Promise.resolve(refreshEntitlements(companyId))
+      .then((succeeded) => {
+        if (!mountedRef.current || entitlementCompanyRef.current !== companyId) return;
+        setFailedEntitlementCompanyId(succeeded === false ? companyId : null);
+      })
+      .finally(() => {
+        refreshingEntitlementRef.current = false;
+      });
+  }, [refreshEntitlements]);
+
   useEffect(() => {
     if (!isAuthenticated) { entitlementCompanyRef.current = null; return; }
     if (!activeCompanyId || !refreshEntitlements) return;
     const previous = entitlementCompanyRef.current;
     entitlementCompanyRef.current = activeCompanyId;
     if (previous === activeCompanyId) return;
-    const summaryCompanyId = isStaffEntitlements(entitlements) ? entitlements.company_id : undefined;
+    const summaryCompanyId = isStaffEntitlements(entitlements) ? entitlements.company_id : entitlementsCompanyId;
     // On first load the summary already describes this client unless it says otherwise.
     if (previous === null && (summaryCompanyId === undefined || summaryCompanyId === activeCompanyId)) return;
-    void refreshEntitlements(activeCompanyId);
-  }, [activeCompanyId, entitlements, isAuthenticated, refreshEntitlements]);
+    runEntitlementRefresh(activeCompanyId);
+  }, [activeCompanyId, entitlements, entitlementsCompanyId, isAuthenticated, refreshEntitlements, runEntitlementRefresh]);
+
+  // After a failed entitlement refresh, retry when connectivity or window focus returns.
+  useEffect(() => {
+    if (!isAuthenticated || !activeCompanyId || failedEntitlementCompanyId !== activeCompanyId) return;
+    const retry = () => {
+      if (refreshingEntitlementRef.current || entitlementCompanyRef.current !== activeCompanyId) return;
+      runEntitlementRefresh(activeCompanyId);
+    };
+    window.addEventListener('online', retry);
+    window.addEventListener('focus', retry);
+    return () => {
+      window.removeEventListener('online', retry);
+      window.removeEventListener('focus', retry);
+    };
+  }, [activeCompanyId, failedEntitlementCompanyId, isAuthenticated, runEntitlementRefresh]);
 
   const activeCompany = companies.find(c => c.id === activeCompanyId) || null;
   const activeOrganizationId = activeCompany?.organization_id ?? user?.organization_id ?? null;

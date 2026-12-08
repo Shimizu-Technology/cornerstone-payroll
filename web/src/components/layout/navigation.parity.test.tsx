@@ -8,7 +8,7 @@ import { platformShortcut } from '@/lib/keyboard-shortcuts';
 import { Sidebar } from './Sidebar';
 import { CommandPalette } from './CommandPalette';
 
-type TestRole = 'super_admin' | 'org_admin' | 'manager' | 'accountant' | 'client';
+type TestRole = 'super_admin' | 'org_admin' | 'manager' | 'accountant' | 'client' | 'employee';
 type ClientKind = 'demo' | 'normal' | 'no_portals';
 
 interface TestCompany {
@@ -61,6 +61,7 @@ const ROLE_CAPABILITIES: Record<TestRole, string[]> = {
     'manage_own_aire_account_link',
   ],
   client: [],
+  employee: [],
 };
 
 const ROLE_CLIENT_CAPABILITIES: Record<TestRole, string[]> = {
@@ -69,6 +70,7 @@ const ROLE_CLIENT_CAPABILITIES: Record<TestRole, string[]> = {
   manager: ['manage_client_configuration', 'manage_client_administration'],
   accountant: [],
   client: [],
+  employee: [],
 };
 
 const state = vi.hoisted(() => ({
@@ -1361,6 +1363,60 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
     await user.clear(input);
     await user.type(input, 'run payroll');
     expect(readCommandTitles(dialog)).toContain('Pay periods');
+  });
+
+  it('surfaces Account & security and Notifications in ⌘K while keeping them in the account menu and hiding Notifications from employees', async () => {
+    function LocationEcho() {
+      const location = useLocation();
+      return <output data-testid="account-cmd-location">{location.pathname}</output>;
+    }
+
+    configureScenario('org_admin', 'normal');
+    const user = userEvent.setup();
+    const staffView = render(
+      <MemoryRouter initialEntries={['/app']}>
+        <LocationEcho />
+        <Sidebar />
+        <CommandPalette open onOpenChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+
+    // Neither item is moved into the main sidebar <nav>; both remain in the account menu.
+    const navLinks = within(screen.getByRole('navigation')).getAllByRole('link').map((el) => el.textContent?.trim());
+    expect(navLinks).not.toContain('Account & security');
+    expect(navLinks).not.toContain('Notifications');
+
+    const dialog = screen.getByRole('dialog', { name: 'Command palette' });
+    const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+
+    await user.type(input, 'Account & security');
+    const securityButton = within(dialog).getByRole('button', { name: /^Account & security/ });
+    await user.click(securityButton);
+    expect(screen.getByTestId('account-cmd-location').textContent).toBe('/app/account-security');
+
+    await user.clear(input);
+    await user.type(input, 'Notifications');
+    const notificationsButton = within(dialog).getByRole('button', { name: /^Notifications/ });
+    await user.click(notificationsButton);
+    expect(screen.getByTestId('account-cmd-location').textContent).toBe('/app/notifications');
+    staffView.unmount();
+
+    // Preserve the existing Notifications visibility rule (user.role !== 'employee').
+    configureScenario('employee', 'normal');
+    render(
+      <MemoryRouter initialEntries={['/app']}>
+        <CommandPalette open onOpenChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const employeeDialog = screen.getByRole('dialog', { name: 'Command palette' });
+    const employeeInput = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+
+    await user.type(employeeInput, 'Account & security');
+    expect(within(employeeDialog).getByRole('button', { name: /^Account & security/ })).toBeTruthy();
+
+    await user.clear(employeeInput);
+    await user.type(employeeInput, 'Notifications');
+    expect(within(employeeDialog).queryByRole('button', { name: /^Notifications/ })).toBeNull();
   });
 });
 

@@ -148,7 +148,7 @@ export function CommandPalette({
       w2cCorrectionsAvailable,
     });
 
-    for (const { group, entries } of getVisibleNavigationGroups(navContext)) {
+    for (const { group, entries } of getVisibleNavigationGroups(navContext, { includeAccountMenu: true })) {
       for (const entry of entries) {
         const Icon = entry.icon;
         add({
