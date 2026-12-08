@@ -7,6 +7,7 @@ import { Sidebar } from './Sidebar';
 import { CommandPalette } from './CommandPalette';
 import { resolveNavigationScope } from './navigation';
 import { FinanceWriteNotice } from '@/components/finance/FinanceWriteNotice';
+import { MajorReleaseBanner } from '@/components/release-notes/MajorReleaseBanner';
 import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
@@ -14,6 +15,7 @@ import { useActivityHeartbeat } from '@/hooks/useActivityHeartbeat';
 import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import { ReleaseNotesUnreadProvider } from '@/contexts/ReleaseNotesUnreadContext';
 
 import { supportToken } from '@/support/grant';
 
@@ -157,6 +159,7 @@ export function Layout() {
   }, [activeCompanyId]);
 
   return (
+    <ReleaseNotesUnreadProvider>
     <div
       data-testid="app-shell"
       className={`flex bg-transparent text-neutral-950 ${supportToken ? 'flex-1 lg:min-h-0' : 'app-shell-viewport'}`}
@@ -247,6 +250,7 @@ export function Layout() {
               <ViewOnlyNotice className="mx-auto max-w-screen-2xl" message="Your access is view-only. Ask a company manager or Cornerstone for changes." />
             </div>
           )}
+          <MajorReleaseBanner />
           <div
             className={`min-h-full transition-opacity duration-200 ease-out ${
               isSwitchingCompany ? 'opacity-55' : 'opacity-100'
@@ -303,5 +307,6 @@ export function Layout() {
         </DialogContent>
       </Dialog>
     </div>
+    </ReleaseNotesUnreadProvider>
   );
 }

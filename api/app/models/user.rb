@@ -18,6 +18,8 @@ class User < ApplicationRecord
   has_many :user_daily_activities, dependent: :delete_all
   has_many :portal_document_read_receipts, dependent: :delete_all
   has_many :portal_thread_read_receipts, dependent: :delete_all
+  has_many :release_note_reads, dependent: :delete_all
+  has_many :approved_release_notes, class_name: "ReleaseNote", foreign_key: :approved_by_id, dependent: :restrict_with_error
   has_many :portal_notification_deliveries, dependent: :delete_all
   has_many :portal_notification_preferences, dependent: :delete_all
   has_many :portal_notification_recipients, dependent: :delete_all

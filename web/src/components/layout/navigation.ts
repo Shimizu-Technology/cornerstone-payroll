@@ -36,6 +36,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Smartphone,
+  Sparkles,
   ToggleRight,
   UserCog,
   Users,
@@ -44,6 +45,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { StaffAuthEntitlements } from '@/services/platform-entitlements';
+import { canViewReleaseNotes } from '@/hooks/useReleaseNotesUnread';
 import {
   FIRM_CHECKLISTS_TAB,
   FIRM_DEFAULTS_TAB,
@@ -998,6 +1000,17 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: () => true,
     icon: ShieldCheck,
     keywords: ['account', 'security', 'mfa', 'password', 'two-factor', '2fa', 'profile'],
+  },
+  {
+    id: 'whats-new',
+    label: "What's new",
+    description: 'See recent product updates, why they changed, and where to find them.',
+    group: 'account',
+    scope: 'personal',
+    href: () => '/app/whats-new',
+    visible: (ctx) => canViewReleaseNotes(ctx.user?.role),
+    icon: Sparkles,
+    keywords: ["what's new", 'whats new', 'release notes', 'changelog', 'updates', 'account'],
   },
   {
     id: 'notifications',

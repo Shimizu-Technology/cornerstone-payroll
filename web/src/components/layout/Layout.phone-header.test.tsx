@@ -88,6 +88,7 @@ describe('Behavior fix 2: Phone header shows active client name only on client-s
     '/tools/expenses',
     '/app/notifications',
     '/app/account-security',
+    '/app/whats-new',
   ])('hides the active client name on non-client route %s', (path) => {
     const topBar = renderAt(path);
     expect(within(topBar).queryByText(scope.companyName)).toBeNull();
