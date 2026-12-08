@@ -102,8 +102,8 @@ module QuickbooksHistory
       raise e unless existing&.source_files_complete_and_verified?
 
       Result.new(batch: existing, idempotent: true)
-    rescue ArgumentError, ActiveRecord::RecordInvalid, R2StorageService::ConfigurationError,
-           SourceFileStorageService::StorageError => e
+    rescue ArgumentError, ActiveRecord::RecordInvalid, ClientDocumentScanner::Blocked,
+           R2StorageService::ConfigurationError, SourceFileStorageService::StorageError => e
       Result.new(idempotent: false, error: e)
     ensure
       storage_service&.cleanup(stored_source_files) if stored_source_files.present? && !source_files_persisted

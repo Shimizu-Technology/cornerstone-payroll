@@ -181,8 +181,10 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
 
     it "refuses granting Tax staff access to client and reserved employee roles with 422 role_not_eligible" do
       reserved_employee = create(:user, organization: organization, company: company, role: :employee)
+      time_supervisor = create(:user, organization: organization, company: company, role: :time_supervisor)
+      portal_employee = create(:user, organization: organization, company: company, role: :portal_employee)
 
-      [ client_user, reserved_employee ].each do |ineligible_user|
+      [ client_user, reserved_employee, time_supervisor, portal_employee ].each do |ineligible_user|
         post "/api/v1/admin/tax_staff_access_grants", params: {
           user_id: ineligible_user.id,
           tax_role: "employee"

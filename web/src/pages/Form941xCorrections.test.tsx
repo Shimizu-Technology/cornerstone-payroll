@@ -449,6 +449,7 @@ describe('Form941xCorrections', () => {
     expect(Array.from(select.options).map(option => option.textContent)).toEqual([
       'Choose the accepted original', 'Form 941 Q3 2026 · MEF-Q3 (accepted)',
     ]);
+    expect(select.value).toBe('501');
     fireEvent.change(select, { target: { value: '501' } });
     const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
     fireEvent.change(within(line8).getByLabelText('Column 1 · Corrected'), { target: { value: '1100' } });
@@ -1991,6 +1992,28 @@ describe('Form941xCorrections', () => {
       await waitFor(() => {
         expect(apiMocks.downloadDocument).toHaveBeenCalledWith(88, 912);
       });
+    });
+
+    it('hides the external original upload slot when a Form 941-X is linked to an in-app original with no external file', async () => {
+      const inAppCorrection = detail({
+        id: 49,
+        status: 'draft',
+        original_filing_record_id: 501,
+        evidence: {
+          external_original: null,
+          statute_extension: null,
+          history: [],
+        },
+      });
+      apiMocks.list.mockResolvedValue({ data: [inAppCorrection], meta });
+      apiMocks.show.mockResolvedValue({ data: inAppCorrection, meta });
+
+      renderPage();
+      fireEvent.click(await screen.findByText(/Q3 2026 · #1/));
+
+      const proofSection = await screen.findByRole('region', { name: 'Proof documents' });
+      expect(within(proofSection).queryByText('External original return')).toBeNull();
+      expect(within(proofSection).getByText('Statute extension proof')).toBeTruthy();
     });
   });
 });

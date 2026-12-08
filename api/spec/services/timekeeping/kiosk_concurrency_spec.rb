@@ -54,6 +54,8 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
         ALTER TABLE timekeeping_work_choice_records DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_shifts DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_sessions DISABLE TRIGGER ALL;
+        ALTER TABLE timekeeping_kiosk_lock_events DISABLE TRIGGER ALL;
+        ALTER TABLE timekeeping_kiosk_settings DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_worker_credentials DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_devices DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_worker_assignment_sites DISABLE TRIGGER ALL;
@@ -68,6 +70,8 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
         DELETE FROM timekeeping_punches WHERE company_id = #{company.id};
         DELETE FROM timekeeping_shifts WHERE company_id = #{company.id};
         DELETE FROM timekeeping_kiosk_sessions WHERE company_id = #{company.id};
+        DELETE FROM timekeeping_kiosk_lock_events WHERE company_id = #{company.id};
+        DELETE FROM timekeeping_kiosk_settings WHERE company_id = #{company.id};
         DELETE FROM timekeeping_kiosk_worker_credentials WHERE company_id = #{company.id};
         DELETE FROM timekeeping_kiosk_devices WHERE company_id = #{company.id};
         DELETE FROM timekeeping_worker_assignment_sites WHERE company_id = #{company.id};
@@ -90,6 +94,8 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
         ALTER TABLE timekeeping_work_choice_records ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_shifts ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_sessions ENABLE TRIGGER ALL;
+        ALTER TABLE timekeeping_kiosk_lock_events ENABLE TRIGGER ALL;
+        ALTER TABLE timekeeping_kiosk_settings ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_worker_credentials ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_kiosk_devices ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_worker_assignment_sites ENABLE TRIGGER ALL;
@@ -112,6 +118,7 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
 
     TenantScope.with_company(company.id) do
       ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+      KioskSpecHelpers.use_worker_code_and_pin!(company, actor: admin)
       assignments = Timekeeping::Assignments.new
       site_id = assignments.create_site!(company: company, params: { name: "Clinic" }, authorize: auth)[:id]
       assignments.assign_worker!(
@@ -213,6 +220,7 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
     def setup_signed_in_worker!
       TenantScope.with_company(company.id) do
         ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+        KioskSpecHelpers.use_worker_code_and_pin!(company, actor: admin)
         assignments = Timekeeping::Assignments.new
         site_id = assignments.create_site!(company: company, params: { name: "Clinic" }, authorize: auth)[:id]
         assignments.assign_worker!(
@@ -405,6 +413,7 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
     it "refuses a pairing whose code expires while it waits on the site lock" do
       created = TenantScope.with_company(company.id) do
         ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+        KioskSpecHelpers.use_worker_code_and_pin!(company, actor: admin)
         site_id = Timekeeping::Assignments.new.create_site!(company: company, params: { name: "Clinic" }, authorize: auth)[:id]
         kiosk.create_device!(company: company, site_id: site_id, name: "Desk", authorize: auth)
       end
@@ -473,8 +482,80 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
       expect(outcome[:error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
       expect(outcome[:error].code).to eq("kiosk_device_expired")
       TenantScope.with_company(company.id) do
-        expect(TimekeepingKioskDevice.find(ids[:device_id]).failed_pin_attempts).to eq(0)
+        expect(TimekeepingKioskLockEvent.where(company_id: company.id)).to be_empty
         expect(TimekeepingKioskWorkerCredential.find_by!(employee_id: employee.id).failed_attempts).to eq(0)
+      end
+    end
+
+    # Spec 6.2, "The limit holds under concurrency": the limit is 2 here so
+    # the race needs only three workers; the 100 is proved in the request spec.
+    it "serializes two PIN-only activations at the limit: the second sees the first and gets pin_only_size_limit" do
+      stub_const("Timekeeping::KioskSettings::PIN_ONLY_LIMIT", 2)
+      ben = create(:employee, company: company, department: nil, first_name: "Ben", last_name: "Santos")
+      cara = create(:employee, company: company, department: nil, first_name: "Cara", last_name: "Diaz")
+      TenantScope.with_company(company.id) do
+        ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+        kiosk.assign_worker_pin!(company: company, employee_id: employee.id, authorize: auth)
+      end
+
+      holder, release = hold_in_transaction { kiosk.assign_worker_pin!(company: company, employee_id: ben.id, authorize: auth) }
+      second, pid, outcome = start_punch { kiosk.assign_worker_pin!(company: company, employee_id: cara.id, authorize: auth) }
+      wait_until_lock_blocked!(pid)
+      release << :commit
+      join!(holder)
+      join!(second)
+
+      expect(outcome[:error]).to be_a(Timekeeping::Kiosk::ValidationError)
+      expect(outcome[:error].code).to eq("pin_only_size_limit")
+      expect(outcome[:error].details).to eq("active_count" => 2, "limit" => 2)
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingKioskWorkerCredential.active.where(company_id: company.id).pluck(:employee_id))
+          .to contain_exactly(employee.id, ben.id)
+        # A reset at the limit never counts.
+        expect(kiosk.assign_worker_pin!(company: company, employee_id: ben.id, authorize: auth)[:pin]).to match(/\A\d{6}\z/)
+      end
+    end
+
+    it "makes a mode switch wait on the settings row a PIN assignment holds" do
+      TenantScope.with_company(company.id) do
+        ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+        Timekeeping::KioskSettings.lock!(company)
+      end
+      holder, release = hold_in_transaction do
+        TimekeepingKioskSetting.where(company_id: company.id).lock("FOR UPDATE").sole
+      end
+      switch, pid, outcome = start_punch do
+        kiosk.update_settings!(company: company, identification_mode: "worker_code_and_pin", authorize: auth)
+      end
+      wait_until_lock_blocked!(pid)
+      release << :commit
+      join!(holder)
+      join!(switch)
+
+      expect(outcome[:error]).to be_nil
+      expect(outcome[:result][:settings]).to include(identification_mode: "worker_code_and_pin")
+    end
+
+    it "serializes lockout counts on the company advisory lock across devices" do
+      ids = setup_signed_in_worker!
+      holder, release = hold_in_transaction { Timekeeping::KioskLockout.acquire!(company.id) }
+
+      sign_in, pid, outcome = start_punch do
+        kiosk.start_worker_session!(company_id: company.id, device_id: ids[:device_id], device_token: ids[:device_token],
+          worker_code: "CONC1", pin: "0000")
+      end
+      wait_until_lock_blocked!(pid)
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingKioskLockEvent.where(company_id: company.id)).to be_empty
+      end
+      release << :commit
+      join!(holder)
+      join!(sign_in)
+
+      expect(outcome[:error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
+      expect(outcome[:error].code).to eq("invalid_credentials")
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingKioskLockEvent.where(company_id: company.id, kind: "failure").count).to eq(1)
       end
     end
 
@@ -524,6 +605,126 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
         expect(sessions.where(employee_id: employee.id).count).to eq(1)
         expect(sessions.where(employee_id: ben.id).pick(:ended_reason)).to eq("credential_disabled")
         expect(TimekeepingKioskWorkerCredential.where(company_id: company.id, employee_id: employee.id).pick(:failed_attempts)).to eq(1)
+      end
+    end
+
+    def extend_args(ids)
+      { company_id: company.id, device_id: ids[:device_id], device_token: ids[:device_token], session_token: ids[:session_token] }
+    end
+
+    def session_row
+      TenantScope.with_company(company.id) { TimekeepingKioskSession.where(company_id: company.id).order(:id).last }
+    end
+
+    # Spec 8.5, 11.3 B4a: extend takes the punch lock order, so it and a
+    # credential disable serialize on the clock subject instead of deadlocking.
+    it "runs an extend and a credential disable concurrently without a deadlock" do
+      ids = setup_signed_in_worker!
+      barrier = Queue.new
+      results = {}
+      threads = {
+        extend: -> { kiosk.extend_worker_session!(**extend_args(ids)) },
+        disable: -> { kiosk.disable_worker_credential!(company: company, employee_id: employee.id, authorize: auth) }
+      }.map do |name, work|
+        thread = Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            barrier.pop
+            TenantScope.with_company(company.id) { results[name] = work.call }
+          end
+        rescue StandardError => e
+          results[:"#{name}_error"] = e
+        end
+        @lock_waiters << thread
+        thread
+      end
+      2.times { barrier << :go }
+      threads.each { |thread| join!(thread) }
+
+      expect(results[:disable_error]).to be_nil
+      expect(results[:disable][:status]).to eq("disabled")
+      if results[:extend_error]
+        expect(results[:extend_error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
+          .or be_a(Timekeeping::Kiosk::ForbiddenError)
+      else
+        expect(results[:extend]["ttl_seconds"]).to be_between(1, 120)
+      end
+      expect([ results[:extend_error], results[:disable_error] ].compact.map(&:class)).not_to include(ActiveRecord::Deadlocked)
+      expect(session_row).to have_attributes(status: "revoked", session_token_digest: nil)
+    end
+
+    it "refuses an extend queued behind a committed credential disable" do
+      ids = setup_signed_in_worker!
+      holder, release = hold_in_transaction do
+        kiosk.disable_worker_credential!(company: company, employee_id: employee.id, authorize: auth)
+      end
+
+      waiter, pid, outcome = start_punch { kiosk.extend_worker_session!(**extend_args(ids)) }
+      wait_until_lock_blocked!(pid)
+      release << :commit
+      join!(holder)
+      join!(waiter)
+
+      expect(outcome[:error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
+      expect(outcome[:error].code).to eq("kiosk_session_unauthorized")
+      expect(session_row).to have_attributes(status: "revoked", ended_reason: "credential_disabled")
+    end
+
+    it "queues a credential disable behind an in-flight extend" do
+      ids = setup_signed_in_worker!
+      started_at = session_row.started_at
+      extended = nil
+      travel_to(started_at + 60.seconds, with_usec: true)
+      holder, release = hold_in_transaction { extended = kiosk.extend_worker_session!(**extend_args(ids)) }
+
+      disable, pid, outcome = start_punch do
+        kiosk.disable_worker_credential!(company: company, employee_id: employee.id, authorize: auth)
+      end
+      wait_until_lock_blocked!(pid)
+      release << :commit
+      join!(holder)
+      join!(disable)
+
+      expect(extended["ttl_seconds"]).to eq(120)
+      expect(outcome[:error]).to be_nil
+      expect(session_row).to have_attributes(status: "revoked", ended_reason: "credential_disabled",
+        expires_at: started_at + 3.minutes)
+    end
+
+    # Without a test transaction, the close is only visible if it committed
+    # before the error was raised [R2-NB3, R4-SF3].
+    {
+      "a terminated worker" => [ "worker_ineligible", "revoked" ],
+      "a disabled credential" => [ "worker_ineligible", "revoked" ],
+      "a removed site assignment" => [ "site_access_denied", "revoked" ],
+      "an expired session" => [ "kiosk_session_expired", "expired" ]
+    }.each do |label, (code, status)|
+      it "commits the session close when extend fails for #{label}" do
+        ids = setup_signed_in_worker!
+        TenantScope.with_company(company.id) do
+          case label
+          when "a terminated worker"
+            employee.update_columns(termination_date: PayrollBusinessClock.today)
+          when "a disabled credential"
+            TimekeepingKioskWorkerCredential.find_by!(employee_id: employee.id)
+              .update!(status: "disabled", disabled_at: Time.current, disabled_by_user: admin)
+          when "a removed site assignment"
+            assignments = Timekeeping::Assignments.new
+            other_site = assignments.create_site!(company: company, params: { name: "Annex" }, authorize: auth)[:id]
+            assignments.assign_worker!(company: company, employee_id: employee.id,
+              params: { site_ids: [ other_site ], primary_site_id: other_site }, authorize: auth)
+          when "an expired session"
+            travel_to(session_row.expires_at, with_usec: true)
+          end
+        end
+
+        expect do
+          TenantScope.with_company(company.id) { kiosk.extend_worker_session!(**extend_args(ids)) }
+        end.to raise_error(Timekeeping::Kiosk::Error) { |error| expect(error.code).to eq(code) }
+
+        ActiveRecord::Base.connection_pool.with_connection do
+          expect(session_row).to have_attributes(status: status, ended_reason: "extend_revalidation_failed",
+            session_token_digest: nil, ended_at: be_present)
+        end
       end
     end
 

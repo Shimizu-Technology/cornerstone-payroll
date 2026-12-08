@@ -63,6 +63,7 @@ import {
   periodDatesValid,
   registerTotalValid,
 } from "./prior-provider/historyModel";
+import { appScroller } from '@/lib/app-scroll';
 
 // The server keeps these phrases as its audit acknowledgement; people confirm
 // through a summary dialog and checkbox instead of typing them.
@@ -189,7 +190,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
     setStep(index);
     dirty.current = true;
     if (saveState === "saved" || saveState === "idle") setSaveState("unsaved");
-    window.scrollTo?.({ top: 0 });
+    appScroller().scrollTo?.({ top: 0 });
   };
 
   const perform = async (operation: () => Promise<void>) => {

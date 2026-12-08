@@ -226,6 +226,7 @@ describe('ClockScreen with work choices', () => {
       breakEntry: null,
       exception: null,
       recovery: null,
+      reviewExceptions: [],
       punch: {
         id: '601',
         punchType: 'clock_in',

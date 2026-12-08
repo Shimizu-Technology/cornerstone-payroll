@@ -171,8 +171,9 @@ module Api
             settings: PlatformConfigCatalog::SETTING_KEYS.map do |key|
               option = PlatformConfigCatalog.option_for(key)
               resolution = resolver.resolve(key)
-              value, provenance = if option.pay_calc && intake
-                [ intake.public_send(ClientOperatingProfiles::ResolvedSettings::INTAKE_FIELDS.fetch(key)), intake.provenance.fetch(key) ]
+              intake_field = ClientOperatingProfiles::ResolvedSettings::INTAKE_FIELDS[key]
+              value, provenance = if intake_field && intake
+                [ intake.public_send(intake_field), intake.provenance.fetch(key) ]
               else
                 [ resolution.value, resolution.provenance ]
               end

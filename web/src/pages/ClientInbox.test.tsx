@@ -126,7 +126,7 @@ it('refreshes live work without duplicate rows and drops newly inaccessible comp
 it('refreshes every loaded page atomically and preserves scroll during a live burst', async () => {
   const meta = (next: string | null) => ({ next_cursor: next });
   mocks.list.mockImplementation(({ cursor }) => Promise.resolve(cursor ? { data: [row('document', 2)], meta: meta(null) } : { data: [row('message')], meta: meta('page2') }));
-  render(<MemoryRouter initialEntries={['/app/client-inbox?client=2']}><main><ClientInbox /></main></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/app/client-inbox?client=2']}><main style={{ overflowY: 'auto' }}><ClientInbox /></main></MemoryRouter>);
   await screen.findByText('message item 1');
   fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
   await screen.findByText('document item 2');
@@ -167,7 +167,7 @@ it('stops automatic scroll restoration after a page failure and retries that cur
     if (cursor) return Promise.resolve({ data: [row('message', 2)], meta: { next_cursor: 'old3' } });
     return Promise.resolve({ data: [row('message', short ? 3 : 1)], meta: { next_cursor: short ? 'fresh2' : 'old2' } });
   });
-  render(<MemoryRouter initialEntries={['/app/client-inbox?client=2&status=all']}><main><ClientInbox /></main></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/app/client-inbox?client=2&status=all']}><main style={{ overflowY: 'auto' }}><ClientInbox /></main></MemoryRouter>);
   await screen.findByText('message item 1');
   const main = screen.getByRole('main');
   Object.defineProperty(main, 'scrollHeight', { configurable: true, get: () => short ? 500 : 3000 });

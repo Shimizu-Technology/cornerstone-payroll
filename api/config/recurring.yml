@@ -102,6 +102,12 @@ production:
     queue: default
     schedule: "30 0 * * * Pacific/Guam"
 
+  # Emails kiosk admins 7 days and 1 day before a time clock's setup ends.
+  remind_timekeeping_kiosk_renewals:
+    class: TimekeepingKioskRenewalReminderJob
+    queue: default
+    schedule: every hour at minute 20
+
   remind_w4_exempt_renewals:
     class: RemindW4ExemptRenewalsJob
     queue: default

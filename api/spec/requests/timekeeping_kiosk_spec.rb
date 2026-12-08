@@ -68,6 +68,7 @@ RSpec.describe "Shared site kiosk", type: :request do
         expected_id: nil
       )
     end
+    KioskSpecHelpers.use_worker_code_and_pin!(target_company, actor: admin)
   end
 
   def disable_phone_clock!(target_company = company, reason: "Pause kiosk")
@@ -441,10 +442,10 @@ RSpec.describe "Shared site kiosk", type: :request do
       end
     end
 
-    it "refuses out-of-site PINs alike and counts them only against the device" do
+    it "refuses out-of-site PINs alike and counts them against the device and typed number, never the credential" do
       device_id, device_token = pair_site_a_kiosk!
       headers = { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
-      attempts = Timekeeping::Kiosk::DEVICE_MAX_FAILED_ATTEMPTS
+      attempts = Timekeeping::KioskLockout::CODE_LOCK_FAILURES
       expected = { "code" => "invalid_credentials", "error" => "Invalid worker code or PIN." }
 
       Array.new(attempts - 1) { |index| index.even? ? "0000" : "9999" }.each do |pin|
@@ -455,6 +456,7 @@ RSpec.describe "Shared site kiosk", type: :request do
         expect(response.parsed_body).to eq(expected)
       end
 
+      # Like any typed number, known or not (spec 6.3).
       post "/api/v1/kiosk/sessions",
         params: { worker_code: "W103", pin: "9999" }.to_json,
         headers: headers
@@ -463,7 +465,7 @@ RSpec.describe "Shared site kiosk", type: :request do
       expect(response.headers["Retry-After"]).to be_present
 
       TenantScope.with_company(company.id) do
-        expect(TimekeepingKioskDevice.find(device_id).failed_pin_attempts).to eq(attempts)
+        expect(TimekeepingKioskLockEvent.where(kiosk_device_id: device_id, kind: "failure").count).to eq(attempts)
         credential = TimekeepingKioskWorkerCredential.find_by!(employee_id: employee_other_site.id)
         expect(credential.failed_attempts).to eq(0)
         expect(credential.locked_until).to be_nil
@@ -561,7 +563,9 @@ RSpec.describe "Shared site kiosk", type: :request do
 
     it "clocks out on the kiosk with the phone policy totals after a qualifying unpaid meal taken by phone" do
       _device_id, device_token = pair_site_a_kiosk!
-      t0 = Time.find_zone("Pacific/Guam").local(2026, 12, 7, 8, 0, 0)
+      # 8:00 tomorrow in Guam: after the kiosk paired just now, whatever day the
+      # suite runs. A fixed date went stale once it fell before the pairing.
+      t0 = Time.current.in_time_zone("Pacific/Guam").tomorrow.change(hour: 8)
 
       travel_to(t0) { phone_post("/api/v1/employee/clock/in", { action_key: "meal-phone-in" }) }
       expect(response).to have_http_status(:created)

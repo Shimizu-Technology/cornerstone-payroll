@@ -11,12 +11,51 @@ export interface KioskDeviceInfo {
   expires_at: string | null;
 }
 
-export interface KioskPairResponse {
-  device_token: string;
-  device: KioskDeviceInfo;
+// Kiosk spec 8.2. The fields below are frozen contracts from PRs B1 and B2;
+// they're optional here so the tablet keeps working against a server that
+// hasn't shipped them yet (then it falls back to worker number + PIN).
+export type KioskIdentification =
+  | { mode: 'pin_only'; pin_length: number }
+  | {
+    mode: 'worker_code_and_pin';
+    pin_min: number;
+    pin_max: number;
+    code_max: number;
+    code_digits_only: boolean;
+  };
+
+export type KioskBreakType = 'paid_rest' | 'unpaid_meal' | 'on_duty_meal';
+
+export type KioskLock =
+  | { state: 'open' }
+  | { state: 'delay'; retry_after_seconds: number }
+  | {
+    state: 'paused';
+    scope: 'device' | 'company';
+    paused_until: string | null;
+    retry_after_seconds: number | null;
+    requires_manager: boolean;
+  };
+
+export interface KioskDeviceFields {
+  identification?: KioskIdentification;
+  break_types?: KioskBreakType[];
+  lock?: KioskLock;
+  /** Equal to device.expires_at. */
+  renew_by?: string | null;
+  /** The company lets workers clock in on a phone (4.16). */
+  phone_clock_allowed?: boolean;
 }
 
-export interface KioskStatusResponse {
+export interface KioskPairResponse extends KioskDeviceFields {
+  device_token: string;
+  device: KioskDeviceInfo;
+  timezone?: string;
+  server_now?: string;
+  local_date?: string;
+}
+
+export interface KioskStatusResponse extends KioskDeviceFields {
   device: KioskDeviceInfo;
   timezone: string;
   server_now: string;
@@ -29,6 +68,15 @@ export interface KioskWorkCategoryOption {
   code: string | null;
 }
 
+export type KioskShiftOpenCheck =
+  | { state: 'ok' }
+  | {
+    state: 'stale';
+    reason: 'schedule' | 'elapsed';
+    open_seconds: number;
+    occurrence: { start_at: string; end_at: string } | null;
+  };
+
 export interface KioskShiftSummary {
   id: string;
   status: 'working' | 'on_break' | 'completed';
@@ -40,6 +88,48 @@ export interface KioskShiftSummary {
   workweek_started_on: string;
   crosses_midnight: boolean;
   worked_seconds: number | null;
+  open_check?: KioskShiftOpenCheck;
+}
+
+export type KioskBreakOpenCheck =
+  | { state: 'ok' }
+  | { state: 'long'; open_seconds: number; threshold_seconds: number };
+
+export interface KioskActiveBreak {
+  id: string;
+  break_type: KioskBreakType;
+  started_at: string;
+  open_check?: KioskBreakOpenCheck;
+}
+
+export type KioskActionKind = 'clock_in' | 'clock_out' | 'break_start' | 'break_end' | 'break_end_clock_out' | 'leaving';
+
+/** 8.3 and 8.10: the worker's newest earlier action that didn't land cleanly. */
+export interface KioskLastActionProblem {
+  state: 'not_saved' | 'unknown' | 'saved_late';
+  action_kind: KioskActionKind;
+  at: string;
+  can_report_leaving?: boolean;
+}
+
+export type KioskWorkerStatus = 'clocked_out' | 'working' | 'on_break';
+
+export interface KioskWorker {
+  /** Opaque worker id, when the server sends one. Two workers can share a display name; never match on it. */
+  id?: string;
+  display_name: string;
+  status: KioskWorkerStatus;
+  active_shift: KioskShiftSummary | null;
+  active_break?: KioskActiveBreak | null;
+  last_action_problem?: KioskLastActionProblem | null;
+  assignment_version: number;
+  allowed_work_categories: KioskWorkCategoryOption[];
+  break_types?: KioskBreakType[];
+}
+
+export interface KioskCommitGrant {
+  token: string;
+  expires_at: string;
 }
 
 export interface KioskSessionResponse {
@@ -54,13 +144,23 @@ export interface KioskSessionResponse {
     name: string;
     timezone: string;
   };
-  worker: {
-    display_name: string;
-    status: 'clocked_out' | 'working' | 'on_break';
-    active_shift: KioskShiftSummary | null;
-    assignment_version: number;
-    allowed_work_categories: KioskWorkCategoryOption[];
-  };
+  worker: KioskWorker;
+  /** min(started_at + 15 min, device.expires_at) (8.3, PR B4a). */
+  session_max_expires_at?: string;
+  /** React memory only, like the session token (8.10, PR B4b). */
+  commit_grant?: KioskCommitGrant;
+}
+
+export interface KioskNextSession {
+  token: string;
+  expires_at: string;
+  session_max_expires_at: string;
+  commit_grant: KioskCommitGrant;
+}
+
+export interface KioskReviewException {
+  id: string;
+  exception_type: string;
 }
 
 export interface KioskClockActionResponse {
@@ -79,23 +179,102 @@ export interface KioskClockActionResponse {
     timezone: string;
   };
   shift: KioskShiftSummary;
+  session_expires_at?: string;
+  review_exceptions?: KioskReviewException[];
+  /** Only after a live-session "No, I forgot to clock out" (8.10). */
+  next_session?: KioskNextSession;
+}
+
+export interface KioskBreakSummary {
+  id: string;
+  break_type: KioskBreakType;
+  started_at: string;
+  ended_at?: string | null;
+  duration_seconds?: number | null;
+  fully_relieved?: boolean | null;
+  paid?: boolean;
+  qualifying_unpaid_meal?: boolean;
+}
+
+export interface KioskBreakStartResponse {
+  action: 'break_start';
+  action_key: string;
+  saved: boolean;
+  status: 'on_break';
+  timezone: string;
+  site: { id: string; name: string };
+  break: KioskBreakSummary;
+  shift: KioskShiftSummary;
+}
+
+export interface KioskBreakEndResponse {
+  action: 'break_end' | 'break_end_clock_out';
+  action_key: string;
+  saved: boolean;
+  status: 'working' | 'completed';
+  timezone: string;
+  site: { id: string; name: string };
+  break: KioskBreakSummary;
+  shift: KioskShiftSummary;
+  review_exceptions?: KioskReviewException[];
+  next_session?: KioskNextSession;
+}
+
+export interface KioskExtendResponse {
+  expires_at: string;
+  server_now: string;
+  ttl_seconds: number;
+  session_max_expires_at: string;
+}
+
+export type KioskCancelReason = 'canceled' | 'slept' | 'closed_mid_count';
+
+/** What a punch sends besides the session: a grant once the session is gone (8.10). */
+export interface KioskDeliveryAuth {
+  sessionToken?: string | null;
+  commitGrant?: string | null;
+  /** false once the worker has left the screen; omitted means true. */
+  attended?: boolean;
 }
 
 export class KioskApiError extends Error {
   status: number;
   code: string;
   retryAfterSeconds?: number;
+  /** The parsed body minus `code` and `error` (spec 9). Never shown on screen. */
+  details: Record<string, unknown>;
 
-  constructor(message: string, status: number, code: string, retryAfterSeconds?: number) {
+  constructor(
+    message: string,
+    status: number,
+    code: string,
+    retryAfterSeconds?: number,
+    details: Record<string, unknown> = {},
+  ) {
     super(message);
     this.name = 'KioskApiError';
     this.status = status;
     this.code = code;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.details = details;
+  }
+}
+
+/** No answer from the server: offline, a dropped connection or the request timeout. */
+export class KioskNetworkError extends Error {
+  timedOut: boolean;
+
+  constructor(message: string, timedOut: boolean) {
+    super(message);
+    this.name = 'KioskNetworkError';
+    this.timedOut = timedOut;
   }
 }
 
 export const KIOSK_DEVICE_TOKEN_STORAGE_KEY = 'cornerstone_kiosk_device_token';
+
+/** Sign-in, actions and extend give up after 10 s (7.1). */
+export const KIOSK_REQUEST_TIMEOUT_MS = 10_000;
 
 export function isDeviceRevokedOrExpiredCode(code: string): boolean {
   return code === 'kiosk_device_unauthorized' || code === 'kiosk_device_expired' || code === 'module_switched_off';
@@ -105,15 +284,27 @@ export function isSessionInvalidCode(code: string): boolean {
   return code === 'kiosk_session_unauthorized' || code === 'kiosk_session_expired';
 }
 
+function retryAfterFrom(payload: Record<string, unknown>, response: Response): number | undefined {
+  if (typeof payload.retry_after_seconds === 'number' && Number.isFinite(payload.retry_after_seconds)) {
+    return payload.retry_after_seconds;
+  }
+  const header = response.headers?.get?.('Retry-After');
+  if (header && /^\d+$/.test(header.trim())) return Number(header.trim());
+  return undefined;
+}
+
 async function kioskRequest<T>(
   path: string,
   options: {
     method: 'GET' | 'POST';
     deviceToken?: string;
-    sessionToken?: string;
+    sessionToken?: string | null;
+    commitGrant?: string | null;
+    attended?: boolean;
     idempotencyKey?: string;
     body?: Record<string, unknown>;
     baseUrl?: string;
+    timeoutMs?: number;
   },
 ): Promise<T> {
   const base = (options.baseUrl ?? API_BASE_URL).replace(/\/+$/, '');
@@ -129,32 +320,74 @@ async function kioskRequest<T>(
   if (options.sessionToken) {
     headers['X-Kiosk-Session-Token'] = options.sessionToken;
   }
+  if (options.commitGrant) {
+    headers['X-Kiosk-Commit-Grant'] = options.commitGrant;
+  }
+  if (options.attended === false) {
+    headers['X-Kiosk-Attended'] = 'false';
+  }
   if (options.idempotencyKey) {
     headers['Idempotency-Key'] = options.idempotencyKey;
   }
 
-  const response = await fetch(`${base}/kiosk${path}`, {
-    method: options.method,
-    headers,
-    body: options.body ? JSON.stringify(options.body) : undefined,
-    credentials: 'omit',
-    cache: 'no-store',
-  });
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  let timedOut = false;
+  const timer = controller
+    ? globalThis.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, options.timeoutMs ?? KIOSK_REQUEST_TIMEOUT_MS)
+    : null;
 
-  const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
-  if (!response.ok) {
-    const code = typeof payload.code === 'string' ? payload.code : 'kiosk_error';
-    const message = typeof payload.error === 'string' ? payload.error : 'Kiosk request failed.';
-    const retryAfter = typeof payload.retry_after_seconds === 'number'
-      ? payload.retry_after_seconds
-      : undefined;
-    throw new KioskApiError(message, response.status, code, retryAfter);
+  try {
+    let response: Response;
+    try {
+      response = await fetch(`${base}/kiosk${path}`, {
+        method: options.method,
+        headers,
+        body: options.body ? JSON.stringify(options.body) : undefined,
+        credentials: 'omit',
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+    } catch (err) {
+      throw new KioskNetworkError(err instanceof Error ? err.message : 'Network request failed', timedOut);
+    }
+
+    let rawPayload: unknown;
+    try {
+      rawPayload = await response.json();
+    } catch (err) {
+      if (response.ok) {
+        throw new KioskNetworkError(err instanceof Error ? err.message : 'Invalid response from server', timedOut);
+      }
+      rawPayload = {};
+    }
+    const payload = rawPayload !== null && typeof rawPayload === 'object' && !Array.isArray(rawPayload)
+      ? rawPayload as Record<string, unknown>
+      : {};
+    if (!response.ok) {
+      const code = typeof payload.code === 'string' ? payload.code : 'kiosk_error';
+      const message = typeof payload.error === 'string' ? payload.error : 'Kiosk request failed.';
+      const details = Object.fromEntries(Object.entries(payload).filter(([key]) => key !== 'code' && key !== 'error'));
+      throw new KioskApiError(message, response.status, code, retryAfterFrom(payload, response), details);
+    }
+
+    return rawPayload as T;
+  } finally {
+    if (timer !== null) globalThis.clearTimeout(timer);
   }
-
-  return payload as T;
 }
 
-export function generateKioskActionKey(prefix: 'kiosk-in' | 'kiosk-out'): string {
+export type KioskActionKeyPrefix =
+  | 'kiosk-in'
+  | 'kiosk-out'
+  | 'kiosk-break-start'
+  | 'kiosk-break-end'
+  | 'kiosk-break-end-out'
+  | 'kiosk-leaving';
+
+export function generateKioskActionKey(prefix: KioskActionKeyPrefix): string {
   const random = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -176,11 +409,12 @@ export const kioskApi = {
       baseUrl,
     }),
 
-  startSession: (deviceToken: string, workerCode: string, pin: string, baseUrl?: string) =>
+  /** `{pin}` in PIN-only mode (workerCode null); `{worker_code, pin}` otherwise (8.3). */
+  startSession: (deviceToken: string, workerCode: string | null, pin: string, baseUrl?: string) =>
     kioskRequest<KioskSessionResponse>('/sessions', {
       method: 'POST',
       deviceToken,
-      body: { worker_code: workerCode, pin },
+      body: workerCode === null ? { pin } : { worker_code: workerCode, pin },
       baseUrl,
     }),
 
@@ -192,41 +426,195 @@ export const kioskApi = {
       baseUrl,
     }),
 
+  /** 8.5, PR B4a. */
+  extendSession: (deviceToken: string, sessionToken: string, baseUrl?: string) =>
+    kioskRequest<KioskExtendResponse>('/sessions/extend', {
+      method: 'POST',
+      deviceToken,
+      sessionToken,
+      baseUrl,
+    }),
+
   clockIn: (
     deviceToken: string,
-    sessionToken: string,
-    params: { actionKey: string; workCategoryId?: string | null; assignmentVersion?: number },
+    sessionToken: string | null,
+    params: {
+      actionKey: string;
+      workCategoryId?: string | null;
+      assignmentVersion?: number;
+      queuedMs?: number;
+    } & Omit<KioskDeliveryAuth, 'sessionToken'>,
     baseUrl?: string,
   ) =>
     kioskRequest<KioskClockActionResponse>('/clock/in', {
       method: 'POST',
       deviceToken,
       sessionToken,
+      commitGrant: params.commitGrant,
+      attended: params.attended,
       idempotencyKey: params.actionKey,
       body: {
         action_key: params.actionKey,
         ...(params.workCategoryId
           ? { work_category_id: params.workCategoryId, assignment_version: params.assignmentVersion }
           : {}),
+        ...(params.queuedMs !== undefined ? { queued_ms: params.queuedMs } : {}),
       },
       baseUrl,
     }),
 
   clockOut: (
     deviceToken: string,
-    sessionToken: string,
-    params: { actionKey: string; shiftId?: string | null },
+    sessionToken: string | null,
+    params: {
+      actionKey: string;
+      shiftId?: string | null;
+      shiftCheck?: 'still_working' | 'forgot_clock_out';
+      queuedMs?: number;
+    } & Omit<KioskDeliveryAuth, 'sessionToken'>,
     baseUrl?: string,
   ) =>
     kioskRequest<KioskClockActionResponse>('/clock/out', {
       method: 'POST',
       deviceToken,
       sessionToken,
+      commitGrant: params.commitGrant,
+      attended: params.attended,
       idempotencyKey: params.actionKey,
       body: {
         action_key: params.actionKey,
         ...(params.shiftId ? { shift_id: params.shiftId } : {}),
+        ...(params.shiftCheck ? { shift_check: params.shiftCheck } : {}),
+        ...(params.queuedMs !== undefined ? { queued_ms: params.queuedMs } : {}),
       },
+      baseUrl,
+    }),
+
+  /** 8.6, PR B3. */
+  startBreak: (
+    deviceToken: string,
+    sessionToken: string | null,
+    params: {
+      actionKey: string;
+      breakType: KioskBreakType;
+      shiftId?: string | null;
+      shiftCheck?: 'still_working';
+      queuedMs?: number;
+    } & Omit<KioskDeliveryAuth, 'sessionToken'>,
+    baseUrl?: string,
+  ) =>
+    kioskRequest<KioskBreakStartResponse>('/breaks/start', {
+      method: 'POST',
+      deviceToken,
+      sessionToken,
+      commitGrant: params.commitGrant,
+      attended: params.attended,
+      idempotencyKey: params.actionKey,
+      body: {
+        action_key: params.actionKey,
+        break_type: params.breakType,
+        ...(params.shiftId ? { shift_id: params.shiftId } : {}),
+        ...(params.shiftCheck ? { shift_check: params.shiftCheck } : {}),
+        ...(params.queuedMs !== undefined ? { queued_ms: params.queuedMs } : {}),
+      },
+      baseUrl,
+    }),
+
+  /** 8.6, PR B3: `clockOut` ends the break and clocks out in one save (Go home). */
+  endBreak: (
+    deviceToken: string,
+    sessionToken: string | null,
+    params: {
+      actionKey: string;
+      shiftId?: string | null;
+      breakId?: string | null;
+      fullyRelieved?: boolean;
+      clockOut?: boolean;
+      breakCheck?: 'still_on_break' | 'forgot_break_end';
+      shiftCheck?: 'still_working' | 'forgot_clock_out';
+      queuedMs?: number;
+    } & Omit<KioskDeliveryAuth, 'sessionToken'>,
+    baseUrl?: string,
+  ) =>
+    kioskRequest<KioskBreakEndResponse>('/breaks/end', {
+      method: 'POST',
+      deviceToken,
+      sessionToken,
+      commitGrant: params.commitGrant,
+      attended: params.attended,
+      idempotencyKey: params.actionKey,
+      body: {
+        action_key: params.actionKey,
+        ...(params.shiftId ? { shift_id: params.shiftId } : {}),
+        ...(params.breakId ? { break_id: params.breakId } : {}),
+        ...(params.fullyRelieved !== undefined ? { fully_relieved: params.fullyRelieved } : {}),
+        ...(params.clockOut ? { clock_out: true } : {}),
+        ...(params.breakCheck ? { break_check: params.breakCheck } : {}),
+        ...(params.shiftCheck ? { shift_check: params.shiftCheck } : {}),
+        ...(params.queuedMs !== undefined ? { queued_ms: params.queuedMs } : {}),
+      },
+      baseUrl,
+    }),
+
+  /** 8.10, PR B4b: the countdown started. Writes no timecard row. */
+  sendIntent: (
+    deviceToken: string,
+    sessionToken: string,
+    params: { actionKey: string; kind: KioskActionKind; elapsedMs: number },
+    baseUrl?: string,
+  ) =>
+    kioskRequest<Record<string, never>>('/actions/intent', {
+      method: 'POST',
+      deviceToken,
+      sessionToken,
+      body: { action_key: params.actionKey, kind: params.kind, elapsed_ms: Math.max(0, Math.round(params.elapsedMs)) },
+      baseUrl,
+    }),
+
+  /** 8.10: the countdown was canceled, slept through or closed. */
+  cancelIntent: (
+    deviceToken: string,
+    auth: KioskDeliveryAuth,
+    params: { actionKey: string; reason: KioskCancelReason },
+    baseUrl?: string,
+  ) =>
+    kioskRequest<Record<string, never>>(`/actions/${encodeURIComponent(params.actionKey)}/cancel`, {
+      method: 'POST',
+      deviceToken,
+      sessionToken: auth.sessionToken,
+      commitGrant: auth.commitGrant,
+      body: { reason: params.reason },
+      baseUrl,
+    }),
+
+  /** 8.10: the tablet gave up. `{state: "grant_live"}` means send it again after the grant expires. */
+  reportFailed: (
+    deviceToken: string,
+    auth: KioskDeliveryAuth,
+    params: { actionKey: string; kind: KioskActionKind; queuedMs: number },
+    baseUrl?: string,
+  ) =>
+    kioskRequest<{ state?: 'grant_live' }>(`/actions/${encodeURIComponent(params.actionKey)}/failed`, {
+      method: 'POST',
+      deviceToken,
+      sessionToken: auth.sessionToken,
+      commitGrant: auth.commitGrant,
+      body: { kind: params.kind, queued_ms: Math.max(0, Math.round(params.queuedMs)) },
+      baseUrl,
+    }),
+
+  /** 8.10, PR B4b: "I'm going home now" after a lost clock-in. No body. */
+  reportLeaving: (
+    deviceToken: string,
+    sessionToken: string,
+    params: { actionKey: string },
+    baseUrl?: string,
+  ) =>
+    kioskRequest<{ reported_at: string }>('/sessions/leaving_report', {
+      method: 'POST',
+      deviceToken,
+      sessionToken,
+      idempotencyKey: params.actionKey,
       baseUrl,
     }),
 };

@@ -15,6 +15,7 @@ function renderReportPanel(panel: ReactNode) {
 const apiMocks = vi.hoisted(() => ({
   ytdSummary: vi.fn(),
   quarterlyCompliancePacket: vi.fn(),
+  quarterlyCompliancePacketOfficialFormDefaults: vi.fn(),
   updateQuarterlyComplianceTask: vi.fn(),
   payrollFilingResponsibilities: vi.fn(),
   payrollFilingRecord: vi.fn(),
@@ -30,6 +31,7 @@ vi.mock('@/services/api', () => ({
     employeePayHistory: apiMocks.employeePayHistory,
     taxSummary: apiMocks.taxSummary,
     quarterlyCompliancePacket: apiMocks.quarterlyCompliancePacket,
+    quarterlyCompliancePacketOfficialFormDefaults: apiMocks.quarterlyCompliancePacketOfficialFormDefaults,
     updateQuarterlyComplianceTask: apiMocks.updateQuarterlyComplianceTask,
     payrollFilingResponsibilities: apiMocks.payrollFilingResponsibilities,
     payrollFilingRecord: apiMocks.payrollFilingRecord,
@@ -975,9 +977,13 @@ describe('QuarterlyCompliancePacketPanel audit polish', () => {
       report: {
         meta: {
           company_name: 'Pacific Demo Co',
+          year: new Date().getFullYear(),
           quarter_label: 'Q3 2026',
           quarter_start: '2026-07-01',
           quarter_end: '2026-09-30',
+        },
+        official_form_template: {
+          available: true,
         },
         due_dates: {
           official_due_date: '2026-11-02',
@@ -1115,8 +1121,35 @@ describe('QuarterlyCompliancePacketPanel audit polish', () => {
 
     const line12Input = screen.getByLabelText('Reviewed final line 12 ($)') as HTMLInputElement;
     const worksheetFieldset = line12Input.closest('fieldset') as HTMLFieldSetElement;
+    const saveLine12Button = screen.getByRole('button', { name: /Save (final line 12|worksheet and date)/ }) as HTMLButtonElement;
     expect(worksheetFieldset.disabled).toBe(true);
-    expect(line12Input.matches(':disabled')).toBe(true);
+    expect(line12Input.disabled).toBe(true);
+    expect(saveLine12Button.disabled).toBe(true);
+    expect(screen.getByText('Agency acceptance recorded — worksheet values are locked.')).toBeTruthy();
+
+    apiMocks.quarterlyCompliancePacketOfficialFormDefaults.mockResolvedValue({
+      data: {
+        form_type: 'form_941',
+        title: 'Federal Form 941',
+        company_name: 'Pacific Demo Co',
+        ein: '66-2026101',
+        lines: {
+          line5a_ss_wages: '5000.00',
+          line12_total_after_credits: '1500.00',
+        },
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Review 941' }));
+    const reviewDialog = await screen.findByRole('dialog', { name: 'Government form review' });
+    expect(await within(reviewDialog).findByText('Federal Form 941 — Accepted (Read-only)')).toBeTruthy();
+    expect(within(reviewDialog).getByRole('status').textContent).toContain('locked read-only');
+    const companyNameInput = within(reviewDialog).getByDisplayValue('Pacific Demo Co') as HTMLInputElement;
+    const ssWagesInput = within(reviewDialog).getByDisplayValue('5000.00') as HTMLInputElement;
+    expect(within(reviewDialog).getByText('Line 5a — Social Security wages')).toBeTruthy();
+    expect(companyNameInput.disabled).toBe(true);
+    expect(ssWagesInput.disabled).toBe(true);
+    expect((within(reviewDialog).getByRole('button', { name: 'Preview PDF' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((within(reviewDialog).getByRole('button', { name: 'Download PDF' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('locks Form 941, Schedule B, and Form 500 immediately and refreshes evidence when a stale tab hits a 409 accepted_filing_locked conflict', async () => {

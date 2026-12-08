@@ -12,6 +12,8 @@ module Api
 
         rescue_from ModuleSwitch::Off, with: :render_module_switched_off
         rescue_from Timekeeping::Kiosk::Error, with: :render_kiosk_error
+        # A missing lookup key (kiosk spec 6.2) is an outage, not a server error.
+        rescue_from Timekeeping::KioskLookupKey::KeyUnavailable, with: :render_kiosk_unavailable
 
         def pair
           pairing_code = request.request_parameters["pairing_code"]
@@ -46,6 +48,7 @@ module Api
               device_id: device_id,
               device_token: device_token,
               worker_code: input["worker_code"],
+              worker_code_present: input.key?("worker_code"),
               pin: input["pin"]
             )
             render json: payload, status: :created
@@ -55,6 +58,19 @@ module Api
         def end_session
           with_resolved_device do |company_id, device_id, device_token|
             payload = service.end_worker_session!(
+              company_id: company_id,
+              device_id: device_id,
+              device_token: device_token,
+              session_token: session_token_header
+            )
+            render json: payload, status: :ok
+          end
+        end
+
+        # "Still here?" (spec 8.5). No body and no idempotency key.
+        def extend_session
+          with_resolved_device do |company_id, device_id, device_token|
+            payload = service.extend_worker_session!(
               company_id: company_id,
               device_id: device_id,
               device_token: device_token,
@@ -90,7 +106,49 @@ module Api
               device_token: device_token,
               session_token: session_token_header,
               action_key: extract_action_key!,
-              shift_id: input["shift_id"]
+              shift_id: input["shift_id"],
+              shift_check: input["shift_check"]
+            )
+            response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+            render json: result.payload, status: result.status_code
+          end
+        end
+
+        def start_break
+          input = request.request_parameters
+          with_resolved_device do |company_id, device_id, device_token|
+            result = service.start_break!(
+              company_id: company_id,
+              device_id: device_id,
+              device_token: device_token,
+              session_token: session_token_header,
+              action_key: extract_action_key!,
+              break_type: input["break_type"],
+              shift_id: input["shift_id"],
+              shift_check: input["shift_check"]
+            )
+            response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+            render json: result.payload, status: result.status_code
+          end
+        end
+
+        # Ends a break; with clock_out: true it also clocks out in the same
+        # save (spec 8.6).
+        def end_break
+          input = request.request_parameters
+          with_resolved_device do |company_id, device_id, device_token|
+            result = service.end_break!(
+              company_id: company_id,
+              device_id: device_id,
+              device_token: device_token,
+              session_token: session_token_header,
+              action_key: extract_action_key!,
+              shift_id: input["shift_id"],
+              break_id: input["break_id"],
+              fully_relieved: input["fully_relieved"],
+              clock_out: input["clock_out"],
+              break_check: input["break_check"],
+              shift_check: input["shift_check"]
             )
             response.headers["X-Idempotent-Replay"] = "true" if result.replayed
             render json: result.payload, status: result.status_code
@@ -171,6 +229,10 @@ module Api
 
         def render_module_switched_off
           render json: { code: "module_switched_off", error: "Kiosk clock is switched off for this company." }, status: :not_found
+        end
+
+        def render_kiosk_unavailable
+          render json: { error: "Time clock sign-in is temporarily unavailable", code: "kiosk_unavailable" }, status: :service_unavailable
         end
 
         def render_kiosk_error(error)

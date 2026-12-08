@@ -3,8 +3,17 @@
 # Moves an existing payroll company into a new organization without changing its
 # id or any company-owned payroll records. The caller must review the preview and
 # supply the source organization id again when executing.
+#
+# The new organization starts with its own entitlement row (one client, no
+# organization modules) and takes the company's entitlement history. A company
+# with unpinned operating profiles takes a copy of the source's firm-default
+# timeline so its pay settings resolve the same on every date. Checklist
+# overrides of source-firm templates are removed, and checklist rows keep no
+# user outside the new organization.
 class OrganizationCompanyTransfer
   class Conflict < StandardError; end
+
+  ENTITLEMENT_REASON = "Company transfer: initial entitlements for the new organization"
 
   def initialize(company:, billing_profile: nil)
     @company = company
@@ -34,15 +43,26 @@ class OrganizationCompanyTransfer
       assignments_to_remove: CompanyAssignment.where(company_id: company.id)
                                               .where.not(id: moving_client_valid_assignments.select(:id))
                                               .count,
+      destination_enforcement_mode: moves_invoices? ? PlatformEntitlements::ADVISORY : source_enforcement_mode,
+      company_entitlement_versions_to_move: CompanyEntitlement.where(company_id: company.id).count,
+      firm_default_versions_to_copy: firm_default_versions_to_copy.count,
+      checklist_overrides_to_remove: firm_checklist_overrides.count,
       blockers: blockers
     }
   end
 
-  def transfer!(name:, slug:, expected_source_organization_id:, actor:, issuer_legal_name: nil)
+  def transfer!(name:, slug:, expected_source_organization_id:, actor:, issuer_legal_name: nil, enforcement_mode: nil)
     raise Conflict, "Source organization changed; preview again" unless source.id == expected_source_organization_id.to_i
     raise Conflict, "Organization name is required" if name.to_s.strip.empty?
     raise Conflict, "Organization slug is required" if slug.to_s.strip.empty?
     raise Conflict, "Invoice issuer legal name is required" if billing_profile && issuer_legal_name.to_s.strip.empty?
+    requested_mode = enforcement_mode.to_s.strip.presence
+    if requested_mode && EntitlementVersioning::ENFORCEMENT_MODES.exclude?(requested_mode)
+      raise Conflict, "Enforcement mode must be advisory or enforced"
+    end
+    if requested_mode == PlatformEntitlements::ENFORCED && moves_invoices?
+      raise Conflict, "The new organization starts advisory while invoices move with the company"
+    end
 
     ApplicationRecord.transaction do
       OrganizationLock.acquire!(source, mode: "FOR UPDATE")
@@ -81,6 +101,17 @@ class OrganizationCompanyTransfer
       destination_book = destination.finance_books.find_by!(is_default: true)
       destination_book.update!(company: company)
       User.where(id: moving_user_ids).update_all(organization_id: destination.id)
+      # Invoices moving without Firm Operations stay actionable only while the
+      # new organization is advisory.
+      PlatformEntitlements::InitialAssigner.new(actor: actor, reason: ENTITLEMENT_REASON).assign_organization!(
+        organization: destination, enabled_module_keys: [], limits: { "client_limit" => 1 },
+        enforcement_mode: moves_invoices? ? PlatformEntitlements::ADVISORY : requested_mode || source_enforcement_mode
+      )
+      # Bypasses the row's history guard on purpose: only the owning
+      # organization changes, and every version moves together.
+      CompanyEntitlement.where(company_id: company.id).update_all(organization_id: destination.id, updated_at: Time.current)
+      copied_firm_default_versions = copy_firm_default_timeline!(destination)
+      removed_checklist_overrides = clean_up_checklists!(destination)
       if preserved_assignment_ids.any?
         replacement_grantor_id = actor&.super_admin? ? actor.id : nil
         CompanyAssignment.where(id: preserved_assignment_ids)
@@ -97,7 +128,9 @@ class OrganizationCompanyTransfer
       InvoiceChatSession.where(id: source_session_ids).update_all(company_id: nil)
 
       metadata = { company_id: company.id, source_organization_id: source.id,
-                   destination_organization_id: destination.id, invoice_count: invoice_count }
+                   destination_organization_id: destination.id, invoice_count: invoice_count,
+                   copied_firm_default_versions: copied_firm_default_versions,
+                   removed_checklist_overrides: removed_checklist_overrides }
       AuditLog.record!(user: actor, organization_id: source.id, company_id: nil,
                        action: "organizations#company_transferred_out", record_type: "companies",
                        record_id: company.id, subject_name: company.name, metadata: metadata)
@@ -170,11 +203,13 @@ class OrganizationCompanyTransfer
       issues << "Selected invoices bill a Tax Practice recipient"
     end
     issues << "Company is linked from Tax Practice clients; unlink them in Tax Practice first" if company_has_tax_or_website_links?
-    # A profile inheriting firm defaults would fall back to plan and platform
-    # defaults in the new organization. Fail closed until the transfer copies
-    # the firm-default timeline (p1.12).
-    if ClientOperatingProfile.where(company_id: company.id, legacy_pinned: false).exists?
-      issues << "Company has operating profiles inheriting firm defaults; transfer is blocked until firm-default timeline copy is enabled"
+    open_keys = organization_module_switch_keys
+    if open_keys.any?
+      modules = open_keys.flat_map { |key| organization_modules_for(key) }.uniq
+                         .map { |key| PlatformModuleCatalog.module_definition(key)[:label] }
+      switches = open_keys.map { |key| ModuleSwitch::LABELS[key] || key.split(".").last.humanize }
+      issues << "Turn off switches that need #{modules.to_sentence} before transfer (the new organization starts without it): " \
+                "#{switches.join(', ')}"
     end
     issues
   end
@@ -185,6 +220,83 @@ class OrganizationCompanyTransfer
   def company_has_tax_or_website_links?
     sql = ActiveRecord::Base.sanitize_sql_array([ "SELECT company_has_tax_or_website_links(?::bigint)", company.id ])
     ActiveRecord::Base.uncached { ActiveRecord::Base.connection.select_value(sql) } != false
+  end
+
+  # Invoices move only with a selected billing profile.
+  def moves_invoices?
+    billing_profile.present?
+  end
+
+  def source_enforcement_mode
+    PlatformEntitlements.for_organization(source).enforcement_mode
+  end
+
+  # The new organization holds no organization modules, so an open switch
+  # entitled only through one of the source's (Firm Operations) would stay on
+  # without a plan behind it. A switch the company's own add-on also covers
+  # (Register Import) can move.
+  def organization_module_switch_keys
+    ActiveRecord::Base.uncached do
+      company_view = PlatformEntitlements.for_company(company)
+      CompanyModuleSwitch.open.where(company_id: company.id).order(:key).pluck(:key).select do |key|
+        definition = PlatformModuleCatalog::SWITCHES[key]
+        next false unless definition && organization_modules_for(key).any?
+
+        [ definition[:owning_module], *definition[:also_entitled_by] ]
+          .none? { |module_key| PlatformModuleCatalog.scope_of(module_key) == :company && company_view.entitled?(module_key) }
+      end
+    end
+  end
+
+  def organization_modules_for(switch_key)
+    definition = PlatformModuleCatalog.switch_definition(switch_key)
+    [ definition[:owning_module], *definition[:also_entitled_by] ]
+      .select { |module_key| PlatformModuleCatalog.scope_of(module_key) == :organization }
+  end
+
+  # Legacy-pinned versions never read firm defaults, so only a company with an
+  # unpinned version needs the timeline.
+  def firm_default_versions_to_copy
+    return OrganizationConfigDefault.none unless ClientOperatingProfile.where(company_id: company.id, legacy_pinned: false).exists?
+
+    OrganizationConfigDefault.current.where(organization_id: source.id).order(:effective_on, :version)
+  end
+
+  def copy_firm_default_timeline!(destination)
+    destination_user_ids = User.where(organization_id: destination.id).pluck(:id)
+    firm_default_versions_to_copy.to_a.each do |row|
+      OrganizationConfigDefault.create!(
+        organization: destination, effective_on: row.effective_on, ends_on: row.ends_on, version: row.version,
+        options: row.options, allow_historical_effective_on: true,
+        # The source's reason can hold the firm's internal notes.
+        reason: "Copied from the previous organization's firm defaults on company transfer (v#{row.version})",
+        changed_by_id: (row.changed_by_id if destination_user_ids.include?(row.changed_by_id))
+      )
+    end.size
+  end
+
+  # Every firm_override row points at a source-firm template, current or
+  # since removed.
+  def firm_checklist_overrides
+    CompanyChecklistItemOverride.where(company_id: company.id, source: "firm_override")
+  end
+
+  # Runs after home users move, so the destination's users are final.
+  # Pending run items already generated from source-firm templates stay open
+  # (unassigned) for in-flight pay periods; later runs no longer use them.
+  def clean_up_checklists!(destination)
+    destination_users = User.where(organization_id: destination.id).select(:id)
+    removed = firm_checklist_overrides.delete_all
+    overrides = CompanyChecklistItemOverride.where(company_id: company.id)
+    overrides.update_all(organization_id: destination.id, updated_at: Time.current)
+    overrides.where.not(default_assignee_id: nil).where.not(default_assignee_id: destination_users).update_all(default_assignee_id: nil)
+    overrides.where.not(updated_by_id: nil).where.not(updated_by_id: destination_users).update_all(updated_by_id: nil)
+
+    items = PayPeriodCustomChecklistItem.where(company_id: company.id)
+    items.where.not(assignee_id: nil).where.not(assignee_id: destination_users).update_all(assignee_id: nil)
+    # completed_by_name keeps a completed item readable.
+    items.where.not(completed_by_id: nil).where.not(completed_by_id: destination_users).update_all(completed_by_id: nil)
+    removed
   end
 
   def transfer_invoices!(destination, destination_book:, issuer_legal_name:)
