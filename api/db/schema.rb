@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_09_100000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_09_110000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -4580,6 +4580,22 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_100000) do
     t.check_constraint "item_status_snapshot::text = ANY (ARRAY['pending_verification'::character varying::text, 'returned_to_client'::character varying::text])", name: "pay_period_verification_acks_status_snapshot_check"
   end
 
+  create_table "pay_period_worksheet_drafts", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.jsonb "payload", default: {}, null: false
+    t.integer "lock_version", default: 0, null: false
+    t.bigint "updated_by_id"
+    t.string "base_calculation_fingerprint"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id"], name: "idx_pay_period_worksheet_drafts_company"
+    t.index ["pay_period_id"], name: "idx_pay_period_worksheet_drafts_pay_period", unique: true
+    t.index ["updated_by_id"], name: "idx_pay_period_worksheet_drafts_on_updated_by_id"
+    t.check_constraint "jsonb_typeof(payload) = 'object'::text", name: "pay_period_worksheet_drafts_payload_object"
+    t.check_constraint "lock_version >= 0", name: "pay_period_worksheet_drafts_lock_version_check"
+  end
+
   create_table "pay_periods", force: :cascade do |t|
     t.datetime "approved_at"
     t.bigint "approved_by_id"
@@ -4637,6 +4653,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_100000) do
     t.string "primary_hours_source"
     t.date "scheduled_pay_date"
     t.text "pay_date_shift_reason"
+    t.integer "worksheet_revision", default: 0, null: false
     t.index ["calculated_by_id"], name: "index_pay_periods_on_calculated_by_id"
     t.index ["committed_by_id"], name: "index_pay_periods_on_committed_by_id"
     t.index ["company_id", "end_date"], name: "index_pay_periods_on_company_id_and_end_date"
@@ -9684,6 +9701,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_100000) do
   add_foreign_key "pay_period_verification_acknowledgements", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_pp_verification_acks_employee", on_delete: :restrict
   add_foreign_key "pay_period_verification_acknowledgements", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_pp_verification_acks_pay_period", on_delete: :restrict
   add_foreign_key "pay_period_verification_acknowledgements", "users", column: "acknowledged_by_id", on_delete: :restrict
+  add_foreign_key "pay_period_worksheet_drafts", "companies", on_delete: :restrict
+  add_foreign_key "pay_period_worksheet_drafts", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_pay_period_worksheet_drafts_pay_period_tenant", on_delete: :cascade
+  add_foreign_key "pay_period_worksheet_drafts", "users", column: "updated_by_id", on_delete: :nullify
   add_foreign_key "pay_periods", "companies"
   add_foreign_key "pay_periods", "company_pay_schedules"
   add_foreign_key "pay_periods", "company_workweeks"
