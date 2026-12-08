@@ -6,30 +6,40 @@ class CompanyPayScheduleChangeService
   FIRM_DEADLINE_OFFSET_KEYS = %i[client_files_due_days_before_payday client_approval_due_days_before_payday].freeze
   FIRM_OPS_OFF_ERROR = "Turn on Run deadlines & cycle reminders for this company before changing Files due or Approve by."
 
-  def self.call!(company:, actor:, effective_on:, schedule_attributes:, workweek_attributes:)
+  def self.call!(company:, actor:, effective_on:, schedule_attributes:, workweek_attributes:,
+    payday_non_business_day_rule: nil, operating_profile_lock_version: nil)
     new(
       company: company,
       actor: actor,
       effective_on: effective_on,
       schedule_attributes: schedule_attributes,
-      workweek_attributes: workweek_attributes
+      workweek_attributes: workweek_attributes,
+      payday_non_business_day_rule: payday_non_business_day_rule,
+      operating_profile_lock_version: operating_profile_lock_version
     ).call!
   end
 
-  def initialize(company:, actor:, effective_on:, schedule_attributes:, workweek_attributes:)
+  def initialize(company:, actor:, effective_on:, schedule_attributes:, workweek_attributes:,
+    payday_non_business_day_rule: nil, operating_profile_lock_version: nil)
     @company = company
     @actor = actor
     @effective_on = effective_on
     @schedule_attributes = schedule_attributes
     @workweek_attributes = workweek_attributes
+    @payday_non_business_day_rule = payday_non_business_day_rule.presence&.to_s
+    @operating_profile_lock_version = operating_profile_lock_version
   end
 
   def call!
     raise ChangeError, "Effective date is required" if @effective_on.blank?
 
+    # Acquire FOR SHARE up front when a holiday-rule update may delegate to
+    # ClientOperatingProfiles::UpdateService, preventing OrganizationLock::NestedUpgradeError.
+    org_lock = @payday_non_business_day_rule.present? ? "FOR SHARE" : "FOR KEY SHARE"
     ModuleSwitch.with_open_locks(
       @company,
       [ ModuleSwitch::FIRM_OPS_KEY ],
+      organization_lock: org_lock,
       expected_organization_id: @company.organization_id,
       requires_new: true
     ) do |locked|
@@ -93,11 +103,28 @@ class CompanyPayScheduleChangeService
                       offset_days: schedule.pay_date_offset_days, effective_on: schedule.effective_on }
         )
       end
+      update_payday_non_business_day_rule!(schedule)
       [ schedule, workweek ]
     end
   end
 
   private
+
+  def update_payday_non_business_day_rule!(schedule)
+    return if @payday_non_business_day_rule.blank?
+
+    current_rule = PaydayRule.settings_for(@company, on: @effective_on).first
+    return if current_rule == @payday_non_business_day_rule
+
+    ClientOperatingProfiles::UpdateService.new(
+      company: @company,
+      actor: @actor,
+      effective_on: @effective_on.iso8601,
+      changes: { PaydayRule::RULE_SETTING => @payday_non_business_day_rule },
+      reason: schedule.notes,
+      lock_version: @operating_profile_lock_version
+    ).call
+  end
 
   def confirm_workweek_only!
     if @effective_on > configuration_date

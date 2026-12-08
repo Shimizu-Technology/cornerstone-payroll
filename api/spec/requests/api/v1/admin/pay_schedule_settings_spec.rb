@@ -606,4 +606,191 @@ RSpec.describe "Api::V1::Admin::PayScheduleSettings", type: :request do
       )
     end
   end
+
+  describe "semimonthly_nth_weekdays settings, holiday rule, suggested_period, and open_calculated_history_runs" do
+    let(:company) { create(:company, pay_frequency: "semimonthly", payday_rule_baseline: "no_shift") }
+    let(:today) { Date.new(2026, 4, 29) } # 5th Wednesday of April 2026
+
+    before do
+      allow(PayrollBusinessClock).to receive(:today).and_return(today)
+      allow_any_instance_of(Api::V1::Admin::PayScheduleSettingsController)
+        .to receive(:configuration_date).and_return(today)
+    end
+
+    it "confirms semimonthly_nth_weekdays with next_business_day, versions later edits, returns suggested_period, open_calculated_history_runs, payday_calendar, and payday_proposal" do
+      # Seed one uncommitted calculated run, one retired_history run, and one committed run
+      open_calc = create(:pay_period, company: company, status: "calculated", committed_at: nil,
+        start_date: Date.new(2026, 3, 26), end_date: Date.new(2026, 4, 8), pay_date: Date.new(2026, 4, 8))
+      retired = create(:pay_period, company: company, status: "calculated", committed_at: nil,
+        start_date: Date.new(2026, 3, 12), end_date: Date.new(2026, 3, 25), pay_date: Date.new(2026, 3, 25))
+      batch = create(:historical_import_batch, company: company, status: "locked", locked_at: Time.current)
+      retired.update_columns(status: "retired_history", retired_to_historical_import_batch_id: batch.id)
+      create(:pay_period, :committed, company: company,
+        start_date: Date.new(2026, 2, 26), end_date: Date.new(2026, 3, 11), pay_date: Date.new(2026, 3, 11))
+
+      # Confirm 2nd & 4th Wednesday, lag 0, effective 2026-04-09, with next_business_day holiday rule
+      put "/api/v1/admin/pay_schedule_settings", params: {
+        pay_schedule_settings: {
+          effective_on: "2026-04-09",
+          payday_non_business_day_rule: "next_business_day",
+          operating_profile_lock_version: 0,
+          pay_schedule: {
+            frequency: "semimonthly",
+            period_rule: "semimonthly_nth_weekdays",
+            semimonthly_weekday: 3,
+            semimonthly_first_ordinal: 2,
+            semimonthly_second_ordinal: 4,
+            pay_date_rule: "days_after_period_end",
+            pay_date_offset_days: 0,
+            timezone: "Pacific/Guam",
+            notes: "Confirmed synthetic 2nd & 4th Wednesday schedule"
+          },
+          workweek: {
+            starts_on_weekday: 4,
+            starts_at_minutes: 0,
+            timezone: "Pacific/Guam",
+            notes: "Confirmed Thursday workweek"
+          }
+        }
+      }, as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      settings = response.parsed_body.fetch("pay_schedule_settings")
+      expect(settings.fetch("pay_schedule")).to include(
+        "period_rule" => "semimonthly_nth_weekdays",
+        "semimonthly_weekday" => 3,
+        "semimonthly_first_ordinal" => 2,
+        "semimonthly_second_ordinal" => 4,
+        "pay_date_offset_days" => 0
+      )
+      expect(settings.fetch("payday_rule")).to include("rule" => "next_business_day")
+      expect(settings.fetch("operating_profile_lock_version")).to eq(1)
+      # Today is 5th Wednesday Apr 29 -> suggested_period jumps into the 21-day Apr 23..May 13 period
+      expect(settings.fetch("suggested_period")).to eq(
+        "start_date" => "2026-04-23",
+        "end_date" => "2026-05-13",
+        "pay_date" => "2026-05-13"
+      )
+      expect(settings.fetch("open_calculated_history_runs")).to eq([
+        { "id" => open_calc.id, "start_date" => "2026-03-26", "end_date" => "2026-04-08", "pay_date" => "2026-04-08" }
+      ])
+
+      # Payday calendar returns 24 dates for 2026
+      get "/api/v1/admin/pay_schedule_settings/payday_calendar", params: { year: 2026 }
+      expect(response).to have_http_status(:ok), response.body
+      calendar = response.parsed_body.fetch("payday_calendar")
+      expect(calendar.fetch("count")).to eq(24)
+      expect(calendar.fetch("flags")).to eq([])
+
+      # Payday proposal for Veterans Day (Wed Nov 11, 2026) auto-shifts to Thu Nov 12 under next_business_day
+      get "/api/v1/admin/pay_schedule_settings/payday_proposal",
+        params: { start_date: "2026-10-29", end_date: "2026-11-11" }
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("payday_decision")).to include(
+        "scheduled_on" => "2026-11-11",
+        "pay_on" => "2026-11-12",
+        "status" => "shifted"
+      )
+
+      # Stale lock_version returns 409 Conflict and rolls back the schedule edit
+      put "/api/v1/admin/pay_schedule_settings", params: {
+        pay_schedule_settings: {
+          effective_on: "2026-04-23",
+          payday_non_business_day_rule: "keep_in_calendar_year",
+          operating_profile_lock_version: 0,
+          pay_schedule: {
+            frequency: "semimonthly",
+            period_rule: "semimonthly_nth_weekdays",
+            semimonthly_weekday: 5,
+            semimonthly_first_ordinal: 1,
+            semimonthly_second_ordinal: 3,
+            pay_date_rule: "days_after_period_end",
+            pay_date_offset_days: 0,
+            timezone: "Pacific/Guam",
+            notes: "Should fail with stale lock version"
+          },
+          workweek: {
+            starts_on_weekday: 4,
+            starts_at_minutes: 0,
+            timezone: "Pacific/Guam",
+            notes: "Should fail with stale lock version"
+          }
+        }
+      }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(company.company_pay_schedules.count).to eq(1)
+
+      # Valid later edit closes the prior schedule & profile and creates new versions
+      put "/api/v1/admin/pay_schedule_settings", params: {
+        pay_schedule_settings: {
+          effective_on: "2026-04-23",
+          payday_non_business_day_rule: "keep_in_calendar_year",
+          operating_profile_lock_version: 1,
+          pay_schedule: {
+            frequency: "semimonthly",
+            period_rule: "semimonthly_nth_weekdays",
+            semimonthly_weekday: 5,
+            semimonthly_first_ordinal: 2,
+            semimonthly_second_ordinal: -1,
+            pay_date_rule: "days_after_period_end",
+            pay_date_offset_days: 0,
+            timezone: "Pacific/Guam",
+            notes: "Updated to 2nd and last Friday"
+          },
+          workweek: {
+            starts_on_weekday: 4,
+            starts_at_minutes: 0,
+            timezone: "Pacific/Guam",
+            notes: "Updated workweek confirmation"
+          }
+        }
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(company.company_pay_schedules.order(:effective_on).first.ends_on).to eq(Date.new(2026, 4, 22))
+      expect(company.company_pay_schedules.find_by!(ends_on: nil)).to have_attributes(
+        semimonthly_weekday: 5,
+        semimonthly_first_ordinal: 2,
+        semimonthly_second_ordinal: -1
+      )
+      expect(response.parsed_body.dig("pay_schedule_settings", "payday_rule", "rule")).to eq("keep_in_calendar_year")
+      expect(response.parsed_body.dig("pay_schedule_settings", "operating_profile_lock_version")).to eq(2)
+    end
+
+    it "lets a plain accountant read show, payday_calendar, and payday_proposal but returns 403 on update" do
+      company.company_pay_schedules.create!(
+        frequency: "semimonthly",
+        period_rule: "semimonthly_nth_weekdays",
+        semimonthly_weekday: 3,
+        semimonthly_first_ordinal: 2,
+        semimonthly_second_ordinal: 4,
+        pay_date_rule: "days_after_period_end",
+        pay_date_offset_days: 0,
+        timezone: "Pacific/Guam",
+        source: "operator_confirmed",
+        confirmation_status: "confirmed",
+        confirmed_by: admin_user,
+        confirmed_at: Time.current,
+        notes: "Confirmed synthetic schedule",
+        effective_on: Date.new(2026, 1, 1)
+      )
+      accountant = create(:user, company: company, organization: company.organization, role: "accountant")
+      allow_any_instance_of(Api::V1::Admin::PayScheduleSettingsController)
+        .to receive(:current_user).and_return(accountant)
+
+      get "/api/v1/admin/pay_schedule_settings"
+      expect(response).to have_http_status(:ok)
+
+      get "/api/v1/admin/pay_schedule_settings/payday_calendar", params: { year: 2026 }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("payday_calendar", "count")).to eq(24)
+
+      get "/api/v1/admin/pay_schedule_settings/payday_proposal",
+        params: { start_date: "2026-04-23", end_date: "2026-05-13" }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("payday_decision", "pay_on")).to eq("2026-05-13")
+
+      put "/api/v1/admin/pay_schedule_settings", params: { pay_schedule_settings: { effective_on: "2026-05-01" } }, as: :json
+      expect(response).to have_http_status(:forbidden)
+    end
+  end
 end

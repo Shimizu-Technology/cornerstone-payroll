@@ -2,7 +2,9 @@
 
 class CompanyPaySchedule < ApplicationRecord
   FREQUENCIES = %w[weekly biweekly semimonthly monthly].freeze
-  PERIOD_RULES = %w[manual weekly biweekly semimonthly].freeze
+  PERIOD_RULES = %w[manual weekly biweekly semimonthly semimonthly_nth_weekdays].freeze
+  SEMIMONTHLY_FIRST_ORDINALS = PaySchedule::NthWeekdayCalendar::FIRST_ORDINALS
+  SEMIMONTHLY_SECOND_ORDINALS = PaySchedule::NthWeekdayCalendar::SECOND_ORDINALS
   PAY_DATE_RULES = %w[manual days_after_period_end semimonthly_15th_and_month_end].freeze
   SOURCES = %w[operator_confirmed production_inferred legacy_system_default].freeze
   CONFIRMATION_STATUSES = %w[confirmed needs_confirmation].freeze
@@ -26,6 +28,9 @@ class CompanyPaySchedule < ApplicationRecord
   validates :confirmed_by, :confirmed_at, presence: true, if: :confirmed?
   validates :notes, presence: true, length: { minimum: 5 }, if: :confirmed?
   validates :period_start_weekday, inclusion: { in: 0..6 }, allow_nil: true
+  validates :semimonthly_weekday, inclusion: { in: 0..6 }, allow_nil: true
+  validates :semimonthly_first_ordinal, inclusion: { in: SEMIMONTHLY_FIRST_ORDINALS }, allow_nil: true
+  validates :semimonthly_second_ordinal, inclusion: { in: SEMIMONTHLY_SECOND_ORDINALS }, allow_nil: true
   validates :pay_date_offset_days,
             numericality: { only_integer: true, greater_than_or_equal_to: 0, less_than_or_equal_to: MAX_EXCEPTION_OFFSET_DAYS },
             allow_nil: true
@@ -48,6 +53,7 @@ class CompanyPaySchedule < ApplicationRecord
   validate :aire_pay_date_offset_is_supported
   validate :new_pay_date_configuration_is_supported
   validate :fixed_semimonthly_paydays_require_semimonthly_periods
+  validate :semimonthly_nth_weekdays_configuration
   validate :firm_deadline_offsets_ordered
 
   scope :effective_on, ->(date) {
@@ -65,6 +71,10 @@ class CompanyPaySchedule < ApplicationRecord
 
   def manual_dates?
     period_rule == "manual" || pay_date_rule == "manual"
+  end
+
+  def nth_weekday_schedule?
+    period_rule == "semimonthly_nth_weekdays"
   end
 
   # The nominal payday for a period end. PaydayRule.decide_for applies the
@@ -160,5 +170,29 @@ class CompanyPaySchedule < ApplicationRecord
     return unless pay_date_rule == "days_after_period_end" && pay_date_offset_days.nil?
 
     errors.add(:pay_date_offset_days, "is required when pay date is based on the period end")
+  end
+
+  def semimonthly_nth_weekdays_configuration
+    if nth_weekday_schedule?
+      errors.add(:frequency, "must be semimonthly for a twice-a-month weekday schedule") unless frequency == "semimonthly"
+      unless pay_date_rule == "days_after_period_end"
+        errors.add(:pay_date_rule, "must be days after period end for a twice-a-month weekday schedule")
+      end
+      errors.add(:semimonthly_weekday, "is required for a twice-a-month weekday schedule") if semimonthly_weekday.nil?
+      errors.add(:semimonthly_first_ordinal, "is required for a twice-a-month weekday schedule") if semimonthly_first_ordinal.nil?
+      errors.add(:semimonthly_second_ordinal, "is required for a twice-a-month weekday schedule") if semimonthly_second_ordinal.nil?
+      if semimonthly_first_ordinal.present? && semimonthly_second_ordinal.present? &&
+          SEMIMONTHLY_FIRST_ORDINALS.include?(semimonthly_first_ordinal) &&
+          SEMIMONTHLY_SECOND_ORDINALS.include?(semimonthly_second_ordinal) &&
+          !PaySchedule::NthWeekdayCalendar.valid_ordinals?(semimonthly_first_ordinal, semimonthly_second_ordinal)
+        errors.add(:semimonthly_second_ordinal, "must be at least two weeks after the first payday of the month")
+      end
+      errors.add(:period_start_weekday, "must be blank for a twice-a-month weekday schedule") if period_start_weekday.present?
+      errors.add(:period_anchor_date, "must be blank for a twice-a-month weekday schedule") if period_anchor_date.present?
+    else
+      errors.add(:semimonthly_weekday, "is only allowed for twice-a-month weekday schedules") if semimonthly_weekday.present?
+      errors.add(:semimonthly_first_ordinal, "is only allowed for twice-a-month weekday schedules") if semimonthly_first_ordinal.present?
+      errors.add(:semimonthly_second_ordinal, "is only allowed for twice-a-month weekday schedules") if semimonthly_second_ordinal.present?
+    end
   end
 end
