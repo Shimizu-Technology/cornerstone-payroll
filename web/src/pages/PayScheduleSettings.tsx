@@ -6,9 +6,12 @@ import {
   SCHEDULE_WEEKDAYS,
   buildNthWeekdayPreviewText,
   buildNthWeekdayReadOnlySummary,
+  formatNthWeekdayExampleDate,
   isValidPaydayPair,
   isValidWeekday,
+  nextNthWeekdayPeriodStart,
   secondPaydayChoicesFor,
+  validateNthWeekdayEffectiveOn,
 } from '@/lib/nthWeekdaySchedule';
 import { companyOperatingProfilePath } from '@/lib/routes';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -26,7 +29,7 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { payScheduleSettingsApi, type PaydayRuleKey, type PayScheduleSettingsResponse } from '@/services/api';
+import { payScheduleSettingsApi, type CompanyPayScheduleSetting, type PaydayRuleKey, type PayScheduleSettingsResponse } from '@/services/api';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -37,25 +40,80 @@ const WEEKDAYS = SCHEDULE_WEEKDAYS;
 const HOLIDAY_RULE_OPTIONS: readonly { value: PaydayRuleKey; label: string; summary: string }[] = [
   {
     value: 'keep_in_calendar_year',
-    label: 'Previous business day, keeping the pay count in the calendar year',
-    summary: 'If a payday falls on a bank holiday, pay the previous business day (keeping paydays in the same calendar year).',
+    label: 'Previous business day (same year)',
+    summary: 'If a payday falls on a weekend or bank holiday, pay the previous business day, keeping paydays in the same calendar year.',
   },
   {
     value: 'previous_business_day',
     label: 'Previous business day',
-    summary: 'If a payday falls on a bank holiday, pay the previous business day.',
+    summary: 'If a payday falls on a weekend or bank holiday, pay the previous business day.',
   },
   {
     value: 'next_business_day',
-    label: 'Next business day (within 7 days of the period end)',
-    summary: 'If a payday falls on a bank holiday, pay the next business day.',
+    label: 'Next business day',
+    summary: 'If a payday falls on a weekend or bank holiday, pay the next business day (within 7 days of the period end).',
   },
   {
     value: 'no_shift',
-    label: 'Keep the scheduled date',
-    summary: 'If a payday falls on a bank holiday, keep the scheduled date.',
+    label: 'Keep the date',
+    summary: 'If a payday falls on a weekend or bank holiday, keep the scheduled date.',
   },
 ];
+
+function holidayRuleLabel(rule: PaydayRuleKey | undefined): string {
+  return HOLIDAY_RULE_OPTIONS.find((option) => option.value === rule)?.label ?? 'Keep the date';
+}
+
+const FREQUENCY_LABELS: Record<CompanyPayScheduleSetting['frequency'], string> = {
+  weekly: 'Weekly',
+  biweekly: 'Biweekly',
+  semimonthly: 'Semimonthly',
+  monthly: 'Monthly',
+};
+
+function buildReadOnlyScheduleSummary(schedule: CompanyPayScheduleSetting): string {
+  if (schedule.period_rule === 'semimonthly_nth_weekdays') {
+    return buildNthWeekdayReadOnlySummary({
+      weekday: schedule.semimonthly_weekday,
+      firstPayday: schedule.semimonthly_first_ordinal,
+      secondPayday: schedule.semimonthly_second_ordinal,
+      daysAfterPeriodEnd: schedule.pay_date_offset_days,
+    }) ?? 'Twice a month on set weekdays (24 paydays/year).';
+  }
+
+  const payTiming = schedule.pay_date_rule === 'manual'
+    ? 'manual pay dates'
+    : schedule.pay_date_rule === 'semimonthly_15th_and_month_end'
+      ? 'paid on the 15th and month end'
+      : (() => {
+          const days = schedule.pay_date_offset_days ?? 0;
+          if (days === 0) return 'paid on the last day of the period';
+          return `paid ${days} ${days === 1 ? 'day' : 'days'} after the period ends`;
+        })();
+
+  if (schedule.period_rule === 'manual') {
+    const frequency = FREQUENCY_LABELS[schedule.frequency] ?? schedule.frequency;
+    return schedule.pay_date_rule === 'manual'
+      ? `${frequency} schedule with manual pay period and pay dates.`
+      : `${frequency} schedule with manual pay period dates, ${payTiming}.`;
+  }
+  if (schedule.period_rule === 'weekly' || schedule.period_rule === 'biweekly') {
+    const label = schedule.period_rule === 'weekly' ? 'Weekly' : 'Biweekly';
+    const day = isValidWeekday(schedule.period_start_weekday) ? WEEKDAYS[schedule.period_start_weekday] : null;
+    return day ? `${label}: periods start on ${day}, ${payTiming}.` : `${label}, ${payTiming}.`;
+  }
+  return `Twice a month: 1st–15th and 16th–month end, ${payTiming}.`;
+}
+
+function adjustTimeTrackingCutoff(
+  daysAfterPeriodEnd: number,
+  rule: FormState['time_tracking_cutoff_rule'],
+  currentCutoff: number,
+): number {
+  if (rule !== 'before_pay_date') return currentCutoff;
+  if (daysAfterPeriodEnd === 0) return currentCutoff > 0 ? 0 : currentCutoff;
+  return currentCutoff >= daysAfterPeriodEnd ? Math.max(1, daysAfterPeriodEnd - 1) : currentCutoff;
+}
 
 function AppLink({ to, className, children }: { to: string; className: string; children: ReactNode }) {
   return useInRouterContext()
@@ -99,12 +157,11 @@ function timeToMinutes(value: string) {
 }
 
 function nextEffectiveDate(current: string) {
-  const today = new Date();
-  const localToday = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  if (!current || current < localToday) return localToday;
-  const next = new Date(`${current}T12:00:00`);
-  next.setDate(next.getDate() + 1);
-  return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}-${String(next.getDate()).padStart(2, '0')}`;
+  const today = guamBusinessDate();
+  if (!current || current < today) return today;
+  const next = new Date(`${current}T12:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  return next.toISOString().slice(0, 10);
 }
 
 function buildForm(data: PayScheduleSettingsResponse): FormState {
@@ -113,17 +170,28 @@ function buildForm(data: PayScheduleSettingsResponse): FormState {
     ? schedule.semimonthly_first_ordinal : 2;
   const secondChoice = isValidPaydayPair(firstChoice, schedule.semimonthly_second_ordinal)
     ? schedule.semimonthly_second_ordinal! : secondPaydayChoicesFor(firstChoice)[0].value;
+  const weekday = isValidWeekday(schedule.semimonthly_weekday) ? schedule.semimonthly_weekday : 3;
+  const daysAfter = schedule.pay_date_offset_days ?? 0;
+  const baseEffective = nextEffectiveDate([schedule.effective_on, workweek.effective_on].filter(Boolean).sort().at(-1) || '');
+  const effectiveOn = schedule.period_rule === 'semimonthly_nth_weekdays'
+    ? (nextNthWeekdayPeriodStart({
+        weekday,
+        firstPayday: firstChoice,
+        secondPayday: secondChoice,
+        daysAfterPeriodEnd: daysAfter,
+      }, baseEffective) ?? baseEffective)
+    : baseEffective;
   return {
-    effective_on: nextEffectiveDate([schedule.effective_on, workweek.effective_on].sort().at(-1) || ''),
+    effective_on: effectiveOn,
     frequency: schedule.frequency,
     period_rule: schedule.period_rule,
     period_start_weekday: schedule.period_start_weekday ?? 0,
     period_anchor_date: schedule.period_anchor_date || '',
-    semimonthly_weekday: isValidWeekday(schedule.semimonthly_weekday) ? schedule.semimonthly_weekday : 3,
+    semimonthly_weekday: weekday,
     semimonthly_first_ordinal: firstChoice,
     semimonthly_second_ordinal: secondChoice,
     pay_date_rule: schedule.pay_date_rule,
-    pay_date_offset_days: schedule.pay_date_offset_days ?? 0,
+    pay_date_offset_days: daysAfter,
     payday_non_business_day_rule: paydayRule?.rule ?? 'keep_in_calendar_year',
     payday_exception_reason: '',
     payday_exception_ends_on: '',
@@ -146,6 +214,7 @@ export function PayScheduleSettings() {
   const [scopeCompanyId] = useState(activeCompanyId);
   const hasConfigurationAccess = useSelectedCompanyCapability('manage_client_configuration', scopeCompanyId);
   const canConfigure = companyReady && hasConfigurationAccess && canWriteCompany(activeCompany, 'manage_client_configuration');
+  const isReadOnlySummaryOnly = companyReady && !hasConfigurationAccess;
   const readOnlyReason = !companyReady
     ? 'Access to the selected company is still being checked. You can review the schedule; your entries are preserved.'
     : !hasConfigurationAccess
@@ -155,8 +224,10 @@ export function PayScheduleSettings() {
   const [form, setForm] = useState<FormState | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [reloadingConflict, setReloadingConflict] = useState(false);
   const [holidayRuleTouched, setHolidayRuleTouched] = useState(false);
   const [errorConflict, setErrorConflict] = useState(false);
+  const [conflictReloadSummary, setConflictReloadSummary] = useState<string | null>(null);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -165,6 +236,7 @@ export function PayScheduleSettings() {
       setLoading(true);
       setError(null);
       setErrorConflict(false);
+      setConflictReloadSummary(null);
       setHolidayRuleTouched(false);
       const data = await payScheduleSettingsApi.get();
       setResponse(data);
@@ -175,6 +247,42 @@ export function PayScheduleSettings() {
       setLoading(false);
     }
   }, [setError]);
+
+  const reloadLatestAfterConflict = useCallback(async () => {
+    if (reloadingConflict) return;
+    try {
+      setReloadingConflict(true);
+      const latest = await payScheduleSettingsApi.get();
+      const prev = response?.pay_schedule_settings;
+      const next = latest.pay_schedule_settings;
+      const changes: string[] = [];
+      if (next.payday_rule?.rule && next.payday_rule.rule !== prev?.payday_rule?.rule) {
+        changes.push(`Holiday rule is now ${holidayRuleLabel(next.payday_rule.rule)}.`);
+      }
+      if (
+        prev
+        && (next.pay_schedule.effective_on !== prev.pay_schedule.effective_on
+          || next.pay_schedule.period_rule !== prev.pay_schedule.period_rule)
+      ) {
+        changes.push(`Saved schedule is now effective ${formatDate(next.pay_schedule.effective_on)}.`);
+      }
+      if (prev && next.workweek.starts_on_weekday !== prev.workweek.starts_on_weekday) {
+        changes.push(`Overtime workweek now starts on ${WEEKDAYS[next.workweek.starts_on_weekday]}.`);
+      }
+      setResponse(latest);
+      setErrorConflict(false);
+      setError(null);
+      setConflictReloadSummary(
+        changes.length > 0
+          ? `Latest settings loaded. ${changes.join(' ')} Your draft changes were kept — review and save again.`
+          : 'Latest settings loaded. Your draft changes were kept — review and save again.',
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to reload latest pay schedule settings');
+    } finally {
+      setReloadingConflict(false);
+    }
+  }, [reloadingConflict, response, setError]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -195,9 +303,16 @@ export function PayScheduleSettings() {
 
   const openHistoryBeforeEffective = useMemo(() => {
     const runs = current?.open_calculated_history_runs ?? [];
-    if (!form?.effective_on || runs.length === 0) return [];
-    return runs.filter((run) => run.end_date < form.effective_on || run.pay_date < form.effective_on);
-  }, [current?.open_calculated_history_runs, form?.effective_on]);
+    if (runs.length === 0) return [];
+    if (isReadOnlySummaryOnly) return runs;
+    if (!form?.effective_on) return [];
+    return runs.filter((run) => run.start_date < form.effective_on);
+  }, [current?.open_calculated_history_runs, form?.effective_on, isReadOnlySummaryOnly]);
+  const latestEffectiveOn = useMemo(
+    () => [current?.pay_schedule.effective_on, current?.workweek.effective_on].filter(Boolean).sort().at(-1) || null,
+    [current?.pay_schedule.effective_on, current?.workweek.effective_on],
+  );
+  const savedWasNthWeekday = current?.pay_schedule.period_rule === 'semimonthly_nth_weekdays';
   const isNthWeekday = form?.period_rule === 'semimonthly_nth_weekdays';
   const secondPaydayOptions = useMemo(
     () => secondPaydayChoicesFor(form?.semimonthly_first_ordinal ?? 2),
@@ -218,15 +333,21 @@ export function PayScheduleSettings() {
       daysAfterPeriodEnd: daysAfter,
     }, previewReferenceDate);
   }, [form, previewReferenceDate]);
-  const readOnlyNthWeekdaySummary = useMemo(() => {
-    if (!current || current.pay_schedule.period_rule !== 'semimonthly_nth_weekdays') return null;
-    return buildNthWeekdayReadOnlySummary({
-      weekday: current.pay_schedule.semimonthly_weekday,
-      firstPayday: current.pay_schedule.semimonthly_first_ordinal,
-      secondPayday: current.pay_schedule.semimonthly_second_ordinal,
-      daysAfterPeriodEnd: current.pay_schedule.pay_date_offset_days,
-    });
-  }, [current]);
+  const nthWeekdayEffectiveValidation = useMemo(() => {
+    if (!form || form.period_rule !== 'semimonthly_nth_weekdays' || form.pay_date_rule !== 'days_after_period_end') {
+      return null;
+    }
+    return validateNthWeekdayEffectiveOn({
+      weekday: form.semimonthly_weekday,
+      firstPayday: form.semimonthly_first_ordinal,
+      secondPayday: form.semimonthly_second_ordinal,
+      daysAfterPeriodEnd: form.pay_date_offset_days,
+    }, form.effective_on, latestEffectiveOn);
+  }, [form, latestEffectiveOn]);
+  const readOnlyScheduleSummary = useMemo(
+    () => (current ? buildReadOnlyScheduleSummary(current.pay_schedule) : null),
+    [current],
+  );
   const selectedHolidayOption = useMemo(
     () => HOLIDAY_RULE_OPTIONS.find((option) => option.value === form?.payday_non_business_day_rule) ?? HOLIDAY_RULE_OPTIONS[0],
     [form?.payday_non_business_day_rule],
@@ -243,6 +364,7 @@ export function PayScheduleSettings() {
     if (response) setForm(buildForm(response));
     setHolidayRuleTouched(false);
     setErrorConflict(false);
+    setConflictReloadSummary(null);
     setError(null);
     setSuccess(null);
   };
@@ -256,6 +378,7 @@ export function PayScheduleSettings() {
     try {
       setSaving(true);
       setError(null);
+      setConflictReloadSummary(null);
       setSuccess(null);
       const data = await payScheduleSettingsApi.update({
         effective_on: form.effective_on,
@@ -319,6 +442,10 @@ export function PayScheduleSettings() {
         setError('Twice a month on set weekdays requires Days after period ends.');
         return;
       }
+      if (nthWeekdayEffectiveValidation && !nthWeekdayEffectiveValidation.valid && nthWeekdayEffectiveValidation.message) {
+        setError(nthWeekdayEffectiveValidation.message);
+        return;
+      }
     }
     if (form.pay_date_rule === 'semimonthly_15th_and_month_end') {
       setError('Choose a different pay-date rule for the new schedule. The current legacy schedule can continue until the change takes effect.');
@@ -360,14 +487,12 @@ export function PayScheduleSettings() {
       setSaving(true);
       setError(null);
       setErrorConflict(false);
+      setConflictReloadSummary(null);
       setSuccess(null);
       const isSetWeekdays = form.period_rule === 'semimonthly_nth_weekdays';
-      const includeHolidayRule = form.pay_date_rule !== 'manual' && (
-        current?.payday_rule != null
-        || current?.operating_profile_lock_version != null
-        || holidayRuleTouched
-        || isSetWeekdays
-      );
+      const baselineHolidayRule = current?.payday_rule?.rule ?? 'keep_in_calendar_year';
+      const includeHolidayRule = form.pay_date_rule !== 'manual'
+        && form.payday_non_business_day_rule !== baselineHolidayRule;
       const data = await payScheduleSettingsApi.update({
         effective_on: form.effective_on,
         ...(includeHolidayRule ? {
@@ -433,6 +558,74 @@ export function PayScheduleSettings() {
     return <div className="p-8 text-center text-neutral-500">Loading pay schedule settings…</div>;
   }
 
+  const historyNotice = openHistoryBeforeEffective.length > 0 && (
+    <div role="status" aria-label="Prior-provider history notice" className="flex items-start gap-3 rounded-xl border border-warning-300 bg-warning-50 px-4 py-3 text-sm leading-6 text-warning-950">
+      <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-warning-700" aria-hidden="true" />
+      <div className="min-w-0 space-y-1">
+        <p className="break-words font-medium">Older history entries are still open. Record them as prior-provider history before the first live payroll.</p>
+        {activeCompanyId != null && (
+          <AppLink
+            to={`/companies/${activeCompanyId}/prior-provider-history`}
+            className="inline-flex min-h-11 items-center font-semibold text-warning-950 underline underline-offset-4 hover:text-warning-800"
+          >
+            Open Prior-provider history
+          </AppLink>
+        )}
+      </div>
+    </div>
+  );
+
+  const paydayCalendar = activeCompanyId != null && current.pay_schedule.id != null && current.pay_schedule.pay_date_rule !== 'manual' && (
+    // Remounts (and refetches) when a save changes the schedule or rule.
+    <PaydayCalendarCard
+      key={`${current.pay_schedule.id}-${current.pay_schedule.effective_on}-${current.payday_rule?.rule}-${current.payday_rule?.calendar}`}
+      companyId={activeCompanyId}
+      rule={current.payday_rule}
+    />
+  );
+
+  if (isReadOnlySummaryOnly) {
+    return (
+      <div className="min-w-0">
+        <Header title="Pay Schedule & Workweek" description="Set when payroll runs separately from the employer’s legal overtime workweek" />
+        <div className="space-y-6 p-4 sm:p-6 lg:p-8">
+          {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
+
+          <Card aria-label="Current pay schedule summary" className="border-primary-100 bg-primary-50/30">
+            <CardContent className="space-y-3 py-5 text-sm leading-6 text-neutral-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-semibold text-neutral-950">{readOnlyScheduleSummary}</p>
+                <div className="flex flex-wrap gap-2">
+                  <Badge variant={needsConfirmation ? 'warning' : 'success'}>{needsConfirmation ? 'Needs confirmation' : 'Confirmed'}</Badge>
+                  <Badge variant="default">{sourceLabel}</Badge>
+                </div>
+              </div>
+              {current.pay_schedule.pay_date_rule !== 'manual' && savedHolidayOption && (
+                <p>{savedHolidayOption.summary}</p>
+              )}
+              <p>
+                Overtime workweek starts on {WEEKDAYS[current.workweek.starts_on_weekday]}.
+                {current.pay_schedule.effective_on && ` Effective ${formatDate(current.pay_schedule.effective_on)}.`}
+              </p>
+              <p id="pay-schedule-read-only" role="status" className="border-t border-primary-100 pt-3 text-neutral-600">
+                <strong>Read-only schedule.</strong> {readOnlyReason}
+              </p>
+            </CardContent>
+          </Card>
+
+          {savedExceptions.map(schedule => schedule && <div key={schedule.effective_on} className="rounded-xl border border-warning-300 bg-warning-50 px-4 py-3 text-sm text-warning-950">
+            <p className="font-semibold">Exception: more than 7 days</p>
+            <p className="mt-1 break-words">{schedule.payday_exception_reason}</p>
+            <p className="mt-1">Effective {formatDate(schedule.effective_on)}{schedule.payday_exception_ends_on && ` · Applies to periods ending through ${formatDate(schedule.payday_exception_ends_on)}`}</p>
+          </div>)}
+
+          {historyNotice}
+          {paydayCalendar}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-w-0">
       <Header title="Pay Schedule & Workweek" description="Set when payroll runs separately from the employer’s legal overtime workweek" />
@@ -442,12 +635,24 @@ export function PayScheduleSettings() {
             <div>
               <p>{error}</p>
               {errorConflict && (
-                <Button type="button" variant="outline" size="sm" className="mt-2 min-h-11" onClick={() => void load()}>
-                  Reload latest settings
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-2 min-h-11"
+                  disabled={reloadingConflict}
+                  onClick={() => void reloadLatestAfterConflict()}
+                >
+                  {reloadingConflict ? 'Reloading…' : 'Reload latest settings'}
                 </Button>
               )}
             </div>
           </ActionFeedback>
+        )}
+        {conflictReloadSummary && (
+          <div role="status" className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm leading-6 text-blue-950">
+            {conflictReloadSummary}
+          </div>
         )}
         {success && <ActionFeedback tone="success" message={success} />}
 
@@ -475,35 +680,7 @@ export function PayScheduleSettings() {
 
         {!canConfigure && <p id="pay-schedule-read-only" role="status" className="rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm leading-6 text-neutral-700"><strong>Read-only schedule.</strong> {readOnlyReason}</p>}
 
-        {!canConfigure && readOnlyNthWeekdaySummary && (
-          <Card aria-label="Current pay schedule summary" className="border-primary-100 bg-primary-50/30">
-            <CardContent className="space-y-2 py-5 text-sm leading-6 text-neutral-800">
-              <p className="font-semibold text-neutral-950">{readOnlyNthWeekdaySummary}</p>
-              {savedHolidayOption && <p>{savedHolidayOption.summary}</p>}
-              <p>
-                Overtime workweek starts on {WEEKDAYS[current.workweek.starts_on_weekday]}.
-                {current.pay_schedule.effective_on && ` Effective ${formatDate(current.pay_schedule.effective_on)}.`}
-              </p>
-            </CardContent>
-          </Card>
-        )}
-
-        {openHistoryBeforeEffective.length > 0 && (
-          <div role="status" aria-label="Prior-provider history notice" className="flex items-start gap-3 rounded-xl border border-warning-300 bg-warning-50 px-4 py-3 text-sm leading-6 text-warning-950">
-            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-warning-700" aria-hidden="true" />
-            <div className="min-w-0 space-y-1">
-              <p className="break-words font-medium">Older history entries are still open. Record them as prior-provider history before the first live payroll.</p>
-              {activeCompanyId != null && (
-                <AppLink
-                  to={`/companies/${activeCompanyId}/prior-provider-history`}
-                  className="inline-flex min-h-11 items-center font-semibold text-warning-950 underline underline-offset-4 hover:text-warning-800"
-                >
-                  Open Prior-provider history
-                </AppLink>
-              )}
-            </div>
-          </div>
-        )}
+        {historyNotice}
 
         <div className="max-w-sm space-y-2">
           <Label htmlFor="effective-on">Effective date</Label>
@@ -512,10 +689,30 @@ export function PayScheduleSettings() {
             type="date"
             className="min-h-11"
             disabled={saving || !canConfigure}
-            aria-describedby={isNthWeekday ? 'effective-on-help' : undefined}
+            aria-invalid={Boolean(isNthWeekday && nthWeekdayEffectiveValidation && !nthWeekdayEffectiveValidation.valid)}
+            aria-describedby={isNthWeekday
+              ? (nthWeekdayEffectiveValidation && !nthWeekdayEffectiveValidation.valid ? 'effective-on-error effective-on-help' : 'effective-on-help')
+              : undefined}
             value={form.effective_on}
             onChange={(event) => setForm({ ...form, effective_on: event.target.value })}
           />
+          {isNthWeekday && nthWeekdayEffectiveValidation && !nthWeekdayEffectiveValidation.valid && nthWeekdayEffectiveValidation.message && (
+            <div id="effective-on-error" role="alert" className="space-y-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs leading-5 text-red-900">
+              <p>{nthWeekdayEffectiveValidation.message}</p>
+              {nthWeekdayEffectiveValidation.suggestedDate && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 bg-white"
+                  disabled={saving || !canConfigure}
+                  onClick={() => setForm({ ...form, effective_on: nthWeekdayEffectiveValidation.suggestedDate! })}
+                >
+                  Use {formatNthWeekdayExampleDate(nthWeekdayEffectiveValidation.suggestedDate)}
+                </Button>
+              )}
+            </div>
+          )}
           {isNthWeekday && (
             <p id="effective-on-help" className="text-xs leading-5 text-neutral-600">
               Use the first day of the pay period where this schedule starts (for example, the day after the last prior payday).
@@ -552,7 +749,7 @@ export function PayScheduleSettings() {
                 )}
               </div>
               <div className="min-w-0 space-y-2">
-                <Label htmlFor="period-rule">Period boundary rule</Label>
+                <Label htmlFor="period-rule">How pay periods are set</Label>
                 <Select
                   id="period-rule"
                   className="min-h-11 w-full max-w-full"
@@ -563,23 +760,34 @@ export function PayScheduleSettings() {
                       const nextDays = form.period_rule === 'semimonthly_nth_weekdays'
                         ? form.pay_date_offset_days
                         : (aireConnected ? minimumOffset : 0);
+                      const nextWeekday = isValidWeekday(form.semimonthly_weekday) ? form.semimonthly_weekday : 3;
                       const nextFirst = form.semimonthly_first_ordinal === 1 || form.semimonthly_first_ordinal === 2
                         ? form.semimonthly_first_ordinal : 2;
                       const nextSecond = isValidPaydayPair(nextFirst, form.semimonthly_second_ordinal)
                         ? form.semimonthly_second_ordinal : secondPaydayChoicesFor(nextFirst)[0].value;
-                      const nextHolidayRule = nextDays === 0 && !holidayRuleTouched
+                      const nextHolidayRule = !savedWasNthWeekday && nextDays === 0 && !holidayRuleTouched
                         ? 'next_business_day'
                         : form.payday_non_business_day_rule;
+                      const nextCutoff = adjustTimeTrackingCutoff(nextDays, form.time_tracking_cutoff_rule, form.time_tracking_cutoff_days);
+                      const baseEffective = nextEffectiveDate(latestEffectiveOn ?? '');
+                      const nextEffective = nextNthWeekdayPeriodStart({
+                        weekday: nextWeekday,
+                        firstPayday: nextFirst,
+                        secondPayday: nextSecond,
+                        daysAfterPeriodEnd: nextDays,
+                      }, baseEffective) ?? form.effective_on;
                       setForm({
                         ...form,
+                        effective_on: nextEffective,
                         frequency: 'semimonthly',
                         period_rule: nextRule,
                         period_anchor_date: '',
-                        semimonthly_weekday: isValidWeekday(form.semimonthly_weekday) ? form.semimonthly_weekday : 3,
+                        semimonthly_weekday: nextWeekday,
                         semimonthly_first_ordinal: nextFirst,
                         semimonthly_second_ordinal: nextSecond,
                         pay_date_rule: 'days_after_period_end',
                         pay_date_offset_days: nextDays,
+                        time_tracking_cutoff_days: nextCutoff,
                         payday_non_business_day_rule: nextHolidayRule,
                       });
                     } else {
@@ -624,7 +832,7 @@ export function PayScheduleSettings() {
                     </Select>
                     {(form.semimonthly_weekday === 0 || form.semimonthly_weekday === 6) && (
                       <p id="semimonthly-weekend-note" className="text-xs leading-5 text-warning-800">
-                        Weekend paydays move under this client’s holiday rule unless “Keep the scheduled date” is selected.
+                        Weekend paydays move under this client’s holiday rule unless “Keep the date” is selected.
                       </p>
                     )}
                   </div>
@@ -673,6 +881,7 @@ export function PayScheduleSettings() {
                   id="pay-date-rule"
                   className="min-h-11 w-full max-w-full"
                   disabled={isNthWeekday}
+                  aria-describedby={isNthWeekday ? 'pay-date-rule-nth-help' : undefined}
                   value={form.pay_date_rule}
                   onChange={(event) => {
                     const payDateRule = event.target.value as FormState['pay_date_rule'];
@@ -686,6 +895,11 @@ export function PayScheduleSettings() {
                   <option value="days_after_period_end">Days after period ends</option>
                   {current?.pay_schedule.pay_date_rule === 'semimonthly_15th_and_month_end' && <option value="semimonthly_15th_and_month_end" disabled>15th and month end (current legacy rule)</option>}
                 </Select>
+                {isNthWeekday && (
+                  <p id="pay-date-rule-nth-help" className="text-xs leading-5 text-neutral-600">
+                    Twice a month on set weekdays always uses Days after period ends.
+                  </p>
+                )}
               </div>
               {form.pay_date_rule === 'days_after_period_end' && (
                 <div className="min-w-0 space-y-2">
@@ -700,9 +914,10 @@ export function PayScheduleSettings() {
                     onValueChange={(days) => {
                       if (days == null) return;
                       const validOffset = Number.isInteger(days) && days >= minimumOffset && days <= maximumOffset;
-                      const cutoff = validOffset && form.time_tracking_cutoff_rule === 'before_pay_date' && form.time_tracking_cutoff_days >= days
-                        ? Math.max(1, days - 1) : form.time_tracking_cutoff_days;
-                      const nextHolidayRule = form.period_rule === 'semimonthly_nth_weekdays' && days === 0 && !holidayRuleTouched
+                      const cutoff = validOffset
+                        ? adjustTimeTrackingCutoff(days, form.time_tracking_cutoff_rule, form.time_tracking_cutoff_days)
+                        : form.time_tracking_cutoff_days;
+                      const nextHolidayRule = !savedWasNthWeekday && form.period_rule === 'semimonthly_nth_weekdays' && days === 0 && !holidayRuleTouched
                         ? 'next_business_day'
                         : form.payday_non_business_day_rule;
                       setForm({
@@ -723,7 +938,7 @@ export function PayScheduleSettings() {
               {form.pay_date_rule === 'days_after_period_end' && form.pay_date_offset_days === 0 && (
                 <div className="min-w-0 rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 text-xs leading-5 text-neutral-700 sm:col-span-2">
                   <p className="break-words">
-                    Connected time-tracking calendar sync requires payday to be at least 1 day after the period ends. If a calendar-capable time-tracking source is turned on while payday is on the last day of the period, Cornerstone will refuse to publish the calendar (“The scheduled payday must follow the work period”) rather than failing silently.
+                    Because payday is the last day of the period, connected time-tracking calendar sync can't be used with this schedule. Set at least 1 day after the period ends if you need it.
                   </p>
                 </div>
               )}
@@ -835,11 +1050,7 @@ export function PayScheduleSettings() {
           </Card>}
         </fieldset>
 
-        {activeCompanyId != null && current.pay_schedule.id != null && current.pay_schedule.pay_date_rule !== 'manual' && (
-          // Remounts (and refetches) when a save changes the schedule or rule.
-          <PaydayCalendarCard key={`${current.pay_schedule.id}-${current.pay_schedule.effective_on}-${current.payday_rule?.rule}-${current.payday_rule?.calendar}`}
-            companyId={activeCompanyId} rule={current.payday_rule} />
-        )}
+        {paydayCalendar}
 
         <Card className="border-primary-100 bg-primary-50/30">
           <CardContent className="flex items-start gap-3 py-5"><History className="mt-0.5 h-5 w-5 shrink-0 text-primary-700" /><div><p className="font-semibold text-neutral-950">Saving creates a new effective-dated record</p><p className="mt-1 text-sm leading-6 text-neutral-600">Prior settings and completed payroll remain intact. This confirmation does not recalculate payroll, change historical dates, or add employee hours.</p></div></CardContent>

@@ -145,6 +145,67 @@ export function periodContainingDate(config: NthWeekdayConfig, referenceIso: str
   return null;
 }
 
+const SHORT_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+/** Format YYYY-MM-DD as "Thu Dec 24, 2026", matching Ruby's strftime("%a %b %-d, %Y"). */
+export function formatNthWeekdayExampleDate(isoDate: string): string {
+  const date = parseDay(isoDate);
+  if (!date) return isoDate;
+  return `${SHORT_WEEKDAYS[date.getUTCDay()]} ${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}, ${date.getUTCFullYear()}`;
+}
+
+/**
+ * Earliest nth-weekday pay-period start date on or after `minDateIso` (YYYY-MM-DD),
+ * computed with `periodContainingDate`.
+ */
+export function nextNthWeekdayPeriodStart(config: NthWeekdayConfig, minDateIso: string): string | null {
+  const period = periodContainingDate(config, minDateIso);
+  if (!period) return null;
+  if (period.startDate === minDateIso) return minDateIso;
+  const endDate = parseDay(period.endDate);
+  if (!endDate) return null;
+  return toIsoUtc(addDaysUtc(endDate, 1));
+}
+
+export interface NthWeekdayEffectiveValidation {
+  valid: boolean;
+  message: string | null;
+  suggestedDate: string | null;
+  exampleDates: string[];
+}
+
+/**
+ * Validate that `effectiveOnIso` starts on the first day of an nth-weekday pay period,
+ * matching CompanyPayScheduleChangeService#validate_nth_weekday_effective_on! verbatim.
+ */
+export function validateNthWeekdayEffectiveOn(
+  config: NthWeekdayConfig,
+  effectiveOnIso: string,
+  latestEffectiveOn?: string | null,
+): NthWeekdayEffectiveValidation {
+  if (!effectiveOnIso) {
+    return { valid: true, message: null, suggestedDate: null, exampleDates: [] };
+  }
+  const period = periodContainingDate(config, effectiveOnIso);
+  if (!period || period.startDate === effectiveOnIso) {
+    return { valid: true, message: null, suggestedDate: null, exampleDates: [] };
+  }
+
+  const endDate = parseDay(period.endDate);
+  const nextStart = endDate ? toIsoUtc(addDaysUtc(endDate, 1)) : null;
+  const candidates = [period.startDate, nextStart].filter((date): date is string => Boolean(date));
+  const nearest = candidates.filter((date) => !latestEffectiveOn || date > latestEffectiveOn);
+  const examples = nearest.map(formatNthWeekdayExampleDate).join(' or ');
+  const suffix = examples ? ` (for example ${examples})` : '';
+  return {
+    valid: false,
+    message: `Start this schedule on the first day of a pay period${suffix}.`,
+    suggestedDate: nearest.length > 0 ? nearest[nearest.length - 1] : null,
+    exampleDates: nearest,
+  };
+}
+
 /** Return the current (or next) two scheduled pay periods starting on or after `referenceIso`. */
 export function nextTwoPaydayPeriods(config: NthWeekdayConfig, referenceIso: string): PreviewPaydayPeriod[] {
   const ref = parseDay(referenceIso);

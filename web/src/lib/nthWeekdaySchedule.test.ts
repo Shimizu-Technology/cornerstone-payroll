@@ -4,10 +4,13 @@ import {
   buildNthWeekdayReadOnlySummary,
   describeNthWeekdayRule,
   describeNthWeekdayShort,
+  formatNthWeekdayExampleDate,
   isValidPaydayPair,
+  nextNthWeekdayPeriodStart,
   nextTwoPaydayPeriods,
   periodContainingDate,
   secondPaydayChoicesFor,
+  validateNthWeekdayEffectiveOn,
 } from './nthWeekdaySchedule';
 
 describe('nthWeekdaySchedule', () => {
@@ -78,5 +81,41 @@ describe('nthWeekdaySchedule', () => {
     for (const copy of [preview!, readOnlyZero!, readOnlyLag!]) {
       expect(copy).not.toMatch(/\b(ordinal|cadence|anchor|offset)\b/i);
     }
+  });
+
+  it('computes the next on-grid period start and matches server off-grid effective_on validation verbatim', () => {
+    const config = { weekday: 3, firstPayday: 2, secondPayday: 4, daysAfterPeriodEnd: 0 };
+
+    expect(formatNthWeekdayExampleDate('2026-12-24')).toBe('Thu Dec 24, 2026');
+    // Dec 9 is the last day of Nov 26 – Dec 9, so next start on or after Dec 9 is Dec 10.
+    expect(nextNthWeekdayPeriodStart(config, '2026-12-09')).toBe('2026-12-10');
+    // Dec 10 is already a period start.
+    expect(nextNthWeekdayPeriodStart(config, '2026-12-10')).toBe('2026-12-10');
+    // Dec 11 falls inside Dec 10 – Dec 23, so next start is Dec 24.
+    expect(nextNthWeekdayPeriodStart(config, '2026-12-11')).toBe('2026-12-24');
+
+    // On-grid passes
+    expect(validateNthWeekdayEffectiveOn(config, '2026-12-10', '2026-01-01')).toEqual({
+      valid: true,
+      message: null,
+      suggestedDate: null,
+      exampleDates: [],
+    });
+
+    // Off-grid with earlier current schedule names both period start and next start
+    expect(validateNthWeekdayEffectiveOn(config, '2026-12-15', '2026-01-01')).toEqual({
+      valid: false,
+      message: 'Start this schedule on the first day of a pay period (for example Thu Dec 10, 2026 or Thu Dec 24, 2026).',
+      suggestedDate: '2026-12-24',
+      exampleDates: ['2026-12-10', '2026-12-24'],
+    });
+
+    // Off-grid when current schedule already starts Dec 10 names only Thu Dec 24, 2026
+    expect(validateNthWeekdayEffectiveOn(config, '2026-12-15', '2026-12-10')).toEqual({
+      valid: false,
+      message: 'Start this schedule on the first day of a pay period (for example Thu Dec 24, 2026).',
+      suggestedDate: '2026-12-24',
+      exampleDates: ['2026-12-24'],
+    });
   });
 });

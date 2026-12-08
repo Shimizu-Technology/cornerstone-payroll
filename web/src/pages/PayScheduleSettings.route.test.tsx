@@ -1,0 +1,153 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { cleanup, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CapabilityRoute } from '@/components/routing/CapabilityRoute';
+import type { CompanyListItem, PayScheduleSettingsResponse } from '@/services/api';
+import { PayScheduleSettings } from './PayScheduleSettings';
+
+const mocks = vi.hoisted(() => ({
+  capabilities: ['payroll_operations'] as string[],
+  clientCapabilities: [] as string[],
+  get: vi.fn<() => Promise<PayScheduleSettingsResponse>>(),
+  paydayCalendar: vi.fn((): Promise<unknown> => Promise.resolve({ payday_calendar: null, reason: 'No automatic pay schedule is set up.' })),
+}));
+
+const activeCompany: CompanyListItem = {
+  id: 7,
+  organization_id: 1,
+  name: 'Pacific Dental Clinic',
+  active: true,
+  active_employees: 14,
+  total_employees: 14,
+  pay_frequency: 'semimonthly',
+  historical_payroll_enabled: false,
+  payroll_environment: 'live',
+  test_workspace: false,
+};
+
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({
+    isLoading: false,
+    isSuperAdmin: false,
+    user: { id: 4, role: 'accountant', company_capabilities: { '7': mocks.clientCapabilities } },
+    hasCapability: (capability: string) => mocks.capabilities.includes(capability),
+  }),
+}));
+
+vi.mock('@/contexts/CompanyContext', () => ({
+  useCompany: () => ({
+    activeCompany: { ...activeCompany, client_capabilities: mocks.clientCapabilities },
+    activeCompanyId: 7,
+    loading: false,
+  }),
+}));
+
+vi.mock('@/services/api', () => ({
+  payScheduleSettingsApi: {
+    get: mocks.get,
+    update: vi.fn(),
+    paydayCalendar: mocks.paydayCalendar,
+  },
+}));
+
+const nthWeekdayResponse: PayScheduleSettingsResponse = {
+  pay_schedule_settings: {
+    pay_schedule: {
+      id: 21,
+      effective_on: '2026-12-10',
+      frequency: 'semimonthly',
+      period_rule: 'semimonthly_nth_weekdays',
+      period_start_weekday: null,
+      period_anchor_date: null,
+      semimonthly_weekday: 3,
+      semimonthly_first_ordinal: 2,
+      semimonthly_second_ordinal: 4,
+      pay_date_rule: 'days_after_period_end',
+      pay_date_offset_days: 0,
+      payroll_cutoff_days_before: 7,
+      time_tracking_cutoff_rule: 'before_pay_date',
+      time_tracking_cutoff_days: 0,
+      payroll_cutoff_at_minutes: 1020,
+      timezone: 'Pacific/Guam',
+      source: 'operator_confirmed',
+      confirmation_status: 'confirmed',
+      notes: 'Confirmed by client office manager',
+    },
+    workweek: {
+      id: 22,
+      effective_on: '2026-12-10',
+      starts_on_weekday: 4,
+      starts_at_minutes: 0,
+      timezone: 'Pacific/Guam',
+      source: 'operator_confirmed',
+      confirmation_status: 'confirmed',
+      notes: 'Confirmed by client office manager',
+    },
+    payday_rule: {
+      rule: 'next_business_day',
+      rule_label: 'Next business day (within 7 days of the period end)',
+      calendar: 'fed_and_guam',
+    },
+    operating_profile_lock_version: 3,
+    open_calculated_history_runs: [],
+  },
+};
+
+function renderPayScheduleRoute() {
+  return render(
+    <MemoryRouter initialEntries={['/pay-schedule-settings']}>
+      <Routes>
+        <Route path="/app" element={<p>Redirected to dashboard</p>} />
+        <Route
+          path="/pay-schedule-settings"
+          element={<CapabilityRoute capability="payroll_operations"><PayScheduleSettings /></CapabilityRoute>}
+        />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.capabilities = ['payroll_operations'];
+  mocks.clientCapabilities = [];
+  mocks.get.mockResolvedValue(nthWeekdayResponse);
+});
+
+afterEach(cleanup);
+
+describe('/pay-schedule-settings route access for accountants', () => {
+  it('gates /pay-schedule-settings on payroll_operations in App.tsx so accountants are not redirected', () => {
+    const appPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'App.tsx');
+    const appSource = readFileSync(appPath, 'utf8');
+    const routeLine = appSource.split('\n').find((line) => line.includes('<Route path="pay-schedule-settings"') && line.includes('CapabilityRoute'));
+    expect(routeLine).toBeTruthy();
+    expect(routeLine).toContain('<CapabilityRoute capability="payroll_operations"><PayScheduleSettings /></CapabilityRoute>');
+    expect(routeLine).not.toContain('manage_client_configuration');
+  });
+
+  it('lets an accountant open /pay-schedule-settings and renders only the read-only summary view', async () => {
+    renderPayScheduleRoute();
+
+    expect(await screen.findByText('Twice a month: 2nd and 4th Wednesday, paid on the last day of the period (24 paydays/year).')).toBeTruthy();
+    expect(screen.getByText('Overtime workweek starts on Thursday. Effective Dec 10, 2026.')).toBeTruthy();
+    expect(screen.getByText('Read-only schedule.')).toBeTruthy();
+    expect(screen.getByText('Paydays on weekends and bank holidays')).toBeTruthy();
+    expect(screen.queryByText('Redirected to dashboard')).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Pay schedule and legal workweek configuration' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Confirm & save schedule' })).toBeNull();
+    expect(screen.queryByLabelText('Effective date')).toBeNull();
+  });
+
+  it('redirects users without payroll_operations away from /pay-schedule-settings', () => {
+    mocks.capabilities = [];
+    renderPayScheduleRoute();
+
+    expect(screen.getByText('Redirected to dashboard')).toBeTruthy();
+    expect(mocks.get).not.toHaveBeenCalled();
+  });
+});

@@ -82,24 +82,26 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe('Accountant personal connection navigation', () => {
-  it('offers personal connection without source or calendar configuration rights', () => {
+  it('offers personal connection and read-only Pay Schedule without source or calendar configuration rights', () => {
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
     expect(screen.getByRole('link', { name: 'Time tracking account' }).getAttribute('href')).toBe('/app/aire-account-connection');
-    expect(screen.queryByRole('link', { name: /Time Tracking Sources|Pay Schedule|Payroll Fields/ })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Pay Schedule' }).getAttribute('href')).toBe('/pay-schedule-settings');
+    expect(screen.queryByRole('link', { name: /Time Tracking Sources|Standing Changes|Payroll Fields/ })).toBeNull();
   });
-  it('hides personal connection when the server does not grant its capability', () => {
+  it('hides personal connection and Pay Schedule when the server does not grant their capabilities', () => {
     actor.allowed = false;
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
     expect(screen.queryByRole('link', { name: 'Time tracking account' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Pay Schedule' })).toBeNull();
   });
   it('offers selected-client settings after a grant while keeping Users, tax and source credentials restricted', () => {
     actor.delegated = true;
     const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.getByRole('link', { name: 'Pay Schedule' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Standing Changes' })).toBeTruthy();
     expect(screen.queryByRole('link', { name: /Time Tracking Sources|Users|Tax Configuration/ })).toBeNull();
     actor.selectedId = 8;
     view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.queryByRole('link', { name: 'Pay Schedule' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Standing Changes' })).toBeNull();
   });
 
 });

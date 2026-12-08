@@ -737,7 +737,7 @@ export function PayPeriods() {
           if (!createDatesEditedRef.current) {
             setFormData((current) => ({ ...current, start_date: '', end_date: '', pay_date: '' }));
           }
-          setScheduleContext('Enter and verify the pay period dates manually.');
+          setScheduleContext(`${confirmation}: enter and verify the pay period dates manually.`);
           return;
         }
 
@@ -769,10 +769,10 @@ export function PayPeriods() {
         );
         setScheduleContext(
           ruleMoved
-            ? 'Dates filled from your schedule. Pay date moved for a bank holiday — check Pay Date below.'
+            ? `${confirmation}: dates filled from your schedule. Pay date moved for a bank holiday — check Pay Date below.`
             : shortPair
-              ? `Dates filled from your schedule (${shortPair}).`
-              : 'Dates filled from your schedule.',
+              ? `${confirmation}: dates filled from your schedule (${shortPair}).`
+              : `${confirmation}: dates filled from your schedule.`,
         );
         return;
       }

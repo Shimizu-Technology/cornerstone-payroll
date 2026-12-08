@@ -669,7 +669,7 @@ describe('twice a month on set weekdays (New Pay Period defaults)', () => {
     expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('2026-04-23');
     expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-05-13');
     expect(apiMocks.paydayProposal).toHaveBeenCalledWith('2026-04-23', '2026-05-13');
-    expect(screen.getByText('Dates filled from your schedule (2nd & 4th Wednesday).')).toBeTruthy();
+    expect(screen.getByText('Confirmed: dates filled from your schedule (2nd & 4th Wednesday).')).toBeTruthy();
 
     const dialog = screen.getByRole('dialog');
     expect(dialog.textContent ?? '').not.toMatch(/\b(ordinal|cadence|anchor|offset)\b/i);
@@ -699,7 +699,30 @@ describe('twice a month on set weekdays (New Pay Period defaults)', () => {
     await waitFor(() => expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2027-01-13'));
     expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('2026-12-24');
     expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe('2027-01-13');
-    expect(screen.getByText('Dates filled from your schedule (2nd & 4th Wednesday).')).toBeTruthy();
+    expect(screen.getByText('Confirmed: dates filled from your schedule (2nd & 4th Wednesday).')).toBeTruthy();
+  });
+
+  it('prefixes Needs confirmation when an nth-weekday schedule is not yet confirmed', async () => {
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([]));
+    apiMocks.companyGet.mockResolvedValue({ company: { next_check_number: 1001 } });
+    apiMocks.payScheduleGet.mockResolvedValue({
+      pay_schedule_settings: {
+        pay_schedule: { ...nthWeekdaySchedule, confirmation_status: 'needs_confirmation' },
+        suggested_period: {
+          start_date: '2026-12-10',
+          end_date: '2026-12-23',
+          pay_date: '2026-12-23',
+        },
+      },
+    });
+    apiMocks.paydayProposal.mockResolvedValue({ payday_decision: null });
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+
+    await waitFor(() => expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-12-23'));
+    expect(screen.getByText('Needs confirmation: dates filled from your schedule (2nd & 4th Wednesday).')).toBeTruthy();
   });
 
   it('shows the plain holiday-shift scheduleContext line when payday moves for a bank holiday', async () => {
@@ -740,6 +763,6 @@ describe('twice a month on set weekdays (New Pay Period defaults)', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
 
     await waitFor(() => expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-11-12'));
-    expect(screen.getByText('Dates filled from your schedule. Pay date moved for a bank holiday — check Pay Date below.')).toBeTruthy();
+    expect(screen.getByText('Confirmed: dates filled from your schedule. Pay date moved for a bank holiday — check Pay Date below.')).toBeTruthy();
   });
 });

@@ -7,7 +7,7 @@ import { createBrowserRouter, RouterProvider, Routes, Route, Navigate, useLocati
 import { ClerkProvider } from '@clerk/react';
 // Pinned so a Clerk CDN update can't change the sign-in markup our styles target.
 import { ui as clerkUi } from '@clerk/ui';
-import { useSelectedCompanyCapability, type ClientCapability } from '@/hooks/useSelectedCompanyCapability';
+import { CapabilityRoute } from '@/components/routing/CapabilityRoute';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { CompanyProvider, useCompany } from '@/contexts/CompanyContext';
 import { FinanceBookGate } from '@/contexts/FinanceBookContext';
@@ -238,17 +238,6 @@ function AuditHistoryRoute({ children }: { children: React.ReactNode }): ReactEl
   if (!isAdmin && !isAccountant) {
     return <Navigate to="/app" replace />;
   }
-
-  return <>{children}</>;
-}
-
-function CapabilityRoute({ children, capability, clientCapability }: { children: React.ReactNode; capability: string; clientCapability?: ClientCapability }) {
-  const { hasCapability, isLoading } = useAuth();
-
-  const hasClientCapability = useSelectedCompanyCapability(clientCapability ?? 'manage_client_configuration');
-  const { loading: companyLoading } = useCompany();
-  if (isLoading || (clientCapability && companyLoading)) return <PageLoader />;
-  if (!(clientCapability ? hasClientCapability : hasCapability(capability))) return <Navigate to="/app" replace />;
 
   return <>{children}</>;
 }
@@ -571,7 +560,7 @@ function AppRoutes() {
         <Route path="payroll-reminders" element={<CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><PayrollReminders /></CapabilityRoute>} />
         <Route path="time-tracking-sources" element={<AdminOnlyRoute><TimeTrackingSources /></AdminOnlyRoute>} />
         <Route path="standing-changes" element={<CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><StandingChangesSettings /></CapabilityRoute>} />
-        <Route path="pay-schedule-settings" element={<CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><PayScheduleSettings /></CapabilityRoute>} />
+        <Route path="pay-schedule-settings" element={<CapabilityRoute capability="payroll_operations"><PayScheduleSettings /></CapabilityRoute>} />
         <Route path="settings/clients" element={<StaffOnlyRoute><Clients /></StaffOnlyRoute>} />
       </Route>
 
