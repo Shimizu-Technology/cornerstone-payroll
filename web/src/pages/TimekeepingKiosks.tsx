@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
+import { staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import {
   timekeepingKiosksApi,
   type AdminKioskDevice,
@@ -62,6 +64,8 @@ export default function TimekeepingKiosks() {
   const [revokingId, setRevokingId] = useState<string | null>(null);
   // Raw PINs stay in memory only until the slip dialog closes (spec 6.2).
   const [slips, setSlips] = useState<KioskPinSlip[] | null>(null);
+  // Bumped when worker PINs, settings, or kiosk pauses change here, so the PIN help panel reloads.
+  const [pinHelpRefresh, setPinHelpRefresh] = useState(0);
 
   // A new batch never replaces PINs still on screen: they can't be shown again.
   const showSlips = useCallback((next: KioskPinSlip[]) => {
@@ -110,6 +114,11 @@ export default function TimekeepingKiosks() {
     }
   }, [notify]);
 
+  const reloadWorkspace = useCallback(async () => {
+    setPinHelpRefresh((count) => count + 1);
+    await loadWorkspace();
+  }, [loadWorkspace]);
+
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
@@ -127,7 +136,7 @@ export default function TimekeepingKiosks() {
       });
       setIssuedPairing(res);
       setDeviceName('');
-      await loadWorkspace();
+      await reloadWorkspace();
     } catch (err) {
       notify('error', errorText(err, 'Unable to create kiosk pairing code.'));
     } finally {
@@ -146,7 +155,7 @@ export default function TimekeepingKiosks() {
       // A newer pairing issued while this revoke ran stays on screen.
       setIssuedPairing((current) => (current?.device.id === device.id ? null : current));
       notify('success', device.re_pair_required ? `Removed old pairing for "${device.name}".` : `Revoked kiosk "${device.name}".`);
-      await loadWorkspace();
+      await reloadWorkspace();
     } catch (err) {
       notify('error', errorText(err, 'Unable to revoke kiosk.'));
     } finally {
@@ -160,36 +169,36 @@ export default function TimekeepingKiosks() {
       const res = await timekeepingKiosksApi.assignAllWorkerPins();
       if (res.pins.length > 0) showSlips(res.pins);
       else notify('info', 'Every worker with a time clock sign-in already has a PIN.');
-      await loadWorkspace();
+      await reloadWorkspace();
       return true;
     } catch (err) {
       if (pinsMayHaveChanged(err)) {
         notify('error', 'Couldn’t confirm the result. Some PINs may already have changed. Check the Workers list before trying again.');
-        void loadWorkspace();
+        void reloadWorkspace();
       } else {
         notify('error', errorText(err, 'Unable to give PINs.'));
       }
       return false;
     }
-  }, [loadWorkspace, notify, showSlips]);
+  }, [reloadWorkspace, notify, showSlips]);
 
   const switchToWorkerCode = useCallback(async (): Promise<boolean> => {
     try {
       await timekeepingKiosksApi.updateSettings({ identification_mode: 'worker_code_and_pin' });
       notify('success', 'Switched to worker number + PIN. Existing PINs keep working; workers also type their number.');
-      await loadWorkspace();
+      await reloadWorkspace();
       return true;
     } catch (err) {
       notify('error', errorText(err, 'Unable to switch the sign-in setting.'));
       return false;
     }
-  }, [loadWorkspace, notify]);
+  }, [reloadWorkspace, notify]);
 
   const handleSettingsSaved = useCallback(async (response: UpdateKioskSettingsResponse) => {
     // The accepted response is the truth even if the refresh below fails.
     setWorkspace((current) => (current ? { ...current, settings: response.settings } : current));
-    await loadWorkspace();
-  }, [loadWorkspace]);
+    await reloadWorkspace();
+  }, [reloadWorkspace]);
 
   const handleUnsavedHandled = useCallback((alreadyHandled: boolean) => {
     // Any load started before this change would bring back the old count.
@@ -372,7 +381,7 @@ export default function TimekeepingKiosks() {
             <KioskDevicesPanel
               workspace={workspace}
               notify={notify}
-              reload={loadWorkspace}
+              reload={reloadWorkspace}
               revokingId={revokingId}
               onRevoke={(device) => { void handleRevokeDevice(device); }}
             />
@@ -384,7 +393,7 @@ export default function TimekeepingKiosks() {
           <KioskWorkersPanel
             workspace={workspace}
             notify={notify}
-            reload={loadWorkspace}
+            reload={reloadWorkspace}
             showSlips={showSlips}
             givePins={givePins}
             switchToWorkerCode={switchToWorkerCode}
@@ -415,6 +424,8 @@ export default function TimekeepingKiosks() {
           />
         </div>
       )}
+
+      <KioskPinHelpPanel helpApi={staffKioskPinHelpApi} audience="staff" refreshKey={pinHelpRefresh} />
 
       <PinSlipsDialog slips={slips} onClose={() => setSlips(null)} />
 

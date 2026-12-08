@@ -131,7 +131,7 @@ export function PdfPreview({ artifact, onClose, actions }: { artifact: PdfArtifa
 
   return (
     <Dialog open={Boolean(artifact)} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="dialog-wide flex h-[min(88vh,1000px)] w-full flex-col overflow-hidden p-0">
+      <DialogContent className="dialog-wide flex h-[min(88dvh,1000px)] w-full flex-col overflow-hidden p-0">
         <DialogHeader className="shrink-0 border-b px-4 py-4">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>

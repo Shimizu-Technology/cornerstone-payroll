@@ -11,6 +11,7 @@ import {
   type KioskUnsavedAction,
   type TimekeepingKiosksWorkspace,
 } from '@/services/timekeeping-kiosks';
+import { staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import TimekeepingKiosks from '../TimekeepingKiosks';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -151,6 +152,16 @@ const unsavedEntry: KioskUnsavedAction = {
 describe('Site kiosks admin (kiosk spec A1)', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(staffKioskPinHelpApi, 'getHelp').mockResolvedValue({
+      scope: 'company',
+      review_groups_assigned: true,
+      module_open: true,
+      can_reset: true,
+      identification_mode: 'pin_only',
+      kiosk_pauses: { company_paused: false, paused_device_count: 0, requires_manager: false },
+      locked_count: 0,
+      workers: [],
+    });
   });
 
   afterEach(() => {

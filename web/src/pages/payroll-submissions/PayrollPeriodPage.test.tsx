@@ -309,3 +309,25 @@ it('shows neutral copy to a client manager when an open period is not taking fil
   expect(await screen.findByText("This period isn't taking files right now.")).toBeTruthy();
   expect(screen.queryByText('Only client managers can send payroll files.')).toBeNull();
 });
+
+it.each([390, 1280])('shows clients the firm schedule dates in Guam time apart from tax deposit dates at %ipx, with no upload before the period opens', async width => {
+  window.innerWidth = width;
+  mocks.get.mockResolvedValue({ data: period({
+    status: 'waiting_for_files', status_label: 'Waiting for files', open_for_files: false, opens_on: '2026-11-15',
+    current_revision: null, last_submitted_at: null, submissions: [], allowed_actions: ['message'],
+    firm_schedule: { files_due_on: '2026-11-16', approval_due_on: '2026-11-18', pay_date: '2026-11-20', files_due_overridden: false, approval_due_overridden: false, warnings: [] },
+  }) });
+  renderAt('client');
+  const section = (await screen.findByRole('heading', { name: 'Firm schedule dates' })).closest('section') as HTMLElement;
+  expect(within(section).getByText('Files due')).toBeTruthy();
+  expect(within(section).getByText('Mon, Nov 16, 2026')).toBeTruthy();
+  expect(within(section).getByText('Approve by')).toBeTruthy();
+  expect(within(section).getByText('Wed, Nov 18, 2026')).toBeTruthy();
+  expect(within(section).getByText('Pay date')).toBeTruthy();
+  expect(within(section).getByText(/Dates are Guam time \(ChST\)\. .*separate from IRS and Guam statutory tax deposit due dates/)).toBeTruthy();
+  // One column on a phone, three side by side from the sm breakpoint.
+  expect(section.querySelector('dl')?.className).toContain('sm:grid-cols-3');
+  expect(screen.getByText('This period opens for files on Nov 15, 2026.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Send/ })).toBeNull();
+  expect(screen.queryByLabelText(/Revel/)).toBeNull();
+});

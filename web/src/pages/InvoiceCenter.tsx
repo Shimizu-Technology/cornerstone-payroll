@@ -255,7 +255,7 @@ function ModalShell({ title, subtitle, onClose, children, wide = false }: {
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent variant="drawer" aria-labelledby={titleId} aria-describedby={subtitle ? subtitleId : undefined}
-        className={`dialog-wide dialog-center-mobile mx-auto max-h-[94vh] flex-col rounded-2xl shadow-2xl ${wide ? 'max-w-6xl' : 'max-w-3xl'}`}>
+        className={`dialog-wide dialog-center-mobile mx-auto max-h-[94dvh] flex-col rounded-2xl shadow-2xl ${wide ? 'max-w-6xl' : 'max-w-3xl'}`}>
         <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-neutral-200 bg-white px-5 py-4 sm:px-6">
           <div className="min-w-0 flex-1">
             <h2 id={titleId} className="break-words text-xl font-semibold text-neutral-950">{title}</h2>
@@ -1258,7 +1258,7 @@ export function InvoiceCenter() {
         </div>
       </ModalShell>}
 
-      {previewUrl && <Dialog open onOpenChange={(open) => { if (!open) closePreview(); }} returnFocusRef={previewButtonRef}><DialogContent variant="drawer" aria-labelledby="invoice-preview-title" className="dialog-wide dialog-center-mobile mx-auto h-[92vh]! max-w-6xl flex-col overflow-hidden! rounded-2xl"><div className="flex items-center justify-between border-b px-4 py-3"><div><span id="invoice-preview-title" className="font-semibold">Invoice preview</span>{selected && <span className="ml-2 text-sm text-neutral-400">{displayNumber(selected.invoice_number)}</span>}</div><Button variant="ghost" onClick={closePreview}>Close</Button></div><iframe title="Invoice preview" src={previewUrl} className="min-h-0 w-full flex-1" /></DialogContent></Dialog>}
+      {previewUrl && <Dialog open onOpenChange={(open) => { if (!open) closePreview(); }} returnFocusRef={previewButtonRef}><DialogContent variant="drawer" aria-labelledby="invoice-preview-title" className="dialog-wide dialog-center-mobile mx-auto h-[92dvh]! max-w-6xl flex-col overflow-hidden! rounded-2xl"><div className="flex items-center justify-between border-b px-4 py-3"><div><span id="invoice-preview-title" className="font-semibold">Invoice preview</span>{selected && <span className="ml-2 text-sm text-neutral-400">{displayNumber(selected.invoice_number)}</span>}</div><Button variant="ghost" onClick={closePreview}>Close</Button></div><iframe title="Invoice preview" src={previewUrl} className="min-h-0 w-full flex-1" /></DialogContent></Dialog>}
 
       {busy && !modal && <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2 rounded-full bg-neutral-950 px-4 py-2 text-sm text-white shadow-lg"><Loader2 className="h-4 w-4 animate-spin" />Working</div>}
     </div>

@@ -176,8 +176,18 @@ module PortalFileRequests
         documents.all? { |document| document.company_id == @company.id && document.visible_to_client? && !document.archived? }
       raise Conflict, "The file that was sent is no longer available. Ask the client again instead." unless usable
 
-      documents.each { |document| ClientDocumentScanner.ensure_allowed!(document, purpose: :download) }
-    rescue ClientDocumentScanner::Blocked
+      blocked = documents.select do |document|
+        ClientDocumentScanner.ensure_allowed!(document, purpose: :download)
+        false
+      rescue ClientDocumentScanner::Blocked
+        true
+      end
+      return if blocked.empty?
+
+      if blocked.all? { |document| document.upload_scan_status == "pending" }
+        raise Conflict, "The file that was sent is still being checked for safety. Try accepting again shortly."
+      end
+
       raise Conflict, "The file that was sent did not pass the safety check. Ask the client again instead."
     end
 

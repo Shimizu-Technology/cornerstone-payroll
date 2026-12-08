@@ -20,6 +20,7 @@ class InvoiceAiPreviewService
 
   def call
     StagingOutboundPolicy.block!("AI/OCR")
+    ensure_attachments_allowed!
     return fallback_preview if api_key.blank?
 
     normalize_preview(call_openrouter)
@@ -158,7 +159,15 @@ class InvoiceAiPreviewService
   end
 
   def image_content_parts
-    InvoiceAiAttachmentContentService.new(references: image_urls).content_parts
+    attachment_content_service.content_parts
+  end
+
+  def ensure_attachments_allowed!
+    attachment_content_service.ensure_attachments_allowed!
+  end
+
+  def attachment_content_service
+    @attachment_content_service ||= InvoiceAiAttachmentContentService.new(references: image_urls)
   end
 
   def recipient_context

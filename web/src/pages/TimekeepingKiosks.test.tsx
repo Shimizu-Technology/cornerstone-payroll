@@ -9,6 +9,7 @@ import {
   type CreateKioskDeviceResponse,
   type TimekeepingKiosksWorkspace,
 } from '@/services/timekeeping-kiosks';
+import { staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import TimekeepingKiosks from './TimekeepingKiosks';
 
 const baseWorkspace: TimekeepingKiosksWorkspace = {
@@ -76,6 +77,9 @@ const savedCredential: AdminKioskCredential = {
 describe('TimekeepingKiosks', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(staffKioskPinHelpApi, 'getHelp').mockResolvedValue({
+      scope: 'company', review_groups_assigned: true, module_open: true, can_reset: true, identification_mode: 'worker_code_and_pin', kiosk_pauses: { company_paused: false, paused_device_count: 0, requires_manager: false }, locked_count: 0, workers: [],
+    });
   });
 
   afterEach(() => {
@@ -333,5 +337,33 @@ describe('TimekeepingKiosks', () => {
       expect(screen.getByText('Saved worker kiosk credential.')).toBeTruthy();
     });
     expect(screen.queryByLabelText('Worker code')).toBeNull();
+  });
+  it('reloads the PIN help panel after a credential save on the same page (#877)', async () => {
+    vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(baseWorkspace);
+    vi.spyOn(timekeepingKiosksApi, 'configureWorkerCredential').mockResolvedValue({ credential: savedCredential });
+    const helpSpy = vi.spyOn(staffKioskPinHelpApi, 'getHelp');
+    renderPage();
+    await screen.findByRole('heading', { name: 'Time clock PINs' });
+    await waitFor(() => expect(helpSpy).toHaveBeenCalledTimes(1));
+
+    openTab(/Workers/);
+    fireEvent.click(screen.getByRole('button', { name: 'Set PIN' }));
+    fireEvent.change(screen.getByLabelText('Worker code'), { target: { value: 'W101' } });
+    fireEvent.change(screen.getByLabelText('PIN (4–8 digits)'), { target: { value: '2468' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByText('Saved worker kiosk credential.');
+    await waitFor(() => expect(helpSpy).toHaveBeenCalledTimes(2));
+  });
+
+  it('puts the locked-PIN alert and PIN help on the page (#877)', async () => {
+    vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(baseWorkspace);
+    vi.spyOn(staffKioskPinHelpApi, 'getHelp').mockResolvedValue({
+      scope: 'company', review_groups_assigned: true, module_open: true, can_reset: true, identification_mode: 'worker_code_and_pin', kiosk_pauses: { company_paused: false, paused_device_count: 0, requires_manager: false }, locked_count: 1,
+      workers: [{ employee_id: '21', full_name: 'Ana Cruz', worker_code: 'W101', locked_until: '2026-12-07T23:15:00Z' }],
+    });
+    renderPage();
+    expect(await screen.findByRole('heading', { name: 'Time clock PINs' })).toBeTruthy();
+    expect((await screen.findByRole('alert')).textContent).toContain('1 worker is locked out of the time clock');
+    expect(screen.getByRole('button', { name: "Unlock Ana Cruz's number" })).toBeTruthy();
   });
 });

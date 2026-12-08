@@ -76,7 +76,7 @@ module Api
             image_hash = Digest::SHA256.hexdigest(File.read(segment.path))
             existing = Timecard.find_by(company_id: current_company_id, image_hash: image_hash)
             if existing
-              if existing.failed?
+              if existing.failed? && existing.upload_scan_usable?
                 existing.update!(ocr_status: :pending)
                 enqueue_ocr(existing.id)
               end
@@ -94,7 +94,7 @@ module Api
               scan_status: ClientDocumentScanner.adapter.initial_status,
               ocr_status: :pending
             )
-            enqueue_ocr(timecard.id)
+            enqueue_ocr(timecard.id) if timecard.upload_scan_usable?
             timecard
           end
 
@@ -145,9 +145,12 @@ module Api
             return render json: { error: "Timecard cannot be reprocessed right now" }, status: :unprocessable_entity
           end
 
+          @timecard.ensure_upload_usable!(:intake)
           @timecard.update!(ocr_status: :pending)
           enqueue_ocr(@timecard.id)
           render json: timecard_json(@timecard.reload)
+        rescue ClientDocumentScanner::Blocked => e
+          render json: { error: e.message }, status: :unprocessable_entity
         end
 
         # DELETE /api/v1/admin/timecards/:id

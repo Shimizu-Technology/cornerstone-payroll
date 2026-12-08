@@ -177,7 +177,7 @@ Goal: as many people as possible enroll and save backup codes **before** `REQUIR
 **Where people enroll:**
 
 - **Staff and client users:** Payroll → **Account & security** (`/app/account-security`), which embeds Clerk's account settings. Clerk's hosted Account Portal (`https://accounts.shimizu-technology.com/user`) also works; check it loads the Security section on a test account first.
-- **Employees:** the employee app → **My info → Sign-in & security** (`/security`), which embeds the same Clerk settings with the company's branding. After the flip, an employee who hasn't enrolled sees **Set up two-step sign-in**, which opens the same page.
+- **Employees:** the employee app → **My info → Sign-in & security** (`/security`), which embeds the same Clerk settings with the company's branding. After the flip, an employee who hasn't enrolled sees **Add your phone to keep your pay secure**, whose **Set up now** opens the same page.
 
 Order of enrollment:
 
@@ -206,7 +206,7 @@ Do these together, within a few minutes:
 
 The employee API must get the values at the same time as Payroll web: it enforces sign-in for employees itself, and the switch readiness MFA check stays failed until both services report `REQUIRE_MFA` with evidence. The Clerk instance does not change in this rollout, so no JWKS cache clear is needed.
 
-**Between item 1 and item 2** (Render is on, Clerk's toggle isn't yet), Clerk doesn't ask anyone to set up a second step at sign-in, so the app does. An unenrolled employee who signs in, or is already signed in, gets `403 mfa_enrollment_required` from the employee API and sees **Set up two-step sign-in**, which opens **Sign-in & security** (`/security`). That page works without the employee session, so they can enroll there, then select **Done** and **I've set it up, try again**; if the app then shows **Complete two-step sign-in**, they sign out and back in with the new code. Unenrolled staff and client users get the staff prompt on the login page, which links to account settings. An enrolled person whose session predates their second factor gets `mfa_required` (**Complete two-step sign-in**, or the staff prompt's **Sign out and sign back in**). Nobody is stuck on a screen with no way to enroll, so the gap is safe, but keep it to minutes.
+**Between item 1 and item 2** (Render is on, Clerk's toggle isn't yet), Clerk doesn't ask anyone to set up a second step at sign-in, so the app does. An unenrolled employee who signs in, or is already signed in, gets `403 mfa_enrollment_required` from the employee API and sees **Add your phone to keep your pay secure**, whose **Set up now** opens **Sign-in & security** (`/security`). That page works without the employee session, so they can enroll there and select **Done**; the app picks up the new setup and goes straight to **One more step to keep your pay secure**, where Clerk's "Verify it's you" prompt opens by itself. Unenrolled staff and client users get **Add your phone to keep payroll secure** on the login page (**Set up now** opens account settings on Security); when those close, the same verify prompt opens. An enrolled person whose session predates their second factor gets `mfa_required`: the prompt opens by itself on that screen (Clerk `second_factor` reverification sets `fva[1]`), with **Having trouble? Sign out and start over** as the fallback. Nobody needs to sign out. Nobody is stuck on a screen with no way to enroll, so the gap is safe, but keep it to minutes.
 
 ### Step 7: Readiness runs (owner or recovery admin)
 
@@ -231,11 +231,11 @@ Use real browsers (a private window each). Record the result of each row in the 
 |---|---|---|
 | 1 | Test staff account, enrolled, signed in with password + SMS text code (and again with passkey after SMS enrollment) | App loads; `GET /api/v1/auth/me` has `mfa_required: true, mfa_verified: true`. |
 | 2 | Same account, sign in with a backup code instead of a text code | App loads. (Burns that code; regenerate afterwards.) |
-| 3 | Test staff account with **no** second factor (or passkey-only without SMS/authenticator), signs in fresh | Clerk asks it to set up the second step during sign-in. If a session somehow reaches the app, it shows "Set up two-step sign-in" with the set-up steps; every other API route returns 403 `mfa_enrollment_required`, with one `authentication#mfa_required_denied` audit event. |
+| 3 | Test staff account with **no** second factor (or passkey-only without SMS/authenticator), signs in fresh | Clerk asks it to set up the second step during sign-in. If a session somehow reaches the app, it shows "Add your phone to keep payroll secure" with the set-up steps; every other API route returns 403 `mfa_enrollment_required`, with one `authentication#mfa_required_denied` audit event. |
 | 4 | Staff account that was signed in before the flip, with a new-device email code but no SMS/authenticator | Denied (`mfa_enrollment_required`). The email code is not accepted as a second factor. |
 | 5 | A client user, enrolled | Loads on its client subdomain; company scope unchanged. |
 | 6 | Employee test account (demo company), enrolled | Pay screens load after password + SMS text code (or passkey with SMS enrolled). |
-| 7 | Employee test account with **no** second factor | Clerk's set-up step at sign-in; a pre-flip session sees **Set up two-step sign-in** (→ Sign-in & security), and `/api/v1/employee/*` returns 403 `mfa_enrollment_required`. After enrolling there, **Try again** shows **Complete two-step sign-in** (403 `mfa_required`) until it signs out and back in with the text code or passkey. |
+| 7 | Employee test account with **no** second factor | Clerk's set-up step at sign-in; a pre-flip session sees **Add your phone to keep your pay secure** (→ Sign-in & security), and `/api/v1/employee/*` returns 403 `mfa_enrollment_required`. After enrolling there and selecting **Done**, the app shows **One more step to keep your pay secure** and opens Clerk's verify prompt; after the text code or passkey it opens pay without signing out. |
 | 8 | Step-up: turn on a switch, start a view-as, or edit a phone number on the employee app | Clerk asks for the **second** factor (`level: "second_factor"` — text code or passkey when SMS/TOTP is enrolled), not a password. |
 | 9 | Live updates (WebSocket) for an enrolled staff user | Connects; for a non-enrolled user the ticket request returns 403. |
 | 10 | A deactivated user | Still refused, unchanged. |
@@ -244,7 +244,7 @@ Roll back (§3.4) if rows 1, 2 or 6 fail, or if a recovery admin cannot sign in.
 
 ### Step 9: After the flip
 
-- [ ] Watch the support contact for the first day. Check `authentication#mfa_required_denied` events at the end of the first day; a person denied repeatedly after enrolling is probably still on an old session (sign out and in again).
+- [ ] Watch the support contact for the first day. Check `authentication#mfa_required_denied` events at the end of the first day. Repeats from one Clerk session, address, surface and reason within a minute are recorded once, so several rows for one person mean separate attempts; someone still denied after enrolling can select **Verify now**, or **Having trouble? Sign out and start over**.
 - [ ] Fill in the "Clerk production identity and MFA" row of `docs/OPERATOR_AND_RECOVERY_ACCEPTANCE.md` with the date, operator, reviewer and evidence location (no secrets).
 - [ ] Add a short line to the production-readiness evidence set noting the date, the commit, and the readiness result.
 - [ ] Reset the Step 4 test accounts or keep them documented as test accounts. Do not leave test tokens on disk.
@@ -335,7 +335,7 @@ Notes:
 
 | # | Gap | Severity | Effect | Suggested follow-up |
 |---|---|---|---|---|
-| 1 | **Enrolling probably does not refresh an existing session.** The check needs `fva[1] >= 0`, which Clerk sets when a second factor is used. Someone who enrolls from inside a pre-flip session may need to sign out and in. Confirm in the rehearsal. | Medium | A new enrollee is blocked and confused after doing everything right. | The staff prompt, the employee **Set up two-step sign-in** screen and **Sign-in & security** all say they may need to sign out and back in with the new code; the API then answers `mfa_required`, which shows **Complete two-step sign-in**. |
+| 1 | **Enrolling probably does not refresh an existing session.** The check needs `fva[1] >= 0`, which Clerk sets when a second factor is used. Someone who enrolls from inside a pre-flip session may need to sign out and in. Confirm in the rehearsal. | Medium | A new enrollee is blocked and confused after doing everything right. | Confirmed in production (Dec 2026): the session stays at `fva[1] = -1`. Both apps now open Clerk's `second_factor` reverification on the same session right after setup (staff: when account settings close; employee: on return from Sign-in & security). That reverification is the same one step-up actions already rely on to set `fva[1]`; confirm it on a real phone after deploy. |
 | 2 | **Clerk's set-up step on our sign-in forms.** With Clerk's Require MFA on, the embedded `<SignIn>` (staff `Login.tsx`, employee `ClerkAuth.tsx`, both `routing="hash"`) must show Clerk's set-up step for an unenrolled user. | Medium | If it doesn't, unenrolled users land on the app's own prompt instead, which still works. | Rehearse on the development instance (precondition). |
 | 3 | **Invited users who have not enrolled can't reach the bind step until they do.** | Low | Their first visit includes the set-up step. | Add a line to invitation emails and the notice. |
 | 4 | **Readiness checks the attestation, not the provider.** It cannot tell whether SMS, passkey, and backup-code settings are on in Clerk or who has enrolled. | Low–medium | The roster in Step 5 is manual. | Show enrolled/not enrolled in the staff user list from `two_factor_enabled`. |

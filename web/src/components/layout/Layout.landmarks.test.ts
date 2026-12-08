@@ -12,6 +12,8 @@ const STANDALONE = new Set([
   '/src/pages/PublicHome.tsx',
   '/src/pages/PublicW9SignPage.tsx',
   '/src/pages/legal/LegalLayout.tsx',
+  // The time supervisor workspace (#874) is its own shell, outside Layout.
+  '/src/pages/supervisor/SupervisorWorkspace.tsx',
   '/src/pages/tenant/TenantComingSoon.tsx',
 ]);
 

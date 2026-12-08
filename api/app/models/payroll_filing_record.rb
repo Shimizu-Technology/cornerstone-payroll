@@ -341,7 +341,7 @@ class PayrollFilingRecord < ApplicationRecord
       elsif new_record? || will_save_change_to_external_original_document_id?
         if external_original_document.archived?
           errors.add(:external_original_document, "must be active and unarchived")
-        elsif !ClientDocumentScanner.usable_status?(external_original_document.scan_status)
+        elsif !external_original_document.linkable_scan_status?
           errors.add(:external_original_document, "is blocked by safety scan status")
         end
       end

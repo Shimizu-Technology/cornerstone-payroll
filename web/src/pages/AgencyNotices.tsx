@@ -16,6 +16,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
+import { InboxReturnLink } from '@/components/client-portal/InboxReturnLink';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -209,6 +210,8 @@ export function AgencyNotices() {
 function AgencyNoticesView() {
   const [searchParams, setSearchParams] = useSearchParams();
   const statusFilter = parseStatusFilterParam(searchParams.get('status'));
+  const parsedCompanyIdParam = parsePositiveIntParam(searchParams.get('company_id'));
+  const companyFilter = parsedCompanyIdParam ? String(parsedCompanyIdParam) : '';
   const selectedNoticeId =
     parsePositiveIntParam(searchParams.get('notice')) ??
     parsePositiveIntParam(searchParams.get('notice_id'));
@@ -217,7 +220,6 @@ function AgencyNoticesView() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [companyFilter, setCompanyFilter] = useState('');
   const [agencyFilter, setAgencyFilter] = useState('');
   const [assigneeFilter, setAssigneeFilter] = useState('');
   const [searchInput, setSearchInput] = useState('');
@@ -225,6 +227,26 @@ function AgencyNoticesView() {
   const [revision, setRevision] = useState(0);
 
   const [createOpen, setCreateOpen] = useState(false);
+
+  const handleCompanyFilterChange = useCallback(
+    (nextCompanyId: string) => {
+      const normalized = parsePositiveIntParam(nextCompanyId);
+      setPage(1);
+      setSearchParams(
+        prev => {
+          const next = new URLSearchParams(prev);
+          if (normalized) {
+            next.set('company_id', String(normalized));
+          } else {
+            next.delete('company_id');
+          }
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
 
   const handleStatusFilterChange = useCallback(
     (nextStatus: string) => {
@@ -357,6 +379,7 @@ function AgencyNoticesView() {
       />
 
       <div className="space-y-5 p-4 sm:p-6 lg:p-8" aria-busy={loading}>
+        <InboxReturnLink />
         {/* Payroll-vs.-Tax Scope Cue */}
         <Alert tone="info" className="border-primary-200 bg-primary-50/70">
           <div className="flex items-start gap-3">
@@ -407,10 +430,7 @@ function AgencyNoticesView() {
             <Select
               id="notice-filter-client"
               value={companyFilter}
-              onChange={e => {
-                setCompanyFilter(e.target.value);
-                setPage(1);
-              }}
+              onChange={e => handleCompanyFilterChange(e.target.value)}
             >
               <option value="">All accessible clients</option>
               {filterCompanies.map(company => (
@@ -708,6 +728,7 @@ function NoticeRow({ notice, onOpen }: { notice: AgencyNoticeSummary; onOpen: ()
           <Button
             variant="outline"
             size="sm"
+            className="min-h-11 sm:min-h-9"
             onClick={onOpen}
             aria-label={`Open notice #${notice.id} (${notice.notice_code} for ${notice.company_name})`}
           >

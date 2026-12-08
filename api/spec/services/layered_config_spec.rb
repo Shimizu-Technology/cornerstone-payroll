@@ -74,7 +74,7 @@ RSpec.describe "Layered firm configuration defaults" do
       expect(features).to have_attributes(tips_default: "already_paid_out", former_access_years: 3)
       resolution = features.config_resolver.resolve("tips.default")
       expect(resolution).to have_attributes(value: "already_paid_out", provenance: :legacy_pinned)
-      expect(resolution.label).to eq("Legacy pinned")
+      expect(resolution.label).to eq("Pinned to client")
     end
 
     it "resolves an unpinned version through override, firm, plan and platform layers" do
@@ -143,7 +143,7 @@ RSpec.describe "Layered firm configuration defaults" do
       firm_default!({ "tips.default" => "already_paid_out" }, effective_on: today - 90)
       pinned = settings("cornerstone_workbook", on: today - 40)
       expect(pinned).to have_attributes(tips_default: "paid_in_check", source: "operating_profile_tips")
-      expect(pinned.provenance_label("tips.default")).to eq("Legacy pinned")
+      expect(pinned.provenance_label("tips.default")).to eq("Pinned to client")
 
       create_profile!(effective_on: today - 30, version: 2, legacy_pinned: false, options: { "tips" => { "default" => "paid_in_check" } },
         **spike)
@@ -166,7 +166,7 @@ RSpec.describe "Layered firm configuration defaults" do
       stored = settings("cornerstone_workbook")
       expect(stored).to have_attributes(overtime_mode: "source_reports", workweek_alignment: "aligned")
       expect(stored.provenance_label("overtime.mode")).to eq("Workbook default")
-      expect(stored.provenance_label("workweek.alignment")).to eq("Legacy pinned")
+      expect(stored.provenance_label("workweek.alignment")).to eq("Pinned to client")
 
       profile.update_columns(ends_on: today - 61, effective_on: today - 61)
       company.update!(pay_frequency: "biweekly",
@@ -237,8 +237,12 @@ RSpec.describe "Layered firm configuration defaults" do
       profile = update_profile!(reset: %w[tips.default])
 
       expect(profile).to have_attributes(version: 2, effective_on: today, legacy_pinned: false,
-        explicit_override_keys: %w[client_portal.sensitive_documents_visible employee_portal.former_access_years overtime.mode workweek.alignment])
-      expect(profile.options).to eq(original.reload.options)
+        explicit_override_keys: %w[client_portal.sensitive_documents_visible employee_portal.former_access_years overtime.mode
+          payday.calendar payday.non_business_day_rule withholding.supplemental_method workweek.alignment])
+      # The payday rule, unset on v1, is stored once it becomes an explicit
+      # override, so a later firm default can't move it; nothing else changes.
+      expect(profile.options).to eq(original.reload.options.deep_merge("payday" => { "non_business_day_rule" => "keep_in_calendar_year" }))
+      expect(audit_for(profile).metadata.fetch("materialized_values")).to eq("payday.non_business_day_rule" => "keep_in_calendar_year")
       expect(original.attributes.except("ends_on", "updated_at", "lock_version")).to eq(original_attributes)
       expect(original.ends_on).to eq(today - 1)
 
@@ -473,6 +477,126 @@ RSpec.describe "Layered firm configuration defaults" do
 
       expect(update_profile!(reset: %w[client_portal.sensitive_documents_visible])).to have_attributes(legacy_pinned: false)
       expect(update_profile!(effective_on: draft.start_date, changes: { "tips.default" => "already_paid_out" })).to be_persisted
+    end
+  end
+
+  describe "payday rule layering" do
+    let(:rule) { PaydayRule::RULE_SETTING }
+
+    def payday_differences(on: today)
+      parity(on: on).differences.map(&:field).grep(/payday|profile\.audit/)
+    end
+
+    it "keeps parity for a new company whose unset rule follows a dated firm default, before and after later versions" do
+      expect(company.payday_rule_baseline).to be_nil
+      create_profile!
+      firm_default!({ rule => "previous_business_day" }, effective_on: today - 10)
+
+      expect(features.option(rule)).to eq("previous_business_day")
+      expect(payday_differences).to be_empty
+
+      period!(today)
+      update_profile!(changes: { "payday.calendar" => "fed_only" })
+      expect(payday_differences).to be_empty
+      period!(today + 14)
+      update_profile!(effective_on: today + 14, changes: { rule => "next_business_day" })
+      expect(payday_differences(on: today + 14)).to be_empty
+    end
+
+    it "stores the rule when unpinning makes it an explicit override, so later firm defaults don't move it" do
+      create_profile!
+      profile = update_profile!(reset: %w[tips.default])
+
+      expect(profile.explicit_override_keys).to include(rule)
+      expect(profile.options.dig("payday", "non_business_day_rule")).to eq("keep_in_calendar_year")
+      firm_default!({ rule => "previous_business_day" })
+      resolution = features.config_resolver.resolve(rule)
+      expect(resolution).to have_attributes(value: "keep_in_calendar_year", provenance: :client)
+      expect(payday_differences).to be_empty
+    end
+
+    it "keeps an untouched existing company on scheduled dates through an unrelated reset" do
+      company.update!(payday_rule_baseline: "no_shift")
+      create_profile!
+      firm_default!({ rule => "previous_business_day" })
+      update_profile!(reset: %w[tips.default])
+
+      expect(company.reload.payday_rule_baseline).to eq("no_shift")
+      expect(features.option(rule)).to eq("no_shift")
+    end
+
+    it "lets an existing company inherit once staff adopt firm defaults, ending the baseline in the audited save" do
+      company.update!(payday_rule_baseline: "no_shift")
+      create_profile!
+      firm_default!({ rule => "previous_business_day" })
+
+      profile = update_profile!(adopt: true)
+      expect(company.reload).to have_attributes(payday_rule_baseline: "no_shift", payday_rule_baseline_until: today)
+      expect(features.option(rule)).to eq("previous_business_day")
+      expect(features(on: today - 1).option(rule)).to eq("no_shift")
+      metadata = audit_for(profile).metadata
+      expect(metadata).to include("payday_rule_baseline_until" => { "before" => nil, "after" => today.iso8601 })
+      expect(metadata.dig("resolved_before_values", "features", rule)).to eq("no_shift")
+      expect(metadata.dig("resolved_after_values", "features", rule)).to eq("previous_business_day")
+      expect(payday_differences).to be_empty
+    end
+
+    it "keeps no_shift until a scheduled adoption takes effect, and leaves earlier dates alone" do
+      company.update!(payday_rule_baseline: "no_shift")
+      create_profile!
+      firm_default!({ rule => "previous_business_day" })
+      later = today + 14
+      period!(later)
+
+      update_profile!(effective_on: later, adopt: true)
+      expect(company.reload.payday_rule_baseline_until).to eq(later)
+      expect(features.option(rule)).to eq("no_shift")
+      expect(features(on: later - 1).option(rule)).to eq("no_shift")
+      expect(features(on: later).option(rule)).to eq("previous_business_day")
+      expect(payday_differences(on: later)).to be_empty
+    end
+
+    it "clears the baseline when staff reset just the rule on an unpinned profile, instead of refusing an empty change" do
+      company.update!(payday_rule_baseline: "no_shift")
+      create_profile!(legacy_pinned: false, explicit_override_keys: [])
+      firm_default!({ rule => "next_business_day" })
+      expect(features.option(rule)).to eq("no_shift")
+
+      profile = update_profile!(reset: [ rule ])
+      expect(company.reload.payday_rule_baseline_until).to eq(today)
+      expect(features.option(rule)).to eq("next_business_day")
+      metadata = audit_for(profile).metadata
+      expect(metadata).to include("provenance_only" => true)
+      expect(metadata.dig("resolved_after_values", "features", rule)).to eq("next_business_day")
+      expect(payday_differences).to be_empty
+    end
+
+    it "lets an explicit override be reset back to the firm default on an existing company" do
+      company.update!(payday_rule_baseline: "no_shift")
+      create_profile!(legacy_pinned: false, explicit_override_keys: [ rule ],
+        options: { "payday" => { "non_business_day_rule" => "keep_in_calendar_year" } })
+      firm_default!({ rule => "previous_business_day" })
+      expect(features.option(rule)).to eq("keep_in_calendar_year")
+
+      profile = update_profile!(reset: [ rule ])
+      expect(company.reload.payday_rule_baseline_until).to eq(today)
+      expect(features.option(rule)).to eq("previous_business_day")
+      expect(audit_for(profile).metadata.dig("resolved_after_values", "features", rule)).to eq("previous_business_day")
+    end
+
+    it "records the rule it stores when an in-place amendment makes it an explicit override" do
+      create_profile!
+      period!(today)
+      v2 = update_profile!(changes: { "payday.calendar" => "fed_only" })
+      expect(v2.options.dig("payday", "non_business_day_rule")).to be_nil
+
+      amended = update_profile!(reset: %w[tips.default])
+      expect(amended.id).to eq(v2.id)
+      expect(amended.reload.options.dig("payday", "non_business_day_rule")).to eq("keep_in_calendar_year")
+      expect(audit_for(amended).metadata).to include("amended" => true,
+        "materialized_values" => { rule => "keep_in_calendar_year" })
+      firm_default!({ rule => "previous_business_day" })
+      expect(payday_differences).to be_empty
     end
   end
 

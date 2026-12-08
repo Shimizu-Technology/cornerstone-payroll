@@ -42,6 +42,9 @@ import {
   PieChart,
   Smartphone,
   ToggleRight,
+  Package,
+  MailCheck,
+  ListChecks,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
@@ -49,17 +52,20 @@ import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapabili
 import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useEntitlements } from '@/hooks/useEntitlements';
 import { CompanySwitcher } from './CompanySwitcher';
 import { OrganizationSwitcher } from './OrganizationSwitcher';
 import { roleLabel } from '@/lib/role-labels';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
-import { employeeAppRolloutPath, employeeAppSettingsPath, employeeAppStatusPath, employeeAppSwitchPath, employeeContactDetailsPath, employeesPath, payrollGoLivePath, payRunsPath } from '@/lib/routes';
+import { FIRM_CHECKLISTS_TAB, FIRM_DEFAULTS_TAB, ORGANIZATION_PACKAGE_PATH, companyCloseoutChecklistPath, companyPackagePath, employeeAppRolloutPath, employeeAppSettingsPath, employeeAppStatusPath, employeeAppSwitchPath, employeeContactDetailsPath, employeesPath, organizationPackagePath, payrollGoLivePath, payRunsPath } from '@/lib/routes';
 
 interface NavItem {
   name: string;
   href: string;
   icon: React.ReactNode;
   count?: number;
+  /** For entries that open one tab of a page (?tab=): whether the page's current tab is this entry's. */
+  matchesTab?: (tab: string | null) => boolean;
 }
 
 interface SidebarProps {
@@ -101,6 +107,7 @@ const portalNavigation: NavItem[] = [
   { name: 'Reports', href: '/reports', icon: <FileBarChart2 className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Documents', href: '/documents', icon: <FolderOpen className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Change requests', href: '/change-requests', icon: <ClipboardCheck className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Team Access', href: '/team-access', icon: <UserCog className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Support access', href: '/support-access', icon: <ShieldCheck className="h-[18px] w-[18px] shrink-0" /> },
 ];
 
@@ -120,12 +127,17 @@ const clientSettingsNavigation: NavItem[] = [
   { name: 'Standing Changes', href: '/standing-changes', icon: <ListPlus className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Time tracking account', href: '/app/aire-account-connection', icon: <Link2 className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'How this client runs', href: '/operating-profile', icon: <SlidersHorizontal className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Company package', href: '/company-package', icon: <Package className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Close-out checklist', href: '/closeout-checklist', icon: <ListChecks className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Pay Schedule', href: '/pay-schedule-settings', icon: <CalendarDays className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Employee app branding & help', href: '/employee-app', icon: <Smartphone className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Employee app switch', href: '/employee-app/switch', icon: <ToggleRight className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Schedules & work choices', href: '/timekeeping-assignments', icon: <CalendarDays className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Site kiosks', href: '/timekeeping-kiosks', icon: <Smartphone className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Shift review & corrections', href: '/timekeeping-review', icon: <ClipboardCheck className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Roles & access', href: '/timekeeping-roles-access', icon: <ShieldCheck className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Hours exports', href: '/timekeeping-workforce-exports', icon: <FileSpreadsheet className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Timekeeping activity', href: '/timekeeping-activity-history', icon: <ClipboardList className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'My Printer & Checks', href: '/check-settings', icon: <Printer className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Payroll Fields', href: '/payroll-fields', icon: <ListPlus className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Payroll Reminders', href: '/payroll-reminders', icon: <Bell className="h-[18px] w-[18px] shrink-0" /> },
@@ -133,17 +145,35 @@ const clientSettingsNavigation: NavItem[] = [
   { name: 'Review AIRE history', href: '/app/aire-history-approval', icon: <Link2 className="h-[18px] w-[18px] shrink-0" /> },
 ];
 
+// Approved demo emails; shown only when the organization has a demo company.
+const DEMO_ACCESS_PATH = '/settings/demo-access';
 const adminNavigation: NavItem[] = [
   { name: 'Live Activity', href: '/settings/activity', icon: <ActivityIcon className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Client Management', href: '/settings/clients', icon: <Building2 className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Organization package', href: ORGANIZATION_PACKAGE_PATH, icon: <Package className="h-[18px] w-[18px] shrink-0" />,
+    matchesTab: (tab) => tab !== FIRM_DEFAULTS_TAB && tab !== FIRM_CHECKLISTS_TAB },
+  { name: 'Firm defaults', href: organizationPackagePath(FIRM_DEFAULTS_TAB), icon: <SlidersHorizontal className="h-[18px] w-[18px] shrink-0" />,
+    matchesTab: (tab) => tab === FIRM_DEFAULTS_TAB },
+  { name: 'Firm checklists', href: organizationPackagePath(FIRM_CHECKLISTS_TAB), icon: <ListChecks className="h-[18px] w-[18px] shrink-0" />,
+    matchesTab: (tab) => tab === FIRM_CHECKLISTS_TAB },
   { name: 'Tax Configuration', href: '/settings/tax-config', icon: <SlidersHorizontal className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'User Management', href: '/settings/users', icon: <UserCog className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Demo access', href: DEMO_ACCESS_PATH, icon: <MailCheck className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Activity History', href: '/settings/audit-logs', icon: <ClipboardList className="h-[18px] w-[18px] shrink-0" /> },
 ];
 const platformNavigation: NavItem[] = [
   { name: 'Organizations', href: '/settings/organizations', icon: <Building2 className="h-[18px] w-[18px] shrink-0" /> },
 ];
 const CLIENT_MANAGEMENT_PATH = '/settings/clients';
+// Organization Package entries: shown to those who manage organization modules.
+const ORGANIZATION_PACKAGE_ENTRIES = [ORGANIZATION_PACKAGE_PATH, organizationPackagePath(FIRM_DEFAULTS_TAB), organizationPackagePath(FIRM_CHECKLISTS_TAB)];
+// Tools that belong to the Firm Operations organization module.
+const FIRM_OPERATIONS_TOOLS = ['/tools/transmittals', '/tools/finance', '/reports/client-profitability', '/tools/invoices', '/tools/expenses'];
+const PORTALS_AND_HR_SETTINGS = ['/employee-app', '/employee-app/switch'];
+const TIMEKEEPING_SETTINGS = [
+  '/timekeeping-assignments', '/timekeeping-kiosks', '/timekeeping-review', '/timekeeping-roles-access',
+  '/timekeeping-workforce-exports', '/timekeeping-activity-history',
+];
 
 const portalAdminNavigation: NavItem[] = [
   { name: 'Pay Period Files', href: '/settings/payroll-submissions', icon: <FileSpreadsheet className="h-[18px] w-[18px] shrink-0" /> },
@@ -208,6 +238,8 @@ function CollapsedNavLink({
   const [tooltipVisible, setTooltipVisible] = useState(false);
   const location = useLocation();
   const isContactDetailsRoute = location.pathname.endsWith('/employees/contact-details');
+  // Entries for one tab of a page share its path, so only the entry for the open tab is current.
+  const tabMatches = item.matchesTab?.(new URLSearchParams(location.search).get('tab')) ?? true;
 
   return (
     <>
@@ -216,6 +248,7 @@ function CollapsedNavLink({
         to={item.href}
         end={item.href === '/app' || item.href === '/reports' || (item.href.endsWith('/employees') && isContactDetailsRoute)}
         onClick={onNavigate}
+        aria-current={tabMatches ? 'page' : false}
         aria-label={item.count ? `${item.name}, ${item.count} ${item.href === '/messages' ? 'unread' : 'waiting on staff'}` : item.name}
         onMouseEnter={() => setTooltipVisible(true)}
         onMouseLeave={() => setTooltipVisible(false)}
@@ -223,9 +256,9 @@ function CollapsedNavLink({
         onBlur={() => setTooltipVisible(false)}
         className={({ isActive }) =>
           cn(
-            'group relative flex items-center rounded-xl text-sm font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2',
+            'group relative flex min-h-11 items-center rounded-xl text-sm font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 lg:min-h-0',
             collapsed ? 'justify-center px-2 py-2.5 lg:py-2' : 'gap-3 px-3 py-2.5 lg:py-2',
-            isActive
+            isActive && tabMatches
               ? collapsed
                 ? 'bg-primary-100 text-primary-800 shadow-sm ring-1 ring-primary-300'
                 : 'bg-primary-50 text-primary-700 shadow-sm ring-1 ring-primary-200'
@@ -282,6 +315,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const isSuperAdmin = user?.role === 'super_admin';
   const isClient = user?.role === 'client';
+  const hasDemoCompany = companies?.some((company) => company.demo) ?? false;
   const w2cCorrectionsAvailable = useW2cCorrectionsAvailability(activeCompanyId, !isClient && hasCapability('payroll_operations'));
   const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
@@ -306,7 +340,13 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const historicalPayrollEnabled = activeCompany?.historical_payroll_enabled === true;
   const canUsePrinterProfiles = hasCapability('use_printer_profiles');
+  // /auth/me entitlements: links leave only when the plan is enforced and lacks the module.
+  const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule } = useEntitlements();
   const visibleClientSettingsNavigation = clientSettingsNavigation.filter((item) => {
+    if (PORTALS_AND_HR_SETTINGS.includes(item.href) && !permitsCompanyModule('company.portals_and_hr', activeCompanyId)) return false;
+    if (TIMEKEEPING_SETTINGS.includes(item.href) && !permitsCompanyModule('company.timekeeping', activeCompanyId)) return false;
+    if (item.href === '/company-package') return !!activeCompanyId && !isClient && Boolean(staffEntitlements);
+    if (item.href === '/closeout-checklist') return !!activeCompanyId && !isClient && canManageClientConfiguration;
     if (item.href === '/app/aire-account-connection') return hasCapability('manage_own_aire_account_link');
     if (item.href === '/app/sign-in-as') return !!activeCompanyId && hasCapability('start_view_as');
     if (item.href === '/operating-profile') return !!activeCompanyId && hasCapability('payroll_operations');
@@ -319,15 +359,23 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     if (item.href === '/timekeeping-assignments') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientAdministration;
     if (item.href === '/timekeeping-kiosks') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientAdministration;
     if (item.href === '/timekeeping-review') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
+    if (item.href === '/timekeeping-roles-access') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
+    if (item.href === '/timekeeping-workforce-exports') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
+    if (item.href === '/timekeeping-activity-history') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
     if (!canManageClientConfiguration) return false;
     return true;
   }).map((item) => {
     if (item.href === '/operating-profile') return { ...item, href: `/companies/${activeCompanyId}/operating-profile` };
+    if (item.href === '/company-package' && activeCompanyId) return { ...item, href: companyPackagePath(activeCompanyId) };
+    if (item.href === '/closeout-checklist' && activeCompanyId) return { ...item, href: companyCloseoutChecklistPath(activeCompanyId) };
     if (item.href === '/employee-app' && activeCompanyId) return { ...item, href: employeeAppSettingsPath(activeCompanyId) };
     if (item.href === '/employee-app/switch' && activeCompanyId) return { ...item, href: employeeAppSwitchPath(activeCompanyId) };
     if (item.href === '/timekeeping-assignments' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-assignments` };
     if (item.href === '/timekeeping-kiosks' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-kiosks` };
     if (item.href === '/timekeeping-review' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-review` };
+    if (item.href === '/timekeeping-roles-access' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-roles-access` };
+    if (item.href === '/timekeeping-workforce-exports' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-workforce-exports` };
+    if (item.href === '/timekeeping-activity-history' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-activity-history` };
     return item;
   });
   const primaryNavigation = (isClient ? portalNavigation : clientNavigation).map((item): NavItem => {
@@ -341,12 +389,16 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     if (item.href === '/employee-app/status') return { ...item, href: employeeAppStatusPath(activeCompanyId) };
     return item;
   }).filter((item) => {
+    if (item.href === '/team-access') {
+      return isClient && user?.client_access_level === 'manager' && activeCompany?.firm_ops_enabled === true && !activeCompany?.practice_portal;
+    }
     if (item.href === '/app/agency-notices') return !isClient && hasCapability('payroll_operations');
     if (item.href === '/app/form-941x') return !isClient && hasCapability('payroll_operations') && activeCompany?.form_941x_workspace_available === true;
     if (item.href === '/app/w2c-corrections') return w2cCorrectionsAvailable;
     return item.href !== '/employee-app/rollout' && item.href !== '/employee-app/status';
   });
   const visibleToolsNavigation = toolsNavigation.filter((item) => {
+    if (FIRM_OPERATIONS_TOOLS.includes(item.href) && !permitsOrganizationModule('org.firm_ops', activeOrganizationId)) return false;
     if (item.href === '/historical-payroll' || item.href === '/payroll-go-live') return historicalPayrollEnabled;
     if (item.href === '/tools/finance' || item.href === '/tools/invoices' || item.href === '/tools/expenses') return isAdmin;
     if (item.href === '/reports/client-profitability') return hasCapability('view_client_profitability');
@@ -488,7 +540,11 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                 <NavSection items={platformNavigation} collapsed={collapsed} onNavigate={onNavigate} />
               )}
               <NavSection
-                items={isAdmin ? adminNavigation : adminNavigation.filter((item) => item.href === CLIENT_MANAGEMENT_PATH)}
+                items={isAdmin
+                  // Organization admins and platform admins manage the organization package and switches.
+                  ? adminNavigation.filter((item) => (!ORGANIZATION_PACKAGE_ENTRIES.includes(item.href) || hasCapability('manage_organization_modules')) &&
+                    (item.href !== DEMO_ACCESS_PATH || hasDemoCompany))
+                  : adminNavigation.filter((item) => item.href === CLIENT_MANAGEMENT_PATH)}
                 collapsed={collapsed}
                 onNavigate={onNavigate}
               />
@@ -509,7 +565,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
             onFocus={() => setCommandTooltipVisible(true)}
             onBlur={() => setCommandTooltipVisible(false)}
             className={cn(
-              'group relative flex w-full items-center rounded-lg px-2 py-2 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-700 transition-colors',
+              'group relative flex min-h-11 w-full min-w-11 items-center rounded-lg px-2 py-2 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-700 transition-colors lg:min-h-0',
               collapsed ? 'justify-center' : 'gap-2'
             )}
             aria-label="Open command menu"
