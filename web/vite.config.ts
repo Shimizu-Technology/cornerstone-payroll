@@ -5,6 +5,7 @@ import { employeeIndexHtml } from './build/employee-html'
 import { defineConfig, loadEnv, type UserConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { sentryVitePlugin } from '@sentry/vite-plugin'
 import path from 'path'
 
 // Vitest's default worker count is every CPU but one. On a developer machine that is
@@ -54,7 +55,11 @@ export default defineConfig(({ mode, command }): UserConfig => {
     }
   })()
 
+  const sentryAuthToken = env.SENTRY_AUTH_TOKEN?.trim()
+  const uploadSentrySourceMaps = command === 'build' && Boolean(sentryAuthToken)
+
   return {
+    ...(uploadSentrySourceMaps ? { build: { sourcemap: 'hidden' as const } } : {}),
     test: {
       testTimeout: ORDINARY_TEST_TIMEOUT_MS,
       setupFiles: ['./src/test-support/setup.ts'],
@@ -93,6 +98,16 @@ export default defineConfig(({ mode, command }): UserConfig => {
       stagingBrowserContainment(env.VITE_DEPLOYMENT_ENV === 'staging'),
       react(),
       tailwindcss(),
+      uploadSentrySourceMaps && sentryVitePlugin({
+        authToken: sentryAuthToken,
+        org: env.SENTRY_ORG?.trim(),
+        project: env.SENTRY_PROJECT?.trim(),
+        release: env.COMMIT_REF?.trim() ? { name: env.COMMIT_REF.trim() } : undefined,
+        sourcemaps: {
+          delete: true,
+        },
+        telemetry: false,
+      }),
     ],
     resolve: {
       alias: [
