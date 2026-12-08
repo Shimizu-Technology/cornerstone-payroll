@@ -7,6 +7,7 @@ import { needsSourceCoverageAcknowledgement } from '@/lib/payroll-source-coverag
 import { useFeedbackState } from '@/components/ui/action-feedback';
 
 import { type NamedLoanDraft } from '@/components/payroll/NamedLoanInputs';
+import { namedLoanDefaultAmount, refreshDefaultNamedLoanDrafts } from '@/lib/loan-schedules';
 
 import { type PayrollCalculationFailure } from '@/components/payroll/PayrollCalculationIssues';
 import { useEffect, useState, useCallback, useRef } from 'react';
@@ -209,10 +210,7 @@ export function usePayRunController({
     setNamedLoanOptions(worksheet.named_loan_options || []);
     setNamedLoanDrafts((worksheet.named_loan_options || []).reduce<Record<string, Record<string, NamedLoanDraft>>>((drafts, option) => {
       drafts[String(option.employee_id)] ||= {};
-      const defaultAmount = option.deduction_schedule === 'second_payday_of_month'
-        ? (option.target ?? option.scheduled_amount)
-        : option.scheduled_amount;
-      drafts[String(option.employee_id)][String(option.loan_id)] = { mode: option.mode, amount: option.requested_amount ?? defaultAmount };
+      drafts[String(option.employee_id)][String(option.loan_id)] = { mode: option.mode, amount: option.requested_amount ?? namedLoanDefaultAmount(option) };
       return drafts;
     }, {}));
     setPayrollFields(worksheet.fields);
@@ -310,7 +308,11 @@ export function usePayRunController({
       if (!retainInputs) {
         syncPayrollFieldInputs(payrollFieldResponse.payroll_field_inputs);
       } else if ('named_loan_options' in payrollFieldResponse.payroll_field_inputs) {
-        setNamedLoanOptions(payrollFieldResponse.payroll_field_inputs.named_loan_options || []);
+        const freshOptions = payrollFieldResponse.payroll_field_inputs.named_loan_options || [];
+        setNamedLoanOptions(freshOptions);
+        // A run decision can change a loan's target. Drafts still on the
+        // default follow the new amount; staged overrides stay as typed.
+        setNamedLoanDrafts(previous => refreshDefaultNamedLoanDrafts(previous, freshOptions));
       }
       setLiabilityReconciliation(liabilityResponse?.payroll_liability_reconciliation || null);
       if (retainInputs) {

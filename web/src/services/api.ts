@@ -1934,8 +1934,8 @@ export const payPeriodsApi = {
     ),
   // confirmPayDate: staff confirmed a payday in another calendar year than the
   // scheduled one, or a date the payday rule only proposed.
-  create: (data: { start_date: string; end_date: string; pay_date: string; notes?: string; starting_check_number?: string; run_purpose?: import('@/types').PayRunPurpose; includes_base_salary?: boolean; includes_recurring_items?: boolean }, confirmPayDate = false) =>
-    api.post<PayPeriodResponse>('/admin/pay_periods', { pay_period: data, ...(confirmPayDate ? { confirm_pay_date: true } : {}) }),
+  create: (data: { start_date: string; end_date: string; pay_date: string; notes?: string; starting_check_number?: string; run_purpose?: import('@/types').PayRunPurpose; includes_base_salary?: boolean; includes_recurring_items?: boolean }, confirmPayDate = false, companyId?: number) =>
+    api.post<PayPeriodResponse>('/admin/pay_periods', { pay_period: data, ...(confirmPayDate ? { confirm_pay_date: true } : {}) }, { companyId }),
   update: (id: number, data: { start_date?: string; end_date?: string; pay_date?: string; notes?: string; run_purpose?: import('@/types').PayRunPurpose; includes_base_salary?: boolean; includes_recurring_items?: boolean }, confirmPayDate = false) =>
     api.patch<PayPeriodResponse>(`/admin/pay_periods/${id}`, { pay_period: data, ...(confirmPayDate ? { confirm_pay_date: true } : {}) }),
   delete: (id: number) =>

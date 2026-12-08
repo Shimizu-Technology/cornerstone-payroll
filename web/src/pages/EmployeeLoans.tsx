@@ -205,27 +205,29 @@ export default function EmployeeLoans() {
     const tracksBalance = formData.tracking_mode === 'balance_tracked';
     const isExistingBalance = formData.balance_setup_mode === 'existing_balance';
     if (!formData.employee_id || !formData.name.trim()) {
-      setFormError('Choose an employee and enter a deduction name.');
+      setFormError('Choose an Employee and enter a Deduction name.');
       return;
     }
     if (tracksBalance && isExistingBalance && (!formData.opening_balance || !formData.balance_as_of)) {
-      setFormError('Enter the confirmed balance and the date it was verified.');
+      setFormError('Enter the Confirmed opening balance and Balance verified as of date.');
       return;
     }
     if (tracksBalance && isExistingBalance && formData.principal_amount_known && !formData.original_amount) {
-      setFormError('Enter the original principal, or mark it as unknown.');
+      setFormError('Enter the Original principal, or turn off Original principal is known.');
       return;
     }
     if (tracksBalance && !isExistingBalance && !formData.original_amount) {
-      setFormError('Enter the original amount for the new loan.');
+      setFormError('Enter the Original loan amount.');
       return;
     }
     if (!tracksBalance && !formData.schedule_key) {
-      setFormError('Choose or create the payroll deduction schedule.');
+      setFormError('Choose an option under Payroll deduction schedule.');
       return;
     }
     if (formData.schedule_key && (!Number.isFinite(Number(formData.payment_amount)) || Number(formData.payment_amount) <= 0 || !formData.first_deduction_date)) {
-      setFormError('Enter the payment per payday and first deduction payday.');
+      setFormError(loanSchedulesEnabled
+        ? 'Enter the Amount taken each time and the First deduction on or after date.'
+        : 'Enter the Payment per payroll and the First deduction payday.');
       return;
     }
     const [scheduleKind, scheduleId] = formData.schedule_key.split(':');
@@ -247,7 +249,7 @@ export default function EmployeeLoans() {
         schedule_kind: scheduleKind ? scheduleKind as LoanSchedule['kind'] | 'new' : undefined,
         schedule_id: scheduleId ? parseInt(scheduleId, 10) : undefined,
         schedule_fingerprint: loanSchedules.find(schedule => schedule.employee_id === Number(formData.employee_id) && `${schedule.kind}:${schedule.id}` === formData.schedule_key)?.source_fingerprint,
-        ...(loanSchedulesEnabled ? { deduction_schedule: formData.deduction_schedule } : {}),
+        ...(loanSchedulesEnabled && formData.schedule_key ? { deduction_schedule: formData.deduction_schedule } : {}),
         notes: formData.notes || undefined,
       });
       setShowForm(false);
@@ -264,14 +266,16 @@ export default function EmployeeLoans() {
     if (!paymentAmount) return;
     setRecordingPayment(true);
     setLoanActionError(null);
-    const hasCarry = Number(loan.carried_amount ?? 0) > 0;
+    // The carry choice needs the switch; with it off the server applies the
+    // payment to the balance only, so send nothing (a true would be refused).
+    const offerCarry = loanSchedulesEnabled && Number(loan.carried_amount ?? 0) > 0;
     try {
       const res = await employeeLoansApi.recordPayment(
         loan.id,
         parseFloat(paymentAmount),
         undefined,
         undefined,
-        hasCarry ? applyPaymentToCarried : undefined,
+        offerCarry ? applyPaymentToCarried : undefined,
       );
       await keepUpdatedLoanVisible(res.loan);
       setPaymentAmount('');
@@ -346,8 +350,12 @@ export default function EmployeeLoans() {
   };
 
   const handleReactivate = async (loan: EmployeeLoan) => {
+    const carried = Number(loan.carried_amount ?? 0);
+    const carriedText = carried > 0
+      ? ` ${loan.name} has ${formatCurrency(carried)} carried from earlier paydays.${loanSchedulesEnabled ? ' It is added to the next scheduled deduction.' : ''}`
+      : '';
     const confirmed = window.confirm(
-      `Resume ${loan.employee_name}'s ${loan.name}? It may be deducted from future paychecks after recalculation.`
+      `Resume ${loan.employee_name}'s ${loan.name}? It may be deducted from future paychecks after recalculation.${carriedText}`
     );
     if (!confirmed) return;
 
@@ -504,7 +512,7 @@ export default function EmployeeLoans() {
               </label>
               <label className="space-y-1.5 text-sm font-semibold text-neutral-800">
                 Payroll deduction schedule
-                <select className={controlClassName('font-normal')} value={formData.schedule_key} onChange={e => setFormData(p => ({ ...p, schedule_key: e.target.value }))} disabled={!formData.employee_id}>
+                <select className={controlClassName('font-normal')} value={formData.schedule_key} onChange={e => { const scheduleKey = e.target.value; setFormData(p => ({ ...p, schedule_key: scheduleKey, ...(scheduleKey ? {} : { deduction_schedule: 'every_payday' as LoanDeductionSchedule }) })); }} disabled={!formData.employee_id}>
                   <option value="new">Create a payroll repayment schedule</option>
                   {formData.tracking_mode === 'balance_tracked' && <option value="">Track balance only — no payroll deductions</option>}
                   {selectedEmployeeSchedules.map((schedule) => (
@@ -517,7 +525,7 @@ export default function EmployeeLoans() {
                 <fieldset className="space-y-2 md:col-span-2">
                   <legend className="text-sm font-semibold text-neutral-800">When to deduct</legend>
                   <div className="flex flex-wrap gap-4">
-                    <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 text-sm text-neutral-800">
+                    <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-neutral-800">
                       <input
                         type="radio"
                         name="create_deduction_schedule"
@@ -527,7 +535,7 @@ export default function EmployeeLoans() {
                       />
                       Every payday
                     </label>
-                    <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 text-sm text-neutral-800">
+                    <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-neutral-800">
                       <input
                         type="radio"
                         name="create_deduction_schedule"
@@ -723,7 +731,7 @@ export default function EmployeeLoans() {
                           <fieldset className="w-full space-y-1.5">
                             <legend className="text-sm font-medium text-neutral-800">When to deduct</legend>
                             <div className="flex flex-wrap gap-4">
-                              <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 text-sm text-neutral-800">
+                              <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-neutral-800">
                                 <input
                                   type="radio"
                                   name={`edit_deduction_schedule_${loan.id}`}
@@ -733,7 +741,7 @@ export default function EmployeeLoans() {
                                 />
                                 Every payday
                               </label>
-                              <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 text-sm text-neutral-800">
+                              <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-neutral-800">
                                 <input
                                   type="radio"
                                   name={`edit_deduction_schedule_${loan.id}`}
@@ -805,9 +813,9 @@ export default function EmployeeLoans() {
                               {recordingPayment ? 'Recording...' : expandedLoan.tracking_mode === 'balance_tracked' ? 'Record Payment' : 'Record Manual Deduction'}
                             </Button>
                           </div>
-                          {Number(expandedLoan.carried_amount ?? 0) > 0 && (
+                          {loanSchedulesEnabled && Number(expandedLoan.carried_amount ?? 0) > 0 && (
                             <div className="space-y-1">
-                              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-neutral-800">
+                              <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm font-medium text-neutral-800">
                                 <input
                                   type="checkbox"
                                   className="h-4 w-4 rounded border-neutral-300 text-primary-700"

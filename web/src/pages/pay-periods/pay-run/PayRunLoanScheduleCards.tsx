@@ -167,6 +167,7 @@ export function PayRunLoanScheduleCards({
           run_purpose: 'regular',
         },
         true,
+        effectiveCompanyId,
       );
       const rangeText = formatLoanPeriodRange(yearEndInfo.period_start, yearEndInfo.period_end);
       setActionSuccess(`Created the ${rangeText} draft payroll paid on ${formatLoanFullDate(selectedYearEndDate)}.`);
@@ -198,10 +199,10 @@ export function PayRunLoanScheduleCards({
           />
         </label>
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" size="sm" disabled={submitting}>
+          <Button type="submit" size="sm" className="min-h-11 whitespace-normal text-left" disabled={submitting}>
             {submitting ? 'Saving…' : pendingDecision.submitLabel}
           </Button>
-          <Button type="button" size="sm" variant="outline" onClick={() => setPendingDecision(null)} disabled={submitting}>
+          <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => setPendingDecision(null)} disabled={submitting}>
             Cancel
           </Button>
         </div>
@@ -228,7 +229,7 @@ export function PayRunLoanScheduleCards({
                   <p className="font-semibold text-warning-950">Confirm year-end pay date before deducting scheduled loans</p>
                   <p className="text-sm leading-6 text-warning-900">{yearEnd.question}</p>
                   <fieldset className="space-y-2" aria-label="Year-end pay date choice">
-                    <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-warning-200 bg-white px-3 py-2 text-sm text-neutral-900">
+                    <label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-warning-200 bg-white px-3 py-2 text-sm text-neutral-900">
                       <input
                         type="radio"
                         name={`year_end_pay_date_${payPeriod.id}`}
@@ -241,7 +242,7 @@ export function PayRunLoanScheduleCards({
                         {formatLoanWeekdayDate(yearEnd.scheduled_on)} ({yearFromIsoDate(yearEnd.scheduled_on)} W-2)
                       </span>
                     </label>
-                    <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-warning-200 bg-white px-3 py-2 text-sm text-neutral-900">
+                    <label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-warning-200 bg-white px-3 py-2 text-sm text-neutral-900">
                       <input
                         type="radio"
                         name={`year_end_pay_date_${payPeriod.id}`}
@@ -257,7 +258,7 @@ export function PayRunLoanScheduleCards({
                   </fieldset>
                   {isEditable && card.actions.includes('create_draft_payroll') && (
                     <div>
-                      <Button type="button" size="sm" disabled={submitting} onClick={() => void handleCreateYearEndDraft()}>
+                      <Button type="button" size="sm" className="min-h-11 whitespace-normal text-left" disabled={submitting} onClick={() => void handleCreateYearEndDraft()}>
                         {submitting
                           ? 'Creating draft…'
                           : `Create the ${formatLoanPeriodRange(yearEnd.period_start, yearEnd.period_end)} draft payroll with this pay date`}
@@ -274,6 +275,7 @@ export function PayRunLoanScheduleCards({
                           type="button"
                           size="sm"
                           variant="outline"
+                          className="min-h-11"
                           disabled={submitting}
                           onClick={() => openDecisionPrompt({
                             key: 'needs_review:yes',
@@ -288,6 +290,7 @@ export function PayRunLoanScheduleCards({
                           type="button"
                           size="sm"
                           variant="outline"
+                          className="min-h-11"
                           disabled={submitting}
                           onClick={() => openDecisionPrompt({
                             key: 'needs_review:no',
@@ -302,6 +305,11 @@ export function PayRunLoanScheduleCards({
                       {renderDecisionForm('needs_review:yes')}
                       {renderDecisionForm('needs_review:no')}
                     </div>
+                  )}
+                  {!canManage && isEditable && card.actions.includes('scheduled_payday') && (
+                    <p className="text-xs text-warning-800">
+                      Ask an administrator or accountant to answer the loan question for this payday before approving payroll.
+                    </p>
                   )}
                 </>
               ) : (
@@ -333,6 +341,7 @@ export function PayRunLoanScheduleCards({
                           type="button"
                           size="sm"
                           variant="outline"
+                          className="min-h-11"
                           disabled={submitting}
                           onClick={() => openDecisionPrompt({
                             key: 'needs_review:yes',
@@ -347,6 +356,7 @@ export function PayRunLoanScheduleCards({
                           type="button"
                           size="sm"
                           variant="outline"
+                          className="min-h-11"
                           disabled={submitting}
                           onClick={() => openDecisionPrompt({
                             key: 'needs_review:no',
@@ -402,7 +412,7 @@ export function PayRunLoanScheduleCards({
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="border-danger-300 bg-white text-danger-900 hover:bg-danger-100"
+                    className="min-h-11 whitespace-normal text-left border-danger-300 bg-white text-danger-900 hover:bg-danger-100"
                     disabled={submitting}
                     onClick={() => openDecisionPrompt({
                       key: formKey,
@@ -414,6 +424,11 @@ export function PayRunLoanScheduleCards({
                   >
                     {card.action_label}
                   </Button>
+                )}
+                {!canManage && isEditable && card.actions.includes('take_missed_month') && (
+                  <p className="text-xs text-danger-800">
+                    Ask an administrator or accountant to decide whether to take the missed installment before approving payroll.
+                  </p>
                 )}
                 {renderDecisionForm(formKey)}
               </div>
@@ -448,7 +463,7 @@ export function PayRunLoanScheduleCards({
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="border-danger-300 bg-white text-danger-900 hover:bg-danger-100"
+                    className="min-h-11 whitespace-normal text-left border-danger-300 bg-white text-danger-900 hover:bg-danger-100"
                     disabled={submitting}
                     onClick={() => openDecisionPrompt({
                       key: notScheduledKey,
@@ -461,6 +476,14 @@ export function PayRunLoanScheduleCards({
                   </Button>
                 </div>
             )}
+            {card.type === 'already_recorded'
+              && card.actions.includes('not_scheduled_payday')
+              && !canManage
+              && isEditable && (
+                <p className="text-xs text-danger-800">
+                  Ask an administrator or accountant to confirm this payroll takes no scheduled installment before approving payroll.
+                </p>
+            )}
             {renderDecisionForm(notScheduledKey)}
           </div>
         </div>
@@ -468,8 +491,11 @@ export function PayRunLoanScheduleCards({
     );
   };
 
+  const needsRecalculation = Boolean(loanSchedule.editable) && (loanSchedule.lines ?? []).some((line) => line.stale);
+
   const hasVisibleContent = Boolean(
     loanSchedule.correction_notice
+    || needsRecalculation
     || blockingCards.length > 0
     || showCollectPrompt
     || activeDecisions.length > 0
@@ -501,6 +527,17 @@ export function PayRunLoanScheduleCards({
         </Alert>
       )}
 
+      {needsRecalculation && (
+        <Alert tone="warning">
+          <div className="flex items-start gap-3">
+            <Info className="mt-0.5 h-5 w-5 shrink-0 text-warning-800" aria-hidden="true" />
+            <p role="status" className="text-sm leading-6 text-warning-950">
+              Scheduled loan amounts changed since this payroll was calculated. Recalculate this payroll before approving.
+            </p>
+          </div>
+        </Alert>
+      )}
+
       {blockingCards.map((card, index) => renderCard(card, index))}
 
       {showCollectPrompt && (
@@ -520,6 +557,7 @@ export function PayRunLoanScheduleCards({
                 type="button"
                 size="sm"
                 variant="outline"
+                className="min-h-11 whitespace-normal text-left"
                 disabled={submitting}
                 onClick={() => openDecisionPrompt({
                   key: 'collect_carried',
@@ -559,6 +597,7 @@ export function PayRunLoanScheduleCards({
                     type="button"
                     size="sm"
                     variant="outline"
+                    className="min-h-11"
                     disabled={submitting}
                     onClick={() => {
                       setPendingDecision(null);
@@ -578,17 +617,17 @@ export function PayRunLoanScheduleCards({
                     <textarea
                       rows={2}
                       maxLength={500}
-                      className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-sm text-neutral-900"
+                      className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-sm text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-600"
                       value={revokeReason}
                       onChange={(event) => setRevokeReason(event.target.value)}
                       placeholder="Explain why this decision is being revoked"
                     />
                   </label>
                   <div className="flex flex-wrap gap-2">
-                    <Button type="submit" size="sm" variant="danger" disabled={submitting}>
+                    <Button type="submit" size="sm" variant="danger" className="min-h-11" disabled={submitting}>
                       {submitting ? 'Revoking…' : 'Confirm revoke'}
                     </Button>
-                    <Button type="button" size="sm" variant="outline" onClick={() => setRevokingDecisionId(null)} disabled={submitting}>
+                    <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => setRevokingDecisionId(null)} disabled={submitting}>
                       Cancel
                     </Button>
                   </div>

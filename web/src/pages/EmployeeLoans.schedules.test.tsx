@@ -12,6 +12,7 @@ const apiMocks = vi.hoisted(() => ({
   updateLoan: vi.fn(),
   recordPayment: vi.fn(),
   waiveScheduledCarry: vi.fn(),
+  reactivate: vi.fn(),
   listEmployees: vi.fn(),
 }));
 
@@ -24,6 +25,7 @@ vi.mock('@/services/api', () => ({
     update: apiMocks.updateLoan,
     recordPayment: apiMocks.recordPayment,
     waiveScheduledCarry: apiMocks.waiveScheduledCarry,
+    reactivate: apiMocks.reactivate,
   },
   employeesApi: { list: apiMocks.listEmployees },
 }));
@@ -273,5 +275,126 @@ describe('EmployeeLoans scheduled deductions UI', () => {
 
     fireEvent.click(within(panel).getByRole('button', { name: 'Waive carried amount' }));
     expect(within(panel).getByText('The waived amount will not be collected on future payrolls.')).toBeTruthy();
+  });
+  it('with the switch off, records a manual payment on a loan with a carried amount without the carry choice', async () => {
+    const carriedLoan = {
+      id: 5,
+      employee_id: 10,
+      employee_name: 'Alex Rivera',
+      name: 'Truck loan',
+      tracking_mode: 'balance_tracked',
+      status: 'active',
+      opening_balance: 1000,
+      current_balance: 900,
+      payment_amount: 100,
+      scheduled: true,
+      schedule_active: true,
+      deduction_schedule: 'every_payday',
+      carried_amount: '60.00',
+      transactions: [],
+    } as unknown as EmployeeLoan;
+
+    apiMocks.listLoans.mockResolvedValue({
+      loans: [carriedLoan],
+      loan_schedules: [],
+      setup_gaps: [],
+      loan_schedules_enabled: false,
+      can_manage_loan_schedule_exceptions: true,
+    });
+    apiMocks.getLoan.mockResolvedValue({ loan: carriedLoan });
+    apiMocks.getLoanSchedule.mockResolvedValue({
+      loan_schedule: {
+        deduction_schedule: 'every_payday', switch_on: false, can_manage: true, carried_amount: '60.00',
+        carried_from: [], next_scheduled_payday: null, warnings: [], months: [], entries: [],
+      } satisfies EmployeeLoanScheduleDetail,
+    });
+    apiMocks.recordPayment.mockResolvedValue({ loan: { ...carriedLoan, current_balance: 850 }, amount_applied: 50 });
+
+    render(<EmployeeLoans />);
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Rivera/ }));
+    fireEvent.change(await screen.findByLabelText('Payment amount'), { target: { value: '50' } });
+    expect(screen.queryByLabelText(/Apply to carried amount/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Record Payment' }));
+    await waitFor(() => expect(apiMocks.recordPayment).toHaveBeenCalledWith(5, 50, undefined, undefined, undefined));
+  });
+
+  it('resets the schedule to every payday and sends no schedule when the loan only tracks a balance', async () => {
+    apiMocks.listLoans.mockResolvedValue({
+      loans: [],
+      loan_schedules: [],
+      setup_gaps: [],
+      loan_schedules_enabled: true,
+      can_manage_loan_schedule_exceptions: true,
+    });
+    apiMocks.createLoan.mockResolvedValue({ loan: { id: 99 } });
+
+    render(<EmployeeLoans />);
+    fireEvent.click(await screen.findByRole('button', { name: /Set up deduction/ }));
+    fireEvent.change(screen.getByLabelText(/Employee/), { target: { value: '10' } });
+    fireEvent.click(screen.getByLabelText('Second payday of each month'));
+
+    fireEvent.change(screen.getByLabelText('Payroll deduction schedule'), { target: { value: '' } });
+    expect(screen.queryByText('When to deduct')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Payroll deduction schedule'), { target: { value: 'new' } });
+    expect((screen.getByLabelText('Every payday') as HTMLInputElement).checked).toBe(true);
+    fireEvent.change(screen.getByLabelText('Payroll deduction schedule'), { target: { value: '' } });
+
+    fireEvent.change(screen.getByLabelText(/Deduction name/), { target: { value: 'Truck loan' } });
+    fireEvent.change(screen.getByLabelText(/Confirmed opening balance/), { target: { value: '1000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Loan' }));
+
+    await waitFor(() => expect(apiMocks.createLoan).toHaveBeenCalled());
+    expect(apiMocks.createLoan.mock.calls[0][0]).not.toHaveProperty('deduction_schedule');
+  });
+
+  it('names the visible fields when the payment or first payday is missing', async () => {
+    apiMocks.listLoans.mockResolvedValue({
+      loans: [], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: true, can_manage_loan_schedule_exceptions: true,
+    });
+
+    render(<EmployeeLoans />);
+    fireEvent.click(await screen.findByRole('button', { name: /Set up deduction/ }));
+    fireEvent.change(screen.getByLabelText(/Employee/), { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText(/Deduction name/), { target: { value: 'Truck loan' } });
+    fireEvent.change(screen.getByLabelText(/Confirmed opening balance/), { target: { value: '1000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Loan' }));
+
+    expect(await screen.findByText('Enter the Amount taken each time and the First deduction on or after date.')).toBeTruthy();
+    expect(apiMocks.createLoan).not.toHaveBeenCalled();
+  });
+
+  it('shows the carried amount when resuming a paused loan', async () => {
+    const pausedLoan = {
+      id: 6,
+      employee_id: 10,
+      employee_name: 'Alex Rivera',
+      name: 'Truck loan',
+      tracking_mode: 'balance_tracked',
+      status: 'suspended',
+      opening_balance: 1000,
+      current_balance: 900,
+      payment_amount: 100,
+      scheduled: true,
+      schedule_active: false,
+      deduction_schedule: 'second_payday_of_month',
+      carried_amount: '60.00',
+      transactions: [],
+    } as unknown as EmployeeLoan;
+
+    apiMocks.listLoans.mockResolvedValue({
+      loans: [pausedLoan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: true, can_manage_loan_schedule_exceptions: true,
+    });
+    apiMocks.getLoan.mockResolvedValue({ loan: pausedLoan });
+    apiMocks.getLoanSchedule.mockRejectedValue(new Error('not needed'));
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+
+    render(<EmployeeLoans />);
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Rivera/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
+
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Truck loan has $60.00 carried from earlier paydays. It is added to the next scheduled deduction.'));
+    expect(apiMocks.reactivate).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
   });
 });

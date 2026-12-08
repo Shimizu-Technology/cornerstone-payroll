@@ -141,7 +141,8 @@ describe('PayRunLoanScheduleCards', () => {
         pay_date: '2028-01-03',
         run_purpose: 'regular',
       },
-      true
+      true,
+      7
     ));
     expect(onChanged).toHaveBeenCalled();
 
@@ -288,5 +289,74 @@ describe('PayRunLoanScheduleCards', () => {
       'Dec 31 run created instead',
       7
     ));
+  });
+  it('asks for a recalculation when a saved loan line is stale', () => {
+    const staleLine = {
+      payroll_item_id: 1, employee_id: 1, employee_name: 'Employee A', employee_loan_id: 101, loan_name: 'Truck loan',
+      slot_status: 'scheduled' as const, blocked_reason: null, scheduled_amount: '100.00', missed: [], missed_amount: '0.00',
+      carried_in: '0.00', carried_from: [], target: '100.00', taken: '100.00', calculated: true, stale: true,
+    };
+    const { rerender } = render(
+      <PayRunLoanScheduleCards payPeriod={makePayPeriod()} loanSchedule={makeBoard({ lines: [staleLine] })} />
+    );
+    expect(screen.getByText(/Recalculate this payroll before approving\./)).toBeTruthy();
+
+    rerender(<PayRunLoanScheduleCards payPeriod={makePayPeriod()} loanSchedule={makeBoard({ editable: false, lines: [staleLine] })} />);
+    expect(screen.queryByText(/Recalculate this payroll before approving\./)).toBeNull();
+  });
+
+  it('tells staff who cannot decide to ask an administrator or accountant on every blocking card', () => {
+    render(
+      <PayRunLoanScheduleCards
+        payPeriod={makePayPeriod()}
+        loanSchedule={makeBoard({
+          can_manage: false,
+          cards: [
+            {
+              type: 'missed_month',
+              blocking: true,
+              month: '2026-11-01',
+              slot_pay_date: '2026-11-15',
+              message: "November's loan installment wasn't taken.",
+              action_label: "Take November's installment on this payroll",
+              loans: [],
+              covers: [{ employee_loan_id: 101, month: '2026-11-01' }],
+              actions: ['take_missed_month'],
+            },
+            {
+              type: 'already_recorded',
+              blocking: true,
+              message: "December's installment was already recorded.",
+              actions: ['not_scheduled_payday'],
+            },
+            {
+              type: 'needs_review',
+              blocking: true,
+              answered_by_decision_id: null,
+              reason: 'possible_paydays_disagree',
+              rows: [],
+              question: "Is this payroll December's scheduled loan payday?",
+              message: 'Needs review.',
+              actions: ['create_draft_payroll', 'scheduled_payday', 'not_scheduled_payday'],
+              uncreated_period_ends: ['2027-12-31'],
+              create_first: null,
+              year_end: {
+                period_start: '2027-12-16',
+                period_end: '2027-12-31',
+                scheduled_on: '2027-12-31',
+                proposed_on: '2028-01-03',
+                closure: "New Year's Day",
+                question: 'Dec 31, 2027 is a bank holiday.',
+              },
+            },
+          ],
+        } as unknown as Partial<LoanScheduleRunBoard>)}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: "Take November's installment on this payroll" })).toBeNull();
+    expect(screen.getByText(/Ask an administrator or accountant to decide whether to take the missed installment/)).toBeTruthy();
+    expect(screen.getByText(/Ask an administrator or accountant to confirm this payroll takes no scheduled installment/)).toBeTruthy();
+    expect(screen.getByText(/Ask an administrator or accountant to answer the loan question for this payday/)).toBeTruthy();
   });
 });

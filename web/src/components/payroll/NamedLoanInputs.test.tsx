@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { NamedLoanInputs } from './NamedLoanInputs';
+import { refreshDefaultNamedLoanDrafts } from '@/lib/loan-schedules';
 import type { NamedLoanOption } from '@/types';
 
 afterEach(cleanup);
@@ -166,4 +167,38 @@ it('shows Collect carried amount as the default on an off-cycle collect run', ()
   );
   expect(screen.getByRole('option', { name: 'Collect carried amount ($30.00)' })).toBeTruthy();
   expect(screen.queryByRole('option', { name: 'No repayment — recurring setup excluded' })).toBeNull();
+});
+
+it('says a needs-review or blocked payday is waiting for a decision instead of not deducted', () => {
+  const { rerender } = render(
+    <NamedLoanInputs options={[{ ...scheduledBase, slot_status: 'needs_review', target: 0, line_scheduled_amount: 0 }]} drafts={{}} includesRecurring onChange={vi.fn()} />
+  );
+  expect(screen.getByText(/Waiting for a decision on this payroll/)).toBeTruthy();
+  expect(screen.queryByText(/Not deducted this payday/)).toBeNull();
+
+  rerender(<NamedLoanInputs options={[{ ...scheduledBase, slot_status: 'blocked', blocked_reason: 'missed_month', target: 0, line_scheduled_amount: 0 }]} drafts={{}} includesRecurring onChange={vi.fn()} />);
+  expect(screen.getByText(/Waiting for a decision on this payroll/)).toBeTruthy();
+});
+
+it('starts an override at the current target, not an older default amount', () => {
+  const onChange = vi.fn();
+  render(
+    <NamedLoanInputs options={[{ ...scheduledBase, target: 160, scheduled_amount: 160 }]} drafts={{ '9': { mode: 'default', amount: 100 } }} includesRecurring onChange={onChange} />
+  );
+  fireEvent.change(screen.getByLabelText('Truck loan repayment choice'), { target: { value: 'override' } });
+  expect(onChange).toHaveBeenCalledWith(9, { mode: 'override', amount: 160 });
+});
+
+it('moves default drafts to the new target after a reload and keeps staged overrides', () => {
+  const previous = {
+    '1': { '9': { mode: 'default' as const, amount: 100 }, '10': { mode: 'override' as const, amount: 40 } },
+  };
+  const options = [
+    { ...scheduledBase, target: 160 },
+    { ...scheduledBase, loan_id: 10, target: 200 },
+  ];
+  const next = refreshDefaultNamedLoanDrafts(previous, options);
+  expect(next['1']['9']).toEqual({ mode: 'default', amount: 160 });
+  expect(next['1']['10']).toEqual({ mode: 'override', amount: 40 });
+  expect(refreshDefaultNamedLoanDrafts(next, options)).toBe(next);
 });

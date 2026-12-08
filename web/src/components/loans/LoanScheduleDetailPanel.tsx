@@ -133,7 +133,7 @@ export function LoanScheduleDetailPanel({
 
       {carriedAmount > 0 && switchOn && canManage && !waiveOpen && (
         <div>
-          <Button type="button" size="sm" variant="outline" onClick={openWaive}>
+          <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={openWaive}>
             Waive carried amount
           </Button>
         </div>
@@ -173,10 +173,10 @@ export function LoanScheduleDetailPanel({
             </label>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" size="sm" disabled={submitting}>
+            <Button type="submit" size="sm" className="min-h-11" disabled={submitting}>
               {submitting ? 'Waiving…' : 'Confirm waiver'}
             </Button>
-            <Button type="button" size="sm" variant="outline" onClick={() => setWaiveOpen(false)} disabled={submitting}>
+            <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => setWaiveOpen(false)} disabled={submitting}>
               Cancel
             </Button>
           </div>

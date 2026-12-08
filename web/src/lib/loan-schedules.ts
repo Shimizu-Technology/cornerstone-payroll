@@ -1,4 +1,4 @@
-import type { LoanCarriedOrigin } from '@/types';
+import type { LoanCarriedOrigin, NamedLoanOption } from '@/types';
 
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 const LONG_MONTHS = [
@@ -86,4 +86,37 @@ export function validateScheduleReason(reason: string): string | null {
   if (trimmed.length < 5) return 'Enter a reason of at least 5 characters.';
   if (trimmed.length > 500) return 'Keep the reason under 500 characters.';
   return null;
+}
+
+export interface NamedLoanDraft { mode: 'default' | 'override'; amount: number | null }
+
+/** The amount a loan takes on this payroll when left on its default. */
+export function namedLoanDefaultAmount(option: NamedLoanOption): number {
+  return option.deduction_schedule === 'second_payday_of_month'
+    ? Number(option.target ?? option.scheduled_amount)
+    : option.scheduled_amount;
+}
+
+/**
+ * After an input-preserving reload, drafts left on the default follow the
+ * fresh default amount (a run decision can change a loan's target); staged
+ * overrides stay exactly as typed.
+ */
+export function refreshDefaultNamedLoanDrafts(
+  previous: Record<string, Record<string, NamedLoanDraft>>,
+  options: NamedLoanOption[],
+): Record<string, Record<string, NamedLoanDraft>> {
+  let changed = false;
+  const next = { ...previous };
+  options.forEach((option) => {
+    const employeeKey = String(option.employee_id);
+    const loanKey = String(option.loan_id);
+    const draft = previous[employeeKey]?.[loanKey];
+    if (!draft || draft.mode !== 'default') return;
+    const defaultAmount = namedLoanDefaultAmount(option);
+    if (draft.amount === defaultAmount) return;
+    next[employeeKey] = { ...next[employeeKey], [loanKey]: { mode: 'default', amount: defaultAmount } };
+    changed = true;
+  });
+  return changed ? next : previous;
 }

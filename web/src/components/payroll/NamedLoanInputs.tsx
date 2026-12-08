@@ -7,8 +7,9 @@ import {
   formatLoanMonthName,
 } from '@/lib/loan-schedules';
 import type { NamedLoanOption } from '@/types';
+import type { NamedLoanDraft } from '@/lib/loan-schedules';
 
-export interface NamedLoanDraft { mode: 'default' | 'override'; amount: number | null }
+export type { NamedLoanDraft } from '@/lib/loan-schedules';
 
 function scheduledBreakdownText(option: NamedLoanOption): string {
   const target = Number(option.target ?? 0);
@@ -60,6 +61,7 @@ export function NamedLoanInputs({ options, drafts, includesRecurring, onChange }
         const hasTarget = target > 0;
         const canOverridePositive = option.eligible && hasTarget;
         const isCollectOnly = option.slot_status === 'collect_only';
+        const awaitingDecision = option.slot_status === 'needs_review' || option.slot_status === 'blocked';
         const shortAmount = Number(option.short ?? 0);
         const takenAmount = option.taken;
         const balanceLabel = option.current_balance == null ? 'Balance not tracked' : `Balance ${formatCurrency(option.current_balance)}`;
@@ -68,6 +70,10 @@ export function NamedLoanInputs({ options, drafts, includesRecurring, onChange }
           <p className="text-sm font-medium text-slate-900">{option.name} · second payday</p>
           {!option.eligible ? (
             <p role="status" className="text-xs text-amber-800">{option.unavailable_reason || 'This loan is unavailable for this payday.'}</p>
+          ) : !hasTarget && awaitingDecision ? (
+            <p role="status" className="text-xs text-amber-800">
+              Waiting for a decision on this payroll. See the scheduled loan card above.
+            </p>
           ) : !hasTarget ? (
             <p role="status" className="text-xs text-slate-600">
               Not deducted this payday
@@ -92,14 +98,15 @@ export function NamedLoanInputs({ options, drafts, includesRecurring, onChange }
                   value={draft.mode}
                   onChange={event => onChange(option.loan_id, {
                     mode: event.target.value as NamedLoanDraft['mode'],
-                    amount: canOverridePositive ? (draft.amount ?? target) : 0,
+                    // Starting an override begins at this payday's target, not a stale amount.
+                    amount: canOverridePositive ? (draft.mode === 'override' ? (draft.amount ?? target) : target) : 0,
                   })}
                 >
                   <option value="default">
                     {!option.eligible
                       ? 'No repayment — loan unavailable'
                       : !hasTarget
-                        ? 'Not deducted this payday'
+                        ? (awaitingDecision ? 'Waiting for a decision' : 'Not deducted this payday')
                         : isCollectOnly
                           ? `Collect carried amount (${formatCurrency(target)})`
                           : includesRecurring || Number(option.missed_amount ?? 0) > 0
