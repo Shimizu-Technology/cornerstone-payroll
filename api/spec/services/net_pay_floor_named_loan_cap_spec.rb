@@ -57,14 +57,6 @@ RSpec.describe "Net-pay floor with a named loan and an expired linked field" do
       let(:employee) { instance_exec(&build_employee) }
       let(:item) { create(:payroll_item, employee: employee, company: company, pay_period: period, **pay) }
 
-      # Contractor paychecks post a named repayment row once #1134 lands; until
-      # then main withholds nothing for the override, so there is no row to cap.
-      before do
-        if kind == "contractor" && !ContractorPayrollCalculator.private_method_defined?(:apply_contractor_named_loan_repayments!)
-          skip "needs contractor named loan repayments (#1134)"
-        end
-      end
-
       it "caps an override above the available pay to that pay instead of wiping it" do
         loan = tracked_loan!(employee)
         manual_field_entry!(item)
