@@ -153,20 +153,35 @@ RSpec.describe "Api::V1::ReleaseNotes", type: :request do
       expect(response.parsed_body["major_note"]).to be_nil
       expect(response.parsed_body["unread_count"]).to eq(2)
 
-      # Visiting What's new and calling mark_read clears unread count
+      # Visiting What's new and calling mark_read clears unread count using the newest visible published_at
       post "/api/v1/release_notes/mark_read", as: :json
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body["unread_count"]).to eq(0)
       expect(response.parsed_body["has_unread"]).to be(false)
       expect(response.parsed_body["major_note"]).to be_nil
+      expect(Time.iso8601(response.parsed_body["last_seen_at"])).to be_within(1.second).of(major.published_at)
 
-      # A newer published note makes unread_count 1 again
+      # A newer published note (in the past, after major.published_at) makes unread_count 1 again
       newer_major = create(:release_note, :published, :major, organization: organization, title: "Even newer major update",
+        released_on: Date.new(2026, 12, 8), published_at: 10.minutes.ago)
+      # A future-dated published note stays hidden
+      create(:release_note, :published, :major, organization: organization, title: "Scheduled future update",
         released_on: Date.new(2026, 12, 9), published_at: 5.minutes.from_now)
+
       get "/api/v1/release_notes/unread_count"
       expect(response.parsed_body["unread_count"]).to eq(1)
       expect(response.parsed_body.dig("major_note", "id")).to eq(newer_major.id)
       expect(regular.id).not_to eq(newer_major.id)
+    end
+
+    it "never exposes stored arbitrary screenshot URLs in the API response" do
+      create(:release_note, :published, organization: organization,
+        screenshots: [ { "key" => "shot-1", "url" => "https://evil.example/track.png", "alt" => "Bad" } ])
+
+      act_as(admin)
+      get "/api/v1/release_notes"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["release_notes"].first["screenshots"]).to eq([])
     end
 
     it "returns 404 when a client attempts to dismiss a hidden firm_staff note ID" do
@@ -175,6 +190,148 @@ RSpec.describe "Api::V1::ReleaseNotes", type: :request do
       act_as(client_a)
       post "/api/v1/release_notes/mark_read", params: { dismiss_major_note_id: staff_major.id }, as: :json
       expect(response).to have_http_status(:not_found)
+    end
+
+    it "leaves other users' read rows untouched when one user calls mark_read" do
+      note = create(:release_note, :published, organization: organization, published_at: 2.hours.ago)
+      other_read = ReleaseNoteRead.mark_all_seen!(
+        organization_id: organization.id,
+        user: accountant,
+        audience: "firm_staff",
+        seen_at: 4.hours.ago.change(usec: 0)
+      )
+
+      act_as(admin)
+      post "/api/v1/release_notes/mark_read", as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["unread_count"]).to eq(0)
+
+      expect(other_read.reload.last_seen_at).to eq(4.hours.ago.change(usec: 0))
+
+      act_as(accountant)
+      get "/api/v1/release_notes/unread_count"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["unread_count"]).to eq(1)
+      expect(note.id).to be_present
+    end
+  end
+
+  describe "negative security and fail-closed cases" do
+    it "returns an empty feed when a client sends X-Company-Id for an unassigned company or another organization" do
+      create(:release_note, :published_client_portal, organization: organization, approver: admin,
+        title: "Org A client note")
+      other_org_admin = create(:user, organization: other_organization, company: other_org_company, role: "admin")
+      create(:release_note, :published_client_portal, organization: other_organization, approver: other_org_admin,
+        title: "Org B client note")
+
+      act_as(client_a)
+
+      get "/api/v1/release_notes", headers: { "X-Company-Id" => company_b.id.to_s }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["release_notes"]).to eq([])
+      expect(response.parsed_body["unread_count"]).to eq(0)
+
+      get "/api/v1/release_notes/unread_count", headers: { "X-Company-Id" => company_b.id.to_s }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to eq("unread_count" => 0, "has_unread" => false, "major_note" => nil)
+
+      get "/api/v1/release_notes", headers: { "X-Company-Id" => other_org_company.id.to_s }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["release_notes"]).to eq([])
+      expect(response.parsed_body["unread_count"]).to eq(0)
+    end
+
+    it "keeps a client_portal note with required_capability hidden" do
+      hidden_note = create(:release_note, :published_client_portal, organization: organization, approver: admin,
+        required_capability: "manage_organization", title: "Misconfigured client note")
+      visible_note = create(:release_note, :published_client_portal, organization: organization, approver: admin,
+        title: "Normal client note")
+
+      act_as(client_a)
+      get "/api/v1/release_notes", headers: { "X-Company-Id" => company_a.id.to_s }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["release_notes"].map { |n| n["id"] }).to eq([ visible_note.id ])
+      expect(response.parsed_body["release_notes"].map { |n| n["id"] }).not_to include(hidden_note.id)
+    end
+
+    it "never shows org A's notes to staff in org B" do
+      org_a_note = create(:release_note, :published, organization: organization, title: "Org A staff note")
+      org_b_admin = create(:user, organization: other_organization, company: other_org_company, role: "admin")
+      org_b_note = create(:release_note, :published, organization: other_organization, title: "Org B staff note")
+
+      act_as(org_b_admin)
+      get "/api/v1/release_notes"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["release_notes"].map { |n| n["id"] }).to eq([ org_b_note.id ])
+      expect(response.parsed_body["release_notes"].map { |n| n["id"] }).not_to include(org_a_note.id)
+      expect(response.parsed_body["unread_count"]).to eq(1)
+    end
+
+    it "fails closed without 500 when stored notes contain unknown module, capability, or switch keys" do
+      bad_module = create(:release_note, :published, organization: organization, title: "Bad module")
+      bad_module.update_columns(platform_module_key: "nonexistent.module")
+
+      bad_cap = create(:release_note, :published, organization: organization, title: "Bad capability")
+      bad_cap.update_columns(required_capability: "nonexistent_capability")
+
+      bad_switch = create(:release_note, :published, organization: organization, title: "Bad switch")
+      bad_switch.update_columns(module_switch_key: "employee_portal.features.nonexistent")
+
+      good_note = create(:release_note, :published, organization: organization, title: "Good note")
+
+      act_as(admin)
+      get "/api/v1/release_notes"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["release_notes"].map { |n| n["id"] }).to eq([ good_note.id ])
+
+      get "/api/v1/release_notes/unread_count"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["unread_count"]).to eq(1)
+    end
+  end
+
+  describe "view-as support sessions" do
+    include EmployeeLinkHelpers
+
+    let!(:support_staff) do
+      create(:user, organization: organization, company: company_a, role: "super_admin",
+        view_as_allowed: true, clerk_id: "user_release_notes_support")
+    end
+
+    around do |example|
+      saved = ENV["REQUIRE_MFA"]
+      ENV["REQUIRE_MFA"] = "true"
+      example.run
+    ensure
+      ENV["REQUIRE_MFA"] = saved
+    end
+
+    it "allows read-only index and unread_count in client view-as while blocking mark_read" do
+      client_note = create(:release_note, :published_client_portal, organization: organization, approver: admin,
+        title: "Visible client update")
+      create(:release_note, :published, organization: organization, audience: "firm_staff", title: "Hidden staff update")
+
+      staff_headers = bearer(support_staff.clerk_id, fva: [ 1, 1 ], two_factor_enabled: true)
+      post "/api/v1/auth/view_as",
+        params: { target_type: "client", target_id: client_a.id, reason: "Verify What's new page for client" },
+        as: :json,
+        headers: staff_headers.merge("X-Company-Id" => company_a.id.to_s)
+      expect(response).to have_http_status(:created)
+      token = response.parsed_body.fetch("token")
+      view_as_headers = staff_headers.merge(ViewAsGrant::HEADER => token, "X-Company-Id" => company_a.id.to_s)
+
+      get "/api/v1/release_notes", headers: view_as_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["release_notes"].map { |n| n["id"] }).to eq([ client_note.id ])
+
+      get "/api/v1/release_notes/unread_count", headers: view_as_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["unread_count"]).to eq(1)
+
+      post "/api/v1/release_notes/mark_read", as: :json, headers: view_as_headers
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("view_as_read_only")
+      expect(ReleaseNoteRead.where(user_id: client_a.id)).to be_empty
     end
   end
 end

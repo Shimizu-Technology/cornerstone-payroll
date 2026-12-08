@@ -73,13 +73,13 @@ function ReleaseNoteCard({ note, activeCompanyId, highlighted = false, isSummary
         </time>
         {categoryBadge && (
           <span
-            className={`inline-flex items-center rounded-full border px-3 py-0.5 text-[14px] font-semibold ${categoryBadge.className}`}
+            className={`inline-flex items-center rounded-full border px-3 py-0.5 text-[15px] font-semibold ${categoryBadge.className}`}
           >
             {categoryBadge.label}
           </span>
         )}
         {note.unread && !isSummary && (
-          <span className="inline-flex items-center rounded-full bg-primary-100 px-2.5 py-0.5 text-[13px] font-semibold text-primary-800">
+          <span className="inline-flex items-center rounded-full bg-primary-100 px-2.5 py-0.5 text-[15px] font-semibold text-primary-800">
             New for you
           </span>
         )}
@@ -112,21 +112,7 @@ function ReleaseNoteCard({ note, activeCompanyId, highlighted = false, isSummary
         </div>
       </div>
 
-      {/* Screenshot placeholder slot populated by PR B's private screenshot uploads. */}
-      {note.screenshots.length > 0 && (
-        <div className="mt-5 grid gap-3 sm:grid-cols-2">
-          {note.screenshots.map((shot, index) =>
-            shot.url ? (
-              <figure key={shot.key ?? index} className="overflow-hidden rounded-xl border border-neutral-200 bg-neutral-50">
-                <img src={shot.url} alt={shot.alt ?? ''} className="h-auto w-full object-cover" />
-                {shot.caption && (
-                  <figcaption className="px-3 py-2 text-[14px] text-neutral-700">{shot.caption}</figcaption>
-                )}
-              </figure>
-            ) : null,
-          )}
-        </div>
-      )}
+      {/* Private screenshot attachments will be rendered in PR B via authenticated endpoints. */}
 
       {destinationPath && note.where_label && (
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-5">
@@ -248,7 +234,11 @@ export function WhatsNew(): ReactElement {
         {error && (
           <div className="space-y-3">
             <ActionFeedback tone="error" message={`Updates unavailable. ${error}`} />
-            <Button variant="outline" onClick={() => void loadPage(1, false)}>
+            <Button
+              variant="outline"
+              onClick={() => void loadPage(1, false)}
+              className="min-h-11 px-5 text-[15px]"
+            >
               Try again
             </Button>
           </div>

@@ -24,7 +24,7 @@ export function MajorReleaseBanner(): ReactElement | null {
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-full bg-primary-700 px-2.5 py-0.5 text-xs font-semibold text-white">
+              <span className="rounded-full bg-primary-700 px-2.5 py-0.5 text-[15px] font-semibold text-white">
                 What&apos;s new
               </span>
               <p className="text-[15px] font-semibold leading-6 text-neutral-950">

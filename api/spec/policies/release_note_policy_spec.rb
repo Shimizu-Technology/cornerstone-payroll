@@ -116,5 +116,100 @@ RSpec.describe ReleaseNotePolicy, type: :policy do
       create(:company_assignment, user: accountant, company: company_a, client_management: true, granted_by: admin)
       expect(described_class.new(accountant.reload, company: company_a).visible?(config_note)).to be(true)
     end
+
+    it "fails closed without crashing when a note stores an unknown module, capability, or switch key" do
+      bad_module_note = create(:release_note, :published, organization: organization)
+      bad_module_note.update_columns(platform_module_key: "retired.module")
+
+      bad_cap_note = create(:release_note, :published, organization: organization)
+      bad_cap_note.update_columns(required_capability: "retired_capability")
+
+      bad_switch_note = create(:release_note, :published, organization: organization)
+      bad_switch_note.update_columns(module_switch_key: "retired.switch")
+
+      bad_emp_feature_note = create(:release_note, :published, organization: organization)
+      bad_emp_feature_note.update_columns(module_switch_key: "employee_portal.features.retired_feature")
+
+      valid_note = create(:release_note, :published, organization: organization)
+
+      policy = described_class.new(admin, company: company_a)
+      expect(policy.visible?(bad_module_note)).to be(false)
+      expect(policy.visible?(bad_cap_note)).to be(false)
+      expect(policy.visible?(bad_switch_note)).to be(false)
+      expect(policy.visible?(bad_emp_feature_note)).to be(false)
+      expect(policy.visibility.visible_notes.map(&:id)).to eq([ valid_note.id ])
+    end
+
+    it "hides future-dated published notes until published_at passes" do
+      future_note = create(:release_note, :published, organization: organization, published_at: 5.minutes.from_now)
+
+      policy = described_class.new(admin, company: company_a)
+      expect(policy.visible?(future_note)).to be(false)
+      expect(policy.visibility.visible_notes).not_to include(future_note)
+    end
+
+    it "scopes super admins to organization.companies rather than calling accessible_company_ids across all orgs" do
+      other_org = create(:organization)
+      other_company = create(:company, organization: other_org)
+      super_admin = create(:user, organization: organization, company: company_a, role: "super_admin")
+      ModuleSwitch.turn_on!(other_company, "hr.checklists", actor: super_admin, expected_id: nil)
+
+      note = create(:release_note, :published, organization: organization, module_switch_key: "hr.checklists")
+
+      expect(super_admin).not_to receive(:accessible_company_ids)
+      expect(described_class.new(super_admin, company: company_a).visible?(note)).to be(false)
+
+      ModuleSwitch.turn_on!(company_b, "hr.checklists", actor: super_admin, expected_id: nil)
+      expect(described_class.new(super_admin, company: company_a).visible?(note)).to be(true)
+    end
+
+    it "batches feature and switch checks in bounded queries regardless of company count" do
+      extra_companies = 10.times.map { |i| create(:company, organization: organization, name: "Client #{i}") }
+      target_company = extra_companies.last
+
+      target_company.client_operating_profiles.create!(
+        effective_on: PayrollBusinessClock.today,
+        version: 1,
+        offering: "payroll_portals",
+        hours_source: "manual",
+        client_portal_enabled: true,
+        employee_portal_enabled: true,
+        options: {
+          subdomain_enabled: true,
+          employee_portal: { features: { stubs: true } }
+        }
+      )
+      activate_employee_app!(
+        target_company,
+        [ EmployeeAppSwitch::MASTER, EmployeeAppSwitch::SUBDOMAIN, "employee_portal.features.stubs" ],
+        actor: admin
+      )
+      ModuleSwitch.turn_on!(target_company, "hr.checklists", actor: admin, expected_id: nil)
+
+      portal_note = create(:release_note, :published, organization: organization, module_switch_key: "client_portal_enabled")
+      emp_note = create(:release_note, :published, organization: organization, module_switch_key: "employee_portal_enabled")
+      subdomain_note = create(:release_note, :published, organization: organization, module_switch_key: "subdomain_enabled")
+      stubs_note = create(:release_note, :published, organization: organization, module_switch_key: "employee_portal.features.stubs")
+      switch_note = create(:release_note, :published, organization: organization, module_switch_key: "hr.checklists")
+      entitlement_note = create(:release_note, :published, organization: organization, platform_module_key: "company.timekeeping")
+
+      queries = []
+      callback = lambda do |_name, _start, _finish, _id, payload|
+        next if payload[:cached] || payload[:name].in?(%w[SCHEMA TRANSACTION])
+        next if payload[:sql].start_with?("BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE")
+
+        queries << payload[:sql]
+      end
+
+      visibility = described_class.new(admin, company: company_a).visibility
+      visible_ids = ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        visibility.visible_notes.map(&:id)
+      end
+
+      expect(visible_ids).to include(portal_note.id, emp_note.id, subdomain_note.id, stubs_note.id, switch_note.id, entitlement_note.id)
+      # Across 12 companies and 6 gated notes, batched queries must stay strictly bounded
+      # rather than issuing ~2 queries per company (which would exceed 25+ queries).
+      expect(queries.size).to be <= 15
+    end
   end
 end

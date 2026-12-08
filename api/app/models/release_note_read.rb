@@ -17,30 +17,29 @@ class ReleaseNoteRead < ApplicationRecord
   end
 
   def self.mark_all_seen!(organization_id:, user:, audience:, seen_at: Time.current)
-    now = Time.current
+    effective_seen_at = seen_at || Time.current
     record = find_or_initialize_by(organization_id: organization_id, user_id: user.id, audience: audience)
-    target_time = [ record.last_seen_at, seen_at, now ].compact.max
-    record.last_seen_at = target_time
+    record.last_seen_at = [ record.last_seen_at, effective_seen_at ].compact.max
     record.save!
     record
   rescue ActiveRecord::RecordNotUnique
     record = find_by!(organization_id: organization_id, user_id: user.id, audience: audience)
-    record.update!(last_seen_at: [ record.last_seen_at, seen_at, Time.current ].compact.max)
+    record.update!(last_seen_at: [ record.last_seen_at, effective_seen_at ].compact.max)
     record
   end
 
   def self.dismiss_major!(organization_id:, user:, audience:, note:)
-    now = Time.current
+    effective_dismissed_at = note.published_at || Time.current
     record = find_or_initialize_by(organization_id: organization_id, user_id: user.id, audience: audience)
     record.dismissed_major_note = note
-    record.dismissed_major_at = [ record.dismissed_major_at, note.published_at, now ].compact.max
+    record.dismissed_major_at = [ record.dismissed_major_at, effective_dismissed_at ].compact.max
     record.save!
     record
   rescue ActiveRecord::RecordNotUnique
     record = find_by!(organization_id: organization_id, user_id: user.id, audience: audience)
     record.update!(
       dismissed_major_note: note,
-      dismissed_major_at: [ record.dismissed_major_at, note.published_at, Time.current ].compact.max
+      dismissed_major_at: [ record.dismissed_major_at, effective_dismissed_at ].compact.max
     )
     record
   end

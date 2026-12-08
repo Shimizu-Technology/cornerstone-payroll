@@ -13,6 +13,7 @@ import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
 import { useActivityHeartbeat } from '@/hooks/useActivityHeartbeat';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import { ReleaseNotesUnreadProvider } from '@/contexts/ReleaseNotesUnreadContext';
 
 import { supportToken } from '@/support/grant';
 
@@ -163,6 +164,7 @@ export function Layout() {
   }, [activeCompanyId]);
 
   return (
+    <ReleaseNotesUnreadProvider>
     <div
       data-testid="app-shell"
       className={`flex bg-transparent text-neutral-950 ${supportToken ? 'flex-1 lg:min-h-0' : 'app-shell-viewport'}`}
@@ -297,5 +299,6 @@ export function Layout() {
         </DialogContent>
       </Dialog>
     </div>
+    </ReleaseNotesUnreadProvider>
   );
 }

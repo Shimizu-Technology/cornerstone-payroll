@@ -50,7 +50,7 @@ class ReleaseNote < ApplicationRecord
   validate :summary_cannot_be_major
   validate :screenshots_must_be_array_of_objects
 
-  scope :published, -> { where(status: "published").where.not(published_at: nil) }
+  scope :published, ->(as_of = Time.current) { where(status: "published").where("published_at IS NOT NULL AND published_at <= ?", as_of) }
   scope :for_organization, ->(organization_or_id) do
     where(organization_id: organization_or_id.is_a?(Organization) ? organization_or_id.id : organization_or_id)
   end

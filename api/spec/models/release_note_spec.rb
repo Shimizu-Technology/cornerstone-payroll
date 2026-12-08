@@ -92,6 +92,51 @@ RSpec.describe ReleaseNote, type: :model do
       end
     end
 
+    it "enforces the same where_path safety pattern in the database check constraint" do
+      [
+        "https://example.com/phish",
+        "//evil.example.com/phish",
+        "/javascript:alert(1)",
+        "/app/../etc/passwd",
+        "/app/..?",
+        "/app/has space",
+        "/app\\escape",
+        "/app/<script>"
+      ].each do |bad_path|
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            described_class.insert_all!([
+              {
+                organization_id: organization.id,
+                title: "DB check test",
+                what_changed: "Changed something",
+                why: "Reason",
+                where_label: "Open",
+                where_path: bad_path,
+                audience: "firm_staff",
+                category: "new",
+                released_on: Date.new(2026, 12, 8),
+                status: "draft",
+                major: false,
+                screenshots: [],
+                created_at: Time.current,
+                updated_at: Time.current
+              }
+            ])
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /release_notes_where_pair_check/),
+          "expected DB constraint to reject #{bad_path.inspect}"
+      end
+    end
+
+    it "excludes future-dated published notes from the published scope" do
+      live = create(:release_note, :published, organization: organization, published_at: 1.minute.ago)
+      future = create(:release_note, :published, organization: organization, published_at: 10.minutes.from_now)
+
+      expect(described_class.published).to include(live)
+      expect(described_class.published).not_to include(future)
+    end
+
     it "rejects major=true on summary notes (model and DB)" do
       summary_major = build(:release_note, :summary, organization: organization, major: true)
       expect(summary_major).not_to be_valid
@@ -121,13 +166,17 @@ RSpec.describe ReleaseNote, type: :model do
       expect(read.last_seen_at).to be_nil
       expect(read.dismissed_major_note_id).to eq(note.id)
 
-      seen_time = 1.hour.ago
+      seen_time = 1.hour.ago.change(usec: 0)
       read = described_class.mark_all_seen!(organization_id: organization.id, user: admin, audience: "firm_staff", seen_at: seen_time)
-      expect(read.last_seen_at).to be >= seen_time
+      expect(read.last_seen_at).to eq(seen_time)
 
-      earlier_time = 3.hours.ago
+      earlier_time = 3.hours.ago.change(usec: 0)
       read_again = described_class.mark_all_seen!(organization_id: organization.id, user: admin, audience: "firm_staff", seen_at: earlier_time)
-      expect(read_again.last_seen_at).to be >= read.last_seen_at
+      expect(read_again.last_seen_at).to eq(seen_time)
+
+      later_time = 15.minutes.ago.change(usec: 0)
+      read_later = described_class.mark_all_seen!(organization_id: organization.id, user: admin, audience: "firm_staff", seen_at: later_time)
+      expect(read_later.last_seen_at).to eq(later_time)
     end
   end
 end

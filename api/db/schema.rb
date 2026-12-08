@@ -5977,7 +5977,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
     t.check_constraint "status::text <> 'approved'::text OR approved_at IS NOT NULL AND approved_by_id IS NOT NULL", name: "release_notes_approved_status_check"
     t.check_constraint "status::text <> 'published'::text OR published_at IS NOT NULL", name: "release_notes_published_at_check"
     t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'approved'::character varying, 'published'::character varying]::text[])", name: "release_notes_status_check"
-    t.check_constraint "where_label IS NULL AND where_path IS NULL OR where_label IS NOT NULL AND char_length(btrim(where_label::text)) >= 1 AND char_length(btrim(where_label::text)) <= 120 AND where_path IS NOT NULL AND \"left\"(where_path::text, 1) = '/'::text AND \"left\"(where_path::text, 2) <> '//'::text AND where_path::text !~ '[[:space:]\\\\]'::text", name: "release_notes_where_pair_check"
+    t.check_constraint "where_label IS NULL AND where_path IS NULL OR where_label IS NOT NULL AND char_length(btrim(where_label::text)) >= 1 AND char_length(btrim(where_label::text)) <= 120 AND where_path IS NOT NULL AND \"left\"(where_path::text, 2) <> '//'::text AND where_path::text ~ '^/[A-Za-z0-9/_.?=&:%~+-]+$'::text AND POSITION((':'::text) IN (replace(where_path::text, ':companyId'::text, ''::text))) = 0 AND split_part(where_path::text, '?'::text, 1) !~ '(^|/)\\.\\.(/|$)'::text", name: "release_notes_where_pair_check"
   end
 
   create_table "remittance_settlement_applications", force: :cascade do |t|

@@ -56,9 +56,10 @@ class CreateReleaseNotes < ActiveRecord::Migration[8.1]
         OR (
           where_label IS NOT NULL AND char_length(btrim(where_label)) BETWEEN 1 AND 120
           AND where_path IS NOT NULL
-          AND left(where_path, 1) = '/'
           AND left(where_path, 2) <> '//'
-          AND where_path !~ '[[:space:]\\\\]'
+          AND where_path ~ '^/[A-Za-z0-9/_.?=&:%~+-]+$'
+          AND position(':' in replace(where_path, ':companyId', '')) = 0
+          AND split_part(where_path, '?', 1) !~ '(^|/)\\.\\.(/|$)'
         )
       SQL
       t.check_constraint "category <> 'summary' OR major = FALSE", name: "release_notes_summary_not_major_check"

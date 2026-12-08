@@ -30,10 +30,8 @@ module ReleaseNotes
         candidates = candidate_notes
         return [] if candidates.empty?
 
-        CompanyFeatures.with_cache do
-          preload_gates_for(candidates)
-          candidates.select { |note| note_visible?(note) }
-        end
+        preload_gates_for(candidates)
+        candidates.select { |note| note_visible?(note) }
       end
     end
 
@@ -49,10 +47,8 @@ module ReleaseNotes
       return false unless eligible_context? && note.is_a?(ReleaseNote)
       return false unless base_note_visible?(note)
 
-      CompanyFeatures.with_cache do
-        preload_gates_for([ note ])
-        gates_pass?(note)
-      end
+      preload_gates_for([ note ])
+      gates_pass?(note)
     end
 
     def read_record
@@ -97,11 +93,13 @@ module ReleaseNotes
       return nil unless eligible_context?
 
       latest_published = visible_regular_notes.filter_map(&:published_at).max
+      return read_record if latest_published.nil?
+
       @read_record = ReleaseNoteRead.mark_all_seen!(
         organization_id: organization.id,
         user: user,
         audience: audience,
-        seen_at: latest_published || Time.current
+        seen_at: latest_published
       )
     end
 
@@ -138,10 +136,16 @@ module ReleaseNotes
     def evaluated_companies
       @evaluated_companies ||= if audience == "client_portal"
         valid_client_company? ? [ company ] : []
+      elsif user.super_admin? && !user.practice_company_id?
+        organization.companies.to_a
       else
         ids = user.accessible_company_ids
         ids.empty? ? [] : organization.companies.where(id: ids).to_a
       end
+    end
+
+    def evaluation_date
+      @evaluation_date ||= PayrollBusinessClock.today
     end
 
     def candidate_notes
@@ -159,7 +163,7 @@ module ReleaseNotes
 
     def base_note_visible?(note)
       return false unless note.organization_id == organization.id
-      return false unless note.published? && note.published_at.present?
+      return false unless note.published? && note.published_at.present? && note.published_at <= Time.current
       return false unless note.audience == audience
       return false if audience == "client_portal" && !note.approved_for_client_portal?
 
@@ -170,6 +174,27 @@ module ReleaseNotes
       base_note_visible?(note) && gates_pass?(note)
     end
 
+    def module_scope(module_key)
+      return nil if module_key.blank?
+      return :unknown unless PlatformModuleCatalog::MODULES.key?(module_key)
+
+      PlatformModuleCatalog.scope_of(module_key)
+    end
+
+    def employee_portal_feature_key?(switch_key)
+      return false unless switch_key.is_a?(String) && switch_key.start_with?("employee_portal.features.")
+
+      feature = switch_key.delete_prefix("employee_portal.features.")
+      OperatingProfileCatalog::EMPLOYEE_PORTAL_FEATURES.include?(feature)
+    end
+
+    def feature_switch_key?(switch_key)
+      switch_key == "client_portal_enabled" ||
+        switch_key == "employee_portal_enabled" ||
+        switch_key == "subdomain_enabled" ||
+        employee_portal_feature_key?(switch_key)
+    end
+
     def preload_gates_for(notes)
       @preloaded_company_switches ||= {}
       @preloaded_org_switches ||= nil
@@ -178,33 +203,35 @@ module ReleaseNotes
 
       company_switch_keys = notes.filter_map(&:module_switch_key).select { |k| ModuleSwitch::KEYS.include?(k) }.uniq
       missing_switch_keys = company_switch_keys - @preloaded_company_switches.keys
-      if missing_switch_keys.any? && evaluated_companies.any?
-        company_ids = evaluated_companies.map(&:id)
-        open_rows = CompanyModuleSwitch.open.where(company_id: company_ids, key: missing_switch_keys).pluck(:key, :company_id)
-        by_key = Hash.new { |h, k| h[k] = Set.new }
-        open_rows.each { |key, cid| by_key[key] << cid }
-        missing_switch_keys.each do |key|
-          allowed_ids = evaluated_companies.filter_map do |comp|
-            comp.id if by_key[key].include?(comp.id) && ModuleSwitch.key_allowed_for_company?(comp, key)
-          end
-          @preloaded_company_switches[key] = allowed_ids.to_set
+      missing_switch_keys.each do |key|
+        @preloaded_company_switches[key] = if evaluated_companies.any?
+          ModuleSwitch.enabled_company_ids(evaluated_companies, key).to_set
+        else
+          Set.new
         end
-      elsif missing_switch_keys.any?
-        missing_switch_keys.each { |key| @preloaded_company_switches[key] = Set.new }
       end
 
       if @preloaded_org_switches.nil? && notes.any? { |n| OrganizationModuleSwitch::KEYS.include?(n.module_switch_key) }
         @preloaded_org_switches = OrganizationModuleSwitch.for_organization(organization).open.pluck(:key).to_set
       end
 
-      needs_entitlements = notes.any? { |n| n.platform_module_key.present? }
-      if needs_entitlements && @organization_view.nil?
+      feature_switch_keys = notes.filter_map(&:module_switch_key).select { |k| feature_switch_key?(k) }.uniq
+      if feature_switch_keys.any? && evaluated_companies.any?
+        preload_operating_profiles!
+        preload_client_portal_enabled! if feature_switch_keys.include?("client_portal_enabled")
+        if feature_switch_keys.any? { |k| k != "client_portal_enabled" }
+          preload_employee_app_activations!
+        end
+      end
+
+      known_module_keys = notes.filter_map(&:platform_module_key)
+        .select { |k| PlatformModuleCatalog::MODULES.key?(k) }
+        .uniq
+      if known_module_keys.any? && @organization_view.nil?
         @organization_view = PlatformEntitlements.for_organization(organization)
       end
 
-      needs_company_entitlements = notes.any? do |n|
-        n.platform_module_key.present? && PlatformModuleCatalog.scope_of(n.platform_module_key) == :company
-      end
+      needs_company_entitlements = known_module_keys.any? { |k| module_scope(k) == :company }
       if needs_company_entitlements && @preloaded_company_entitlements.nil?
         @preloaded_company_entitlements = if evaluated_companies.empty?
           {}
@@ -212,6 +239,115 @@ module ReleaseNotes
           CompanyEntitlement.current.where(company_id: evaluated_companies.map(&:id)).index_by(&:company_id)
         end
       end
+    end
+
+    def preload_operating_profiles!
+      return unless @preloaded_operating_profiles.nil?
+
+      profiles = {}
+      ClientOperatingProfile.active_on(evaluation_date)
+        .where(company_id: evaluated_companies.map(&:id))
+        .each do |profile|
+          profiles[profile.company_id] ||= profile
+        end
+      @preloaded_operating_profiles = profiles
+    end
+
+    def preload_client_portal_enabled!
+      return unless @client_portal_enabled_company_ids.nil?
+
+      enabled = Set.new
+      unprofiled = []
+
+      evaluated_companies.each do |comp|
+        profile = @preloaded_operating_profiles[comp.id]
+        if profile
+          enabled << comp.id if profile.client_portal_enabled == true
+        elsif comp.client_payroll_approval_required?
+          enabled << comp.id
+        else
+          unprofiled << comp
+        end
+      end
+
+      if unprofiled.any?
+        active_aire_ids = TimeTrackingSource.active
+          .where(company_id: unprofiled.map(&:id), source_type: "aire_services")
+          .distinct
+          .pluck(:company_id)
+          .to_set
+
+        still_checking = []
+        unprofiled.each do |comp|
+          offering = ClientOperatingProfiles::LegacyProfileBuilder
+            .new(comp, active_aire_company_ids: active_aire_ids)
+            .classify
+            .first
+          if offering == "payroll_portals"
+            enabled << comp.id
+          else
+            still_checking << comp
+          end
+        end
+
+        if still_checking.any?
+          client_role = User.roles.fetch("client")
+          sandbox_ids = still_checking.filter_map do |comp|
+            comp.id if comp.sandbox? && comp.active? && comp.test_workspace_ready? && !comp.test_workspace_read_only?
+          end
+          if sandbox_ids.any?
+            CompanyAssignment.active_access
+              .joins(:user)
+              .where(company_id: sandbox_ids, users: { role: client_role, active: true })
+              .where("users.company_id = company_assignments.company_id AND users.practice_company_id = company_assignments.company_id")
+              .distinct
+              .pluck(:company_id)
+              .each { |cid| enabled << cid }
+          end
+
+          unarchived_ids = still_checking.filter_map do |comp|
+            comp.id if !enabled.include?(comp.id) && comp.test_workspace_archived_at.nil?
+          end
+          if unarchived_ids.any?
+            CompanyAssignment.active_access
+              .joins(:user)
+              .where(
+                company_id: unarchived_ids,
+                users: {
+                  role: client_role,
+                  active: true,
+                  practice_company_id: nil,
+                  organization_id: organization.id
+                }
+              )
+              .distinct
+              .pluck(:company_id)
+              .each { |cid| enabled << cid }
+          end
+        end
+      end
+
+      @client_portal_enabled_company_ids = enabled
+    end
+
+    def preload_employee_app_activations!
+      return unless @preloaded_employee_app_parts.nil?
+
+      parts_by_company = Hash.new { |h, k| h[k] = Set.new }
+      candidate_ids = evaluated_companies.filter_map do |comp|
+        comp.id if !comp.practice_copy? && @preloaded_operating_profiles.key?(comp.id)
+      end
+
+      if candidate_ids.any?
+        EmployeeAppActivation.open
+          .where(company_id: candidate_ids)
+          .pluck(:company_id, :part)
+          .each do |company_id, part|
+            parts_by_company[company_id] << part
+          end
+      end
+
+      @preloaded_employee_app_parts = parts_by_company
     end
 
     def gates_pass?(note)
@@ -226,6 +362,7 @@ module ReleaseNotes
       return false unless audience == "firm_staff"
 
       capability = capability_key.to_sym
+      return false unless StaffRolePolicy::CAPABILITY_ROLES.key?(capability)
       return true if StaffRolePolicy.allowed?(user, capability)
       return false unless StaffRolePolicy::DELEGATABLE_CAPABILITIES.include?(capability) && user.accountant?
 
@@ -250,8 +387,10 @@ module ReleaseNotes
     end
 
     def organization_gates_pass?(note)
-      if note.platform_module_key.present? && PlatformModuleCatalog.scope_of(note.platform_module_key) == :organization
-        return false unless organization_view.permits?(note.platform_module_key)
+      if note.platform_module_key.present?
+        scope = module_scope(note.platform_module_key)
+        return false if scope == :unknown
+        return false if scope == :organization && !organization_view.permits?(note.platform_module_key)
       end
 
       if note.module_switch_key.present? && OrganizationModuleSwitch::KEYS.include?(note.module_switch_key)
@@ -263,7 +402,7 @@ module ReleaseNotes
 
     def company_gates_pass?(note)
       company_module_key = if note.platform_module_key.present? &&
-          PlatformModuleCatalog.scope_of(note.platform_module_key) == :company
+          module_scope(note.platform_module_key) == :company
         note.platform_module_key
       end
 
@@ -296,21 +435,81 @@ module ReleaseNotes
         return (@preloaded_company_switches || {}).fetch(switch_key, Set.new).include?(comp.id)
       end
 
-      features = CompanyFeatures.for(comp)
       case switch_key
       when "client_portal_enabled"
-        features.client_portal_enabled?
+        (@client_portal_enabled_company_ids || Set.new).include?(comp.id)
       when "employee_portal_enabled"
-        features.employee_portal_enabled?
+        employee_portal_enabled_for?(comp)
       when "subdomain_enabled"
-        features.subdomain_enabled?
+        subdomain_enabled_for?(comp)
       else
-        if switch_key.start_with?("employee_portal.features.")
-          features.employee_portal_feature?(switch_key.delete_prefix("employee_portal.features."))
-        else
-          false
-        end
+        return false unless employee_portal_feature_key?(switch_key)
+
+        employee_portal_feature_enabled_for?(comp, switch_key)
       end
+    end
+
+    def employee_portal_enabled_for?(comp)
+      return false if comp.practice_copy?
+
+      profile = (@preloaded_operating_profiles || {})[comp.id]
+      return false unless profile&.employee_portal_enabled == true
+
+      parts = (@preloaded_employee_app_parts || {})[comp.id]
+      parts&.include?(EmployeeAppSwitch::MASTER) == true && employee_app_runtime_open?(comp)
+    end
+
+    def subdomain_enabled_for?(comp)
+      return false if comp.practice_copy?
+
+      profile = (@preloaded_operating_profiles || {})[comp.id]
+      return false unless profile&.option_value("subdomain_enabled", on: evaluation_date) == true
+
+      parts = (@preloaded_employee_app_parts || {})[comp.id]
+      parts&.include?(EmployeeAppSwitch::SUBDOMAIN) == true && employee_app_runtime_open?(comp)
+    end
+
+    def employee_portal_feature_enabled_for?(comp, option_key)
+      return false if CompanyFeatures::LOCKED_OFF.include?(option_key)
+      return false unless employee_portal_enabled_for?(comp)
+
+      profile = (@preloaded_operating_profiles || {})[comp.id]
+      return false unless profile&.option_value(option_key, on: evaluation_date) == true
+
+      parts = (@preloaded_employee_app_parts || {})[comp.id]
+      parts&.include?(option_key) == true
+    end
+
+    def employee_app_runtime_open?(comp)
+      if comp.demo?
+        return true if EmployeeAppSwitch::Enforcement.verified?
+        return false unless EmployeeAppSwitch::Enforcement.waiver_state?
+
+        window = demo_early_access_window
+        return false unless window&.covers?(comp, today: evaluation_date) == true
+
+        demo_reader_allowed?(comp)
+      else
+        live_runtime_allowed?(comp)
+      end
+    end
+
+    def demo_early_access_window
+      return @demo_early_access_window if defined?(@demo_early_access_window)
+
+      @demo_early_access_window = EmployeeAppEarlyAccessWindow.current_for(organization.id)
+    end
+
+    def demo_reader_allowed?(comp)
+      return @demo_reader_allowed if defined?(@demo_reader_allowed)
+
+      @demo_reader_allowed = EmployeeAppSwitch::Enforcement.demo_reader_allowed?(comp)
+    end
+
+    def live_runtime_allowed?(comp)
+      return @live_runtime_allowed if defined?(@live_runtime_allowed)
+
+      @live_runtime_allowed = EmployeeAppSwitch::Enforcement.live_runtime_allowed?(comp)
     end
 
     def organization_view

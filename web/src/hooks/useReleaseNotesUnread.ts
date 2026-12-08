@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { supportToken } from '@/support/grant';
@@ -37,13 +37,15 @@ const EMPTY_SUMMARY: ReleaseNotesUnreadResponse = {
   major_note: null,
 };
 
-export function useReleaseNotesUnread(): ReleaseNotesUnreadState {
+export const ReleaseNotesUnreadContext = createContext<ReleaseNotesUnreadState | null>(null);
+
+export function useReleaseNotesUnreadSource(enabled = true): ReleaseNotesUnreadState {
   const { user } = useAuth();
   const { activeCompanyId } = useCompany();
   const userId = user?.id;
   const role = user?.role;
   const isClient = role === 'client';
-  const eligible = !supportToken && Boolean(userId) && canViewReleaseNotes(role) && (!isClient || Boolean(activeCompanyId));
+  const eligible = enabled && !supportToken && Boolean(userId) && canViewReleaseNotes(role) && (!isClient || Boolean(activeCompanyId));
   const identity = `${userId ?? 'anon'}:${role ?? 'none'}:${isClient ? (activeCompanyId ?? 'none') : 'staff'}`;
 
   const [state, setState] = useState<{ identity: string; data: ReleaseNotesUnreadResponse } | null>(null);
@@ -125,11 +127,17 @@ export function useReleaseNotesUnread(): ReleaseNotesUnreadState {
     }
   }, [eligible, current.unread_count, current.has_unread, identity, isClient, activeCompanyId]);
 
-  return {
+  return useMemo(() => ({
     unreadCount: current.unread_count,
     hasUnread: current.has_unread,
     majorNote: current.major_note,
     dismissMajorNote,
     refresh,
-  };
+  }), [current.unread_count, current.has_unread, current.major_note, dismissMajorNote, refresh]);
+}
+
+export function useReleaseNotesUnread(): ReleaseNotesUnreadState {
+  const shared = useContext(ReleaseNotesUnreadContext);
+  const fallback = useReleaseNotesUnreadSource(shared === null);
+  return shared ?? fallback;
 }

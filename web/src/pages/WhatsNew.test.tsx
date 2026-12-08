@@ -137,6 +137,8 @@ describe('WhatsNew page', () => {
     expect(await screen.findByText('Faster remittance check-off')).toBeTruthy();
     expect(screen.getByText('December 8, 2026')).toBeTruthy();
     expect(screen.getByText('New')).toBeTruthy();
+    expect(screen.getByText('New').className).toContain('text-[15px]');
+    expect(screen.getByText('New for you').className).toContain('text-[15px]');
     expect(screen.getByText('Moved')).toBeTruthy();
     expect(screen.getByText('You can now mark a remittance as paid directly from the queue.')).toBeTruthy();
     expect(screen.getByText('Saves extra clicks when recording weekly tax deposits.')).toBeTruthy();
@@ -211,6 +213,38 @@ describe('WhatsNew page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show older updates' }));
     expect(await screen.findByText('Page two note')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Show older updates' })).toBeNull();
+  });
+
+  it('does not render arbitrary screenshot URLs before PR B private serving exists', async () => {
+    listMock.mockResolvedValue({
+      release_notes: [
+        {
+          id: 401,
+          title: 'Note with raw screenshot payload',
+          what_changed: 'Details.',
+          why: 'Reason.',
+          where_label: null,
+          where_path: null,
+          who_it_affects: 'Firm staff',
+          audience: 'firm_staff',
+          category: 'new',
+          released_on: '2026-12-08',
+          published_at: '2026-12-08T03:00:00Z',
+          major: false,
+          unread: false,
+          screenshots: [{ key: 'shot-1', url: 'https://evil.example/pixel.png', alt: 'Untrusted', caption: 'Caption' }],
+        },
+      ],
+      earlier_changes: [],
+      pagination: { page: 1, per_page: 20, total_count: 1, total_pages: 1, has_more: false },
+      unread_count: 0,
+      last_seen_at: null,
+    });
+
+    const { container } = render(<MemoryRouter><WhatsNew /></MemoryRouter>);
+
+    expect(await screen.findByText('Note with raw screenshot payload')).toBeTruthy();
+    expect(container.querySelector('img')).toBeNull();
   });
 
   it('rejects external or protocol-relative paths in resolveReleaseNotePath', () => {

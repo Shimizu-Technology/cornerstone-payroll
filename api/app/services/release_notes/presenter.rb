@@ -69,7 +69,8 @@ module ReleaseNotes
         published_at: @note.published_at&.iso8601,
         major: @note.major,
         unread: @unread,
-        screenshots: @note.screenshots
+        # Private screenshot serving ships in PR B; never expose arbitrary stored URLs here.
+        screenshots: []
       }
     end
 

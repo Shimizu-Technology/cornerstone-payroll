@@ -643,11 +643,15 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                   <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span className="flex-1">What&apos;s new</span>
                   {hasUnreadReleaseNotes && (
-                    <span
-                      data-testid="whats-new-unread-dot"
-                      className="h-2.5 w-2.5 shrink-0 rounded-full bg-primary-600"
-                      aria-label="Unread updates"
-                    />
+                    <>
+                      <span
+                        data-testid="whats-new-unread-dot"
+                        className="h-2.5 w-2.5 shrink-0 rounded-full bg-primary-600"
+                        aria-hidden="true"
+                      />
+                      {' '}
+                      <span className="sr-only">(unread updates)</span>
+                    </>
                   )}
                 </NavLink>
               )}
@@ -678,7 +682,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
               'flex w-full items-center rounded-xl border border-neutral-200/80 bg-neutral-50/70 hover:bg-neutral-100 transition-colors',
               collapsed ? 'justify-center px-1.5 py-2' : 'gap-3 px-3 py-2.5'
             )}
-            aria-label="Open account menu"
+            aria-label={showWhatsNew && hasUnreadReleaseNotes ? 'Open account menu (unread updates)' : 'Open account menu'}
           >
             <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-100 text-sm font-semibold text-primary-700">
               {(user?.name || 'User').charAt(0).toUpperCase()}

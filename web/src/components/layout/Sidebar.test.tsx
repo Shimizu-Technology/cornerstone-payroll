@@ -123,10 +123,13 @@ describe('Account menu', () => {
     releaseNotesUnread.hasUnread = true;
     view.rerender(<MemoryRouter><Sidebar onNavigate={onNavigate} /></MemoryRouter>);
     expect(screen.getByTestId('account-menu-unread-dot')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu (unread updates)' }));
     expect(screen.getByRole('link', { name: 'Account & security' }).getAttribute('href')).toBe('/app/account-security');
-    expect(screen.getByRole('link', { name: /What's new/ }).getAttribute('href')).toBe('/app/whats-new');
-    expect(screen.getByTestId('whats-new-unread-dot')).toBeTruthy();
+    const whatsNewLink = screen.getByRole('link', { name: /What's new \(unread updates\)/ });
+    expect(whatsNewLink.getAttribute('href')).toBe('/app/whats-new');
+    const unreadDot = screen.getByTestId('whats-new-unread-dot');
+    expect(unreadDot.getAttribute('aria-hidden')).toBe('true');
+    expect(unreadDot.getAttribute('aria-label')).toBeNull();
   });
 });
 
