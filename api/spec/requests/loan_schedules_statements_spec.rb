@@ -42,7 +42,7 @@ RSpec.describe "Scheduled loan notes in employee portal and AIRE statements", ty
     @truck_loan = scheduled_loan!(employee, actor: actor, name: "Truck loan", deduction_type: truck_type, payment_amount: 100)
     item.payroll_item_deductions.create!(deduction_type: truck_type, employee_loan: @truck_loan, category: "post_tax", label: "Truck loan", amount: 150)
 
-    schedule_line!(item: item, loan: @truck_loan, activation: activation,
+    frozen_schedule_line!(item: item, loan: @truck_loan, activation: activation,
       scheduled_amount: 100, carried_in: 50, target: 150, taken: 150,
       carried_from: [ { "pay_date" => "2026-11-25", "amount" => "50.00" } ])
 

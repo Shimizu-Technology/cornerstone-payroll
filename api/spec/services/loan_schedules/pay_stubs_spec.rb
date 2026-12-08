@@ -47,18 +47,18 @@ RSpec.describe "Scheduled loan pay stubs and check stubs" do
     expect(baseline_generator.statement).not_to have_key(:loan_notes)
 
     # Plain full payment produces no notes -> fingerprint stays identical to baseline
-    plain_line = schedule_line!(item: item, loan: truck_loan, activation: activation,
+    plain_line = frozen_schedule_line!(item: item, loan: truck_loan, activation: activation,
       scheduled_amount: 150, carried_in: 0, target: 150, taken: 150)
     plain_generator = PayStubGenerator.new(PayrollItem.find(item.id))
     expect(plain_generator.statement[:loan_notes]).to eq([])
     expect(plain_generator.employee_payroll_facts_sha256).to eq(baseline_fingerprint)
-    plain_line.destroy!
+    destroy_frozen_schedule_line!(plain_line)
 
     # Now add carry note on path 1 and balance-capped final payment on path 2
-    schedule_line!(item: item, loan: truck_loan, activation: activation,
+    frozen_schedule_line!(item: item, loan: truck_loan, activation: activation,
       scheduled_amount: 100, carried_in: 50, target: 150, taken: 150,
       carried_from: [ { "pay_date" => "2026-11-25", "amount" => "50.00" } ])
-    schedule_line!(item: item, loan: tool_loan, activation: activation,
+    frozen_schedule_line!(item: item, loan: tool_loan, activation: activation,
       scheduled_amount: 30, carried_in: 0, target: 30, taken: 30, balance_capped: true)
 
     reloaded = PayrollItem.find(item.id)
@@ -102,10 +102,10 @@ RSpec.describe "Scheduled loan pay stubs and check stubs" do
     item.payroll_item_deductions.create!(deduction_type: type_a, employee_loan: loan_a, category: "post_tax", label: "Employee Loan", amount: 150)
     item.payroll_item_deductions.create!(deduction_type: type_b, employee_loan: loan_b, category: "post_tax", label: "Employee Loan", amount: 30)
 
-    schedule_line!(item: item, loan: loan_a, activation: activation,
+    frozen_schedule_line!(item: item, loan: loan_a, activation: activation,
       scheduled_amount: 100, carried_in: 50, target: 150, taken: 150,
       carried_from: [ { "pay_date" => "2026-11-25", "amount" => "50.00" } ])
-    schedule_line!(item: item, loan: loan_b, activation: activation,
+    frozen_schedule_line!(item: item, loan: loan_b, activation: activation,
       scheduled_amount: 50, carried_in: 0, target: 50, taken: 30)
 
     notes = PayStubGenerator.new(PayrollItem.find(item.id)).statement[:loan_notes]
@@ -117,7 +117,7 @@ RSpec.describe "Scheduled loan pay stubs and check stubs" do
 
   it "renders a skipped scheduled loan as a statement note in PayStubGenerator and PayrollPreviewPdf" do
     loan = scheduled_loan!(employee, actor: actor, name: "Truck loan", payment_amount: 100)
-    schedule_line!(item: item, loan: loan, activation: activation,
+    frozen_schedule_line!(item: item, loan: loan, activation: activation,
       scheduled_amount: 100, carried_in: 0, target: 100, taken: 0)
 
     generator = PayStubGenerator.new(PayrollItem.find(item.id))
@@ -142,7 +142,7 @@ RSpec.describe "Scheduled loan pay stubs and check stubs" do
     truck_type = DeductionType.create!(company: company, name: "Truck loan", category: "post_tax", sub_category: "loan", active: true)
     truck_loan = scheduled_loan!(employee, actor: actor, name: "Truck loan", deduction_type: truck_type, payment_amount: 100)
     item.payroll_item_deductions.create!(deduction_type: truck_type, employee_loan: truck_loan, category: "post_tax", label: "Truck loan", amount: 150)
-    schedule_line!(item: item, loan: truck_loan, activation: activation,
+    frozen_schedule_line!(item: item, loan: truck_loan, activation: activation,
       scheduled_amount: 100, carried_in: 50, target: 150, taken: 150,
       carried_from: [ { "pay_date" => "2026-11-25", "amount" => "50.00" } ])
 
@@ -159,7 +159,7 @@ RSpec.describe "Scheduled loan pay stubs and check stubs" do
     extra_type = DeductionType.create!(company: company, name: "Gear loan", category: "post_tax", sub_category: "loan", active: true)
     extra_loan = scheduled_loan!(employee, actor: actor, name: "Gear loan", deduction_type: extra_type, payment_amount: 100)
     item.payroll_item_deductions.create!(deduction_type: extra_type, employee_loan: extra_loan, category: "post_tax", label: "Gear loan", amount: 90)
-    schedule_line!(item: item, loan: extra_loan, activation: activation,
+    frozen_schedule_line!(item: item, loan: extra_loan, activation: activation,
       scheduled_amount: 100, carried_in: 50, target: 150, taken: 90,
       carried_from: [ { "pay_date" => "2026-11-25", "amount" => "50.00" } ])
 
