@@ -230,8 +230,9 @@ module PayrollIntake
             applied_ids = results[:applied].map { |row| row[:employee_id] }.to_set
             worksheet_drafts.preserve_through_change!(touched: worksheet_touched.select { |employee_id, _| applied_ids.include?(employee_id) },
               expectation: @worksheet_expectation)
-          elsif pay_period.intake_stale_session_id == session.id
-            pay_period.clear_intake_stale!
+          else
+            pay_period.clear_intake_stale! if pay_period.intake_stale_session_id == session.id
+            worksheet_drafts.preserve_through_change!(touched: {}, expectation: @worksheet_expectation) unless worksheet_drafts.firm_ops_on?
           end
           finalize_session_after_apply!
         end

@@ -693,7 +693,10 @@ module Api
               reason: "Payroll calculation returned employee errors. Resolve them and calculate again before approval."
             )
           end
-          @worksheet_drafts.after_calculate!(failed_employee_ids: results[:errors].map { |error| error[:employee_id] })
+          @worksheet_drafts.after_calculate!(
+            failed_employee_ids: results[:errors].map { |error| error[:employee_id] },
+            processed_employee_ids: employee_ids
+          )
 
           # Preserve the request outcome for the after-action audit hook. The
           # review revision service reloads the pay period, so saved_changes is

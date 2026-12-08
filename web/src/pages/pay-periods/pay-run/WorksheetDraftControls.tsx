@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { formatGuamDate } from '@/lib/utils';
 import { worksheetDraftSavedBy } from '@/services/worksheet-draft-prompt';
-import type { WorksheetDraftController } from './useWorksheetDraft';
+import type { WorksheetDraftConflict, WorksheetDraftController } from './useWorksheetDraft';
 
 export interface WorksheetDraftBarProps {
   draft: WorksheetDraftController;
@@ -104,14 +104,17 @@ export interface WorksheetDraftGuardProps {
   action: string | null;
   canCalculate: boolean;
   busy: boolean;
+  conflict?: WorksheetDraftConflict | null;
+  error?: string | null;
   onCalculate: () => void;
   onDiscard: () => Promise<void>;
+  onReload?: () => void;
   onClose: () => void;
 }
 
 // Shown before Approve, Commit or Refresh setup while the hours worksheet has
 // draft edits that Calculate has not used yet.
-export function WorksheetDraftGuardDialog({ action, canCalculate, busy, onCalculate, onDiscard, onClose }: WorksheetDraftGuardProps) {
+export function WorksheetDraftGuardDialog({ action, canCalculate, busy, conflict, error, onCalculate, onDiscard, onReload, onClose }: WorksheetDraftGuardProps) {
   const [discarding, setDiscarding] = useState(false);
   const discard = async () => {
     setDiscarding(true);
@@ -129,10 +132,23 @@ export function WorksheetDraftGuardDialog({ action, canCalculate, busy, onCalcul
           The hours worksheet has saved edits that are not calculated yet. Calculate payroll to use them, or discard the draft to keep the saved payroll.
         </DialogDescription>
       </DialogHeader>
+      {conflict && <div role="alert" className="rounded-xl border border-warning-200 bg-warning-50 p-3 text-sm text-warning-900">
+        <p className="font-semibold">Someone else changed this worksheet</p>
+        <p>{conflict.updated_by_name || conflict.updated_at
+          ? `${worksheetDraftSavedBy(conflict).replace(' saved them', ' saved changes')}. `
+          : ''}Reload the saved values before discarding or calculating.</p>
+      </div>}
+      {!conflict && error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
       <DialogFooter>
         <Button type="button" variant="outline" className="min-h-11" disabled={discarding} onClick={onClose}>Cancel</Button>
-        <Button type="button" variant="destructive" className="min-h-11" loading={discarding} loadingLabel="Discarding" disabled={busy} onClick={() => void discard()}>Discard draft</Button>
-        {canCalculate && <Button type="button" className="min-h-11" disabled={busy || discarding} onClick={onCalculate}>Calculate payroll</Button>}
+        {conflict && onReload ? (
+          <Button type="button" className="min-h-11" disabled={busy || discarding} onClick={onReload}>Reload saved values</Button>
+        ) : (
+          <>
+            <Button type="button" variant="destructive" className="min-h-11" loading={discarding} loadingLabel="Discarding" disabled={busy} onClick={() => void discard()}>Discard draft</Button>
+            {canCalculate && <Button type="button" className="min-h-11" disabled={busy || discarding} onClick={onCalculate}>Calculate payroll</Button>}
+          </>
+        )}
       </DialogFooter>
     </DialogContent>
   </Dialog>;

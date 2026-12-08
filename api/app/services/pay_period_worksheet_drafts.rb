@@ -156,23 +156,43 @@ class PayPeriodWorksheetDrafts
 
   # Calculate (run_payroll). Stale tabs conflict; a caller that cannot see the
   # draft (no expected_draft_lock_version) is refused while edits are pending.
+  # When a draft lock version is supplied, expected_worksheet_revision is also
+  # required so a recreated draft (restarting at lock_version 1) cannot match a
+  # stale Calculate request.
   def before_calculate!(expectation)
     return unless firm_ops_on?
 
     if pending? && !expectation.lock_version_given
       raise pending_error("Calculate from the hours worksheet so its saved draft edits are included, or discard the draft first.")
     end
-    verify!(expectation, lock: expectation.lock_version_given, revision: expectation.revision_given)
+    if expectation.lock_version_given
+      require_revision!(expectation)
+      verify!(expectation, lock: true, revision: true)
+    else
+      verify!(expectation, lock: false, revision: expectation.revision_given)
+    end
   end
 
-  # Clears the draft rows that calculated. Failed rows keep their edits so
-  # staff can correct and calculate again.
-  def after_calculate!(failed_employee_ids:)
-    if firm_ops_on? && draft && Array(failed_employee_ids).any?
-      keep = Array(failed_employee_ids).map(&:to_s).to_set
-      employees = draft.employees.select { |employee_id, _fields| keep.include?(employee_id.to_s) }
-      additional = draft.additional_employee_ids.select { |employee_id| keep.include?(employee_id.to_s) }
-      write_payload!(employees, additional)
+  # Clears the draft rows that calculated. Failed rows — and any employees
+  # outside an explicit calculation roster — keep their edits so staff never
+  # lose uncalculated work.
+  def after_calculate!(failed_employee_ids:, processed_employee_ids: nil)
+    if firm_ops_on? && draft
+      failed = Array(failed_employee_ids).map(&:to_s).to_set
+      if processed_employee_ids.nil?
+        if failed.any?
+          employees = draft.employees.select { |employee_id, _fields| failed.include?(employee_id.to_s) }
+          additional = draft.additional_employee_ids.select { |employee_id| failed.include?(employee_id.to_s) }
+          write_payload!(employees, additional)
+        else
+          clear_draft!
+        end
+      else
+        cleared = Array(processed_employee_ids).map(&:to_s).to_set - failed
+        employees = draft.employees.reject { |employee_id, _fields| cleared.include?(employee_id.to_s) }
+        additional = draft.additional_employee_ids.reject { |employee_id| cleared.include?(employee_id.to_s) }
+        write_payload!(employees, additional)
+      end
     else
       clear_draft!
     end
@@ -402,12 +422,57 @@ class PayPeriodWorksheetDrafts
   end
 
   def validate_field!(field, value)
-    valid = if OBJECT_FIELDS.include?(field)
-      value.is_a?(Hash) && json_scalars?(value)
-    else
-      value.nil? || value.is_a?(Numeric) || (value.is_a?(String) && value.match?(NUMERIC_STRING))
+    valid = case field
+    when "named_loan_payments" then valid_named_loan_payments?(value)
+    when "payroll_field_inputs" then valid_payroll_field_inputs?(value)
+    when "tips" then valid_tips_entry?(value)
+    when "hours" then valid_hours_entry?(value)
+    else numeric_or_nil?(value)
     end
     raise Invalid, "The worksheet draft value for #{field.humanize(capitalize: false)} is not valid." unless valid
+  end
+
+  def numeric_or_nil?(value)
+    value.nil? || value.is_a?(Numeric) || (value.is_a?(String) && value.match?(NUMERIC_STRING))
+  end
+
+  def valid_named_loan_payments?(value)
+    return false unless value.is_a?(Hash) && json_scalars?(value)
+
+    value.all? do |loan_id, entry|
+      loan_id.match?(/\A[1-9]\d{0,18}\z/) && entry.is_a?(Hash) &&
+        %w[default override].include?(entry["mode"]) &&
+        numeric_or_nil?(entry["amount"]) &&
+        (entry.keys - %w[mode amount]).empty?
+    end
+  end
+
+  def valid_payroll_field_inputs?(value)
+    return false unless value.is_a?(Hash) && json_scalars?(value)
+
+    value.all? do |field_id, entry|
+      field_id.match?(/\A[1-9]\d{0,18}\z/) && entry.is_a?(Hash) &&
+        %w[default override].include?(entry["mode"]) &&
+        numeric_or_nil?(entry["amount"]) &&
+        [ true, false, nil ].include?(entry["replace_request"]) &&
+        (entry.keys - %w[mode amount replace_request]).empty?
+    end
+  end
+
+  def valid_tips_entry?(value)
+    return false unless value.is_a?(Hash) && json_scalars?(value)
+
+    numeric_or_nil?(value["amount"]) &&
+      (value["pool"].nil? || value["pool"].is_a?(String)) &&
+      (value.keys - %w[amount pool]).empty?
+  end
+
+  def valid_hours_entry?(value)
+    return false unless value.is_a?(Hash) && json_scalars?(value)
+
+    rates = value["wage_rates"]
+    numeric_or_nil?(value["regular"]) && numeric_or_nil?(value["overtime"]) &&
+      (rates.nil? || (rates.is_a?(Array) && rates.all? { |rate| rate.is_a?(Hash) }))
   end
 
   # Deep enough for per-job hour rows that carry their source lines.

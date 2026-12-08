@@ -150,10 +150,106 @@ describe('worksheet draft autosave', () => {
     await act(async () => { vi.advanceTimersByTime(WORKSHEET_DRAFT_AUTOSAVE_MS * 3); });
     expect(api.saveWorksheetDraft).not.toHaveBeenCalled();
   });
+
+  it('keeps unsaved true while a divergent autosave is in flight and reconciles after it finishes', async () => {
+    let resolveFirst: ((state: PayRunWorksheetDraftState) => void) | undefined;
+    api.saveWorksheetDraft
+      .mockImplementationOnce(() => new Promise<PayRunWorksheetDraftState>((resolve) => { resolveFirst = resolve; }))
+      .mockImplementationOnce(async (_id: number, body: { payload: unknown }) => savedState(2, body.payload));
+
+    function RevertHarness() {
+      const [payPeriod, setPayPeriod] = useState(basePeriod);
+      const [hours, setHours] = useState(0);
+      const payload = useMemo<PayRunWorksheetDraftPayload>(() => ({
+        employees: Object.fromEntries(hours ? [ [ '30', { hours: { regular: hours, overtime: 0 } } ] ] : []), additional_employee_ids: [],
+      }), [hours]);
+      const onServerState = useCallback((state: PayRunWorksheetDraftState) => setPayPeriod((current) => ({ ...current, ...state })), []);
+      const draft = useWorksheetDraft({ payPeriod, editable: true, calculating: false, payload, onServerState });
+      return <>
+        <span data-testid="unsaved-flag">{String(draft.unsaved)}</span>
+        <button type="button" onClick={() => setHours(16)}>Set 16</button>
+        <button type="button" onClick={() => setHours(0)}>Revert 0</button>
+      </>;
+    }
+
+    render(<RevertHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Set 16' }));
+    await act(async () => { vi.advanceTimersByTime(WORKSHEET_DRAFT_AUTOSAVE_MS + 50); });
+    expect(api.saveWorksheetDraft).toHaveBeenCalledTimes(1);
+
+    // Revert back to 0 while the PATCH for 16 is still in flight.
+    fireEvent.click(screen.getByRole('button', { name: 'Revert 0' }));
+    expect(screen.getByTestId('unsaved-flag').textContent).toBe('true');
+
+    await act(async () => {
+      resolveFirst?.(savedState(1, { employees: { '30': { hours: { regular: 16, overtime: 0 } } }, additional_employee_ids: [] }));
+    });
+    expect(screen.getByTestId('unsaved-flag').textContent).toBe('true');
+
+    // Follow-up autosave reconciles the reverted payload to the server.
+    await act(async () => { vi.advanceTimersByTime(WORKSHEET_DRAFT_AUTOSAVE_MS + 50); });
+    await waitFor(() => expect(api.saveWorksheetDraft).toHaveBeenCalledTimes(2));
+    expect(api.saveWorksheetDraft.mock.calls[1][1]).toMatchObject({
+      payload: { employees: {}, additional_employee_ids: [] }, expected_lock_version: 1, expected_worksheet_revision: 3,
+    });
+    await waitFor(() => expect(screen.getByTestId('unsaved-flag').textContent).toBe('false'));
+  });
+
+  it('flags a conflict instead of adopting remote lock versions when a clean tab refreshes without rebuilding inputs', async () => {
+    const initial = { ...basePeriod, worksheet_draft: savedState(1, { employees: { '30': { hours: { regular: 8, overtime: 0 } } }, additional_employee_ids: [] }).worksheet_draft } as PayPeriod;
+    const remote = { ...basePeriod, worksheet_draft: savedState(2, { employees: { '30': { hours: { regular: 24, overtime: 0 } } }, additional_employee_ids: [] }).worksheet_draft } as PayPeriod;
+
+    function RemoteHarness({ period }: { period: PayPeriod }) {
+      const [payPeriod, setPayPeriod] = useState(period);
+      const payload = useMemo<PayRunWorksheetDraftPayload>(() => ({
+        employees: { '30': { hours: { regular: 8, overtime: 0 } } }, additional_employee_ids: [],
+      }), []);
+      const onServerState = useCallback((state: PayRunWorksheetDraftState) => setPayPeriod((current) => ({ ...current, ...state })), []);
+      const draft = useWorksheetDraft({ payPeriod: period, editable: true, calculating: false, payload, onServerState });
+      return <>
+        <span data-testid="status">{draft.status}</span>
+        <span data-testid="lock">{String(draft.expectedVersions().expected_draft_lock_version)}</span>
+        <span data-testid="ignored">{payPeriod.id}</span>
+      </>;
+    }
+
+    const { rerender } = render(<RemoteHarness period={initial} />);
+    expect(screen.getByTestId('status').textContent).toBe('saved');
+    expect(screen.getByTestId('lock').textContent).toBe('1');
+
+    rerender(<RemoteHarness period={remote} />);
+    await waitFor(() => expect(screen.getByTestId('status').textContent).toBe('conflict'));
+    expect(screen.getByTestId('lock').textContent).toBe('1');
+  });
 });
 
 describe('pending-draft guard and draft prompts', () => {
   afterEach(cleanup);
+
+  it('shows conflict feedback and Reload saved values inside the guard dialog when discard conflicts', () => {
+    const onReload = vi.fn();
+    render(<WorksheetDraftGuardDialog
+      action="Approval"
+      canCalculate
+      busy={false}
+      conflict={{
+        error: 'Changed',
+        current_lock_version: 2,
+        current_worksheet_revision: 4,
+        updated_by_name: 'Second Operator',
+        updated_at: null,
+      }}
+      onCalculate={vi.fn()}
+      onDiscard={vi.fn().mockResolvedValue(undefined)}
+      onReload={onReload}
+      onClose={vi.fn()}
+    />);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('Someone else changed this worksheet');
+    expect(dialog.textContent).toContain('Second Operator saved changes');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reload saved values' }));
+    expect(onReload).toHaveBeenCalledTimes(1);
+  });
 
   it('pauses an action until staff calculate or discard the draft', async () => {
     const handlers = { onCalculate: vi.fn(), onDiscard: vi.fn().mockResolvedValue(undefined), onClose: vi.fn() };

@@ -325,13 +325,14 @@ class PayPeriodLifecycleService
       @locked_company = locked.fetch(:company)
       @open_module_switches = locked.fetch(:activations)
       pay_period.lock!
+      @worksheet_drafts = PayPeriodWorksheetDrafts.new(pay_period: pay_period,
+        firm_ops_on: @open_module_switches.key?(ModuleSwitch::FIRM_OPS_KEY), actor: actor)
       yield
     end
   end
 
   def worksheet_drafts
-    @worksheet_drafts ||= PayPeriodWorksheetDrafts.new(pay_period: pay_period,
-      firm_ops_on: @open_module_switches.key?(ModuleSwitch::FIRM_OPS_KEY), actor: actor)
+    @worksheet_drafts
   end
 
   def validate_variable_period_pay!

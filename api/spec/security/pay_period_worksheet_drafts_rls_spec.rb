@@ -19,6 +19,7 @@ RSpec.describe "Pay run worksheet draft RLS", :rls do
   it "scopes every operation by company and refuses a draft pointing at another company's run" do
     a = draft_for(create(:company))
     b = draft_for(create(:company))
+    b_unoccupied = TenantScope.with_company(b.company_id) { create(:pay_period, company: b.company) }
     connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
     enforce_as_runtime_role!
 
@@ -30,11 +31,12 @@ RSpec.describe "Pay run worksheet draft RLS", :rls do
       expect do
         PayPeriodWorksheetDraft.transaction(requires_new: true) { PayPeriodWorksheetDraft.insert_all!([ attempt ], returning: false) }
       end.to raise_error(ActiveRecord::StatementInvalid, /row-level security/)
-      # Own company id, other company's run: the tenant foreign key refuses it.
-      cross = a.attributes.except("id").merge("pay_period_id" => b.pay_period_id)
+      # Own company id, another company's unoccupied run: the tenant foreign key
+      # refuses it (not the unique pay_period_id index).
+      cross = a.attributes.except("id").merge("pay_period_id" => b_unoccupied.id)
       expect do
         PayPeriodWorksheetDraft.transaction(requires_new: true) { PayPeriodWorksheetDraft.insert_all!([ cross ], returning: false) }
-      end.to raise_error(ActiveRecord::StatementInvalid)
+      end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_pay_period_worksheet_drafts_pay_period_tenant/)
     end
     TenantScope.with_company(b.company_id) do
       expect(PayPeriodWorksheetDraft.ids).to eq([ b.id ])

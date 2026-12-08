@@ -56,6 +56,8 @@ export function useWorksheetDraft({ payPeriod, editable, calculating, payload, o
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [conflict, setConflict] = useState<WorksheetDraftConflict | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [inFlightJson, setInFlightJson] = useState<string | null>(null);
+  const [saveEpoch, setSaveEpoch] = useState(0);
 
   const versionsRef = useRef<{ lock: number | null; revision: number }>({ lock: null, revision: 0 });
   const lastSavedJsonRef = useRef<string | null>(null);
@@ -95,10 +97,9 @@ export function useWorksheetDraft({ payPeriod, editable, calculating, payload, o
     if (!payPeriod) return;
     const changed = seenKeyRef.current !== key;
     seenKeyRef.current = key;
-    if (changed) {
-      versionsRef.current = { lock: payPeriod.worksheet_draft?.lock_version ?? null, revision: payPeriod.worksheet_revision ?? 0 };
-    }
+    const nextVersions = { lock: payPeriod.worksheet_draft?.lock_version ?? null, revision: payPeriod.worksheet_revision ?? 0 };
     if (reloadedRef.current) {
+      versionsRef.current = nextVersions;
       reloadedRef.current = false;
       lastSavedJsonRef.current = reloadedJsonRef.current ?? payloadJson;
       reloadedJsonRef.current = undefined;
@@ -106,21 +107,37 @@ export function useWorksheetDraft({ payPeriod, editable, calculating, payload, o
       setStatus(payPeriod.worksheet_draft ? 'saved' : 'idle');
       return;
     }
+    if (!changed) return;
     // While this tab's own calculation is in flight the new revision is its
     // own; the controller marks the reload once the worksheet is rebuilt.
-    if (changed && calculatingRef.current) return;
-    if (changed && ownKeyRef.current !== key && lastSavedJsonRef.current !== null && lastSavedJsonRef.current !== payloadJson && enabled) {
-      // Someone else changed the worksheet while this tab had unsaved edits.
-      setConflict({
-        error: 'This worksheet changed after you opened it. Reload the saved values before editing.',
-        current_lock_version: payPeriod.worksheet_draft?.lock_version ?? null,
-        current_worksheet_revision: payPeriod.worksheet_revision ?? 0,
-        updated_by_name: payPeriod.worksheet_draft?.updated_by_name ?? null,
-        updated_at: payPeriod.worksheet_draft?.updated_at ?? null,
-      });
-    } else if (changed && ownKeyRef.current !== key) {
-      lastSavedJsonRef.current = payloadJson;
+    if (calculatingRef.current) return;
+    if (ownKeyRef.current === key) {
+      versionsRef.current = nextVersions;
+      return;
     }
+    if (!enabled) {
+      versionsRef.current = nextVersions;
+      lastSavedJsonRef.current = payloadJson;
+      return;
+    }
+    const serverPayloadJson = stableWorksheetJson(payPeriod.worksheet_draft?.payload ?? EMPTY_PAYLOAD);
+    const localMatchesRemote = serverPayloadJson === payloadJson && nextVersions.revision === versionsRef.current.revision;
+    if (localMatchesRemote) {
+      versionsRef.current = nextVersions;
+      lastSavedJsonRef.current = payloadJson;
+      return;
+    }
+    // Never adopt remote versions when the worksheet on screen was not rebuilt
+    // from the remote payload: keep the earlier versions so autosave/Save
+    // cannot silently overwrite another operator's draft, and prompt Reload.
+    cancelTimer();
+    setConflict({
+      error: 'This worksheet changed after you opened it. Reload the saved values before editing.',
+      current_lock_version: payPeriod.worksheet_draft?.lock_version ?? null,
+      current_worksheet_revision: payPeriod.worksheet_revision ?? 0,
+      updated_by_name: payPeriod.worksheet_draft?.updated_by_name ?? null,
+      updated_at: payPeriod.worksheet_draft?.updated_at ?? null,
+    });
   }, [enabled, key, payPeriod, payloadJson]);
 
   const save = useCallback(async (): Promise<void> => {
@@ -133,6 +150,7 @@ export function useWorksheetDraft({ payPeriod, editable, calculating, payload, o
     const sentJson = payloadJsonRef.current;
     if (sentJson === lastSavedJsonRef.current) return;
     const request = (async () => {
+      setInFlightJson(sentJson);
       setStatus('saving');
       setSaveError(null);
       try {
@@ -147,6 +165,7 @@ export function useWorksheetDraft({ payPeriod, editable, calculating, payload, o
         ownKeyRef.current = stateKey(periodId, state);
         setSavedAt(state.worksheet_draft?.updated_at ?? new Date().toISOString());
         setStatus(payloadJsonRef.current === sentJson ? 'saved' : 'unsaved');
+        setSaveEpoch((epoch) => epoch + 1);
         onServerState(state);
       } catch (error) {
         if (payPeriodIdRef.current !== periodId) return;
@@ -160,6 +179,8 @@ export function useWorksheetDraft({ payPeriod, editable, calculating, payload, o
           setSaveError(error instanceof Error ? error.message : 'The worksheet draft could not be saved.');
           setStatus('error');
         }
+      } finally {
+        setInFlightJson((current) => (current === sentJson ? null : current));
       }
     })();
     inFlightRef.current = request;
@@ -177,7 +198,7 @@ export function useWorksheetDraft({ payPeriod, editable, calculating, payload, o
     setStatus((current) => (current === 'saving' ? current : 'unsaved'));
     timerRef.current = setTimeout(() => { void save(); }, WORKSHEET_DRAFT_AUTOSAVE_MS);
     return cancelTimer;
-  }, [calculating, conflict, enabled, payloadJson, save]);
+  }, [calculating, conflict, enabled, payloadJson, save, saveEpoch]);
 
   useEffect(() => () => cancelTimer(), []);
 
@@ -233,7 +254,9 @@ export function useWorksheetDraft({ payPeriod, editable, calculating, payload, o
     setStatus('conflict');
   }, []);
 
-  const unsaved = enabled && lastSavedJsonRef.current !== null && payloadJson !== lastSavedJsonRef.current;
+  const unsaved = enabled && lastSavedJsonRef.current !== null && (
+    payloadJson !== lastSavedJsonRef.current || (inFlightJson !== null && inFlightJson !== payloadJson)
+  );
   return {
     enabled,
     status: !enabled ? 'off' as const : conflict ? 'conflict' as const : status,

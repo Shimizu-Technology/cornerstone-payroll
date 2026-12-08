@@ -440,6 +440,39 @@ RSpec.describe "B-06 pay run worksheet drafts", type: :request do
         expect(pay_period.reload).to have_attributes(status: "calculated", worksheet_revision: revision + 1)
         expect(draft_for).to have_attributes(lock_version: 3, payload: hash_including("employees" => { employee.id.to_s => { "bonus" => 25 } }))
       end
+
+      it "retains draft edits for employees outside an explicit calculation roster" do
+        save_draft(employees_payload(employee.id => { bonus: 10 }, second.id => { bonus: 55 }), lock: nil, revision: 0)
+        post path(pay_period, "run_payroll"), params: {
+          hours: { employee.id.to_s => { regular: 80, overtime: 0 } },
+          bonuses: { employee.id.to_s => 10 },
+          employee_ids: [ employee.id ],
+          expected_draft_lock_version: 1,
+          expected_worksheet_revision: 0
+        }, as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(draft_for.payload["employees"]).to eq(second.id.to_s => { "bonus" => 55 })
+      end
+
+      it "requires expected_worksheet_revision when Calculate supplies expected_draft_lock_version" do
+        save_draft(employees_payload(employee.id => { bonus: 10 }), lock: nil, revision: 0)
+        post path(pay_period, "run_payroll"), params: {
+          hours: { employee.id.to_s => { regular: 80, overtime: 0 } },
+          expected_draft_lock_version: 1
+        }, as: :json
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(body["code"]).to eq("invalid_worksheet_draft")
+      end
+
+      it "rejects malformed nested payroll_field_inputs and named_loan_payments entries" do
+        save_draft(employees_payload(employee.id => { payroll_field_inputs: { "1" => nil } }), lock: nil, revision: 0)
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(body["code"]).to eq("invalid_worksheet_draft")
+
+        save_draft(employees_payload(employee.id => { named_loan_payments: { "1" => { mode: "bogus" } } }), lock: nil, revision: 0)
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(body["code"]).to eq("invalid_worksheet_draft")
+      end
     end
   end
 

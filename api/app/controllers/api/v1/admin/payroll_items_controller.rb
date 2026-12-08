@@ -125,7 +125,6 @@ module Api
             return render json: { error: "Cannot modify a committed pay period" }, status: :unprocessable_entity
           end
           @payroll_item.reload
-          preserve_worksheet_draft!(@payroll_item.employee_id, worksheet_touched_fields)
           @payroll_item_audit_before_values = AuditRecordSnapshot.values_for(@payroll_item)
           @payroll_item_structured_before = structured_audit_values(PayrollItem.find(@payroll_item.id))
 
@@ -140,12 +139,19 @@ module Api
           attrs.delete(:pay_rate)
           manual_change = HoursSources::Write.manual_change?(@payroll_item, regular: attrs[:hours_worked],
             overtime: attrs[:overtime_hours], allocations: wage_rate_hours)
+          kept_saved_hours = false
           if manual_change
             unless hours_source_write.accept?(@payroll_item, source: "manual")
+              kept_saved_hours = true
               attrs.except!(:hours_worked, :overtime_hours)
               wage_rate_hours = nil
             end
           end
+          touched_fields = worksheet_touched_fields
+          if kept_saved_hours && !attrs.key?(:holiday_hours) && !attrs.key?(:pto_hours)
+            touched_fields -= PayPeriodWorksheetDrafts::HOURS_FIELDS
+          end
+          preserve_worksheet_draft!(@payroll_item.employee_id, touched_fields)
           apply_wage_rate_hours(@payroll_item, wage_rate_hours, @payroll_item.employee) if wage_rate_hours.present?
           sync_pay_rate_from_employee(@payroll_item, @payroll_item.employee) unless wage_rate_hours.present?
           changed_hours = saved_hours.keys.select { |field| attrs.key?(field.to_sym) && attrs[field.to_sym].to_d != saved_hours[field].to_d }

@@ -419,8 +419,20 @@ module Api
             # list names no one, so force_overwrite only covers the people
             # staff confirmed.
             overwrite_employee_ids = Array(params.permit(overwrite_employee_ids: [])[:overwrite_employee_ids]).map(&:to_i)
-            # Check before applying: a refused import changes nothing.
-            worksheet_touched = matched_data.to_h { |row| [ row[:employee_id].to_i, PayPeriodWorksheetDrafts.intake_fields(row[:payroll_components]) ] }
+            # Check before applying: a refused import changes nothing. Omit rows
+            # skipped for incomplete readiness so they never prompt for overlap.
+            matched_ids = matched_data.map { |row| row[:employee_id].to_i }.uniq
+            matched_employees = Employee.where(id: matched_ids, company_id: current_company_id).index_by(&:id)
+            existing_items = @pay_period.payroll_items.where(employee_id: matched_ids).index_by(&:employee_id)
+            worksheet_touched = matched_data.each_with_object({}) do |row, touched|
+              eid = row[:employee_id].to_i
+              employee = matched_employees[eid]
+              next if employee && PayrollReadinessPolicy.readiness_blocker_for(
+                pay_period: @pay_period, employee: employee, payroll_item: existing_items[eid]
+              )
+
+              touched[eid] = PayPeriodWorksheetDrafts.intake_fields(row[:payroll_components])
+            end
             worksheet_expectation = PayPeriodWorksheetDrafts.expectation(params)
             @worksheet_drafts.check_change!(touched: worksheet_touched, expectation: worksheet_expectation)
             tips_paid_out_from_tips = tip_treatment_for!(source_package, import_record)

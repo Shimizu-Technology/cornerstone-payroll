@@ -27,8 +27,8 @@ import { useCompany } from '@/contexts/CompanyContext';
 
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { currentAppPath, payRunsPath, safeInternalReturnPath } from '@/lib/routes';
-import type { AddBackResult, ExpectedEntries, NewHireDocumentGap, PayPeriod, PayRunWorksheetDraftState, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
-import { applyWorksheetDraftPayload, buildWorksheetDraftPayload } from './worksheetDraft';
+import type { AddBackResult, ExpectedEntries, NewHireDocumentGap, PayPeriod, PayRunWorksheetDraftPayload, PayRunWorksheetDraftState, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
+import { applyWorksheetDraftPayload, buildWorksheetDraftPayload, worksheetDraftHasEdits } from './worksheetDraft';
 import { isWorksheetDraftPending, useWorksheetDraft, worksheetDraftConflict } from './useWorksheetDraft';
 import { preservesWorksheetJobHours, type HoursEntry, type PayrollFieldDraftEntry, MAX_HOURS_PER_PERIOD, toNumber, payrollFieldAmountsEqual, effectiveLoanDeduction, unavailableSavedWageRateLabels, buildHoursMap, derivePayrollUiState, numericRecordsEqual, tipRecordsEqual, hoursRecordsEqual, type PayPeriodDetailProps, type CoverageAcknowledgement, type EmploymentGroup } from './payRunSupport';
 
@@ -211,6 +211,21 @@ export function usePayRunController({
     onServerState: applyWorksheetDraftState,
   });
   const { markReloaded: markWorksheetReloaded } = worksheetDraft;
+  const worksheetDraftUnsavedRef = useRef(worksheetDraft.unsaved);
+  worksheetDraftUnsavedRef.current = worksheetDraft.unsaved;
+  const payPeriodRef = useRef(payPeriod);
+  payPeriodRef.current = payPeriod;
+  const applyWorksheetOverlay = useCallback((overlay: PayRunWorksheetDraftPayload | null | undefined) => {
+    if (!worksheetDraftHasEdits(overlay)) return;
+    applyWorksheetDraftPayload(overlay, {
+      setHoursMap, setSalaryOverrideMap, setBonusEdits, setBonusMap, setTipsMap, setLoansMap, setNamedLoanDrafts,
+      setPayrollFieldDrafts, setAdditionalEmployeeIds,
+      setTipsPaidOut: (employeeId, amount) => {
+        tipsPaidOutMapRef.current = { ...tipsPaidOutMapRef.current, [employeeId]: amount };
+        setTipsPaidOutMap((previous) => ({ ...previous, [employeeId]: amount }));
+      },
+    });
+  }, []);
   const restoreWorksheetDraft = useCallback((period: PayPeriod) => {
     if (period.worksheet_draft_enabled) {
       const entries = Object.values(period.worksheet_draft?.payload.employees || {});
@@ -220,17 +235,10 @@ export function usePayRunController({
       }
       // The saved draft is the source of added employees after a reload.
       setAdditionalEmployeeIds(new Set());
-      applyWorksheetDraftPayload(period.worksheet_draft?.payload, {
-        setHoursMap, setSalaryOverrideMap, setBonusEdits, setBonusMap, setTipsMap, setLoansMap, setNamedLoanDrafts,
-        setPayrollFieldDrafts, setAdditionalEmployeeIds,
-        setTipsPaidOut: (employeeId, amount) => {
-          tipsPaidOutMapRef.current = { ...tipsPaidOutMapRef.current, [employeeId]: amount };
-          setTipsPaidOutMap((previous) => ({ ...previous, [employeeId]: amount }));
-        },
-      });
+      applyWorksheetOverlay(period.worksheet_draft?.payload);
     }
     markWorksheetReloaded(period.worksheet_draft_enabled ? period.worksheet_draft?.payload ?? null : undefined);
-  }, [markWorksheetReloaded]);
+  }, [applyWorksheetOverlay, markWorksheetReloaded]);
 
   useEffect(() => {
     tipsPaidOutMapRef.current = tipsPaidOutMap;
@@ -342,12 +350,25 @@ export function usePayRunController({
       // Rows this reload adds, such as one an add-back rebuilt from the import.
       const knownEmployeeIds = new Set(payrollItemsRef.current.map(item => item.employee_id));
       const addedItems = (ppResponse.pay_period.payroll_items || []).filter(item => !knownEmployeeIds.has(item.employee_id));
+      // If this tab has no local unsaved edits and another operator saved a
+      // newer draft or run revision, rebuild the worksheet from the server so
+      // we restore the remote payload before adopting its versions.
+      const currentPeriod = payPeriodRef.current;
+      const remoteDraftChanged = Boolean(
+        ppResponse.pay_period.worksheet_draft_enabled
+        && currentPeriod?.id === periodId
+        && (
+          (ppResponse.pay_period.worksheet_revision ?? 0) !== (currentPeriod.worksheet_revision ?? 0)
+          || (ppResponse.pay_period.worksheet_draft?.lock_version ?? null) !== (currentPeriod.worksheet_draft?.lock_version ?? null)
+        ),
+      );
+      const keepLocalInputs = retainInputs && !(remoteDraftChanged && !worksheetDraftUnsavedRef.current);
       setPayPeriod(ppResponse.pay_period);
       setPayrollItems(ppResponse.pay_period.payroll_items || []);
       setEmployees(empResponse);
-      if (!retainInputs) syncPayrollFieldInputs(payrollFieldResponse.payroll_field_inputs);
+      if (!keepLocalInputs) syncPayrollFieldInputs(payrollFieldResponse.payroll_field_inputs);
       setLiabilityReconciliation(liabilityResponse?.payroll_liability_reconciliation || null);
-      if (retainInputs) {
+      if (keepLocalInputs) {
         // Keep drafts, but give newly listed employees (such as one just added
         // back) their per-job hour rows.
         const fresh = buildHoursMap(ppResponse.pay_period.payroll_items || [], empResponse);
@@ -874,6 +895,7 @@ export function usePayRunController({
 
       // The calculation carries the worksheet itself; it only needs the draft
       // versions this tab saw, after any autosave already in flight.
+      const submittedDraftPayload = worksheetDraftPayload;
       await worksheetDraft.flush();
       const response = await payPeriodsApi.runPayroll(payPeriod.id, {
         ...worksheetDraft.expectedVersions(),
@@ -914,8 +936,18 @@ export function usePayRunController({
         });
 
       // After the rebuilt worksheet and payroll fields: failed rows' saved
-      // tips, loans and payroll fields come back from the retained draft.
+      // tips, loans and payroll fields come back from the retained draft, then
+      // any newer submitted edits (not yet autosaved) overlay on top.
       restoreWorksheetDraft(response.pay_period);
+      if (failedEmployeeIds.size > 0) {
+        const failedSubmittedPayload: PayRunWorksheetDraftPayload = {
+          employees: Object.fromEntries(
+            Object.entries(submittedDraftPayload.employees).filter(([employeeId]) => failedEmployeeIds.has(employeeId)),
+          ),
+          additional_employee_ids: submittedDraftPayload.additional_employee_ids.filter((employeeId) => failedEmployeeIds.has(String(employeeId))),
+        };
+        applyWorksheetOverlay(failedSubmittedPayload);
+      }
       // An employee added for a failed row may not have autosaved before the
       // calculation; keep it on screen so it saves with the next autosave.
       const failedAdditionalIds = [...calculationAdditionalIds].filter((employeeId) => failedEmployeeIds.has(String(employeeId)));
@@ -1252,8 +1284,31 @@ export function usePayRunController({
       };
     });
     // The apply bumped the worksheet revision and may have cleared draft
-    // hours (payroll.firm_ops); reload so autosave and Calculate stay current.
-    if (payPeriod?.worksheet_draft_enabled) void loadPayPeriod(payPeriod.id, true);
+    // hours (payroll.firm_ops); reload so autosave and Calculate stay current,
+    // while keeping any unsaved unrelated local edits (e.g. bonus/tips/other rows).
+    if (payPeriod?.worksheet_draft_enabled) {
+      const targetPeriodId = payPeriod.id;
+      const updatedEmployeeKey = String(updated.employee_id);
+      const preservedEmployees = Object.fromEntries(
+        Object.entries(worksheetDraftPayload.employees).flatMap(([employeeId, fields]) => {
+          if (employeeId !== updatedEmployeeKey) return [[employeeId, fields] as const];
+          const remaining = { ...fields };
+          delete remaining.hours;
+          return Object.keys(remaining).length > 0 ? [[employeeId, remaining] as const] : [];
+        }),
+      );
+      const localOverlay: PayRunWorksheetDraftPayload = {
+        employees: preservedEmployees,
+        additional_employee_ids: worksheetDraftPayload.additional_employee_ids,
+      };
+      void (async () => {
+        await worksheetDraft.flush();
+        const status = await loadPayPeriod(targetPeriodId, true);
+        if (status === 'loaded' && activePageScopeRef.current.payRunId === targetPeriodId) {
+          applyWorksheetOverlay(localOverlay);
+        }
+      })();
+    }
   };
 
   useEffect(() => {
@@ -1800,8 +1855,12 @@ export function usePayRunController({
     comparison: { comparison, comparisonError, comparisonFlagTone, comparisonHiddenRows, comparisonHighlights, comparisonLoading, comparisonRows, comparisonTotalRows, isApproved, isCalculated, isCommitted, loadComparison, payPeriod, payrollItems },
     roster: { companyId, handleRestoreEmployee, addBackNotice, onCalculateExpectedEntry: (field: ExpectedEntries['fields'][number], value: number) => handleRunPayroll(undefined, { field, value }), loadPayPeriod, hasStagedWorksheetChanges, canEditPayPeriod, additionalEmployeeIds, employees, financialActionsHeld, handleRunPayroll, isCalculated, isDraft, payPeriod, payrollItems, processing, processingAction, setAdditionalEmployeeIds, setBonusEdits, setBonusMap, setHoursMap, setLoansMap, setNamedLoanDrafts, setPayrollFieldDrafts, setSalaryOverrideMap, setTipsMap, setTipsPaidOutMap },
     worksheetDraftGuard: { action: worksheetDraftGuard, canCalculate: isDraft || isCalculated, busy: processing,
+      conflict: worksheetDraft.conflict,
+      error: worksheetDraft.status === 'error' ? worksheetDraft.saveError : null,
       onCalculate: () => { setWorksheetDraftGuard(null); void handleRunPayroll(); },
-      onDiscard: handleDiscardWorksheetDraft, onClose: () => setWorksheetDraftGuard(null) },
+      onDiscard: handleDiscardWorksheetDraft,
+      onReload: () => { setWorksheetDraftGuard(null); reloadWorksheetDraft(); },
+      onClose: () => setWorksheetDraftGuard(null) },
     hours: { worksheetDraftBar: worksheetDraft.enabled ? { draft: worksheetDraft, busy: processing, onDiscard: handleDiscardWorksheetDraft, onReload: reloadWorksheetDraft } : null,
       // With autosave on, only edits not saved yet are lost by leaving.
       hasUnsavedWorksheetChanges: worksheetDraft.enabled ? worksheetDraft.unsaved : hasStagedWorksheetChanges,
