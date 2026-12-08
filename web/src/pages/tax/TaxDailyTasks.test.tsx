@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -80,8 +80,10 @@ describe('Daily Task Board', () => {
     renderBoard();
     fireEvent.click(screen.getByRole('button', { name: 'Next day' }));
     expect(await screen.findAllByText('Next-day task')).toBeTruthy();
-    resolveOld(board([task({ id: 99, title: 'Stale task' })]));
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await act(async () => {
+      resolveOld(board([task({ id: 99, title: 'Stale task' })]));
+      await Promise.resolve();
+    });
     expect(screen.queryByText('Stale task')).toBeNull();
     expect(screen.getByTestId('where').textContent).toContain('date=2026-12-09');
   });
@@ -106,8 +108,10 @@ describe('Daily Task Board', () => {
 
     finishNextDay(board([task({ id: 9, title: 'Next-day task', task_date: '2026-12-09' })], '2026-12-09'));
     expect(await screen.findAllByText('Next-day task')).toBeTruthy();
-    finishReorder([task({ id: 2, title: 'Review sample return' }), task({})]);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await act(async () => {
+      finishReorder([task({ id: 2, title: 'Review sample return' }), task({})]);
+      await Promise.resolve();
+    });
     expect(screen.queryAllByText('Review sample return')).toHaveLength(0);
     expect(screen.getAllByText('Next-day task').length).toBeGreaterThan(0);
   });

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -93,8 +93,10 @@ describe('Tax audit log', () => {
     expect(staleSignal.aborted).toBe(true);
     expect(await screen.findByText('1 entry shown, newest first.')).toBeTruthy();
 
-    finishMore({ entries: [entry({ id: 99, action: 'api/v1/tax_practice/stale_rows#index' })], nextCursor: 'stale', hasMore: true });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await act(async () => {
+      finishMore({ entries: [entry({ id: 99, action: 'api/v1/tax_practice/stale_rows#index' })], nextCursor: 'stale', hasMore: true });
+      await Promise.resolve();
+    });
     expect(screen.queryAllByText('Stale rows · index')).toHaveLength(0);
     expect(screen.getByText('1 entry shown, newest first.')).toBeTruthy();
 
@@ -117,10 +119,12 @@ describe('Tax audit log', () => {
     renderPage('admin', '/tax/audit-logs?outcome=denied&from=2026-12-01&to=2026-12-08');
     await screen.findByRole('table', { name: 'Audit entries' });
     await userEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
-    await waitFor(() => expect(mocks.api.exportAuditLogs).toHaveBeenCalledWith(
-      expect.objectContaining({ outcome: 'denied', from: '2026-12-01', to: '2026-12-08' }), 'csv',
-    ));
-    expect(mocks.saveBlob).toHaveBeenCalledWith(expect.any(Blob), 'tax-audit-log-20261208-1015-chst.csv');
+    await waitFor(() => {
+      expect(mocks.api.exportAuditLogs).toHaveBeenCalledWith(
+        expect.objectContaining({ outcome: 'denied', from: '2026-12-01', to: '2026-12-08' }), 'csv',
+      );
+      expect(mocks.saveBlob).toHaveBeenCalledWith(expect.any(Blob), 'tax-audit-log-20261208-1015-chst.csv');
+    });
     expect(await screen.findByText(/The export itself is now in the audit log/)).toBeTruthy();
   });
 
