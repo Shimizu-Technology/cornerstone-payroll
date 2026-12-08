@@ -297,6 +297,28 @@ RSpec.describe "Scheduled loan review regressions" do
       end
     end
 
+    describe "PR 1: a payment entry never exceeds its loan payment" do
+      it "holds for payroll, manual and paid-off payments" do
+        employee = sample_employee!(company, "Rowan")
+        loan = legacy_scheduled_loan!(employee, actor: actor, balance: 400)
+        commit_run!(calculate_run!(semimonthly("2026-10-15"), [ employee ]), actor)
+        commit_run!(calculate_run!(semimonthly("2026-10-31"), [ employee ], named: { employee => { loan => 0 } }), actor)
+        commit_run!(calculate_run!(semimonthly("2026-11-15"), [ employee ]), actor)
+        commit_run!(calculate_run!(semimonthly("2026-11-30"), [ employee ], named: { employee => { loan => 150 } }), actor)
+        expect(owed(loan)).to eq(50)
+
+        loan.reload.record_payment!(amount: 30, recorded_by: actor, notes: "Cash toward the carry")
+        commit_run!(calculate_run!(semimonthly("2026-12-15"), [ employee ]), actor)
+        commit_run!(calculate_run!(semimonthly("2026-12-31"), [ employee ], named: { employee => { loan => 0 } }), actor)
+        loan.reload.mark_paid_off!(recorded_by: actor, notes: "Paid in full")
+
+        payments = EmployeeLoanScheduleEntry.where(employee_loan_id: loan.id, entry_type: "payment").includes(:loan_transaction).to_a
+        expect(payments.size).to eq(3)
+        expect(payments).to all(satisfy { |entry| entry.amount <= entry.loan_transaction.amount })
+        expect(owed(loan)).to eq(0)
+      end
+    end
+
     describe "N9: commit turns a schedule ArgumentError into a refusal" do
       it "raises InvalidTransitionError" do
         employee = sample_employee!(company, "Reese")

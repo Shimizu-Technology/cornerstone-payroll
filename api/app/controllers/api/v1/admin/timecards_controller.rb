@@ -184,6 +184,7 @@ module Api
               unless pay_period.can_edit?
                 return render json: { error: "Cannot apply to a non-draft pay period" }, status: :unprocessable_entity
               end
+              LoanSchedules.release_frozen_lines!(pay_period, reason: "A timecard was applied to payroll after approval.")
 
               if pay_period.pay_period_excluded_employees.exists?(employee_id: employee.id)
                 return render json: { error: "Employee is excluded from this pay period" }, status: :unprocessable_entity

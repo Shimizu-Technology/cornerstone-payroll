@@ -169,6 +169,10 @@ module PayrollImport
     def restore_without_hours!(employee:, row:, tips_paid_out_from_tips:, evidence: {})
       raise ArgumentError, "Employee must belong to this client" unless employee.company_id == company_id
 
+      # Before the paycheck is built: recalculation rewrites scheduled loan
+      # lines, which an approved run freezes.
+      LoanSchedules.release_frozen_lines!(pay_period, reason: "A worker was added back from a payroll import after approval.")
+
       if (readiness_blocker = PayrollReadinessPolicy.readiness_blocker_for(pay_period: pay_period, employee: employee))
         raise ArgumentError, "Skipped — #{readiness_blocker.reason} Hours were not imported."
       end
@@ -251,6 +255,7 @@ module PayrollImport
 
     def apply_locked!(matched:, force_overwrite:, tips_paid_out_from_tips:, overwrite_employee_ids: nil)
       raise ArgumentError, "Cannot apply to a non-editable pay period" unless pay_period.can_edit?
+      LoanSchedules.release_frozen_lines!(pay_period, reason: "A payroll import was applied after approval.")
 
       confirmed_ids = overwrite_employee_ids&.map(&:to_i)&.to_set
 

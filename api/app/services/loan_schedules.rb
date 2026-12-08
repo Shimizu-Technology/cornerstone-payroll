@@ -98,6 +98,22 @@ module LoanSchedules
     EmployeeLoan.where(company_id: company_id, deduction_schedule: SECOND_PAYDAY_OF_MONTH).pluck(:id).to_set
   end
 
+  # PR 1's freeze trigger refuses schedule-line writes on an approved run,
+  # and calculation rewrites a paycheck's lines. A workflow about to
+  # recalculate paychecks on an approved run calls this first: it invalidates
+  # the approval (as the workflow does anyway afterwards) so the lines can be
+  # rebuilt. It acts only when the company's switch is on or the run already
+  # has schedule lines, so a company without scheduled loans keeps today's
+  # order exactly (the switch-off golden output). A committed run is never
+  # editable, so it is left alone.
+  def release_frozen_lines!(pay_period, reason:)
+    status, committed_at = PayPeriod.where(id: pay_period.id).pick(:status, :committed_at)
+    return unless status == "approved" && committed_at.nil?
+    return unless activation_for(pay_period.company) || PayrollItemLoanScheduleLine.where(pay_period_id: pay_period.id).exists?
+
+    pay_period.invalidate_calculation!(reason: reason)
+  end
+
   # The open activation for display and calculation reads. Writes lock it
   # through with_open_switch! instead.
   def activation_for(company)
