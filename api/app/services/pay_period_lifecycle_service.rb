@@ -295,12 +295,10 @@ class PayPeriodLifecycleService
     end
   end
 
-  # payroll.firm_ops joins the lifecycle keys here only, so the worksheet
-  # draft guards read the switch under the same canonical lock chain.
   def with_financial_pay_period_lock
     ModuleSwitch.with_open_locks(
       pay_period.company,
-      ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS + [ ModuleSwitch::FIRM_OPS_KEY ],
+      ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
       organization_lock: "FOR SHARE"
     ) do |locked|
       @locked_company = locked.fetch(:company)
