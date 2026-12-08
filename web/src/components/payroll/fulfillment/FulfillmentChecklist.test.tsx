@@ -331,3 +331,10 @@ it('keeps cancelled steps and their proof visible on a run reopened unpaid', asy
   expect(within(drop).getByRole('button', { name: /Download proof/ })).toBeTruthy();
   expect(screen.getByTestId('fulfillment-read-only').textContent).toBe('Read-only');
 });
+
+it('keeps the pay-run fulfillment panel hidden without crashing on an unrecognized payload', async () => {
+  mocks.get.mockResolvedValue({ data: [], meta: { total_pages: 1 } });
+  render(<MemoryRouter><PayRunFulfillmentPanel companyId={7} payPeriodId={41} /></MemoryRouter>);
+  await waitFor(() => expect(mocks.get).toHaveBeenCalledWith(7, 41));
+  expect(screen.getByTestId('pay-run-fulfillment-panel').hidden).toBe(true);
+});

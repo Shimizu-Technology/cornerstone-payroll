@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
+import { ApiError } from '@/services/api';
 import { CORE_STEP_LABELS } from '@/services/closeout-checklists';
 import {
   fulfillmentStepsApi,
@@ -41,6 +42,12 @@ function sameDraft(a: Draft, b: Draft): boolean {
     && a.proof_required === b.proof_required && a.default_assignee_id === b.default_assignee_id;
 }
 
+function isStepDefaultsResponse(value: unknown): value is FulfillmentStepDefaultsResponse {
+  if (!value || typeof value !== 'object') return false;
+  const data = value as Partial<FulfillmentStepDefaultsResponse>;
+  return Array.isArray(data.steps) && Array.isArray(data.eligible_assignees) && Array.isArray(data.catalog?.due_offset_range);
+}
+
 /**
  * Company defaults for the four post-commit fulfillment steps: default owner,
  * due offset from payday, whether the step applies, and whether it needs
@@ -53,7 +60,11 @@ export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId:
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
 
-  const apply = useCallback((response: FulfillmentStepDefaultsResponse) => {
+  const apply = useCallback((response: unknown) => {
+    if (!isStepDefaultsResponse(response)) {
+      setData(null);
+      return;
+    }
     setData(response);
     setDrafts(Object.fromEntries(response.steps.map(step => [step.step_key, draftOf(step)])));
     setInherit(new Set());
@@ -62,7 +73,14 @@ export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId:
   useEffect(() => {
     let active = true;
     fulfillmentStepsApi.defaults(companyId).then(response => { if (active) apply(response); })
-      .catch(error => { if (active) setFeedback({ tone: 'error', message: error instanceof Error ? error.message : 'Could not load fulfillment step defaults.' }); });
+      .catch(error => {
+        if (!active) return;
+        if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+          setData(null);
+          return;
+        }
+        setFeedback({ tone: 'error', message: error instanceof Error ? error.message : 'Could not load fulfillment step defaults.' });
+      });
     return () => { active = false; };
   }, [apply, companyId]);
 

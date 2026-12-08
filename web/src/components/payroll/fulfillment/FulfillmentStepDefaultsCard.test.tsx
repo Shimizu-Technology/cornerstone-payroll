@@ -74,3 +74,10 @@ it('stays read-only while the switch is off and keeps status space reserved (UI-
   expect(status.className).toContain('min-h-6');
   expect(screen.getByRole('button', { name: 'Save step defaults' }).className).toContain('min-h-11');
 });
+
+it('stays hidden without crashing when the response lacks fulfillment step defaults', async () => {
+  mocks.defaults.mockResolvedValue({ data: [] } as unknown as FulfillmentStepDefaultsResponse);
+  const { container } = render(<FulfillmentStepDefaultsCard companyId={7} canEdit />);
+  await waitFor(() => expect(mocks.defaults).toHaveBeenCalledWith(7));
+  expect(container.firstChild).toBeNull();
+});

@@ -86,8 +86,15 @@ interface FulfillmentChecklistProps {
   onLoaded?: (view: FulfillmentView) => void;
 }
 
-export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpenLink, onLoaded }: FulfillmentChecklistProps): ReactElement {
+function isFulfillmentView(value: unknown): value is FulfillmentView {
+  if (!value || typeof value !== 'object') return false;
+  const data = value as Partial<FulfillmentView>;
+  return Array.isArray(data.steps) && Array.isArray(data.custom_items) && Boolean(data.progress && typeof data.progress === 'object');
+}
+
+export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpenLink, onLoaded }: FulfillmentChecklistProps): ReactElement | null {
   const [view, setView] = useState<FulfillmentView | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
@@ -99,18 +106,31 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
   const load = useCallback(async (): Promise<void> => {
     const current = ++request.current;
     setLoadError(null);
+    setUnavailable(false);
     try {
       const next = await fulfillmentStepsApi.get(companyId, payPeriodId);
       if (request.current !== current) return;
+      if (!isFulfillmentView(next)) {
+        setView(null);
+        setUnavailable(true);
+        return;
+      }
       setView(next);
       loaded.current?.(next);
     } catch (error) {
-      if (request.current === current) setLoadError(error instanceof Error ? error.message : 'Could not load fulfillment steps.');
+      if (request.current !== current) return;
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+        setView(null);
+        setUnavailable(true);
+        return;
+      }
+      setLoadError(error instanceof Error ? error.message : 'Could not load fulfillment steps.');
     }
   }, [companyId, payPeriodId]);
 
   useEffect(() => {
     setView(null);
+    setUnavailable(false);
     void load();
     return () => { request.current += 1; };
   }, [load]);
@@ -120,9 +140,9 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
     setFeedback(null);
     try {
       const result = await action();
-      if (result && typeof result === 'object' && 'steps' in result && 'progress' in result) {
-        setView(result as FulfillmentView);
-        loaded.current?.(result as FulfillmentView);
+      if (isFulfillmentView(result)) {
+        setView(result);
+        loaded.current?.(result);
       } else {
         await load();
       }
@@ -153,6 +173,7 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
       <Button variant="outline" className={cn('mt-2', TOUCH)} onClick={() => void load()}>Retry</Button>
     </div>;
   }
+  if (unavailable && !view) return null;
   if (!view) return <p className="min-h-11 text-sm text-neutral-600" role="status">Loading fulfillment steps…</p>;
 
   return (
