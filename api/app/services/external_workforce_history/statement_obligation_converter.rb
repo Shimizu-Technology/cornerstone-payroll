@@ -248,9 +248,12 @@ module ExternalWorkforceHistory
       build_late_corrections(context, statement_candidates)
       build_obligations(context, obligation_candidates)
 
+      stale_skipped_obligations, active_obligations = obligation_candidates.partition { |c| c[:stale_skipped] }
+
       {
         statement_records: statement_candidates,
-        obligations: obligation_candidates,
+        obligations: active_obligations,
+        stale_skipped_obligations: stale_skipped_obligations,
         existing_statements: context[:existing_statements],
         existing_obligations: context[:existing_obligations]
       }
@@ -339,9 +342,21 @@ module ExternalWorkforceHistory
         .where(company_id: company.id, source_system: snapshot.source_system)
         .index_by { |row| [ row.record_kind, row.source_record_id ] }
 
+      existing_statements_by_source = existing_statements.values
+        .group_by { |row| [ row.source_record_type, row.source_record_id ] }
+
       existing_obligations = ExternalWorkforcePayrollObligation
         .where(company_id: company.id, source_system: snapshot.source_system)
         .index_by(&:source_record_id)
+
+      converted_snapshot_ids = ExternalWorkforceStatementImport
+        .where(
+          company_id: company.id,
+          source_system: snapshot.source_system,
+          status: %w[completed completed_with_mismatches]
+        )
+        .distinct
+        .pluck(:external_workforce_snapshot_id)
 
       existing_rows = existing_statements.values + existing_obligations.values
       existing_snapshot_record_ids = existing_rows.map(&:snapshot_record_id).uniq
@@ -353,7 +368,7 @@ module ExternalWorkforceHistory
         {}
       end
 
-      referenced_snapshot_ids = [ snapshot.id ]
+      referenced_snapshot_ids = [ snapshot.id ] + converted_snapshot_ids
       existing_rows.each do |row|
         referenced_snapshot_ids << row.external_workforce_snapshot_id
         evidence = row_evidence_hash(row)
@@ -367,6 +382,9 @@ module ExternalWorkforceHistory
         .index_by(&:id)
       snapshots_by_id[snapshot.id] ||= snapshot
       snapshot_order_keys = snapshots_by_id.transform_values { |snap| compute_snapshot_order_key(snap) }
+      latest_converted_snapshot_order_key = converted_snapshot_ids
+        .filter_map { |id| snapshot_order_keys[id] }
+        .max
 
       {
         company: company,
@@ -391,10 +409,12 @@ module ExternalWorkforceHistory
         settlement_exclusion_ids: settlement_exclusion_ids,
         payroll_items_by_emp_period: payroll_items_by_emp_period,
         existing_statements: existing_statements,
+        existing_statements_by_source: existing_statements_by_source,
         existing_obligations: existing_obligations,
         existing_snapshot_records: existing_snapshot_records,
         snapshots_by_id: snapshots_by_id,
-        snapshot_order_keys: snapshot_order_keys
+        snapshot_order_keys: snapshot_order_keys,
+        latest_converted_snapshot_order_key: latest_converted_snapshot_order_key
       }
     end
 
@@ -1604,6 +1624,18 @@ module ExternalWorkforceHistory
         return stale_obligation_candidate(existing)
       end
 
+      if existing.nil? && (
+        stale_against_existing_statement?(ctx, source_record_type: record.record_type, source_record_id: source_record_id) ||
+        stale_against_converted_high_water?(ctx)
+      )
+        return stale_skipped_obligation_candidate(
+          item: item,
+          obligation_kind: obligation_kind,
+          obligation_status: obligation_status,
+          source_record_id: source_record_id
+        )
+      end
+
       reasons = checksum_reasons.dup
       lifecycle_update = false
       if existing
@@ -1760,6 +1792,20 @@ module ExternalWorkforceHistory
       }
     end
 
+    def stale_skipped_obligation_candidate(item:, obligation_kind:, obligation_status:, source_record_id:)
+      {
+        obligation_kind: obligation_kind,
+        obligation_status: obligation_status,
+        source_record_type: item[:record].record_type,
+        source_record_id: source_record_id,
+        raw_source_id: item[:record].source_id,
+        existing: nil,
+        stale_snapshot: true,
+        stale_skipped: true,
+        conflict_preserve_evidence: false
+      }
+    end
+
     def conflict_statement_candidate(ctx, existing:, item:, reasons:)
       conflict_summary = build_conflict_evidence(
         existing_evidence: existing.summary_evidence,
@@ -1895,12 +1941,12 @@ module ExternalWorkforceHistory
 
       plan[:statement_records].each do |candidate|
         existing = candidate[:existing]
-        if existing && candidate[:stale_snapshot]
-          outcomes[:preserved] += 1
+        if candidate[:stale_snapshot]
+          outcomes[:preserved] += 1 if existing
           next
         end
 
-        attrs = candidate.except(:existing, :stale_snapshot, :conflict_preserve_evidence).merge(
+        attrs = candidate.except(:existing, :stale_snapshot, :stale_skipped, :conflict_preserve_evidence).merge(
           company_id: company.id,
           source_system: snapshot.source_system,
           reconciled_at: reconciled_at
@@ -1935,12 +1981,12 @@ module ExternalWorkforceHistory
 
       plan[:obligations].each do |candidate|
         existing = candidate[:existing]
-        if existing && candidate[:stale_snapshot]
-          outcomes[:preserved] += 1
+        if candidate[:stale_snapshot]
+          outcomes[:preserved] += 1 if existing
           next
         end
 
-        attrs = candidate.except(:existing, :stale_snapshot, :conflict_preserve_evidence).merge(
+        attrs = candidate.except(:existing, :stale_snapshot, :stale_skipped, :conflict_preserve_evidence).merge(
           company_id: company.id,
           source_system: snapshot.source_system,
           reconciled_at: reconciled_at
@@ -2115,6 +2161,21 @@ module ExternalWorkforceHistory
       (incoming_key <=> high_water_key).negative?
     end
 
+    def stale_against_existing_statement?(ctx, source_record_type:, source_record_id:)
+      statements = ctx[:existing_statements_by_source][[ source_record_type, source_record_id ]]
+      return false if statements.blank?
+
+      statements.any? { |stmt| stale_snapshot_for?(ctx, stmt) }
+    end
+
+    def stale_against_converted_high_water?(ctx)
+      high_water_key = ctx[:latest_converted_snapshot_order_key]
+      incoming_key = ctx[:snapshot_order_keys][ctx[:snapshot].id]
+      return false unless incoming_key && high_water_key
+
+      (incoming_key <=> high_water_key).negative?
+    end
+
     def high_water_snapshot_id(ctx, existing)
       evidence = row_evidence_hash(existing)
       candidate_ids = [
@@ -2223,14 +2284,24 @@ module ExternalWorkforceHistory
       followup_entries = ctx[:carryover_or_correction_by_time_entry_id][time_entry_id]
       return false if followup_entries.blank?
 
+      excl_batch_id = exclusion_batch&.dig(:record)&.source_id
+      excl_start_date = parse_date(exclusion_batch&.dig(:payload, "start_date"))
       excl_end_date = parse_date(exclusion_batch&.dig(:payload, "end_date"))
+      return false unless excl_start_date && excl_end_date
+
       followup_entries.any? do |entry|
-        entry_batch = ctx[:batches_by_id][entry[:payload]["payroll_batch_id"].to_s]
+        entry_batch_id = entry[:payload]["payroll_batch_id"]&.to_s
+        entry_batch = ctx[:batches_by_id][entry_batch_id]
+        entry_start_date = parse_date(entry_batch&.dig(:payload, "start_date"))
         entry_end_date = parse_date(entry_batch&.dig(:payload, "end_date"))
-        if excl_end_date && entry_end_date
+        next false unless entry_start_date && entry_end_date
+
+        source_kind = entry[:payload]["source_kind"].to_s
+        same_batch = excl_batch_id.present? && entry_batch_id == excl_batch_id
+        if source_kind == "correction"
           entry_end_date >= excl_end_date
         else
-          true
+          !same_batch && entry_end_date > excl_end_date
         end
       end
     end
@@ -2294,16 +2365,17 @@ module ExternalWorkforceHistory
 
     def summarize_plan(snapshot, plan, apply:, outcomes: nil)
       all_items = plan[:statement_records] + plan[:obligations]
+      stale_skipped_count = plan.fetch(:stale_skipped_obligations, []).size
       by_kind = plan[:statement_records].group_by { |c| c[:record_kind] }.transform_values(&:size).sort.to_h
       obligations_by_kind = plan[:obligations].group_by { |c| c[:obligation_kind] }.transform_values(&:size).sort.to_h
       by_disposition = all_items.group_by { |c| c[:disposition] }.transform_values(&:size).sort.to_h
       verified_count = all_items.count { |c| c[:checksum_status] == "verified" }
       mismatch_count = all_items.count { |c| c[:checksum_status] == "mismatch" }
-      stale_count = all_items.count { |c| c[:stale_snapshot] }
+      stale_count = all_items.count { |c| c[:stale_snapshot] } + stale_skipped_count
       open_obligations_count = plan[:obligations].count { |c| c[:obligation_status].in?(ExternalWorkforcePayrollObligation::OPEN_STATUSES) }
 
       preview_outcomes = outcomes || {
-        created: all_items.count { |c| c[:existing].nil? },
+        created: all_items.count { |c| c[:existing].nil? && !c[:stale_snapshot] },
         preserved: all_items.count { |c| c[:existing].present? && (c[:stale_snapshot] || !preview_would_update?(c)) },
         updated: all_items.count { |c| c[:existing].present? && !c[:stale_snapshot] && preview_would_update?(c) }
       }

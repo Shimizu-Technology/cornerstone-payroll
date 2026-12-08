@@ -492,6 +492,55 @@ RSpec.describe ExternalWorkforceHistory::StatementObligationConverter do
     end
   end
 
+  it "never creates new open obligations when converting an older snapshot after a newer snapshot already closed those records" do
+    snapshot_newer = import_snapshot!([
+      bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", uuid: ana_uuid)),
+      bundle_record("pay_document_request", aire_pay_document_request(803, user_id: 11, status: "fulfilled").merge("resolved_at" => "2026-11-22T10:00:00Z")),
+      bundle_record("payroll_manual_allocation", aire_manual_allocation(901, user_id: 11, status: "issued", issued_at: "2026-11-22T10:00:00Z", payment_reference: "CHK-5001")),
+      bundle_record("payroll_payment_attestation", aire_payment_attestation(701, user_id: 11, status: "resolved", hours: "3.50", source_user_uuid: ana_uuid, resolved_at: "2026-11-22T10:00:00Z", resolution_evidence: { "payroll_payment_event_id" => "evt_att_701" }))
+    ], snapshot_key: "aire-newer-first-v2", overrides: { "exported_at" => "2026-12-08T09:00:00Z" })
+    map_worker!(11, ana)
+
+    TenantScope.with_company(company.id) do
+      newer_run = converter.convert!(company: company, snapshot_id: snapshot_newer, authorize: ->(_locked) { admin })
+      expect(newer_run[:status]).to eq("completed")
+      expect(newer_run[:counts][:open_obligations]).to eq(0)
+      expect(ExternalWorkforcePayrollObligation.count).to eq(0)
+      expect(ExternalWorkforcePayrollObligation.open_obligations.count).to eq(0)
+      expect(ExternalWorkforceStatementRecord.count).to eq(3)
+
+      Dir.mktmpdir("ewh-p314-older-after-newer") do |dir_older|
+        snapshot_older = import_snapshot!([
+          bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", uuid: ana_uuid)),
+          bundle_record("payroll_batch", aire_payroll_batch(101)),
+          bundle_record("pay_document_request", aire_pay_document_request(803, user_id: 11, status: "open")),
+          bundle_record("payroll_manual_allocation", aire_manual_allocation(901, user_id: 11, status: "committed")),
+          bundle_record("payroll_payment_attestation", aire_payment_attestation(701, user_id: 11, status: "pending_evidence", hours: "3.50", source_user_uuid: ana_uuid)),
+          # Phantom older-only settlement case not present in the newer snapshot (exercises company+source high-water mark)
+          bundle_record("payroll_settlement_case", aire_settlement_case(602, origin_payroll_batch_id: 101, source_user_id: 11, status: "open"))
+        ], snapshot_key: "aire-older-second-v1", dir: dir_older, overrides: { "exported_at" => "2026-12-07T09:00:00Z" })
+
+        older_preview = converter.preview(company: company, snapshot_id: snapshot_older)
+        expect(older_preview[:counts][:open_obligations]).to eq(0)
+        expect(older_preview[:counts][:obligations]).to eq(0)
+        expect(older_preview[:stale_snapshot_ignored]).to eq(4)
+
+        older_run = converter.convert!(company: company, snapshot_id: snapshot_older, authorize: ->(_locked) { admin })
+        expect(older_run[:status]).to eq("completed")
+        expect(older_run[:counts][:open_obligations]).to eq(0)
+        expect(older_run[:counts][:obligations]).to eq(0)
+        expect(older_run[:stale_snapshot_ignored]).to eq(4)
+        expect(ExternalWorkforcePayrollObligation.count).to eq(0)
+        expect(ExternalWorkforcePayrollObligation.open_obligations.count).to eq(0)
+        expect(ExternalWorkforceStatementRecord.where(source_record_id: %w[
+          pay_document_request:803
+          payroll_manual_allocation:901
+          payroll_payment_attestation:701
+        ]).count).to eq(3)
+      end
+    end
+  end
+
   it "suppresses excluded_hours_obligation when covered by carryover, manual allocation, or pending attestation, and marks uncovered exclusions pending_review" do
     snapshot_id = import_snapshot!([
       bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz")),
@@ -526,6 +575,47 @@ RSpec.describe ExternalWorkforceHistory::StatementObligationConverter do
         open_obligation?: false
       )
       expect(ExternalWorkforcePayrollObligation.open_obligations.where(obligation_kind: "excluded_hours_obligation")).to be_empty
+    end
+  end
+
+  it "requires valid non-nil batch dates and a strictly later batch for carryover coverage, while allowing explicit same-batch corrections" do
+    nil_date_batch = aire_payroll_batch(103, public_id: "batch_nil_dates", start_date: "2026-11-16", end_date: "2026-11-30")
+      .merge("start_date" => nil, "end_date" => nil)
+
+    snapshot_id = import_snapshot!([
+      bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz")),
+      bundle_record("payroll_batch", aire_payroll_batch(101, public_id: "batch_nov_1", start_date: "2026-11-01", end_date: "2026-11-15")),
+      bundle_record("payroll_batch", aire_payroll_batch(102, public_id: "batch_nov_2", start_date: "2026-11-16", end_date: "2026-11-30")),
+      bundle_record("payroll_batch", nil_date_batch),
+      # Carryover in the SAME batch (101) -> must NOT suppress exclusion 420
+      bundle_record("payroll_batch_exclusion", aire_payroll_batch_exclusion(420, payroll_batch_id: 101, source_user_id: 11, source_time_entry_id: 520, held_total_hours: "2.00")),
+      bundle_record("payroll_batch_entry", aire_payroll_batch_entry(220, payroll_batch_id: 101, source_user_id: 11, source_time_entry_id: 520, source_kind: "carryover", total_hours: "2.00", regular_hours: "2.00")),
+      # Carryover in a nil-date batch (103) -> must NOT suppress exclusion 421
+      bundle_record("payroll_batch_exclusion", aire_payroll_batch_exclusion(421, payroll_batch_id: 101, source_user_id: 11, source_time_entry_id: 521, held_total_hours: "2.50")),
+      bundle_record("payroll_batch_entry", aire_payroll_batch_entry(221, payroll_batch_id: 103, source_user_id: 11, source_time_entry_id: 521, source_kind: "carryover", total_hours: "2.50", regular_hours: "2.50")),
+      # Exclusion in a nil-date batch (103) -> must NOT be suppressed even if batch 102 has a carryover
+      bundle_record("payroll_batch_exclusion", aire_payroll_batch_exclusion(422, payroll_batch_id: 103, source_user_id: 11, source_time_entry_id: 522, held_total_hours: "3.00")),
+      bundle_record("payroll_batch_entry", aire_payroll_batch_entry(222, payroll_batch_id: 102, source_user_id: 11, source_time_entry_id: 522, source_kind: "carryover", total_hours: "3.00", regular_hours: "3.00")),
+      # Explicit correction in the SAME dated batch (101) -> DOES suppress exclusion 423
+      bundle_record("payroll_batch_exclusion", aire_payroll_batch_exclusion(423, payroll_batch_id: 101, source_user_id: 11, source_time_entry_id: 523, held_total_hours: "1.50")),
+      bundle_record("payroll_batch_entry", aire_payroll_batch_entry(223, payroll_batch_id: 101, source_user_id: 11, source_time_entry_id: 523, source_kind: "correction", total_hours: "1.50", regular_hours: "1.50")),
+      # Carryover in a strictly LATER dated batch (102) -> DOES suppress exclusion 424
+      bundle_record("payroll_batch_exclusion", aire_payroll_batch_exclusion(424, payroll_batch_id: 101, source_user_id: 11, source_time_entry_id: 524, held_total_hours: "4.00")),
+      bundle_record("payroll_batch_entry", aire_payroll_batch_entry(224, payroll_batch_id: 102, source_user_id: 11, source_time_entry_id: 524, source_kind: "carryover", total_hours: "4.00", regular_hours: "4.00"))
+    ], snapshot_key: "aire-carryover-date-guard")
+    map_worker!(11, ana)
+
+    TenantScope.with_company(company.id) do
+      result = converter.convert!(company: company, snapshot_id: snapshot_id, authorize: ->(_locked) { admin })
+      expect(result[:status]).to eq("completed")
+
+      excl_obligations = ExternalWorkforcePayrollObligation.where(obligation_kind: "excluded_hours_obligation").order(:source_record_id).to_a
+      expect(excl_obligations.map(&:source_record_id)).to contain_exactly(
+        "payroll_batch_exclusion:420",
+        "payroll_batch_exclusion:421",
+        "payroll_batch_exclusion:422"
+      )
+      expect(excl_obligations).to all(have_attributes(obligation_status: "pending_review"))
     end
   end
 

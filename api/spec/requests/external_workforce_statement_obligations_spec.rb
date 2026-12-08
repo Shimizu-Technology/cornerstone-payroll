@@ -117,6 +117,8 @@ RSpec.describe "Admin external workforce statements & obligations (p3.14 / #887)
     expect(body.fetch("exclusions").sole).to include("disposition" => "excluded", "checksum_status" => "verified")
     expect(body.fetch("late_corrections").size).to eq(1)
     expect(body.fetch("open_obligations").sole).to include("obligation_kind" => "open_settlement_case", "payment_authority" => false)
+    expect(body.fetch("pending_review_obligations")).to eq([])
+    expect(body.fetch("closed_obligations")).to eq([])
     expect(AuditLog.where(company_id: company.id, action: "external_workforce_history#employee_period_evidence_retrieved").count).to eq(1)
   end
 
@@ -151,6 +153,54 @@ RSpec.describe "Admin external workforce statements & obligations (p3.14 / #887)
       all_ids = (body.fetch("batches") + body.fetch("receipts") + body.fetch("late_corrections")).map { |r| r.fetch("source_record_id") }
       expect(all_ids).to include("payroll_batch:102", "payroll_batch_entry:211")
       expect(all_ids).not_to include("payroll_batch_entry:212", "payroll_entry_processing_event:312")
+    end
+  end
+
+  it "separates pending_review obligations from closed_obligations and open_obligations in employee period evidence" do
+    batch_payload = aire_payroll_batch(103, public_id: "batch_hf_grouping", start_date: "2026-11-01", end_date: "2026-11-15")
+    Dir.mktmpdir("ewh-p314-grouping") do |dir|
+      write_bundle(dir, records: [
+        bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test", uuid: ana_uuid)),
+        bundle_record("payroll_calendar_period", aire_calendar_period(3, external_pay_period_id: pay_period.id, payroll_batch_id: 103)),
+        bundle_record("payroll_batch", batch_payload),
+        # Open obligation
+        bundle_record("payroll_settlement_case", aire_settlement_case(610, origin_payroll_batch_id: 103, source_user_id: 11, source_time_entry_id: 710, status: "open")),
+        # Closed obligation (settled)
+        bundle_record("payroll_settlement_case", aire_settlement_case(611, origin_payroll_batch_id: 103, source_user_id: 11, source_time_entry_id: 711, status: "settled")),
+        # Pending review obligation (uncovered held-hours exclusion)
+        bundle_record("payroll_batch_exclusion", aire_payroll_batch_exclusion(415, payroll_batch_id: 103, source_user_id: 11, source_time_entry_id: 715, held_total_hours: "3.00"))
+      ], snapshot_key: "aire-obligation-grouping", chunk_size: 10, overrides: { "exported_at" => "2026-12-08T11:00:00Z" })
+
+      grouping_snap_id = TenantScope.with_company(company.id) do
+        ExternalWorkforceHistory::SnapshotImporter.new.import!(
+          company: company,
+          reader: ExternalWorkforceHistory::BundleReader.new(dir),
+          authorize: ->(_locked) { org_admin }
+        ).fetch(:snapshot_id)
+      end
+
+      post "#{base}/snapshots/#{grouping_snap_id}/convert_statements_obligations", headers: headers_for(firm_admin)
+      expect(response).to have_http_status(:ok)
+
+      get "#{base}/statements_obligations", params: { snapshot_id: grouping_snap_id }, headers: headers_for(firm_admin)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("summary")).to include(
+        "obligations_total" => 3,
+        "open_obligations_total" => 1,
+        "pending_review_obligations_total" => 1
+      )
+
+      get "#{base}/employees/#{ana.id}/period_evidence", params: { pay_period_id: pay_period.id }, headers: headers_for(firm_admin)
+      expect(response).to have_http_status(:ok)
+      body = response.parsed_body
+      expect(body.fetch("open_obligations").map { |o| o.fetch("source_record_id") }).to eq([ "payroll_settlement_case:610" ])
+      expect(body.fetch("pending_review_obligations").map { |o| o.fetch("source_record_id") }).to eq([ "payroll_batch_exclusion:415" ])
+      expect(body.fetch("closed_obligations").map { |o| o.fetch("source_record_id") }).to eq([ "payroll_settlement_case:611" ])
+      expect(body.fetch("reconciliation_summary")).to include(
+        "open_obligation_count" => 1,
+        "pending_review_obligation_count" => 1,
+        "closed_obligation_count" => 1
+      )
     end
   end
 

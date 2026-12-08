@@ -86,6 +86,7 @@ module ExternalWorkforceHistory
           statement_records_total: stmt_total,
           obligations_total: obl_total,
           open_obligations_total: obl_scope.open_obligations.count,
+          pending_review_obligations_total: obl_scope.pending_review_obligations.count,
           statement_records_by_kind: stmt_scope.group(:record_kind).count.sort.to_h,
           obligations_by_kind: obl_scope.group(:obligation_kind).count.sort.to_h,
           statement_records_by_disposition: stmt_scope.group(:disposition).count.sort.to_h,
@@ -182,7 +183,9 @@ module ExternalWorkforceHistory
         .order(:obligation_kind, :id)
         .to_a
 
-      open_obligations, closed_obligations = obligations.partition(&:open_obligation?)
+      open_obligations = obligations.select(&:open_obligation?)
+      pending_review_obligations = obligations.select(&:pending_review_obligation?)
+      closed_obligations = obligations.select(&:closed_obligation?)
       all_rows = all_statement_records + obligations
 
       {
@@ -217,6 +220,7 @@ module ExternalWorkforceHistory
         exclusions: grouped.fetch("batch_exclusion", []).map { |r| serialize_statement_record(r) },
         late_corrections: grouped.fetch("late_correction", []).map { |r| serialize_statement_record(r) },
         open_obligations: open_obligations.map { |o| serialize_obligation(o) },
+        pending_review_obligations: pending_review_obligations.map { |o| serialize_obligation(o) },
         closed_obligations: closed_obligations.map { |o| serialize_obligation(o) },
         reconciliation_summary: {
           total_records: all_rows.size,
@@ -224,6 +228,8 @@ module ExternalWorkforceHistory
           checksum_verified: all_rows.count { |r| r.checksum_status == "verified" },
           checksum_mismatch: all_rows.count { |r| r.checksum_status == "mismatch" },
           open_obligation_count: open_obligations.size,
+          pending_review_obligation_count: pending_review_obligations.size,
+          closed_obligation_count: closed_obligations.size,
           payment_authority: false
         }
       }

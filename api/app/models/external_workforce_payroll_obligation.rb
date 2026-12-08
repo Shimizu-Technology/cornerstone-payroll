@@ -24,6 +24,8 @@ class ExternalWorkforcePayrollObligation < ApplicationRecord
     superseded
   ].freeze
   OPEN_STATUSES = %w[open routed_to_next_period pending_evidence committed_unissued].freeze
+  PENDING_REVIEW_STATUSES = %w[pending_review].freeze
+  CLOSED_STATUSES = %w[settled not_payable superseded].freeze
   DESTINATION_KINDS = %w[unassigned regular supplemental not_payable].freeze
   CHECKSUM_STATUSES = %w[verified mismatch].freeze
   DISPOSITIONS = %w[converted unresolved_employee excluded pending_review checksum_mismatch].freeze
@@ -49,6 +51,8 @@ class ExternalWorkforcePayrollObligation < ApplicationRecord
   validates :read_only_evidence, inclusion: { in: [ true ] }
 
   scope :open_obligations, -> { where(obligation_status: OPEN_STATUSES) }
+  scope :pending_review_obligations, -> { where(obligation_status: PENDING_REVIEW_STATUSES) }
+  scope :closed_obligations, -> { where(obligation_status: CLOSED_STATUSES) }
   scope :for_employee_period, ->(employee_id:, pay_period_id: nil, period_start: nil, period_end: nil) do
     scope = where(employee_id: employee_id)
     if pay_period_id.present?
@@ -65,5 +69,13 @@ class ExternalWorkforcePayrollObligation < ApplicationRecord
 
   def open_obligation?
     obligation_status.in?(OPEN_STATUSES)
+  end
+
+  def pending_review_obligation?
+    obligation_status.in?(PENDING_REVIEW_STATUSES)
+  end
+
+  def closed_obligation?
+    obligation_status.in?(CLOSED_STATUSES)
   end
 end
