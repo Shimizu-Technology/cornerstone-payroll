@@ -430,6 +430,7 @@ Rails.application.routes.draw do
           get :payday_calendar
           get :payday_proposal
         end
+        resource :fulfillment_step_defaults, only: [ :show, :update ]
         resource :payroll_go_live, only: [ :show ], controller: :payroll_go_live do
           post :preview_setup
           post :apply_setup
@@ -942,6 +943,11 @@ Rails.application.routes.draw do
           end
           resources :payroll_liabilities, only: [ :index ]
           resources :custom_checklist_items, only: [ :index, :update ], controller: "pay_periods/custom_checklist_items"
+          post "fulfillment_steps/initialize", to: "pay_periods/fulfillment_steps#create", as: :initialize_fulfillment_steps
+          resource :loan_schedule, only: [ :show ], controller: "pay_periods/loan_schedules" do
+            post :decisions, action: :create_decision
+            post "decisions/:decision_id/revoke", action: :revoke_decision, as: :revoke_decision
+          end
           member do
             get :client_review
             post :record_client_approval
@@ -1180,6 +1186,8 @@ Rails.application.routes.draw do
             post :suspend
             post :reactivate
             post :stop
+            get :loan_schedule
+            post :waive_scheduled_carry
           end
         end
 

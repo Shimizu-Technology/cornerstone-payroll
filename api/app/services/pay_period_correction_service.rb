@@ -140,6 +140,9 @@ class PayPeriodCorrectionService
         voided_by_id:      actor&.id,
         void_reason:       reason
       )
+      # Unfinished fulfillment steps never outlive the run, whatever the
+      # payroll.firm_ops switch says now.
+      FulfillmentSteps::Canceller.cancel_open!(pay_period: locked, actor: actor, reason: :void)
 
       EmployeeDocument.posted.where(company_id: locked.company_id, payroll_item_id: locked.payroll_items.select(:id))
         .update_all(status: "withdrawn", withdrawal_reason: "rollback", updated_at: void_time)
@@ -252,6 +255,7 @@ class PayPeriodCorrectionService
       Company.lock.find(pay_period.company_id)
       locked = PayPeriod.lock.find(pay_period.id)
       PayrollRevisionPaymentPreflight.new(pay_period: locked, lock: true).ensure_eligible!(reopen: true)
+      FulfillmentSteps::Canceller.cancel_open!(pay_period: locked, actor: actor, reason: :reopen_unpaid)
       void!(authorization: authorization, pay_period: locked, actor: actor, reason: reason)
       correction = create_correction_run!(source_pay_period: locked.reload, actor: actor, reason: reason)
       correction.update!(scope_attributes.slice(:includes_base_salary, :includes_recurring_items))
@@ -323,6 +327,7 @@ class PayPeriodCorrectionService
     # superseded payroll's obsolete inputs. The native audit chain identifies
     # the actual generation even when its void event belongs to the root.
     copy_source = correction_copy_source(source)
+    scheduled_loan_ids = LoanSchedules.scheduled_loan_ids(target.company_id)
     copy_source.payroll_items.where(payroll_reversed_at: nil).reportable.find_each(batch_size: 500) do |source_item|
       copied = target.payroll_items.create!(
         company_id:               target.company_id,
@@ -340,7 +345,7 @@ class PayPeriodCorrectionService
         tips_paid_out:            source_item.tips_paid_out,
         tip_pool:                 source_item.tip_pool,
         loan_deduction:           source_item.loan_deduction,
-        named_loan_payments:       source_item.named_loan_payments,
+        named_loan_payments:       LoanSchedules.reset_copied_named_payments(source_item.named_loan_payments, scheduled_loan_ids),
         salary_override:          source_item.salary_override,
         non_taxable_pay:          source_item.non_taxable_pay,
         service_charge_wages:     source_item.service_charge_wages,
@@ -364,7 +369,9 @@ class PayPeriodCorrectionService
         # operator must run Calculate Payroll to recompute.
       )
       source_item.payroll_item_field_entries.each do |entry|
-        copied.payroll_item_field_entries.create!(entry.attributes.except("id", "payroll_item_id", "created_at", "updated_at"))
+        copied.payroll_item_field_entries.create!(
+          LoanSchedules.reset_copied_field_entry(entry.attributes.except("id", "payroll_item_id", "created_at", "updated_at"), scheduled_loan_ids)
+        )
       end
     end
     copy_source.pay_period_excluded_employees.each do |excluded|

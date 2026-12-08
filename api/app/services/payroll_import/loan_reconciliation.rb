@@ -4,9 +4,12 @@ module PayrollImport
   class LoanReconciliation
     TOLERANCE = 0.01.to_d
 
-    def initialize(employee:, pay_date:, source_row:)
+    # pay_period: the run being imported, which a scheduled loan's target
+    # depends on (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §5.1, R2-B5).
+    def initialize(employee:, pay_date:, source_row:, pay_period: nil)
       @employee = employee
       @pay_date = pay_date
+      @pay_period = pay_period
       @source_row = source_row.to_h.symbolize_keys
       @errors = []
       @warnings = []
@@ -66,7 +69,7 @@ module PayrollImport
 
       expected = scheduled_amount(loan)
       unless close?(source_amount, expected)
-        errors << "#{loan.name} is #{currency(expected)} for this payday, but the workbook says #{currency(source_amount)}. Update the schedule in Cornerstone or correct the workbook."
+        errors << "#{loan.name} is #{currency(expected)}#{split_note(loan)} for this payday, but the workbook says #{currency(source_amount)}. Update the schedule in Cornerstone or correct the workbook."
         return
       end
 
@@ -98,10 +101,11 @@ module PayrollImport
       expected_payment = scheduled_amount(loan)
       if close?(source_payment, expected_payment)
         # Exact match; the linked schedule will create the paycheck deduction.
-      elsif expected_payment < loan.payment_amount.to_d && close?(source_payment, loan.payment_amount)
+      elsif expected_payment < loan.payment_amount.to_d && close?(source_payment, loan.payment_amount) &&
+          (!LoanSchedules.applies?(loan) || expected_payment.positive?)
         warnings << "#{loan.name}'s final scheduled #{currency(source_payment)} payment will be capped to the remaining #{currency(expected_payment)} balance."
       else
-        errors << "#{loan.name} is #{currency(expected_payment)} for this payday, but the workbook says #{currency(source_payment)}. Update the named schedule in Cornerstone or correct the workbook."
+        errors << "#{loan.name} is #{currency(expected_payment)}#{split_note(loan)} for this payday, but the workbook says #{currency(source_payment)}. Update the named schedule in Cornerstone or correct the workbook."
         return
       end
 
@@ -200,7 +204,22 @@ module PayrollImport
     end
 
     def scheduled_amount(loan)
-      loan.scheduled_payment_for(pay_date: pay_date, requested_amount: loan.payment_amount || 0).to_d
+      loan.scheduled_payment_for(pay_date: pay_date, requested_amount: LoanSchedules.import_request(loan), pay_period: @pay_period).to_d
+    end
+
+    # " ($100.00 scheduled + $50.00 carried)" for a scheduled loan whose
+    # target has more than one part, so the error names the split.
+    def split_note(loan)
+      return "" unless LoanSchedules.applies?(loan) && @pay_period
+
+      line = LoanSchedules::RunContext.new(@pay_period).line_for(loan)
+      return "" unless line && line.target.positive?
+
+      parts = []
+      parts << "#{currency(line.scheduled_amount)} scheduled" if line.scheduled_amount.positive?
+      line.covered_missed.each { |entry| parts << "#{currency(entry['amount'])} for #{Date.iso8601(entry['month']).strftime('%B')}" }
+      parts << "#{currency(line.carried_in)} carried" if line.carried_in.positive?
+      parts.size > 1 ? " (#{parts.join(' + ')})" : ""
     end
 
     def installment_source_present?

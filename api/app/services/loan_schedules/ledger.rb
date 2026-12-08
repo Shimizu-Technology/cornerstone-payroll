@@ -41,6 +41,25 @@ module LoanSchedules
         end
       end
 
+      # Month by month for the loan detail (§6.3): each due with what was
+      # paid and waived against it. Net payments are applied to dues oldest
+      # first, then net waivers, the way carried_from applies all credits.
+      def month_history(loan)
+        rows = entries(loan, excluding_pay_period_id: nil).to_a
+        net = ->(plus, minus) { rows.select { |entry| entry.entry_type == plus }.sum(0.to_d, &:amount) - rows.select { |entry| entry.entry_type == minus }.sum(0.to_d, &:amount) }
+        paid = net.call("payment", "payment_reversal")
+        waived = net.call("waiver", "waiver_reversal")
+        rows.select(&:due?).sort_by { |entry| [ entry.due_month, entry.id ] }.map do |due|
+          from_paid = [ [ paid, 0.to_d ].max, due.amount ].min
+          paid -= from_paid
+          from_waived = [ [ waived, 0.to_d ].max, due.amount - from_paid ].min
+          waived -= from_waived
+          { month: due.due_month.iso8601, slot_pay_date: due.slot_pay_date.iso8601, pay_period_id: due.pay_period_id,
+            scheduled: format("%.2f", due.amount), paid: format("%.2f", from_paid), waived: format("%.2f", from_waived),
+            open: format("%.2f", due.amount - from_paid - from_waived) }
+        end
+      end
+
       # Appends one entry under the loan row lock and re-checks the invariants
       # in the same transaction, so a write that breaks them rolls back. A
       # savepoint (requires_new) rolls the entry back even inside a caller's
@@ -89,8 +108,8 @@ module LoanSchedules
         return scope unless excluding_pay_period_id
 
         excluded = EmployeeLoanScheduleEntry.where(employee_loan_id: loan.id, pay_period_id: excluding_pay_period_id)
-        scope.where("pay_period_id IS NULL OR pay_period_id <> ?", excluding_pay_period_id)
-          .where("reverses_entry_id IS NULL OR reverses_entry_id NOT IN (#{excluded.select(:id).to_sql})")
+        kept = scope.where("pay_period_id IS NULL OR pay_period_id <> ?", excluding_pay_period_id)
+        kept.where(reverses_entry_id: nil).or(kept.where.not(reverses_entry_id: excluded.select(:id)))
       end
     end
   end
