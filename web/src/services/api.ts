@@ -2146,6 +2146,58 @@ export const payPeriodsApi = {
     api.post<{ data: { results: { reconciled: unknown[]; rounding_exceptions: TimeTrackingHistoricalRoundingException[]; errors: TimeTrackingImportResultError[] }; import: TimeTrackingImportData } }>(`/admin/pay_periods/${id}/reconcile_time_tracking_import`, data),
 };
 
+/** B-04 server-chosen next action on the client dashboard (payroll.firm_ops). */
+export type ClientNextActionKind = 'approve_payroll' | 'send_files' | 'waiting_on_cornerstone' | 'schedule_only' | 'none';
+
+export interface ClientNextAction {
+  kind: ClientNextActionKind;
+  status?: string;
+  status_label?: string;
+  can_act?: boolean;
+  start_date?: string;
+  end_date?: string;
+  pay_date?: string | null;
+  opens_on?: string;
+  run_purpose?: string;
+  /** Pay run to open (approval or preview); null when there is none yet. */
+  pay_period_id?: number | null;
+  /** Pay period files page; null when there is nothing to upload yet. */
+  period_ref?: string | null;
+  last_submitted_at?: string | null;
+  /** send_files with status files_requested: open Cornerstone file requests and their conversation. */
+  requested_count?: number;
+  thread_id?: number;
+  firm_schedule?: FirmScheduleDates | null;
+}
+
+export type ClientAttentionKind = 'payroll_approvals' | 'employee_change_requests' | 'returned_employee_updates';
+
+export interface ClientAttentionItem {
+  kind: ClientAttentionKind;
+  count: number;
+  can_act: boolean;
+  pay_period_id?: number;
+}
+
+export type ClientDashboardSummary =
+  | { enabled: false }
+  | {
+    enabled: true;
+    can_act: boolean;
+    pending_changes: number;
+    attention_items: ClientAttentionItem[];
+    next_action?: ClientNextAction;
+    accepts_files?: boolean;
+    time_zone?: string;
+    time_zone_label?: string;
+  };
+
+export const clientDashboardApi = {
+  /** Answers { enabled: false } while payroll.firm_ops is off for the company. */
+  summary: (params?: { fields?: 'counts' }, companyId?: number): Promise<{ data: ClientDashboardSummary }> =>
+    api.get<{ data: ClientDashboardSummary }>('/client/dashboard_summary', params, { companyId }),
+};
+
 export const clientPayPeriodsApi = {
   list: (params?: { status?: string; year?: number; page?: number; per_page?: number }, companyId?: number): Promise<ClientPayrollHistoryResponse> =>
     api.get<ClientPayrollHistoryResponse>('/client/pay_periods', params, { companyId }),
@@ -4758,6 +4810,7 @@ export interface CompanyListItem {
   w9_signed_form_uploads_enabled?: boolean;
   hr_checklists_enabled?: boolean;
   form_941x_workspace_available?: boolean;
+  firm_ops_enabled?: boolean;
   has_blocked_lifecycle_activation?: boolean;
   has_open_employee_verifications?: boolean;
   employee_lifecycle_mode?: import('@/services/clientEmployeeLifecycle').EmployeeLifecycleMode;
@@ -5691,6 +5744,68 @@ export const clientPortalThreadsApi = {
     api.post<{ data: ClientPortalThread }>(`/client/portal_threads/${id}/mark_read`, data, { notifyMaintenance: false }),
   createMessage: (threadId: number, data: { body?: string; document_id?: number; document_ids?: number[]; idempotency_key: string }): Promise<{ data: ClientPortalMessage }> =>
     api.post<{ data: ClientPortalMessage }>(`/client/portal_threads/${threadId}/messages`, data),
+};
+
+export type ClientTeamAccessRequestType = 'add_user' | 'remove_user' | 'change_role';
+
+export interface ClientTeamAccessMember {
+  id: number;
+  name: string;
+  email: string;
+  access_level: ClientAccessLevel;
+  access_level_label: 'Manager' | 'View-only';
+  status: 'active' | 'invited';
+  status_label: 'Active' | 'Invited';
+  last_sign_in_at: string | null;
+  is_current_user: boolean;
+}
+
+export interface ClientTeamAccessResponse {
+  company: {
+    id: number;
+    name: string;
+  };
+  members: ClientTeamAccessMember[];
+  counts: {
+    total: number;
+    managers: number;
+    viewers: number;
+    active: number;
+    invited: number;
+  };
+}
+
+export interface ClientTeamAccessChangeRequestPayload {
+  request_type: ClientTeamAccessRequestType;
+  target_user_id?: number;
+  target_name?: string;
+  target_email?: string;
+  requested_role?: ClientAccessLevel;
+  notes?: string;
+  idempotency_key: string;
+}
+
+export interface ClientTeamAccessChangeRequestResponse {
+  thread_id: number;
+  message_id: number;
+  thread: ClientPortalThread;
+  message: ClientPortalMessage;
+  request: {
+    request_type: ClientTeamAccessRequestType;
+    target_user_id: number | null;
+    target_name: string;
+    target_email: string;
+    current_role: ClientAccessLevel | null;
+    requested_role: ClientAccessLevel | null;
+    notes: string | null;
+  };
+}
+
+export const clientTeamAccessApi = {
+  get: (): Promise<ClientTeamAccessResponse> =>
+    api.get<ClientTeamAccessResponse>('/client/team_access'),
+  createChangeRequest: (data: ClientTeamAccessChangeRequestPayload): Promise<ClientTeamAccessChangeRequestResponse> =>
+    api.post<ClientTeamAccessChangeRequestResponse>('/client/team_access/change_requests', data),
 };
 
 export const adminClientDocumentsApi = {

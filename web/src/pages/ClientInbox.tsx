@@ -3,13 +3,14 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactEl
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
 import { FirmHrTaskQueuePanel } from '@/components/client-portal/FirmHrTaskQueuePanel';
+import { FirmPayrollRunBoardPanel } from '@/components/client-portal/FirmPayrollRunBoardPanel';
 import { Button } from '@/components/ui/button';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { Select } from '@/components/ui/select';
 import { Card, CardContent } from '@/components/ui/card';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
-import { clientInboxApi, formatHrTaskDueDate, HR_DUE_WINDOW_LABEL, mergeInboxRows, type HrTaskQueueItem, type InboxCounts, type InboxRow } from '@/services/clientInbox';
+import { clientInboxApi, formatHrTaskDueDate, HR_DUE_WINDOW_LABEL, mergeInboxRows, type HrTaskQueueItem, type InboxCounts, type InboxRow, type RunBoardRow } from '@/services/clientInbox';
 import { RemittanceQueueLink } from '@/components/payroll/RemittanceQueueLink';
 import { appScroller, onAppScroll } from '@/lib/app-scroll';
 
@@ -48,6 +49,9 @@ export function ClientInbox(): ReactElement {
   const hrEnabledClients = activeClients.filter(company =>
     company.hr_checklists_enabled === true && company.payroll_environment === 'live' && !company.demo);
   const hrTasksAvailable = counts?.hr_tasks_overdue !== undefined || hrEnabledClients.length > 0;
+  // C-03: shown only while an accessible client has payroll.firm_ops on.
+  const firmOpsEnabledClients = activeClients.filter(company => company.firm_ops_enabled === true);
+  const runBoardAvailable = firmOpsEnabledClients.length > 0;
   const lifecycleAvailable = counts?.pending_verifications !== undefined || activeClients.some(company =>
     company.client_managed_employee_lifecycle || company.staff_employee_lifecycle_available || company.has_open_employee_verifications);
   const blockedActivationVisible = lifecycleAvailable || activeClients.some(company => company.has_blocked_lifecycle_activation)
@@ -61,8 +65,12 @@ export function ClientInbox(): ReactElement {
   );
   const requestedClientId = params.get('client') || '';
   const hrClientId = hrEnabledClients.some(company => String(company.id) === requestedClientId) ? requestedClientId : '';
-  const showHrQueue = rawKind === 'hr_task' && hrTasksAvailable && !companiesLoading;
-  const deferLoad = showHrQueue || unavailableKind || (companiesLoading && gatedKind);
+  const runClientId = firmOpsEnabledClients.some(company => String(company.id) === requestedClientId) ? requestedClientId : '';
+  const rawView = params.get('view') || '';
+  const unavailableView = !companiesLoading && rawView === 'runs' && !runBoardAvailable;
+  const showRunBoard = rawView === 'runs' && runBoardAvailable && !companiesLoading;
+  const showHrQueue = !showRunBoard && rawKind === 'hr_task' && hrTasksAvailable && !companiesLoading;
+  const deferLoad = showRunBoard || showHrQueue || unavailableKind || (companiesLoading && (gatedKind || rawView === 'runs'));
   const getScroll = () => appScroller(container.current);
 
   const load = useCallback(async (next?: string, preserveWindow = false): Promise<void> => {
@@ -105,6 +113,18 @@ export function ClientInbox(): ReactElement {
   }, [filterKey, scrollKey]);
 
   useEffect(() => {
+    if (!unavailableView && !(showRunBoard && requestedClientId && !runClientId)) return;
+    const next = new URLSearchParams(params);
+    if (unavailableView) {
+      ['view', 'stage', 'owner', 'blocker'].forEach(key => next.delete(key));
+    } else {
+      // A client without payroll.firm_ops (or no longer accessible) never traps the filter.
+      next.delete('client');
+    }
+    setParams(next, { replace: true });
+  }, [unavailableView, showRunBoard, requestedClientId, runClientId, params, setParams]);
+
+  useEffect(() => {
     if (!unavailableKind && !(showHrQueue && requestedClientId && !hrClientId)) return;
     const next = new URLSearchParams(params);
     if (unavailableKind) {
@@ -125,13 +145,13 @@ export function ClientInbox(): ReactElement {
   }, [load, invalidateRequests, deferLoad]);
 
   useLayoutEffect(() => {
-    if (showHrQueue || busy || !restoring || !rows.length) return;
+    if (showRunBoard || showHrQueue || busy || !restoring || !rows.length) return;
     const top = scrollPositions.get(scrollKey) || 0;
     const main = getScroll();
     if (main.scrollHeight - main.clientHeight < top && cursor) { void load(cursor); return; }
     main.scrollTo({ top, behavior: 'instant' });
     setRestoring(false);
-  }, [showHrQueue, rows, busy, cursor, load, restoring, scrollKey]);
+  }, [showRunBoard, showHrQueue, rows, busy, cursor, load, restoring, scrollKey]);
 
   useEffect(() => {
     const save = () => { if (!restoring) scrollPositions.set(scrollKey, getScroll().scrollTop); };
@@ -171,8 +191,23 @@ export function ClientInbox(): ReactElement {
     setParams(next);
   };
 
-  const selectView = (view: 'inbox' | 'hr_task'): void => {
+  const selectView = (view: 'inbox' | 'hr_task' | 'runs'): void => {
     const next = new URLSearchParams(params);
+    const leavingRuns = next.get('view') === 'runs';
+    ['stage', 'blocker'].forEach(key => next.delete(key));
+    if (view === 'runs') {
+      next.set('view', 'runs');
+      next.delete('kind');
+      next.delete('status');
+      next.delete('owner');
+      next.delete('due');
+      if (!runClientId && !companiesLoading) next.delete('client');
+      setParams(next);
+      return;
+    }
+    next.delete('view');
+    // The run board's owner filter means something else on HR tasks.
+    if (leavingRuns) next.delete('owner');
     if (view === 'hr_task') {
       next.set('kind', 'hr_task');
       next.delete('status');
@@ -194,6 +229,14 @@ export function ClientInbox(): ReactElement {
 
   const openQueueTask = (task: HrTaskQueueItem): void => {
     openHrTask(task.company_id, task.employee_id);
+  };
+
+  const openRunLink = (row: RunBoardRow, path: string): void => {
+    if (!switchCompany(row.company_id)) return;
+    scrollPositions.set(scrollKey, getScroll().scrollTop);
+    const back = location.pathname + location.search;
+    const target = new URLSearchParams(path.includes('/pay-runs/') ? { return_to: back } : { inbox: back });
+    navigate(`${path}?${target}`);
   };
 
   const open = (row: InboxRow): void => {
@@ -234,30 +277,53 @@ export function ClientInbox(): ReactElement {
   return <div ref={container}>
     <Header contextLabel="Workspace" contextValue="All accessible clients" title="Client Inbox" description="Portal work across your accessible clients. Choose an item to enter that client." actions={<RemittanceQueueLink />} />
     <div className="space-y-5 p-4 sm:p-6 lg:p-8">
-      {hrTasksAvailable && (
-        <div role="tablist" aria-label="Inbox views" className="inline-flex rounded-xl border border-neutral-200 bg-neutral-100 p-1">
+      {(hrTasksAvailable || runBoardAvailable) && (
+        <div role="tablist" aria-label="Inbox views" data-scroll-row className="flex w-fit max-w-full flex-nowrap overflow-x-auto rounded-xl border border-neutral-200 bg-neutral-100 p-1">
           <button
             type="button"
             role="tab"
-            aria-selected={!showHrQueue}
+            aria-selected={!showHrQueue && !showRunBoard}
             onClick={() => selectView('inbox')}
-            className={`min-h-10 rounded-lg px-4 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${!showHrQueue ? 'bg-white text-neutral-950 shadow-xs' : 'text-neutral-600 hover:text-neutral-900'}`}
+            className={`min-h-11 shrink-0 whitespace-nowrap rounded-lg px-4 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 sm:min-h-10 ${!showHrQueue && !showRunBoard ? 'bg-white text-neutral-950 shadow-xs' : 'text-neutral-600 hover:text-neutral-900'}`}
           >
             All inbox
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={showHrQueue}
-            onClick={() => selectView('hr_task')}
-            className={`min-h-10 rounded-lg px-4 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${showHrQueue ? 'bg-white text-neutral-950 shadow-xs' : 'text-neutral-600 hover:text-neutral-900'}`}
-          >
-            HR tasks
-          </button>
+          {runBoardAvailable && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={showRunBoard}
+              onClick={() => selectView('runs')}
+              className={`min-h-11 shrink-0 whitespace-nowrap rounded-lg px-4 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 sm:min-h-10 ${showRunBoard ? 'bg-white text-neutral-950 shadow-xs' : 'text-neutral-600 hover:text-neutral-900'}`}
+            >
+              Payroll runs
+            </button>
+          )}
+          {hrTasksAvailable && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={showHrQueue}
+              onClick={() => selectView('hr_task')}
+              className={`min-h-11 shrink-0 whitespace-nowrap rounded-lg px-4 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 sm:min-h-10 ${showHrQueue ? 'bg-white text-neutral-950 shadow-xs' : 'text-neutral-600 hover:text-neutral-900'}`}
+            >
+              HR tasks
+            </button>
+          )}
         </div>
       )}
 
-      {showHrQueue ? (
+      {showRunBoard ? (
+        <FirmPayrollRunBoardPanel
+          clients={firmOpsEnabledClients.map(company => ({ id: company.id, name: company.name, demo: company.demo === true }))}
+          selectedClientId={runClientId}
+          selectedStage={params.get('stage') || ''}
+          selectedOwner={params.get('owner') || ''}
+          selectedBlocker={params.get('blocker') || ''}
+          onFilterChange={filter}
+          onOpenLink={openRunLink}
+        />
+      ) : showHrQueue ? (
         <FirmHrTaskQueuePanel
           clients={hrEnabledClients}
           selectedClientId={hrClientId}
