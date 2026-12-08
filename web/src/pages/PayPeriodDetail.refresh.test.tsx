@@ -2672,6 +2672,63 @@ describe('B-06 saved worksheet draft in the pay run', () => {
     expect(apiMocks.saveWorksheetDraft.mock.calls[0][1]).toMatchObject({ expected_lock_version: 4, expected_worksheet_revision: 5 });
   });
 
+  it('adopts a bumped worksheet_revision after a loan schedule change without dropping unsaved edits or raising a false conflict', async () => {
+    vi.clearAllMocks();
+    const draft = { payload: { employees: { '30': { bonus: 15 } }, additional_employee_ids: [] }, lock_version: 2, pending: true,
+      updated_by_name: 'Worksheet Admin', updated_at: '2026-12-07T03:00:00Z', base_calculation_fingerprint: 'fingerprint' };
+    const period = draftRun({ worksheet_revision: 3, worksheet_draft_enabled: true, worksheet_draft: draft });
+    const loanOption = (target: number) => ({
+      employee_id: 30, loan_id: 77, name: 'Truck loan', deduction_schedule: 'second_payday_of_month' as const,
+      scheduled_amount: 100, target, eligible: true, mode: 'default' as const, requested_amount: null, current_amount: 0,
+    });
+    apiMocks.employeesList.mockResolvedValue({ data: [employee], meta: { total_pages: 1 } });
+    apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
+    apiMocks.payrollFieldInputs
+      .mockResolvedValueOnce({ payroll_field_inputs: { fields: [], assignments: [], named_loan_options: [loanOption(100)] } })
+      .mockResolvedValueOnce({ payroll_field_inputs: { fields: [], assignments: [], named_loan_options: [loanOption(150)] } });
+    apiMocks.get.mockResolvedValue({ pay_period: { ...period, worksheet_revision: 4, worksheet_draft: draft } });
+    apiMocks.saveWorksheetDraft.mockImplementation(async (_id: number, body: { payload: unknown }) => ({
+      worksheet_revision: 4, worksheet_draft_enabled: true, worksheet_draft: { ...draft, payload: body.payload, lock_version: 3 },
+    }));
+
+    let controller!: Extract<ReturnType<typeof usePayRunController>, { status: 'ready' }>['sections'];
+    function LoanScheduleHarness() {
+      const result = usePayRunController({ initialPayPeriod: period });
+      if (result.status !== 'ready') return null;
+      controller = result.sections;
+      return (
+        <>
+          <output aria-label="Bonus">{controller.hours.bonusMap['30'] ?? 0}</output>
+          <output aria-label="Loan default">{controller.loans.namedLoanDrafts['30']?.['77']?.amount ?? 0}</output>
+          <output aria-label="Conflict">{controller.worksheetDraftGuard.conflict ? 'conflict' : 'none'}</output>
+        </>
+      );
+    }
+
+    render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<LoanScheduleHarness />} /></Routes></MemoryRouter>);
+    await waitFor(() => expect(screen.getByLabelText('Bonus').textContent).toBe('15'));
+    expect(screen.getByLabelText('Loan default').textContent).toBe('100');
+
+    // Stage an unsaved local edit before autosave fires, then trigger a run loan-schedule decision reload.
+    act(() => {
+      controller.hours.setBonusMap((prev) => ({ ...prev, '30': 40 }));
+      controller.hours.setBonusEdits((prev) => ({ ...prev, '30': 40 }));
+    });
+    await act(async () => {
+      await controller.blockers.onLoanScheduleChanged();
+    });
+
+    expect(screen.getByLabelText('Conflict').textContent).toBe('none');
+    expect(screen.getByLabelText('Bonus').textContent).toBe('40');
+    expect(screen.getByLabelText('Loan default').textContent).toBe('150');
+    await waitFor(() => expect(apiMocks.saveWorksheetDraft).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    expect(apiMocks.saveWorksheetDraft.mock.calls[0][1]).toMatchObject({
+      expected_lock_version: 2,
+      expected_worksheet_revision: 4,
+      payload: { employees: { '30': { bonus: 40 } }, additional_employee_ids: [] },
+    });
+  });
+
   it('changes nothing when payroll.firm_ops is off', async () => {
     vi.clearAllMocks();
     const user = userEvent.setup();

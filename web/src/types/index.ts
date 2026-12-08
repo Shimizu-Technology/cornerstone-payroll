@@ -322,6 +322,218 @@ export interface PayPeriodPayrollFieldAssignment {
   skipped_reason?: string | null;
 }
 
+export type LoanDeductionSchedule = 'every_payday' | 'second_payday_of_month';
+export type LoanScheduleSlotStatus = 'scheduled' | 'not_scheduled' | 'collect_only' | 'needs_review' | 'blocked';
+export type LoanScheduleBlockedReason = 'already_recorded' | 'later_month_recorded' | 'missed_month' | 'duplicate_period';
+export type LoanScheduleDecisionType = 'scheduled_payday' | 'not_scheduled_payday' | 'take_missed_month' | 'collect_carried_on_run';
+
+export interface LoanCarriedOrigin {
+  pay_date: string;
+  amount: string | number;
+}
+
+export interface LoanScheduleMissedEntry {
+  month: string;
+  slot_pay_date: string;
+  amount: string | number;
+  covered: boolean;
+  decision_id?: number | null;
+}
+
+export interface LoanScheduleWarning {
+  code: 'carried_on_every_payday' | 'carried_not_eligible' | string;
+  message: string;
+}
+
+export interface LoanScheduleMonthHistoryEntry {
+  month: string;
+  slot_pay_date: string;
+  pay_period_id: number | null;
+  scheduled: string | number;
+  paid: string | number;
+  waived: string | number;
+  open: string | number;
+}
+
+export interface LoanScheduleLedgerEntry {
+  id: number;
+  entry_type: 'due' | 'payment' | 'payment_reversal' | 'waiver' | 'waiver_reversal' | string;
+  amount: string | number;
+  due_month: string | null;
+  slot_pay_date: string | null;
+  pay_period_id: number | null;
+  pay_date: string | null;
+  loan_transaction_id: number | null;
+  reason: string | null;
+  recorded_by: string | null;
+  created_at: string;
+}
+
+export interface EmployeeLoanScheduleDetail {
+  deduction_schedule: LoanDeductionSchedule;
+  switch_on: boolean;
+  carried_amount: string | number;
+  carried_from: LoanCarriedOrigin[];
+  next_scheduled_payday: string | null;
+  warnings: LoanScheduleWarning[];
+  months: LoanScheduleMonthHistoryEntry[];
+  entries: LoanScheduleLedgerEntry[];
+  can_manage?: boolean;
+}
+
+export interface LoanScheduleMonthPaydayRow {
+  period_end: string;
+  pay_on: string | null;
+  status: string;
+  pay_period_id?: number | null;
+  candidates?: string[];
+}
+
+export interface LoanScheduleYearEndInfo {
+  period_start: string;
+  period_end: string;
+  scheduled_on: string;
+  proposed_on: string;
+  closure: string;
+  question: string;
+}
+
+export interface LoanScheduleCardLoanRef {
+  employee_loan_id: number;
+  employee_id: number;
+  employee_name: string;
+  loan_name: string;
+}
+
+export interface LoanScheduleMissedCardLoan extends LoanScheduleCardLoanRef {
+  amount: string | number;
+  covered: boolean;
+  decision_id: number | null;
+}
+
+export type LoanScheduleRunCard =
+  | {
+      type: 'needs_review';
+      blocking: boolean;
+      answered_by_decision_id: number | null;
+      reason: string | null;
+      rows: LoanScheduleMonthPaydayRow[];
+      question: string;
+      message: string;
+      actions: string[];
+      uncreated_period_ends?: string[];
+      create_first?: string;
+      year_end?: LoanScheduleYearEndInfo;
+    }
+  | {
+      type: 'already_recorded';
+      blocking: boolean;
+      loans: LoanScheduleCardLoanRef[];
+      recorded_pay_period_id: number | null;
+      recorded_pay_date: string | null;
+      message: string;
+      actions: string[];
+    }
+  | {
+      type: 'later_month_recorded';
+      blocking: boolean;
+      loans: LoanScheduleCardLoanRef[];
+      recorded_pay_period_id: number | null;
+      recorded_pay_date: string | null;
+      message: string;
+      actions: string[];
+    }
+  | {
+      type: 'missed_month';
+      blocking: boolean;
+      month: string;
+      slot_pay_date: string;
+      message: string;
+      action_label: string;
+      loans: LoanScheduleMissedCardLoan[];
+      covers: Array<{ employee_loan_id: number; month: string }>;
+      actions: string[];
+    }
+  | {
+      type: 'duplicate_period';
+      blocking: boolean;
+      message: string;
+      duplicates: Array<{ period_end: string; pay_period_ids: number[] }>;
+    }
+  | {
+      type: 'calculation_error';
+      blocking: boolean;
+      message: string;
+    };
+
+export interface LoanScheduleDecisionRecord {
+  id: number;
+  pay_period_id?: number;
+  decision: LoanScheduleDecisionType;
+  covers: Array<{ employee_loan_id: number; month: string }>;
+  reason: string;
+  decided_by: string | null;
+  created_at: string;
+  revoked_at: string | null;
+  revoked_by: string | null;
+  revoke_reason: string | null;
+  applied?: boolean;
+}
+
+export interface LoanScheduleRunLine {
+  payroll_item_id: number;
+  employee_id: number;
+  employee_name: string;
+  employee_loan_id: number;
+  loan_name: string;
+  slot_status: LoanScheduleSlotStatus;
+  blocked_reason: LoanScheduleBlockedReason | null;
+  scheduled_amount: string | number;
+  missed: LoanScheduleMissedEntry[];
+  missed_amount: string | number;
+  carried_in: string | number;
+  carried_from: LoanCarriedOrigin[];
+  target: string | number;
+  taken: string | number | null;
+  calculated: boolean;
+  stale: boolean;
+}
+
+export interface LoanScheduleRunBoard {
+  enabled: boolean;
+  pay_period_id: number;
+  month: string;
+  payday_run: boolean;
+  editable: boolean;
+  can_manage: boolean;
+  slot: {
+    status: LoanScheduleSlotStatus;
+    basis: 'schedule' | 'staff_decision' | 'run_override';
+    decision_id: number | null;
+    blocked_reason: LoanScheduleBlockedReason | null;
+    calendar_status: string | null;
+    payday_position: number | null;
+    reason: string | null;
+    detail: Record<string, unknown>;
+    rows: LoanScheduleMonthPaydayRow[];
+  };
+  cards: LoanScheduleRunCard[];
+  collect: {
+    available: boolean;
+    active_decision_id: number | null;
+    applied: boolean;
+    carried: Array<{
+      employee_loan_id: number;
+      employee_name: string;
+      loan_name: string;
+      amount: string | number;
+    }>;
+  };
+  correction_notice: string | null;
+  decisions: LoanScheduleDecisionRecord[];
+  lines: LoanScheduleRunLine[];
+}
+
 export interface NamedLoanOption {
   employee_id: number;
   loan_id: number;
@@ -334,6 +546,18 @@ export interface NamedLoanOption {
   current_amount: number;
   mode: 'default' | 'override';
   requested_amount?: number | null;
+  deduction_schedule?: LoanDeductionSchedule;
+  slot_status?: LoanScheduleSlotStatus | null;
+  blocked_reason?: LoanScheduleBlockedReason | null;
+  line_scheduled_amount?: number | null;
+  carried_amount?: number | null;
+  carried_from?: LoanCarriedOrigin[];
+  missed?: LoanScheduleMissedEntry[];
+  missed_amount?: number | null;
+  target?: number;
+  taken?: number | null;
+  short?: number | null;
+  next_scheduled_payday?: string | null;
 }
 
 export interface PayPeriodPayrollFieldInputs {
@@ -2985,6 +3209,8 @@ export interface EmployeeLoan {
   stopped_by_name?: string | null;
   status: LoanStatus;
   deduction_type_id?: number;
+  deduction_schedule?: LoanDeductionSchedule;
+  carried_amount?: string | number;
   notes?: string;
   created_at: string;
   updated_at: string;

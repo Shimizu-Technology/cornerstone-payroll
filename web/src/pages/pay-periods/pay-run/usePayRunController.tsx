@@ -7,6 +7,7 @@ import { needsSourceCoverageAcknowledgement } from '@/lib/payroll-source-coverag
 import { useFeedbackState } from '@/components/ui/action-feedback';
 
 import { type NamedLoanDraft } from '@/components/payroll/NamedLoanInputs';
+import { namedLoanDefaultAmount, refreshDefaultNamedLoanDrafts } from '@/lib/loan-schedules';
 
 import { type PayrollCalculationFailure } from '@/components/payroll/PayrollCalculationIssues';
 import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
@@ -15,7 +16,7 @@ import { useParams, useLocation, useSearchParams } from 'react-router';
 
 import { Button } from '@/components/ui/button';
 
-import { formatDate, payPeriodStatusConfig } from '@/lib/utils';
+import { formatCurrency, formatDate, payPeriodStatusConfig } from '@/lib/utils';
 import { intakeAdaptersForPayPeriod } from '@/lib/importSources';
 import { payrollTaxSummary } from '@/lib/payroll-tax-summary';
 import { capturedSourceHoursLocked, worksheetHoursInvalid, worksheetPayBasisHold } from '@/lib/captured-source-worksheet';
@@ -27,7 +28,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { currentAppPath, payRunsPath, safeInternalReturnPath } from '@/lib/routes';
-import type { AddBackResult, ExpectedEntries, NewHireDocumentGap, PayPeriod, PayRunWorksheetDraftPayload, PayRunWorksheetDraftState, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
+import type { AddBackResult, ExpectedEntries, LoanScheduleRunBoard, NewHireDocumentGap, PayPeriod, PayRunWorksheetDraftPayload, PayRunWorksheetDraftState, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
 import { applyWorksheetDraftPayload, buildWorksheetDraftPayload, extractUnsavedWorksheetDelta, worksheetDraftHasEdits } from './worksheetDraft';
 import { isWorksheetDraftPending, useWorksheetDraft, worksheetDraftConflict } from './useWorksheetDraft';
 import { preservesWorksheetJobHours, type HoursEntry, type PayrollFieldDraftEntry, MAX_HOURS_PER_PERIOD, toNumber, payrollFieldAmountsEqual, effectiveLoanDeduction, unavailableSavedWageRateLabels, buildHoursMap, derivePayrollUiState, numericRecordsEqual, tipRecordsEqual, hoursRecordsEqual, type PayPeriodDetailProps, type CoverageAcknowledgement, type EmploymentGroup } from './payRunSupport';
@@ -56,6 +57,7 @@ export function usePayRunController({
   const returnTo = safeInternalReturnPath(searchParams.get('return_to'), payRunsPath(companyId));
   const currentPath = currentAppPath(location.pathname, location.search);
   const [payPeriod, setPayPeriod] = useState<PayPeriod | null>(null);
+  const [loanSchedule, setLoanSchedule] = useState<LoanScheduleRunBoard | null>(null);
   const initialPayPeriodRef = useRef(initialPayPeriod);
   const loadRequestIdRef = useRef(0);
   const comparisonRequestIdRef = useRef(0);
@@ -264,7 +266,7 @@ export function usePayRunController({
     setNamedLoanOptions(worksheet.named_loan_options || []);
     setNamedLoanDrafts((worksheet.named_loan_options || []).reduce<Record<string, Record<string, NamedLoanDraft>>>((drafts, option) => {
       drafts[String(option.employee_id)] ||= {};
-      drafts[String(option.employee_id)][String(option.loan_id)] = { mode: option.mode, amount: option.requested_amount ?? option.scheduled_amount };
+      drafts[String(option.employee_id)][String(option.loan_id)] = { mode: option.mode, amount: option.requested_amount ?? namedLoanDefaultAmount(option) };
       return drafts;
     }, {}));
     setPayrollFields(worksheet.fields);
@@ -306,7 +308,7 @@ export function usePayRunController({
     periodId: number,
     silent = false,
     preserveInputs = false,
-    preserveLocalDelta?: { baseline: PayRunWorksheetDraftPayload; omitHoursForEmployeeId?: string },
+    preserveLocalDelta?: { baseline: PayRunWorksheetDraftPayload; omitHoursForEmployeeId?: string; conflictMessage?: string },
   ): Promise<'loaded' | 'superseded' | 'failed'> => {
     // A late input-preserving reload for a run the user has left must not
     // supersede the current run's load or touch any state.
@@ -330,7 +332,7 @@ export function usePayRunController({
         : null;
       initialPayPeriodRef.current = undefined;
 
-      const [ppResponse, empResponse, liabilityResponse, payrollFieldResponse] = await Promise.all([
+      const [ppResponse, empResponse, liabilityResponse, payrollFieldResponse, loanScheduleResponse] = await Promise.all([
         prefetchedPayPeriod
           ? Promise.resolve({ pay_period: prefetchedPayPeriod })
           : payPeriodsApi.get(periodId),
@@ -348,6 +350,9 @@ export function usePayRunController({
           console.warn('Failed to load payroll field worksheet', err);
           return { payroll_field_inputs: { fields: [], assignments: [] } };
         }),
+        typeof payPeriodsApi.getLoanSchedule === 'function'
+          ? payPeriodsApi.getLoanSchedule(periodId).catch(() => null)
+          : Promise.resolve(null),
       ]);
 
       if (!isCurrentRequest()) return 'superseded';
@@ -371,9 +376,18 @@ export function usePayRunController({
       );
       const keepLocalInputs = retainInputs && !(remoteDraftChanged && !worksheetDraftUnsavedRef.current);
       setPayPeriod(ppResponse.pay_period);
+      setLoanSchedule(loanScheduleResponse?.loan_schedule ?? null);
       setPayrollItems(ppResponse.pay_period.payroll_items || []);
       setEmployees(empResponse);
-      if (!keepLocalInputs) syncPayrollFieldInputs(payrollFieldResponse.payroll_field_inputs);
+      if (!keepLocalInputs) {
+        syncPayrollFieldInputs(payrollFieldResponse.payroll_field_inputs);
+      } else if ('named_loan_options' in payrollFieldResponse.payroll_field_inputs) {
+        const freshOptions = payrollFieldResponse.payroll_field_inputs.named_loan_options || [];
+        setNamedLoanOptions(freshOptions);
+        // A run decision can change a loan's target. Drafts still on the
+        // default follow the new amount; staged overrides stay as typed.
+        setNamedLoanDrafts(previous => refreshDefaultNamedLoanDrafts(previous, freshOptions));
+      }
       setLiabilityReconciliation(liabilityResponse?.payroll_liability_reconciliation || null);
       if (keepLocalInputs) {
         // Keep drafts, but give newly listed employees (such as one just added
@@ -412,7 +426,8 @@ export function usePayRunController({
           applyWorksheetOverlay(localDelta.overlay);
           if (localDelta.overlapped) {
             reportWorksheetConflict({
-              error: 'Another operator changed some of the same worksheet fields while your timecard applied. Reload saved values before editing again.',
+              error: preserveLocalDelta?.conflictMessage
+                || 'Another operator changed some of the same worksheet fields while this payroll reloaded. Reload saved values before editing again.',
               current_lock_version: ppResponse.pay_period.worksheet_draft?.lock_version ?? null,
               current_worksheet_revision: ppResponse.pay_period.worksheet_revision ?? 0,
               updated_by_name: ppResponse.pay_period.worksheet_draft?.updated_by_name ?? null,
@@ -815,6 +830,15 @@ export function usePayRunController({
           const option = namedLoanOptions.find(candidate => String(candidate.employee_id) === employeeId && String(candidate.loan_id) === loanId);
           if (draft.mode === 'override' && !option?.eligible && toNumber(draft.amount) > 0) {
             throw new Error(`The saved repayment for ${option?.name || 'this loan'} is no longer available. Choose no repayment or enter zero, then recalculate.`);
+          }
+          if (draft.mode === 'override' && option?.deduction_schedule === 'second_payday_of_month') {
+            const maxTarget = Number(option.target ?? 0);
+            if (maxTarget <= 0 && toNumber(draft.amount) > 0) {
+              throw new Error(`${option.name} deducts on the second payday of each month; this payroll isn't one.`);
+            }
+            if (toNumber(draft.amount) > maxTarget + 0.0001) {
+              throw new Error(`${option.name}: at most ${formatCurrency(maxTarget)} can be taken this payday.`);
+            }
           }
           if (draft.mode === 'override' && draft.amount == null) throw new Error('Enter the linked loan repayment amount, or choose the scheduled default.');
           named_loan_payments[employeeId][loanId] = draft.mode === 'override' ? { mode: 'override', amount: draft.amount ?? 0 } : { mode: 'default' };
@@ -1322,7 +1346,11 @@ export function usePayRunController({
       void (async () => {
         await worksheetDraft.flush();
         const baseline = worksheetDraft.getLastSavedPayload();
-        await loadPayPeriod(targetPeriodId, true, false, { baseline, omitHoursForEmployeeId: updatedEmployeeKey });
+        await loadPayPeriod(targetPeriodId, true, false, {
+          baseline,
+          omitHoursForEmployeeId: updatedEmployeeKey,
+          conflictMessage: 'Another operator changed some of the same worksheet fields while your timecard applied. Reload saved values before editing again.',
+        });
       })();
     }
   };
@@ -1856,6 +1884,19 @@ export function usePayRunController({
     }
   };
 
+  const handleLoanScheduleChanged = async (updatedBoard?: LoanScheduleRunBoard) => {
+    if (updatedBoard) setLoanSchedule(updatedBoard);
+    if (payPeriod.worksheet_draft_enabled) {
+      await worksheetDraft.flush();
+      const baseline = worksheetDraft.getLastSavedPayload();
+      return loadPayPeriod(payPeriod.id, true, false, {
+        baseline,
+        conflictMessage: 'Another operator changed some of the same worksheet fields while your loan schedule decision reloaded. Reload saved values before editing again.',
+      });
+    }
+    return loadPayPeriod(payPeriod.id, true, true);
+  };
+
   return { status: 'ready' as const, sections: {
     coverage: { commitRouteGenerationRef, companyId, handleRefreshSetup, handleRunPayroll, payRunId, pendingCoverageActionRef, processing, setSourceCoverageAcknowledged, setSourceCoverageOpen, setSourceCoverageReason, sourceCoverageAcknowledged, sourceCoverageOpen, sourceCoverageReason },
     reviewDialogs: { companyId, currentPath, loadPayPeriod, payPeriod, payRunId, paymentMethodItem, reviewingItem, setPaymentMethodItem, setReviewingItem },
@@ -1863,7 +1904,7 @@ export function usePayRunController({
     processing: { onPreviewDownloaded: (revision: number) => setPayPeriod(current => current?.id === payRunId && current.company_id === companyId
       ? { ...current, last_preview_download: { revision, downloaded_at: new Date().toISOString() } } : current), hasManualHours: Object.values(hoursMap).some(entry => toNumber(entry.regular) + toNumber(entry.overtime) > 0), calculationFailures, canEditPayPeriod, canImportMosa, canImportSpikeIntake, canImportTimeTracking, canLinkAireRecord, companyId, correctionCalculationHeld, enabledIntakeAdapters, financialActionsHeld, handleApprove, handleRunPayroll, handleUnapprove, hasLinkedAireRecord, hasPendingCalculationChanges, hasStagedWorksheetChanges, isApproved, isCalculated, isCommitted, isDraft, isVoided, openIntakeAdapter, openPayDateCorrection, payPeriod, payRunId, payrollItems, processing, processingAction, returnTo, savedImportReloadRequired, setAireRecordsOpen, setCommitPeriodId, setImportModalOpen, setPayrollIntakeImportOpen, setRefreshBaseSalary, setRefreshRecurring, setRefreshSetupOpen, setTimeTrackingAutoPreview, setTimeTrackingImportOpen, standaloneLoanConflicts },
     feedback: { calculationFailures, calculationNotice, calendarRefreshError, companyId, currentPath, documentBlockedEmployees, employees, error, errorFeedbackAttempt, payPeriod, payrollItems, processing, reloadSavedSourceImport, savedImportReloadRequired, timeTrackingImportOpen, worksheetRefreshWarning },
-    blockers: { adoptingConfirmedWorkweek, canEditPayPeriod, canImportMosa, canImportSpikeIntake, clientApprovalLoading, companyId, enabledIntakeAdapters, financialActionsHeld, handleAdoptConfirmedWorkweek, handleRunPayroll, hasPendingCalculationChanges, openClientApproval, openIntakeAdapter, processing, reloadClientReview, payPeriod, setImportModalOpen, setPayrollIntakeImportOpen },
+    blockers: { adoptingConfirmedWorkweek, canEditPayPeriod, canImportMosa, canImportSpikeIntake, clientApprovalLoading, companyId, enabledIntakeAdapters, financialActionsHeld, handleAdoptConfirmedWorkweek, handleRunPayroll, hasPendingCalculationChanges, loanSchedule, onLoanScheduleChanged: handleLoanScheduleChanged, openClientApproval, openIntakeAdapter, processing, reloadClientReview, payPeriod, setImportModalOpen, setPayrollIntakeImportOpen },
     source: { sourceCoverageProcessing: processing, onReviewSourceCoverage: isDraft || isCalculated ? () => { if (!processing) void handleRunPayroll(); } : undefined, aireSourceRefreshToken, companyId, currentAireRecord, hoursMap, invalidateAireSource, loadPayPeriod, payPeriod, setTimeTrackingAutoPreview, setTimeTrackingImportOpen },
     metadata: { formatCorrectionPayDate, isApproved, isCalculated, isCommitted, isCorrection, isVoided, payDateCorrections, payPeriod, processedBy, statusConfig },
     refreshDialog: { error, handleRefreshSetup, processing, refreshBaseSalary, refreshRecurring, refreshSetupOpen, setRefreshBaseSalary, setRefreshRecurring, setRefreshSetupOpen, sourceCoverageOpen },

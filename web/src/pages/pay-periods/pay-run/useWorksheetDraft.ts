@@ -101,10 +101,12 @@ export function useWorksheetDraft({ payPeriod, editable, calculating, payload, o
     if (reloadedRef.current) {
       versionsRef.current = nextVersions;
       reloadedRef.current = false;
-      lastSavedJsonRef.current = reloadedJsonRef.current ?? payloadJson;
+      const nextSavedJson = reloadedJsonRef.current ?? payloadJson;
+      lastSavedJsonRef.current = nextSavedJson;
       reloadedJsonRef.current = undefined;
       setSavedAt(payPeriod.worksheet_draft?.updated_at ?? null);
-      setStatus(payPeriod.worksheet_draft ? 'saved' : 'idle');
+      setStatus(payloadJson !== nextSavedJson ? 'unsaved' : payPeriod.worksheet_draft ? 'saved' : 'idle');
+      if (payloadJson !== nextSavedJson) setSaveEpoch((epoch) => epoch + 1);
       return;
     }
     if (!changed) return;
