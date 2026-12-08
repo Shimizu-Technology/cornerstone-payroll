@@ -38,6 +38,7 @@ interface SidebarProps {
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   onOpenCommandPalette?: () => void;
+  w2cCorrectionsAvailable?: boolean;
 }
 
 function FloatingTooltip({ anchorRef, label, visible }: { anchorRef: React.RefObject<HTMLElement | null>; label: string; visible: boolean }) {
@@ -162,7 +163,7 @@ function SectionDivider({ icon, label, collapsed }: { icon: React.ReactNode; lab
   );
 }
 
-export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette }: SidebarProps) {
+export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette, w2cCorrectionsAvailable: w2cCorrectionsAvailableProp }: SidebarProps) {
   const counts = usePortalCounts();
   const { user, isAccountant, hasCapability, signOut } = useAuth();
   const { activeCompany, activeCompanyId, activeOrganizationId, canViewClientManagement, companies } = useCompany();
@@ -170,7 +171,11 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const isClient = user?.role === 'client';
-  const w2cCorrectionsAvailable = useW2cCorrectionsAvailability(activeCompanyId, !isClient && hasCapability('payroll_operations'));
+  const fetchedW2cCorrectionsAvailable = useW2cCorrectionsAvailability(
+    activeCompanyId,
+    w2cCorrectionsAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
+  );
+  const w2cCorrectionsAvailable = w2cCorrectionsAvailableProp ?? fetchedW2cCorrectionsAvailable;
   const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
   const clientLogoFailed = Boolean(clientLogoUrl) && failedLogoUrl === clientLogoUrl;

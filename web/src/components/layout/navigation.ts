@@ -311,7 +311,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     href: (ctx) => (ctx.activeCompanyId ? employeeContactDetailsPath(ctx.activeCompanyId) : '/contact-details'),
     visible: (ctx) => ctx.isClient,
     icon: Mail,
-    keywords: ['email', 'phone', 'mobile', 'address', 'contacts'],
+    keywords: ['email', 'phone', 'mobile', 'address', 'contacts', 'shared inbox'],
   },
   {
     id: 'departments',
@@ -344,7 +344,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     href: (ctx) => (ctx.activeCompanyId ? payRunsPath(ctx.activeCompanyId) : '/pay-periods'),
     visible: (ctx) => ctx.isClient,
     icon: CalendarDays,
-    keywords: ['payroll', 'periods', 'pay runs'],
+    keywords: ['payroll', 'run payroll', 'periods', 'pay runs'],
   },
   {
     id: 'checks-payments',
@@ -410,7 +410,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     href: () => '/documents',
     visible: (ctx) => ctx.isClient,
     icon: FolderOpen,
-    keywords: ['client documents', 'documents', 'uploads'],
+    keywords: ['client documents', 'documents', 'uploads', 'portal', 'client portal'],
   },
   {
     id: 'portal-change-requests',

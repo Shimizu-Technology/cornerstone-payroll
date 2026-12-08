@@ -29,6 +29,7 @@ interface CommandPaletteProps {
   onOpenChange: (open: boolean) => void;
   mode?: CommandPaletteMode;
   onModeChange?: (mode: CommandPaletteMode) => void;
+  w2cCorrectionsAvailable?: boolean;
 }
 
 type CommandKind = 'navigation' | 'company';
@@ -45,6 +46,38 @@ interface CommandItem {
   companyId?: number;
 }
 
+const MAX_COMMAND_RESULTS = 20;
+const RESERVED_CLIENT_SLOTS = 3;
+
+const EMPTY_QUERY_PRIORITY: readonly string[] = [
+  'home',
+  'portal-dashboard',
+  'employees',
+  'pay-periods',
+  'portal-pay-periods',
+  'client-inbox',
+  'portal-payroll-files',
+  'portal-messages',
+  'reports',
+  'checks-payments',
+  'year-end',
+  'employee-loans',
+  'employee-app-settings',
+  'employee-app-switch',
+  'employee-app-rollout',
+  'employee-app-status',
+  'contact-details',
+  'portal-contact-details',
+  'departments',
+  'portal-documents',
+  'portal-change-requests',
+  'portal-team-access',
+  'portal-support-access',
+  'new-employee',
+];
+
+const EMPTY_QUERY_RANK = new Map(EMPTY_QUERY_PRIORITY.map((id, index) => [id, index]));
+
 function normalize(value: string) {
   return value.trim().toLowerCase();
 }
@@ -59,22 +92,31 @@ function scoreCommand(command: CommandItem, query: string) {
 
   if (label === query) return 100;
   if (label.startsWith(query)) return 80;
+  if (label.includes(query)) return 65;
   if (haystack.includes(query)) return 50;
 
   const terms = query.split(/\s+/).filter(Boolean);
   return terms.every((term) => haystack.includes(term)) ? 25 : 0;
 }
 
-export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange }: CommandPaletteProps) {
+export function CommandPalette({
+  open,
+  onOpenChange,
+  mode = 'all',
+  onModeChange,
+  w2cCorrectionsAvailable: w2cCorrectionsAvailableProp,
+}: CommandPaletteProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
   const { user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability } = useAuth();
   const { companies, activeCompany, activeCompanyId, activeOrganizationId, canViewClientManagement, canSwitchCompany, switchCompany } = useCompany();
-  const resolvedCompanyId = activeCompanyId !== undefined ? activeCompanyId : (activeCompany?.id ?? null);
-  const resolvedIsClient = user?.role !== undefined ? user.role === 'client' : isClient;
-  const w2cCorrectionsAvailable = useW2cCorrectionsAvailability(resolvedCompanyId, !resolvedIsClient && hasCapability('payroll_operations'));
+  const fetchedW2cCorrectionsAvailable = useW2cCorrectionsAvailability(
+    activeCompanyId,
+    w2cCorrectionsAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
+  );
+  const w2cCorrectionsAvailable = w2cCorrectionsAvailableProp ?? fetchedW2cCorrectionsAvailable;
   // Same /auth/me rules as the sidebar: shortcuts leave only when an enforced plan lacks the module.
   const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule } = useEntitlements();
   const [query, setQuery] = useState('');
@@ -193,13 +235,52 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
 
   const filteredCommands = useMemo(() => {
     const normalizedQuery = normalize(query);
-    return visibleCommands
+    if (!normalizedQuery) {
+      if (mode === 'companies') {
+        return visibleCommands.slice(0, MAX_COMMAND_RESULTS);
+      }
+      return visibleCommands
+        .map((command, index) => ({
+          command,
+          index,
+          priority: EMPTY_QUERY_RANK.get(command.id) ?? EMPTY_QUERY_PRIORITY.length + index,
+        }))
+        .sort((left, right) => left.priority - right.priority || left.index - right.index)
+        .map((row) => row.command)
+        .slice(0, MAX_COMMAND_RESULTS);
+    }
+
+    const matched = visibleCommands
       .map((command, index) => ({ command, index, score: scoreCommand(command, normalizedQuery) }))
       .filter((row) => row.score > 0)
-      .sort((left, right) => right.score - left.score || left.index - right.index)
-      .map((row) => row.command)
-      .slice(0, 12);
-  }, [query, visibleCommands]);
+      .sort((left, right) => right.score - left.score || left.index - right.index);
+
+    if (mode === 'companies') {
+      return matched.map((row) => row.command).slice(0, MAX_COMMAND_RESULTS);
+    }
+
+    const companyMatches = matched.filter((row) => row.command.kind === 'company');
+    if (companyMatches.length === 0) {
+      return matched.map((row) => row.command).slice(0, MAX_COMMAND_RESULTS);
+    }
+
+    const navMatches = matched.filter((row) => row.command.kind !== 'company');
+    const reservedCount = Math.min(RESERVED_CLIENT_SLOTS, companyMatches.length);
+    const selectedNav = navMatches.slice(0, Math.max(0, MAX_COMMAND_RESULTS - reservedCount));
+    const remainingSlots = Math.max(0, MAX_COMMAND_RESULTS - selectedNav.length);
+    const selectedCompanies = companyMatches.slice(0, remainingSlots);
+    const queryMentionsClient = normalizedQuery.includes('client') || normalizedQuery.includes('company');
+
+    return [...selectedNav, ...selectedCompanies]
+      .sort((left, right) => {
+        if (right.score !== left.score) return right.score - left.score;
+        if (queryMentionsClient && left.command.kind !== right.command.kind) {
+          return left.command.kind === 'company' ? -1 : 1;
+        }
+        return left.index - right.index;
+      })
+      .map((row) => row.command);
+  }, [mode, query, visibleCommands]);
 
   const safeSelectedIndex = filteredCommands.length === 0
     ? -1
@@ -224,7 +305,7 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
     onOpenChange(false);
 
     if (command.kind === 'company' && command.companyId) {
-      if (command.companyId === resolvedCompanyId) return;
+      if (command.companyId === activeCompanyId) return;
 
       const redirect = getCompanySwitchRedirect(location.pathname, command.companyId, location.search);
       if (switchCompany(command.companyId) === false) return;

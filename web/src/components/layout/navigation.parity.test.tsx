@@ -1,14 +1,32 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthEntitlements, StaffAuthEntitlements } from '@/services/platform-entitlements';
+import { platformShortcut } from '@/lib/keyboard-shortcuts';
 import { Sidebar } from './Sidebar';
 import { CommandPalette } from './CommandPalette';
 
 type TestRole = 'super_admin' | 'org_admin' | 'manager' | 'accountant' | 'client';
 type ClientKind = 'demo' | 'normal' | 'no_portals';
+
+interface TestCompany {
+  id: number;
+  name: string;
+  active: boolean;
+  demo: boolean;
+  organization_id: number;
+  historical_payroll_enabled: boolean;
+  firm_ops_enabled: boolean;
+  practice_portal: boolean;
+  form_941x_workspace_available: boolean;
+  client_managed_employee_lifecycle: boolean;
+  has_open_employee_verifications: boolean;
+  client_capabilities: string[];
+  active_employees?: number;
+  pay_frequency?: string;
+}
 
 const ROLE_CAPABILITIES: Record<TestRole, string[]> = {
   super_admin: [
@@ -56,28 +74,19 @@ const ROLE_CLIENT_CAPABILITIES: Record<TestRole, string[]> = {
 const state = vi.hoisted(() => ({
   role: 'super_admin' as TestRole,
   clientAccessLevel: 'manager' as 'manager' | 'viewer',
+  capabilitiesOverride: null as string[] | null,
   entitlements: undefined as AuthEntitlements | null | undefined,
-  company: {
-    id: 7,
-    name: 'Acme Payroll Co',
-    active: true,
-    demo: false,
-    organization_id: 1,
-    historical_payroll_enabled: false,
-    firm_ops_enabled: false,
-    practice_portal: false,
-    form_941x_workspace_available: false,
-    client_managed_employee_lifecycle: false,
-    has_open_employee_verifications: false,
-    client_capabilities: [] as string[],
-  },
+  company: null as TestCompany | null,
+  companies: [] as TestCompany[],
+  canSwitchCompany: false,
   w2cAvailable: false,
+  counts: null as { unread_count?: number; waiting_count?: number } | null,
 }));
 
 vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: vi.fn() } }));
-vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => null }));
+vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => state.counts }));
 vi.mock('@/hooks/useW2cCorrectionsAvailability', () => ({
-  useW2cCorrectionsAvailability: () => state.w2cAvailable,
+  useW2cCorrectionsAvailability: (_companyId: number | null, enabled: boolean) => enabled && state.w2cAvailable,
 }));
 vi.mock('@/support/grant', () => ({ supportToken: null }));
 vi.mock('./CompanySwitcher', () => ({ CompanySwitcher: () => null }));
@@ -92,7 +101,7 @@ vi.mock('@/contexts/AuthContext', () => ({
       client_access_level: state.role === 'client' ? state.clientAccessLevel : 'manager',
       name: 'Test User',
       email: 'test@example.test',
-      company_capabilities: { 7: state.company.client_capabilities },
+      company_capabilities: state.company ? { [state.company.id]: state.company.client_capabilities } : {},
     },
     entitlements: state.entitlements,
     isAdmin: state.role === 'super_admin' || state.role === 'org_admin',
@@ -100,23 +109,27 @@ vi.mock('@/contexts/AuthContext', () => ({
     isAccountant: state.role === 'accountant',
     isClient: state.role === 'client',
     signOut: vi.fn(),
-    hasCapability: (capability: string) => ROLE_CAPABILITIES[state.role].includes(capability),
+    hasCapability: (capability: string) =>
+      (state.capabilitiesOverride ?? ROLE_CAPABILITIES[state.role]).includes(capability),
   }),
 }));
 
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({
-    activeCompanyId: state.company.id,
+    activeCompanyId: state.company?.id ?? null,
     activeOrganizationId: 1,
-    companies: [state.company],
+    companies: state.companies,
     activeCompany: state.company,
     canViewClientManagement: state.role !== 'client',
-    canSwitchCompany: false,
+    canSwitchCompany: state.canSwitchCompany,
     switchCompany: vi.fn(),
   }),
 }));
 
-function staffEntitlements(companyModules: string[]): StaffAuthEntitlements {
+function staffEntitlements(
+  companyModules: string[],
+  overrides: Partial<StaffAuthEntitlements> = {},
+): StaffAuthEntitlements {
   return {
     organization_id: 1,
     organization_modules: ['org.firm_ops'],
@@ -147,13 +160,34 @@ function staffEntitlements(companyModules: string[]): StaffAuthEntitlements {
       },
       custom_domain_limit: null,
     },
+    ...overrides,
   };
 }
 
-function configureScenario(role: TestRole, clientKind: ClientKind) {
+interface ScenarioOptions {
+  clientAccessLevel?: 'manager' | 'viewer';
+  firmOpsModuleEnabled?: boolean;
+  missingStaffEntitlements?: boolean;
+  noActiveCompany?: boolean;
+  capabilities?: string[] | null;
+  w2cAvailable?: boolean;
+  form941xAvailable?: boolean;
+  historicalPayrollEnabled?: boolean;
+  clientFirmOpsEnabled?: boolean;
+  practicePortal?: boolean;
+  clientManagedLifecycle?: boolean;
+  extraCompanies?: TestCompany[];
+  canSwitchCompany?: boolean;
+  counts?: { unread_count?: number; waiting_count?: number } | null;
+}
+
+function configureScenario(role: TestRole, clientKind: ClientKind, options: ScenarioOptions = {}) {
   state.role = role;
-  state.clientAccessLevel = 'manager';
-  state.w2cAvailable = false;
+  state.clientAccessLevel = options.clientAccessLevel ?? 'manager';
+  state.capabilitiesOverride = options.capabilities ?? null;
+  state.w2cAvailable = options.w2cAvailable ?? false;
+  state.canSwitchCompany = options.canSwitchCompany ?? false;
+  state.counts = options.counts ?? null;
 
   const companyModules =
     clientKind === 'demo'
@@ -162,48 +196,81 @@ function configureScenario(role: TestRole, clientKind: ClientKind) {
         ? ['core.payroll', 'company.portals_and_hr']
         : ['core.payroll'];
 
-  state.company = {
-    id: 7,
-    name: clientKind === 'demo' ? 'Demo Client' : 'Normal Client',
-    active: true,
-    demo: clientKind === 'demo',
-    organization_id: 1,
-    historical_payroll_enabled: false,
-    firm_ops_enabled: false,
-    practice_portal: false,
-    form_941x_workspace_available: false,
-    client_managed_employee_lifecycle: false,
-    has_open_employee_verifications: false,
-    client_capabilities: ROLE_CLIENT_CAPABILITIES[role],
-  };
+  if (options.noActiveCompany) {
+    state.company = null;
+    state.companies = options.extraCompanies ?? [];
+  } else {
+    const company: TestCompany = {
+      id: 7,
+      name: clientKind === 'demo' ? 'Demo Client' : 'Normal Client',
+      active: true,
+      demo: clientKind === 'demo',
+      organization_id: 1,
+      historical_payroll_enabled: options.historicalPayrollEnabled ?? false,
+      firm_ops_enabled: options.clientFirmOpsEnabled ?? false,
+      practice_portal: options.practicePortal ?? false,
+      form_941x_workspace_available: options.form941xAvailable ?? false,
+      client_managed_employee_lifecycle: options.clientManagedLifecycle ?? false,
+      has_open_employee_verifications: false,
+      client_capabilities: ROLE_CLIENT_CAPABILITIES[role],
+      active_employees: 12,
+      pay_frequency: 'biweekly',
+    };
+    state.company = company;
+    state.companies = [company, ...(options.extraCompanies ?? [])];
+  }
 
-  state.entitlements =
-    role === 'client'
-      ? { company_modules: companyModules, enforcement_mode: 'enforced' }
-      : staffEntitlements(companyModules);
+  if (role === 'client') {
+    state.entitlements = { company_modules: companyModules, enforcement_mode: 'enforced' };
+  } else if (options.missingStaffEntitlements) {
+    state.entitlements = null;
+  } else {
+    state.entitlements = staffEntitlements(companyModules, {
+      organization_modules: options.firmOpsModuleEnabled === false ? [] : ['org.firm_ops'],
+      organization_enforcement_mode: 'enforced',
+    });
+  }
+}
+
+interface RenderedSidebarItem {
+  label: string;
+  href: string | null;
+  icon: string | null;
 }
 
 interface RenderedSidebarSection {
   section: string;
-  items: Array<{ label: string; href: string | null }>;
+  icon: string | null;
+  items: RenderedSidebarItem[];
 }
 
-/** Reads every section heading and link (label + href) rendered inside the sidebar <nav>. */
+function readIconName(container: Element): string | null {
+  const svg = container.querySelector('svg');
+  if (!svg) return null;
+  const classes = (svg.getAttribute('class') ?? '').split(/\s+/);
+  return classes.find((token) => token.startsWith('lucide-')) ?? null;
+}
+
+/** Reads every section heading, section icon, and link (label + href + icon) rendered inside the sidebar <nav>. */
 function readSidebarSections(): RenderedSidebarSection[] {
   const nav = screen.getByRole('navigation');
   const sections: RenderedSidebarSection[] = [];
   let currentHeading = 'Primary';
+  let currentSectionIcon: string | null = null;
 
   for (const child of Array.from(nav.children)) {
     const links = Array.from(child.querySelectorAll('a'));
     if (links.length === 0) {
       currentHeading = child.textContent?.trim() || currentHeading;
+      currentSectionIcon = readIconName(child);
     } else {
       sections.push({
         section: currentHeading,
+        icon: currentSectionIcon,
         items: links.map((link) => ({
-          label: link.textContent?.trim() ?? '',
+          label: link.querySelector('span')?.textContent?.trim() ?? link.textContent?.trim() ?? '',
           href: link.getAttribute('href'),
+          icon: readIconName(link),
         })),
       });
     }
@@ -211,140 +278,283 @@ function readSidebarSections(): RenderedSidebarSection[] {
   return sections;
 }
 
-const PRIMARY_STAFF_WITH_PORTALS = [
-  { label: 'Home', href: '/app' },
-  { label: 'Client Inbox', href: '/app/client-inbox' },
-  { label: 'Agency Notices', href: '/app/agency-notices' },
-  { label: 'Employees', href: '/companies/7/employees' },
-  { label: 'Employee app', href: '/companies/7/employee-app/rollout' },
-  { label: 'Employee app status', href: '/companies/7/employee-app/status' },
-  { label: 'Contact Details', href: '/companies/7/employees/contact-details' },
-  { label: 'Departments', href: '/departments' },
-  { label: 'Pay Periods', href: '/companies/7/pay-runs' },
-  { label: 'Checks & Payments', href: '/checks-payments' },
-  { label: 'Reports', href: '/reports' },
-  { label: 'Year-End Filing', href: '/year-end' },
-  { label: 'Employee Loans', href: '/employee-loans' },
+// Explicit expected lists based on origin/main's Sidebar.tsx (never generated from navigation.ts).
+const PRIMARY_STAFF_WITH_PORTALS: RenderedSidebarItem[] = [
+  { label: 'Home', href: '/app', icon: 'lucide-layout-dashboard' },
+  { label: 'Client Inbox', href: '/app/client-inbox', icon: 'lucide-files' },
+  { label: 'Agency Notices', href: '/app/agency-notices', icon: 'lucide-file-exclamation-point' },
+  { label: 'Employees', href: '/companies/7/employees', icon: 'lucide-users' },
+  { label: 'Employee app', href: '/companies/7/employee-app/rollout', icon: 'lucide-smartphone' },
+  { label: 'Employee app status', href: '/companies/7/employee-app/status', icon: 'lucide-clipboard-check' },
+  { label: 'Contact Details', href: '/companies/7/employees/contact-details', icon: 'lucide-mail' },
+  { label: 'Departments', href: '/departments', icon: 'lucide-building' },
+  { label: 'Pay Periods', href: '/companies/7/pay-runs', icon: 'lucide-calendar-days' },
+  { label: 'Checks & Payments', href: '/checks-payments', icon: 'lucide-wallet-cards' },
+  { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
+  { label: 'Year-End Filing', href: '/year-end', icon: 'lucide-calendar-check' },
+  { label: 'Employee Loans', href: '/employee-loans', icon: 'lucide-hand-coins' },
 ];
 
-const PRIMARY_STAFF_NO_PORTALS = PRIMARY_STAFF_WITH_PORTALS.filter(
-  (item) => item.label !== 'Employee app' && item.label !== 'Employee app status',
-);
-
-const PRIMARY_CLIENT_WITH_PORTALS = [
-  { label: 'Dashboard', href: '/app' },
-  { label: 'Pay period files', href: '/payroll-files' },
-  { label: 'Messages', href: '/messages' },
-  { label: 'Employees', href: '/companies/7/employees' },
-  { label: 'Employee app', href: '/companies/7/employee-app/rollout' },
-  { label: 'Employee app status', href: '/companies/7/employee-app/status' },
-  { label: 'Contact details', href: '/companies/7/employees/contact-details' },
-  { label: 'Departments', href: '/departments' },
-  { label: 'Pay periods', href: '/companies/7/pay-runs' },
-  { label: 'Reports', href: '/reports' },
-  { label: 'Documents', href: '/documents' },
-  { label: 'Change requests', href: '/change-requests' },
-  { label: 'Support access', href: '/support-access' },
+const PRIMARY_STAFF_NO_PORTALS: RenderedSidebarItem[] = [
+  { label: 'Home', href: '/app', icon: 'lucide-layout-dashboard' },
+  { label: 'Client Inbox', href: '/app/client-inbox', icon: 'lucide-files' },
+  { label: 'Agency Notices', href: '/app/agency-notices', icon: 'lucide-file-exclamation-point' },
+  { label: 'Employees', href: '/companies/7/employees', icon: 'lucide-users' },
+  { label: 'Contact Details', href: '/companies/7/employees/contact-details', icon: 'lucide-mail' },
+  { label: 'Departments', href: '/departments', icon: 'lucide-building' },
+  { label: 'Pay Periods', href: '/companies/7/pay-runs', icon: 'lucide-calendar-days' },
+  { label: 'Checks & Payments', href: '/checks-payments', icon: 'lucide-wallet-cards' },
+  { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
+  { label: 'Year-End Filing', href: '/year-end', icon: 'lucide-calendar-check' },
+  { label: 'Employee Loans', href: '/employee-loans', icon: 'lucide-hand-coins' },
 ];
 
-const PRIMARY_CLIENT_NO_PORTALS = PRIMARY_CLIENT_WITH_PORTALS.filter(
-  (item) => item.label !== 'Employee app' && item.label !== 'Employee app status',
-);
-
-const TOOLS_ADMIN = [
-  { label: 'Timecard OCR', href: '/tools/timecard-ocr' },
-  { label: 'Transmittal Builder', href: '/tools/transmittals' },
-  { label: 'Finance Overview', href: '/tools/finance' },
-  { label: 'Client Profitability', href: '/reports/client-profitability' },
-  { label: 'Invoice Center', href: '/tools/invoices' },
-  { label: 'Bills & Purchases', href: '/tools/expenses' },
+const PRIMARY_STAFF_WITH_941X_AND_W2C: RenderedSidebarItem[] = [
+  { label: 'Home', href: '/app', icon: 'lucide-layout-dashboard' },
+  { label: 'Client Inbox', href: '/app/client-inbox', icon: 'lucide-files' },
+  { label: 'Agency Notices', href: '/app/agency-notices', icon: 'lucide-file-exclamation-point' },
+  { label: 'Form 941-X', href: '/app/form-941x', icon: 'lucide-receipt-text' },
+  { label: 'Employees', href: '/companies/7/employees', icon: 'lucide-users' },
+  { label: 'Employee app', href: '/companies/7/employee-app/rollout', icon: 'lucide-smartphone' },
+  { label: 'Employee app status', href: '/companies/7/employee-app/status', icon: 'lucide-clipboard-check' },
+  { label: 'Contact Details', href: '/companies/7/employees/contact-details', icon: 'lucide-mail' },
+  { label: 'Departments', href: '/departments', icon: 'lucide-building' },
+  { label: 'Pay Periods', href: '/companies/7/pay-runs', icon: 'lucide-calendar-days' },
+  { label: 'Checks & Payments', href: '/checks-payments', icon: 'lucide-wallet-cards' },
+  { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
+  { label: 'Year-End Filing', href: '/year-end', icon: 'lucide-calendar-check' },
+  { label: 'W-2c Corrections', href: '/app/w2c-corrections', icon: 'lucide-receipt-text' },
+  { label: 'Employee Loans', href: '/employee-loans', icon: 'lucide-hand-coins' },
 ];
 
-const TOOLS_NON_ADMIN = [
-  { label: 'Timecard OCR', href: '/tools/timecard-ocr' },
-  { label: 'Transmittal Builder', href: '/tools/transmittals' },
+const PRIMARY_STAFF_NO_COMPANY: RenderedSidebarItem[] = [
+  { label: 'Home', href: '/app', icon: 'lucide-layout-dashboard' },
+  { label: 'Client Inbox', href: '/app/client-inbox', icon: 'lucide-files' },
+  { label: 'Agency Notices', href: '/app/agency-notices', icon: 'lucide-file-exclamation-point' },
+  { label: 'Employees', href: '/employees', icon: 'lucide-users' },
+  { label: 'Contact Details', href: '/contact-details', icon: 'lucide-mail' },
+  { label: 'Departments', href: '/departments', icon: 'lucide-building' },
+  { label: 'Pay Periods', href: '/pay-periods', icon: 'lucide-calendar-days' },
+  { label: 'Checks & Payments', href: '/checks-payments', icon: 'lucide-wallet-cards' },
+  { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
+  { label: 'Year-End Filing', href: '/year-end', icon: 'lucide-calendar-check' },
+  { label: 'Employee Loans', href: '/employee-loans', icon: 'lucide-hand-coins' },
 ];
 
-const TIMEKEEPING_DEMO_SETTINGS = [
-  { label: 'Schedules & work choices', href: '/companies/7/timekeeping-assignments' },
-  { label: 'Site kiosks', href: '/companies/7/timekeeping-kiosks' },
-  { label: 'Shift review & corrections', href: '/companies/7/timekeeping-review' },
-  { label: 'Roles & access', href: '/companies/7/timekeeping-roles-access' },
-  { label: 'Hours exports', href: '/companies/7/timekeeping-workforce-exports' },
-  { label: 'Timekeeping activity', href: '/companies/7/timekeeping-activity-history' },
+const PRIMARY_CLIENT_WITH_PORTALS: RenderedSidebarItem[] = [
+  { label: 'Dashboard', href: '/app', icon: 'lucide-layout-dashboard' },
+  { label: 'Pay period files', href: '/payroll-files', icon: 'lucide-file-spreadsheet' },
+  { label: 'Messages', href: '/messages', icon: 'lucide-messages-square' },
+  { label: 'Employees', href: '/companies/7/employees', icon: 'lucide-users' },
+  { label: 'Employee app', href: '/companies/7/employee-app/rollout', icon: 'lucide-smartphone' },
+  { label: 'Employee app status', href: '/companies/7/employee-app/status', icon: 'lucide-clipboard-check' },
+  { label: 'Contact details', href: '/companies/7/employees/contact-details', icon: 'lucide-mail' },
+  { label: 'Departments', href: '/departments', icon: 'lucide-building' },
+  { label: 'Pay periods', href: '/companies/7/pay-runs', icon: 'lucide-calendar-days' },
+  { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
+  { label: 'Documents', href: '/documents', icon: 'lucide-folder-open' },
+  { label: 'Change requests', href: '/change-requests', icon: 'lucide-clipboard-check' },
+  { label: 'Support access', href: '/support-access', icon: 'lucide-shield-check' },
 ];
 
-const PORTAL_ADMIN_WITH_CONFIG = [
-  { label: 'Pay Period Files', href: '/settings/payroll-submissions' },
-  { label: 'Client Messages', href: '/settings/client-messages' },
-  { label: 'Client Documents', href: '/settings/client-documents' },
-  { label: 'Change Requests', href: '/settings/client-change-requests' },
+const PRIMARY_CLIENT_WITH_TEAM_ACCESS: RenderedSidebarItem[] = [
+  { label: 'Dashboard', href: '/app', icon: 'lucide-layout-dashboard' },
+  { label: 'Pay period files', href: '/payroll-files', icon: 'lucide-file-spreadsheet' },
+  { label: 'Messages', href: '/messages', icon: 'lucide-messages-square' },
+  { label: 'Employees', href: '/companies/7/employees', icon: 'lucide-users' },
+  { label: 'Employee app', href: '/companies/7/employee-app/rollout', icon: 'lucide-smartphone' },
+  { label: 'Employee app status', href: '/companies/7/employee-app/status', icon: 'lucide-clipboard-check' },
+  { label: 'Contact details', href: '/companies/7/employees/contact-details', icon: 'lucide-mail' },
+  { label: 'Departments', href: '/departments', icon: 'lucide-building' },
+  { label: 'Pay periods', href: '/companies/7/pay-runs', icon: 'lucide-calendar-days' },
+  { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
+  { label: 'Documents', href: '/documents', icon: 'lucide-folder-open' },
+  { label: 'Change requests', href: '/change-requests', icon: 'lucide-clipboard-check' },
+  { label: 'Team Access', href: '/team-access', icon: 'lucide-user-cog' },
+  { label: 'Support access', href: '/support-access', icon: 'lucide-shield-check' },
 ];
 
-const PORTAL_ADMIN_NO_CONFIG = PORTAL_ADMIN_WITH_CONFIG.filter((item) => item.label !== 'Change Requests');
+const PRIMARY_CLIENT_NO_PORTALS: RenderedSidebarItem[] = [
+  { label: 'Dashboard', href: '/app', icon: 'lucide-layout-dashboard' },
+  { label: 'Pay period files', href: '/payroll-files', icon: 'lucide-file-spreadsheet' },
+  { label: 'Messages', href: '/messages', icon: 'lucide-messages-square' },
+  { label: 'Employees', href: '/companies/7/employees', icon: 'lucide-users' },
+  { label: 'Contact details', href: '/companies/7/employees/contact-details', icon: 'lucide-mail' },
+  { label: 'Departments', href: '/departments', icon: 'lucide-building' },
+  { label: 'Pay periods', href: '/companies/7/pay-runs', icon: 'lucide-calendar-days' },
+  { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
+  { label: 'Documents', href: '/documents', icon: 'lucide-folder-open' },
+  { label: 'Change requests', href: '/change-requests', icon: 'lucide-clipboard-check' },
+  { label: 'Support access', href: '/support-access', icon: 'lucide-shield-check' },
+];
 
-function expectedAdminItems(opts: { superAdmin: boolean; demo: boolean }) {
+const PRIMARY_CLIENT_NO_COMPANY: RenderedSidebarItem[] = [
+  { label: 'Dashboard', href: '/app', icon: 'lucide-layout-dashboard' },
+  { label: 'Pay period files', href: '/payroll-files', icon: 'lucide-file-spreadsheet' },
+  { label: 'Messages', href: '/messages', icon: 'lucide-messages-square' },
+  { label: 'Employees', href: '/employees', icon: 'lucide-users' },
+  { label: 'Contact details', href: '/contact-details', icon: 'lucide-mail' },
+  { label: 'Departments', href: '/departments', icon: 'lucide-building' },
+  { label: 'Pay periods', href: '/pay-periods', icon: 'lucide-calendar-days' },
+  { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
+  { label: 'Documents', href: '/documents', icon: 'lucide-folder-open' },
+  { label: 'Change requests', href: '/change-requests', icon: 'lucide-clipboard-check' },
+  { label: 'Support access', href: '/support-access', icon: 'lucide-shield-check' },
+];
+
+const TOOLS_ADMIN: RenderedSidebarItem[] = [
+  { label: 'Timecard OCR', href: '/tools/timecard-ocr', icon: 'lucide-scan-line' },
+  { label: 'Transmittal Builder', href: '/tools/transmittals', icon: 'lucide-clipboard-check' },
+  { label: 'Finance Overview', href: '/tools/finance', icon: 'lucide-layout-dashboard' },
+  { label: 'Client Profitability', href: '/reports/client-profitability', icon: 'lucide-chart-pie' },
+  { label: 'Invoice Center', href: '/tools/invoices', icon: 'lucide-receipt-text' },
+  { label: 'Bills & Purchases', href: '/tools/expenses', icon: 'lucide-wallet-cards' },
+];
+
+const TOOLS_ADMIN_WITH_MIGRATION: RenderedSidebarItem[] = [
+  { label: 'Data Migration', href: '/historical-payroll', icon: 'lucide-archive-restore' },
+  { label: 'Payroll Go-live', href: '/companies/7/payroll-go-live', icon: 'lucide-route' },
+  ...TOOLS_ADMIN,
+];
+
+const TOOLS_NON_ADMIN: RenderedSidebarItem[] = [
+  { label: 'Timecard OCR', href: '/tools/timecard-ocr', icon: 'lucide-scan-line' },
+  { label: 'Transmittal Builder', href: '/tools/transmittals', icon: 'lucide-clipboard-check' },
+];
+
+const TOOLS_NON_ADMIN_WITH_MIGRATION: RenderedSidebarItem[] = [
+  { label: 'Data Migration', href: '/historical-payroll', icon: 'lucide-archive-restore' },
+  { label: 'Payroll Go-live', href: '/companies/7/payroll-go-live', icon: 'lucide-route' },
+  ...TOOLS_NON_ADMIN,
+];
+
+const TOOLS_FIRM_OPS_OFF: RenderedSidebarItem[] = [
+  { label: 'Timecard OCR', href: '/tools/timecard-ocr', icon: 'lucide-scan-line' },
+];
+
+const TIMEKEEPING_DEMO_SETTINGS: RenderedSidebarItem[] = [
+  { label: 'Schedules & work choices', href: '/companies/7/timekeeping-assignments', icon: 'lucide-calendar-days' },
+  { label: 'Site kiosks', href: '/companies/7/timekeeping-kiosks', icon: 'lucide-smartphone' },
+  { label: 'Shift review & corrections', href: '/companies/7/timekeeping-review', icon: 'lucide-clipboard-check' },
+  { label: 'Roles & access', href: '/companies/7/timekeeping-roles-access', icon: 'lucide-shield-check' },
+  { label: 'Hours exports', href: '/companies/7/timekeeping-workforce-exports', icon: 'lucide-file-spreadsheet' },
+  { label: 'Timekeeping activity', href: '/companies/7/timekeeping-activity-history', icon: 'lucide-clipboard-list' },
+];
+
+const PORTAL_ADMIN_WITH_CONFIG: RenderedSidebarItem[] = [
+  { label: 'Pay Period Files', href: '/settings/payroll-submissions', icon: 'lucide-file-spreadsheet' },
+  { label: 'Client Messages', href: '/settings/client-messages', icon: 'lucide-messages-square' },
+  { label: 'Client Documents', href: '/settings/client-documents', icon: 'lucide-files' },
+  { label: 'Change Requests', href: '/settings/client-change-requests', icon: 'lucide-clipboard-check' },
+];
+
+const PORTAL_ADMIN_NO_CONFIG: RenderedSidebarItem[] = [
+  { label: 'Pay Period Files', href: '/settings/payroll-submissions', icon: 'lucide-file-spreadsheet' },
+  { label: 'Client Messages', href: '/settings/client-messages', icon: 'lucide-messages-square' },
+  { label: 'Client Documents', href: '/settings/client-documents', icon: 'lucide-files' },
+];
+
+function expectedAdminItems(opts: { superAdmin: boolean; demo: boolean }): RenderedSidebarItem[] {
   return [
-    ...(opts.superAdmin ? [{ label: 'Organizations', href: '/settings/organizations' }] : []),
-    { label: 'Live Activity', href: '/settings/activity' },
-    { label: 'Client Management', href: '/settings/clients' },
-    { label: 'Organization package', href: '/settings/organization-package' },
-    { label: 'Firm defaults', href: '/settings/organization-package?tab=firm-defaults' },
-    { label: 'Firm checklists', href: '/settings/organization-package?tab=checklists' },
-    { label: 'Tax Configuration', href: '/settings/tax-config' },
-    { label: 'User Management', href: '/settings/users' },
-    ...(opts.demo ? [{ label: 'Demo access', href: '/settings/demo-access' }] : []),
-    { label: 'Activity History', href: '/settings/audit-logs' },
+    ...(opts.superAdmin ? [{ label: 'Organizations', href: '/settings/organizations', icon: 'lucide-building2' }] : []),
+    { label: 'Live Activity', href: '/settings/activity', icon: 'lucide-activity' },
+    { label: 'Client Management', href: '/settings/clients', icon: 'lucide-building2' },
+    { label: 'Organization package', href: '/settings/organization-package', icon: 'lucide-package' },
+    { label: 'Firm defaults', href: '/settings/organization-package?tab=firm-defaults', icon: 'lucide-sliders-horizontal' },
+    { label: 'Firm checklists', href: '/settings/organization-package?tab=checklists', icon: 'lucide-list-checks' },
+    { label: 'Tax Configuration', href: '/settings/tax-config', icon: 'lucide-sliders-horizontal' },
+    { label: 'User Management', href: '/settings/users', icon: 'lucide-user-cog' },
+    ...(opts.demo ? [{ label: 'Demo access', href: '/settings/demo-access', icon: 'lucide-mail-check' }] : []),
+    { label: 'Activity History', href: '/settings/audit-logs', icon: 'lucide-clipboard-list' },
   ];
 }
 
-function expectedAdminSettings(opts: { superAdmin: boolean; demo: boolean; portals: boolean }) {
+function expectedAdminSettings(opts: {
+  superAdmin: boolean;
+  demo: boolean;
+  portals: boolean;
+  hasStaffEntitlements?: boolean;
+}): RenderedSidebarItem[] {
   return [
-    ...(opts.superAdmin ? [{ label: 'Sign in as', href: '/app/sign-in-as' }] : []),
-    { label: 'Standing Changes', href: '/standing-changes' },
-    { label: 'Time tracking account', href: '/app/aire-account-connection' },
-    { label: 'How this client runs', href: '/companies/7/operating-profile' },
-    { label: 'Company package', href: '/companies/7/package' },
-    { label: 'Close-out checklist', href: '/companies/7/closeout-checklist' },
-    { label: 'Pay Schedule', href: '/pay-schedule-settings' },
+    ...(opts.superAdmin ? [{ label: 'Sign in as', href: '/app/sign-in-as', icon: 'lucide-shield-check' }] : []),
+    { label: 'Standing Changes', href: '/standing-changes', icon: 'lucide-list-plus' },
+    { label: 'Time tracking account', href: '/app/aire-account-connection', icon: 'lucide-link2' },
+    { label: 'How this client runs', href: '/companies/7/operating-profile', icon: 'lucide-sliders-horizontal' },
+    ...(opts.hasStaffEntitlements === false
+      ? []
+      : [{ label: 'Company package', href: '/companies/7/package', icon: 'lucide-package' }]),
+    { label: 'Close-out checklist', href: '/companies/7/closeout-checklist', icon: 'lucide-list-checks' },
+    { label: 'Pay Schedule', href: '/pay-schedule-settings', icon: 'lucide-calendar-days' },
     ...(opts.portals
       ? [
-          { label: 'Employee app branding & help', href: '/companies/7/employee-app' },
-          { label: 'Employee app switch', href: '/companies/7/employee-app/switch' },
+          { label: 'Employee app branding & help', href: '/companies/7/employee-app', icon: 'lucide-smartphone' },
+          { label: 'Employee app switch', href: '/companies/7/employee-app/switch', icon: 'lucide-toggle-right' },
         ]
       : []),
     ...(opts.demo ? TIMEKEEPING_DEMO_SETTINGS : []),
-    { label: 'My Printer & Checks', href: '/check-settings' },
-    { label: 'Payroll Fields', href: '/payroll-fields' },
-    { label: 'Payroll Reminders', href: '/payroll-reminders' },
-    { label: 'Time Tracking Sources', href: '/time-tracking-sources' },
-    { label: 'Review AIRE history', href: '/app/aire-history-approval' },
+    { label: 'My Printer & Checks', href: '/check-settings', icon: 'lucide-printer' },
+    { label: 'Payroll Fields', href: '/payroll-fields', icon: 'lucide-list-plus' },
+    { label: 'Payroll Reminders', href: '/payroll-reminders', icon: 'lucide-bell' },
+    { label: 'Time Tracking Sources', href: '/time-tracking-sources', icon: 'lucide-link2' },
+    { label: 'Review AIRE history', href: '/app/aire-history-approval', icon: 'lucide-link2' },
   ];
 }
 
-function expectedManagerSettings(opts: { demo: boolean; portals: boolean }) {
+function expectedManagerSettings(opts: {
+  demo: boolean;
+  portals: boolean;
+  hasStaffEntitlements?: boolean;
+}): RenderedSidebarItem[] {
   return [
-    { label: 'Standing Changes', href: '/standing-changes' },
-    { label: 'Time tracking account', href: '/app/aire-account-connection' },
-    { label: 'How this client runs', href: '/companies/7/operating-profile' },
-    { label: 'Company package', href: '/companies/7/package' },
-    { label: 'Close-out checklist', href: '/companies/7/closeout-checklist' },
-    { label: 'Pay Schedule', href: '/pay-schedule-settings' },
-    ...(opts.portals ? [{ label: 'Employee app branding & help', href: '/companies/7/employee-app' }] : []),
+    { label: 'Standing Changes', href: '/standing-changes', icon: 'lucide-list-plus' },
+    { label: 'Time tracking account', href: '/app/aire-account-connection', icon: 'lucide-link2' },
+    { label: 'How this client runs', href: '/companies/7/operating-profile', icon: 'lucide-sliders-horizontal' },
+    ...(opts.hasStaffEntitlements === false
+      ? []
+      : [{ label: 'Company package', href: '/companies/7/package', icon: 'lucide-package' }]),
+    { label: 'Close-out checklist', href: '/companies/7/closeout-checklist', icon: 'lucide-list-checks' },
+    { label: 'Pay Schedule', href: '/pay-schedule-settings', icon: 'lucide-calendar-days' },
+    ...(opts.portals
+      ? [{ label: 'Employee app branding & help', href: '/companies/7/employee-app', icon: 'lucide-smartphone' }]
+      : []),
     ...(opts.demo ? TIMEKEEPING_DEMO_SETTINGS : []),
-    { label: 'My Printer & Checks', href: '/check-settings' },
-    { label: 'Payroll Fields', href: '/payroll-fields' },
-    { label: 'Payroll Reminders', href: '/payroll-reminders' },
+    { label: 'My Printer & Checks', href: '/check-settings', icon: 'lucide-printer' },
+    { label: 'Payroll Fields', href: '/payroll-fields', icon: 'lucide-list-plus' },
+    { label: 'Payroll Reminders', href: '/payroll-reminders', icon: 'lucide-bell' },
   ];
 }
 
-const ACCOUNTANT_SETTINGS = [
-  { label: 'Time tracking account', href: '/app/aire-account-connection' },
-  { label: 'How this client runs', href: '/companies/7/operating-profile' },
-  { label: 'Company package', href: '/companies/7/package' },
-  { label: 'My Printer & Checks', href: '/check-settings' },
-  { label: 'Payroll Fields', href: '/payroll-fields' },
-  { label: 'Review AIRE history', href: '/app/aire-history-approval' },
+function expectedAccountantSettings(opts: { hasStaffEntitlements?: boolean } = {}): RenderedSidebarItem[] {
+  return [
+    { label: 'Time tracking account', href: '/app/aire-account-connection', icon: 'lucide-link2' },
+    { label: 'How this client runs', href: '/companies/7/operating-profile', icon: 'lucide-sliders-horizontal' },
+    ...(opts.hasStaffEntitlements === false
+      ? []
+      : [{ label: 'Company package', href: '/companies/7/package', icon: 'lucide-package' }]),
+    { label: 'My Printer & Checks', href: '/check-settings', icon: 'lucide-printer' },
+    { label: 'Payroll Fields', href: '/payroll-fields', icon: 'lucide-list-plus' },
+    { label: 'Review AIRE history', href: '/app/aire-history-approval', icon: 'lucide-link2' },
+  ];
+}
+
+const SETTINGS_ADMIN_NO_COMPANY: RenderedSidebarItem[] = [
+  { label: 'Time tracking account', href: '/app/aire-account-connection', icon: 'lucide-link2' },
+  { label: 'My Printer & Checks', href: '/check-settings', icon: 'lucide-printer' },
+  { label: 'Payroll Fields', href: '/payroll-fields', icon: 'lucide-list-plus' },
+  { label: 'Time Tracking Sources', href: '/time-tracking-sources', icon: 'lucide-link2' },
+  { label: 'Review AIRE history', href: '/app/aire-history-approval', icon: 'lucide-link2' },
+];
+
+const CLIENT_BRANDING_SETTING: RenderedSidebarItem[] = [
+  { label: 'Employee app branding & help', href: '/companies/7/employee-app', icon: 'lucide-smartphone' },
+];
+
+const CLIENTS_SECTION_ITEM: RenderedSidebarItem[] = [
+  { label: 'Client Management', href: '/settings/clients', icon: 'lucide-building2' },
+];
+
+const ACTIVITY_SECTION_ITEM: RenderedSidebarItem[] = [
+  { label: 'Activity History', href: '/settings/audit-logs', icon: 'lucide-clipboard-list' },
 ];
 
 beforeEach(() => {
@@ -356,40 +566,40 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('Sidebar parity matrix across roles and client types', () => {
+describe('Sidebar parity matrix across roles and client types (labels, hrefs, and icons)', () => {
   const cases: Array<{ role: TestRole; clientKind: ClientKind; expected: RenderedSidebarSection[] }> = [
     // Super Admin
     {
       role: 'super_admin',
       clientKind: 'demo',
       expected: [
-        { section: 'Primary', items: PRIMARY_STAFF_WITH_PORTALS },
-        { section: 'Tools', items: TOOLS_ADMIN },
-        { section: 'Settings', items: expectedAdminSettings({ superAdmin: true, demo: true, portals: true }) },
-        { section: 'Client Portal', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Administration', items: expectedAdminItems({ superAdmin: true, demo: true }) },
+        { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
+        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
+        { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: true, demo: true, portals: true }) },
+        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
+        { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: true, demo: true }) },
       ],
     },
     {
       role: 'super_admin',
       clientKind: 'normal',
       expected: [
-        { section: 'Primary', items: PRIMARY_STAFF_WITH_PORTALS },
-        { section: 'Tools', items: TOOLS_ADMIN },
-        { section: 'Settings', items: expectedAdminSettings({ superAdmin: true, demo: false, portals: true }) },
-        { section: 'Client Portal', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Administration', items: expectedAdminItems({ superAdmin: true, demo: false }) },
+        { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
+        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
+        { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: true, demo: false, portals: true }) },
+        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
+        { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: true, demo: false }) },
       ],
     },
     {
       role: 'super_admin',
       clientKind: 'no_portals',
       expected: [
-        { section: 'Primary', items: PRIMARY_STAFF_NO_PORTALS },
-        { section: 'Tools', items: TOOLS_ADMIN },
-        { section: 'Settings', items: expectedAdminSettings({ superAdmin: true, demo: false, portals: false }) },
-        { section: 'Client Portal', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Administration', items: expectedAdminItems({ superAdmin: true, demo: false }) },
+        { section: 'Primary', icon: null, items: PRIMARY_STAFF_NO_PORTALS },
+        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
+        { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: true, demo: false, portals: false }) },
+        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
+        { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: true, demo: false }) },
       ],
     },
     // Organization Admin
@@ -397,33 +607,33 @@ describe('Sidebar parity matrix across roles and client types', () => {
       role: 'org_admin',
       clientKind: 'demo',
       expected: [
-        { section: 'Primary', items: PRIMARY_STAFF_WITH_PORTALS },
-        { section: 'Tools', items: TOOLS_ADMIN },
-        { section: 'Settings', items: expectedAdminSettings({ superAdmin: false, demo: true, portals: true }) },
-        { section: 'Client Portal', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Administration', items: expectedAdminItems({ superAdmin: false, demo: true }) },
+        { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
+        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
+        { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: false, demo: true, portals: true }) },
+        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
+        { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: true }) },
       ],
     },
     {
       role: 'org_admin',
       clientKind: 'normal',
       expected: [
-        { section: 'Primary', items: PRIMARY_STAFF_WITH_PORTALS },
-        { section: 'Tools', items: TOOLS_ADMIN },
-        { section: 'Settings', items: expectedAdminSettings({ superAdmin: false, demo: false, portals: true }) },
-        { section: 'Client Portal', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Administration', items: expectedAdminItems({ superAdmin: false, demo: false }) },
+        { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
+        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
+        { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: false, demo: false, portals: true }) },
+        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
+        { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: false }) },
       ],
     },
     {
       role: 'org_admin',
       clientKind: 'no_portals',
       expected: [
-        { section: 'Primary', items: PRIMARY_STAFF_NO_PORTALS },
-        { section: 'Tools', items: TOOLS_ADMIN },
-        { section: 'Settings', items: expectedAdminSettings({ superAdmin: false, demo: false, portals: false }) },
-        { section: 'Client Portal', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Administration', items: expectedAdminItems({ superAdmin: false, demo: false }) },
+        { section: 'Primary', icon: null, items: PRIMARY_STAFF_NO_PORTALS },
+        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
+        { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: false, demo: false, portals: false }) },
+        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
+        { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: false }) },
       ],
     },
     // Manager
@@ -431,33 +641,33 @@ describe('Sidebar parity matrix across roles and client types', () => {
       role: 'manager',
       clientKind: 'demo',
       expected: [
-        { section: 'Primary', items: PRIMARY_STAFF_WITH_PORTALS },
-        { section: 'Tools', items: TOOLS_NON_ADMIN },
-        { section: 'Settings', items: expectedManagerSettings({ demo: true, portals: true }) },
-        { section: 'Client Portal', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Clients', items: [{ label: 'Client Management', href: '/settings/clients' }] },
+        { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
+        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN },
+        { section: 'Settings', icon: 'lucide-settings', items: expectedManagerSettings({ demo: true, portals: true }) },
+        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
+        { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
       ],
     },
     {
       role: 'manager',
       clientKind: 'normal',
       expected: [
-        { section: 'Primary', items: PRIMARY_STAFF_WITH_PORTALS },
-        { section: 'Tools', items: TOOLS_NON_ADMIN },
-        { section: 'Settings', items: expectedManagerSettings({ demo: false, portals: true }) },
-        { section: 'Client Portal', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Clients', items: [{ label: 'Client Management', href: '/settings/clients' }] },
+        { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
+        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN },
+        { section: 'Settings', icon: 'lucide-settings', items: expectedManagerSettings({ demo: false, portals: true }) },
+        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
+        { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
       ],
     },
     {
       role: 'manager',
       clientKind: 'no_portals',
       expected: [
-        { section: 'Primary', items: PRIMARY_STAFF_NO_PORTALS },
-        { section: 'Tools', items: TOOLS_NON_ADMIN },
-        { section: 'Settings', items: expectedManagerSettings({ demo: false, portals: false }) },
-        { section: 'Client Portal', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Clients', items: [{ label: 'Client Management', href: '/settings/clients' }] },
+        { section: 'Primary', icon: null, items: PRIMARY_STAFF_NO_PORTALS },
+        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN },
+        { section: 'Settings', icon: 'lucide-settings', items: expectedManagerSettings({ demo: false, portals: false }) },
+        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
+        { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
       ],
     },
     // Accountant
@@ -465,36 +675,36 @@ describe('Sidebar parity matrix across roles and client types', () => {
       role: 'accountant',
       clientKind: 'demo',
       expected: [
-        { section: 'Primary', items: PRIMARY_STAFF_WITH_PORTALS },
-        { section: 'Tools', items: TOOLS_NON_ADMIN },
-        { section: 'Settings', items: ACCOUNTANT_SETTINGS },
-        { section: 'Client Portal', items: PORTAL_ADMIN_NO_CONFIG },
-        { section: 'Activity', items: [{ label: 'Activity History', href: '/settings/audit-logs' }] },
-        { section: 'Clients', items: [{ label: 'Client Management', href: '/settings/clients' }] },
+        { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
+        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN },
+        { section: 'Settings', icon: 'lucide-settings', items: expectedAccountantSettings() },
+        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_NO_CONFIG },
+        { section: 'Activity', icon: 'lucide-clipboard-list', items: ACTIVITY_SECTION_ITEM },
+        { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
       ],
     },
     {
       role: 'accountant',
       clientKind: 'normal',
       expected: [
-        { section: 'Primary', items: PRIMARY_STAFF_WITH_PORTALS },
-        { section: 'Tools', items: TOOLS_NON_ADMIN },
-        { section: 'Settings', items: ACCOUNTANT_SETTINGS },
-        { section: 'Client Portal', items: PORTAL_ADMIN_NO_CONFIG },
-        { section: 'Activity', items: [{ label: 'Activity History', href: '/settings/audit-logs' }] },
-        { section: 'Clients', items: [{ label: 'Client Management', href: '/settings/clients' }] },
+        { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
+        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN },
+        { section: 'Settings', icon: 'lucide-settings', items: expectedAccountantSettings() },
+        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_NO_CONFIG },
+        { section: 'Activity', icon: 'lucide-clipboard-list', items: ACTIVITY_SECTION_ITEM },
+        { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
       ],
     },
     {
       role: 'accountant',
       clientKind: 'no_portals',
       expected: [
-        { section: 'Primary', items: PRIMARY_STAFF_NO_PORTALS },
-        { section: 'Tools', items: TOOLS_NON_ADMIN },
-        { section: 'Settings', items: ACCOUNTANT_SETTINGS },
-        { section: 'Client Portal', items: PORTAL_ADMIN_NO_CONFIG },
-        { section: 'Activity', items: [{ label: 'Activity History', href: '/settings/audit-logs' }] },
-        { section: 'Clients', items: [{ label: 'Client Management', href: '/settings/clients' }] },
+        { section: 'Primary', icon: null, items: PRIMARY_STAFF_NO_PORTALS },
+        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN },
+        { section: 'Settings', icon: 'lucide-settings', items: expectedAccountantSettings() },
+        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_NO_CONFIG },
+        { section: 'Activity', icon: 'lucide-clipboard-list', items: ACTIVITY_SECTION_ITEM },
+        { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
       ],
     },
     // Client portal user (manager)
@@ -502,33 +712,460 @@ describe('Sidebar parity matrix across roles and client types', () => {
       role: 'client',
       clientKind: 'demo',
       expected: [
-        { section: 'Primary', items: PRIMARY_CLIENT_WITH_PORTALS },
-        { section: 'Settings', items: [{ label: 'Employee app branding & help', href: '/companies/7/employee-app' }] },
+        { section: 'Primary', icon: null, items: PRIMARY_CLIENT_WITH_PORTALS },
+        { section: 'Settings', icon: 'lucide-settings', items: CLIENT_BRANDING_SETTING },
       ],
     },
     {
       role: 'client',
       clientKind: 'normal',
       expected: [
-        { section: 'Primary', items: PRIMARY_CLIENT_WITH_PORTALS },
-        { section: 'Settings', items: [{ label: 'Employee app branding & help', href: '/companies/7/employee-app' }] },
+        { section: 'Primary', icon: null, items: PRIMARY_CLIENT_WITH_PORTALS },
+        { section: 'Settings', icon: 'lucide-settings', items: CLIENT_BRANDING_SETTING },
       ],
     },
     {
       role: 'client',
       clientKind: 'no_portals',
-      expected: [{ section: 'Primary', items: PRIMARY_CLIENT_NO_PORTALS }],
+      expected: [{ section: 'Primary', icon: null, items: PRIMARY_CLIENT_NO_PORTALS }],
     },
   ];
 
-  it.each(cases)('renders exact sidebar sections and items for $role on $clientKind client', ({ role, clientKind, expected }) => {
-    configureScenario(role, clientKind);
+  it.each(cases)(
+    'renders exact sidebar sections, items, hrefs, and icons for $role on $clientKind client',
+    ({ role, clientKind, expected }) => {
+      configureScenario(role, clientKind);
+      render(
+        <MemoryRouter>
+          <Sidebar />
+        </MemoryRouter>,
+      );
+      expect(readSidebarSections()).toEqual(expected);
+    },
+  );
+});
+
+describe('Extended sidebar parity matrix (optional flags, viewer vs manager, Firm Ops off, no active company, missing entitlements)', () => {
+  it('shows Form 941-X, W-2c Corrections, and To verify when enabled for payroll operators', () => {
+    configureScenario('org_admin', 'normal', {
+      form941xAvailable: true,
+      w2cAvailable: true,
+      clientManagedLifecycle: true,
+    });
     render(
       <MemoryRouter>
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual(expected);
+    expect(readSidebarSections()).toEqual([
+      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_941X_AND_W2C },
+      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
+      { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: false, demo: false, portals: true }) },
+      {
+        section: 'Client Portal',
+        icon: 'lucide-file-spreadsheet',
+        items: [
+          ...PORTAL_ADMIN_WITH_CONFIG,
+          { label: 'To verify', href: '/companies/7/verifications', icon: 'lucide-clipboard-check' },
+        ],
+      },
+      { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: false }) },
+    ]);
+  });
+
+  it('points To verify to another active org company with open verifications when the active client has none', () => {
+    configureScenario('accountant', 'normal', {
+      extraCompanies: [
+        {
+          id: 9,
+          name: 'Other Client',
+          active: true,
+          demo: false,
+          organization_id: 1,
+          historical_payroll_enabled: false,
+          firm_ops_enabled: false,
+          practice_portal: false,
+          form_941x_workspace_available: false,
+          client_managed_employee_lifecycle: false,
+          has_open_employee_verifications: true,
+          client_capabilities: [],
+        },
+      ],
+    });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual([
+      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
+      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN },
+      { section: 'Settings', icon: 'lucide-settings', items: expectedAccountantSettings() },
+      {
+        section: 'Client Portal',
+        icon: 'lucide-file-spreadsheet',
+        items: [
+          ...PORTAL_ADMIN_NO_CONFIG,
+          { label: 'To verify', href: '/companies/9/verifications', icon: 'lucide-clipboard-check' },
+        ],
+      },
+      { section: 'Activity', icon: 'lucide-clipboard-list', items: ACTIVITY_SECTION_ITEM },
+      { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
+    ]);
+  });
+
+  it('shows Data Migration and Payroll Go-live in Tools when historical_payroll_enabled is on for staff', () => {
+    configureScenario('org_admin', 'normal', { historicalPayrollEnabled: true });
+    const adminView = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual([
+      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
+      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN_WITH_MIGRATION },
+      { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: false, demo: false, portals: true }) },
+      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
+      { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: false }) },
+    ]);
+    adminView.unmount();
+
+    configureScenario('manager', 'normal', { historicalPayrollEnabled: true });
+    const managerView = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual([
+      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
+      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN_WITH_MIGRATION },
+      { section: 'Settings', icon: 'lucide-settings', items: expectedManagerSettings({ demo: false, portals: true }) },
+      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
+      { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
+    ]);
+    managerView.unmount();
+
+    configureScenario('client', 'normal', { historicalPayrollEnabled: true });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual([
+      { section: 'Primary', icon: null, items: PRIMARY_CLIENT_WITH_PORTALS },
+      { section: 'Settings', icon: 'lucide-settings', items: CLIENT_BRANDING_SETTING },
+    ]);
+  });
+
+  it('shows Team Access for client manager when firm_ops_enabled is on (and hides it for practice portal and client viewer)', () => {
+    configureScenario('client', 'normal', { clientAccessLevel: 'manager', clientFirmOpsEnabled: true, practicePortal: false });
+    const managerView = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual([
+      { section: 'Primary', icon: null, items: PRIMARY_CLIENT_WITH_TEAM_ACCESS },
+      { section: 'Settings', icon: 'lucide-settings', items: CLIENT_BRANDING_SETTING },
+    ]);
+    expect(screen.getByText('Client manager')).toBeTruthy();
+    managerView.unmount();
+
+    configureScenario('client', 'normal', { clientAccessLevel: 'manager', clientFirmOpsEnabled: true, practicePortal: true });
+    const practiceView = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual([
+      { section: 'Primary', icon: null, items: PRIMARY_CLIENT_WITH_PORTALS },
+      { section: 'Settings', icon: 'lucide-settings', items: CLIENT_BRANDING_SETTING },
+    ]);
+    practiceView.unmount();
+
+    configureScenario('client', 'normal', { clientAccessLevel: 'viewer', clientFirmOpsEnabled: true, practicePortal: false });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual([
+      { section: 'Primary', icon: null, items: PRIMARY_CLIENT_WITH_PORTALS },
+    ]);
+    expect(screen.getByText('Client viewer')).toBeTruthy();
+  });
+
+  it('hides all Firm Operations tools when org.firm_ops is off on an enforced org plan', () => {
+    configureScenario('org_admin', 'normal', { firmOpsModuleEnabled: false });
+    const adminView = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual([
+      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
+      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_FIRM_OPS_OFF },
+      { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: false, demo: false, portals: true }) },
+      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
+      { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: false }) },
+    ]);
+    adminView.unmount();
+
+    configureScenario('manager', 'normal', { firmOpsModuleEnabled: false });
+    const managerView = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual([
+      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
+      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_FIRM_OPS_OFF },
+      { section: 'Settings', icon: 'lucide-settings', items: expectedManagerSettings({ demo: false, portals: true }) },
+      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
+      { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
+    ]);
+    managerView.unmount();
+
+    configureScenario('accountant', 'normal', { firmOpsModuleEnabled: false });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual([
+      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
+      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_FIRM_OPS_OFF },
+      { section: 'Settings', icon: 'lucide-settings', items: expectedAccountantSettings() },
+      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_NO_CONFIG },
+      { section: 'Activity', icon: 'lucide-clipboard-list', items: ACTIVITY_SECTION_ITEM },
+      { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
+    ]);
+  });
+
+  it('uses static routes and omits company-dependent items when there is no active company', () => {
+    configureScenario('org_admin', 'normal', { noActiveCompany: true });
+    const adminView = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual([
+      { section: 'Primary', icon: null, items: PRIMARY_STAFF_NO_COMPANY },
+      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
+      { section: 'Settings', icon: 'lucide-settings', items: SETTINGS_ADMIN_NO_COMPANY },
+      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_NO_CONFIG },
+      { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: false }) },
+    ]);
+    adminView.unmount();
+
+    configureScenario('client', 'normal', { noActiveCompany: true });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual([
+      { section: 'Primary', icon: null, items: PRIMARY_CLIENT_NO_COMPANY },
+    ]);
+  });
+
+  it('hides Company package while keeping module links when staff entitlements are missing', () => {
+    configureScenario('org_admin', 'demo', { missingStaffEntitlements: true });
+    const adminView = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual([
+      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
+      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
+      {
+        section: 'Settings',
+        icon: 'lucide-settings',
+        items: expectedAdminSettings({ superAdmin: false, demo: true, portals: true, hasStaffEntitlements: false }),
+      },
+      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
+      { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: true }) },
+    ]);
+    adminView.unmount();
+
+    configureScenario('accountant', 'normal', { missingStaffEntitlements: true });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual([
+      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
+      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN },
+      { section: 'Settings', icon: 'lucide-settings', items: expectedAccountantSettings({ hasStaffEntitlements: false }) },
+      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_NO_CONFIG },
+      { section: 'Activity', icon: 'lucide-clipboard-list', items: ACTIVITY_SECTION_ITEM },
+      { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
+    ]);
+  });
+
+  it('hides payroll_operations-gated entries when staff lacks payroll_operations capability', () => {
+    configureScenario('org_admin', 'normal', {
+      capabilities: [
+        'manage_payroll_fields',
+        'use_printer_profiles',
+        'manage_own_aire_account_link',
+        'view_client_profitability',
+        'manage_employee_app_switch',
+        'manage_organization_modules',
+      ],
+      form941xAvailable: true,
+      w2cAvailable: true,
+      clientManagedLifecycle: true,
+    });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual([
+      {
+        section: 'Primary',
+        icon: null,
+        items: [
+          { label: 'Home', href: '/app', icon: 'lucide-layout-dashboard' },
+          { label: 'Client Inbox', href: '/app/client-inbox', icon: 'lucide-files' },
+          { label: 'Employees', href: '/companies/7/employees', icon: 'lucide-users' },
+          { label: 'Employee app', href: '/companies/7/employee-app/rollout', icon: 'lucide-smartphone' },
+          { label: 'Employee app status', href: '/companies/7/employee-app/status', icon: 'lucide-clipboard-check' },
+          { label: 'Contact Details', href: '/companies/7/employees/contact-details', icon: 'lucide-mail' },
+          { label: 'Departments', href: '/departments', icon: 'lucide-building' },
+          { label: 'Pay Periods', href: '/companies/7/pay-runs', icon: 'lucide-calendar-days' },
+          { label: 'Checks & Payments', href: '/checks-payments', icon: 'lucide-wallet-cards' },
+          { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
+          { label: 'Year-End Filing', href: '/year-end', icon: 'lucide-calendar-check' },
+          { label: 'Employee Loans', href: '/employee-loans', icon: 'lucide-hand-coins' },
+        ],
+      },
+      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
+      {
+        section: 'Settings',
+        icon: 'lucide-settings',
+        items: [
+          { label: 'Standing Changes', href: '/standing-changes', icon: 'lucide-list-plus' },
+          { label: 'Time tracking account', href: '/app/aire-account-connection', icon: 'lucide-link2' },
+          { label: 'Company package', href: '/companies/7/package', icon: 'lucide-package' },
+          { label: 'Close-out checklist', href: '/companies/7/closeout-checklist', icon: 'lucide-list-checks' },
+          { label: 'Pay Schedule', href: '/pay-schedule-settings', icon: 'lucide-calendar-days' },
+          { label: 'Employee app branding & help', href: '/companies/7/employee-app', icon: 'lucide-smartphone' },
+          { label: 'Employee app switch', href: '/companies/7/employee-app/switch', icon: 'lucide-toggle-right' },
+          { label: 'My Printer & Checks', href: '/check-settings', icon: 'lucide-printer' },
+          { label: 'Payroll Fields', href: '/payroll-fields', icon: 'lucide-list-plus' },
+          { label: 'Payroll Reminders', href: '/payroll-reminders', icon: 'lucide-bell' },
+          { label: 'Time Tracking Sources', href: '/time-tracking-sources', icon: 'lucide-link2' },
+        ],
+      },
+      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
+      { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: false }) },
+    ]);
+  });
+});
+
+describe('Sidebar badges, ?tab= active state, and collapsed-mode tooltips & aria-labels', () => {
+  it('renders badge counts, 99+ overflow, and count aria-labels for Client Inbox (staff) and Messages (client)', () => {
+    configureScenario('org_admin', 'normal', { counts: { waiting_count: 5, unread_count: 3 } });
+    const staffView = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const inboxLink = screen.getByRole('link', { name: 'Client Inbox, 5 waiting on staff' });
+    expect(within(inboxLink).getByText('5')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Home' }).getAttribute('aria-label')).toBe('Home');
+    staffView.unmount();
+
+    configureScenario('org_admin', 'normal', { counts: { waiting_count: 142 } });
+    const staffOverflowView = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const overflowInboxLink = screen.getByRole('link', { name: 'Client Inbox, 142 waiting on staff' });
+    expect(within(overflowInboxLink).getByText('99+')).toBeTruthy();
+    staffOverflowView.unmount();
+
+    configureScenario('client', 'normal', { counts: { unread_count: 4, waiting_count: 9 } });
+    const clientView = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const messagesLink = screen.getByRole('link', { name: 'Messages, 4 unread' });
+    expect(within(messagesLink).getByText('4')).toBeTruthy();
+    clientView.unmount();
+
+    configureScenario('client', 'normal', { counts: { unread_count: 105 } });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const overflowMessagesLink = screen.getByRole('link', { name: 'Messages, 105 unread' });
+    expect(within(overflowMessagesLink).getByText('99+')).toBeTruthy();
+  });
+
+  it.each([
+    { path: '/settings/organization-package', expectedCurrent: ['Organization package'] },
+    { path: '/settings/organization-package?tab=firm-defaults', expectedCurrent: ['Firm defaults'] },
+    { path: '/settings/organization-package?tab=checklists', expectedCurrent: ['Firm checklists'] },
+    { path: '/settings/organization-package?tab=switches', expectedCurrent: ['Organization package'] },
+  ])('marks only the matching Organization Package ?tab= link as current for $path', ({ path, expectedCurrent }) => {
+    configureScenario('org_admin', 'normal');
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const tabEntries = ['Organization package', 'Firm defaults', 'Firm checklists'];
+    const current = tabEntries.filter(
+      (label) => screen.getByRole('link', { name: label }).getAttribute('aria-current') === 'page',
+    );
+    expect(current).toEqual(expectedCurrent);
+  });
+
+  it('preserves aria-labels, collapsed count badges, and hover/focus FloatingTooltips in collapsed mode', () => {
+    configureScenario('org_admin', 'normal', { counts: { waiting_count: 7 } });
+    render(
+      <MemoryRouter>
+        <Sidebar collapsed onToggleCollapse={vi.fn()} onOpenCommandPalette={vi.fn()} />
+      </MemoryRouter>,
+    );
+
+    const inboxLink = screen.getByRole('link', { name: 'Client Inbox, 7 waiting on staff' });
+    expect(within(inboxLink).queryByText('Client Inbox')).toBeNull();
+    expect(within(inboxLink).getByText('7')).toBeTruthy();
+
+    const payPeriodsLink = screen.getByRole('link', { name: 'Pay Periods' });
+    expect(within(payPeriodsLink).queryByText('Pay Periods')).toBeNull();
+    expect(screen.queryByText('Pay Periods')).toBeNull();
+
+    fireEvent.mouseEnter(payPeriodsLink);
+    expect(screen.getByText('Pay Periods')).toBeTruthy();
+    fireEvent.mouseLeave(payPeriodsLink);
+    expect(screen.queryByText('Pay Periods')).toBeNull();
+
+    fireEvent.focus(inboxLink);
+    expect(screen.getByText('Client Inbox')).toBeTruthy();
+    fireEvent.blur(inboxLink);
+    expect(screen.queryByText('Client Inbox')).toBeNull();
+
+    const commandButton = screen.getByRole('button', { name: 'Open command menu' });
+    fireEvent.mouseEnter(commandButton);
+    expect(screen.getByText(`Command menu ${platformShortcut('K')}`)).toBeTruthy();
+    fireEvent.mouseLeave(commandButton);
+    expect(screen.queryByText(`Command menu ${platformShortcut('K')}`)).toBeNull();
+
+    const expandButton = screen.getByRole('button', { name: 'Expand sidebar' });
+    fireEvent.focus(expandButton);
+    expect(screen.getByText(`Expand sidebar ${platformShortcut('B')}`)).toBeTruthy();
+    fireEvent.blur(expandButton);
+    expect(screen.queryByText(`Expand sidebar ${platformShortcut('B')}`)).toBeNull();
   });
 });
 
@@ -556,6 +1193,177 @@ describe('Behavior fix 1: Employee app links follow company.portals_and_hr in bo
   );
 });
 
+describe('⌘K ranking, client-switch reservation, and restored client-portal keywords', { timeout: 15_000 }, () => {
+  const switchableClients: TestCompany[] = [
+    {
+      id: 11,
+      name: 'Harbor Bakery LLC',
+      active: true,
+      demo: false,
+      organization_id: 1,
+      historical_payroll_enabled: false,
+      firm_ops_enabled: false,
+      practice_portal: false,
+      form_941x_workspace_available: false,
+      client_managed_employee_lifecycle: false,
+      has_open_employee_verifications: false,
+      client_capabilities: [],
+      active_employees: 18,
+      pay_frequency: 'biweekly',
+    },
+    {
+      id: 12,
+      name: 'Pacific Cafe',
+      active: true,
+      demo: false,
+      organization_id: 1,
+      historical_payroll_enabled: false,
+      firm_ops_enabled: false,
+      practice_portal: false,
+      form_941x_workspace_available: false,
+      client_managed_employee_lifecycle: false,
+      has_open_employee_verifications: false,
+      client_capabilities: [],
+      active_employees: 9,
+      pay_frequency: 'weekly',
+    },
+    {
+      id: 13,
+      name: 'Island Logistics',
+      active: true,
+      demo: false,
+      organization_id: 1,
+      historical_payroll_enabled: false,
+      firm_ops_enabled: false,
+      practice_portal: false,
+      form_941x_workspace_available: false,
+      client_managed_employee_lifecycle: false,
+      has_open_employee_verifications: false,
+      client_capabilities: [],
+      active_employees: 24,
+      pay_frequency: 'biweekly',
+    },
+    {
+      id: 14,
+      name: 'Coral Dental',
+      active: true,
+      demo: false,
+      organization_id: 1,
+      historical_payroll_enabled: false,
+      firm_ops_enabled: false,
+      practice_portal: false,
+      form_941x_workspace_available: false,
+      client_managed_employee_lifecycle: false,
+      has_open_employee_verifications: false,
+      client_capabilities: [],
+      active_employees: 6,
+      pay_frequency: 'semimonthly',
+    },
+  ];
+
+  function readCommandTitles(dialog: HTMLElement): string[] {
+    return within(dialog)
+      .getAllByRole('button')
+      .filter((button) => button.getAttribute('aria-label') !== 'Close command palette')
+      .map((button) => button.querySelector('span.truncate')?.textContent?.trim() ?? '');
+  }
+
+  it('keeps Year-End Filing, Employee Loans, and Employee app settings in the first 12 empty-query results', () => {
+    configureScenario('super_admin', 'demo', {
+      form941xAvailable: true,
+      w2cAvailable: true,
+      historicalPayrollEnabled: true,
+      clientManagedLifecycle: true,
+      canSwitchCompany: true,
+      extraCompanies: switchableClients,
+    });
+    render(
+      <MemoryRouter>
+        <CommandPalette open onOpenChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Command palette' });
+    const titles = readCommandTitles(dialog);
+    const firstTwelve = titles.slice(0, 12);
+
+    expect(firstTwelve).toContain('Home');
+    expect(firstTwelve).toContain('Employees');
+    expect(firstTwelve).toContain('Pay Periods');
+    expect(firstTwelve).toContain('Client Inbox');
+    expect(firstTwelve).toContain('Reports');
+    expect(firstTwelve).toContain('Year-End Filing');
+    expect(firstTwelve).toContain('Employee Loans');
+    expect(firstTwelve).toContain('Employee app branding & help');
+    expect(firstTwelve).toContain('Employee app switch');
+  });
+
+  it('keeps matching clients visible when searching "client" and "employee"', async () => {
+    configureScenario('super_admin', 'demo', {
+      form941xAvailable: true,
+      w2cAvailable: true,
+      historicalPayrollEnabled: true,
+      clientManagedLifecycle: true,
+      canSwitchCompany: true,
+      extraCompanies: switchableClients,
+    });
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <CommandPalette open onOpenChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Command palette' });
+    const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+
+    await user.type(input, 'client');
+    const clientQueryTitles = readCommandTitles(dialog);
+    expect(clientQueryTitles).toContain('Client Inbox');
+    expect(clientQueryTitles).toContain('Client Management');
+    const switchClientMatches = clientQueryTitles.filter((title) =>
+      ['Demo Client', 'Harbor Bakery LLC', 'Pacific Cafe', 'Island Logistics', 'Coral Dental'].includes(title),
+    );
+    expect(switchClientMatches.length).toBeGreaterThanOrEqual(3);
+
+    await user.clear(input);
+    await user.type(input, 'employee');
+    const employeeQueryTitles = readCommandTitles(dialog);
+    expect(employeeQueryTitles).toContain('Employees');
+    expect(employeeQueryTitles).toContain('Employee Loans');
+    expect(employeeQueryTitles).toContain('Add Employee');
+    const employeeSwitchClientMatches = employeeQueryTitles.filter((title) =>
+      ['Demo Client', 'Harbor Bakery LLC', 'Pacific Cafe', 'Island Logistics', 'Coral Dental'].includes(title),
+    );
+    expect(employeeSwitchClientMatches.length).toBeGreaterThanOrEqual(3);
+
+    await user.clear(input);
+    await user.type(input, 'Harbor');
+    expect(readCommandTitles(dialog)[0]).toBe('Harbor Bakery LLC');
+  });
+
+  it('restores client-portal keywords so "portal" finds Documents, "shared inbox" finds Contact details, and "run payroll" finds Pay periods', async () => {
+    configureScenario('client', 'normal');
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <CommandPalette open onOpenChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Command palette' });
+    const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+
+    await user.type(input, 'portal');
+    expect(readCommandTitles(dialog)).toContain('Documents');
+
+    await user.clear(input);
+    await user.type(input, 'shared inbox');
+    expect(readCommandTitles(dialog)).toContain('Contact details');
+
+    await user.clear(input);
+    await user.type(input, 'run payroll');
+    expect(readCommandTitles(dialog)).toContain('Pay periods');
+  });
+});
+
 describe('Behavior fix 3: Every visible sidebar entry is findable in ⌘K for each role', { timeout: 30_000 }, () => {
   function LocationEcho() {
     const location = useLocation();
@@ -565,15 +1373,13 @@ describe('Behavior fix 3: Every visible sidebar entry is findable in ⌘K for ea
   it.each(['super_admin', 'org_admin', 'manager', 'accountant', 'client'] as const)(
     'finds every visible sidebar entry in ⌘K and navigates to the same route for %s',
     async (role) => {
-      configureScenario(role, 'demo');
-      if (role !== 'client') {
-        state.company.historical_payroll_enabled = true;
-        state.company.form_941x_workspace_available = true;
-        state.company.client_managed_employee_lifecycle = true;
-        state.w2cAvailable = true;
-      } else {
-        state.company.firm_ops_enabled = true;
-      }
+      configureScenario(role, 'demo', {
+        historicalPayrollEnabled: role !== 'client',
+        form941xAvailable: role !== 'client',
+        clientManagedLifecycle: role !== 'client',
+        w2cAvailable: role !== 'client',
+        clientFirmOpsEnabled: role === 'client',
+      });
 
       const { unmount } = render(
         <MemoryRouter>

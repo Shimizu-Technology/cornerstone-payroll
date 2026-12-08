@@ -31,6 +31,7 @@ vi.mock('@/contexts/AuthContext', () => ({
     user: { role: scope.role },
     isAdmin: scope.role === 'admin' || scope.role === 'org_admin' || scope.role === 'super_admin',
     isClientViewer: false,
+    hasCapability: () => false,
   }),
 }));
 

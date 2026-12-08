@@ -11,6 +11,7 @@ import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-acc
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
 import { useActivityHeartbeat } from '@/hooks/useActivityHeartbeat';
+import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 
@@ -27,8 +28,12 @@ function isEditableShortcutTarget(target: EventTarget | null) {
 export function Layout() {
   useActivityHeartbeat();
   const { activeCompany, activeCompanyId, activeOrganizationName, activeOrganizationId } = useCompany();
-  const { user, isAdmin, isClientViewer } = useAuth();
+  const { user, isAdmin, isClientViewer, hasCapability } = useAuth();
   const isClient = user?.role === 'client';
+  const w2cCorrectionsAvailable = useW2cCorrectionsAvailability(
+    activeCompanyId,
+    !isClient && hasCapability('payroll_operations'),
+  );
   const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
   const clientLogoFailed = Boolean(clientLogoUrl) && failedLogoUrl === clientLogoUrl;
@@ -36,8 +41,7 @@ export function Layout() {
   const clientBrandName = activeCompany?.brand_display_name || activeCompany?.name || 'Cornerstone Payroll';
   const location = useLocation();
   const financePage = location.pathname.startsWith('/tools/finance') || location.pathname.startsWith('/tools/invoices') || location.pathname.startsWith('/tools/expenses');
-  const resolvedIsAdmin = isAdmin ?? (user?.role === 'admin' || user?.role === 'org_admin' || user?.role === 'super_admin');
-  const routeScope = resolveNavigationScope(location.pathname, location.search, { isAdmin: resolvedIsAdmin });
+  const routeScope = resolveNavigationScope(location.pathname, location.search, { isAdmin });
   const showClientHeader = routeScope !== null ? routeScope === 'client' : !financePage;
   const practicePortal = activeCompany?.practice_portal === true;
   const readOnlyWorkspace = !practicePortal && !canWriteCompany(activeCompany);
@@ -163,6 +167,7 @@ export function Layout() {
         collapsed={collapsed}
         onToggleCollapse={toggleCollapse}
         onOpenCommandPalette={(): void => openCommandPalette('all')}
+        w2cCorrectionsAvailable={w2cCorrectionsAvailable}
       />
 
       <div className="relative flex min-w-0 flex-1 flex-col overflow-x-clip lg:overflow-hidden">
@@ -276,6 +281,7 @@ export function Layout() {
         onOpenChange={setCommandPaletteOpen}
         mode={commandPaletteMode}
         onModeChange={setCommandPaletteMode}
+        w2cCorrectionsAvailable={w2cCorrectionsAvailable}
       />
 
       <Dialog open={mobileNavOpen} onOpenChange={setMobileNavOpen} placement="left" onAfterClose={() => {
@@ -284,7 +290,12 @@ export function Layout() {
         if (mode) openCommandPalette(mode);
       }}>
         <DialogContent variant="drawer" aria-label="Navigation">
-          <Sidebar className="w-full" onNavigate={() => setMobileNavOpen(false)} onOpenCommandPalette={() => openCommandPalette('all')} />
+          <Sidebar
+            className="w-full"
+            onNavigate={() => setMobileNavOpen(false)}
+            onOpenCommandPalette={() => openCommandPalette('all')}
+            w2cCorrectionsAvailable={w2cCorrectionsAvailable}
+          />
           <button type="button" className="absolute right-3 top-3 z-40 inline-flex h-11 w-11 items-center justify-center rounded-full border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-100"
             onClick={() => setMobileNavOpen(false)} aria-label="Close navigation">
             <X className="h-4 w-4" />
