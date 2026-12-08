@@ -24,6 +24,8 @@ module AirePayrollEvents
       TenantScope.with_company(calendar_period.company_id) do
         Current.with_isolated_actor(AuditActor.source_system(source: source)) do
           publication = find_publication!(calendar_period)
+          # A delayed finalizer cannot claim a period native timekeeping owns (p3.16, #889).
+          Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: calendar_period.pay_period)
           validate_contract!(calendar_period, publication)
           checksum = TimeTracking::CanonicalPayload.checksum(@payload)
 

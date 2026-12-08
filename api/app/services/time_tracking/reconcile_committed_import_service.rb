@@ -39,6 +39,7 @@ module TimeTracking
     attr_reader :import, :mappings, :actor, :note, :pay_period, :company, :source
 
     def reconcile_locked!(ids)
+      Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: pay_period)
       # The enclosing payroll transaction retains this lock through all writes.
       raise ArgumentError, "Time tracking source is inactive" unless source.lock!.active?
       source.connector.require!(:finalized_batch_v2)

@@ -59,6 +59,11 @@ module Timekeeping
           )
         end
 
+        if persist
+          block = Timekeeping::PeriodOwnershipFence.native_period_block(pay_period: pay_period)
+          raise Timekeeping::ShiftReview::ConflictError.new(block.code, block.message, details: block.details) if block
+        end
+
         expanded_start = workweek_start_for(locked_company.id, pay_period.start_date)
         expanded_end = workweek_start_for(locked_company.id, pay_period.end_date) + 6.days
         window_start, = Timekeeping::PolicyEvaluator.guam_day_bounds(expanded_start - 2.days)

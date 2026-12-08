@@ -12,6 +12,7 @@ module TimeTracking
     end
 
     def call
+      Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: pay_period)
       if source.source_type == "aire_services" || source.supports?(:finalized_batch_v2)
         return BatchImportPreviewService.new(
           pay_period: pay_period,

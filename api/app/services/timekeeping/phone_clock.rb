@@ -324,7 +324,7 @@ module Timekeeping
 
         shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .active.lock("FOR UPDATE").first
-        occurred_at = capture_punch_at!(fresh_employee)
+        occurred_at = capture_punch_at!(fresh_employee, kind: :close)
         unless shift
           next record_rejected_outcome!(
             action_type: "clock_out",
@@ -636,7 +636,7 @@ module Timekeeping
 
         shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .active.lock("FOR UPDATE").first
-        occurred_at = capture_punch_at!(fresh_employee)
+        occurred_at = capture_punch_at!(fresh_employee, kind: :close)
 
         unless shift
           next record_rejected_outcome!(
@@ -1079,6 +1079,10 @@ module Timekeeping
         end
 
         now = capture_punch_at!(fresh_employee)
+        require_period_ownership_open!(
+          fresh_employee.company_id, [ parsed_in_at, parsed_out_at, parsed_active_break_ended_at ].compact,
+          kind: kind == "missed_clock_out" ? :close : :open
+        )
         if parsed_out_at > now
           raise ValidationError.new("future_recovery_time", "Recovered clock-out time cannot be in the future.")
         end
@@ -1308,11 +1312,21 @@ module Timekeeping
       )
     end
 
-    def capture_punch_at!(fresh_employee)
+    def capture_punch_at!(fresh_employee, kind: :open)
       # Use the precision that PostgreSQL stores for both evidence and rounding.
       occurred_at = Time.current.floor(6)
       require_punch_date_eligible!(fresh_employee, occurred_at)
+      require_period_ownership_open!(fresh_employee.company_id, [ occurred_at ], kind: kind)
       occurred_at
+    end
+
+    # The dated period ownership fence (p3.16, #889): native writes for a date
+    # open only once the handoff is verified. A company without a fence is
+    # untouched.
+    def require_period_ownership_open!(company_id, instants, kind:)
+      work_dates = instants.map { |instant| PayrollBusinessClock.date_for(instant) }.uniq
+      block = Timekeeping::PeriodOwnershipFence.native_block(company: company_id, work_dates: work_dates, kind: kind)
+      raise ConflictError.new(block.code, block.message, details: block.details) if block
     end
 
     def require_punch_date_eligible!(fresh_employee, instant)

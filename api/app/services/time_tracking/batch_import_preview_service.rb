@@ -15,6 +15,7 @@ module TimeTracking
     end
 
     def call
+      Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: pay_period)
       validate_request!
       workweek = legal_workweek!
       client = Client.new(source)

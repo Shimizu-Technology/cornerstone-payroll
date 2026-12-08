@@ -23,6 +23,7 @@ module TimeTracking
     end
 
     def create!(command_id:, cases:, pay_date:, expected_version:)
+      Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: origin)
       authorize!
       request = normalize_request(cases, pay_date, expected_version)
       raise Error, "Use a valid request ID" unless command_id.to_s.match?(/\A[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/i)

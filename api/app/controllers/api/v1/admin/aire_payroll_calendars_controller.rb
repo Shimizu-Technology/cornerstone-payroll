@@ -4,6 +4,7 @@ module Api
   module V1
     module Admin
       class AirePayrollCalendarsController < BaseController
+        include PeriodOwnershipFenceRefusals
         include ConnectedPayrollControl
         include RecentVerification
         UUID_FORMAT = /\A\h{8}-\h{4}-\h{4}-\h{4}-\h{12}\z/

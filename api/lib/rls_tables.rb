@@ -53,6 +53,7 @@ module RlsTables
     timekeeping_cutoff_acknowledgements timekeeping_cutoff_events timekeeping_cutoff_reminder_deliveries timekeeping_cutoffs
     timekeeping_kiosk_devices timekeeping_kiosk_lock_events timekeeping_kiosk_sessions timekeeping_kiosk_settings
     timekeeping_kiosk_worker_credentials
+    timekeeping_period_ownership_fence_events timekeeping_period_ownership_fences
     timekeeping_punches timekeeping_recovery_events timekeeping_review_group_reviewers
     timekeeping_review_groups timekeeping_schedules timekeeping_shift_corrections
     timekeeping_shift_exceptions timekeeping_shift_review_decisions timekeeping_shifts
