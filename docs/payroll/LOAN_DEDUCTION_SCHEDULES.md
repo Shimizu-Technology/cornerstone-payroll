@@ -306,11 +306,44 @@ Not a scheduled payday:         Not deducted this payday · Next: Dec 23, 2026 �
 - On off-cycle and correction runs, "Collect carried loan amounts on this run" (capability, reason). Staff can then lower or skip per employee.
 - A correction run whose source was a scheduled payday shows: "The payroll this corrects was November's second payday and took scheduled loan deductions. They will carry to Dec 23 unless you collect them on this run."
 
-Decisions can be made or revoked only while the run is draft or calculated; any change requires recalculation (commit check, §5.4).
+Decisions can be made or revoked only while the run is draft or calculated; any change requires recalculation (commit check, §5.4). Decisions and waivers are immediate audited writes, not worksheet-draft fields (§6.5).
 
 ### 6.4 Manual payments
 
 On a scheduled loan with `owed > 0`, the Record payment form shows "Apply to carried amount (up to $X)", checked by default. When checked it appends a `payment` entry linked to the manual `LoanTransaction` for `min(amount, owed)`. See Q3.
+
+### 6.5 Worksheet drafts (p2.07 overlap)
+
+p2.07 (issue #861, branch `feat/m45-p2-07-draft-hours-worksheet-861`) adds an autosaved, conflict-safe worksheet draft. It is approved but not merged, and it lands after #1063. Its shapes, as described by firm ops (this design was written against that description, not its code):
+
+- **Frontend** `web/src/pages/pay-periods/pay-run/worksheetDraft.ts`: `buildWorksheetDraftPayload` / `applyWorksheetDraftPayload` persist and restore `loansMap` (as `loan_deduction`) and `namedLoanDrafts` (as `named_loan_payments[employee][loan_id]`). They diff and serialize only `{mode, amount}` on `NamedLoanDraft`.
+- **Backend** `api/app/services/pay_period_worksheet_drafts.rb`: validates `named_loan_payments` as a generic JSON-scalar hash (depth ≤ 6, strings ≤ 500), keeps a `worksheet_revision` per run, and serializes writes under `PayPeriodWorksheetDrafts.with_lock`.
+
+**Rules this design follows:**
+
+1. **`NamedLoanDraft` stays `{mode, amount}`.** No new fields and no new `mode` values. Skipping a scheduled loan is still `override` with amount `0`, and lowering it is `override` with a smaller amount, which p2.07 already round-trips. Anything staff type into the worksheet for a loan fits that shape.
+2. **Waivers and run decisions are not draft state.** A waiver, a waiver reversal, a needs-review decision, an off-cycle or correction "collect carried amounts" override and its revocation are each an immediate, audited server write with a required reason (§6.2). They are never stored in the worksheet draft and never autosaved. An audited money decision should be one deliberate click, not a background save. So `worksheetDraft.ts` needs no new diff or serialize logic for them.
+3. **New `NamedLoanOption` fields are read-only and server-owned.** `slot_status`, `scheduled_amount`, `carried_amount`, `carried_from`, `target`, `taken`, `short` and `next_scheduled_payday` are display data from `NamedPayrollLoanInput.options`. They must not be written into the draft. A restored draft is always shown against the freshly loaded options.
+4. **No silent clamping on restore.** If a restored `override` amount is now above the loan's current `target` (for example, someone waived part of the carry after the draft was saved), `applyWorksheetDraftPayload` keeps the drafted number. The row then shows "Above this payday's $100.00 limit; lower it or reset to default", and `run_payroll` rejects it with the §5.2 message. Quietly lowering a drafted money amount would hide a change from the person who typed it.
+5. **Any write outside `run_payroll` that changes a draft or calculated run's loan inputs goes through one hook:** `LoanSchedules::OpenRunInputs.touch!(pay_periods:, employee_loan_ids:, actor:, expected_revisions: {})`. The writes are:
+   - waiver and waiver reversal (they change `owed`, so `target` on every open run containing the loan);
+   - run decision create and revoke (they change which loans the run may take);
+   - loan schedule edits on the Loans screen (`deduction_schedule`, `payment_amount`, `first_deduction_date`);
+   - a manual payment applied to the carry (§6.4).
+
+   Inside the hook, for each affected pay period in `status IN (draft, calculated)`:
+   - Under `PayPeriodWorksheetDrafts.with_lock(pay_period)`, look for unsaved draft edits on any `named_loan_payments[employee_id][loan_id]` key for those loans. If one exists, or the caller's `expected_revisions[pay_period.id]` doesn't match, raise a conflict. The endpoint answers `409` with "The Dec 23 payroll has an unsaved worksheet change to Truck loan. Save or discard it, then try again." The stale tab gets p2.07's conflict prompt instead of overwriting.
+   - Otherwise bump `worksheet_revision`, so other open tabs see the change at their next save or poll.
+
+   Lock order matches commit: affected pay periods first (by id, via `with_lock`), then the `EmployeeLoan` row (`with_lock`). The affected set is queried before locking and queried again inside the locks; if it grew, the hook raises the same conflict, and the client retries once. Approved runs are not touched here. Their protection is the commit-time drift check (§5.4).
+6. **Run decisions** send the run's current `worksheet_revision` from the run board, so a decision made from a stale tab is refused rather than applied to inputs the user hasn't seen.
+
+**Landing order (either can go first):**
+
+- **p2.07 lands first (expected).** PR 2 implements `OpenRunInputs.touch!` with `PayPeriodWorksheetDrafts.with_lock`, the overlap check and the revision bump. PR 3 adds `worksheetDraft.ts` tests (below) and the restore warning in rule 4.
+- **This build lands first.** `OpenRunInputs.touch!` ships as a seam that only takes the pay-period locks and returns. There is no draft or revision to check yet; drift is still caught at commit (§5.4). When p2.07 rebases, it fills in that one method, with the overlap check and the revision bump, and adds the endpoints in rule 5 to its conflict spec list. `buildWorksheetDraftPayload` needs no change, because `NamedLoanDraft` keeps its shape (rule 1).
+
+Either way, the PR that lands second owns the integration tests in §9 ("Worksheet drafts").
 
 ## 7. Pay stubs and reports
 
@@ -379,6 +412,12 @@ Multi-month sequences (one spec file, a biweekly and a semimonthly company, real
 
 Frontend (Vitest): loan form option hidden when the switch is off; worksheet rows for each slot status; waiver dialog validation; run decision card. One Playwright Chromium spec for setup → calculate → stub detail (run on the ASUS runner).
 
+Worksheet drafts (p2.07; owned by whichever PR lands second, §6.5):
+- `worksheetDraft.ts` round-trip: a scheduled loan's `default`, `override 0` (skip) and lowered `override` survive `buildWorksheetDraftPayload` → reload → `applyWorksheetDraftPayload` unchanged. No `NamedLoanOption` field (`target`, `carried_amount`, …) appears in the payload.
+- Restore after a waiver: a drafted amount above the new `target` is kept and flagged, not clamped; `run_payroll` rejects it.
+- Backend: waiver, waiver reversal, decision create and revoke, loan schedule edit and carry-applied manual payment each bump `worksheet_revision` on affected draft and calculated runs. Each returns 409 when an overlapping `named_loan_payments[employee][loan]` draft edit exists or the expected revision is stale. None of them touch approved or committed runs.
+- Two-tab scenario: tab A drafts Truck loan = $40 on the Dec 23 run; tab B waives part of the carry. Tab B gets the 409 until tab A saves or discards. After tab A saves and tab B waives, tab A's next save gets the conflict prompt.
+
 ## 10. End-to-end test payroll script (demo company)
 
 Use a new-shape demo company (`ModuleSwitch.turn_on_for_demo!`) with synthetic employees. Expected values are exact; record each step's result in the PR.
@@ -420,8 +459,8 @@ About 60 files including specs. It touches money and a migration, so per the tea
 | PR | Scope | Files (≈) | Behavior change |
 |---|---|---|---|
 | 1. Schema, ledger, switch | migration (column, 3 tables, RLS, append-only triggers), models, `RlsTables`, `ModuleSwitch` key/checks/blockers, `StaffRolePolicy` capability, `LoanSchedules::Ledger`, switch-off golden spec | 15 | none (nothing can be set yet) |
-| 2. Slot + calculator + lifecycle | `PaydaySlot`, `Due`, `Lines`, calculator hooks, `NamedPayrollLoanInput`/guard, `record_payment!`/`reverse_payroll_payment!`, `CommitEffects`, approve/commit validation, reopen copy filter, pay-date correction guard, multi-month specs | 20 | only for scheduled loans |
-| 3. API + UI | loan form, loan detail panel, waive/reverse, worksheet rows, run decisions and board cards, manual-payment option, Vitest | 15 | UI only behind the switch |
+| 2. Slot + calculator + lifecycle | `PaydaySlot`, `Due`, `Lines`, calculator hooks, `NamedPayrollLoanInput`/guard, `record_payment!`/`reverse_payroll_payment!`, `CommitEffects`, approve/commit validation, reopen copy filter, pay-date correction guard, `OpenRunInputs.touch!` (§6.5), multi-month specs | 21 | only for scheduled loans |
+| 3. API + UI | loan form, loan detail panel, waive/reverse, worksheet rows (draft restore warning, §6.5 rule 4), run decisions and board cards, manual-payment option, Vitest incl. `worksheetDraft.ts` round-trip | 16 | UI only behind the switch |
 | 4. Stubs + reports + E2E | `StatementText`, stub PDF/data, presenters, preview, installment report and new sheet, Playwright spec, §10 run on a demo company | 10 | stubs/reports only for scheduled loans |
 
-PR 2 depends on 1; PRs 3 and 4 can run in parallel after 2. KPI is turned on only after PR 4, the §10 script passing on a demo company, and a reviewed test payroll.
+PR 2 depends on 1; PRs 3 and 4 can run in parallel after 2. p2.07 (worksheet drafts) is expected to merge before PR 2; if it doesn't, the seam in §6.5 lets either side land first. KPI is turned on only after PR 4, the §10 script passing on a demo company, and a reviewed test payroll.
