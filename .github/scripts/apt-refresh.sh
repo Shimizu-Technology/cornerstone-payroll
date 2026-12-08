@@ -27,15 +27,38 @@ disable_microsoft_repo
 # runner's EC2 regional mirror. When that mirror stalls, each package waits out
 # a long timeout before apt moves on, and the install outlasts the job. List
 # other mirrors ahead of the runner's own and give up on a stalled one sooner.
+# The rewrite keeps each mirror once, so running this script twice in a job
+# leaves the same list. Only amd64 runners use these archive mirrors.
 prefer_responsive_mirrors() {
-  local list=/etc/apt/apt-mirrors.txt
+  local list=/etc/apt/apt-mirrors.txt tmp
   [ -f "$list" ] || return 0
-  {
-    printf 'http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n'
-    printf 'http://archive.ubuntu.com/ubuntu/\tpriority:2\n'
-    awk 'NF { sub(/[ \t]+priority:[0-9]+/, ""); print $0 "\tpriority:3" }' "$list"
-  } > /tmp/apt-mirrors.txt
-  sudo mv /tmp/apt-mirrors.txt "$list"
+  [ "$(dpkg --print-architecture)" = "amd64" ] || return 0
+  tmp=$(mktemp)
+  # Fields are tab-separated: the mirror URI, then its metadata.
+  if awk -F'\t' '
+    BEGIN {
+      first = "http://azure.archive.ubuntu.com/ubuntu/"
+      second = "http://archive.ubuntu.com/ubuntu/"
+      print first "\tpriority:1"; seen[first] = 1
+      print second "\tpriority:2"; seen[second] = 1
+    }
+    /^[ \t]*(#|$)/ { next }
+    {
+      uri = $1
+      if (uri in seen) next
+      seen[uri] = 1
+      meta = ""
+      for (i = 2; i <= NF; i++) {
+        gsub(/priority:[0-9]+/, "", $i)
+        gsub(/^ +| +$/, "", $i)
+        if ($i != "") meta = (meta == "" ? $i : meta " " $i)
+      }
+      print uri "\t" (meta == "" ? "priority:3" : meta " priority:3")
+    }
+  ' "$list" > "$tmp"; then
+    sudo install -m 0644 -o root -g root "$tmp" "$list"
+  fi
+  rm -f "$tmp"
   echo 'Acquire::http::Timeout "15";' | sudo tee /etc/apt/apt.conf.d/81-timeout >/dev/null
   echo "Mirror list:"
   cat "$list"
