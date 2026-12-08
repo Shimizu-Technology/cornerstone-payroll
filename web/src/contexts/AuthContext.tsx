@@ -100,7 +100,7 @@ function mapAuthUser({ user, roles, entitlements }: AuthResponse): User {
     company_capabilities: user.company_capabilities || {},
     tax_staff: roles?.tax_staff === true,
     tax_workspace_active: roles?.tax_staff === true && roles.tax_workspace_active === true,
-    organization_modules: entitlements?.organization_modules ?? [],
+    organization_modules: (entitlements && 'organization_modules' in entitlements ? entitlements.organization_modules : null) ?? [],
   };
 }
 
