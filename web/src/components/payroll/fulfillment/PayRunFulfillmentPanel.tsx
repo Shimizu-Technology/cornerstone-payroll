@@ -38,7 +38,7 @@ export function PayRunFulfillmentPanel({ companyId, payPeriodId }: PayRunFulfill
           </div>
         </CardHeader>
         <CardContent>
-          <FulfillmentChecklist companyId={companyId} payPeriodId={payPeriodId}
+          <FulfillmentChecklist companyId={companyId} payPeriodId={payPeriodId} hideOnUnavailable
             onLoaded={view => setVisible(view.steps.length > 0 || view.custom_items.length > 0 || view.can_initialize)} />
         </CardContent>
       </Card>

@@ -8,7 +8,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { formatDate } from '@/lib/display-date';
 import { saveBlob } from '@/lib/save-blob';
 import { cn, formatGuamDateTime } from '@/lib/utils';
-import { ApiError } from '@/services/api';
 import {
   fulfillmentStepsApi,
   type FulfillmentCustomItem,
@@ -84,6 +83,14 @@ interface FulfillmentChecklistProps {
   /** Opens a deep link; defaults to in-app navigation. */
   onOpenLink?: (path: string) => void;
   onLoaded?: (view: FulfillmentView) => void;
+  /** Quietly hide instead of showing a load error on 403/404 before first load (embedded panel). */
+  hideOnUnavailable?: boolean;
+}
+
+function httpStatus(error: unknown): number | null {
+  if (!error || typeof error !== 'object' || !('status' in error)) return null;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === 'number' ? status : null;
 }
 
 function isFulfillmentView(value: unknown): value is FulfillmentView {
@@ -92,13 +99,14 @@ function isFulfillmentView(value: unknown): value is FulfillmentView {
   return Array.isArray(data.steps) && Array.isArray(data.custom_items) && Boolean(data.progress && typeof data.progress === 'object');
 }
 
-export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpenLink, onLoaded }: FulfillmentChecklistProps): ReactElement | null {
+export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpenLink, onLoaded, hideOnUnavailable = false }: FulfillmentChecklistProps): ReactElement | null {
   const [view, setView] = useState<FulfillmentView | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const request = useRef(0);
+  const hasView = useRef(false);
   const navigate = useNavigate();
   const loaded = useRef(onLoaded);
   loaded.current = onLoaded;
@@ -111,24 +119,27 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
       const next = await fulfillmentStepsApi.get(companyId, payPeriodId);
       if (request.current !== current) return;
       if (!isFulfillmentView(next)) {
+        hasView.current = false;
         setView(null);
         setUnavailable(true);
         return;
       }
+      hasView.current = true;
       setView(next);
       loaded.current?.(next);
     } catch (error) {
       if (request.current !== current) return;
-      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
-        setView(null);
+      const status = httpStatus(error);
+      if (hideOnUnavailable && !hasView.current && (status === 403 || status === 404)) {
         setUnavailable(true);
         return;
       }
       setLoadError(error instanceof Error ? error.message : 'Could not load fulfillment steps.');
     }
-  }, [companyId, payPeriodId]);
+  }, [companyId, hideOnUnavailable, payPeriodId]);
 
   useEffect(() => {
+    hasView.current = false;
     setView(null);
     setUnavailable(false);
     void load();
@@ -141,6 +152,7 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
     try {
       const result = await action();
       if (isFulfillmentView(result)) {
+        hasView.current = true;
         setView(result);
         loaded.current?.(result);
       } else {
@@ -152,7 +164,7 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
     } catch (error) {
       const message = error instanceof Error ? error.message : 'That change could not be saved.';
       setFeedback({ tone: 'error', message });
-      if (error instanceof ApiError && error.status === 409) await load();
+      if (httpStatus(error) === 409) await load();
       return false;
     } finally {
       setBusy(null);

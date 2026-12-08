@@ -4,7 +4,6 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
-import { ApiError } from '@/services/api';
 import { CORE_STEP_LABELS } from '@/services/closeout-checklists';
 import {
   fulfillmentStepsApi,
@@ -42,6 +41,12 @@ function sameDraft(a: Draft, b: Draft): boolean {
     && a.proof_required === b.proof_required && a.default_assignee_id === b.default_assignee_id;
 }
 
+function httpStatus(error: unknown): number | null {
+  if (!error || typeof error !== 'object' || !('status' in error)) return null;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === 'number' ? status : null;
+}
+
 function isStepDefaultsResponse(value: unknown): value is FulfillmentStepDefaultsResponse {
   if (!value || typeof value !== 'object') return false;
   const data = value as Partial<FulfillmentStepDefaultsResponse>;
@@ -75,7 +80,8 @@ export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId:
     fulfillmentStepsApi.defaults(companyId).then(response => { if (active) apply(response); })
       .catch(error => {
         if (!active) return;
-        if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+        const status = httpStatus(error);
+        if (status === 403 || status === 404) {
           setData(null);
           return;
         }
