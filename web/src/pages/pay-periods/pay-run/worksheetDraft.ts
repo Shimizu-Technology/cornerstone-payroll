@@ -100,6 +100,51 @@ export function stableWorksheetJson(value: unknown): string {
   return JSON.stringify(sort(value));
 }
 
+// Extracts only fields edited locally since `baseline`, omitting hours for an
+// employee whose hours were just written (e.g. OCR apply). Any locally edited
+// field that `remote` also changed since `baseline` is flagged as `overlapped`
+// and excluded from `overlay` so a reload never overwrites a newer remote draft.
+export function extractUnsavedWorksheetDelta(
+  baseline: PayRunWorksheetDraftPayload | null | undefined,
+  current: PayRunWorksheetDraftPayload,
+  remote: PayRunWorksheetDraftPayload | null | undefined,
+  omitHoursForEmployeeId?: string,
+): { overlay: PayRunWorksheetDraftPayload; overlapped: boolean } {
+  const baseEmployees = baseline?.employees || {};
+  const remoteEmployees = remote?.employees || {};
+  const overlayEmployees: Record<string, PayRunWorksheetDraftPayloadEntry> = {};
+  let overlapped = false;
+
+  for (const [employeeId, fields] of Object.entries(current.employees || {})) {
+    const baseFields = baseEmployees[employeeId] || {};
+    const remoteFields = remoteEmployees[employeeId] || {};
+    const kept: Record<string, unknown> = {};
+    for (const [field, value] of Object.entries(fields)) {
+      if (employeeId === omitHoursForEmployeeId && field === 'hours') continue;
+      const baseValue = (baseFields as Record<string, unknown>)[field];
+      if (stableWorksheetJson(value) === stableWorksheetJson(baseValue)) continue;
+      const remoteValue = (remoteFields as Record<string, unknown>)[field];
+      const remoteChanged = stableWorksheetJson(remoteValue) !== stableWorksheetJson(baseValue)
+        && stableWorksheetJson(remoteValue) !== stableWorksheetJson(value);
+      if (remoteChanged) {
+        overlapped = true;
+        continue;
+      }
+      kept[field] = value;
+    }
+    if (Object.keys(kept).length > 0) {
+      overlayEmployees[employeeId] = kept as PayRunWorksheetDraftPayloadEntry;
+    }
+  }
+
+  const baseAdded = new Set(baseline?.additional_employee_ids || []);
+  const overlayAdded = (current.additional_employee_ids || []).filter((id) => !baseAdded.has(id));
+  return {
+    overlay: { employees: overlayEmployees, additional_employee_ids: overlayAdded },
+    overlapped,
+  };
+}
+
 export interface WorksheetDraftSetters {
   setHoursMap: Dispatch<SetStateAction<Record<string, HoursEntry>>>;
   setSalaryOverrideMap: Dispatch<SetStateAction<Record<string, number>>>;

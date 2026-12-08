@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { NamedLoanOption, PayPeriodPayrollFieldAssignment } from '@/types';
-import { applyWorksheetDraftPayload, buildWorksheetDraftPayload, stableWorksheetJson, worksheetDraftHasEdits, type WorksheetDraftInputs } from './worksheetDraft';
+import { applyWorksheetDraftPayload, buildWorksheetDraftPayload, extractUnsavedWorksheetDelta, stableWorksheetJson, worksheetDraftHasEdits, type WorksheetDraftInputs } from './worksheetDraft';
 
 const saved = { salaryOverrides: { '31': 900 }, tips: { '30': { amount: 10, pool: '' } }, tipsPaidOut: {}, loans: { '30': 20 } };
 const option = { employee_id: 30, loan_id: 4, mode: 'default', requested_amount: null, scheduled_amount: 25 } as unknown as NamedLoanOption;
@@ -94,5 +94,40 @@ describe('worksheet draft payload', () => {
       setNamedLoanDrafts: noop, setPayrollFieldDrafts: noop, setAdditionalEmployeeIds: noop, setTipsPaidOut: noop,
     });
     expect(hours['30']).toEqual({ regular: 6, overtime: 0, wage_rates: [ { ...editedRate, source_lines: [ line ] } ] });
+  });
+
+  it('extracts only genuinely unsaved local edits without overwriting newer remote draft fields', () => {
+    // Tab A had saved bonus 15; Tab B updated remote draft bonus to 40.
+    // Tab A did not locally edit bonus, so OCR reload must keep remote 40.
+    const unchangedLocal = extractUnsavedWorksheetDelta(
+      { employees: { '30': { bonus: 15 } }, additional_employee_ids: [] },
+      { employees: { '30': { bonus: 15, hours: { regular: 10, overtime: 0 } } }, additional_employee_ids: [] },
+      { employees: { '30': { bonus: 40 } }, additional_employee_ids: [] },
+      '30',
+    );
+    expect(unchangedLocal).toEqual({ overlay: { employees: {}, additional_employee_ids: [] }, overlapped: false });
+
+    // Local unsaved bonus 25 on employee 31 (unchanged remotely) is preserved,
+    // while OCR-applied employee 30's hours are omitted.
+    const unrelatedLocal = extractUnsavedWorksheetDelta(
+      { employees: { '30': { bonus: 15 } }, additional_employee_ids: [] },
+      { employees: { '30': { bonus: 15, hours: { regular: 10, overtime: 0 } }, '31': { bonus: 25 } }, additional_employee_ids: [ 31 ] },
+      { employees: { '30': { bonus: 40 } }, additional_employee_ids: [] },
+      '30',
+    );
+    expect(unrelatedLocal).toEqual({
+      overlay: { employees: { '31': { bonus: 25 } }, additional_employee_ids: [ 31 ] },
+      overlapped: false,
+    });
+
+    // Both Tab A (15 -> 25) and Tab B (15 -> 40) changed employee 30's bonus:
+    // flags overlapped=true and refuses to overwrite remote 40.
+    const overlapping = extractUnsavedWorksheetDelta(
+      { employees: { '30': { bonus: 15 } }, additional_employee_ids: [] },
+      { employees: { '30': { bonus: 25 } }, additional_employee_ids: [] },
+      { employees: { '30': { bonus: 40 } }, additional_employee_ids: [] },
+      '30',
+    );
+    expect(overlapping).toEqual({ overlay: { employees: {}, additional_employee_ids: [] }, overlapped: true });
   });
 });

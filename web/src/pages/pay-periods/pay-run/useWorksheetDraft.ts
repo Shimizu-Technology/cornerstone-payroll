@@ -254,6 +254,15 @@ export function useWorksheetDraft({ payPeriod, editable, calculating, payload, o
     setStatus('conflict');
   }, []);
 
+  const getLastSavedPayload = useCallback((): PayRunWorksheetDraftPayload => {
+    if (!lastSavedJsonRef.current) return EMPTY_PAYLOAD;
+    try {
+      return JSON.parse(lastSavedJsonRef.current) as PayRunWorksheetDraftPayload;
+    } catch {
+      return EMPTY_PAYLOAD;
+    }
+  }, []);
+
   const unsaved = enabled && lastSavedJsonRef.current !== null && (
     payloadJson !== lastSavedJsonRef.current || (inFlightJson !== null && inFlightJson !== payloadJson)
   );
@@ -272,6 +281,7 @@ export function useWorksheetDraft({ payPeriod, editable, calculating, payload, o
     discard,
     expectedVersions,
     reportConflict,
+    getLastSavedPayload,
   };
 }
 

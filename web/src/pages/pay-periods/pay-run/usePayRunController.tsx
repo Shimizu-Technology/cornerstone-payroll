@@ -28,7 +28,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { currentAppPath, payRunsPath, safeInternalReturnPath } from '@/lib/routes';
 import type { AddBackResult, ExpectedEntries, NewHireDocumentGap, PayPeriod, PayRunWorksheetDraftPayload, PayRunWorksheetDraftState, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
-import { applyWorksheetDraftPayload, buildWorksheetDraftPayload, worksheetDraftHasEdits } from './worksheetDraft';
+import { applyWorksheetDraftPayload, buildWorksheetDraftPayload, extractUnsavedWorksheetDelta, worksheetDraftHasEdits } from './worksheetDraft';
 import { isWorksheetDraftPending, useWorksheetDraft, worksheetDraftConflict } from './useWorksheetDraft';
 import { preservesWorksheetJobHours, type HoursEntry, type PayrollFieldDraftEntry, MAX_HOURS_PER_PERIOD, toNumber, payrollFieldAmountsEqual, effectiveLoanDeduction, unavailableSavedWageRateLabels, buildHoursMap, derivePayrollUiState, numericRecordsEqual, tipRecordsEqual, hoursRecordsEqual, type PayPeriodDetailProps, type CoverageAcknowledgement, type EmploymentGroup } from './payRunSupport';
 
@@ -210,9 +210,11 @@ export function usePayRunController({
     payload: worksheetDraftPayload,
     onServerState: applyWorksheetDraftState,
   });
-  const { markReloaded: markWorksheetReloaded } = worksheetDraft;
+  const { markReloaded: markWorksheetReloaded, reportConflict: reportWorksheetConflict } = worksheetDraft;
   const worksheetDraftUnsavedRef = useRef(worksheetDraft.unsaved);
   worksheetDraftUnsavedRef.current = worksheetDraft.unsaved;
+  const worksheetDraftPayloadRef = useRef(worksheetDraftPayload);
+  worksheetDraftPayloadRef.current = worksheetDraftPayload;
   const payPeriodRef = useRef(payPeriod);
   payPeriodRef.current = payPeriod;
   const applyWorksheetOverlay = useCallback((overlay: PayRunWorksheetDraftPayload | null | undefined) => {
@@ -300,7 +302,12 @@ export function usePayRunController({
     return allEmployees;
   }, []);
 
-  const loadPayPeriod = useCallback(async (periodId: number, silent = false, preserveInputs = false): Promise<'loaded' | 'superseded' | 'failed'> => {
+  const loadPayPeriod = useCallback(async (
+    periodId: number,
+    silent = false,
+    preserveInputs = false,
+    preserveLocalDelta?: { baseline: PayRunWorksheetDraftPayload; omitHoursForEmployeeId?: string },
+  ): Promise<'loaded' | 'superseded' | 'failed'> => {
     // A late input-preserving reload for a run the user has left must not
     // supersede the current run's load or touch any state.
     if (preserveInputs && periodId !== activePageScopeRef.current.payRunId) return 'superseded';
@@ -390,9 +397,29 @@ export function usePayRunController({
           setLoansMap(previous => reset(previous, added.loans));
         }
       } else {
+        const localDelta = preserveLocalDelta
+          ? extractUnsavedWorksheetDelta(
+            preserveLocalDelta.baseline,
+            worksheetDraftPayloadRef.current,
+            ppResponse.pay_period.worksheet_draft?.payload,
+            preserveLocalDelta.omitHoursForEmployeeId,
+          )
+          : null;
         setHoursMap(buildHoursMap(ppResponse.pay_period.payroll_items || [], empResponse));
         syncDerivedPayrollState(ppResponse.pay_period.payroll_items || []);
         restoreWorksheetDraft(ppResponse.pay_period);
+        if (localDelta) {
+          applyWorksheetOverlay(localDelta.overlay);
+          if (localDelta.overlapped) {
+            reportWorksheetConflict({
+              error: 'Another operator changed some of the same worksheet fields while your timecard applied. Reload saved values before editing again.',
+              current_lock_version: ppResponse.pay_period.worksheet_draft?.lock_version ?? null,
+              current_worksheet_revision: ppResponse.pay_period.worksheet_revision ?? 0,
+              updated_by_name: ppResponse.pay_period.worksheet_draft?.updated_by_name ?? null,
+              updated_at: ppResponse.pay_period.worksheet_draft?.updated_at ?? null,
+            });
+          }
+        }
         // Canonical reloads after import, commit, or saved check changes must
         // refresh receipts/history even when the finalized event is unchanged.
         if (loadedPeriodIdRef.current === periodId) invalidateAireSource();
@@ -411,7 +438,7 @@ export function usePayRunController({
         setLoading(false);
       }
     }
-  }, [invalidateAireSource, loadEligibleEmployees, restoreWorksheetDraft, setError, syncDerivedPayrollState, syncPayrollFieldInputs]);
+  }, [applyWorksheetOverlay, invalidateAireSource, loadEligibleEmployees, reportWorksheetConflict, restoreWorksheetDraft, setError, syncDerivedPayrollState, syncPayrollFieldInputs]);
 
   useEffect((): (() => void) => {
     // Reset cross-pay-period observer state so divergence indicators don't
@@ -1287,28 +1314,15 @@ export function usePayRunController({
     });
     // The apply bumped the worksheet revision and may have cleared draft
     // hours (payroll.firm_ops); reload so autosave and Calculate stay current,
-    // while keeping any unsaved unrelated local edits (e.g. bonus/tips/other rows).
+    // preserving only genuinely unsaved local edits (including edits typed
+    // while the reload is in flight) without overwriting newer remote drafts.
     if (payPeriod?.worksheet_draft_enabled) {
       const targetPeriodId = payPeriod.id;
       const updatedEmployeeKey = String(updated.employee_id);
-      const preservedEmployees = Object.fromEntries(
-        Object.entries(worksheetDraftPayload.employees).flatMap(([employeeId, fields]) => {
-          if (employeeId !== updatedEmployeeKey) return [[employeeId, fields] as const];
-          const remaining = { ...fields };
-          delete remaining.hours;
-          return Object.keys(remaining).length > 0 ? [[employeeId, remaining] as const] : [];
-        }),
-      );
-      const localOverlay: PayRunWorksheetDraftPayload = {
-        employees: preservedEmployees,
-        additional_employee_ids: worksheetDraftPayload.additional_employee_ids,
-      };
       void (async () => {
         await worksheetDraft.flush();
-        const status = await loadPayPeriod(targetPeriodId, true);
-        if (status === 'loaded' && activePageScopeRef.current.payRunId === targetPeriodId) {
-          applyWorksheetOverlay(localOverlay);
-        }
+        const baseline = worksheetDraft.getLastSavedPayload();
+        await loadPayPeriod(targetPeriodId, true, false, { baseline, omitHoursForEmployeeId: updatedEmployeeKey });
       })();
     }
   };
