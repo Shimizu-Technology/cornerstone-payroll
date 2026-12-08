@@ -779,6 +779,14 @@ Rails.application.routes.draw do
         post "timekeeping_assignments/work_categories/:id/archive", to: "timekeeping_assignments#archive_work_category"
         post "timekeeping_assignments/schedules", to: "timekeeping_assignments#create_schedule"
         post "timekeeping_assignments/schedules/:id/archive", to: "timekeeping_assignments#archive_schedule"
+        get "external_workforce_history", to: "external_workforce_history#index"
+        get "external_workforce_history/snapshots/:id", to: "external_workforce_history#show_snapshot"
+        post "external_workforce_history/snapshots/:id/verify", to: "external_workforce_history#verify_snapshot"
+        get "external_workforce_history/snapshots/:id/records", to: "external_workforce_history#records"
+        get "external_workforce_history/records/:id", to: "external_workforce_history#show_record"
+        get "external_workforce_history/identity_mappings", to: "external_workforce_history#identity_mappings"
+        post "external_workforce_history/identity_mappings/:id/disposition", to: "external_workforce_history#record_disposition"
+        post "external_workforce_history/identity_mappings/:id/login_link", to: "external_workforce_history#record_login_link"
         get "timekeeping_kiosks", to: "timekeeping_kiosks#index"
         post "timekeeping_kiosks", to: "timekeeping_kiosks#create"
         post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"
@@ -792,6 +800,12 @@ Rails.application.routes.draw do
         post "timekeeping_kiosks/workers/:employee_id/credential/unlock", to: "timekeeping_kiosks#unlock_worker_credential"
 
         get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
+        get "timekeeping_period_ownership_fence", to: "timekeeping_period_ownership_fences#show", format: false
+        get "timekeeping_period_ownership_fence/inventory", to: "timekeeping_period_ownership_fences#inventory", format: false
+        post "timekeeping_period_ownership_fence/begin_activation", to: "timekeeping_period_ownership_fences#begin_activation", format: false
+        post "timekeeping_period_ownership_fence/complete_activation", to: "timekeeping_period_ownership_fences#complete_activation", format: false
+        post "timekeeping_period_ownership_fence/begin_rollback", to: "timekeeping_period_ownership_fences#begin_rollback", format: false
+        post "timekeeping_period_ownership_fence/complete_rollback", to: "timekeeping_period_ownership_fences#complete_rollback", format: false
         get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"
         post "timekeeping_cutoff/changes", to: "timekeeping_cutoffs#change", format: false
         post "timekeeping_cutoff/acknowledge", to: "timekeeping_cutoffs#acknowledge", format: false

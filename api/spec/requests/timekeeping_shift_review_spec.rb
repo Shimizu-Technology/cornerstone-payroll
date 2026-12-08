@@ -5,6 +5,7 @@ require "rails_helper"
 RSpec.describe "Admin timekeeping shift review and corrections", type: :request do
   include EmployeeLinkHelpers
   include ActiveSupport::Testing::TimeHelpers
+  include PeriodOwnershipFenceHelpers
 
   let(:organization) { create(:organization) }
   let(:other_organization) { create(:organization) }
@@ -526,6 +527,46 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     get "/api/v1/admin/timekeeping_reviews", headers: staff_headers(manager_north)
     expect(response).to have_http_status(:forbidden)
     expect(response.parsed_body["code"]).to eq("reviewer_scope_required")
+  end
+
+  describe "under the dated period ownership fence (p3.16, #889)" do
+    def correct!(ctx, key:, clocked_in_at:, clocked_out_at:, token:)
+      travel_to Time.zone.parse("#{ctx[:shift_date]} 23:55:00 +10:00") do
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/corrections",
+          params: {
+            action_key: key, corrected_clocked_in_at: clocked_in_at, corrected_clocked_out_at: clocked_out_at,
+            corrected_paid_break_seconds: 0, corrected_unpaid_break_seconds: 0, reason: "Worker stayed after the phone battery died.",
+            expected_correction_revision: 0, expected_decision_number: 0, expected_revision_token: token
+          }.to_json,
+          headers: staff_headers(manager_north)
+      end
+    end
+
+    it "refuses a correction that would move a shift across native_effective_on, and allows one that stays on native dates" do
+      ctx = setup_groups_and_shifts!
+      token = fetch_shift_revision_token(ctx[:shift_a_id], manager_north)
+      shift_date = Date.iso8601(ctx[:shift_date])
+      force_fence!(company, org_admin, state: "native_active", effective_on: shift_date)
+
+      correct!(ctx, key: "fence-cross", clocked_in_at: "#{shift_date - 1}T23:00:00+10:00", clocked_out_at: "#{shift_date}T14:00:00+10:00", token: token)
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body).to include("code" => "period_ownership_fence_blocked", "state" => "native_active")
+      expect(TenantScope.with_company(company.id) { TimekeepingShiftCorrection.where(shift_id: ctx[:shift_a_id]).count }).to eq(0)
+
+      correct!(ctx, key: "fence-stay", clocked_in_at: "#{shift_date}T08:00:00+10:00", clocked_out_at: "#{shift_date}T14:00:00+10:00", token: token)
+      expect(response).to have_http_status(:created), response.body
+    end
+
+    it "refuses a correction of a shift on a date the external source still owns, in every state" do
+      ctx = setup_groups_and_shifts!
+      token = fetch_shift_revision_token(ctx[:shift_a_id], manager_north)
+      shift_date = Date.iso8601(ctx[:shift_date])
+      force_fence!(company, org_admin, state: "activating_native", effective_on: shift_date + 7)
+
+      correct!(ctx, key: "fence-legacy", clocked_in_at: "#{shift_date}T08:00:00+10:00", clocked_out_at: "#{shift_date}T14:00:00+10:00", token: token)
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body["code"]).to eq("period_ownership_fence_blocked")
+    end
   end
 
   it "returns 404 when timekeeping.phone_clock is switched off" do

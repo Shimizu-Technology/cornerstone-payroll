@@ -4,6 +4,7 @@ require "rails_helper"
 
 RSpec.describe "Api::V1::Admin::AirePayrollCalendars", type: :request do
   include ActiveSupport::Testing::TimeHelpers
+  include PeriodOwnershipFenceHelpers
 
   # These fixtures describe publication before the October 22 cutoff.
   # Model validations use Time.current as well as the presenter's explicit clock.
@@ -139,6 +140,36 @@ RSpec.describe "Api::V1::Admin::AirePayrollCalendars", type: :request do
     expect(AirePayrollCalendarPublication).to have_received(:dispatch_one!).with(publication.id)
     expect(publication.reload.next_delivery_attempt_at).to be_within(2.seconds).of(Time.current)
   end
+  it "refuses to re-queue a delivery for a period native timekeeping owns, with 409 instead of a false 200 (p3.16, #889)" do
+    calendar = create(:aire_payroll_calendar_period, company: company, time_tracking_source: source, pay_period: pay_period)
+    retry_at = 1.hour.from_now.change(usec: 0)
+    publication = create(:aire_payroll_calendar_publication, aire_payroll_calendar_period: calendar, delivery_status: "failed",
+      next_delivery_attempt_at: retry_at)
+    # October 1 onward is native-owned, so this pay period is a native period.
+    force_fence!(company, admin, state: "native_active", effective_on: Date.new(2026, 10, 1))
+
+    %w[aire_payroll_calendar time_tracking_calendar].each do |resource|
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/#{resource}/retry_delivery"
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "period_owned_by_native_timekeeping", "ownership" => "native", "pay_period_id" => pay_period.id)
+    end
+    expect(AirePayrollCalendarPublication).not_to have_received(:dispatch_one!)
+    expect(publication.reload.next_delivery_attempt_at).to eq(retry_at)
+  end
+
+  it "still re-queues a delivery for a legacy period once a fence exists" do
+    calendar = create(:aire_payroll_calendar_period, company: company, time_tracking_source: source, pay_period: pay_period)
+    publication = create(:aire_payroll_calendar_publication, aire_payroll_calendar_period: calendar, delivery_status: "failed",
+      next_delivery_attempt_at: 1.hour.from_now)
+    force_fence!(company, admin, state: "native_active", effective_on: Date.new(2026, 10, 16))
+
+    post "/api/v1/admin/pay_periods/#{pay_period.id}/aire_payroll_calendar/retry_delivery"
+
+    expect(response).to have_http_status(:ok)
+    expect(AirePayrollCalendarPublication).to have_received(:dispatch_one!).with(publication.id)
+  end
+
   it "lets payroll staff explicitly refresh shared source state and returns both aliases" do
     accountant = create(:user, company: company, organization: company.organization, role: "accountant")
     allow_any_instance_of(Api::V1::Admin::AirePayrollCalendarsController).to receive(:current_user).and_return(accountant)

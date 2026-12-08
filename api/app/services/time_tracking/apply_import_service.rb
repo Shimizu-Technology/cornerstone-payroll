@@ -31,6 +31,9 @@ module TimeTracking
     private
 
     def apply_locked!(acknowledgement_ids)
+      # A delayed external batch or finalizer cannot apply to a period native
+      # timekeeping owns (p3.16, #889). Legacy periods apply as before.
+      Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: @pay_period)
       raise ArgumentError, "Cannot apply to a non-editable pay period" unless @pay_period.can_edit?
       # Hold the source row through the enclosing payroll transaction so a
       # concurrent settings update cannot disable it midway through application.

@@ -22,6 +22,8 @@ module AirePayrollCalendar
         # before this lock; nothing can replace it while the lock is held.
         superseded = supersede_replaced!(publication.reload)
         next superseded if superseded
+        fenced = fence_refusal(publication)
+        next fenced if fenced
 
         response = @client_factory.call(period.time_tracking_source).publish_payroll_calendar_period(
           external_pay_period_id: period.external_pay_period_id,
@@ -50,6 +52,8 @@ module AirePayrollCalendar
         return { publication_id: publication.id, status: "skipped" } if publication.next_delivery_attempt_at&.>(@now)
         superseded = supersede_replaced!(publication)
         return superseded if superseded
+        fenced = fence_refusal(publication)
+        return fenced if fenced
 
         unless publication.aire_payroll_calendar_period.time_tracking_source.historical_reconciliation_complete?
           publication.update!(
@@ -69,6 +73,23 @@ module AirePayrollCalendar
         @attempt_claimed = true
         publication
       end
+    end
+
+    # A delayed delivery for a period native timekeeping now owns is stopped
+    # for good: AIRE must not receive a calendar or cutoff for it (p3.16, #889).
+    # Deliveries for legacy periods carry on.
+    def fence_refusal(publication)
+      pay_period = publication.aire_payroll_calendar_period.pay_period
+      refusal = Timekeeping::PeriodOwnershipFence.external_block(pay_period: pay_period)
+      return unless refusal
+
+      publication.update!(
+        delivery_status: "failed",
+        delivery_enqueued_until: nil,
+        next_delivery_attempt_at: nil,
+        last_error: "#{Timekeeping::PeriodOwnershipFence::NATIVE_OWNED_CODE}: #{refusal.fetch(:message)}".truncate(1_000)
+      )
+      { publication_id: publication.id, status: "fenced" }
     end
 
     # Stops delivering a version a newer one replaces (see superseded_by).

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_08_020100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2858,6 +2858,123 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_020100) do
     t.index ["updated_by_id"], name: "index_expenses_on_updated_by_id"
     t.check_constraint "currency::text ~ '^[A-Z]{3}$'::text", name: "check_expense_currency"
     t.check_constraint "total_amount > 0::numeric", name: "check_expense_total_positive"
+  end
+
+  create_table "external_workforce_identity_mappings", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_system", null: false
+    t.string "source_worker_id", null: false
+    t.bigint "snapshot_id", null: false
+    t.bigint "worker_record_id", null: false
+    t.string "worker_status", null: false
+    t.string "source_display_name"
+    t.string "source_email"
+    t.string "disposition", null: false
+    t.string "disposition_source", default: "system", null: false
+    t.bigint "proposed_employee_id"
+    t.string "proposal_basis"
+    t.bigint "candidate_employee_ids", default: [], null: false, array: true
+    t.bigint "employee_id"
+    t.bigint "decided_by_user_id"
+    t.datetime "decided_at"
+    t.text "decision_reason"
+    t.string "login_link_status", default: "unverified", null: false
+    t.bigint "login_link_verified_by_user_id"
+    t.datetime "login_link_verified_at"
+    t.text "login_link_note"
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "disposition"], name: "idx_ext_workforce_mappings_disposition"
+    t.index ["company_id", "source_system", "employee_id"], name: "idx_ext_workforce_mappings_employee", unique: true, where: "(((disposition)::text = 'matched'::text) AND (employee_id IS NOT NULL))"
+    t.index ["company_id", "source_system", "source_worker_id"], name: "idx_ext_workforce_mappings_worker", unique: true
+    t.index ["company_id", "worker_status"], name: "idx_ext_workforce_mappings_worker_status"
+    t.index ["decided_by_user_id"], name: "idx_ext_workforce_mappings_decided_by", where: "(decided_by_user_id IS NOT NULL)"
+    t.index ["login_link_verified_by_user_id"], name: "idx_ext_workforce_mappings_login_verifier", where: "(login_link_verified_by_user_id IS NOT NULL)"
+    t.index ["proposed_employee_id", "company_id"], name: "idx_ext_workforce_mappings_proposed", where: "(proposed_employee_id IS NOT NULL)"
+    t.index ["snapshot_id", "company_id", "source_system"], name: "idx_ext_workforce_mappings_snapshot"
+    t.index ["worker_record_id", "company_id"], name: "idx_ext_workforce_mappings_record"
+    t.check_constraint "(disposition::text = 'matched'::text) = (employee_id IS NOT NULL)", name: "ext_workforce_mappings_matched_check"
+    t.check_constraint "(disposition::text = 'proposed'::text) = (proposed_employee_id IS NOT NULL AND proposal_basis IS NOT NULL) OR disposition_source::text = 'operator'::text", name: "ext_workforce_mappings_proposed_check"
+    t.check_constraint "(login_link_status::text = 'unverified'::text) = (login_link_verified_by_user_id IS NULL AND login_link_verified_at IS NULL)", name: "ext_workforce_mappings_login_verifier_check"
+    t.check_constraint "disposition::text <> 'former_worker_archive_only'::text OR worker_status::text = 'former'::text", name: "ext_workforce_mappings_archive_only_check"
+    t.check_constraint "disposition::text = ANY (ARRAY['proposed'::character varying, 'matched'::character varying, 'ambiguous'::character varying, 'unmatched'::character varying, 'former_worker_archive_only'::character varying, 'deferred_for_resolution'::character varying]::text[])", name: "ext_workforce_mappings_disposition_check"
+    t.check_constraint "disposition_source::text <> 'operator'::text OR disposition::text <> 'proposed'::text AND decided_by_user_id IS NOT NULL AND decided_at IS NOT NULL AND length(btrim(COALESCE(decision_reason, ''::text))) >= 3", name: "ext_workforce_mappings_operator_check"
+    t.check_constraint "disposition_source::text <> 'system'::text OR (disposition::text = ANY (ARRAY['proposed'::character varying, 'ambiguous'::character varying, 'unmatched'::character varying]::text[])) AND employee_id IS NULL AND decided_by_user_id IS NULL AND decided_at IS NULL AND decision_reason IS NULL", name: "ext_workforce_mappings_system_check"
+    t.check_constraint "disposition_source::text = ANY (ARRAY['system'::character varying, 'operator'::character varying]::text[])", name: "ext_workforce_mappings_disposition_source_check"
+    t.check_constraint "login_link_status::text <> 'mismatch_flagged'::text OR length(btrim(COALESCE(login_link_note, ''::text))) >= 3", name: "ext_workforce_mappings_login_mismatch_check"
+    t.check_constraint "login_link_status::text <> 'not_applicable_former'::text OR worker_status::text = 'former'::text", name: "ext_workforce_mappings_login_former_check"
+    t.check_constraint "login_link_status::text <> 'verified'::text OR disposition::text = 'matched'::text AND worker_status::text = 'current'::text", name: "ext_workforce_mappings_login_verified_check"
+    t.check_constraint "login_link_status::text = ANY (ARRAY['unverified'::character varying, 'verified'::character varying, 'not_applicable_former'::character varying, 'mismatch_flagged'::character varying]::text[])", name: "ext_workforce_mappings_login_status_check"
+    t.check_constraint "proposal_basis IS NULL OR (proposal_basis::text = ANY (ARRAY['existing_time_tracking_mapping'::character varying, 'email_and_name'::character varying]::text[]))", name: "ext_workforce_mappings_proposal_basis_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_workforce_mappings_source_check"
+    t.check_constraint "source_worker_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_workforce_mappings_worker_id_check"
+    t.check_constraint "worker_status::text = ANY (ARRAY['current'::character varying, 'former'::character varying]::text[])", name: "ext_workforce_mappings_worker_status_check"
+  end
+
+  create_table "external_workforce_snapshot_records", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "snapshot_id", null: false
+    t.string "source_system", null: false
+    t.string "record_type", null: false
+    t.string "source_id", null: false
+    t.text "canonical_payload", null: false
+    t.string "payload_sha256", null: false
+    t.integer "payload_bytesize", null: false
+    t.integer "chunk_index", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "source_system", "record_type", "source_id"], name: "idx_ext_workforce_records_lookup"
+    t.index ["id", "company_id"], name: "idx_ext_workforce_records_identity", unique: true
+    t.index ["snapshot_id", "chunk_index"], name: "idx_ext_workforce_records_chunk"
+    t.index ["snapshot_id", "record_type", "source_id"], name: "idx_ext_workforce_records_source", unique: true
+    t.check_constraint "chunk_index >= 0", name: "ext_workforce_records_chunk_check"
+    t.check_constraint "jsonb_typeof(canonical_payload::jsonb) = 'object'::text", name: "ext_workforce_records_payload_json_check"
+    t.check_constraint "payload_bytesize = octet_length(canonical_payload)", name: "ext_workforce_records_bytesize_check"
+    t.check_constraint "payload_sha256::text = encode(sha256(convert_to(canonical_payload, 'UTF8'::name)), 'hex'::text)", name: "ext_workforce_records_payload_sha_check"
+    t.check_constraint "record_type::text ~ '^[a-z][a-z0-9_]{1,63}$'::text", name: "ext_workforce_records_type_check"
+    t.check_constraint "source_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_workforce_records_source_id_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_workforce_records_source_check"
+  end
+
+  create_table "external_workforce_snapshots", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_system", null: false
+    t.string "snapshot_key", null: false
+    t.integer "contract_version", null: false
+    t.string "bundle_sha256", null: false
+    t.text "manifest_canonical", null: false
+    t.string "manifest_sha256", null: false
+    t.integer "expected_record_count", null: false
+    t.string "status", default: "in_progress", null: false
+    t.integer "attempt_count", default: 1, null: false
+    t.bigint "started_by_user_id", null: false
+    t.datetime "last_attempt_at", null: false
+    t.datetime "completed_at"
+    t.datetime "failed_at"
+    t.string "failure_code"
+    t.text "failure_detail"
+    t.datetime "verified_at"
+    t.bigint "verified_by_user_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "created_at"], name: "idx_ext_workforce_snapshots_company_time"
+    t.index ["company_id", "source_system", "snapshot_key"], name: "idx_ext_workforce_snapshots_key", unique: true
+    t.index ["id", "company_id", "source_system"], name: "idx_ext_workforce_snapshots_identity", unique: true
+    t.index ["started_by_user_id"], name: "idx_ext_workforce_snapshots_started_by"
+    t.index ["verified_by_user_id"], name: "idx_ext_workforce_snapshots_verified_by", where: "(verified_by_user_id IS NOT NULL)"
+    t.check_constraint "(status::text <> ALL (ARRAY['completed'::character varying, 'verified'::character varying]::text[])) OR completed_at IS NOT NULL", name: "ext_workforce_snapshots_completed_check"
+    t.check_constraint "attempt_count >= 1", name: "ext_workforce_snapshots_attempt_check"
+    t.check_constraint "bundle_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "ext_workforce_snapshots_bundle_sha_check"
+    t.check_constraint "contract_version = 1", name: "ext_workforce_snapshots_contract_check"
+    t.check_constraint "expected_record_count >= 0", name: "ext_workforce_snapshots_expected_count_check"
+    t.check_constraint "failure_code IS NULL OR failure_code::text ~ '^[a-z][a-z0-9_]{1,63}$'::text", name: "ext_workforce_snapshots_failure_code_check"
+    t.check_constraint "jsonb_typeof(manifest_canonical::jsonb) = 'object'::text", name: "ext_workforce_snapshots_manifest_json_check"
+    t.check_constraint "manifest_sha256::text = encode(sha256(convert_to(manifest_canonical, 'UTF8'::name)), 'hex'::text)", name: "ext_workforce_snapshots_manifest_sha_check"
+    t.check_constraint "snapshot_key::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{2,119}$'::text", name: "ext_workforce_snapshots_key_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_workforce_snapshots_source_check"
+    t.check_constraint "status::text <> 'failed'::text OR failed_at IS NOT NULL AND failure_code IS NOT NULL", name: "ext_workforce_snapshots_failed_check"
+    t.check_constraint "status::text <> 'verified'::text OR verified_at IS NOT NULL AND verified_by_user_id IS NOT NULL", name: "ext_workforce_snapshots_verified_check"
+    t.check_constraint "status::text = ANY (ARRAY['in_progress'::character varying, 'completed'::character varying, 'failed'::character varying, 'verified'::character varying]::text[])", name: "ext_workforce_snapshots_status_check"
   end
 
   create_table "federal_deposit_schedule_determinations", force: :cascade do |t|
@@ -6933,6 +7050,70 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_020100) do
     t.check_constraint "worker_code::text ~ '^[A-Z0-9][A-Z0-9-]{1,23}$'::text", name: "tk_kiosk_creds_worker_code_check"
   end
 
+  create_table "timekeeping_period_ownership_fence_events", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "fence_id", null: false
+    t.bigint "actor_user_id", null: false
+    t.string "event_type", null: false
+    t.string "outcome", null: false
+    t.string "refusal_code"
+    t.string "from_state", null: false
+    t.string "to_state", null: false
+    t.integer "activation_generation", null: false
+    t.date "native_effective_on", null: false
+    t.string "request_id", null: false
+    t.string "proof_checksum"
+    t.jsonb "external_proof", default: {}, null: false
+    t.jsonb "native_inventory", default: {}, null: false
+    t.text "reason", null: false
+    t.datetime "created_at", null: false
+    t.index [ "actor_user_id" ], name: "idx_tk_pofe_actor"
+    t.index [ "company_id", "request_id" ], name: "idx_tk_pofe_request", unique: true
+    t.index [ "fence_id", "created_at" ], name: "idx_tk_pofe_fence_time"
+    t.check_constraint "(outcome::text = 'refused'::text) = (refusal_code IS NOT NULL)", name: "tk_pofe_refusal_check"
+    t.check_constraint "activation_generation >= 0", name: "tk_pofe_generation_check"
+    t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_pofe_reason_check"
+    t.check_constraint "event_type::text = ANY (ARRAY['activation_begun'::character varying, 'activation_completed'::character varying, 'activation_refused'::character varying, 'rollback_begun'::character varying, 'rollback_completed'::character varying, 'rollback_refused'::character varying, 'stale_generation_rejected'::character varying]::text[])", name: "tk_pofe_type_check"
+    t.check_constraint "from_state::text = ANY (ARRAY['legacy_only'::character varying, 'activating_native'::character varying, 'native_active'::character varying, 'rolling_back_to_legacy'::character varying]::text[])", name: "tk_pofe_from_check"
+    t.check_constraint "outcome::text = ANY (ARRAY['applied'::character varying, 'refused'::character varying]::text[])", name: "tk_pofe_outcome_check"
+    t.check_constraint "proof_checksum IS NULL OR proof_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "tk_pofe_checksum_check"
+    t.check_constraint "request_id::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text", name: "tk_pofe_request_check"
+    t.check_constraint "to_state::text = ANY (ARRAY['legacy_only'::character varying, 'activating_native'::character varying, 'native_active'::character varying, 'rolling_back_to_legacy'::character varying]::text[])", name: "tk_pofe_to_check"
+  end
+
+  create_table "timekeeping_period_ownership_fences", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.date "native_effective_on", null: false
+    t.string "state", default: "legacy_only", null: false
+    t.integer "activation_generation", default: 0, null: false
+    t.bigint "time_tracking_source_id"
+    t.string "external_source_key"
+    t.string "fence_nonce"
+    t.datetime "external_fenced_at"
+    t.string "external_fence_checksum"
+    t.datetime "external_in_flight_accounted_at"
+    t.datetime "native_fenced_at"
+    t.datetime "native_in_flight_accounted_at"
+    t.datetime "activated_at"
+    t.datetime "rolled_back_at"
+    t.bigint "updated_by_user_id", null: false
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id" ], name: "idx_tk_pof_company", unique: true
+    t.index [ "id", "company_id" ], name: "idx_tk_pof_tenant_key", unique: true
+    t.index [ "time_tracking_source_id", "company_id" ], name: "idx_tk_pof_source", where: "(time_tracking_source_id IS NOT NULL)"
+    t.index [ "updated_by_user_id" ], name: "idx_tk_pof_updated_by"
+    t.check_constraint "activation_generation >= 0", name: "tk_pof_generation_check"
+    t.check_constraint "external_fence_checksum IS NULL OR external_fence_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "tk_pof_checksum_check"
+    t.check_constraint "external_source_key IS NULL OR external_source_key::text ~ '^[a-z][a-z0-9_]{0,63}$'::text", name: "tk_pof_source_key_check"
+    t.check_constraint "external_source_key IS NULL OR time_tracking_source_id IS NOT NULL", name: "tk_pof_source_pair_check"
+    t.check_constraint "fence_nonce IS NULL OR fence_nonce::text ~ '^[0-9a-f]{32,64}$'::text", name: "tk_pof_nonce_check"
+    t.check_constraint "state::text <> 'native_active'::text OR external_fenced_at IS NOT NULL AND external_fence_checksum IS NOT NULL AND external_in_flight_accounted_at IS NOT NULL AND native_in_flight_accounted_at IS NOT NULL AND activated_at IS NOT NULL", name: "tk_pof_native_active_proof_check"
+    t.check_constraint "state::text = 'legacy_only'::text OR activation_generation >= 1", name: "tk_pof_generation_started_check"
+    t.check_constraint "state::text = ANY (ARRAY['legacy_only'::character varying, 'activating_native'::character varying, 'native_active'::character varying, 'rolling_back_to_legacy'::character varying]::text[])", name: "tk_pof_state_check"
+  end
+
   create_table "timekeeping_punches", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "clock_subject_id", null: false
@@ -8235,6 +8416,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_020100) do
   add_foreign_key "expenses", "organizations"
   add_foreign_key "expenses", "users", column: "created_by_id"
   add_foreign_key "expenses", "users", column: "updated_by_id"
+  add_foreign_key "external_workforce_identity_mappings", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_identity_mappings", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_workforce_mappings_employee", on_delete: :restrict
+  add_foreign_key "external_workforce_identity_mappings", "employees", column: ["proposed_employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_workforce_mappings_proposed_employee", on_delete: :restrict
+  add_foreign_key "external_workforce_identity_mappings", "external_workforce_snapshot_records", column: ["worker_record_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_workforce_mappings_record", on_delete: :restrict
+  add_foreign_key "external_workforce_identity_mappings", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_workforce_mappings_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_identity_mappings", "users", column: "decided_by_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_identity_mappings", "users", column: "login_link_verified_by_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_snapshot_records", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_snapshot_records", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_workforce_records_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_snapshots", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_snapshots", "users", column: "started_by_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_snapshots", "users", column: "verified_by_user_id", on_delete: :restrict
   add_foreign_key "federal_deposit_schedule_determinations", "companies", on_delete: :restrict
   add_foreign_key "federal_deposit_schedule_determinations", "users", column: "last_edited_by_id", on_delete: :nullify
   add_foreign_key "federal_deposit_schedule_determinations", "users", column: "reviewed_by_id", on_delete: :nullify
@@ -8821,6 +9014,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_020100) do
   add_foreign_key "timekeeping_kiosk_worker_credentials", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_kiosk_creds_subject", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "users", column: "configured_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_worker_credentials", "users", column: "disabled_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fence_events", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fence_events", "timekeeping_period_ownership_fences", column: [ "fence_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_pofe_fence", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fence_events", "users", column: "actor_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fences", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fences", "time_tracking_sources", column: [ "time_tracking_source_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_pof_source", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fences", "users", column: "updated_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_punches_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_punches", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id", "actor_user_id"], primary_key: ["id", "employee_id", "company_id", "user_id"], name: "fk_timekeeping_punches_employee_account_link", on_delete: :restrict

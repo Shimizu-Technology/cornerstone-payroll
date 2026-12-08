@@ -61,6 +61,12 @@ class StaffRolePolicy
     manage_organization_modules: %w[super_admin org_admin],
     # Organization-level Tax staff shared login feature gate (#866).
     manage_tax_staff_shared_login: %w[super_admin org_admin],
+    # External workforce history snapshots and worker identity decisions
+    # (p3.12): firm admins only, never managers, accountants or supervisors.
+    manage_external_workforce_history: %w[super_admin org_admin admin],
+    # Dated period ownership fence (p3.16): who may hand a company's pay
+    # periods between the external time source and native timekeeping.
+    manage_period_ownership_fence: %w[super_admin org_admin admin],
     manage_platform: %w[super_admin]
   }.freeze
 
@@ -99,10 +105,14 @@ class StaffRolePolicy
     manage_employee_app_switch: "Only organization admins can change the employee app switch",
     manage_organization_modules: "Only organization admins can manage organization module switches",
     manage_tax_staff_shared_login: "Only organization admins can change Tax staff shared login settings",
+    manage_external_workforce_history: "Firm admin access required for external workforce history",
+    manage_period_ownership_fence: "Firm admin access required to hand pay periods between timekeeping writers",
     manage_platform: "Super admin access required"
   }.freeze
 
   CONTROLLER_CAPABILITIES = {
+    "api/v1/admin/external_workforce_history" => :manage_external_workforce_history,
+    "api/v1/admin/timekeeping_period_ownership_fences" => :manage_period_ownership_fence,
     "api/v1/admin/overrides_report" => :manage_client_administration,
     "api/v1/admin/payroll_entry_resolutions" => :payroll_operations,
     "api/v1/admin/payroll_standing_changes" => :manage_client_configuration,

@@ -58,6 +58,9 @@ module AirePayrollCalendar
           unless @integration_authorized || StaffRolePolicy.allowed?(@actor, :manage_client_configuration, company: @pay_period.company)
             raise Error, "Client configuration access required"
           end
+          # A precreated draft, published calendar or delayed delivery cannot
+          # claim a period native timekeeping owns (p3.16, #889).
+          Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: @pay_period)
           validate_source!
           @source.connector.calendar_contract(@pay_period).validate!
 
