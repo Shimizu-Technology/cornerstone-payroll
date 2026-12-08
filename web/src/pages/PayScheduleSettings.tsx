@@ -1,5 +1,5 @@
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
-import { formatDate } from '@/lib/display-date';
+import { formatDate, parseDay } from '@/lib/display-date';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import {
   FIRST_PAYDAY_CHOICES,
@@ -14,7 +14,7 @@ import {
   validateNthWeekdayEffectiveOn,
 } from '@/lib/nthWeekdaySchedule';
 import { companyOperatingProfilePath } from '@/lib/routes';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useInRouterContext } from 'react-router';
 import { AlertTriangle, CalendarCheck, CalendarClock, CheckCircle2, History, Scale } from 'lucide-react';
 import { MAX_PAY_DATE_OFFSET_DAYS } from '@/components/payroll/PaydayTimingWarning';
@@ -29,13 +29,23 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { payScheduleSettingsApi, type CompanyPayScheduleSetting, type PaydayRuleKey, type PayScheduleSettingsResponse } from '@/services/api';
+import { payScheduleSettingsApi, type CompanyPayScheduleSetting, type OpenCalculatedHistoryRun, type PaydayRuleKey, type PayScheduleSettingsResponse } from '@/services/api';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
 
 const WEEKDAYS = SCHEDULE_WEEKDAYS;
+const HISTORY_REFETCH_DEBOUNCE_MS = 250;
+
+function isIsoDate(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && parseDay(value) !== null;
+}
+
+function defaultHistoryCutoff(data: PayScheduleSettingsResponse): string {
+  const settings = data.pay_schedule_settings;
+  return settings.pay_schedule.effective_on || settings.upcoming_pay_schedule?.effective_on || guamBusinessDate();
+}
 
 const HOLIDAY_RULE_OPTIONS: readonly { value: PaydayRuleKey; label: string; summary: string }[] = [
   {
@@ -165,14 +175,14 @@ function nextEffectiveDate(current: string) {
 }
 
 function buildForm(data: PayScheduleSettingsResponse): FormState {
-  const { pay_schedule: schedule, workweek, payday_rule: paydayRule } = data.pay_schedule_settings;
+  const { pay_schedule: schedule, upcoming_pay_schedule: upcoming, workweek, payday_rule: paydayRule } = data.pay_schedule_settings;
   const firstChoice = schedule.semimonthly_first_ordinal === 1 || schedule.semimonthly_first_ordinal === 2
     ? schedule.semimonthly_first_ordinal : 2;
   const secondChoice = isValidPaydayPair(firstChoice, schedule.semimonthly_second_ordinal)
     ? schedule.semimonthly_second_ordinal! : secondPaydayChoicesFor(firstChoice)[0].value;
   const weekday = isValidWeekday(schedule.semimonthly_weekday) ? schedule.semimonthly_weekday : 3;
   const daysAfter = schedule.pay_date_offset_days ?? 0;
-  const baseEffective = nextEffectiveDate([schedule.effective_on, workweek.effective_on].filter(Boolean).sort().at(-1) || '');
+  const baseEffective = nextEffectiveDate([schedule.effective_on, upcoming?.effective_on, workweek.effective_on].filter(Boolean).sort().at(-1) || '');
   const effectiveOn = schedule.period_rule === 'semimonthly_nth_weekdays'
     ? (nextNthWeekdayPeriodStart({
         weekday,
@@ -221,6 +231,8 @@ export function PayScheduleSettings() {
       ? 'You can review this schedule. Ask an administrator for permission to change client configuration.'
       : companyReadOnlyMessage(activeCompany);
   const [response, setResponse] = useState<PayScheduleSettingsResponse | null>(null);
+  const [historyRuns, setHistoryRuns] = useState<OpenCalculatedHistoryRun[]>([]);
+  const fetchedHistoryCutoffRef = useRef<string | null>(null);
   const [form, setForm] = useState<FormState | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -239,6 +251,8 @@ export function PayScheduleSettings() {
       setConflictReloadSummary(null);
       setHolidayRuleTouched(false);
       const data = await payScheduleSettingsApi.get();
+      fetchedHistoryCutoffRef.current = defaultHistoryCutoff(data);
+      setHistoryRuns(data.pay_schedule_settings.open_calculated_history_runs ?? []);
       setResponse(data);
       setForm(buildForm(data));
     } catch (err) {
@@ -252,7 +266,8 @@ export function PayScheduleSettings() {
     if (reloadingConflict) return;
     try {
       setReloadingConflict(true);
-      const latest = await payScheduleSettingsApi.get();
+      const draftEffectiveOn = form?.effective_on && isIsoDate(form.effective_on) ? form.effective_on : undefined;
+      const latest = await payScheduleSettingsApi.get(draftEffectiveOn ? { effective_on: draftEffectiveOn } : undefined);
       const prev = response?.pay_schedule_settings;
       const next = latest.pay_schedule_settings;
       const changes: string[] = [];
@@ -266,9 +281,18 @@ export function PayScheduleSettings() {
       ) {
         changes.push(`Saved schedule is now effective ${formatDate(next.pay_schedule.effective_on)}.`);
       }
+      if (
+        prev
+        && next.upcoming_pay_schedule?.effective_on
+        && next.upcoming_pay_schedule.effective_on !== prev.upcoming_pay_schedule?.effective_on
+      ) {
+        changes.push(`Upcoming schedule is now effective ${formatDate(next.upcoming_pay_schedule.effective_on)}.`);
+      }
       if (prev && next.workweek.starts_on_weekday !== prev.workweek.starts_on_weekday) {
         changes.push(`Overtime workweek now starts on ${WEEKDAYS[next.workweek.starts_on_weekday]}.`);
       }
+      fetchedHistoryCutoffRef.current = draftEffectiveOn ?? defaultHistoryCutoff(latest);
+      setHistoryRuns(next.open_calculated_history_runs ?? []);
       setResponse(latest);
       setErrorConflict(false);
       setError(null);
@@ -282,9 +306,37 @@ export function PayScheduleSettings() {
     } finally {
       setReloadingConflict(false);
     }
-  }, [reloadingConflict, response, setError]);
+  }, [form?.effective_on, reloadingConflict, response, setError]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (!canConfigure || isReadOnlySummaryOnly || saving || !response) return;
+    const effectiveOn = form?.effective_on ?? '';
+    if (!isIsoDate(effectiveOn)) return;
+    if (fetchedHistoryCutoffRef.current === effectiveOn) return;
+
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void payScheduleSettingsApi
+        .get({ effective_on: effectiveOn }, { signal: controller.signal })
+        .then((data) => {
+          if (cancelled) return;
+          fetchedHistoryCutoffRef.current = effectiveOn;
+          setHistoryRuns(data.pay_schedule_settings.open_calculated_history_runs ?? []);
+        })
+        .catch(() => {
+          // Non-blocking preview refresh; keep the admin's draft and existing state intact.
+        });
+    }, HISTORY_REFETCH_DEBOUNCE_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [canConfigure, form?.effective_on, isReadOnlySummaryOnly, response, saving]);
 
   const current = response?.pay_schedule_settings;
   const aireConnected = current?.aire_connected === true;
@@ -302,15 +354,22 @@ export function PayScheduleSettings() {
   }[current?.pay_schedule.source || 'legacy_system_default']), [current?.pay_schedule.source]);
 
   const openHistoryBeforeEffective = useMemo(() => {
-    const runs = current?.open_calculated_history_runs ?? [];
-    if (runs.length === 0) return [];
-    if (isReadOnlySummaryOnly) return runs;
+    if (historyRuns.length === 0) return [];
+    if (isReadOnlySummaryOnly) return historyRuns;
     if (!form?.effective_on) return [];
-    return runs.filter((run) => run.start_date < form.effective_on);
-  }, [current?.open_calculated_history_runs, form?.effective_on, isReadOnlySummaryOnly]);
+    return historyRuns.filter((run) => run.start_date < form.effective_on);
+  }, [historyRuns, form?.effective_on, isReadOnlySummaryOnly]);
   const latestEffectiveOn = useMemo(
-    () => [current?.pay_schedule.effective_on, current?.workweek.effective_on].filter(Boolean).sort().at(-1) || null,
-    [current?.pay_schedule.effective_on, current?.workweek.effective_on],
+    () => [
+      current?.pay_schedule.effective_on,
+      current?.upcoming_pay_schedule?.effective_on,
+      current?.workweek.effective_on,
+    ].filter(Boolean).sort().at(-1) || null,
+    [
+      current?.pay_schedule.effective_on,
+      current?.upcoming_pay_schedule?.effective_on,
+      current?.workweek.effective_on,
+    ],
   );
   const savedWasNthWeekday = current?.pay_schedule.period_rule === 'semimonthly_nth_weekdays';
   const isNthWeekday = form?.period_rule === 'semimonthly_nth_weekdays';
@@ -390,6 +449,8 @@ export function PayScheduleSettings() {
           notes: form.notes.trim(),
         },
       });
+      fetchedHistoryCutoffRef.current = defaultHistoryCutoff(data);
+      setHistoryRuns(data.pay_schedule_settings.open_calculated_history_runs ?? []);
       setResponse(data);
       setForm(buildForm(data));
       setHolidayRuleTouched(false);
@@ -533,6 +594,8 @@ export function PayScheduleSettings() {
           notes: form.notes,
         },
       });
+      fetchedHistoryCutoffRef.current = defaultHistoryCutoff(data);
+      setHistoryRuns(data.pay_schedule_settings.open_calculated_history_runs ?? []);
       setResponse(data);
       setForm(buildForm(data));
       setHolidayRuleTouched(false);

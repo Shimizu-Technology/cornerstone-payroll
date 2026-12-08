@@ -176,17 +176,31 @@ export interface NthWeekdayEffectiveValidation {
 }
 
 /**
- * Validate that `effectiveOnIso` starts on the first day of an nth-weekday pay period,
- * matching CompanyPayScheduleChangeService#validate_nth_weekday_effective_on! verbatim.
+ * Validate that `effectiveOnIso` is after `latestEffectiveOn` (if set) and starts on the first day
+ * of an nth-weekday pay period, matching CompanyPayScheduleChangeService#validate_effective_date!
+ * followed by #validate_nth_weekday_effective_on! verbatim.
  */
 export function validateNthWeekdayEffectiveOn(
   config: NthWeekdayConfig,
   effectiveOnIso: string,
   latestEffectiveOn?: string | null,
 ): NthWeekdayEffectiveValidation {
-  if (!effectiveOnIso) {
+  if (!effectiveOnIso || !parseDay(effectiveOnIso)) {
     return { valid: true, message: null, suggestedDate: null, exampleDates: [] };
   }
+
+  const latestDay = latestEffectiveOn ? parseDay(latestEffectiveOn) : null;
+  if (latestEffectiveOn && latestDay && effectiveOnIso <= latestEffectiveOn) {
+    const nextDayIso = toIsoUtc(addDaysUtc(latestDay, 1));
+    const suggestedDate = nextNthWeekdayPeriodStart(config, nextDayIso);
+    return {
+      valid: false,
+      message: `Effective date must be after the current configuration's effective date (${latestEffectiveOn})`,
+      suggestedDate,
+      exampleDates: suggestedDate ? [suggestedDate] : [],
+    };
+  }
+
   const period = periodContainingDate(config, effectiveOnIso);
   if (!period || period.startDate === effectiveOnIso) {
     return { valid: true, message: null, suggestedDate: null, exampleDates: [] };

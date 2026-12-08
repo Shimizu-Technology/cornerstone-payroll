@@ -8,6 +8,7 @@ import { ClerkProvider } from '@clerk/react';
 // Pinned so a Clerk CDN update can't change the sign-in markup our styles target.
 import { ui as clerkUi } from '@clerk/ui';
 import { CapabilityRoute } from '@/components/routing/CapabilityRoute';
+import { PageLoader } from '@/components/routing/PageLoader';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { CompanyProvider, useCompany } from '@/contexts/CompanyContext';
 import { FinanceBookGate } from '@/contexts/FinanceBookContext';
@@ -364,16 +365,7 @@ export function PostHogSessionSync(): null {
   return null;
 }
 
-function PageLoader(): ReactElement {
-  return (
-    <div className="flex min-h-[320px] items-center justify-center px-6 py-12">
-      <div className="inline-flex items-center gap-3 rounded-full border border-neutral-200 bg-white/85 px-4 py-2 text-sm font-medium text-neutral-600 shadow-sm shadow-neutral-200/70">
-        <span className="h-4 w-4 animate-spin rounded-full border-2 border-primary-200 border-t-primary-600" aria-hidden="true" />
-        Loading workspace
-      </div>
-    </div>
-  );
-}
+export { PageLoader };
 
 function RouteErrorBoundary({ children }: { children: ReactNode }): ReactElement {
   return (
@@ -560,7 +552,7 @@ function AppRoutes() {
         <Route path="payroll-reminders" element={<CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><PayrollReminders /></CapabilityRoute>} />
         <Route path="time-tracking-sources" element={<AdminOnlyRoute><TimeTrackingSources /></AdminOnlyRoute>} />
         <Route path="standing-changes" element={<CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><StandingChangesSettings /></CapabilityRoute>} />
-        <Route path="pay-schedule-settings" element={<CapabilityRoute capability="payroll_operations"><PayScheduleSettings /></CapabilityRoute>} />
+        <Route path="pay-schedule-settings" element={<CapabilityRoute capability="payroll_operations" requireCompany><PayScheduleSettings /></CapabilityRoute>} />
         <Route path="settings/clients" element={<StaffOnlyRoute><Clients /></StaffOnlyRoute>} />
       </Route>
 

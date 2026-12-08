@@ -10,9 +10,12 @@ import type { CompanyListItem, PayScheduleSettingsResponse } from '@/services/ap
 import { PayScheduleSettings } from './PayScheduleSettings';
 
 const mocks = vi.hoisted(() => ({
+  authLoading: false,
+  companyLoading: false,
+  hasCompany: true,
   capabilities: ['payroll_operations'] as string[],
   clientCapabilities: [] as string[],
-  get: vi.fn<() => Promise<PayScheduleSettingsResponse>>(),
+  get: vi.fn<(params?: { effective_on?: string }) => Promise<PayScheduleSettingsResponse>>(),
   paydayCalendar: vi.fn((): Promise<unknown> => Promise.resolve({ payday_calendar: null, reason: 'No automatic pay schedule is set up.' })),
 }));
 
@@ -31,7 +34,7 @@ const activeCompany: CompanyListItem = {
 
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({
-    isLoading: false,
+    isLoading: mocks.authLoading,
     isSuperAdmin: false,
     user: { id: 4, role: 'accountant', company_capabilities: { '7': mocks.clientCapabilities } },
     hasCapability: (capability: string) => mocks.capabilities.includes(capability),
@@ -40,9 +43,9 @@ vi.mock('@/contexts/AuthContext', () => ({
 
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({
-    activeCompany: { ...activeCompany, client_capabilities: mocks.clientCapabilities },
-    activeCompanyId: 7,
-    loading: false,
+    activeCompany: mocks.hasCompany ? { ...activeCompany, client_capabilities: mocks.clientCapabilities } : null,
+    activeCompanyId: mocks.hasCompany ? 7 : null,
+    loading: mocks.companyLoading,
   }),
 }));
 
@@ -104,7 +107,7 @@ function renderPayScheduleRoute() {
         <Route path="/app" element={<p>Redirected to dashboard</p>} />
         <Route
           path="/pay-schedule-settings"
-          element={<CapabilityRoute capability="payroll_operations"><PayScheduleSettings /></CapabilityRoute>}
+          element={<CapabilityRoute capability="payroll_operations" requireCompany><PayScheduleSettings /></CapabilityRoute>}
         />
       </Routes>
     </MemoryRouter>,
@@ -113,6 +116,9 @@ function renderPayScheduleRoute() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.authLoading = false;
+  mocks.companyLoading = false;
+  mocks.hasCompany = true;
   mocks.capabilities = ['payroll_operations'];
   mocks.clientCapabilities = [];
   mocks.get.mockResolvedValue(nthWeekdayResponse);
@@ -121,12 +127,12 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('/pay-schedule-settings route access for accountants', () => {
-  it('gates /pay-schedule-settings on payroll_operations in App.tsx so accountants are not redirected', () => {
+  it('gates /pay-schedule-settings on payroll_operations with requireCompany in App.tsx so accountants are not redirected', () => {
     const appPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'App.tsx');
     const appSource = readFileSync(appPath, 'utf8');
     const routeLine = appSource.split('\n').find((line) => line.includes('<Route path="pay-schedule-settings"') && line.includes('CapabilityRoute'));
     expect(routeLine).toBeTruthy();
-    expect(routeLine).toContain('<CapabilityRoute capability="payroll_operations"><PayScheduleSettings /></CapabilityRoute>');
+    expect(routeLine).toContain('<CapabilityRoute capability="payroll_operations" requireCompany><PayScheduleSettings /></CapabilityRoute>');
     expect(routeLine).not.toContain('manage_client_configuration');
   });
 
@@ -141,6 +147,8 @@ describe('/pay-schedule-settings route access for accountants', () => {
     expect(screen.queryByRole('group', { name: 'Pay schedule and legal workweek configuration' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Confirm & save schedule' })).toBeNull();
     expect(screen.queryByLabelText('Effective date')).toBeNull();
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+    expect(mocks.get).toHaveBeenCalledWith();
   });
 
   it('redirects users without payroll_operations away from /pay-schedule-settings', () => {
@@ -148,6 +156,22 @@ describe('/pay-schedule-settings route access for accountants', () => {
     renderPayScheduleRoute();
 
     expect(screen.getByText('Redirected to dashboard')).toBeTruthy();
+    expect(mocks.get).not.toHaveBeenCalled();
+  });
+
+  it('redirects away from /pay-schedule-settings without firing a GET when no company is selected', () => {
+    mocks.hasCompany = false;
+    renderPayScheduleRoute();
+
+    expect(screen.getByText('Redirected to dashboard')).toBeTruthy();
+    expect(mocks.get).not.toHaveBeenCalled();
+  });
+
+  it('renders App PageLoader ("Loading workspace") while auth or company context is loading', () => {
+    mocks.companyLoading = true;
+    renderPayScheduleRoute();
+
+    expect(screen.getByText('Loading workspace')).toBeTruthy();
     expect(mocks.get).not.toHaveBeenCalled();
   });
 });

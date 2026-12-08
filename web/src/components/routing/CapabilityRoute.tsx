@@ -1,34 +1,29 @@
 import type { ReactNode } from 'react';
 import { Navigate } from 'react-router';
+import { PageLoader } from '@/components/routing/PageLoader';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useSelectedCompanyCapability, type ClientCapability } from '@/hooks/useSelectedCompanyCapability';
-
-function RouteLoader() {
-  return (
-    <div className="flex min-h-[260px] items-center justify-center">
-      <div className="text-center">
-        <div className="mx-auto h-8 w-8 animate-spin rounded-full border-2 border-primary-600 border-t-transparent" />
-        <p className="mt-3 text-sm text-neutral-500">Loading…</p>
-      </div>
-    </div>
-  );
-}
 
 export function CapabilityRoute({
   children,
   capability,
   clientCapability,
+  requireCompany = false,
 }: {
   children: ReactNode;
   capability: string;
   clientCapability?: ClientCapability;
+  requireCompany?: boolean;
 }) {
   const { hasCapability, isLoading } = useAuth();
   const hasClientCapability = useSelectedCompanyCapability(clientCapability ?? 'manage_client_configuration');
-  const { loading: companyLoading } = useCompany();
+  const { activeCompany, activeCompanyId, loading: companyLoading } = useCompany();
 
-  if (isLoading || (clientCapability && companyLoading)) return <RouteLoader />;
+  if (isLoading || ((clientCapability || requireCompany) && companyLoading)) return <PageLoader />;
+  if (requireCompany && (!activeCompany || activeCompanyId == null || activeCompany.id !== activeCompanyId)) {
+    return <Navigate to="/app" replace />;
+  }
   if (!(clientCapability ? hasClientCapability : hasCapability(capability))) {
     return <Navigate to="/app" replace />;
   }

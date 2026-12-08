@@ -118,4 +118,48 @@ describe('nthWeekdaySchedule', () => {
       exampleDates: ['2026-12-24'],
     });
   });
+
+  it('matches server validate_effective_date! first for dates on or before latestEffectiveOn', () => {
+    const config = { weekday: 3, firstPayday: 2, secondPayday: 4, daysAfterPeriodEnd: 0 };
+
+    // Off-grid date before latest (11/20 when latest is 12/01)
+    expect(validateNthWeekdayEffectiveOn(config, '2026-11-20', '2026-12-01')).toEqual({
+      valid: false,
+      message: "Effective date must be after the current configuration's effective date (2026-12-01)",
+      suggestedDate: '2026-12-10',
+      exampleDates: ['2026-12-10'],
+    });
+
+    // On-grid period start before latest (11/26 when latest is 12/01)
+    expect(validateNthWeekdayEffectiveOn(config, '2026-11-26', '2026-12-01')).toEqual({
+      valid: false,
+      message: "Effective date must be after the current configuration's effective date (2026-12-01)",
+      suggestedDate: '2026-12-10',
+      exampleDates: ['2026-12-10'],
+    });
+
+    // Equal to latest (12/01 when latest is 12/01)
+    expect(validateNthWeekdayEffectiveOn(config, '2026-12-01', '2026-12-01')).toEqual({
+      valid: false,
+      message: "Effective date must be after the current configuration's effective date (2026-12-01)",
+      suggestedDate: '2026-12-10',
+      exampleDates: ['2026-12-10'],
+    });
+
+    // Equal to latest when latest + 1 day is itself a period start (12/09 -> suggests 12/10)
+    expect(validateNthWeekdayEffectiveOn(config, '2026-12-09', '2026-12-09')).toEqual({
+      valid: false,
+      message: "Effective date must be after the current configuration's effective date (2026-12-09)",
+      suggestedDate: '2026-12-10',
+      exampleDates: ['2026-12-10'],
+    });
+
+    // Post-409 case: latest moved to 12/10, kept draft on 12/10 -> suggests Thu Dec 24, 2026
+    expect(validateNthWeekdayEffectiveOn(config, '2026-12-10', '2026-12-10')).toEqual({
+      valid: false,
+      message: "Effective date must be after the current configuration's effective date (2026-12-10)",
+      suggestedDate: '2026-12-24',
+      exampleDates: ['2026-12-24'],
+    });
+  });
 });

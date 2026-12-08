@@ -5354,7 +5354,12 @@ export interface PayScheduleSettingsResponse {
 }
 
 export const payScheduleSettingsApi = {
-  get: () => api.get<PayScheduleSettingsResponse>('/admin/pay_schedule_settings'),
+  get: (params?: { effective_on?: string }, options?: { signal?: AbortSignal }) =>
+    api.get<PayScheduleSettingsResponse>(
+      '/admin/pay_schedule_settings',
+      params?.effective_on ? { effective_on: params.effective_on } : undefined,
+      options,
+    ),
   update: (data: {
     effective_on: string;
     workweek_only?: true;
