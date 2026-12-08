@@ -95,6 +95,7 @@ describe('WhatsNew page', () => {
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain("We couldn't load updates right now.");
+    expect(alert.textContent).not.toContain('Please try again in a moment.');
     expect(alert.textContent).toContain('Service temporarily unavailable');
     const retryBtn = alert.querySelector('button');
     expect(retryBtn?.textContent).toBe('Try again');
@@ -144,6 +145,69 @@ describe('WhatsNew page', () => {
     expect(bullets).toHaveLength(2);
     expect(bullets[0].textContent).toBe('Two-step sign-in required for everyone');
     expect(bullets[1].textContent).toBe('Firm run board, client dashboard and team access');
+  });
+
+  it('opens and scrolls to the matching Earlier changes details when hash-linked with #note-<summaryId>', async () => {
+    const scrolledIds: string[] = [];
+    const scrollIntoViewMock = vi.fn(function (this: Element) {
+      scrolledIds.push(this.id);
+    });
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    listMock.mockResolvedValue({
+      release_notes: [],
+      earlier_changes: [
+        {
+          id: 151,
+          title: 'November 2026',
+          what_changed: '• Earlier November improvement',
+          why: 'November roundup.',
+          where_label: null,
+          where_path: null,
+          who_it_affects: 'Firm staff',
+          audience: 'firm_staff',
+          category: 'summary',
+          released_on: '2026-11-30',
+          published_at: '2026-11-30T00:00:00Z',
+          major: false,
+          unread: false,
+          screenshots: [],
+        },
+        {
+          id: 152,
+          title: 'December 2026',
+          what_changed: '• Highlighted December improvement',
+          why: 'December roundup.',
+          where_label: null,
+          where_path: null,
+          who_it_affects: 'Firm staff',
+          audience: 'firm_staff',
+          category: 'summary',
+          released_on: '2026-12-08',
+          published_at: '2026-12-08T00:00:00Z',
+          major: false,
+          unread: false,
+          screenshots: [],
+        },
+      ],
+      pagination: { page: 1, per_page: 20, total_count: 0, total_pages: 1, has_more: true },
+      unread_count: 0,
+      snapshot_unread_note_ids: [],
+    });
+
+    render(<MemoryRouter initialEntries={['/app/whats-new#note-152']}><WhatsNew /></MemoryRouter>);
+
+    const otherDetails = await screen.findByTestId('earlier-change-151') as HTMLDetailsElement;
+    const targetDetails = screen.getByTestId('earlier-change-152') as HTMLDetailsElement;
+
+    expect(otherDetails.open).toBe(false);
+    expect(targetDetails.tagName).toBe('DETAILS');
+    expect(targetDetails.id).toBe('note-152');
+    expect(targetDetails.open).toBe(true);
+    expect(targetDetails.className).toContain('bg-primary-50/40');
+    await waitFor(() => expect(scrollIntoViewMock).toHaveBeenCalledTimes(1));
+    expect(scrolledIds).toEqual(['note-152']);
+    expect(listMock).toHaveBeenCalledTimes(1);
   });
 
   it('renders release notes with plain-language fields, Take me there button, Earlier changes, and marks read', async () => {

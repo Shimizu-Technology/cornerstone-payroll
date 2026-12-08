@@ -165,6 +165,7 @@ export interface EarlierChangeSummaryItemProps {
   note: ReleaseNoteItem;
   activeCompanyId: number | null;
   highlighted?: boolean;
+  previewOnly?: boolean;
   screenshotCompanyScope?: number | null;
 }
 
@@ -172,6 +173,7 @@ export function EarlierChangeSummaryItem({
   note,
   activeCompanyId,
   highlighted = false,
+  previewOnly = false,
   screenshotCompanyScope,
 }: EarlierChangeSummaryItemProps): ReactElement {
   const destinationPath = resolveReleaseNotePath(note.where_path, activeCompanyId);
@@ -181,10 +183,10 @@ export function EarlierChangeSummaryItem({
 
   return (
     <details
-      id={`note-${note.id}`}
-      data-testid={`earlier-change-${note.id}`}
-      open={highlighted || undefined}
-      className={`group scroll-mt-24 lg:scroll-mt-32 ${highlighted ? 'bg-primary-50/40' : ''}`}
+      id={previewOnly ? undefined : `note-${note.id}`}
+      data-testid={previewOnly ? 'earlier-change-preview' : `earlier-change-${note.id}`}
+      open={highlighted || previewOnly || undefined}
+      className={`group scroll-mt-24 lg:scroll-mt-32 ${highlighted && !previewOnly ? 'bg-primary-50/40' : ''}`}
     >
       <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-left font-display text-lg font-bold text-neutral-950 transition hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-300 sm:px-6 [&::-webkit-details-marker]:hidden">
         <span>{note.title || 'Earlier summary'}</span>
@@ -225,14 +227,21 @@ export function EarlierChangeSummaryItem({
             <p className="text-[15px] text-neutral-700">
               <span className="font-semibold text-neutral-900">Where:</span> {note.where_label}
             </p>
-            <Link
-              to={destinationPath}
-              aria-label={`Take me there: ${note.where_label}`}
-              className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary-700 px-5 py-2.5 text-[15px] font-semibold text-white transition hover:bg-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2"
-            >
-              Take me there
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </Link>
+            {previewOnly ? (
+              <span className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary-700 px-5 py-2.5 text-[15px] font-semibold text-white">
+                Take me there
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </span>
+            ) : (
+              <Link
+                to={destinationPath}
+                aria-label={`Take me there: ${note.where_label}`}
+                className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary-700 px-5 py-2.5 text-[15px] font-semibold text-white transition hover:bg-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2"
+              >
+                Take me there
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+            )}
           </div>
         )}
       </div>

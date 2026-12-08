@@ -128,7 +128,7 @@ describe('ReleaseNotesAdmin', () => {
     const user = userEvent.setup();
     vi.mocked(adminReleaseNotesApi.list).mockResolvedValue({
       release_notes: [
-        makeNote({ id: 1, title: 'Staff draft update', status: 'draft', audience: 'firm_staff' }),
+        makeNote({ id: 1, title: 'Staff draft update', status: 'draft', audience: 'firm_staff', external_key: '2026-12-staff-draft' }),
         makeNote({
           id: 2,
           title: 'Approved client update',
@@ -156,6 +156,7 @@ describe('ReleaseNotesAdmin', () => {
     );
 
     expect(await screen.findByText('Staff draft update')).toBeTruthy();
+    expect(within(screen.getByTestId('admin-release-note-1')).getByText(/Key: 2026-12-staff-draft/)).toBeTruthy();
     expect(screen.getByText('Approved client update')).toBeTruthy();
     expect(screen.getByText('Live staff update')).toBeTruthy();
 
@@ -1091,19 +1092,103 @@ describe('ReleaseNotesAdmin', () => {
     expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Draft Beta');
     await user.click(screen.getByRole('button', { name: 'Close editor' }));
 
-    // Two-step inline delete confirmation on draft card
+    // Two-step inline delete confirmation on draft card (focus, Escape, and group announcement)
     await user.click(within(cardA).getByRole('button', { name: 'Delete' }));
     expect(adminReleaseNotesApi.destroy).not.toHaveBeenCalled();
-    expect(within(cardA).getByText('Delete this draft permanently?')).toBeTruthy();
 
-    await user.click(within(cardA).getByRole('button', { name: 'Cancel' }));
+    const confirmGroup = within(cardA).getByRole('group', { name: 'Confirm deleting Draft Alpha' });
+    const confirmStatus = within(confirmGroup).getByRole('status');
+    expect(confirmStatus.textContent).toBe('Delete this draft permanently?');
+    expect(confirmStatus.getAttribute('aria-live')).toBe('polite');
+    const cancelBtn = within(confirmGroup).getByRole('button', { name: 'Cancel' });
+    expect(document.activeElement).toBe(cancelBtn);
+
+    await user.click(cancelBtn);
     expect(within(cardA).queryByText('Delete this draft permanently?')).toBeNull();
     expect(adminReleaseNotesApi.destroy).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(within(cardA).getByRole('button', { name: 'Delete' }));
+
+    // Escape cancels and returns focus to Delete
+    await user.click(within(cardA).getByRole('button', { name: 'Delete' }));
+    expect(document.activeElement).toBe(within(cardA).getByRole('button', { name: 'Cancel' }));
+    await user.keyboard('{Escape}');
+    expect(within(cardA).queryByText('Delete this draft permanently?')).toBeNull();
+    expect(document.activeElement).toBe(within(cardA).getByRole('button', { name: 'Delete' }));
 
     await user.click(within(cardA).getByRole('button', { name: 'Delete' }));
     await user.click(within(cardA).getByRole('button', { name: 'Confirm delete' }));
     await waitFor(() => expect(adminReleaseNotesApi.destroy).toHaveBeenCalledWith(911, 2));
     expect(screen.queryByTestId('admin-release-note-911')).toBeNull();
+  });
+
+  it('previews monthly summaries with EarlierChangeSummaryItem, skips scrolling on Create draft, and toggles filter scroll fade', async () => {
+    const user = userEvent.setup();
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    vi.mocked(adminReleaseNotesApi.list).mockResolvedValue({
+      release_notes: [],
+      gate_options: GATE_OPTIONS,
+      permissions: { can_approve: true },
+    });
+    vi.mocked(adminReleaseNotesApi.create).mockResolvedValue({
+      release_note: makeNote({
+        id: 950,
+        title: 'December 2026',
+        what_changed: '• Faster pay runs\n• Clearer reports',
+        why: 'Monthly roundup.',
+        where_label: 'Open Reports',
+        where_path: '/reports',
+        category: 'summary',
+      }),
+    });
+
+    render(
+      <MemoryRouter>
+        <ReleaseNotesAdmin />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('No release notes match the current filter.');
+
+    // Right-edge scroll fade appears when status filter overflows and hides once scrolled to end
+    const filterRow = screen.getByRole('group', { name: 'Filter by status' });
+    Object.defineProperty(filterRow, 'scrollWidth', { configurable: true, value: 420 });
+    Object.defineProperty(filterRow, 'clientWidth', { configurable: true, value: 340 });
+    Object.defineProperty(filterRow, 'scrollLeft', { configurable: true, writable: true, value: 0 });
+    fireEvent.scroll(filterRow);
+    expect(screen.getByTestId('status-filter-scroll-fade')).toBeTruthy();
+
+    Object.defineProperty(filterRow, 'scrollLeft', { configurable: true, writable: true, value: 80 });
+    fireEvent.scroll(filterRow);
+    expect(screen.queryByTestId('status-filter-scroll-fade')).toBeNull();
+
+    // Opening editor scrolls once
+    await user.click(screen.getByRole('button', { name: /New release note/i }));
+    expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+
+    await user.selectOptions(screen.getByLabelText('Category'), 'summary');
+    await user.type(screen.getByLabelText('Title'), 'December 2026');
+    await user.type(screen.getByLabelText('What changed'), '• Faster pay runs\n• Clearer reports');
+    await user.type(screen.getByLabelText('Why'), 'Monthly roundup.');
+    await user.type(screen.getByLabelText('Where label (optional)'), 'Open Reports');
+    await user.type(screen.getByLabelText('Where path (optional)'), '/reports');
+
+    expect(
+      screen.getByText("Renders with the exact same Earlier changes summary shown on the What's new page."),
+    ).toBeTruthy();
+    const summaryPreview = screen.getByTestId('earlier-change-preview') as HTMLDetailsElement;
+    expect(summaryPreview.tagName).toBe('DETAILS');
+    expect(summaryPreview.open).toBe(true);
+    expect(summaryPreview.getAttribute('id')).toBeNull();
+    expect(summaryPreview.querySelectorAll('ul > li')).toHaveLength(2);
+    expect(within(summaryPreview).getByText('Take me there')).toBeTruthy();
+    expect(within(summaryPreview).queryByRole('link', { name: /Take me there/i })).toBeNull();
+
+    // Saving "Create draft" transitions 'new' -> numeric id without scrolling again
+    await user.click(screen.getByRole('button', { name: 'Create draft' }));
+    await screen.findByText(/Draft saved\./i);
+    expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
   });
 
   it('shows screenshot picker states, new-draft placeholder, major banner preview, and Where path hint', async () => {

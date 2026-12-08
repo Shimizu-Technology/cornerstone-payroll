@@ -163,7 +163,7 @@ export function WhatsNew(): ReactElement {
           <Alert tone="error" className="space-y-3 p-5 text-[15px] leading-6">
             <div>
               <p className="font-semibold text-danger-950">
-                We couldn&apos;t load updates right now. Please try again in a moment.
+                We couldn&apos;t load updates right now.
               </p>
               {error && error !== 'Could not load updates right now.' && (
                 <p className="mt-1 text-danger-900">{error}</p>

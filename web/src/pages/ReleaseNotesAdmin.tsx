@@ -12,6 +12,7 @@ import {
 import { Header } from '@/components/layout/Header';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { ActionFeedback } from '@/components/ui/action-feedback';
 import {
   Dialog,
@@ -25,7 +26,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { MajorReleaseBannerContent } from '@/components/release-notes/MajorReleaseBanner';
-import { ReleaseNoteCard } from '@/components/release-notes/ReleaseNoteCard';
+import { EarlierChangeSummaryItem, ReleaseNoteCard } from '@/components/release-notes/ReleaseNoteCard';
 import { useCompany } from '@/contexts/CompanyContext';
 import { ApiError } from '@/services/api';
 import {
@@ -208,8 +209,14 @@ export function ReleaseNotesAdmin(): ReactElement {
   const [screenshotFile, setScreenshotFile] = useState<File | null>(null);
   const [screenshotPreviewUrl, setScreenshotPreviewUrl] = useState<string | null>(null);
   const [screenshotCaption, setScreenshotCaption] = useState('');
+  const [showStatusFilterFade, setShowStatusFilterFade] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const editorSectionRef = useRef<HTMLElement | null>(null);
+  const shouldScrollEditorRef = useRef(false);
+  const statusFilterRef = useRef<HTMLDivElement | null>(null);
+  const deleteButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const cancelDeleteButtonRef = useRef<HTMLButtonElement | null>(null);
+  const restoreDeleteFocusNoteIdRef = useRef<number | null>(null);
 
   const editorSessionRef = useRef(0);
   const editingNoteIdRef = useRef<number | 'new' | null>(null);
@@ -298,12 +305,44 @@ export function ReleaseNotesAdmin(): ReactElement {
   }, [screenshotFile]);
 
   useEffect(() => {
-    if (editingNoteId === null) return;
+    if (editingNoteId === null || !shouldScrollEditorRef.current) return;
+    shouldScrollEditorRef.current = false;
     const section = editorSectionRef.current;
     if (section && typeof section.scrollIntoView === 'function') {
       section.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }, [editingNoteId, editorSessionId]);
+
+  const cancelDeleteConfirmation = useCallback((noteId: number) => {
+    restoreDeleteFocusNoteIdRef.current = noteId;
+    setConfirmDeleteNoteId(null);
+  }, []);
+
+  useEffect(() => {
+    if (confirmDeleteNoteId !== null) {
+      restoreDeleteFocusNoteIdRef.current = null;
+      cancelDeleteButtonRef.current?.focus();
+      return;
+    }
+    if (restoreDeleteFocusNoteIdRef.current !== null) {
+      const noteIdToFocus = restoreDeleteFocusNoteIdRef.current;
+      restoreDeleteFocusNoteIdRef.current = null;
+      deleteButtonRefs.current.get(noteIdToFocus)?.focus();
+    }
+  }, [confirmDeleteNoteId]);
+
+  useEffect(() => {
+    if (confirmDeleteNoteId === null || pendingTransition !== null) return undefined;
+    const activeId = confirmDeleteNoteId;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        cancelDeleteConfirmation(activeId);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [confirmDeleteNoteId, pendingTransition, cancelDeleteConfirmation]);
 
   const editingNote = typeof editingNoteId === 'number' ? editorBaseNote : null;
   const isSavingCurrentSession = savingSessions.has(editorSessionId);
@@ -343,6 +382,31 @@ export function ReleaseNotesAdmin(): ReactElement {
     }
     return counts;
   }, [notes]);
+
+  const updateStatusFilterFade = useCallback(() => {
+    const el = statusFilterRef.current;
+    if (!el) {
+      setShowStatusFilterFade(false);
+      return;
+    }
+    setShowStatusFilterFade(el.scrollWidth - el.clientWidth - el.scrollLeft > 2);
+  }, []);
+
+  useEffect(() => {
+    updateStatusFilterFade();
+    const el = statusFilterRef.current;
+    if (!el) return undefined;
+    window.addEventListener('resize', updateStatusFilterFade);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(updateStatusFilterFade);
+      observer.observe(el);
+    }
+    return () => {
+      window.removeEventListener('resize', updateStatusFilterFade);
+      observer?.disconnect();
+    };
+  }, [statusCounts, updateStatusFilterFade]);
 
   const upsertNote = useCallback(
     (updated: AdminReleaseNoteItem, expectedOrg: OrgRequestContext) => {
@@ -419,10 +483,13 @@ export function ReleaseNotesAdmin(): ReactElement {
     if (fileInputRef.current) fileInputRef.current.value = '';
 
     if (transition.type === 'close') {
+      shouldScrollEditorRef.current = false;
       setEditingNoteId(null);
       setEditorBaseNote(null);
       return;
     }
+
+    shouldScrollEditorRef.current = true;
 
     if (transition.type === 'new') {
       const blank = emptyForm();
@@ -1481,12 +1548,14 @@ export function ReleaseNotesAdmin(): ReactElement {
 
             <div
               id="release-note-live-preview"
-              className="scroll-mt-24 space-y-4 lg:sticky lg:top-40 lg:self-start"
+              className="scroll-mt-24 space-y-4 lg:sticky lg:top-40 lg:max-h-[calc(100dvh-11rem)] lg:self-start lg:overflow-y-auto"
             >
               <div>
                 <h2 className="font-display text-xl font-bold text-neutral-950">Live preview</h2>
                 <p className="mt-1 text-[15px] text-neutral-700">
-                  Renders with the exact same card shown on the What&apos;s new page.
+                  {form.category === 'summary'
+                    ? "Renders with the exact same Earlier changes summary shown on the What's new page."
+                    : "Renders with the exact same card shown on the What's new page."}
                 </p>
               </div>
 
@@ -1503,40 +1572,62 @@ export function ReleaseNotesAdmin(): ReactElement {
                 </div>
               )}
 
-              <ReleaseNoteCard
-                note={previewNote}
-                activeCompanyId={activeCompanyId}
-                isSummary={form.category === 'summary'}
-                previewOnly
-                screenshotCompanyScope={null}
-              />
+              {form.category === 'summary' ? (
+                <Card className="overflow-hidden">
+                  <EarlierChangeSummaryItem
+                    note={previewNote}
+                    activeCompanyId={activeCompanyId}
+                    highlighted
+                    previewOnly
+                    screenshotCompanyScope={null}
+                  />
+                </Card>
+              ) : (
+                <ReleaseNoteCard
+                  note={previewNote}
+                  activeCompanyId={activeCompanyId}
+                  previewOnly
+                  screenshotCompanyScope={null}
+                />
+              )}
             </div>
           </section>
         )}
 
         <section aria-label="Release notes list" className="space-y-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-            <div
-              role="group"
-              aria-label="Filter by status"
-              data-scroll-row
-              className="flex w-fit max-w-full flex-nowrap overflow-x-auto rounded-xl border border-neutral-200 bg-neutral-100 p-1"
-            >
-              {(['all', 'draft', 'approved', 'published'] as StatusFilter[]).map((status) => (
-                <button
-                  key={status}
-                  type="button"
-                  aria-pressed={statusFilter === status}
-                  onClick={() => setStatusFilter(status)}
-                  className={`min-h-11 shrink-0 whitespace-nowrap rounded-lg px-3.5 py-2 text-[15px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 ${
-                    statusFilter === status
-                      ? 'bg-white text-neutral-950 shadow-xs'
-                      : 'text-neutral-700 hover:text-neutral-950'
-                  }`}
-                >
-                  {status === 'all' ? 'All' : STATUS_BADGE_STYLES[status].label} ({statusCounts[status]})
-                </button>
-              ))}
+            <div className="relative w-fit max-w-full rounded-xl border border-neutral-200 bg-neutral-100">
+              <div
+                ref={statusFilterRef}
+                role="group"
+                aria-label="Filter by status"
+                data-scroll-row
+                onScroll={updateStatusFilterFade}
+                className="flex flex-nowrap overflow-x-auto rounded-xl p-1"
+              >
+                {(['all', 'draft', 'approved', 'published'] as StatusFilter[]).map((status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    aria-pressed={statusFilter === status}
+                    onClick={() => setStatusFilter(status)}
+                    className={`min-h-11 shrink-0 whitespace-nowrap rounded-lg px-2.5 py-2 text-[15px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:px-3.5 ${
+                      statusFilter === status
+                        ? 'bg-white text-neutral-950 shadow-xs'
+                        : 'text-neutral-700 hover:text-neutral-950'
+                    }`}
+                  >
+                    {status === 'all' ? 'All' : STATUS_BADGE_STYLES[status].label} ({statusCounts[status]})
+                  </button>
+                ))}
+              </div>
+              {showStatusFilterFade && (
+                <div
+                  aria-hidden="true"
+                  data-testid="status-filter-scroll-fade"
+                  className="pointer-events-none absolute inset-y-1 right-1 w-10 rounded-r-lg bg-gradient-to-l from-neutral-100 via-neutral-100/85 to-transparent"
+                />
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -1619,6 +1710,9 @@ export function ReleaseNotesAdmin(): ReactElement {
                           Affects: {formatReleaseNoteWhoItAffects(note.resolved_who_it_affects)}
                           {note.screenshots.length > 0 && ` · ${note.screenshots.length} screenshot${note.screenshots.length === 1 ? '' : 's'}`}
                           {note.approved_by_name && ` · Approved by ${note.approved_by_name}`}
+                          {note.external_key && (
+                            <span className="text-neutral-500"> · Key: {note.external_key}</span>
+                          )}
                         </p>
 
                         {needsClientApproval && !blockedByUnsavedEdits && (
@@ -1699,6 +1793,13 @@ export function ReleaseNotesAdmin(): ReactElement {
 
                         {note.status === 'draft' && !isConfirmingDelete && (
                           <Button
+                            ref={(el) => {
+                              if (el) {
+                                deleteButtonRefs.current.set(note.id, el);
+                              } else {
+                                deleteButtonRefs.current.delete(note.id);
+                              }
+                            }}
                             type="button"
                             variant="outline"
                             disabled={isBusy || blockedByUnsavedEdits}
@@ -1715,19 +1816,20 @@ export function ReleaseNotesAdmin(): ReactElement {
 
                     {note.status === 'draft' && isConfirmingDelete && (
                       <div
-                        role="region"
+                        role="group"
                         aria-label={`Confirm deleting ${note.title}`}
                         className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger-200 bg-danger-50 px-4 py-3"
                       >
-                        <p className="text-[15px] font-medium text-danger-950">
+                        <p role="status" aria-live="polite" className="text-[15px] font-medium text-danger-950">
                           Delete this draft permanently?
                         </p>
                         <div className="flex flex-wrap items-center gap-2">
                           <Button
+                            ref={cancelDeleteButtonRef}
                             type="button"
                             variant="outline"
                             disabled={isBusy}
-                            onClick={() => setConfirmDeleteNoteId(null)}
+                            onClick={() => cancelDeleteConfirmation(note.id)}
                             className="min-h-11 bg-white px-4 text-[15px] sm:min-h-11"
                           >
                             Cancel
