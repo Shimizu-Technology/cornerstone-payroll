@@ -227,7 +227,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
       await mockApi(page, { links: (route) => json(route, { links: [{ id: 77, company_name: 'Pelican Row Bakery (demo)', subdomain_slug: 'pelican', status: 'active', former_access_until: null }] }) });
       await page.goto(`/?${tenant}`);
 
-      await expect(page.getByRole('heading', { level: 1, name: "The employee app isn't available right now" })).toBeVisible();
+      await expect(page.getByRole('heading', { level: 1, name: "This login isn't connected here" })).toBeVisible();
+      await expect(page.getByRole('main').getByRole('button', { name: 'Sign out' })).toBeVisible();
       await expect(page.getByText('Pelican Row Bakery')).toHaveCount(0);
     });
 

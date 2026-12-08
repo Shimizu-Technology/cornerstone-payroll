@@ -294,7 +294,17 @@ module Form941x
       historical = evidence_history(correction).any? do |entry|
         [ entry["previous_document_id"], entry["new_document_id"] ].include?(doc_id)
       end
-      return nil unless current || historical
+      attempt_proof = false
+      unless current || historical
+        attempt_record_ids = SubmissionAttempts.for(correction).map(&:id)
+        attempt_record_ids << correction.amendment_filing_record_id if correction.amendment_filing_record_id.present?
+        attempt_proof = attempt_record_ids.any? && PayrollFilingEvent.where(
+          company_id: correction.company_id,
+          payroll_filing_record_id: attempt_record_ids.uniq,
+          evidence_document_id: doc_id
+        ).exists?
+      end
+      return nil unless current || historical || attempt_proof
 
       ClientDocument.find_by(id: doc_id, company_id: correction.company_id)
     end
@@ -446,6 +456,7 @@ module Form941x
           raise ValidationError, "Link the accepted Form 941 original or attach the external original return before verifying Column 2."
         end
         raise ValidationError, LINKED_ORIGINAL_MESSAGE unless self.class.source_original_current?(fresh)
+        ensure_proof_usable!(fresh)
 
         baseline = BaselineResolver.new(fresh).call(include_own_entries: true)
         raise StaleBaseline, BASELINE_CHANGED_MESSAGE unless baseline.fingerprint == expected
@@ -480,6 +491,7 @@ module Form941x
       refusal = nil
       ready = with_locked_correction(correction, lock_version, revalidate) do |fresh|
         raise ValidationError, "Review this correction before marking it ready to file." unless fresh.status == "reviewed" && fresh.editable?
+        ensure_proof_usable!(fresh)
 
         sync_statute_and_cpa_review!(fresh, ensure_ready_inputs!(fresh))
         if fresh.manual_cpa_review_required?
@@ -660,7 +672,7 @@ module Form941x
           document.with_lock do
             raise ValidationError, "Archived files cannot be used as Form 941-X proof." if document.archived?
 
-            document.ensure_usable_for!(:download, staff_read: false)
+            document.ensure_linkable!
             document.retain_as_evidence!
           end
 
@@ -687,6 +699,7 @@ module Form941x
           fresh.inputs_fingerprint = fresh.compute_inputs_fingerprint
           reset_review!(fresh)
           fresh.save!
+          document.start_scan_after_link!
           audit_evidence_link!(fresh, field, previous_id, document.id)
           fresh
         end
@@ -698,6 +711,14 @@ module Form941x
     end
 
     private
+
+    # Proof still being scanned, or that failed its scan, cannot back a
+    # verified Column 2 or a correction marked ready to file.
+    def ensure_proof_usable!(correction)
+      [ correction.external_original_document, correction.statute_extension_document ].compact.each do |document|
+        document.ensure_usable_for!(:download, staff_read: false)
+      end
+    end
 
     def current_today
       @explicit_today || PayrollBusinessClock.today
@@ -1225,7 +1246,7 @@ module Form941x
     def create_uploaded_document!(correction, upload, title, field)
       file = upload.fetch(:file)
       label = field == "external_original" ? "Original Form 941" : "Statute extension proof"
-      ClientDocument.create!(
+      ClientDocument.create_for_link!(
         company: correction.company,
         uploaded_by: @actor,
         title: title.to_s.strip.presence&.first(255) || "#{correction.label} — #{label}",
@@ -1234,7 +1255,6 @@ module Form941x
         file_key: upload.fetch(:key),
         content_type: upload.fetch(:content_type),
         file_size: file.size,
-        scan_status: ClientDocumentScanner.adapter.initial_status,
         preview_status: ClientDocument.initial_preview_status_for(file),
         visible_to_client: false,
         shared_by_staff: true,

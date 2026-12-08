@@ -1,0 +1,132 @@
+# frozen_string_literal: true
+
+module Timekeeping
+  # The Roles & access guide (#874): what each person who touches a company's
+  # time can and cannot see or do, the company's self-review rule, and the
+  # viewer's own effective role. Plain data, so the staff and supervisor
+  # pages render the same wording the server enforces.
+  module RolesAccessGuide
+    # Self-review is never allowed today. ShiftReview refuses a reviewer's own
+    # shift by identity (EmployeeAccountLink), so no view switch changes it.
+    SELF_REVIEW_RULE = {
+      key: "another_reviewer_required",
+      label: "Another reviewer required",
+      description: "No one can approve, deny or correct their own shifts. A different authorized reviewer must act, " \
+        "and switching to the employee view does not change this."
+    }.freeze
+
+    ROLES = [
+      {
+        key: "employee",
+        name: "Employee",
+        scope: "Their own records at this company",
+        can: [
+          "Clock in and out on their phone or the site kiosk",
+          "Change their own time clock PIN in the employee app",
+          "See their own shifts, pay statements and tax forms in the employee app"
+        ],
+        cannot: [
+          "See anyone else's time, pay or personal details",
+          "Approve, deny or correct their own shifts"
+        ]
+      },
+      {
+        key: "time_supervisor",
+        name: "Time supervisor",
+        scope: "Assigned review groups at assigned companies",
+        can: [
+          "Review team shifts in their review groups: approve, deny, ask for a correction or correct the times",
+          "See hours and break details for those shifts",
+          "Download team hours (PDF and CSV, with no pay data) and see team shift activity for those review groups",
+          "Unlock a team member's time clock number, or give them a new time clock PIN",
+          "Open their own employee view with the same sign-in, if they also work here"
+        ],
+        cannot: [
+          "See coworkers' pay rates, wages, pay statements, Social Security numbers, bank or tax details",
+          "Open payroll registers or pay reports, or export pay data",
+          "See the company's payroll record activity history, or any download but their own",
+          "Approve, calculate, commit or void payroll",
+          "Change company settings, users, plans, module switches or tax filings",
+          "Hire, invite, issue kiosk access to, separate or rehire workers, or see a worker's separation preview",
+          "Rehearse or record a worker's final pay, delivery evidence or disputed wages, or see any final pay figure",
+          "Open any other company",
+          "Approve, deny or correct their own shifts (another authorized reviewer handles those)",
+          "See or reset anyone's time clock PIN outside their review groups, or reset their own here"
+        ]
+      },
+      {
+        key: "client_administrator",
+        name: "Client administrator",
+        scope: "Their own company in the client portal",
+        can: [
+          "Review the payroll the firm prepares, pay statements and employee records for their company",
+          "Send documents, messages and employee change requests to the firm"
+        ],
+        cannot: [
+          "Open other companies or the firm's workspace",
+          "Change the firm's plans, billing, module switches or tax filings",
+          "Review team shifts, unless the firm also gives them a separate time supervisor login"
+        ]
+      },
+      {
+        key: "firm_payroll_staff",
+        name: "Firm payroll staff",
+        scope: "Companies the firm assigns them",
+        can: [
+          "Run payroll and manage employee records for assigned companies",
+          "Review team shifts in review groups they are assigned to",
+          "Download hours exports and see timekeeping activity history for the whole company, including shifts with no review group"
+        ],
+        cannot: [
+          "Open companies they are not assigned to",
+          "Manage firm users, plans or organization switches",
+          "Approve, deny or correct their own shifts"
+        ]
+      },
+      {
+        key: "firm_administrator",
+        name: "Firm administrator",
+        scope: "Every company in the firm",
+        can: [
+          "Everything firm payroll staff can do, in every company",
+          "Invite time supervisors and assign reviewers to review groups",
+          "Manage firm users, plans and switches"
+        ],
+        cannot: [
+          "Approve, deny or correct their own shifts"
+        ]
+      }
+    ].freeze
+
+    module_function
+
+    def payload(company:, viewer:)
+      {
+        company: { id: company.id, name: company.name },
+        self_review: SELF_REVIEW_RULE,
+        roles: ROLES,
+        viewer: viewer_payload(company: company, viewer: viewer)
+      }
+    end
+
+    def viewer_role_key(viewer)
+      if viewer.time_supervisor? then "time_supervisor"
+      elsif viewer.organization_admin? then "firm_administrator"
+      elsif viewer.manager? || viewer.accountant? then "firm_payroll_staff"
+      elsif viewer.client? then "client_administrator"
+      else "employee"
+      end
+    end
+
+    def viewer_payload(company:, viewer:)
+      group_ids = Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: viewer)
+      {
+        role: viewer_role_key(viewer),
+        review_groups: TimekeepingReviewGroup.where(company_id: company.id, id: group_ids).ordered
+          .map { |group| { id: group.id, name: group.name } },
+        employee_view_available: EmployeeAccountLink.portal_enabled_for?(company) &&
+          EmployeeAccountLink.portal_eligible.exists?(company_id: company.id, user_id: viewer.id)
+      }
+    end
+  end
+end

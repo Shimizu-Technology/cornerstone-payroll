@@ -41,6 +41,7 @@ export interface AgencyNoticeW2cBatchSummary {
   sequence_number: number;
   target_agencies: string[];
   status: string;
+  status_label?: string;
   label: string;
 }
 

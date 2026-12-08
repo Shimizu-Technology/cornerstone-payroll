@@ -222,11 +222,14 @@ module PayrollReview
 
     # Organization (FOR KEY SHARE) before Company (FOR UPDATE), the order every
     # payroll change uses, so audit and notification inserts never invert it.
+    # A client decision re-reads the client portal entitlement under the
+    # company lock; staff-recorded approvals and overrides aren't gated.
     def with_decision_lock
       company = Company.find(pay_period.company_id)
       Company.transaction(requires_new: true) do
         Organization.where(id: company.organization_id).lock("FOR KEY SHARE").load
         company.lock!
+        PlatformEntitlements.require_module!(company, PlatformEntitlements::CLIENT_PORTAL_MODULE) if actor&.client?
         pay_period.with_lock { yield }
       end
     end

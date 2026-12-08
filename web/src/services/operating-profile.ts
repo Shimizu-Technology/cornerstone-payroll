@@ -58,17 +58,59 @@ export interface OperatingProfileResponse {
   hours_sources?: HoursSources;
   payroll_intake_source_types?: string[];
   employee_lifecycle_preflight?: LifecyclePreflight | null;
+  /** The firm-defaultable settings as payroll resolves them today, with the layer each comes from. */
+  layered_settings?: LayeredSettings;
+}
+
+export type ProvenanceKey = 'platform' | 'workbook' | 'adapter' | 'plan' | 'firm' | 'client' | 'legacy_pinned';
+
+export interface LayeredSetting {
+  key: string;
+  label: string;
+  /** The allowlisted option it belongs to; the overtime pair shares one. */
+  option_key: string;
+  owning_module: string;
+  pay_calc: boolean;
+  value: SettingValue;
+  /** Platform default, Workbook default, Adapter/Legacy settings, Plan default, Firm default, Client override or Pinned to client. */
+  provenance: string;
+  provenance_key: ProvenanceKey;
+  explicit_override: boolean;
+  inherits: boolean;
+  firm_default_value: SettingValue;
+  /** What it would resolve to without this company's override. */
+  inherited_value: SettingValue;
+}
+
+export interface LayeredSettings {
+  /** Kept at the values it had before firm defaults existed, until someone resets or adopts. */
+  legacy_pinned: boolean;
+  intake_format: string | null;
+  firm_default: { version: number; effective_on: string; options: Record<string, SettingValue> } | null;
+  settings: LayeredSetting[];
+}
+
+export interface OperatingProfileUpdate {
+  effective_on: string;
+  reason: string;
+  lock_version: number;
+  changes?: Settings;
+  /** Reset to inherited (the overtime pair resets together). */
+  reset_override_keys?: string[];
+  /** Every firm-defaultable setting follows the firm from now on. */
+  adopt_firm_defaults?: boolean;
 }
 
 export const operatingProfileApi = {
-  get: (companyId: number, signal?: AbortSignal) =>
-    api.get<OperatingProfileResponse>(`/admin/companies/${companyId}/operating_profile`, undefined, { companyId, signal }),
+  /** on (YYYY-MM-DD) resolves the profile and its layered settings as of that date instead of today. */
+  get: (companyId: number, signal?: AbortSignal, on?: string) =>
+    api.get<OperatingProfileResponse>(`/admin/companies/${companyId}/operating_profile`, on ? { on } : undefined, { companyId, signal }),
   updatePrimaryHoursSource: (companyId: number, input: {
     primary_hours_source: string;
     expected_primary_hours_source: string;
     reason: string;
   }) => api.patch<OperatingProfileResponse>(`/admin/companies/${companyId}/operating_profile`, input, { companyId }),
-  update: (companyId: number, input: { effective_on: string; changes: Settings; reason: string; lock_version: number }) =>
+  update: (companyId: number, input: OperatingProfileUpdate) =>
     api.patch<OperatingProfileResponse & { saved: OperatingProfileVersion }>(
       `/admin/companies/${companyId}/operating_profile`, input, { companyId },
     ),

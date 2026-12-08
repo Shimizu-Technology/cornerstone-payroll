@@ -640,7 +640,7 @@ module Timekeeping
       result = nil
       ActiveRecord::Base.transaction(requires_new: true) do
         ActiveRecord::Base.uncached do
-          locked_organization = Organization.lock("FOR SHARE").find_by(id: company.organization_id)
+          locked_organization = OrganizationLock.acquire(company.organization_id, mode: "FOR SHARE")
           raise AuthorizationError.new unless locked_organization&.active?
 
           locked_company = Company.lock("FOR UPDATE").find_by(id: company.id)
@@ -853,7 +853,7 @@ module Timekeeping
 
     def eligible_reviewers_for(company, exclude_user_id: nil)
       candidates = User.where(organization_id: company.organization_id, active: true)
-        .where(role: %w[super_admin org_admin admin manager accountant])
+        .where(role: %w[super_admin org_admin admin manager accountant time_supervisor])
         .order(Arel.sql("lower(name) ASC, id ASC"))
       candidates = candidates.where.not(id: exclude_user_id) if exclude_user_id.present?
       candidates = candidates.to_a

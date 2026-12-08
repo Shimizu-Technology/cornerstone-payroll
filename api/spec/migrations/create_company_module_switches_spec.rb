@@ -9,6 +9,7 @@ require Rails.root.join("db/migrate/20261130140000_create_policies_and_credentia
 require Rails.root.join("db/migrate/20261202120000_add_w4_digital_module_switch_key")
 require Rails.root.join("db/migrate/20261202140000_add_signed_form_uploads_module_switch_key")
 require Rails.root.join("db/migrate/20261202140100_create_employee_signed_form_uploads")
+require Rails.root.join("db/migrate/20261206220000_create_employee_signed_form_upload_scans")
 require Rails.root.join("db/migrate/20261202160000_add_corrects_election_to_employee_w4_elections")
 require Rails.root.join("db/migrate/20261202180000_add_w9_digital_module_switch_key")
 require Rails.root.join("db/migrate/20261202180100_create_digital_w9_tables")
@@ -24,8 +25,39 @@ require Rails.root.join("db/migrate/20261205211000_create_timekeeping_assignment
 require Rails.root.join("db/migrate/20261205212000_create_timekeeping_kiosk_tables")
 require Rails.root.join("db/migrate/20261205212100_extend_timekeeping_clock_for_kiosk")
 require Rails.root.join("db/migrate/20261205213000_create_timekeeping_shift_review_tables")
+require Rails.root.join("db/migrate/20261207040000_add_payroll_firm_ops_module_switch_key")
+require Rails.root.join("db/migrate/20261207040050_validate_payroll_firm_ops_module_switch_key")
+require Rails.root.join("db/migrate/20261207100000_create_timekeeping_kiosk_lock_events")
+require Rails.root.join("db/migrate/20261207110000_create_timekeeping_kiosk_settings")
+require Rails.root.join("db/migrate/20261207110100_add_pin_lookup_digest_to_kiosk_credentials")
+require Rails.root.join("db/migrate/20261207110200_index_kiosk_credentials_pin_lookup")
+require Rails.root.join("db/migrate/20261207120000_add_kiosk_to_timekeeping_breaks")
+require Rails.root.join("db/migrate/20261207120100_index_kiosk_breaks_device")
+require Rails.root.join("db/migrate/20261207120200_validate_kiosk_break_constraints")
+require Rails.root.join("db/migrate/20261207120300_allow_review_exceptions")
+require Rails.root.join("db/migrate/20261207120400_index_review_exceptions")
+require Rails.root.join("db/migrate/20261207120500_validate_review_exception_constraints")
+require Rails.root.join("db/migrate/20261207130000_allow_kiosk_session_extension")
+require Rails.root.join("db/migrate/20261207130100_add_renewal_reminders_to_kiosk_devices")
+require Rails.root.join("db/migrate/20261207140000_create_timekeeping_kiosk_action_intents")
+require Rails.root.join("db/migrate/20261207140100_index_kiosk_intent_references")
+require Rails.root.join("db/migrate/20261207140200_link_kiosk_intents_to_clock_actions")
+require Rails.root.join("db/migrate/20261207140300_create_timekeeping_kiosk_leaving_reports")
 
 RSpec.describe CreateCompanyModuleSwitches do
+  # The p1.08 kiosk migrations after the shift review tables, newest first:
+  # their keys reference the kiosk sessions, so they roll back before them.
+  def later_kiosk_migrations
+    [
+      CreateTimekeepingKioskLeavingReports.new, LinkKioskIntentsToClockActions.new,
+      KioskPlainIndexMigration.wrap(IndexKioskIntentReferences.new), CreateTimekeepingKioskActionIntents.new,
+      AddRenewalRemindersToKioskDevices.new, AllowKioskSessionExtension.new,
+      ValidateReviewExceptionConstraints.new, KioskPlainIndexMigration.wrap(IndexReviewExceptions.new),
+      AllowReviewExceptions.new, ValidateKioskBreakConstraints.new, KioskPlainIndexMigration.wrap(IndexKioskBreaksDevice.new),
+      AddKioskToTimekeepingBreaks.new
+    ]
+  end
+
   [ false, true ].each do |enforced|
     it "installs the switch policy with enforcement #{enforced} to match the notification ledger" do
       ApplicationRecord.with_connection do |connection|
@@ -35,6 +67,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         end
 
         signed_uploads = CreateEmployeeSignedFormUploads.new
+
+        signed_upload_scans = CreateEmployeeSignedFormUploadScans.new
         signed_uploads_key = AddSignedFormUploadsModuleSwitchKey.new
         w4_digital_key = AddW4DigitalModuleSwitchKey.new
         policies_and_credentials = CreatePoliciesAndCredentials.new
@@ -54,9 +88,22 @@ RSpec.describe CreateCompanyModuleSwitches do
         assignments_tables = CreateTimekeepingAssignmentsTables.new
         shift_review_tables = CreateTimekeepingShiftReviewTables.new
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        later_kiosk = later_kiosk_migrations
+        later_kiosk.each { |migration| migration.suppress_messages { migration.down } }
         shift_review_tables.suppress_messages { shift_review_tables.down }
         kiosk_tables = CreateTimekeepingKioskTables.new
         kiosk_clock_evidence = ExtendTimekeepingClockForKiosk.new
+        kiosk_lock_events = CreateTimekeepingKioskLockEvents.new
+        kiosk_settings = CreateTimekeepingKioskSettings.new
+        kiosk_pin_lookup = AddPinLookupDigestToKioskCredentials.new
+        kiosk_pin_lookup_index = KioskPlainIndexMigration.wrap(IndexKioskCredentialsPinLookup.new)
+        firm_ops_key = AddPayrollFirmOpsModuleSwitchKey.new
+        validate_firm_ops_key = ValidatePayrollFirmOpsModuleSwitchKey.new
+        kiosk_pin_lookup_index.suppress_messages { kiosk_pin_lookup_index.down }
+        kiosk_pin_lookup.suppress_messages { kiosk_pin_lookup.down }
+        kiosk_settings.suppress_messages { kiosk_settings.down }
+        kiosk_lock_events.suppress_messages { kiosk_lock_events.down }
+        firm_ops_key.suppress_messages { firm_ops_key.down }
         kiosk_clock_evidence.suppress_messages { kiosk_clock_evidence.down }
         kiosk_tables.suppress_messages { kiosk_tables.down }
         assignments_tables.suppress_messages { assignments_tables.down }
@@ -71,6 +118,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         w9_tables.suppress_messages { w9_tables.down }
         w9_digital_key.suppress_messages { w9_digital_key.down }
         corrects.suppress_messages { corrects.down }
+        signed_upload_scans.suppress_messages { signed_upload_scans.down }
         signed_uploads.suppress_messages { signed_uploads.down }
         signed_uploads_key.suppress_messages { signed_uploads_key.down }
         w4_digital_key.suppress_messages { w4_digital_key.down }
@@ -89,6 +137,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         w4_digital_key.suppress_messages { w4_digital_key.up }
         signed_uploads_key.suppress_messages { signed_uploads_key.up }
         signed_uploads.suppress_messages { signed_uploads.up }
+        signed_upload_scans.suppress_messages { signed_upload_scans.up }
         corrects.suppress_messages { corrects.up }
         w9_digital_key.suppress_messages { w9_digital_key.up }
         w9_tables.suppress_messages { w9_tables.up }
@@ -126,17 +175,28 @@ RSpec.describe CreateCompanyModuleSwitches do
         assignments_tables.suppress_messages { assignments_tables.up }
         kiosk_tables.suppress_messages { kiosk_tables.up }
         kiosk_clock_evidence.suppress_messages { kiosk_clock_evidence.up }
+        kiosk_lock_events.suppress_messages { kiosk_lock_events.up }
+        kiosk_settings.suppress_messages { kiosk_settings.up }
+        kiosk_pin_lookup.suppress_messages { kiosk_pin_lookup.up }
+        kiosk_pin_lookup_index.suppress_messages { kiosk_pin_lookup_index.up }
         shift_review_tables.suppress_messages { shift_review_tables.up }
+        firm_ops_key.suppress_messages { firm_ops_key.up }
+        validate_firm_ops_key.suppress_messages { validate_firm_ops_key.up }
+        later_kiosk.reverse_each { |migration| migration.suppress_messages { migration.up } }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
           .to include("policy" => true, "enabled" => enforced, "forced" => enforced)
       ensure
-        ActiveRecord::Base.connection_pool.connections.each(&:clear_cache!)
-        ApplicationRecord.connection.clear_cache!
+        DdlStatementCache.reset!
         ClientDocument.reset_column_information
         User.reset_column_information
         CompanyModuleSwitch.reset_column_information
+        TimekeepingKioskWorkerCredential.reset_column_information
+        TimekeepingKioskSession.reset_column_information
+        TimekeepingKioskDevice.reset_column_information
+        TimekeepingBreak.reset_column_information
+        TimekeepingShiftException.reset_column_information
       end
     end
   end
@@ -154,15 +214,20 @@ RSpec.describe CreateCompanyModuleSwitches do
       tables = CreateTimekeepingPhoneClockTables::TABLES
       child_tables = CreateTimekeepingBreaksAndRecoveryTables::NEW_TABLES
       migration = CreateTimekeepingPhoneClockTables.new
-      dependent_migrations = [
+      dependent_migrations = later_kiosk_migrations + [
         CreateTimekeepingShiftReviewTables.new,
+        KioskPlainIndexMigration.wrap(IndexKioskCredentialsPinLookup.new),
+        AddPinLookupDigestToKioskCredentials.new,
+        CreateTimekeepingKioskSettings.new,
+        CreateTimekeepingKioskLockEvents.new,
         ExtendTimekeepingClockForKiosk.new,
         CreateTimekeepingKioskTables.new,
         CreateTimekeepingAssignmentsTables.new,
         CreateTimekeepingBreaksAndRecoveryTables.new
       ]
       all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES +
-        CreateTimekeepingKioskTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES
+        CreateTimekeepingKioskTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES +
+        [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s ]
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")

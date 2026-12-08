@@ -733,6 +733,53 @@ RSpec.describe "W-2c EFW2C download, channel eligibility, and transactional fili
         headers: auth_headers(admin)
       expect(response).to have_http_status(:created), response.body
       expect(batch.reload.status).to eq("filed")
+
+      # W-2c detail exposes proof_document_id and allows downloading the filing proof via the W-2c evidence endpoint
+      get "/api/v1/admin/w2c_correction_batches/#{batch.id}", headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok), response.body
+      ssa_filing = response.parsed_body.dig("data", "filing_records", "ssa")
+      expect(ssa_filing["proof_document_id"]).to be_present
+      expect(ssa_filing["proof_filename"]).to eq("fresh-download.pdf")
+      expect(ClientDocument.find(ssa_filing["proof_document_id"]).title).to eq("Form W-2c / W-3c (SSA) Submitted evidence")
+
+      allow_any_instance_of(R2StorageService).to receive(:download).and_return("%PDF-1.4\nproof\n%%EOF")
+      get "/api/v1/admin/w2c_correction_batches/#{batch.id}/evidence/#{ssa_filing['proof_document_id']}/download", headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.body).to include("proof")
+
+      # Once SSA filing is submitted/accepted, efw2c_problems stays empty even if submitter config later changes
+      submitter.destroy!
+      get "/api/v1/admin/w2c_correction_batches/#{batch.id}", headers: auth_headers(admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("data", "readiness", "efw2c_problems")).to eq([])
+    end
+
+    it "titles Guam DRT W-2cGU amendment evidence documents as Form W-2cGU (Guam DRT)" do
+      drt_orig = w2c_original_record(company, agency: "drt", tax_year: 2026, status: "accepted")
+      batch = create_ready_batch(tax_year: 2026, agencies: %w[drt], channel: nil, drt_orig: drt_orig)
+
+      post "/api/v1/admin/payroll_filing_records/events",
+        params: {
+          filing_type: "w2_gu_w3_ss",
+          tax_year: 2026,
+          agency: "drt",
+          filing_kind: "amendment",
+          event_type: "submitted",
+          expected_head_id: drt_orig.id,
+          expected_effective_baseline_id: drt_orig.id,
+          correction_record_type: "W2cCorrectionBatch",
+          correction_record_id: batch.id,
+          reference_number: "DRT-W2CGU-TITLE-1",
+          preparer_name: "Payroll Admin",
+          occurred_at: "2026-03-10T12:00:00Z",
+          notes: "Filed W-2cGU with Guam DRT",
+          idempotency_key: SecureRandom.uuid,
+          file: uploaded_pdf("drt-w2cgu.pdf")
+        },
+        headers: auth_headers(admin)
+      expect(response).to have_http_status(:created), response.body
+      doc_id = response.parsed_body.dig("recorded_filing", "events", 0, "evidence_document", "id")
+      expect(ClientDocument.find(doc_id).title).to eq("Form W-2cGU (Guam DRT) Submitted evidence")
     end
 
     it "filters Form 8508 waiver reference and approved_on in request logs without hiding bare reference elsewhere" do

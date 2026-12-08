@@ -76,7 +76,7 @@ module Api
             image_hash = Digest::SHA256.hexdigest(File.read(segment.path))
             existing = Timecard.find_by(company_id: current_company_id, image_hash: image_hash)
             if existing
-              if existing.failed?
+              if existing.failed? && existing.upload_scan_usable?
                 existing.update!(ocr_status: :pending)
                 enqueue_ocr(existing.id)
               end
@@ -91,9 +91,10 @@ module Api
               pay_period_id: pay_period_id,
               image_url: image_reference,
               image_hash: image_hash,
+              scan_status: ClientDocumentScanner.adapter.initial_status,
               ocr_status: :pending
             )
-            enqueue_ocr(timecard.id)
+            enqueue_ocr(timecard.id) if timecard.upload_scan_usable?
             timecard
           end
 
@@ -144,9 +145,12 @@ module Api
             return render json: { error: "Timecard cannot be reprocessed right now" }, status: :unprocessable_entity
           end
 
+          @timecard.ensure_upload_usable!(:intake)
           @timecard.update!(ocr_status: :pending)
           enqueue_ocr(@timecard.id)
           render json: timecard_json(@timecard.reload)
+        rescue ClientDocumentScanner::Blocked => e
+          render json: { error: e.message }, status: :unprocessable_entity
         end
 
         # DELETE /api/v1/admin/timecards/:id
@@ -227,7 +231,7 @@ module Api
           rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotSaved => e
             Rails.logger.warn("apply_to_payroll validation failed for timecard #{timecard.id}: #{e.class}: #{e.message}")
             return render json: { error: e.message.presence || "Could not apply timecard to payroll" }, status: :unprocessable_entity
-          rescue HoursSources::Write::Conflict
+          rescue HoursSources::Write::Conflict, PayPeriod::OrganizationChanged
             raise
           rescue StandardError => e
             Rails.logger.error("apply_to_payroll failed for timecard #{timecard.id}: #{e.class}: #{e.message}")
@@ -379,6 +383,17 @@ module Api
           (entry[key] || entry[key.to_s]).to_f
         end
 
+        # Timecard images are served by direct storage link, so with scanner
+        # enforcement on, no link is issued until the original scan is clean.
+        def timecard_image_links(timecard)
+          return { image_url: nil, preprocessed_image_url: nil, image_withheld_until_scanned: true } unless timecard.upload_scan_usable?
+
+          {
+            image_url: TimecardOcr::StorageService.presigned_url(timecard.image_url),
+            preprocessed_image_url: TimecardOcr::StorageService.presigned_url(timecard.preprocessed_image_url)
+          }
+        end
+
         def timecard_json(timecard)
           {
             id: timecard.id,
@@ -388,8 +403,7 @@ module Api
             period_start: timecard.period_start,
             period_end: timecard.period_end,
             **(StagingOutboundPolicy.staging? ? { staging_artifact_blocked: true } : {}),
-            image_url: TimecardOcr::StorageService.presigned_url(timecard.image_url),
-            preprocessed_image_url: TimecardOcr::StorageService.presigned_url(timecard.preprocessed_image_url),
+            **timecard_image_links(timecard),
             ocr_status: timecard.ocr_status,
             overall_confidence: timecard.overall_confidence,
             ocr_error: timecard.raw_ocr_response.is_a?(Hash) ? timecard.raw_ocr_response["error"] : nil,

@@ -5,24 +5,17 @@ import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { Sidebar } from './Sidebar';
 import { CommandPalette } from './CommandPalette';
+import { resolveNavigationScope } from './navigation';
 import { FinanceWriteNotice } from '@/components/finance/FinanceWriteNotice';
 import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
 import { useActivityHeartbeat } from '@/hooks/useActivityHeartbeat';
+import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 
 import { supportToken } from '@/support/grant';
-
-const ORGANIZATION_WIDE_PATHS = [
-  '/app/notifications',
-  '/settings/activity',
-  '/settings/clients',
-  '/settings/organizations',
-  '/settings/tax-config',
-  '/settings/users',
-];
 
 const SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed';
 
@@ -35,8 +28,12 @@ function isEditableShortcutTarget(target: EventTarget | null) {
 export function Layout() {
   useActivityHeartbeat();
   const { activeCompany, activeCompanyId, activeOrganizationName, activeOrganizationId } = useCompany();
-  const { user, isAdmin, isClientViewer } = useAuth();
+  const { user, isAdmin, isClientViewer, hasCapability } = useAuth();
   const isClient = user?.role === 'client';
+  const w2cCorrectionsAvailable = useW2cCorrectionsAvailability(
+    activeCompanyId,
+    !isClient && hasCapability('payroll_operations'),
+  );
   const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
   const clientLogoFailed = Boolean(clientLogoUrl) && failedLogoUrl === clientLogoUrl;
@@ -44,9 +41,8 @@ export function Layout() {
   const clientBrandName = activeCompany?.brand_display_name || activeCompany?.name || 'Cornerstone Payroll';
   const location = useLocation();
   const financePage = location.pathname.startsWith('/tools/finance') || location.pathname.startsWith('/tools/invoices') || location.pathname.startsWith('/tools/expenses');
-  const pathname = location.pathname.replace(/\/$/, '').toLowerCase();
-  const organizationWide = ORGANIZATION_WIDE_PATHS.includes(pathname) ||
-    (pathname === '/settings/audit-logs' && isAdmin && !Number(new URLSearchParams(location.search).get('company_id')));
+  const routeScope = resolveNavigationScope(location.pathname, location.search, { isAdmin });
+  const showClientHeader = routeScope !== null ? routeScope === 'client' : !financePage;
   const practicePortal = activeCompany?.practice_portal === true;
   const readOnlyWorkspace = !practicePortal && !canWriteCompany(activeCompany);
   const outlet = useOutlet();
@@ -163,7 +159,7 @@ export function Layout() {
   return (
     <div
       data-testid="app-shell"
-      className={`flex bg-transparent text-neutral-950 ${supportToken ? 'min-h-0 flex-1' : 'h-dvh'}`}
+      className={`flex bg-transparent text-neutral-950 ${supportToken ? 'flex-1 lg:min-h-0' : 'app-shell-viewport'}`}
       style={{ '--sidebar-width': collapsed ? '4rem' : '18rem' } as CSSProperties}
     >
       <Sidebar
@@ -171,10 +167,11 @@ export function Layout() {
         collapsed={collapsed}
         onToggleCollapse={toggleCollapse}
         onOpenCommandPalette={(): void => openCommandPalette('all')}
+        w2cCorrectionsAvailable={w2cCorrectionsAvailable}
       />
 
-      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-        <div className="sticky top-0 z-20 flex items-center justify-between border-b border-neutral-200/80 bg-white/90 pb-3 pl-[calc(1rem+env(safe-area-inset-left))] pr-[calc(1rem+env(safe-area-inset-right))] pt-[calc(0.75rem+env(safe-area-inset-top))] backdrop-blur-sm lg:hidden">
+      <div className="relative flex min-w-0 flex-1 flex-col overflow-x-clip lg:overflow-hidden">
+        <div data-app-top-bar className={`sticky z-40 flex items-center justify-between border-b border-neutral-200/80 bg-white pb-3 pl-[calc(1rem+env(safe-area-inset-left))] pr-[calc(1rem+env(safe-area-inset-right))] lg:hidden ${supportToken ? 'top-(--support-bar-height,0px) pt-3' : 'top-0 pt-[calc(0.75rem+env(safe-area-inset-top))]'}`}>
           <button
             type="button"
             className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-neutral-300 bg-white p-2 text-neutral-700 shadow-sm transition hover:bg-neutral-50"
@@ -202,24 +199,30 @@ export function Layout() {
                   ? clientBrandName
                   : (isClient ? 'Cornerstone Payroll · Client Portal' : 'Cornerstone Payroll')}
               </p>
-              {!organizationWide && <div className="flex items-center justify-center gap-1.5">
-                <p className="truncate text-xs font-medium text-primary-700">
-                  {financePage
-                    ? activeOrganizationName || 'Finance workspace'
-                    : showClientBrand
+              {financePage ? (
+                <div className="flex items-center justify-center gap-1.5">
+                  <p className="truncate text-xs font-medium text-primary-700">
+                    {activeOrganizationName || 'Finance workspace'}
+                  </p>
+                </div>
+              ) : showClientHeader && (
+                <div className="flex items-center justify-center gap-1.5">
+                  <p className="truncate text-xs font-medium text-primary-700">
+                    {showClientBrand
                       ? 'Client portal'
                       : activeCompany?.name || 'Payroll workspace'}
-                </p>
-                {!financePage && activeCompany?.demo && <DemoBadge />}
-              </div>}
+                  </p>
+                  {activeCompany?.demo && <DemoBadge />}
+                </div>
+              )}
             </div>
           </div>
           <div className="h-11 w-11" />
         </div>
 
-        <main className="relative min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-neutral-50 pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:pl-0 lg:pr-0">
+        <main className="relative min-w-0 flex-1 overflow-x-clip bg-neutral-50 lg:overflow-x-hidden lg:overflow-y-auto pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:pl-0 lg:pr-0">
           {!financePage && activeCompany && (activeCompany.test_workspace ?? activeCompany.payroll_environment === 'migration_rehearsal') && (
-            <div className="sticky top-0 z-20 border-b border-amber-300 bg-amber-50 px-4 py-2.5 text-amber-950 sm:px-6">
+            <div className="sticky top-(--app-sticky-top) z-20 border-b border-amber-300 bg-amber-50 px-4 py-2.5 text-amber-950 sm:px-6">
               <div className="mx-auto flex max-w-screen-2xl items-start gap-2.5 text-sm">
                 <FlaskConical className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 <div>
@@ -255,7 +258,7 @@ export function Layout() {
           </div>
 
           <div
-            className={`pointer-events-none absolute inset-0 z-10 transition-opacity duration-300 ${
+            className={`pointer-events-none fixed inset-x-0 bottom-0 top-(--app-sticky-top) z-[35] transition-opacity lg:absolute lg:inset-0 lg:z-10 duration-300 ${
               isSwitchingCompany ? 'opacity-100' : 'opacity-0'
             }`}
             aria-hidden={!isSwitchingCompany}
@@ -278,6 +281,7 @@ export function Layout() {
         onOpenChange={setCommandPaletteOpen}
         mode={commandPaletteMode}
         onModeChange={setCommandPaletteMode}
+        w2cCorrectionsAvailable={w2cCorrectionsAvailable}
       />
 
       <Dialog open={mobileNavOpen} onOpenChange={setMobileNavOpen} placement="left" onAfterClose={() => {
@@ -286,7 +290,12 @@ export function Layout() {
         if (mode) openCommandPalette(mode);
       }}>
         <DialogContent variant="drawer" aria-label="Navigation">
-          <Sidebar className="w-full" onNavigate={() => setMobileNavOpen(false)} onOpenCommandPalette={() => openCommandPalette('all')} />
+          <Sidebar
+            className="w-full"
+            onNavigate={() => setMobileNavOpen(false)}
+            onOpenCommandPalette={() => openCommandPalette('all')}
+            w2cCorrectionsAvailable={w2cCorrectionsAvailable}
+          />
           <button type="button" className="absolute right-3 top-3 z-40 inline-flex h-11 w-11 items-center justify-center rounded-full border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-100"
             onClick={() => setMobileNavOpen(false)} aria-label="Close navigation">
             <X className="h-4 w-4" />

@@ -60,6 +60,8 @@ class StaffRolePolicy
     # Lift the Milestone 4 lock for one company's employee app (M4-9d), set
     # demo early access, and use the demo kill switch.
     manage_employee_app_switch: %w[super_admin org_admin],
+    # Organization-level operational module switches (#955) and delegated Tax shared login toggle.
+    manage_organization_modules: %w[super_admin org_admin],
     # Organization-level Tax staff shared login feature gate (#866).
     manage_tax_staff_shared_login: %w[super_admin org_admin],
     manage_platform: %w[super_admin]
@@ -99,6 +101,7 @@ class StaffRolePolicy
     reveal_hidden_employee_notes: "Only super admins and organization admins can view hidden staff notes",
     start_view_as: "Support view permission required",
     manage_employee_app_switch: "Only organization admins can change the employee app switch",
+    manage_organization_modules: "Only organization admins can manage organization module switches",
     manage_tax_staff_shared_login: "Only organization admins can change Tax staff shared login settings",
     manage_platform: "Super admin access required"
   }.freeze
@@ -120,10 +123,16 @@ class StaffRolePolicy
     "api/v1/admin/employee_readiness_overrides" => :override_employee_readiness,
     "api/v1/admin/organizations" => :manage_platform,
     "api/v1/admin/organizations/entitlements" => :manage_organization,
+    "api/v1/admin/organizations/module_switches" => :manage_organization_modules,
+    "api/v1/admin/organizations/config_defaults" => :manage_organization_modules,
     "api/v1/admin/companies/entitlements" => :manage_client_administration,
+    "api/v1/admin/organizations/checklist_defaults" => :manage_organization_modules,
+    "api/v1/admin/companies/checklist_items" => :manage_client_configuration,
+    "api/v1/admin/pay_periods/custom_checklist_items" => :payroll_operations,
     "api/v1/admin/platform/catalog" => :staff_workspace,
     "api/v1/admin/employee_app_switches" => :manage_employee_app_switch,
     "api/v1/admin/users" => :manage_organization,
+    "api/v1/admin/demo_access" => :manage_organization,
     "api/v1/admin/tax_staff_access_grants" => :manage_organization,
     "api/v1/admin/user_invitations" => :manage_organization,
     "api/v1/admin/company_assignments" => :manage_organization,
@@ -132,9 +141,14 @@ class StaffRolePolicy
     "api/v1/admin/employee_app_settings" => :manage_client_administration,
     "api/v1/admin/timekeeping_assignments" => :manage_client_administration,
     "api/v1/admin/timekeeping_kiosks" => :manage_client_administration,
+    "api/v1/admin/timekeeping_policy_settings" => :manage_client_administration,
+    "api/v1/admin/timekeeping_kiosk_pins" => :manage_client_administration,
     "api/v1/admin/timekeeping_reviews" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_roles_access" => :manage_client_configuration,
     "api/v1/admin/timekeeping_native_hours_previews" => :manage_client_configuration,
     "api/v1/admin/native_time_pay_applications" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_activity_history" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_workforce_exports" => :manage_client_configuration,
     "api/v1/admin/employee_tax_forms" => :manage_client_administration,
     "api/v1/admin/payroll_submission_periods" => :payroll_operations,
     "api/v1/admin/record_activities" => :view_record_activity,
@@ -169,10 +183,22 @@ class StaffRolePolicy
     "api/v1/admin/invoice_payments" => :manage_organization,
     "api/v1/admin/invoice_receivables" => :manage_organization,
     "api/v1/admin/invoice_recipients" => :manage_organization,
+    "api/v1/admin/invoice_recurrences" => :manage_organization,
+    "api/v1/admin/invoice_send_schedules" => :manage_organization,
+    "api/v1/admin/finance_books" => :manage_organization,
+    "api/v1/admin/finance_api_tokens" => :manage_organization,
+    "api/v1/admin/finance_overviews" => :manage_organization,
+    "api/v1/admin/expenses" => :manage_organization,
+    "api/v1/admin/expense_vendors" => :manage_organization,
+    "api/v1/admin/expense_payments" => :manage_organization,
     "api/v1/admin/client_profitability" => :view_client_profitability,
     "api/v1/admin/activity" => :view_system_activity,
     "api/v1/admin/client_operating_profiles" => :payroll_operations,
-    "api/v1/admin/employee_contact_hygiene" => :manage_client_configuration
+    "api/v1/admin/employee_contact_hygiene" => :manage_client_configuration,
+    # Worker lifecycle and final-pay rehearsal (p3.11): administrators only,
+    # never a time supervisor, and no pay figures outside the admin workspace.
+    "api/v1/admin/employee_separation_previews" => :manage_client_administration,
+    "api/v1/admin/employee_final_pay_rehearsals" => :manage_client_administration
   }.freeze
 
   ACTION_CAPABILITIES = {
@@ -180,6 +206,7 @@ class StaffRolePolicy
     "api/v1/admin/hr_offboarding_options#show" => :manage_client_configuration,
     "api/v1/admin/hr_offboarding_options#update" => :manage_client_configuration,
     "api/v1/admin/client_inbox#hr_tasks" => :payroll_operations,
+    "api/v1/admin/client_inbox#run_board" => :payroll_operations,
     "api/v1/admin/employee_hr_tasks#index" => :payroll_operations,
     "api/v1/admin/employee_hr_tasks#update" => :payroll_operations,
     "api/v1/admin/company_policies#index" => :payroll_operations,
@@ -200,6 +227,7 @@ class StaffRolePolicy
     "api/v1/admin/pay_periods#retry_stuck_job" => :break_glass,
     "api/v1/admin/pay_periods#complete_rollback_review" => :payroll_operations,
     "api/v1/admin/pay_periods#review_wage_warning" => :payroll_operations,
+    "api/v1/admin/pay_periods#supplemental_withholding_method" => :payroll_operations,
     "api/v1/admin/pay_periods#void" => :break_glass,
     "api/v1/admin/pay_periods#reopen_unpaid" => :break_glass,
     "api/v1/admin/pay_periods#correction_preflight" => :break_glass,
@@ -248,6 +276,7 @@ class StaffRolePolicy
     "api/v1/admin/pay_component_tax_rules#create" => :manage_organization,
     "api/v1/admin/pay_component_tax_rules#update" => :manage_organization,
     "api/v1/admin/pay_schedule_settings#update" => :manage_client_configuration,
+    "api/v1/admin/payroll_submission_periods#firm_deadlines" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_calendars#refresh" => :payroll_operations,
     "api/v1/admin/aire_payroll_calendars#publish" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_calendars#retry_delivery" => :manage_client_configuration,
@@ -391,6 +420,9 @@ class StaffRolePolicy
     "api/v1/admin/timekeeping_assignments#assign_reviewer" => :manage_organization,
     "api/v1/admin/timekeeping_assignments#revoke_reviewer" => :manage_organization,
     "api/v1/admin/timekeeping_exception_attestations#create" => :manage_client_configuration,
+    # The client's wording approval unlocks turning on the phone clock, so it
+    # needs the same access as turning a module on.
+    "api/v1/admin/timekeeping_policy_settings#wording_approval" => :manage_organization,
     "api/v1/admin/employees#review_intake_exception" => :manage_client_configuration,
     "api/v1/admin/employees#terminate" => :manage_client_configuration,
     "api/v1/admin/employees#deactivate" => :manage_employee_status,
@@ -426,7 +458,9 @@ class StaffRolePolicy
     "api/v1/admin/employee_contact_hygiene#mark_placeholder_email" => :manage_organization,
     "api/v1/admin/employee_contact_hygiene#unmark_placeholder_email" => :manage_organization,
     "api/v1/admin/client_operating_profiles#activate_lifecycle_mode" => :manage_organization,
-    "api/v1/admin/tax_staff_access_grants#update_settings" => :manage_tax_staff_shared_login,
+    "api/v1/admin/tax_staff_access_grants#update_settings" => :manage_organization_modules,
+    "api/v1/admin/organizations/entitlements#update" => :manage_platform,
+    "api/v1/admin/companies/entitlements#update" => :manage_platform,
     "api/v1/admin/activity#deploy_readiness" => :view_deploy_readiness
   }.freeze
 

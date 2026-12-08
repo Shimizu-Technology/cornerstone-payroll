@@ -29,7 +29,7 @@ module PlatformModuleCatalog
     },
     "company.certified_payroll" => {
       scope: :company, label: "Certified Payroll", kind: :addon, placeholder: true,
-      description: "Reserved for certified payroll. No switches use it yet."
+      description: "Reserved for certified payroll."
     },
     "company.website" => {
       scope: :company, label: "Website", kind: :addon,
@@ -76,14 +76,14 @@ module PlatformModuleCatalog
     "payroll.remittance_client_view" => { registry: :module_switch, owning_module: "company.portals_and_hr" },
     "payroll.filing_corrections_and_notices" => { registry: :module_switch, owning_module: "org.firm_ops" },
     "timekeeping.phone_clock" => { registry: :module_switch, owning_module: "company.timekeeping" },
-    "payroll.firm_ops" => { registry: :module_switch, owning_module: "org.firm_ops", forthcoming: true },
+    "payroll.firm_ops" => { registry: :module_switch, owning_module: "org.firm_ops" },
     "payroll.register_import" => {
       registry: :module_switch, owning_module: "company.register_import", also_entitled_by: %w[org.firm_ops], forthcoming: true
     },
     **EMPLOYEE_APP_SWITCH_KEYS.index_with { { registry: :employee_app_switch, owning_module: "company.portals_and_hr" } },
     "client_portal_enabled" => { registry: :operating_profile, owning_module: "company.portals_and_hr" },
-    "org.firm_ops.enabled" => { registry: :organization_module_switch, owning_module: "org.firm_ops", forthcoming: true },
-    "org.tax_staff_shared_login" => { registry: :organization_module_switch, owning_module: "org.tax_practice", forthcoming: true }
+    "org.firm_ops.enabled" => { registry: :organization_module_switch, owning_module: "org.firm_ops" },
+    "org.tax_staff_shared_login" => { registry: :organization_module_switch, owning_module: "org.tax_practice" }
   }.transform_values { |definition| { also_entitled_by: [], forthcoming: false }.merge(definition).freeze }.freeze
 
   REGISTRIES = %i[module_switch employee_app_switch operating_profile organization_module_switch].freeze

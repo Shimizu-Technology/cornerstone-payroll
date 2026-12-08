@@ -1,7 +1,11 @@
 # frozen_string_literal: true
 
 class PayrollReminderLog < ApplicationRecord
-  REMINDER_TYPES = %w[upcoming overdue create_payroll].freeze
+  # files_due and approval_due replace create_payroll and upcoming while
+  # payroll.firm_ops is on: one of each per company pay cycle, whether or not
+  # the cycle's pay period existed when it was sent.
+  CYCLE_REMINDER_TYPES = %w[files_due approval_due].freeze
+  REMINDER_TYPES = (%w[upcoming overdue create_payroll] + CYCLE_REMINDER_TYPES).freeze
 
   belongs_to :company
   belongs_to :pay_period, optional: true
@@ -10,4 +14,11 @@ class PayrollReminderLog < ApplicationRecord
   validates :sent_at, presence: true
   validates :pay_period_id, uniqueness: { scope: [ :company_id, :reminder_type ] }, if: -> { pay_period_id.present? }
   validates :expected_pay_date, uniqueness: { scope: [ :company_id, :reminder_type ] }, if: -> { pay_period_id.nil? && expected_pay_date.present? }
+  validates :cycle_start_date, :cycle_end_date, :scheduled_pay_date, presence: true, if: :cycle_reminder?
+  validates :expected_pay_date, absence: true, if: :cycle_reminder?
+  validates :cycle_start_date, uniqueness: { scope: [ :company_id, :reminder_type, :cycle_end_date ] }, if: :cycle_reminder?
+
+  def cycle_reminder?
+    CYCLE_REMINDER_TYPES.include?(reminder_type)
+  end
 end

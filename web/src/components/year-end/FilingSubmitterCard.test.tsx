@@ -32,3 +32,19 @@ it('treats a whitespace-only TCC as missing', async () => {
   render(<FilingSubmitterCard />);
   expect(await screen.findByText('Add the transmitter control code (TCC) from DRT to download the final 1099 e-file. Drafts work without it.')).toBeTruthy();
 });
+
+it('tells organization admins in a contained demo company to switch to a live client', async () => {
+  mocks.get.mockResolvedValue({
+    exists: false,
+    profile: {},
+    missing_fields: ['ein'],
+    can_edit: false,
+    contained_company: true,
+    can_manage_organization: true,
+  });
+  render(<FilingSubmitterCard />);
+  await screen.findByText(/Not set up yet/);
+  fireEvent.click(screen.getByRole('button', { name: 'View submitter profile' }));
+  expect(screen.getByText("Switch to a live client company to edit Cornerstone's organization-wide e-file details.")).toBeTruthy();
+  expect(screen.queryByText('An organization admin can edit this profile.')).toBeNull();
+});

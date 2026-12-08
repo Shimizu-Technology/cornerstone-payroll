@@ -65,10 +65,10 @@ export function ReprintCheckModal({ item, readOnly = false, onClose, onComplete 
   };
 
   return createPortal(
-    <div className={`fixed inset-0 ${ACTION_OVERLAY_LAYERS.legacyDialog} flex items-center justify-center bg-black/50 p-4`}>
-      <div className="w-full max-w-lg space-y-5 rounded-xl bg-white p-6 shadow-xl">
+    <div data-scroll-lock className={`fixed inset-0 ${ACTION_OVERLAY_LAYERS.legacyDialog} flex items-center justify-center bg-black/50 p-4`}>
+      <div role="dialog" aria-modal="true" aria-labelledby="reprint-check-title" className="w-full max-w-lg space-y-5 rounded-xl bg-white p-6 shadow-xl">
         <div>
-          <h2 className="text-lg font-semibold text-orange-800">Reissue Check #{item.check_number}</h2>
+          <h2 id="reprint-check-title" className="text-lg font-semibold text-orange-800">Reissue Check #{item.check_number}</h2>
           <p className="mt-1 text-sm text-gray-600">
             Employee: <span className="font-medium">{item.employee_name}</span> &mdash;{' '}
             Net pay:{' '}

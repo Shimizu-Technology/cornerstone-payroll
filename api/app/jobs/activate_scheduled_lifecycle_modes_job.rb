@@ -3,7 +3,9 @@
 # Activates scheduled future-dated Client-managed employee lifecycle profiles
 # once their effective_on date arrives (§4.1, §5.1). Runs across all companies
 # on Guam midnight and hourly as a backstop; live writes also attempt due
-# activations on demand under Company.lock.
+# activations on demand under Company.lock. A company whose enforced plan
+# lacks Portals & HR is skipped and logged, never retried as a failure; it
+# activates on the first run after its plan is assigned.
 class ActivateScheduledLifecycleModesJob < ApplicationJob
   self.rls_mode = :system
 
@@ -29,6 +31,9 @@ class ActivateScheduledLifecycleModesJob < ApplicationJob
         as_of: as_of,
         allow_retry_blocked: false
       )
+      nil
+    rescue PlatformEntitlements::ModuleNotEntitled => error
+      Rails.logger.info("Scheduled lifecycle mode activation skipped for company_id=#{company_id} (#{error.class::CODE}: #{error.module_key})")
       nil
     rescue StandardError => error
       Rails.logger.error("Scheduled lifecycle mode activation failed for company_id=#{company_id} (#{error.class})")

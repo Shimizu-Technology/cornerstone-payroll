@@ -48,6 +48,7 @@ class PayPeriodLifecycleService
         validate_variable_period_pay!
         validate_employee_readiness!
         validate_paycheck_input_freshness!(stage: :approve)
+        validate_supplemental_withholding!
         validate_w4_review_deadlines!
         validate_employee_document_readiness!
         validate_annual_fica_context!
@@ -122,6 +123,7 @@ class PayPeriodLifecycleService
         validate_variable_period_pay!
         validate_employee_readiness!
         validate_paycheck_input_freshness!(stage: :commit)
+        validate_supplemental_withholding!
         validate_w4_review_deadlines!
         validate_employee_document_readiness!
         validate_annual_fica_context!
@@ -169,6 +171,7 @@ class PayPeriodLifecycleService
         created_receipt = create_commit_receipt! if @open_module_switches&.key?(ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
         create_fit_tax_deposit_check!(committed_items) if pay_period.company.auto_create_fit_check?
         record_correction_commit! if pay_period.correction_run?
+        CloseoutChecklists::RunGenerator.generate!(pay_period: pay_period, company: @locked_company, actor: actor)
         recorded_acknowledgements = record_aire_processing_acknowledgements
         acknowledgement_ids[:batch].concat(recorded_acknowledgements[:batch])
         acknowledgement_ids[:entries].concat(recorded_acknowledgements[:entries])
@@ -293,7 +296,11 @@ class PayPeriodLifecycleService
   end
 
   def with_financial_pay_period_lock
-    ModuleSwitch.with_open_locks(pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
+    ModuleSwitch.with_open_locks(
+      pay_period.company,
+      ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
+      organization_lock: "FOR SHARE"
+    ) do |locked|
       @locked_company = locked.fetch(:company)
       @open_module_switches = locked.fetch(:activations)
       pay_period.lock!
@@ -404,6 +411,28 @@ class PayPeriodLifecycleService
 
     names = stale.map { |entry| entry.fetch(:name) }.uniq.join(", ")
     raise InvalidTransitionError, "#{PayrollReadinessPolicy::STALE_ERROR_PREFIX}: #{names}."
+  end
+
+  # Aggregate withholding and the $1M limit read other paychecks, so a change
+  # to one after calculation needs a recalculation; and a supplemental
+  # payment taxed on its own (it may withhold $0) needs a reviewed warning.
+  def validate_supplemental_withholding!
+    stale = SupplementalWithholding.stale_items(pay_period)
+    if stale.any?
+      names = stale.map { |item| item.employee.full_name }.uniq.join(", ")
+      raise InvalidTransitionError, "#{PayrollReadinessPolicy::STALE_ERROR_PREFIX}: #{names}. " \
+        "A regular paycheck or earlier supplemental pay this bonus withholding used has changed."
+    end
+    return unless SupplementalWithholding.applies_to_run?(pay_period)
+
+    logs = AuditLog.where(company_id: pay_period.company_id, record_type: "pay_periods", record_id: pay_period.id,
+      action: PayrollWageWarnings::REVIEW_ACTION).to_a
+    unreviewed = PayrollWageWarnings.new(pay_period).warnings(audit_logs: logs).select do |warning|
+      warning.fetch(:code) == PayrollWageWarnings::SUPPLEMENTAL_STANDALONE && warning[:review].nil?
+    end
+    return if unreviewed.empty?
+
+    raise InvalidTransitionError, "Review the bonus withholding warnings first: #{unreviewed.map { |warning| warning.fetch(:message) }.join(' ')}"
   end
 
   def materialize_scoped_payment_delivery_methods!

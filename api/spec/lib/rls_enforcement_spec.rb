@@ -58,6 +58,16 @@ RSpec.describe RlsEnforcement do
     )
   end
 
+  it "fails preflight when the companies organization move guard drifts" do
+    allow(described_class).to receive(:runtime_role_ready?).and_return(true)
+    expect(described_class.preflight_failures(connection)).to be_empty
+
+    connection.execute("ALTER FUNCTION #{RlsDatabase::COMPANY_MOVE_GUARD} SECURITY DEFINER")
+    expect(described_class.preflight_failures(connection)).to include(
+      "the companies organization move guard is not ready (see rls:status)"
+    )
+  end
+
   describe "policy definitions" do
     let(:parent_table) { RlsTables::RLS_PARENT_PROTECTED_TABLES.keys.first }
     let(:shared_table) { RlsTables::RLS_SHARED_READ_TABLES.first }

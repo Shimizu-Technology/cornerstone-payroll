@@ -80,10 +80,12 @@ module ClerkAuthenticatable
     end
 
     # Sessions created at or before users.deactivated_at + skew allowance stay
-    # refused for portal_employee and tax_only console identities (M4-2, Tax staff #866).
+    # refused for portal_employee, tax_only and time_supervisor identities
+    # (M4-2, Tax staff #866, #874), and for a demo's own client logins, whose
+    # sessions end when their address leaves the demo's list (DemoAccess).
     # TaxStaffAccess::Verifier independently enforces SharedIdentity::SessionFence
     # for all granted staff roles on Tax verification.
-    if (@current_user.portal_employee? || @current_user.tax_only?) &&
+    if (@current_user.portal_employee? || @current_user.tax_only? || @current_user.time_supervisor? || @current_user.demo_client?) &&
         SharedIdentity::SessionFence.fenced?(@current_user, @clerk_token_payload)
       @current_user = nil
       return render json: SharedIdentity::SessionFence::SIGN_IN_AGAIN, status: :unauthorized
