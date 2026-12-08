@@ -251,7 +251,12 @@ describe('employee phone clock UI', () => {
     const clockInButton = await screen.findByRole('button', { name: 'Clock in' });
     await userEvent.click(clockInButton);
 
-    expect(await screen.findByText(/We couldn't confirm whether your punch saved/)).toBeTruthy();
+    const lostBanner = await screen.findByText(/We don't know if your punch saved/);
+    expect(screen.queryByText(/couldn't confirm/)).toBeNull();
+    // UI-07: the banner mounts below the primary action, so Clock in never moves (audit SF-3).
+    expect(clockInButton.compareDocumentPosition(lostBanner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The landing shows the live Guam date and time next to the zone label (audit SF-5).
+    expect(screen.getByTestId('clock-live-time').textContent).toBe('Sat, Dec 5, 9:00 AM ChST');
     const retryButton = screen.getByRole('button', { name: 'Retry clock in' });
     await userEvent.click(retryButton);
 
@@ -315,7 +320,7 @@ describe('employee phone clock UI', () => {
     const home = render(<EmployeeApp />);
     await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
     expect(await screen.findByText('Saving your punch…')).toBeTruthy();
-    expect(screen.queryByText(/wasn't confirmed before this page reloaded/)).toBeNull();
+    expect(screen.queryByText(/saved before this page reloaded/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Retry clock in' })).toBeNull();
 
     // The clock has moved on at the server while Home still shows the old state.
@@ -418,7 +423,7 @@ describe('employee phone clock UI', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
 
     expect(await screen.findByText(/Your punch was not saved\./)).toBeTruthy();
-    expect(screen.queryByText(/We couldn't confirm whether your punch saved/)).toBeNull();
+    expect(screen.queryByText(/We don't know if your punch saved/)).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Retry clock in' }));
 
     await waitFor(() => expect(seenKeys).toHaveLength(2));
@@ -615,14 +620,14 @@ describe('employee phone clock UI', () => {
 
     const firstRender = render(<EmployeeApp />);
     await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
-    expect(await screen.findByText(/We couldn't confirm whether your punch saved/)).toBeTruthy();
+    expect(await screen.findByText(/We don't know if your punch saved/)).toBeTruthy();
     expect(sessionStorage.getItem('emp-clock-pending:15')).toContain(seenKeys[0]);
 
     // Simulate a full page refresh: unmount and remount while sessionStorage persists.
     firstRender.unmount();
     render(<EmployeeApp />);
 
-    expect(await screen.findByText(/Your previous clock-in wasn't confirmed before this page reloaded/)).toBeTruthy();
+    expect(await screen.findByText(/We don't know if your previous clock-in saved before this page reloaded/)).toBeTruthy();
     const retryButton = await screen.findByRole('button', { name: 'Retry clock in' });
     await userEvent.click(retryButton);
 
@@ -1464,7 +1469,9 @@ describe('employee phone clock UI', () => {
 
     const app = render(<EmployeeApp />);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: /Document waiver or split-shift exception/ }));
+    const waiverButton = await screen.findByRole('button', { name: /Document waiver or split-shift exception/ });
+    expect(waiverButton.className).toContain('min-h-[44px]'); // phone touch target (audit SF-4)
+    await user.click(waiverButton);
     await user.selectOptions(screen.getByLabelText(/Guam workday/), '2026-12-06');
     await user.click(screen.getByRole('checkbox', { name: /Worker explicitly agrees/ }));
     await user.type(screen.getByLabelText('Reason'), 'Mutual waiver');

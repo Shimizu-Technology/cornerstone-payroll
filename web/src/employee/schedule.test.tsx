@@ -82,6 +82,7 @@ function makeClockState(overrides: Partial<PhoneClockState> = {}): PhoneClockSta
     canClock: true,
     timezone: 'Pacific/Guam',
     serverNow: '2026-12-05T08:00:00+10:00',
+    observedAtMs: Date.now(),
     localDate: '2026-12-05',
     activeShift: null,
     recentShifts: [],
