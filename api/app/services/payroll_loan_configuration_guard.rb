@@ -29,9 +29,10 @@ class PayrollLoanConfigurationGuard
       raise ArgumentError, "The named deduction for #{missing_scheduled.map(&:name).join(', ')} is missing. Unapprove and recalculate this payroll; the separate direct amount is not recorded in that ledger."
     end
     shared_type_ids = loans.group_by(&:deduction_type_id).select { |type_id, group| type_id.present? && group.size > 1 }.keys
-    explicit = payroll_item.named_loan_payments.to_h
     missing = loans.reject do |loan|
-      next true if explicit.key?(loan.id.to_s) && explicit[loan.id.to_s].to_d.zero?
+      # An explicit $0 (worksheet or the active linked field's manual amount)
+      # skips the loan, as the calculator reads it.
+      next true if LoanSchedules.explicit_request(payroll_item, loan)&.zero?
 
       match_index = available.index { |deduction| deduction.employee_loan_id == loan.id }
       if match_index.nil? && loan.deduction_type_id.present? && !shared_type_ids.include?(loan.deduction_type_id)

@@ -461,8 +461,11 @@ class PayrollCalculator
 
   def record_payroll_field_employee_deductions
     payroll_item.payroll_field_entries_for_calculation.each do |entry|
-      next unless entry.active? && entry.kind == "deduction" && entry.amount.to_f.positive?
-      next if payroll_item.named_loan_payments.key?(entry.metadata.to_h["employee_loan_id"].to_s)
+      next unless entry.active? && entry.kind == "deduction"
+      unless entry.amount.to_f.positive? && !payroll_item.named_loan_payments.key?(entry.metadata.to_h["employee_loan_id"].to_s)
+        forget_unmirrored_field_identity!(entry)
+        next
+      end
       next unless entry.tax_treatment.in?(%w[pre_tax_deduction post_tax_deduction])
 
       category = entry.tax_treatment == "pre_tax_deduction" ? "pre_tax" : "post_tax"
@@ -479,6 +482,18 @@ class PayrollCalculator
       )
       PayrollComponentMirrors.record!(entry, deduction)
     end
+  end
+
+  # A field entry left unmirrored by this calculation (a named loan override
+  # withholds its loan instead, or its amount is zero) must not keep the mirror
+  # identity from an earlier pass: the deduction it names no longer exists, and
+  # mirror resolution would treat the paycheck as ambiguous history. Historical
+  # recalculations keep the saved identity, which they read to rebuild mirrors.
+  def forget_unmirrored_field_identity!(entry)
+    return if historical_calculation?
+    return unless entry.metadata.to_h.key?(PayrollComponentMirrors::IDENTITY_KEY)
+
+    entry.metadata = entry.metadata.except(PayrollComponentMirrors::IDENTITY_KEY)
   end
 
   def payroll_field_mirror_type(entry, category)
@@ -500,12 +515,10 @@ class PayrollCalculator
       reporting_group: entry.reporting_group, entry: entry)
   end
 
-  # only_scheduled: scheduled loans only (contractor paychecks, below).
-  def apply_named_loan_repayments!(only_scheduled: false)
-    NamedPayrollLoanInput.validate!(payroll_item, schedule_line_for: method(:schedule_line_for), only_scheduled: only_scheduled)
+  def apply_named_loan_repayments!
+    NamedPayrollLoanInput.validate!(payroll_item, schedule_line_for: method(:schedule_line_for))
     payroll_item.named_loan_payments.each do |id, requested|
-      loan = only_scheduled ? scheduled_loans.find { |candidate| candidate.id.to_s == id.to_s } : employee.employee_loans.find(id)
-      next unless loan
+      loan = employee.employee_loans.find(id)
       amount = if LoanSchedules.applies?(loan)
         loan.scheduled_payment_for(pay_date: pay_period.pay_date, requested_amount: requested, pay_period: pay_period,
           schedule_line: schedule_line_for(loan))
@@ -522,18 +535,6 @@ class PayrollCalculator
         amount: amount, category: "post_tax", label: loan.name,
         loan_schedule_snapshot: loan_schedule_snapshot(loan, default: false))
     end
-  end
-
-  # Contractor paychecks run only path 2 (§4.3). A worksheet amount for a
-  # scheduled loan suppresses its field's mirror
-  # (record_payroll_field_employee_deductions), so it posts as the loan's own
-  # row, as on a W-2 paycheck: one row at the validated amount; an explicit 0
-  # skips it, and without one the field posts the target. Every-payday loans
-  # keep today's contractor behavior.
-  def apply_scheduled_named_loan_repayments!
-    return if historical_calculation? || scheduled_loans.empty?
-
-    apply_named_loan_repayments!(only_scheduled: true)
   end
 
   # §5.3 step 3 (B1): on a run with "collect carried loan amounts", each

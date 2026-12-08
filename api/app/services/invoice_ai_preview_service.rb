@@ -306,7 +306,7 @@ class InvoiceAiPreviewService
 
   def resolve_recipient(raw)
     recipient_id = raw["invoice_recipient_id"].presence
-    recipient = InvoiceRecipient.find_by(id: recipient_id, organization_id: company.organization_id, active: true) if recipient_id
+    recipient = InvoiceRecipient.payroll_visible.find_by(id: recipient_id, organization_id: company.organization_id, active: true) if recipient_id
     recipient || detect_recipient_from_name(raw["invoice_recipient_name"])
   end
 
@@ -360,8 +360,9 @@ class InvoiceAiPreviewService
     end
   end
 
+  # Tax Practice recipients never reach the model or its answers (#976).
   def active_recipients
-    InvoiceRecipient.where(finance_book_id: session.finance_book_id, active: true)
+    InvoiceRecipient.payroll_visible.where(finance_book_id: session.finance_book_id, active: true)
   end
 
   def active_billing_profiles

@@ -130,6 +130,8 @@ export function resolveApiUrl(baseUrl: string, endpoint: string, origin = global
 
 interface RequestOptions extends RequestInit {
   authToken?: string | null;
+  /** This request's financial book, in place of the active one (for a screen that bills from a book it chose itself). */
+  financeBookId?: number;
   params?: Record<string, string | number | boolean | undefined>;
   companyId?: number | null;
   notifyMaintenance?: boolean;
@@ -250,7 +252,7 @@ class ApiClient {
     this.activeFinanceBookId = financeBookId;
   }
 
-  private financeHeaders(endpoint: string): Record<string, string> {
+  private financeHeaders(endpoint: string, financeBookId?: number): Record<string, string> {
     // Client profitability and admin release notes are organization-wide
     // without a finance-book header, so they get only the selected organization.
     if (/^\/admin\/(client_profitability|release_notes)(\/|$)/.test(endpoint)) {
@@ -259,7 +261,7 @@ class ApiClient {
     if (!/^\/admin\/(invoice|expense|finance_)/.test(endpoint)) return {};
     return {
       ...(this.activeOrganizationId ? { 'X-Organization-Id': String(this.activeOrganizationId) } : {}),
-      ...(this.activeFinanceBookId ? { 'X-Finance-Book-Id': String(this.activeFinanceBookId) } : {}),
+      ...((financeBookId ?? this.activeFinanceBookId) ? { 'X-Finance-Book-Id': String(financeBookId ?? this.activeFinanceBookId) } : {}),
     };
   }
 
@@ -298,10 +300,10 @@ class ApiClient {
   }
 
   private async request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
-    const { params, companyId, notifyMaintenance, authToken, ...fetchOptions } = options;
+    const { params, companyId, notifyMaintenance, authToken, financeBookId, ...fetchOptions } = options;
     const activeCompanyAtRequest = this.activeCompanyId;
     const initiatingCompanyId = companyId === undefined ? activeCompanyAtRequest : companyId;
-    const financeHeaders = this.financeHeaders(endpoint);
+    const financeHeaders = this.financeHeaders(endpoint, financeBookId);
     const url = this.buildUrl(endpoint, params);
 
     const headers: HeadersInit = {
@@ -363,7 +365,7 @@ class ApiClient {
   async get<T>(
     endpoint: string,
     params?: Record<string, string | number | boolean | undefined>,
-    options: Pick<RequestOptions, 'companyId' | 'signal' | 'notifyMaintenance' | 'authToken'> = {},
+    options: Pick<RequestOptions, 'companyId' | 'signal' | 'notifyMaintenance' | 'authToken' | 'financeBookId'> = {},
   ): Promise<T> {
     return this.request<T>(endpoint, { method: 'GET', params, ...options });
   }
@@ -954,32 +956,57 @@ export interface ClerkRecoveryAccount {
   verified_emails: string[];
 }
 
+export interface UserCreatePayload {
+  email: string;
+  name: string;
+  role: User['role'];
+  client_access_level?: ClientAccessLevel;
+  tax_role?: 'admin' | 'employee';
+  tax_user_id?: number | null;
+  company_ids?: number[];
+}
+
+export type UserUpdatePayload = Partial<Pick<User, 'name' | 'role' | 'active'>> & {
+  client_access_level?: ClientAccessLevel;
+  expected_client_access_level?: ClientAccessLevel;
+  company_ids?: number[];
+  tax_staff_access_grant?: {
+    tax_role?: TaxStaffRole;
+    tax_user_id?: number | null;
+    expected_updated_at?: string | null;
+  };
+};
+
+function sendUserWriteWithToken(token: string, path: string, method: 'POST' | 'PATCH', body: object): Promise<Response> {
+  // A support view is read only, and this raw request skips the app's request wrapper.
+  if (supportToken) return Promise.reject(new ApiError('This support session is view only.', 403));
+  return fetch(`${getApiBaseUrl()}${path}`, {
+    method,
+    cache: 'no-store',
+    redirect: 'error',
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
 export const usersApi = {
   list: (params?: { search?: string }) =>
     api.get<{ data: User[] }>('/admin/users', params),
   get: (id: number) =>
     api.get<{ data: User }>(`/admin/users/${id}`),
-  create: (data: {
-    email: string;
-    name: string;
-    role: User['role'];
-    client_access_level?: ClientAccessLevel;
-    tax_role?: 'admin' | 'employee';
-    tax_user_id?: number | null;
-    company_ids?: number[];
-  }) =>
+  create: (data: UserCreatePayload) =>
     api.post<UserCreateResponse>('/admin/users', { user: data }),
-  update: (id: number, data: Partial<Pick<User, 'name' | 'role' | 'active'>> & {
-    client_access_level?: ClientAccessLevel;
-    expected_client_access_level?: ClientAccessLevel;
-    company_ids?: number[];
-    tax_staff_access_grant?: {
-      tax_role?: TaxStaffRole;
-      tax_user_id?: number | null;
-      expected_updated_at?: string | null;
-    };
-  }) =>
+  update: (id: number, data: UserUpdatePayload) =>
     api.patch<{ data: User }>(`/admin/users/${id}`, { user: data }),
+  /**
+   * Tax-only invites and Tax staff grant edits need the admin's own fresh
+   * second factor (#970), so they go out as raw requests useStepUpRequest can
+   * retry after Clerk's prompt.
+   */
+  createWithToken: (token: string, data: UserCreatePayload): Promise<Response> =>
+    sendUserWriteWithToken(token, '/admin/users', 'POST', { user: data }),
+  updateWithToken: (token: string, id: number, data: UserUpdatePayload): Promise<Response> =>
+    sendUserWriteWithToken(token, `/admin/users/${id}`, 'PATCH', { user: data }),
   activate: (id: number) =>
     api.post<{ data: User }>(`/admin/users/${id}/activate`),
   deactivate: (id: number) =>
@@ -1036,6 +1063,8 @@ export interface OrganizationSummary {
   client_limit: number | null;
   clients_limit?: number | null;
   unlimited_clients: boolean;
+  /** A demo organization: chosen only at creation and never changed. */
+  demo?: boolean;
   primary_company_id?: number | null;
   companies_count: number;
   active_companies_count: number;
@@ -1069,13 +1098,28 @@ export interface OrganizationCompanyTransferPreview {
   blockers: string[];
 }
 
+export interface OrganizationCreatePayload {
+  name: string;
+  slug?: string;
+  status?: 'active' | 'inactive';
+  client_limit?: number | null;
+  unlimited_clients?: boolean;
+  primary_company_name?: string;
+  admin?: { email: string; name?: string };
+  /** Immutable: a demo organization stays one. */
+  demo?: boolean;
+}
+
 export const organizationsApi = {
   list: (params?: { page?: number; per_page?: number }) =>
     api.get<{ data: OrganizationSummary[]; meta?: PaginationMeta }>('/admin/organizations', params),
   get: (id: number) =>
     api.get<{ data: OrganizationSummary }>(`/admin/organizations/${id}`),
-  create: (data: { name: string; slug?: string; status?: 'active' | 'inactive'; client_limit?: number | null; unlimited_clients?: boolean; primary_company_name?: string; admin?: { email: string; name?: string } }) =>
+  create: (data: OrganizationCreatePayload) =>
     api.post<OrganizationCreateResponse>('/admin/organizations', { organization: data }),
+  /** Creating a demo organization needs the platform admin's fresh second factor, so it goes out as a raw request useStepUpRequest can retry. */
+  createWithToken: (token: string, data: OrganizationCreatePayload): Promise<Response> =>
+    sendUserWriteWithToken(token, '/admin/organizations', 'POST', { organization: data }),
   companyTransferPreview: (companyId: number, billingProfileId?: number) =>
     api.get<{ transfer: OrganizationCompanyTransferPreview }>('/admin/organizations/company_transfer_preview',
       { company_id: companyId, billing_profile_id: billingProfileId }),
@@ -6466,8 +6510,8 @@ export const financeBooksApi = {
 };
 
 export const invoiceRecipientsApi = {
-  list: (params?: { active?: boolean }) =>
-    api.get<{ invoice_recipients: InvoiceRecipient[] }>('/admin/invoice_recipients', params),
+  list: (params?: { active?: boolean }, options: { financeBookId?: number; signal?: AbortSignal } = {}) =>
+    api.get<{ invoice_recipients: InvoiceRecipient[] }>('/admin/invoice_recipients', params, options),
   get: (id: number) =>
     api.get<{ invoice_recipient: InvoiceRecipient }>(`/admin/invoice_recipients/${id}`),
   create: (data: InvoiceRecipientPayload) =>
@@ -7808,6 +7852,8 @@ const STAFF_DRAFT_STORAGE_PREFIXES = [
   'prior-provider-history:',
   'pay-item-draft:',
   'shared-pay-field-draft:',
+  // Tax Practice drafts and saved searches, so a shared office computer keeps none after sign-out.
+  'tax-practice:',
   'company-package-draft:',
   'organization-package-draft:',
   'firm-defaults-draft:',
@@ -7828,7 +7874,15 @@ export function clearPriorProviderDrafts(): void {
 }
 
 type AuthMeResponse =
-  | { user: AuthApiUser; entitlements?: AuthEntitlements | null; mfa_required?: boolean; mfa_verified?: boolean; code?: never; error?: never }
+  | {
+    user: AuthApiUser; mfa_required?: boolean; mfa_verified?: boolean; code?: never; error?: never;
+    /**
+     * tax_staff: an active Tax staff grant, never true in a support (View-As) session.
+     * tax_workspace_active: tax_staff and the organization's Tax Practice workspace switch is on.
+     */
+    roles?: { tax_staff?: boolean; tax_workspace_active?: boolean };
+    entitlements?: AuthEntitlements | null;
+  }
   /** The 200 bootstrap for a session MFA turns away: code says what to do next, as on every MFA 403. */
   | { user?: never; mfa_required: true; mfa_verified: false; code?: 'mfa_required' | 'mfa_enrollment_required'; error?: string };
 

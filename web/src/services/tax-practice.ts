@@ -1,0 +1,681 @@
+import api from '@/services/api';
+
+// Tax Practice staff APIs (/api/v1/tax_practice). Every request is checked on
+// the server for an active Tax staff grant, a verified second factor and the
+// org.tax_practice.workspace switch, and is refused for a support (View-As)
+// session. Dates of birth and bank numbers come back masked; only
+// revealSensitive returns them, and the server logs that read.
+
+export type TaxStaffRoleName = 'admin' | 'employee';
+export type TaxClientType = 'individual' | 'business';
+export type TaxArchiveFilter = 'active' | 'archived' | 'all';
+export type TaxFilingStatus =
+  | 'single' | 'married_filing_jointly' | 'married_filing_separately' | 'head_of_household' | 'qualifying_surviving_spouse';
+export type TaxImportMode = 'onboarding' | 'sample_onboarding' | 'live_migration';
+
+export interface TaxPracticeContext {
+  organization_id: number;
+  organization_name: string;
+  demo: boolean;
+  user_id: number;
+  grant_id: number;
+  tax_role: TaxStaffRoleName;
+}
+
+export interface TaxClientSummary {
+  id: number;
+  client_type: TaxClientType;
+  display_name: string;
+  first_name: string | null;
+  last_name: string | null;
+  business_name: string | null;
+  email: string | null;
+  phone: string | null;
+  filing_status: TaxFilingStatus | null;
+  system_kind: 'internal' | null;
+  internal: boolean;
+  archived: boolean;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaxClientContact {
+  id: number;
+  tax_client_id: number;
+  first_name: string;
+  last_name: string;
+  email: string | null;
+  phone: string | null;
+  role: string | null;
+  is_primary: boolean;
+}
+
+export interface TaxDependent {
+  id: number;
+  tax_client_id: number;
+  name: string;
+  relationship: string | null;
+  months_lived_with_client: number | null;
+  is_student: boolean;
+  is_disabled: boolean;
+  can_be_claimed_by_other: boolean;
+  /** Always masked ("****-**-**") when set. */
+  date_of_birth: string | null;
+  has_date_of_birth: boolean;
+}
+
+export interface TaxServiceTypeReference {
+  id: number;
+  name: string;
+  color: string | null;
+  is_active: boolean;
+}
+
+export interface TaxClientDetail extends TaxClientSummary {
+  /** Masked ("****-**-**") when set. */
+  date_of_birth: string | null;
+  has_date_of_birth: boolean;
+  spouse_name: string | null;
+  spouse_dob: string | null;
+  has_spouse_dob: boolean;
+  mailing_address: string | null;
+  notification_preference: 'email' | 'none';
+  has_tax_returns: boolean;
+  is_new_client: boolean;
+  has_prior_year_return: boolean;
+  changes_from_prior_year: string | null;
+  denied_eic_actc: boolean;
+  denied_eic_actc_year: number | null;
+  has_crypto_transactions: boolean;
+  other_income: string | null;
+  comments: string | null;
+  wants_direct_deposit: boolean;
+  bank_account_type: 'checking' | 'savings' | null;
+  /** Last four digits only ("****1234"), or "****" for a short number. */
+  bank_routing_number: string | null;
+  bank_account_number: string | null;
+  has_bank_details: boolean;
+  legacy_source_id: string | null;
+  contacts: TaxClientContact[];
+  dependents: TaxDependent[];
+  service_types: TaxServiceTypeReference[];
+}
+
+export interface TaxClientRevealed {
+  id: number;
+  date_of_birth: string | null;
+  spouse_dob: string | null;
+  bank_routing_number: string | null;
+  bank_account_number: string | null;
+  dependents: { id: number; date_of_birth: string | null }[];
+}
+
+/** Fields the client form sends. Bank numbers and dates are write-only: send them only when changed. */
+export interface TaxClientInput {
+  client_type?: TaxClientType;
+  first_name?: string | null;
+  last_name?: string | null;
+  business_name?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  filing_status?: TaxFilingStatus | null;
+  mailing_address?: string | null;
+  notification_preference?: 'email' | 'none';
+  spouse_name?: string | null;
+  date_of_birth?: string | null;
+  spouse_dob?: string | null;
+  has_tax_returns?: boolean;
+  is_new_client?: boolean;
+  has_prior_year_return?: boolean;
+  changes_from_prior_year?: string | null;
+  denied_eic_actc?: boolean;
+  denied_eic_actc_year?: number | null;
+  has_crypto_transactions?: boolean;
+  other_income?: string | null;
+  comments?: string | null;
+  bank_routing_number?: string | null;
+  bank_account_number?: string | null;
+  bank_account_type?: 'checking' | 'savings' | null;
+  wants_direct_deposit?: boolean;
+}
+
+export interface TaxClientContactInput {
+  first_name: string;
+  last_name: string;
+  email?: string | null;
+  phone?: string | null;
+  role?: string | null;
+  is_primary?: boolean;
+}
+
+export interface TaxDependentInput {
+  name: string;
+  relationship?: string | null;
+  date_of_birth?: string | null;
+  months_lived_with_client?: number | null;
+  is_student?: boolean;
+  is_disabled?: boolean;
+  can_be_claimed_by_other?: boolean;
+}
+
+export interface TaxServiceType {
+  id: number;
+  name: string;
+  description: string | null;
+  color: string | null;
+  position: number | null;
+  is_active: boolean;
+  tasks: unknown[];
+}
+
+export interface TaxServiceTypeInput {
+  name?: string;
+  description?: string | null;
+  color?: string | null;
+  is_active?: boolean;
+}
+
+export interface TaxImportRow {
+  row_number: number;
+  status: 'valid' | 'invalid';
+  display_name?: string;
+  errors: string[];
+}
+
+export interface TaxImportSummary {
+  import_mode: TaxImportMode;
+  total_rows: number;
+  valid_rows: number;
+  invalid_rows: number;
+  rows: TaxImportRow[];
+  dry_run: boolean;
+  created_count?: number;
+  created_ids?: number[];
+}
+
+export type TaxConsentStatus = 'active' | 'expired' | 'revoked';
+export type TaxConsentKind = 'use' | 'disclosure';
+export type TaxConsentPurpose = 'payroll_entity_link' | 'advisory_cross_service' | 'third_party_disclosure' | 'portal_third_party_access';
+export type TaxCopyDeliveryChannel = 'email' | 'portal' | 'in_person' | 'mail';
+
+export interface TaxConsent {
+  id: number;
+  tax_client_id: number;
+  tax_return_id: number | null;
+  tax_year: number | null;
+  consent_kind: TaxConsentKind;
+  purpose_key: TaxConsentPurpose;
+  recipient_name: string | null;
+  disclosure_version?: string;
+  disclosure_text_sha256?: string;
+  signature_method: 'staff_offline' | 'portal_esign';
+  signer_name: string;
+  signature_evidence_document_id?: number | null;
+  esign_metadata_recorded?: boolean;
+  granted_at: string;
+  expires_at: string;
+  copy_delivered_at?: string;
+  copy_delivery_channel?: TaxCopyDeliveryChannel;
+  status: TaxConsentStatus;
+  active: boolean;
+  revoked_at: string | null;
+  revoked_by_id?: number | null;
+  revocation_reason: string | null;
+  created_by_id?: number | null;
+  created_at?: string;
+}
+
+/** A staff-entered (offline) consent: one kind per record, backed by a clean signed copy in the vault. */
+export interface TaxConsentInput {
+  consent_kind: TaxConsentKind;
+  purpose_key: TaxConsentPurpose;
+  tax_year?: number | null;
+  tax_return_id?: number | null;
+  recipient_name?: string | null;
+  disclosure_version: string;
+  disclosure_text_sha256: string;
+  signer_name: string;
+  signature_evidence_document_id: number;
+  granted_at: string;
+  expires_at?: string | null;
+  copy_delivered_at: string;
+  copy_delivery_channel: TaxCopyDeliveryChannel;
+}
+
+export interface TaxPayrollLink {
+  tax_client_id: number;
+  linked: boolean;
+  display_name?: string;
+  company?: { id: number; name: string } | null;
+  consent?: { id: number; purpose_key: string; consent_kind: string; granted_at: string; expires_at: string };
+  returns?: { id: number; tax_year: number; return_type: string; form_type: string | null; jurisdiction: string; filed_at: string | null }[];
+}
+
+export type TaxReturnType = 'individual' | 'business' | 'amended' | 'prior_year' | 'extension' | 'notice' | 'other';
+export type TaxJurisdiction = 'guam' | 'federal' | 'both' | 'other';
+export type TaxPriority = 'normal' | 'high' | 'urgent';
+export type TaxReturnFilingStatus = 'not_filed' | 'ready_to_file' | 'filed_drt' | 'filed_irs' | 'paper_filed' | 'accepted' | 'rejected';
+export type TaxSignatureStatus = 'not_needed' | 'requested' | 'signed' | 'waived';
+export type TaxOutcomeStatus = 'unknown' | 'refund' | 'tax_due' | 'no_balance';
+export type TaxPaymentStatus = 'unpaid' | 'partially_paid' | 'paid' | 'waived';
+export type TaxNoticeCategory = 'income_tax' | 'guam_grt' | 'other';
+export type TaxPortalActionKind = 'none' | 'documents_needed' | 'ready_to_sign' | 'ready_for_pickup';
+
+export interface TaxStageReference {
+  id: number;
+  name: string;
+  slug?: string;
+  color: string | null;
+  is_terminal: boolean;
+  portal_action_kind?: TaxPortalActionKind;
+}
+
+export interface TaxPersonReference { id: number | null; name: string }
+
+export interface TaxNoticeRouting {
+  handled_in_tax_practice: string[];
+  payroll_agency_notice_forms: string[];
+  payroll_destination: string;
+  message: string;
+  cross_reference_fields: string[];
+}
+
+export interface TaxReturnSummary {
+  id: number;
+  tax_client_id: number;
+  client_display_name?: string;
+  tax_year: number;
+  return_type: TaxReturnType | string;
+  form_type: string | null;
+  jurisdiction: TaxJurisdiction | string;
+  source?: string;
+  priority?: TaxPriority;
+  /** A calendar date (YYYY-MM-DD), due in Guam (ChST). */
+  due_on: string | null;
+  stage: TaxStageReference | null;
+  assigned_to?: TaxPersonReference | null;
+  reviewed_by?: TaxPersonReference | null;
+  filing_status?: TaxReturnFilingStatus;
+  filed_at: string | null;
+  signature_status?: TaxSignatureStatus;
+  tax_outcome_status?: TaxOutcomeStatus;
+  tax_outcome_amount_cents?: number;
+  payment_status?: TaxPaymentStatus;
+  final_fee_cents?: number;
+  balance_due_cents?: number;
+  portal_visible?: boolean;
+  documents_enabled?: boolean;
+  notice_category?: TaxNoticeCategory | null;
+  received_at?: string | null;
+  completed_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+  /** Only on Notice Responses. */
+  notice_routing?: TaxNoticeRouting;
+}
+
+export interface TaxFeeLineItem { label: string; amount_cents: number; notes?: string | null }
+
+export interface TaxIncomeSource {
+  id: number;
+  source_type: string | null;
+  payer_name: string;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaxWorkflowEvent {
+  id: number;
+  event_type: string;
+  description: string | null;
+  old_value: string | null;
+  new_value: string | null;
+  metadata: Record<string, unknown> | null;
+  actor_type: string | null;
+  actor_user_id: number | null;
+  actor_name: string | null;
+  occurred_at: string;
+}
+
+export interface TaxReturnDetail extends TaxReturnSummary {
+  drt_confirmation: string | null;
+  irs_confirmation: string | null;
+  signature_requested_at: string | null;
+  signed_at: string | null;
+  tax_outcome_notes: string | null;
+  base_fee_cents: number;
+  fee_line_items: TaxFeeLineItem[];
+  fee_line_items_total_cents: number;
+  gross_fee_cents: number;
+  discount_amount_cents: number;
+  discount_reason: string | null;
+  amount_paid_cents: number;
+  credit_cents: number;
+  paid_at: string | null;
+  payment_notes: string | null;
+  /** Present once the Invoice Center link (#976) is deployed. */
+  linked_invoice_id?: number | null;
+  notes: string | null;
+  notice_number: string | null;
+  notice_received_on: string | null;
+  payroll_notice_reference: string | null;
+  related_tax_return_id: number | null;
+  income_sources: TaxIncomeSource[];
+  events: TaxWorkflowEvent[];
+}
+
+/** Editable return fields. The stage changes only through transitionReturn. */
+export interface TaxReturnInput {
+  tax_year?: number;
+  return_type?: TaxReturnType;
+  form_type?: string | null;
+  jurisdiction?: TaxJurisdiction;
+  priority?: TaxPriority;
+  due_on?: string | null;
+  assigned_to_id?: number | null;
+  reviewed_by_id?: number | null;
+  filing_status?: TaxReturnFilingStatus;
+  drt_confirmation?: string | null;
+  irs_confirmation?: string | null;
+  signature_status?: TaxSignatureStatus;
+  tax_outcome_status?: TaxOutcomeStatus;
+  tax_outcome_amount_cents?: number;
+  tax_outcome_notes?: string | null;
+  base_fee_cents?: number;
+  fee_line_items?: TaxFeeLineItem[];
+  discount_amount_cents?: number;
+  discount_reason?: string | null;
+  amount_paid_cents?: number;
+  payment_status?: TaxPaymentStatus;
+  payment_notes?: string | null;
+  portal_visible?: boolean;
+  documents_enabled?: boolean;
+  notes?: string | null;
+  notice_category?: TaxNoticeCategory | null;
+  notice_number?: string | null;
+  notice_received_on?: string | null;
+  payroll_notice_reference?: string | null;
+  related_tax_return_id?: number | null;
+}
+
+export interface TaxReturnCreateInput extends TaxReturnInput {
+  tax_client_id: number;
+  tax_year: number;
+  return_type: TaxReturnType;
+  tax_workflow_stage_id?: number | null;
+}
+
+export interface TaxReturnFilters {
+  q?: string;
+  tax_year?: number;
+  return_type?: string;
+  jurisdiction?: string;
+  tax_workflow_stage_id?: number;
+  assigned_to_id?: number;
+  payment_status?: string;
+  tax_client_id?: number;
+  page?: number;
+  per_page?: number;
+}
+
+export interface TaxWorkflowStage {
+  id: number;
+  name: string;
+  slug: string;
+  description: string | null;
+  color: string | null;
+  position: number;
+  notify_client: boolean;
+  is_active: boolean;
+  requires_signature_before_entry: boolean;
+  requests_signature_on_entry: boolean;
+  is_terminal: boolean;
+  portal_action_kind: TaxPortalActionKind;
+  platform_default_key: string | null;
+}
+
+export interface TaxWorkflowStageInput {
+  name?: string;
+  /** Where a new stage goes; existing stages move with reorderWorkflowStages. */
+  position?: number;
+  slug?: string;
+  description?: string | null;
+  color?: string | null;
+  notify_client?: boolean;
+  requires_signature_before_entry?: boolean;
+  requests_signature_on_entry?: boolean;
+  is_terminal?: boolean;
+  portal_action_kind?: TaxPortalActionKind;
+}
+
+export type TaxDocumentCategory =
+  | 'w2' | '1099' | 'id' | 'prior_return' | 'draft_return' | 'final_return' | 'tax_notice' | 'organizer' | 'supporting_statement' | 'other';
+export type TaxScanStatus = 'not_scanned' | 'pending' | 'clean' | 'infected' | 'error';
+
+export interface TaxDocument {
+  id: number;
+  tax_return_id: number;
+  tax_client_id: number;
+  category: TaxDocumentCategory;
+  filename: string;
+  content_type: string;
+  byte_size: number;
+  checksum_sha256: string;
+  description: string | null;
+  client_visible: boolean;
+  scan_status: TaxScanStatus;
+  scanned_at: string | null;
+  downloadable: boolean;
+  upload_source: string;
+  uploaded_by: TaxPersonReference | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaxDocumentPage { documents: TaxDocument[]; nextAfterId: number | null }
+
+export interface TaxInvoiceLink {
+  tax_return_id: number;
+  linked: boolean;
+  invoice_id?: number;
+  invoice_number?: string;
+  status?: string;
+  /** Decimal strings in dollars, as Invoice Center stores them. */
+  total?: string;
+  amount_paid?: string;
+  balance_due?: string;
+  paid?: boolean;
+  invoice_recipient_id?: number;
+  recipient_tax_practice_origin?: boolean;
+  finance_book_id?: number;
+}
+
+export interface TaxInvoiceLinkInput {
+  finance_book_id?: number;
+  invoice_recipient_id?: number;
+  invoice_date?: string;
+  due_date?: string;
+}
+
+export interface Paged<T> { items: T[]; page: number; perPage: number; total: number }
+
+const base = '/tax_practice';
+const clientPath = (id: number) => `${base}/clients/${id}`;
+const returnPath = (id: number) => `${base}/returns/${id}`;
+
+export const taxPracticeApi = {
+  context: (signal?: AbortSignal) => api.get<TaxPracticeContext>(`${base}/context`, undefined, { signal }),
+
+  listClients: async (
+    params: { q?: string; client_type?: TaxClientType; archived?: TaxArchiveFilter; page?: number; per_page?: number },
+    signal?: AbortSignal,
+  ): Promise<Paged<TaxClientSummary>> => {
+    const response = await api.get<{ clients: TaxClientSummary[]; meta: { page: number; per_page: number; total: number } }>(
+      `${base}/clients`, { q: params.q || undefined, client_type: params.client_type, archived: params.archived, page: params.page, per_page: params.per_page },
+      { signal });
+    return { items: response.clients, page: response.meta.page, perPage: response.meta.per_page, total: response.meta.total };
+  },
+  getClient: (id: number, signal?: AbortSignal) =>
+    api.get<{ client: TaxClientDetail }>(clientPath(id), undefined, { signal }).then((response) => response.client),
+  createClient: (input: TaxClientInput) =>
+    api.post<{ client: TaxClientDetail }>(`${base}/clients`, { client: input }).then((response) => response.client),
+  updateClient: (id: number, input: TaxClientInput) =>
+    api.patch<{ client: TaxClientDetail }>(clientPath(id), { client: input }).then((response) => response.client),
+  archiveClient: (id: number) => api.post<{ client: TaxClientSummary }>(`${clientPath(id)}/archive`).then((response) => response.client),
+  unarchiveClient: (id: number) => api.post<{ client: TaxClientSummary }>(`${clientPath(id)}/unarchive`).then((response) => response.client),
+  revealSensitive: (id: number) =>
+    api.post<{ client: TaxClientRevealed }>(`${clientPath(id)}/reveal_sensitive`).then((response) => response.client),
+
+  createContact: (clientId: number, input: TaxClientContactInput) =>
+    api.post<{ contact: TaxClientContact }>(`${clientPath(clientId)}/contacts`, { contact: input }).then((response) => response.contact),
+  updateContact: (clientId: number, id: number, input: Partial<TaxClientContactInput>) =>
+    api.patch<{ contact: TaxClientContact }>(`${clientPath(clientId)}/contacts/${id}`, { contact: input }).then((response) => response.contact),
+  deleteContact: (clientId: number, id: number) => api.delete<void>(`${clientPath(clientId)}/contacts/${id}`),
+
+  createDependent: (clientId: number, input: TaxDependentInput) =>
+    api.post<{ dependent: TaxDependent }>(`${clientPath(clientId)}/dependents`, { dependent: input }).then((response) => response.dependent),
+  updateDependent: (clientId: number, id: number, input: Partial<TaxDependentInput>) =>
+    api.patch<{ dependent: TaxDependent }>(`${clientPath(clientId)}/dependents/${id}`, { dependent: input }).then((response) => response.dependent),
+  deleteDependent: (clientId: number, id: number) => api.delete<void>(`${clientPath(clientId)}/dependents/${id}`),
+
+  assignServiceType: (clientId: number, serviceTypeId: number) =>
+    api.post<{ service_type: TaxServiceTypeReference }>(`${clientPath(clientId)}/service_types`, { practice_service_type_id: serviceTypeId })
+      .then((response) => response.service_type),
+  removeServiceType: (clientId: number, serviceTypeId: number) =>
+    api.delete<void>(`${clientPath(clientId)}/service_types/${serviceTypeId}`),
+
+  /** The practice's service catalog (Tax admins only). */
+  listServiceTypes: (signal?: AbortSignal) =>
+    api.get<{ service_types: TaxServiceType[] }>(`${base}/service_types`, undefined, { signal }).then((response) => response.service_types),
+  createServiceType: (input: TaxServiceTypeInput) =>
+    api.post<{ service_type: TaxServiceType }>(`${base}/service_types`, { service_type: input }).then((response) => response.service_type),
+  updateServiceType: (id: number, input: TaxServiceTypeInput) =>
+    api.patch<{ service_type: TaxServiceType }>(`${base}/service_types/${id}`, { service_type: input }).then((response) => response.service_type),
+
+  /** The CSV dry run: checks every row and creates nothing (Tax admins only). */
+  previewImport: (file: File, mode: TaxImportMode) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('import_mode', mode);
+    return api.postForm<TaxImportSummary>(`${base}/client_imports/preview`, form);
+  },
+  runImport: (file: File, mode: TaxImportMode, skipInvalidRows: boolean) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('import_mode', mode);
+    form.append('skip_invalid_rows', String(skipInvalidRows));
+    return api.postForm<TaxImportSummary>(`${base}/client_imports`, form);
+  },
+
+  listConsents: (clientId: number, signal?: AbortSignal) =>
+    api.get<{ consents: TaxConsent[] }>(`${clientPath(clientId)}/consents`, { per_page: 100 }, { signal })
+      .then((response) => response.consents),
+  getPayrollLink: (clientId: number, signal?: AbortSignal) =>
+    api.get<{ payroll_link: TaxPayrollLink }>(`${clientPath(clientId)}/payroll_link`, undefined, { signal })
+      .then((response) => response.payroll_link),
+  linkPayrollCompany: (clientId: number, companyId: number) =>
+    api.put<{ payroll_link: TaxPayrollLink }>(`${clientPath(clientId)}/payroll_link`, { company_id: companyId })
+      .then((response) => response.payroll_link),
+  unlinkPayrollCompany: (clientId: number) =>
+    api.delete<{ payroll_link: TaxPayrollLink }>(`${clientPath(clientId)}/payroll_link`).then((response) => response.payroll_link),
+
+  getConsent: (clientId: number, id: number, signal?: AbortSignal) =>
+    api.get<{ consent: TaxConsent }>(`${clientPath(clientId)}/consents/${id}`, undefined, { signal }).then((response) => response.consent),
+  createConsent: (clientId: number, input: TaxConsentInput) =>
+    api.post<{ consent: TaxConsent }>(`${clientPath(clientId)}/consents`, { consent: { ...input, signature_method: 'staff_offline' } })
+      .then((response) => response.consent),
+  revokeConsent: (clientId: number, id: number, reason?: string) =>
+    api.post<{ consent: TaxConsent }>(`${clientPath(clientId)}/consents/${id}/revoke`, reason ? { reason } : undefined)
+      .then((response) => response.consent),
+
+  listClientReturns: (clientId: number, signal?: AbortSignal) =>
+    api.get<{ returns: TaxReturnSummary[]; meta: { total: number } }>(`${base}/returns`, { tax_client_id: clientId, per_page: 100 }, { signal }),
+
+  listReturns: async (filters: TaxReturnFilters, signal?: AbortSignal): Promise<Paged<TaxReturnSummary>> => {
+    const response = await api.get<{ returns: TaxReturnSummary[]; meta: { page: number; per_page: number; total: number } }>(
+      `${base}/returns`, { ...filters, q: filters.q || undefined }, { signal });
+    return { items: response.returns, page: response.meta.page, perPage: response.meta.per_page, total: response.meta.total };
+  },
+  getReturn: (id: number, signal?: AbortSignal) =>
+    api.get<{ return: TaxReturnDetail }>(returnPath(id), undefined, { signal }).then((response) => response.return),
+  createReturn: (input: TaxReturnCreateInput) =>
+    api.post<{ return: TaxReturnDetail }>(`${base}/returns`, { tax_return: input }).then((response) => response.return),
+  updateReturn: (id: number, input: TaxReturnInput) =>
+    api.patch<{ return: TaxReturnDetail }>(returnPath(id), { tax_return: input }).then((response) => response.return),
+  /** Moves the return into a stage; refused (422 signature_required_before_filing) until a required signature is signed or waived. */
+  transitionReturn: (id: number, stageId: number) =>
+    api.post<{ return: TaxReturnDetail; previous_stage_id: number | null }>(`${returnPath(id)}/transition`, { tax_workflow_stage_id: stageId })
+      .then((response) => response.return),
+  listReturnEvents: (id: number, signal?: AbortSignal) =>
+    api.get<{ events: TaxWorkflowEvent[] }>(`${returnPath(id)}/events`, undefined, { signal }).then((response) => response.events),
+
+  listIncomeSources: (returnId: number, signal?: AbortSignal) =>
+    api.get<{ income_sources: TaxIncomeSource[] }>(`${returnPath(returnId)}/income_sources`, undefined, { signal })
+      .then((response) => response.income_sources),
+  createIncomeSource: (returnId: number, input: { source_type: string | null; payer_name: string; notes?: string | null }) =>
+    api.post<{ income_source: TaxIncomeSource }>(`${returnPath(returnId)}/income_sources`, { income_source: input })
+      .then((response) => response.income_source),
+  updateIncomeSource: (returnId: number, id: number, input: { source_type?: string | null; payer_name?: string; notes?: string | null }) =>
+    api.patch<{ income_source: TaxIncomeSource }>(`${returnPath(returnId)}/income_sources/${id}`, { income_source: input })
+      .then((response) => response.income_source),
+  deleteIncomeSource: (returnId: number, id: number) => api.delete<void>(`${returnPath(returnId)}/income_sources/${id}`),
+
+  /** Every stage, active or not, in order. Any Tax staff member may read them; only Tax admins change them. */
+  listWorkflowStages: (signal?: AbortSignal) =>
+    api.get<{ workflow_stages: TaxWorkflowStage[] }>(`${base}/workflow_stages`, undefined, { signal })
+      .then((response) => response.workflow_stages),
+  createWorkflowStage: (input: TaxWorkflowStageInput) =>
+    api.post<{ workflow_stage: TaxWorkflowStage }>(`${base}/workflow_stages`, { workflow_stage: input })
+      .then((response) => response.workflow_stage),
+  updateWorkflowStage: (id: number, input: TaxWorkflowStageInput) =>
+    api.patch<{ workflow_stage: TaxWorkflowStage }>(`${base}/workflow_stages/${id}`, { workflow_stage: input })
+      .then((response) => response.workflow_stage),
+  activateWorkflowStage: (id: number) =>
+    api.post<{ workflow_stage: TaxWorkflowStage }>(`${base}/workflow_stages/${id}/activate`).then((response) => response.workflow_stage),
+  deactivateWorkflowStage: (id: number) =>
+    api.post<{ workflow_stage: TaxWorkflowStage }>(`${base}/workflow_stages/${id}/deactivate`).then((response) => response.workflow_stage),
+  seedDefaultWorkflowStages: () =>
+    api.post<{ seeded_count: number; workflow_stages: TaxWorkflowStage[] }>(`${base}/workflow_stages/seed_defaults`),
+  /** stageIds lists every one of the organization's stages, in the new order. */
+  reorderWorkflowStages: (stageIds: number[]) =>
+    api.post<{ workflow_stages: TaxWorkflowStage[] }>(`${base}/workflow_stages/reorder`, { stage_ids: stageIds })
+      .then((response) => response.workflow_stages),
+
+  listDocuments: async (returnId: number, params: { after_id?: number; category?: TaxDocumentCategory; per_page?: number } = {}, signal?: AbortSignal): Promise<TaxDocumentPage> => {
+    const response = await api.get<{ documents: TaxDocument[]; meta: { per_page: number; next_after_id: number | null } }>(
+      `${returnPath(returnId)}/documents`, params, { signal });
+    return { documents: response.documents, nextAfterId: response.meta.next_after_id };
+  },
+  uploadDocument: (returnId: number, file: File, input: { category: TaxDocumentCategory; description?: string; client_visible: boolean }) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('category', input.category);
+    if (input.description) form.append('description', input.description);
+    form.append('client_visible', String(input.client_visible));
+    return api.postForm<{ document: TaxDocument }>(`${returnPath(returnId)}/documents`, form).then((response) => response.document);
+  },
+  updateDocument: (returnId: number, id: number, input: { category?: TaxDocumentCategory; description?: string | null; client_visible?: boolean }) =>
+    api.patch<{ document: TaxDocument }>(`${returnPath(returnId)}/documents/${id}`, { document: input }).then((response) => response.document),
+  /** A short-lived signed link to a clean file; refused (409 tax_document_not_clean) for any other scan status. */
+  documentDownloadUrl: (returnId: number, id: number, disposition: 'attachment' | 'inline' = 'attachment') =>
+    api.post<{ url: string; disposition: string; expires_in: number; expires_at: string }>(
+      `${returnPath(returnId)}/documents/${id}/download_url`, { disposition }),
+  deleteDocument: (returnId: number, id: number) =>
+    api.delete<{ document: TaxDocument & { deleted: true }; storage_purged: boolean }>(`${returnPath(returnId)}/documents/${id}`),
+
+  /** The return's Invoice Center invoice (#976): only with org.firm_ops and firm billing authorization. */
+  getInvoiceLink: (returnId: number, financeBookId?: number, signal?: AbortSignal) =>
+    api.get<{ invoice_link: TaxInvoiceLink }>(`${returnPath(returnId)}/invoice_link`, { finance_book_id: financeBookId }, { signal })
+      .then((response) => response.invoice_link),
+  createInvoiceLink: (returnId: number, input: TaxInvoiceLinkInput) =>
+    api.post<{ invoice_link: TaxInvoiceLink }>(`${returnPath(returnId)}/invoice_link`, input).then((response) => response.invoice_link),
+  /** The one-click payment sync: copies the invoice's payments onto the return. */
+  syncInvoicePayment: (returnId: number, financeBookId?: number) =>
+    api.post<{ return: TaxReturnSummary & { amount_paid_cents: number; paid_at: string | null }; invoice_link: TaxInvoiceLink }>(
+      `${returnPath(returnId)}/invoice_link/sync_payment`, financeBookId ? { finance_book_id: financeBookId } : undefined),
+  unlinkInvoice: (returnId: number, financeBookId?: number) =>
+    api.delete<{ invoice_link: TaxInvoiceLink }>(`${returnPath(returnId)}/invoice_link${financeBookId ? `?finance_book_id=${financeBookId}` : ''}`)
+      .then((response) => response.invoice_link),
+};

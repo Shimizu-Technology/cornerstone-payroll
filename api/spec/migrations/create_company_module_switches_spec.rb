@@ -106,6 +106,13 @@ RSpec.describe CreateCompanyModuleSwitches do
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
         later_kiosk = later_kiosk_migrations
         loan_schedules = loan_schedule_migrations
+        # CreateLoanDeductionSchedules#down uses LOCK TABLE ... NOWAIT to fail
+        # fast against live payroll traffic; PostgreSQL does not cancel an
+        # active autovacuum/autoanalyze worker for NOWAIT locks. Acquire the
+        # same locks in canonical order with lock_timeout first so Postgres
+        # cancels any background autovacuum on this test database.
+        connection.execute("SET LOCAL lock_timeout = '5s'")
+        connection.execute("LOCK TABLE #{CreateLoanDeductionSchedules::ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE")
         loan_schedules.each { |migration| migration.suppress_messages { migration.down } }
         later_kiosk.each { |migration| migration.suppress_messages { migration.down } }
         shift_review_tables.suppress_messages { shift_review_tables.down }

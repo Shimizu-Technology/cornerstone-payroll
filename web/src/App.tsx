@@ -21,7 +21,7 @@ import { clearStoredAuthReturnPath, loginRedirectPath, readStoredAuthReturnPath 
 import { LegacyCompanyRedirect } from '@/components/routing/LegacyCompanyRedirect';
 import { AccountAccessNotice } from '@/components/auth/AccountAccessNotice';
 import { EmployeeAppAccessNotice } from '@/components/auth/EmployeeAppAccessNotice';
-import { TaxOnlyAccessNotice } from '@/components/auth/TaxOnlyAccessNotice';
+import { TaxOnlyEntry } from '@/components/tax/TaxOnlyEntry';
 import { isMfaRequiredCode } from '@/services/api';
 
 const ClientOperatingProfile = lazy(() => import('@/pages/ClientOperatingProfile').then(module => ({ default: module.ClientOperatingProfile })));
@@ -122,6 +122,22 @@ const PayScheduleSettings = lazy(() => import('@/pages/PayScheduleSettings').the
 const PriorProviderHistory = lazy(() => import('@/pages/PriorProviderHistory').then(module => ({ default: module.PriorProviderHistory })));
 const HistoricalPayroll = lazy(() => import('@/pages/HistoricalPayroll').then((module) => ({ default: module.HistoricalPayroll })));
 const PayrollGoLive = lazy(() => import('@/pages/PayrollGoLive').then((module) => ({ default: module.PayrollGoLive })));
+const TaxPracticeShell = lazy(() => import('@/components/tax/TaxPracticeShell').then((module) => ({ default: module.TaxPracticeShell })));
+const TaxAdminRoute = lazy(() => import('@/components/tax/TaxPracticeShell').then((module) => ({ default: module.TaxAdminRoute })));
+const TaxClients = lazy(() => import('@/pages/tax/TaxClients').then((module) => ({ default: module.TaxClients })));
+const TaxClientDetail = lazy(() => import('@/pages/tax/TaxClientDetail').then((module) => ({ default: module.TaxClientDetail })));
+const TaxClientImport = lazy(() => import('@/pages/tax/TaxClientImport').then((module) => ({ default: module.TaxClientImport })));
+const TaxServiceTypes = lazy(() => import('@/pages/tax/TaxServiceTypes').then((module) => ({ default: module.TaxServiceTypes })));
+const TaxReturns = lazy(() => import('@/pages/tax/TaxReturns').then((module) => ({ default: module.TaxReturns })));
+const TaxReturnDetail = lazy(() => import('@/pages/tax/TaxReturnDetail').then((module) => ({ default: module.TaxReturnDetail })));
+const TaxWorkflowStages = lazy(() => import('@/pages/tax/TaxWorkflowStages').then((module) => ({ default: module.TaxWorkflowStages })));
+const TaxOperations = lazy(() => import('@/pages/tax/TaxOperations').then((module) => ({ default: module.TaxOperations })));
+const TaxDailyTasks = lazy(() => import('@/pages/tax/TaxDailyTasks').then((module) => ({ default: module.TaxDailyTasks })));
+const TaxTransmittals = lazy(() => import('@/pages/tax/TaxTransmittals').then((module) => ({ default: module.TaxTransmittals })));
+const TaxTransmittalDetail = lazy(() => import('@/pages/tax/TaxTransmittalDetail').then((module) => ({ default: module.TaxTransmittalDetail })));
+const TaxPracticeSettings = lazy(() => import('@/pages/tax/TaxPracticeSettings').then((module) => ({ default: module.TaxPracticeSettings })));
+const TaxAuditLogs = lazy(() => import('@/pages/tax/TaxAuditLogs').then((module) => ({ default: module.TaxAuditLogs })));
+const TaxPracticeSetup = lazy(() => import('@/pages/TaxPracticeSetup').then((module) => ({ default: module.TaxPracticeSetup })));
 const Login = lazy(() => import('@/pages/Login').then((module) => ({ default: module.Login })));
 const Invite = lazy(() => import('@/pages/Invite').then((module) => ({ default: module.Invite })));
 const PublicW9SignPage = lazy(() => import('@/pages/PublicW9SignPage').then((module) => ({ default: module.PublicW9SignPage })));
@@ -261,6 +277,14 @@ function SuperAdminOnlyRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+/** Organization-wide settings that only organization and platform admins manage (never a Payroll-only admin). */
+function OrganizationAdminRoute({ children }: { children: React.ReactNode }): ReactElement {
+  const { user, isLoading } = useAuth();
+  if (isLoading) return <PageLoader />;
+  if (user?.role !== 'org_admin' && user?.role !== 'super_admin') return <Navigate to="/app" replace />;
+  return <>{children}</>;
+}
+
 function StaffOnlyRoute({ children }: { children: React.ReactNode }) {
   const { isClient, isLoading } = useAuth();
 
@@ -381,6 +405,26 @@ function W4ExemptRenewalsRoute() {
   return <CapabilityRoute capability="payroll_operations"><W4ExemptRenewalsPage /></CapabilityRoute>;
 }
 
+const taxPracticeRoutes = (
+  <>
+    <Route index element={<Navigate to="/tax/clients" replace />} />
+    <Route path="clients" element={<TaxClients />} />
+    <Route path="clients/:clientId/:tab?" element={<TaxClientDetail />} />
+    <Route path="returns" element={<TaxReturns />} />
+    <Route path="returns/:returnId/:tab?" element={<TaxReturnDetail />} />
+    <Route path="stages" element={<TaxWorkflowStages />} />
+    <Route path="import" element={<TaxAdminRoute><TaxClientImport /></TaxAdminRoute>} />
+    <Route path="service-types" element={<TaxAdminRoute><TaxServiceTypes /></TaxAdminRoute>} />
+    <Route path="operations" element={<TaxOperations />} />
+    <Route path="daily-tasks" element={<TaxDailyTasks />} />
+    <Route path="transmittals" element={<TaxTransmittals />} />
+    <Route path="transmittals/:transmittalId" element={<TaxTransmittalDetail />} />
+    <Route path="settings" element={<TaxAdminRoute><TaxPracticeSettings /></TaxAdminRoute>} />
+    <Route path="audit-logs" element={<TaxAdminRoute><TaxAuditLogs /></TaxAdminRoute>} />
+    <Route path="*" element={<Navigate to="/tax/clients" replace />} />
+  </>
+);
+
 function AppRoutes() {
   const { isClient } = useAuth();
 
@@ -397,6 +441,11 @@ function AppRoutes() {
       <Route path="/privacy" element={<PrivacyPolicy />} />
       <Route path="/terms" element={<TermsOfService />} />
       <Route path="/callback" element={<CallbackRedirect />} />
+
+      {/* Tax Practice: its own shell, apart from Payroll's navigation. */}
+      <Route path="/tax" element={<ProtectedRoute><TaxPracticeShell /></ProtectedRoute>}>
+        {taxPracticeRoutes}
+      </Route>
 
       {/* Protected routes */}
       <Route
@@ -506,6 +555,7 @@ function AppRoutes() {
         <Route path="settings/users" element={<AdminOnlyRoute><Users /></AdminOnlyRoute>} />
         <Route path="settings/demo-access" element={<AdminOnlyRoute><DemoAccess /></AdminOnlyRoute>} />
         <Route path="settings/organizations" element={<SuperAdminOnlyRoute><Organizations /></SuperAdminOnlyRoute>} />
+        <Route path="settings/tax-practice" element={<OrganizationAdminRoute><TaxPracticeSetup /></OrganizationAdminRoute>} />
         {/* A support view signs in as a client, so it skips the admin gate to show the page's explanation instead of a silent redirect. */}
         <Route path="settings/organization-package" element={supportToken ? <OrganizationPackage /> : <AdminOnlyRoute><OrganizationPackage /></AdminOnlyRoute>} />
         <Route path="settings/tax-config" element={<AdminOnlyRoute><TaxConfigs /></AdminOnlyRoute>} />
@@ -530,6 +580,25 @@ function AppRoutes() {
         </Routes>
       </Suspense>
     </RouteErrorBoundary>
+  );
+}
+
+/** A Tax-only login has no Payroll workspace: it lands in Tax Practice and never sees Payroll navigation. */
+function TaxOnlyRoutes(): ReactElement {
+  const { user } = useAuth();
+  return (
+    <FeedbackProvider key={`${user?.id ?? 'signed-out'}:tax`} scopeKey={`${user?.id ?? 'signed-out'}:tax`}>
+      <RouteErrorBoundary>
+        <Suspense fallback={<PageLoader />}>
+          <Routes>
+            <Route path="/tax" element={<ProtectedRoute><TaxPracticeShell /></ProtectedRoute>}>
+              {taxPracticeRoutes}
+            </Route>
+            <Route path="*" element={<Navigate to="/tax/clients" replace />} />
+          </Routes>
+        </Suspense>
+      </RouteErrorBoundary>
+    </FeedbackProvider>
   );
 }
 
@@ -568,7 +637,8 @@ function StaffWorkspace(): ReactElement {
     return isPublicPath(pathname) ? content : <EmployeeAppAccessNotice />;
   }
   if (isAuthenticated && user?.role === 'tax_only') {
-    return isPublicPath(pathname) ? content : <TaxOnlyAccessNotice />;
+    if (isPublicPath(pathname)) return content;
+    return <TaxOnlyEntry workspace={<TaxOnlyRoutes />} />;
   }
   // A company-scoped time supervisor (#874) gets its own workspace and never
   // mounts the staff or client shell.

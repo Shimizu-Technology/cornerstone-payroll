@@ -165,7 +165,7 @@ module Api
         rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
           render_staff_seat_limit_reached(e)
         rescue TaxStaffAccess::GrantService::Error => e
-          render json: { error: e.message, code: e.code }, status: e.status
+          render_tax_staff_grant_error(e)
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -192,6 +192,14 @@ module Api
               error: "Tax staff access grants cannot be managed while viewing as another user.",
               code: "view_as_forbidden"
             }, status: :forbidden
+          end
+          # Only organization or platform admins may change a Tax grant (#970),
+          # refused here before anything is locked or written. The grant service
+          # checks the role again under the locks and also requires the actor's
+          # fresh second factor.
+          if tax_grant_update_requested && !StaffRolePolicy.allowed?(current_user, :manage_tax_staff_access)
+            return render json: { error: StaffRolePolicy.error_message(:manage_tax_staff_access), code: "tax_staff_access_forbidden" },
+              status: :forbidden
           end
 
           if @user.id == current_user_id && role_changing
@@ -308,6 +316,22 @@ module Api
               raise ActiveRecord::RecordInvalid, @user
             end
 
+            # A standalone tax_only login (#970) has no Payroll company, so
+            # moving it to a Payroll role names a home company the actor can
+            # reach in the same organization.
+            if role_changing && @user.company_id.nil? && requested_role != "tax_only"
+              home_company_id = params.dig(:user, :company_id).to_s
+              home_company = Company.find_by(id: home_company_id.to_i) if home_company_id.match?(/\A[1-9]\d{0,18}\z/)
+              unless home_company && home_company.organization_id == @user.organization_id &&
+                  assignable_company_ids.include?(home_company.id)
+                return render json: {
+                  error: "Choose a home Payroll company in this organization before giving this Tax-only login a Payroll role.",
+                  code: "home_company_required"
+                }, status: :unprocessable_entity
+              end
+              @user.company = home_company
+            end
+
             was_active_client = @user.client? && @user.active?
             had_effective_grant = was_active_client && @user.has_effective_client_grant?
 
@@ -342,7 +366,7 @@ module Api
             @user.save!
             @user.association(:company_assignments).reset
             if tax_grant_update_requested
-              TaxStaffAccess::GrantService.new(actor: current_user).apply_locked_grant_update!(
+              TaxStaffAccess::GrantService.new(actor: current_user, session_claims: @clerk_token_payload).apply_locked_grant_update!(
                 grant: active_tax_grant,
                 target_user: @user,
                 tax_role: tax_grant_params.key?(:tax_role) ? tax_grant_params[:tax_role] : :unset,
@@ -379,7 +403,7 @@ module Api
         rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
           render_staff_seat_limit_reached(e)
         rescue TaxStaffAccess::GrantService::Error => e
-          render json: { error: e.message, code: e.code }, status: e.status
+          render_tax_staff_grant_error(e)
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end

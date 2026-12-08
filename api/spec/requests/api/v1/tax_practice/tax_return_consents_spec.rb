@@ -1,0 +1,229 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# p2.07 (#974): IRS §7216 consents behind TaxPractice::BaseController. Staff
+# record offline Use or Disclosure consents backed by a clean signed document
+# in the Tax Documents Vault, read and revoke them, and every request lands
+# in tax_audit_logs (never Payroll's audit_logs).
+RSpec.describe "Api::V1::TaxPractice::TaxReturnConsents", type: :request do
+  let(:organization) { create(:organization) }
+  let(:other_org) { create(:organization) }
+  let(:preparer) { create(:user, organization: organization, company: nil, role: :tax_only, clerk_id: "user_consent_preparer") }
+  let!(:client) do
+    as_tax_staff(organization) { TaxClient.create!(organization: organization, client_type: "business", business_name: "Sample Kitchen LLC") }
+  end
+  let!(:tax_return) { as_tax_staff(organization) { TaxReturn.create!(organization: organization, tax_client: client, tax_year: 2026) } }
+  let!(:evidence) { clean_tax_document!(tax_return) }
+  let(:consents_path) { "/api/v1/tax_practice/clients/#{client.id}/consents" }
+  let(:granted_at) { 2.hours.ago.change(usec: 0) }
+  let(:valid_consent) do
+    { consent_kind: "use", purpose_key: "payroll_entity_link", disclosure_version: "2026.1", disclosure_text_sha256: "D" * 64,
+      signer_name: "Signer Sample", signature_evidence_document_id: evidence.id, granted_at: granted_at.iso8601,
+      copy_delivered_at: granted_at.iso8601, copy_delivery_channel: "email" }
+  end
+
+  around do |example|
+    original = ENV.fetch("REQUIRE_MFA", nil)
+    ENV["REQUIRE_MFA"] = "false"
+    example.run
+  ensure
+    original.nil? ? ENV.delete("REQUIRE_MFA") : ENV["REQUIRE_MFA"] = original
+  end
+
+  before do
+    RlsDatabase.reset_isolated_runtime_cache!
+    tax_workspace_on!(organization)
+    tax_grant!(preparer, organization)
+  end
+
+  after { RlsDatabase.reset_isolated_runtime_cache! }
+
+  def record!(consent = valid_consent)
+    post consents_path, headers: tax_sign_in(preparer), params: { consent: consent }, as: :json
+  end
+
+  def stored_consents
+    as_tax_staff(organization) { TaxReturnConsent.where(tax_client_id: client.id).order(:id).to_a }
+  end
+
+  it "records an offline Use consent with a one-year default expiry and audits it in tax_audit_logs only" do
+    payroll_before = payroll_audit_actions
+    record!
+    expect(response).to have_http_status(:created), response.body
+    body = response.parsed_body.fetch("consent")
+    expect(body).to include("consent_kind" => "use", "purpose_key" => "payroll_entity_link", "signature_method" => "staff_offline",
+      "signature_evidence_document_id" => evidence.id, "disclosure_text_sha256" => "d" * 64, "status" => "active", "active" => true,
+      "recipient_name" => nil, "copy_delivery_channel" => "email", "created_by_id" => preparer.id)
+    expect(Time.iso8601(body.fetch("expires_at"))).to eq(granted_at + 1.year)
+
+    entry = tax_audit_entries.last
+    expect(entry).to have_attributes(event_category: "mutation", outcome: "success", resource_type: "TaxReturnConsent",
+      resource_id: body.fetch("id").to_s, tax_client_id: client.id, organization_id: organization.id)
+    expect(entry.metadata).to include("consent_kind" => "use", "purpose_key" => "payroll_entity_link",
+      "evidence_document_id" => evidence.id, "created" => true)
+    expect(entry.metadata.to_json).not_to include("Signer Sample")
+    expect(payroll_audit_actions).to eq(payroll_before)
+  end
+
+  it "records a Disclosure consent scoped to one return, naming its recipient" do
+    record!(valid_consent.merge(consent_kind: "disclosure", purpose_key: "third_party_disclosure", recipient_name: "Recipient Bank",
+      tax_return_id: tax_return.id, expires_at: (granted_at + 90.days).iso8601))
+    expect(response).to have_http_status(:created), response.body
+    expect(response.parsed_body.fetch("consent")).to include("recipient_name" => "Recipient Bank", "tax_return_id" => tax_return.id,
+      "expires_at" => (granted_at + 90.days).iso8601)
+    expect(tax_audit_entries.last.metadata.to_json).not_to include("Recipient Bank")
+  end
+
+  it "refuses a combined Use and Disclosure consent in any shape, and audits each refusal" do
+    [ %w[use disclosure], "use_and_disclosure", "both", "use,disclosure" ].each do |kind|
+      record!(valid_consent.merge(consent_kind: kind))
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("code" => "tax_consent_combined_refused")
+      expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 422)
+      expect(tax_audit_entries.last.metadata).to include("code" => "tax_consent_combined_refused", "invalid_fields" => [ "consent_kind" ])
+    end
+    expect(stored_consents).to be_empty
+  end
+
+  it "refuses an offline consent without a clean signed document of the same client" do
+    other_client = as_tax_staff(organization) { TaxClient.create!(organization: organization, first_name: "Other", last_name: "Sample") }
+    other_return = as_tax_staff(organization) { TaxReturn.create!(organization: organization, tax_client: other_client, tax_year: 2026) }
+    other_document = clean_tax_document!(other_return)
+    pending = clean_tax_document!(tax_return, status: "pending")
+
+    record!(valid_consent.except(:signature_evidence_document_id))
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("code" => "tax_consent_signature_evidence_required")
+    [ pending.id, other_document.id, 2**63, "abc" ].each do |document_id|
+      record!(valid_consent.merge(signature_evidence_document_id: document_id))
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("code" => "tax_consent_signature_evidence_invalid")
+    end
+    record!(valid_consent.merge(signature_method: "portal_esign"))
+    expect(response.parsed_body).to include("code" => "tax_consent_portal_esign_only_from_portal")
+    expect(stored_consents).to be_empty
+    expect(tax_audit_entries.last(7).map(&:outcome)).to all(eq("denied"))
+  end
+
+  it "refuses mismatched kinds, a Use recipient, a missing Disclosure recipient and a scoped payroll link" do
+    { { consent_kind: "disclosure" } => "consent_kind", { recipient_name: "Someone" } => "recipient_name",
+      { consent_kind: "disclosure", purpose_key: "third_party_disclosure" } => "recipient_name",
+      { tax_year: 2026 } => "base", { granted_at: 1.day.from_now.iso8601 } => "granted_at",
+      { expires_at: 1.year.ago.iso8601 } => "expires_at", { expires_at: "not-a-date" } => "expires_at",
+      { disclosure_text_sha256: "short" } => "disclosure_text_sha256" }
+      .each do |change, field|
+        record!(valid_consent.merge(change))
+        expect(response).to have_http_status(:unprocessable_content), "#{change}: #{response.body}"
+        expect(response.parsed_body).to include("code" => "tax_consent_invalid")
+        expect(tax_audit_entries.last.metadata.fetch("invalid_fields")).to include(field)
+      end
+    record!(valid_consent.merge(consent_kind: "disclosure", purpose_key: "third_party_disclosure", recipient_name: "Bank",
+      tax_return_id: 2**63 - 1))
+    expect(response.parsed_body).to include("code" => "tax_consent_invalid")
+    expect(stored_consents).to be_empty
+  end
+
+  it "never lets one signed document back both a Use and a Disclosure consent, audited" do
+    disclosure = valid_consent.merge(consent_kind: "disclosure", purpose_key: "third_party_disclosure", recipient_name: "Recipient Bank")
+    record!
+    expect(response).to have_http_status(:created)
+    record!(valid_consent.merge(purpose_key: "advisory_cross_service"))
+    expect(response).to have_http_status(:created)
+
+    record!(disclosure)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("code" => "tax_consent_evidence_kind_conflict")
+    expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "denied", http_status: 422)
+    expect(tax_audit_entries.last.metadata).to include("code" => "tax_consent_evidence_kind_conflict",
+      "invalid_fields" => [ "signature_evidence_document" ])
+
+    # A consent that slips past the model check meets the database guard.
+    allow_any_instance_of(TaxReturnConsent).to receive(:evidence_backs_other_kind?).and_return(false)
+    record!(disclosure)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to include("code" => "tax_consent_evidence_kind_conflict")
+    expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 422)
+    expect(tax_audit_entries.last.metadata).to include("invalid_fields" => [ "signature_evidence_document_id" ])
+    expect(stored_consents.map(&:consent_kind)).to eq(%w[use use])
+
+    # Its own signed document records the Disclosure consent.
+    record!(disclosure.merge(signature_evidence_document_id: clean_tax_document!(tax_return).id))
+    expect(response).to have_http_status(:created)
+  end
+
+  it "lists and shows consents with status filters, audited, and hides other organizations' consents" do
+    active = tax_consent!(client, evidence)
+    expired = tax_consent!(client, evidence, purpose: "advisory_cross_service", granted_at: 2.years.ago, expires_at: 1.year.ago)
+    revoked = tax_consent!(client, evidence, purpose: "advisory_cross_service")
+    as_tax_staff(organization) { revoked.revoke!(actor: preparer, reason: "Taxpayer request") }
+
+    get consents_path, headers: tax_sign_in(preparer)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("consents").pluck("id", "status")).to eq([ [ revoked.id, "revoked" ], [ expired.id, "expired" ],
+      [ active.id, "active" ] ])
+    { "active" => [ active.id ], "expired" => [ expired.id ], "revoked" => [ revoked.id ] }.each do |status, ids|
+      get consents_path, headers: tax_sign_in(preparer), params: { status: status }
+      expect(response.parsed_body.fetch("consents").pluck("id")).to eq(ids)
+    end
+    get consents_path, headers: tax_sign_in(preparer), params: { per_page: 1 }
+    expect(response.parsed_body.dig("meta", "next_after_id")).to eq(revoked.id)
+    get consents_path, headers: tax_sign_in(preparer), params: { status: "pending" }
+    expect(response).to have_http_status(:unprocessable_content)
+
+    get "#{consents_path}/#{active.id}", headers: tax_sign_in(preparer)
+    expect(response.parsed_body.fetch("consent")).to include("id" => active.id, "esign_metadata_recorded" => false)
+    expect(response.parsed_body.to_json).not_to include("signer_ip_hash", "signer_user_agent")
+    expect(tax_audit_entries.last).to have_attributes(event_category: "read", outcome: "success", resource_id: active.id.to_s)
+
+    other_staff = create(:user, organization: other_org, company: nil, role: :tax_only, clerk_id: "user_consent_other")
+    tax_workspace_on!(other_org)
+    tax_grant!(other_staff, other_org)
+    get "#{consents_path}/#{active.id}", headers: tax_sign_in(other_staff)
+    expect(response).to have_http_status(:not_found)
+    get "#{consents_path}/#{2**63}", headers: tax_sign_in(preparer)
+    expect(response).to have_http_status(:not_found)
+    expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 404)
+  end
+
+  it "revokes once; a second or concurrent revoke is an audited 409, never a 500" do
+    consent = tax_consent!(client, evidence)
+    post "#{consents_path}/#{consent.id}/revoke", headers: tax_sign_in(preparer), params: { reason: "Taxpayer request" }, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("consent")).to include("status" => "revoked", "revoked_by_id" => preparer.id,
+      "revocation_reason" => "Taxpayer request")
+    expect(tax_audit_entries.last).to have_attributes(event_category: "mutation", outcome: "success")
+    expect(tax_audit_entries.last.metadata).to include("revoked" => true)
+
+    post "#{consents_path}/#{consent.id}/revoke", headers: tax_sign_in(preparer), as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "tax_consent_already_revoked")
+    expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 409)
+
+    # A revoke that commits between set_consent and lock! is the same 409.
+    racing = tax_consent!(client, evidence, purpose: "advisory_cross_service")
+    allow_any_instance_of(TaxReturnConsent).to receive(:lock!).and_wrap_original do |original, *args|
+      TaxReturnConsent.where(id: racing.id).update_all(revoked_at: Time.current)
+      original.call(*args)
+    end
+    post "#{consents_path}/#{racing.id}/revoke", headers: tax_sign_in(preparer), as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 409)
+    expect(tax_audit_entries.last.metadata).to include("code" => "tax_consent_already_revoked")
+  end
+
+  it "withholds the change (503) when its audit entry can't be written" do
+    allow(TaxAuditLog).to receive(:append!).and_raise(ActiveRecord::StatementInvalid, "audit down")
+    record!
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.parsed_body).to include("code" => "tax_audit_unavailable")
+    expect(stored_consents).to be_empty
+
+    allow(TaxAuditLog).to receive(:append!).and_call_original
+    consent = tax_consent!(client, evidence)
+    allow(TaxAuditLog).to receive(:append!).and_raise(ActiveRecord::StatementInvalid, "audit down")
+    post "#{consents_path}/#{consent.id}/revoke", headers: tax_sign_in(preparer), as: :json
+    expect(response).to have_http_status(:service_unavailable)
+    expect(stored_consents.sole.revoked_at).to be_nil
+  end
+end

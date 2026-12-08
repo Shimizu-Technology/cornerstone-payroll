@@ -1,0 +1,302 @@
+# frozen_string_literal: true
+
+module Api
+  module V1
+    module TaxPractice
+      # Tax returns and Notice Responses (#972). Every Tax staff role may
+      # list, filter, search, read, create, edit and move returns between
+      # stages. A return changes stage only through transition, which locks
+      # the return and the stage it enters.
+      #
+      # Signature before filing: entering a stage flagged
+      # requires_signature_before_entry, or recording a filed status or
+      # filed_at, is refused (422 signature_required_before_filing) unless
+      # signature_status is signed or waived, whatever the stage is called.
+      # The refusal is logged; the database enforces the same rule.
+      #
+      # Every change appends tax_return_workflow_events and logs a mutation
+      # with field names only.
+      class TaxReturnsController < BaseController
+        PER_PAGE = 50
+        MAX_PER_PAGE = 100
+        MAX_EVENTS = 500
+        EDITABLE = %i[
+          tax_year return_type form_type jurisdiction priority due_on assigned_to_id reviewed_by_id filing_status filed_at
+          drt_confirmation irs_confirmation signature_status tax_outcome_status tax_outcome_amount_cents tax_outcome_notes
+          base_fee_cents discount_amount_cents discount_reason amount_paid_cents payment_status payment_notes
+          portal_visible documents_enabled notes received_at notice_category notice_number notice_received_on
+          payroll_notice_reference related_tax_return_id
+        ].freeze
+        FEE_LINE_FIELDS = %i[label amount_cents notes].freeze
+        ID_FIELDS = %w[tax_client_id tax_workflow_stage_id assigned_to_id reviewed_by_id related_tax_return_id].freeze
+        FILTERS = {
+          return_type: TaxReturn::RETURN_TYPES, jurisdiction: TaxReturn::JURISDICTIONS, priority: TaxReturn::PRIORITIES,
+          filing_status: TaxReturn::FILING_STATUSES, signature_status: TaxReturn::SIGNATURE_STATUSES,
+          payment_status: TaxReturn::PAYMENT_STATUSES, notice_category: TaxReturn::NOTICE_CATEGORIES
+        }.freeze
+        ID_FILTERS = %i[tax_client_id tax_workflow_stage_id assigned_to_id].freeze
+        SIGNATURE_REFUSAL = "signature_required_before_filing"
+
+        before_action :set_tax_return, only: %i[show update transition events]
+
+        # GET /api/v1/tax_practice/returns
+        def index
+          page = bounded_integer(params[:page], 1, 10_000) || 1
+          per_page = bounded_integer(params[:per_page], 1, MAX_PER_PAGE) || PER_PAGE
+          scope = filtered_scope
+          return unless scope
+
+          total = scope.count
+          returns = scope.includes(:tax_client, :stage, :assigned_to, :reviewed_by).ordered
+            .offset((page - 1) * per_page).limit(per_page).to_a
+          # The search text may hold a name, so only whether one was sent is logged.
+          tax_audit("read", metadata: { result_count: returns.size, total: total, searched: params[:q].present?,
+            filters: applied_filters })
+          render json: { returns: returns.map { |tax_return| TaxReturnPayload.summary(tax_return) },
+            meta: { page: page, per_page: per_page, total: total } }
+        end
+
+        # GET /api/v1/tax_practice/returns/options
+        # The supported values and the Notice Response routing cue, for forms.
+        def options
+          tax_audit("read", resource_type: "TaxReturn")
+          render json: {
+            return_types: TaxReturn::RETURN_TYPES, jurisdictions: TaxReturn::JURISDICTIONS, priorities: TaxReturn::PRIORITIES,
+            filing_statuses: TaxReturn::FILING_STATUSES, filed_statuses: TaxReturn::FILED_STATUSES,
+            signature_statuses: TaxReturn::SIGNATURE_STATUSES, tax_outcome_statuses: TaxReturn::TAX_OUTCOME_STATUSES,
+            payment_statuses: TaxReturn::PAYMENT_STATUSES, notice_categories: TaxReturn::NOTICE_CATEGORIES,
+            income_source_types: TaxReturnIncomeSource::SOURCE_TYPES, notice_routing: TaxReturn::NOTICE_ROUTING
+          }
+        end
+
+        # GET /api/v1/tax_practice/returns/:id
+        def show
+          tax_audit("read", resource: @tax_return)
+          render json: { return: detail(@tax_return) }
+        end
+
+        # GET /api/v1/tax_practice/returns/:id/events
+        def events
+          events = @tax_return.workflow_events.chronological.limit(MAX_EVENTS).to_a
+          tax_audit("read", resource: @tax_return, metadata: { result_count: events.size, events: true })
+          render json: { events: events.map { |event| TaxReturnPayload.event(event) } }
+        end
+
+        # POST /api/v1/tax_practice/returns
+        def create
+          return unless valid_reference_ids? && valid_fee_line_items_shape?
+
+          client = find_tax_record!(TaxClient, params.dig(:tax_return, :tax_client_id))
+          return unless client
+
+          @tax_audit_tax_client_id = client.id
+          if client.archived?
+            return render_tax_refused(code: "tax_client_archived", resource_type: "TaxReturn",
+              error: "Returns can't be added to an archived client")
+          end
+
+          tax_return = TaxReturn.new(return_params.merge(organization: tax_organization, tax_client: client,
+            tax_workflow_stage_id: tax_record_id(params.dig(:tax_return, :tax_workflow_stage_id))))
+          save_return!(tax_return) do
+            lock_stage_for_share!(tax_return)
+            tax_return.save!
+          end
+          render json: { return: detail(tax_return) }, status: :created unless performed?
+        end
+
+        # PATCH /api/v1/tax_practice/returns/:id
+        # An edit that changes nothing is logged as a read.
+        def update
+          if params[:tax_return].respond_to?(:key?) && params[:tax_return].key?(:tax_workflow_stage_id)
+            return render_tax_refused(code: "use_transition", record: nil, resource_type: "TaxReturn",
+              error: "Move a return between stages with POST /returns/:id/transition",
+              metadata: { tax_return_id: @tax_return.id })
+          end
+          return unless valid_reference_ids? && valid_fee_line_items_shape?
+
+          save_return!(@tax_return) do
+            @tax_return.lock!
+            @tax_return.assign_attributes(return_params)
+            lock_stage_for_share!(@tax_return)
+            @tax_return.save!
+          end
+          return if performed?
+
+          tax_audit("read", resource: @tax_return, metadata: { unchanged: true }) unless @tax_return.saved_changes?
+          render json: { return: detail(@tax_return) }
+        end
+
+        # POST /api/v1/tax_practice/returns/:id/transition
+        # { tax_workflow_stage_id }: the stage must be active and in this
+        # organization. Entering the stage the return is already in changes
+        # nothing and is logged as a read.
+        def transition
+          stage = find_tax_record!(TaxWorkflowStage, params[:tax_workflow_stage_id])
+          return unless stage
+
+          previous_stage_id = nil
+          unchanged = false
+          save_return!(@tax_return, stage_change: true) do
+            @tax_return.lock!
+            previous_stage_id = @tax_return.tax_workflow_stage_id
+            # FOR SHARE keeps an admin from changing the stage's flags while
+            # this return is checked against them.
+            locked_stage = TaxWorkflowStage.for_organization(tax_organization).lock("FOR SHARE").find(stage.id)
+            unchanged = @tax_return.tax_workflow_stage_id == locked_stage.id
+            @tax_return.stage = locked_stage
+            @tax_return.save! unless unchanged
+          end
+          return if performed?
+
+          tax_audit("read", resource: @tax_return, metadata: { already_in_stage: true }) if unchanged
+          render json: { return: detail(@tax_return), previous_stage_id: previous_stage_id }
+        end
+
+        private
+
+        def set_tax_return
+          @tax_return = find_tax_record!(TaxReturn, params[:id])
+          @tax_audit_tax_client_id = @tax_return&.tax_client_id
+        end
+
+        def return_params
+          permitted = params.require(:tax_return).permit(*EDITABLE, fee_line_items: FEE_LINE_FIELDS)
+          permitted[:fee_line_items] = [] if params[:tax_return].key?(:fee_line_items) && params[:tax_return][:fee_line_items].blank?
+          permitted
+        end
+
+        # The return's stage, locked FOR SHARE so an admin can't change its
+        # flags while the return is checked against them (the database
+        # trigger takes the same lock). A stage outside the organization isn't
+        # found and is left for validation to refuse.
+        def lock_stage_for_share!(tax_return)
+          return if tax_return.tax_workflow_stage_id.blank?
+
+          locked = TaxWorkflowStage.for_organization(tax_organization).lock("FOR SHARE").find_by(id: tax_return.tax_workflow_stage_id)
+          tax_return.stage = locked if locked
+        end
+
+        # fee_line_items, when sent, must be blank (clears them) or a list of
+        # objects; anything else is refused rather than ignored or emptied.
+        def valid_fee_line_items_shape?
+          body = params[:tax_return]
+          return true unless body.respond_to?(:key?) && body.key?(:fee_line_items)
+
+          raw = body[:fee_line_items]
+          return true if raw.nil? || raw == "" || raw == []
+          return true if raw.is_a?(Array) && raw.all? { |item| item.is_a?(ActionController::Parameters) || item.is_a?(Hash) }
+
+          render_tax_refused(code: "fee_line_items_invalid", resource_type: "TaxReturn",
+            error: "fee_line_items must be a list of objects with label and amount_cents",
+            metadata: { invalid_fields: %w[fee_line_items], tax_return_id: @tax_return&.id }.compact)
+          false
+        end
+
+        # IDs in the body must be positive bigints; a missing record is a
+        # validation error (or a logged 404 for the client).
+        def valid_reference_ids?
+          body = params[:tax_return]
+          return true unless body.respond_to?(:key?)
+
+          invalid = ID_FIELDS.select { |field| body.key?(field) && body[field].present? && tax_record_id(body[field]).nil? }
+          return true if invalid.empty?
+
+          render_tax_refused(code: "invalid_reference_id", resource_type: "TaxReturn", error: "Invalid record ID",
+            metadata: { invalid_fields: invalid })
+          false
+        end
+
+        # Runs the block in a transaction, then records the return's workflow
+        # events and the mutation. A refusal is logged and rendered as 422.
+        def save_return!(tax_return, stage_change: false)
+          created = tax_return.new_record?
+          TaxReturn.transaction do
+            yield
+            next unless tax_return.saved_changes?
+
+            TaxReturnWorkflowEvent.record_return_changes!(tax_return, actor: current_user)
+            record_tax_audit!("mutation", resource: tax_return, tax_client_id: tax_return.tax_client_id, metadata: {
+              changed_fields: (tax_return.saved_changes.keys - %w[id updated_at created_at]).sort, created: created,
+              stage_id: (tax_return.tax_workflow_stage_id if stage_change || created)
+            }.compact)
+          end
+        rescue ActiveRecord::RecordInvalid
+          if tax_return.signature_refused?
+            render_signature_refused(tax_return)
+          else
+            render_tax_refused(code: "tax_return_invalid", record: tax_return)
+          end
+        rescue ActiveRecord::RecordNotUnique
+          tax_return.errors.add(:tax_year, "already has a return of this type and form for the client")
+          render_tax_refused(code: "tax_return_duplicate", record: tax_return)
+        rescue ActiveRecord::StatementInvalid => error
+          raise unless signature_violation?(error)
+
+          tax_return.errors.add(:signature_status, TaxReturn::SIGNATURE_REQUIRED, message: "must be signed or waived first")
+          render_signature_refused(tax_return)
+        end
+
+        def render_signature_refused(tax_return)
+          render_tax_refused(code: SIGNATURE_REFUSAL, record: tax_return,
+            error: "The return needs a signed or waived signature before it can be filed or enter this stage",
+            metadata: { stage_id: tax_return.tax_workflow_stage_id })
+        end
+
+        def signature_violation?(error)
+          message = error.message.to_s
+          message.include?(TaxReturnWorkflowGuards::SIGNATURE_ERROR) || message.include?("tax_returns_signature_before_filing")
+        end
+
+        def detail(tax_return)
+          TaxReturnPayload.detail(tax_return, income_sources: tax_return.income_sources.ordered.to_a,
+            events: tax_return.workflow_events.chronological.limit(MAX_EVENTS).to_a)
+        end
+
+        def filtered_scope
+          scope = TaxReturn.for_organization(tax_organization).search(params[:q])
+          FILTERS.each do |key, allowed|
+            value = params[key].presence
+            next unless value
+            return refuse_filter(key) unless allowed.include?(value)
+
+            scope = scope.where(key => value)
+          end
+          ID_FILTERS.each do |key|
+            next if params[key].blank?
+
+            id = tax_record_id(params[key])
+            return refuse_filter(key) unless id
+
+            scope = scope.where(key => id)
+          end
+          if params[:tax_year].present?
+            year = bounded_integer(params[:tax_year], 1990, 2100)
+            return refuse_filter(:tax_year) unless year
+
+            scope = scope.where(tax_year: year)
+          end
+          scope
+        end
+
+        def applied_filters
+          (FILTERS.keys + ID_FILTERS + [ :tax_year ]).select { |key| params[key].present? }.map(&:to_s)
+        end
+
+        def refuse_filter(key)
+          tax_audit("read", metadata: { invalid_filter: key.to_s })
+          render json: { error: "Unknown #{key} filter", code: "invalid_filter" }, status: :unprocessable_content
+          nil
+        end
+
+        def bounded_integer(value, min, max)
+          return nil if value.blank?
+
+          integer = Integer(value.to_s, 10)
+          integer if integer.between?(min, max)
+        rescue ArgumentError
+          nil
+        end
+      end
+    end
+  end
+end

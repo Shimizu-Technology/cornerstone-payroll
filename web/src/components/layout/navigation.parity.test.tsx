@@ -86,6 +86,9 @@ const state = vi.hoisted(() => ({
   canViewClientManagementOverride: null as boolean | null,
   w2cAvailable: false,
   counts: null as { unread_count?: number; waiting_count?: number } | null,
+  taxStaff: false,
+  taxWorkspaceActive: false,
+  organizationModules: [] as string[],
 }));
 
 vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: vi.fn() } }));
@@ -120,6 +123,9 @@ vi.mock('@/contexts/AuthContext', () => ({
       name: 'Test User',
       email: 'test@example.test',
       company_capabilities: state.company ? { [state.company.id]: state.company.client_capabilities } : {},
+      tax_staff: state.taxStaff,
+      tax_workspace_active: state.taxStaff && state.taxWorkspaceActive,
+      organization_modules: state.organizationModules,
     },
     entitlements: state.entitlements,
     isAdmin: state.role === 'super_admin' || state.role === 'org_admin',
@@ -198,6 +204,9 @@ interface ScenarioOptions {
   canSwitchCompany?: boolean;
   canViewClientManagement?: boolean;
   counts?: { unread_count?: number; waiting_count?: number } | null;
+  taxStaff?: boolean;
+  taxWorkspaceActive?: boolean;
+  taxPracticeModule?: boolean;
 }
 
 function configureScenario(role: TestRole, clientKind: ClientKind, options: ScenarioOptions = {}) {
@@ -208,6 +217,9 @@ function configureScenario(role: TestRole, clientKind: ClientKind, options: Scen
   state.canSwitchCompany = options.canSwitchCompany ?? false;
   state.canViewClientManagementOverride = options.canViewClientManagement ?? null;
   state.counts = options.counts ?? null;
+  state.taxStaff = options.taxStaff ?? false;
+  state.taxWorkspaceActive = options.taxWorkspaceActive ?? false;
+  state.organizationModules = options.taxPracticeModule ? ['org.firm_ops', 'org.tax_practice'] : ['org.firm_ops'];
 
   const companyModules =
     clientKind === 'demo'
@@ -1536,5 +1548,118 @@ describe('Behavior fix 3: Every visible sidebar entry is findable in ⌘K for ea
     );
     const itemsWithoutCap = readSidebarSections().flatMap((section) => section.items);
     expect(itemsWithoutCap.some((item) => item.href === '/settings/release-notes')).toBe(false);
+  });
+});
+
+describe('Tax Practice navigation stays merge-dark per role (shared navigation.ts entries)', () => {
+  const ALL_ROLES = ['super_admin', 'org_admin', 'manager', 'accountant', 'client', 'employee'] as const;
+  const TAX_PRACTICE_ITEM: RenderedSidebarItem = { label: 'Tax Practice', href: '/tax/clients', icon: 'lucide-landmark' };
+  const TAX_SETUP_ITEM: RenderedSidebarItem = { label: 'Tax Practice setup', href: '/settings/tax-practice', icon: 'lucide-sliders-horizontal' };
+
+  function taxSection(): RenderedSidebarSection | undefined {
+    return readSidebarSections().find((section) => section.section === 'Tax Practice');
+  }
+
+  function renderSidebar() {
+    return render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+  }
+
+  it.each(ALL_ROLES)('adds no Tax Practice items for %s on a live firm without org.tax_practice and the workspace off', (role) => {
+    configureScenario(role, 'normal');
+    renderSidebar();
+    expect(taxSection()).toBeUndefined();
+    const labels = within(screen.getByRole('navigation')).queryAllByRole('link').map((link) => link.textContent?.trim());
+    expect(labels).not.toContain('Tax Practice');
+    expect(labels).not.toContain('Tax Practice setup');
+  });
+
+  it.each(ALL_ROLES)('adds no Tax Practice link for %s with a Tax grant while the workspace is off', (role) => {
+    configureScenario(role, 'normal', { taxStaff: true, taxWorkspaceActive: false });
+    renderSidebar();
+    expect(taxSection()).toBeUndefined();
+  });
+
+  it.each([
+    { role: 'super_admin', expected: [TAX_SETUP_ITEM] },
+    { role: 'org_admin', expected: [TAX_SETUP_ITEM] },
+    { role: 'manager', expected: null },
+    { role: 'accountant', expected: null },
+    { role: 'client', expected: null },
+    { role: 'employee', expected: null },
+  ] as const)('shows only setup to platform/organization admins when the plan includes org.tax_practice ($role)', ({ role, expected }) => {
+    configureScenario(role, 'normal', { taxPracticeModule: true });
+    renderSidebar();
+    if (expected === null) {
+      expect(taxSection()).toBeUndefined();
+    } else {
+      expect(taxSection()).toEqual({ section: 'Tax Practice', icon: 'lucide-landmark', items: [...expected] });
+    }
+  });
+
+  it.each([
+    { role: 'super_admin', expected: [TAX_PRACTICE_ITEM, TAX_SETUP_ITEM] },
+    { role: 'org_admin', expected: [TAX_PRACTICE_ITEM, TAX_SETUP_ITEM] },
+    { role: 'manager', expected: [TAX_PRACTICE_ITEM] },
+    { role: 'accountant', expected: [TAX_PRACTICE_ITEM] },
+    { role: 'client', expected: null },
+    { role: 'employee', expected: null },
+  ] as const)('opens Tax Practice for granted staff once the workspace is on ($role)', ({ role, expected }) => {
+    configureScenario(role, 'normal', { taxStaff: true, taxWorkspaceActive: true, taxPracticeModule: true });
+    renderSidebar();
+    if (expected === null) {
+      expect(taxSection()).toBeUndefined();
+    } else {
+      expect(taxSection()).toEqual({ section: 'Tax Practice', icon: 'lucide-landmark', items: [...expected] });
+    }
+  });
+
+  it('places the Tax Practice section after Client Portal and before Administration', () => {
+    configureScenario('org_admin', 'normal', { taxStaff: true, taxWorkspaceActive: true, taxPracticeModule: true });
+    renderSidebar();
+    const order = readSidebarSections().map((section) => section.section);
+    expect(order.indexOf('Tax Practice')).toBeGreaterThan(order.indexOf('Client Portal'));
+    expect(order.indexOf('Tax Practice')).toBeLessThan(order.indexOf('Administration'));
+  });
+
+  it('finds both Tax entries in ⌘K and navigates to the same routes, and hides them when Tax is off', async () => {
+    function LocationEcho() {
+      const location = useLocation();
+      return <output data-testid="tax-cmd-location">{location.pathname}</output>;
+    }
+
+    configureScenario('org_admin', 'normal', { taxStaff: true, taxWorkspaceActive: true, taxPracticeModule: true });
+    const user = userEvent.setup();
+    const onView = render(
+      <MemoryRouter initialEntries={['/app']}>
+        <LocationEcho />
+        <CommandPalette open onOpenChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Command palette' });
+    const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+
+    await user.type(input, 'Tax Practice setup');
+    await user.click(within(dialog).getByRole('button', { name: /^Tax Practice setup/ }));
+    expect(screen.getByTestId('tax-cmd-location').textContent).toBe('/settings/tax-practice');
+
+    await user.clear(input);
+    await user.type(input, 'Tax Practice');
+    await user.click(within(dialog).getByRole('button', { name: /^Tax Practice(?! setup)/ }));
+    expect(screen.getByTestId('tax-cmd-location').textContent).toBe('/tax/clients');
+    onView.unmount();
+
+    configureScenario('org_admin', 'normal');
+    render(
+      <MemoryRouter initialEntries={['/app']}>
+        <CommandPalette open onOpenChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const offDialog = screen.getByRole('dialog', { name: 'Command palette' });
+    await user.type(screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...'), 'Tax Practice');
+    expect(within(offDialog).queryByRole('button', { name: /^Tax Practice/ })).toBeNull();
   });
 });

@@ -27,7 +27,7 @@ module RlsTables
     historical_tax_wage_reports historical_workers historical_ytd_bridges loan_transactions
     new_hire_report_submission_items new_hire_report_submissions
     non_employee_check_edits non_employee_check_line_items non_employee_check_supersessions
-    non_employee_checks organization_config_defaults organization_entitlements organization_fulfillment_step_defaults organization_module_switches
+    non_employee_checks organization_compliance_clearances organization_config_defaults organization_entitlements organization_fulfillment_step_defaults organization_module_switches
     pay_component_tax_rules pay_period_correction_events pay_period_custom_checklist_items
     pay_period_fulfillment_step_events pay_period_fulfillment_steps
     pay_period_excluded_employees pay_period_loan_schedule_decisions pay_period_verification_acknowledgements pay_periods payroll_bridge_overlap_decisions payroll_bridge_overlap_heads payroll_entry_resolutions payroll_field_definitions
@@ -108,9 +108,48 @@ module RlsTables
 
   RLS_SHARED_READ_TABLES = %w[pay_component_tax_rules].freeze
   RLS_ORG_PROTECTED_TABLES = %w[
-    organization_config_defaults organization_entitlements organization_fulfillment_step_defaults organization_module_switches
+    organization_compliance_clearances organization_config_defaults organization_entitlements organization_fulfillment_step_defaults organization_module_switches
     release_note_reads release_note_screenshot_cleanups release_note_screenshots release_notes tax_staff_access_grants
   ].freeze
 
   PROTECTED_TABLES = (RLS_PROTECTED_TABLES + RLS_PARENT_PROTECTED_TABLES.keys).to_set.freeze
+
+  # Tax Practice and Website tables (#968). They are never part of
+  # RLS_PROTECTED_TABLES or PROTECTED_TABLES, so install_company_policy,
+  # rls:enforce, rls:disable, the kill switch and Payroll's table_status and
+  # verify_runtime! never touch them. Their creation migrations ENABLE and
+  # FORCE row level security unconditionally, and RlsDatabase.isolated_table_status
+  # and verify_isolated_runtime! verify them separately. p2.02+ and p3.05
+  # register their tables here.
+  RLS_TAX_PROTECTED_TABLES = %w[
+    practice_client_operation_assignments practice_daily_tasks practice_operation_cycles practice_operation_tasks
+    practice_operation_template_tasks practice_operation_templates practice_service_tasks practice_service_types
+    tax_audit_logs tax_client_contacts tax_client_service_types tax_clients tax_dependents tax_practice_notifications
+    tax_practice_settings tax_return_consents tax_return_documents tax_return_income_sources tax_return_workflow_events
+    tax_returns tax_transmittals tax_workflow_stages
+  ].freeze
+  RLS_WEBSITE_PROTECTED_TABLES = [].freeze
+
+  # RlsDatabase.install_tax_policy! options per Tax table (portal: and
+  # intake: contexts); a table without an entry gets the staff and
+  # as_tax_system policies only. verify_isolated_runtime! derives the
+  # expected policies from the same options.
+  RLS_TAX_POLICY_OPTIONS = {
+    # Staff read their own organization's entries; tax_audit_log_append writes.
+    "tax_audit_logs" => { staff: :select }.freeze,
+    # A portal session reads only its own client's documents that staff made
+    # client_visible, that scanned clean and that aren't deleted (#973).
+    "tax_return_documents" => {
+      portal: { client_column: "tax_client_id", visible_column: "client_visible",
+                condition: "scan_status = 'clean' AND deleted_at IS NULL" }.freeze
+    }.freeze
+  }.freeze
+  # Website table => expected "name:cmd:permissive|restrictive" policy
+  # signatures, registered with the Website policies in p3.05. A Website table
+  # without an entry fails verify_isolated_runtime!.
+  RLS_WEBSITE_POLICY_SIGNATURES = {}.freeze
+
+  # The guard's separate union for unscoped-query reporting; never merged into
+  # PROTECTED_TABLES.
+  ISOLATED_PROTECTED_TABLES = (RLS_TAX_PROTECTED_TABLES + RLS_WEBSITE_PROTECTED_TABLES).to_set.freeze
 end

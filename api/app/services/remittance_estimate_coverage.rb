@@ -62,6 +62,7 @@ class RemittanceEstimateCoverage
     items.each do |item|
       item.payroll_item_field_entries.each do |entry|
         next unless entry.active? && entry.kind == "deduction" && !mapped_field?(entry)
+        next if QuickbooksPayrollReportData.overridden_loan_field_entry?(item, entry)
 
         by_label[entry.label][item.pay_period_id] += entry.amount.to_d
       end

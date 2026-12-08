@@ -19,9 +19,12 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
 
   let(:actor) { org_admin }
 
+  include TaxStaffStepUpHelpers
+
   before do
     allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(true)
     allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(actor)
+    supply_fresh_second_factor!
   end
 
   describe "authorization" do
@@ -564,7 +567,8 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
       get "/api/v1/auth/me"
       expect(response).to have_http_status(:ok)
       body = response.parsed_body
-      expect(body["roles"]).to eq("staff" => false, "client" => false, "employee_links_count" => 0, "tax_staff" => true)
+      expect(body["roles"]).to eq("staff" => false, "client" => false, "employee_links_count" => 0, "tax_staff" => true,
+        "tax_workspace_active" => false)
       expect(body["user"]).to include(
         "role" => "tax_only",
         "company_id" => nil,
@@ -591,9 +595,10 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
       post "/api/v1/cable_ticket", headers: { "X-Company-Id" => company.id.to_s }
       expect(response).to have_http_status(:forbidden)
 
+      # A Tax-only login is refused Payroll's company list outright (#970).
       get "/api/v1/companies"
-      expect(response).to have_http_status(:ok)
-      expect(response.parsed_body["companies"]).to eq([])
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("tax_only_payroll_forbidden")
     end
   end
 

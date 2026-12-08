@@ -32,12 +32,10 @@ class NamedPayrollLoanInput
   end
 
   # schedule_line_for: the calculator's line lookup, so a calculation works
-  # each scheduled loan's line out once. only_scheduled: check scheduled
-  # loans only (a contractor paycheck posts nothing else from this input).
-  def self.validate!(payroll_item, schedule_line_for: nil, only_scheduled: false)
+  # each scheduled loan's line out once.
+  def self.validate!(payroll_item, schedule_line_for: nil)
     payroll_item.named_loan_payments.to_h.each do |id, requested|
       loan = payroll_item.employee.employee_loans.find_by(id: id, company_id: payroll_item.company_id)
-      next if only_scheduled && !(loan && LoanSchedules.applies?(loan))
       raise ArgumentError, "Loan does not belong to this employee and client" unless loan
       amount = BigDecimal(requested.to_s)
       raise ArgumentError, "#{loan.name}: repayment must be zero or greater" unless amount.finite? && amount >= 0
