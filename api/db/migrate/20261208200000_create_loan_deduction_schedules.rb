@@ -70,8 +70,11 @@ class CreateLoanDeductionSchedules < ActiveRecord::Migration[8.1]
         name: "idx_loan_schedule_one_due_per_month"
       t.index :loan_transaction_id, unique: true, where: "loan_transaction_id IS NOT NULL",
         name: "idx_loan_schedule_entries_loan_transaction"
+      # One reversal per payment or waiver.
       t.index :reverses_entry_id, unique: true, where: "reverses_entry_id IS NOT NULL",
         name: "idx_loan_schedule_entries_reverses_entry"
+      # The target of the reversal foreign key, so a reversal stays on its own loan and company.
+      t.index %i[id employee_loan_id company_id], unique: true, name: "idx_loan_schedule_entries_loan_key"
       t.index %i[company_id employee_loan_id], name: "idx_loan_schedule_entries_company_loan"
       t.index :pay_period_id, name: "idx_loan_schedule_entries_pay_period"
       t.index :payroll_item_id, name: "idx_loan_schedule_entries_payroll_item"
@@ -86,14 +89,16 @@ class CreateLoanDeductionSchedules < ActiveRecord::Migration[8.1]
           AND date_trunc('month', slot_pay_date::timestamp)::date = due_month)
         OR (entry_type <> 'due' AND due_month IS NULL AND slot_pay_date IS NULL)
       SQL
-      t.check_constraint "entry_type NOT IN ('payment', 'payment_reversal') OR loan_transaction_id IS NOT NULL",
+      t.check_constraint "(entry_type IN ('payment', 'payment_reversal')) = (loan_transaction_id IS NOT NULL)",
         name: "loan_schedule_entries_payment_transaction"
       t.check_constraint <<~SQL.squish, name: "loan_schedule_entries_waiver_reason"
         entry_type NOT IN ('waiver', 'waiver_reversal')
         OR (reason IS NOT NULL AND char_length(btrim(reason)) BETWEEN 5 AND 500 AND recorded_by_id IS NOT NULL)
       SQL
-      t.check_constraint "(entry_type = 'waiver_reversal') = (reverses_entry_id IS NOT NULL)",
-        name: "loan_schedule_entries_waiver_reversal_link"
+      # A reversal names the payment or waiver it reverses; nothing else names one.
+      t.check_constraint "(entry_type IN ('payment_reversal', 'waiver_reversal')) = (reverses_entry_id IS NOT NULL)",
+        name: "loan_schedule_entries_reversal_link"
+      t.check_constraint "reverses_entry_id IS NULL OR reverses_entry_id <> id", name: "loan_schedule_entries_not_self_reversal"
     end
 
     add_foreign_key :employee_loan_schedule_entries, :companies, on_delete: :restrict
@@ -109,7 +114,8 @@ class CreateLoanDeductionSchedules < ActiveRecord::Migration[8.1]
     add_foreign_key :employee_loan_schedule_entries, :loan_transactions,
       name: "fk_loan_schedule_entries_loan_transaction", on_delete: :restrict
     add_foreign_key :employee_loan_schedule_entries, :employee_loan_schedule_entries,
-      column: :reverses_entry_id, name: "fk_loan_schedule_entries_reverses", on_delete: :restrict
+      column: %i[reverses_entry_id employee_loan_id company_id], primary_key: %i[id employee_loan_id company_id],
+      name: "fk_loan_schedule_entries_reverses", on_delete: :restrict
     add_foreign_key :employee_loan_schedule_entries, :users,
       column: :recorded_by_id, name: "fk_loan_schedule_entries_recorded_by", on_delete: :restrict
   end
@@ -131,6 +137,8 @@ class CreateLoanDeductionSchedules < ActiveRecord::Migration[8.1]
         name: "idx_loan_schedule_one_active_decision"
       t.index %i[company_id pay_period_id], name: "idx_loan_schedule_decisions_company_pay_period"
       t.index %i[id company_id], unique: true, name: "idx_loan_schedule_decisions_tenant_key"
+      # The target of the line foreign key, so a line's decision is on the line's own run.
+      t.index %i[id pay_period_id company_id], unique: true, name: "idx_loan_schedule_decisions_period_key"
       t.index :decided_by_id, name: "idx_loan_schedule_decisions_decided_by"
       t.index :revoked_by_id, name: "idx_loan_schedule_decisions_revoked_by"
 
@@ -226,7 +234,7 @@ class CreateLoanDeductionSchedules < ActiveRecord::Migration[8.1]
       column: %i[employee_loan_id company_id], primary_key: %i[id company_id],
       name: "fk_loan_schedule_lines_loan", on_delete: :restrict
     add_foreign_key :payroll_item_loan_schedule_lines, :pay_period_loan_schedule_decisions,
-      column: %i[decision_id company_id], primary_key: %i[id company_id],
+      column: %i[decision_id pay_period_id company_id], primary_key: %i[id pay_period_id company_id],
       name: "fk_loan_schedule_lines_decision", on_delete: :restrict
     add_foreign_key :payroll_item_loan_schedule_lines, :company_module_switches,
       column: %i[switch_activation_id company_id], primary_key: %i[id company_id],

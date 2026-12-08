@@ -75,7 +75,7 @@ RSpec.describe "Scheduled loan deductions switch" do
     it "is refused while a loan is on a schedule" do
       scheduled_loan!(employee, actor: actor)
       expect { turn_off! }.to raise_error(ModuleSwitch::Invalid,
-        "1 loan is still on second payday. Switch them to every payday (collect or waive carried amounts first).")
+        "1 loan is still on the second payday of the month. To turn this off, switch that loan to every payday first.")
       expect(ModuleSwitch.on?(company, key)).to be(true)
     end
 
@@ -86,7 +86,18 @@ RSpec.describe "Scheduled loan deductions switch" do
       # A void after the loan moved to every payday leaves this state; the
       # model refuses the switch itself while an amount is carried (PR 2).
       loan.update_columns(deduction_schedule: LoanSchedules::EVERY_PAYDAY)
-      expect { turn_off! }.to raise_error(ModuleSwitch::Invalid, /1 has a carried amount/)
+      expect { turn_off! }.to raise_error(ModuleSwitch::Invalid,
+        "1 loan has a carried amount. To turn this off, collect or waive the carried amounts first.")
+    end
+
+    it "names both steps when loans are scheduled and carry amounts" do
+      2.times { |index| scheduled_loan!(employee, actor: actor, name: "Loan #{index}") }
+      carried = scheduled_loan!(employee, actor: actor, name: "Carried loan")
+      due_entry!(carried, pay_period: create(:pay_period, company: company))
+      carried.update_columns(deduction_schedule: LoanSchedules::EVERY_PAYDAY)
+      expect { turn_off! }.to raise_error(ModuleSwitch::Invalid,
+        "2 loans are still on the second payday of the month, and 1 loan has a carried amount. " \
+        "To turn this off, collect or waive the carried amounts and switch those loans to every payday first.")
     end
 
     it "turns off when every loan is on every payday with nothing carried" do

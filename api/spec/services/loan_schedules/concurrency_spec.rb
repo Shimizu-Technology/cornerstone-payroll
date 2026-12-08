@@ -189,7 +189,7 @@ RSpec.describe "Loan schedule concurrency", :postgres_concurrency do
       expect(outcomes).to include([ :ok, :written ])
       error = outcomes.find { |status, _| status == :error }&.last
       expect(error).to be_a(ModuleSwitch::Invalid)
-      expect(error.message).to include("1 loan is still on second payday")
+      expect(error.message).to include("1 loan is still on the second payday of the month")
       expect(ModuleSwitch.on?(@company, key)).to be(true)
     end
 

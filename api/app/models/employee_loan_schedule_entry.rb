@@ -10,6 +10,8 @@ class EmployeeLoanScheduleEntry < ApplicationRecord
   ENTRY_TYPES = %w[due payment payment_reversal waiver waiver_reversal].freeze
   PAYMENT_TYPES = %w[payment payment_reversal].freeze
   WAIVER_TYPES = %w[waiver waiver_reversal].freeze
+  # Each reversal names the entry it reverses, in full.
+  REVERSES = { "payment_reversal" => "payment", "waiver_reversal" => "waiver" }.freeze
 
   belongs_to :employee_loan
   inherit_company_from :employee_loan
@@ -24,14 +26,21 @@ class EmployeeLoanScheduleEntry < ApplicationRecord
   validates :due_month, :slot_pay_date, :pay_period_id, presence: true, if: :due?
   validates :due_month, :slot_pay_date, absence: true, unless: :due?
   validates :loan_transaction_id, presence: true, if: -> { PAYMENT_TYPES.include?(entry_type) }
+  validates :loan_transaction_id, absence: true, unless: -> { PAYMENT_TYPES.include?(entry_type) }
   validates :recorded_by_id, presence: true, if: -> { WAIVER_TYPES.include?(entry_type) }
   validates :reason, length: { in: 5..500 }, if: -> { WAIVER_TYPES.include?(entry_type) }
-  validates :reverses_entry_id, presence: true, if: -> { entry_type == "waiver_reversal" }
-  validates :reverses_entry_id, absence: true, unless: -> { entry_type == "waiver_reversal" }
+  validates :reverses_entry_id, presence: true, if: :reversal?
+  validates :reverses_entry_id, absence: true, unless: :reversal?
   validate :due_month_shape, if: :due?
+  validate :reverses_matching_entry, if: -> { reversal? && reverses_entry }
+  validate :loan_transaction_on_same_loan, if: :loan_transaction
 
   def due?
     entry_type == "due"
+  end
+
+  def reversal?
+    REVERSES.key?(entry_type)
   end
 
   def readonly?
@@ -45,5 +54,24 @@ class EmployeeLoanScheduleEntry < ApplicationRecord
 
     errors.add(:due_month, "must be the first day of a month") unless due_month.day == 1
     errors.add(:slot_pay_date, "must be in the due month") unless slot_pay_date.beginning_of_month == due_month
+  end
+
+  # The database keeps a reversal on its own loan and company and allows one
+  # per entry; this also checks the type and the full amount.
+  def reverses_matching_entry
+    target = reverses_entry
+    unless target.entry_type == REVERSES.fetch(entry_type) && same_loan?(target)
+      errors.add(:reverses_entry, "must be a #{REVERSES.fetch(entry_type)} on the same loan")
+      return
+    end
+    errors.add(:amount, "must be the full #{target.entry_type} amount") unless amount.present? && amount == target.amount
+  end
+
+  def loan_transaction_on_same_loan
+    errors.add(:loan_transaction, "must be on the same loan") unless same_loan?(loan_transaction)
+  end
+
+  def same_loan?(record)
+    record.employee_loan_id == employee_loan_id && record.company_id == (company_id || employee_loan&.company_id)
   end
 end

@@ -15,6 +15,11 @@ RSpec.describe "Loan deduction schedule schema" do
   let!(:loan) { scheduled_loan!(employee, actor: actor) }
   let(:connection) { ActiveRecord::Base.connection }
 
+  def errors_for(record, attribute)
+    record.validate
+    record.errors[attribute]
+  end
+
   def sql_error(&block)
     expect { ActiveRecord::Base.transaction(requires_new: true, &block) }.to raise_error(ActiveRecord::StatementInvalid)
   end
@@ -79,7 +84,7 @@ RSpec.describe "Loan deduction schedule schema" do
       expect(insert_entry).to be_present
     end
 
-    it "allows one due per loan and month, one entry per loan transaction, and one reversal per waiver" do
+    it "allows one due per loan and month, one entry per loan transaction, and one reversal per payment or waiver" do
       insert_entry
       sql_error { insert_entry(amount: 50) }
 
@@ -87,8 +92,17 @@ RSpec.describe "Loan deduction schedule schema" do
         balance_before: 1_000, balance_after: 990, transaction_date: Date.new(2024, 1, 19))
       payment = { entry_type: "payment", amount: 10, due_month: nil, slot_pay_date: nil, pay_period_id: nil,
         loan_transaction_id: transaction.id }
-      insert_entry(**payment)
+      payment_id = insert_entry(**payment)
       sql_error { insert_entry(**payment) }
+
+      reversals = 2.times.map do |index|
+        loan.loan_transactions.create!(transaction_type: "adjustment", source: "payroll", amount: 10,
+          balance_before: 990, balance_after: 1_000, transaction_date: Date.new(2024, 1, 20 + index))
+      end
+      payment_reversal = { entry_type: "payment_reversal", amount: 10, due_month: nil, slot_pay_date: nil, pay_period_id: nil,
+        reverses_entry_id: payment_id }
+      insert_entry(**payment_reversal, loan_transaction_id: reversals.first.id)
+      sql_error { insert_entry(**payment_reversal, loan_transaction_id: reversals.last.id) }
 
       waiver = insert_entry(entry_type: "waiver", amount: 5, due_month: nil, slot_pay_date: nil, pay_period_id: nil,
         reason: "Approved hardship waiver", recorded_by_id: actor.id)
@@ -100,7 +114,24 @@ RSpec.describe "Loan deduction schedule schema" do
 
     it "requires the evidence each entry type carries" do
       base = { due_month: nil, slot_pay_date: nil, pay_period_id: nil }
+      transaction = loan.loan_transactions.create!(transaction_type: "payment", source: "manual", amount: 10,
+        balance_before: 1_000, balance_after: 990, transaction_date: Date.new(2024, 1, 19))
+      payment_id = insert_entry(**base, entry_type: "payment", amount: 10, loan_transaction_id: transaction.id)
       sql_error { insert_entry(**base, entry_type: "payment", amount: 10) }
+      # Only payments and payment reversals name a loan transaction.
+      sql_error { insert_entry(loan_transaction_id: transaction.id) }
+      sql_error do
+        insert_entry(**base, entry_type: "waiver", amount: 5, reason: "Approved hardship waiver", recorded_by_id: actor.id,
+          loan_transaction_id: transaction.id)
+      end
+      # A payment reversal names the payment it reverses; nothing but a reversal names one; never itself.
+      sql_error { insert_entry(**base, entry_type: "payment_reversal", amount: 10, loan_transaction_id: transaction.id) }
+      sql_error { insert_entry(reverses_entry_id: payment_id) }
+      next_id = connection.select_value("SELECT last_value + 1 FROM employee_loan_schedule_entries_id_seq")
+      sql_error do
+        insert_entry(**base, id: next_id, entry_type: "waiver_reversal", amount: 5, reason: "Waived by mistake",
+          recorded_by_id: actor.id, reverses_entry_id: next_id)
+      end
       sql_error { insert_entry(**base, entry_type: "waiver", amount: 10, recorded_by_id: actor.id, reason: "no") }
       sql_error { insert_entry(**base, entry_type: "waiver", amount: 10, reason: "Approved hardship waiver") }
       sql_error { insert_entry(**base, entry_type: "waiver_reversal", amount: 10, recorded_by_id: actor.id, reason: "Waived by mistake") }
@@ -111,6 +142,86 @@ RSpec.describe "Loan deduction schedule schema" do
     it "keeps entries on their loan's company" do
       other = create(:company)
       sql_error { insert_entry(company_id: other.id) }
+    end
+
+    # S1: a reversal and its loan transaction stay on the entry's own loan and company.
+    describe "cross-loan and cross-company links" do
+      let(:other_company) { create(:company) }
+      let(:other_loan) do
+        scheduled_loan!(create(:employee, company: other_company), name: "Other client loan").tap do |target|
+          due_entry!(target, pay_period: create(:pay_period, company: other_company))
+        end
+      end
+      let(:sibling_loan) { scheduled_loan!(employee, actor: actor, name: "Tool loan") }
+
+      def payment_on(target, amount: 10)
+        transaction = target.loan_transactions.create!(transaction_type: "payment", source: "manual", amount: amount,
+          balance_before: 1_000, balance_after: 1_000 - amount, transaction_date: Date.new(2024, 1, 19))
+        [ transaction, LoanSchedules::Ledger.append!(target, entry_type: "payment", amount: amount, loan_transaction: transaction) ]
+      end
+
+      def reversal_transaction(target, original)
+        target.loan_transactions.create!(transaction_type: "adjustment", source: "payroll", amount: original.amount,
+          balance_before: 990, balance_after: 1_000, transaction_date: Date.new(2024, 1, 20), reverses_transaction: original)
+      end
+
+      def waiver_on(target)
+        LoanSchedules::Ledger.append!(target, entry_type: "waiver", amount: 5, reason: "Approved hardship waiver",
+          recorded_by: actor)
+      end
+
+      before do
+        due_entry!(loan, pay_period: period)
+        due_entry!(sibling_loan, pay_period: period)
+      end
+
+      it "rejects a reversal of another company's or another loan's entry at the database" do
+        foreign_transaction, foreign_payment = TenantScope.as_system(reason: "Cross-company spec") { payment_on(other_loan) }
+        _, sibling_payment = payment_on(sibling_loan)
+        own_transaction, = payment_on(loan)
+        base = { entry_type: "payment_reversal", amount: 10, due_month: nil, slot_pay_date: nil, pay_period_id: nil,
+          loan_transaction_id: reversal_transaction(loan, own_transaction).id }
+
+        sql_error { insert_entry(**base, reverses_entry_id: foreign_payment.id) }
+        sql_error { insert_entry(**base, reverses_entry_id: sibling_payment.id) }
+        sql_error { insert_entry(**base, company_id: other_company.id, reverses_entry_id: foreign_payment.id) }
+        expect(foreign_transaction).to be_persisted
+      end
+
+      it "rejects a reversal of the wrong type, a partial amount, or another loan's entry in the model" do
+        own_transaction, own_payment = payment_on(loan)
+        _, sibling_payment = payment_on(sibling_loan)
+        waiver = waiver_on(loan)
+        reversal_record = reversal_transaction(loan, own_transaction)
+        reversal = ->(**attributes) do
+          EmployeeLoanScheduleEntry.new({ employee_loan: loan, entry_type: "payment_reversal", amount: 10,
+            loan_transaction: reversal_record, reverses_entry: own_payment }.merge(attributes))
+        end
+
+        expect(reversal.call).to be_valid
+        expect(errors_for(reversal.call(reverses_entry: waiver), :reverses_entry)).to be_present
+        expect(errors_for(reversal.call(reverses_entry: sibling_payment), :reverses_entry)).to be_present
+        expect(errors_for(reversal.call(amount: 4), :amount)).to include("must be the full payment amount")
+        expect(errors_for(reversal.call(reverses_entry: nil), :reverses_entry_id)).to be_present
+
+        waiver_reversal = EmployeeLoanScheduleEntry.new(employee_loan: loan, entry_type: "waiver_reversal", amount: 5,
+          reason: "Waived by mistake", recorded_by: actor, reverses_entry: own_payment)
+        expect(errors_for(waiver_reversal, :reverses_entry)).to be_present
+        waiver_reversal.reverses_entry = waiver
+        expect(waiver_reversal).to be_valid
+      end
+
+      it "rejects a loan transaction on another loan or another company in the model" do
+        foreign_transaction, = TenantScope.as_system(reason: "Cross-company spec") { payment_on(other_loan, amount: 7) }
+        sibling_transaction, = payment_on(sibling_loan, amount: 8)
+        payment = ->(transaction) { EmployeeLoanScheduleEntry.new(employee_loan: loan, entry_type: "payment", amount: 7, loan_transaction: transaction) }
+
+        expect(errors_for(payment.call(foreign_transaction), :loan_transaction)).to include("must be on the same loan")
+        expect(errors_for(payment.call(sibling_transaction), :loan_transaction)).to include("must be on the same loan")
+        expect { LoanSchedules::Ledger.append!(loan, entry_type: "payment", amount: 7, loan_transaction: foreign_transaction) }
+          .to raise_error(ActiveRecord::RecordInvalid)
+        expect(loan.schedule_entries.where(entry_type: "payment")).to be_empty
+      end
     end
   end
 
@@ -171,6 +282,60 @@ RSpec.describe "Loan deduction schedule schema" do
         connection.execute("DELETE FROM pay_period_loan_schedule_decisions WHERE id = #{id}")
       end
     end
+
+    # S2: a decision is revoked only while its run can still be recalculated.
+    describe "revoking" do
+      def revoke_sql(id)
+        "UPDATE pay_period_loan_schedule_decisions SET revoked_at = now(), revoked_by_id = #{actor.id}, " \
+          "revoke_reason = 'Pay date corrected' WHERE id = #{id}"
+      end
+
+      def run_with(index, **columns)
+        start = Date.new(2024, 3, 1) + (14 * index)
+        create(:pay_period, company: company, start_date: start, end_date: start + 13, pay_date: start + 14)
+          .tap { |run| run.update_columns(columns) }
+      end
+
+      it "is refused on an approved, committed or retired run" do
+        [
+          { status: "approved", approved_at: Time.current },
+          { status: "committed", approved_at: Time.current, committed_at: Time.current },
+          { status: "retired_history", retired_to_historical_import_batch_id: create(:historical_import_batch, company: company).id },
+          { status: "calculated", committed_at: Time.current }
+        ].each_with_index do |columns, index|
+          id = insert_decision(pay_period_id: run_with(index, **columns).id)
+          expect { ActiveRecord::Base.transaction(requires_new: true) { connection.execute(revoke_sql(id)) } }
+            .to raise_error(ActiveRecord::StatementInvalid, /revoked only on a draft or calculated payroll/)
+          expect(PayPeriodLoanScheduleDecision.find(id)).to be_active
+        end
+      end
+
+      it "is allowed on a draft or calculated run" do
+        %w[draft calculated].each_with_index do |status, index|
+          id = insert_decision(pay_period_id: run_with(index, status: status).id)
+          connection.execute(revoke_sql(id))
+          expect(PayPeriodLoanScheduleDecision.find(id)).not_to be_active
+        end
+      end
+    end
+
+    # N4: covers months are real firsts of the month, and each pair appears once.
+    it "validates covered months as dates and rejects a repeated loan and month" do
+      decision = ->(covers) do
+        PayPeriodLoanScheduleDecision.new(pay_period: period, decided_by: actor, decision: "take_missed_month",
+          covers: covers, reason: "Take the missed month")
+      end
+      expect(decision.call([ { "employee_loan_id" => loan.id, "month" => "2024-01-01" } ])).to be_valid
+      expect(decision.call([ { "employee_loan_id" => loan.id, "month" => "2024-13-01" } ])).not_to be_valid
+      expect(decision.call([ { "employee_loan_id" => loan.id, "month" => "2024-02-15" } ])).not_to be_valid
+      duplicate = decision.call([
+        { "employee_loan_id" => loan.id, "month" => "2024-01-01" }, { "employee_loan_id" => loan.id.to_s, "month" => "2024-01-01" }
+      ])
+      expect(errors_for(duplicate, :covers)).to include("must name each loan and month once")
+      expect(decision.call([
+        { "employee_loan_id" => loan.id, "month" => "2024-01-01" }, { "employee_loan_id" => loan.id, "month" => "2024-02-01" }
+      ])).to be_valid
+    end
   end
 
   describe "payroll_item_loan_schedule_lines" do
@@ -186,6 +351,64 @@ RSpec.describe "Loan deduction schedule schema" do
       sql_error { line.update_columns(slot_month: Date.new(2024, 1, 2)) }
       sql_error { line.update_columns(missed: {}) }
       line.update_columns(slot_status: "blocked", blocked_reason: "missed_month", target: 0, taken: 0)
+    end
+
+    # S1: a line's decision, paycheck, activation and pay schedule belong to the line's own run and company.
+    describe "cross-run and cross-company links" do
+      let(:other_company) { create(:company) }
+      let!(:line) { schedule_line!(item: item, loan: loan, activation: activation) }
+      let(:other_run) do
+        create(:pay_period, company: company, start_date: Date.new(2024, 3, 1), end_date: Date.new(2024, 3, 14),
+          pay_date: Date.new(2024, 3, 15))
+      end
+
+      def decision_on(run, decision: "scheduled_payday", covers: [])
+        PayPeriodLoanScheduleDecision.create!(pay_period: run, decided_by: actor, decision: decision, covers: covers,
+          reason: "Confirmed with the client")
+      end
+
+      it "rejects a decision from another run or another company at the database" do
+        other_period_decision = decision_on(other_run)
+        foreign_decision = TenantScope.as_system(reason: "Cross-company spec") do
+          decision_on(create(:pay_period, company: other_company), decision: "not_scheduled_payday")
+        end
+        sql_error { line.update_columns(decision_id: other_period_decision.id) }
+        sql_error { line.update_columns(decision_id: foreign_decision.id) }
+        line.update_columns(decision_id: decision_on(period).id)
+      end
+
+      it "rejects a missed-month decision, or one from another run, as the slot decision in the model" do
+        line.decision = decision_on(period, decision: "take_missed_month",
+          covers: [ { "employee_loan_id" => loan.id, "month" => "2024-01-01" } ])
+        expect(errors_for(line, :decision)).to include("must be a payday decision, not a missed-month decision")
+        line.decision = decision_on(other_run)
+        expect(errors_for(line, :decision)).to include("must be on the same payroll run")
+      end
+
+      it "rejects another switch, another company's activation, run, paycheck or pay schedule in the model" do
+        other_switch = CompanyModuleSwitch.create!(company: company, key: "hr.checklists", turned_on_at: Time.current,
+          turned_on_by: actor)
+        foreign_activation, foreign_schedule = TenantScope.as_system(reason: "Cross-company spec") do
+          [ schedule_activation!(other_company, create(:user, company: other_company)),
+            create(:company_pay_schedule, company: other_company, effective_on: Date.new(2024, 1, 1)) ]
+        end
+        other_item = create(:payroll_item, company: company, employee: employee, pay_period: other_run)
+        coworker_item = create(:payroll_item, company: company, employee: create(:employee, company: company), pay_period: period)
+
+        expect(line).to be_valid
+        expect(errors_for(line.tap { |record| record.switch_activation = other_switch }, :switch_activation)).to be_present
+        expect(errors_for(line.tap { |record| record.switch_activation = foreign_activation }, :switch_activation)).to be_present
+        line.switch_activation = activation
+        expect(errors_for(line.tap { |record| record.payroll_item = other_item }, :payroll_item))
+          .to include("must be on the same payroll run")
+        expect(errors_for(line.tap { |record| record.payroll_item = coworker_item }, :payroll_item))
+          .to include("must be the loan's employee's paycheck")
+        line.payroll_item = item
+        expect(errors_for(line.tap { |record| record.company_pay_schedule = foreign_schedule }, :company_pay_schedule))
+          .to include("must be this client's pay schedule")
+        line.company_pay_schedule = create(:company_pay_schedule, company: company, effective_on: Date.new(2024, 1, 1))
+        expect(line).to be_valid
+      end
     end
 
     it "deletes a paycheck's lines with the paycheck" do

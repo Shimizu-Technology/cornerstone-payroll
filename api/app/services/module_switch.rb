@@ -79,7 +79,9 @@ module ModuleSwitch
 
   # Keys whose behaviour ships in a later update. They can be turned on, and
   # the status shows this note until the behaviour arrives.
-  NOTES = {}.freeze
+  NOTES = {
+    LOAN_DEDUCTION_SCHEDULES_KEY => "Not usable yet: screens and calculations arrive in follow-up releases."
+  }.freeze
 
   CHECKS = {
     "hr.checklists.client_view" => { "staff_script" => "Staff checklist walkthrough passed for this client" },
@@ -509,9 +511,16 @@ module ModuleSwitch
       return if scheduled.zero? && carried.zero?
 
       parts = []
-      parts << "#{scheduled} #{scheduled == 1 ? 'loan is' : 'loans are'} still on second payday" if scheduled.positive?
-      parts << "#{carried} #{carried == 1 ? 'has' : 'have'} a carried amount" if carried.positive?
-      raise Invalid, "#{parts.join(', and ')}. Switch them to every payday (collect or waive carried amounts first)."
+      parts << "#{loans_text(scheduled)} #{scheduled == 1 ? 'is' : 'are'} still on the second payday of the month" if scheduled.positive?
+      parts << "#{loans_text(carried)} #{carried == 1 ? 'has' : 'have'} a carried amount" if carried.positive?
+      steps = []
+      steps << "collect or waive the carried amounts" if carried.positive?
+      steps << "switch #{scheduled == 1 ? 'that loan' : 'those loans'} to every payday" if scheduled.positive?
+      raise Invalid, "#{parts.join(', and ')}. To turn this off, #{steps.join(' and ')} first."
+    end
+
+    def loans_text(count)
+      "#{count} #{count == 1 ? 'loan' : 'loans'}"
     end
 
     # The kiosk and the phone clock share the phone clock switch. A real

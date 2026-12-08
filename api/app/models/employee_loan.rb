@@ -284,7 +284,7 @@ class EmployeeLoan < ApplicationRecord
       # The money goes back on the books as owed, whatever the loan's
       # schedule is now (§3.3, S1). The month's due stays.
       if (entry = EmployeeLoanScheduleEntry.find_by(loan_transaction_id: payment.id, entry_type: "payment"))
-        LoanSchedules::Ledger.append!(self, entry_type: "payment_reversal", amount: entry.amount,
+        LoanSchedules::Ledger.append!(self, entry_type: "payment_reversal", amount: entry.amount, reverses_entry: entry,
           loan_transaction: reversal, pay_period_id: payment.pay_period_id, payroll_item_id: payment.payroll_item_id)
       end
     end
