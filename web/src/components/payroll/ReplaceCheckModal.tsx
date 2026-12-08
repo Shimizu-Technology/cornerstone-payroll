@@ -309,7 +309,7 @@ export function ReplaceCheckModal({
 
   return (
     <Dialog open={open} onOpenChange={handleDialogOpenChange} dismissOnEscape={!submitting}>
-      <DialogContent className="dialog-wide max-h-[90vh] overflow-y-auto">
+      <DialogContent className="dialog-wide max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Replace check (uncashed)</DialogTitle>
           <DialogDescription>

@@ -3,12 +3,14 @@
 require_relative "../db/migrate/support/m3_7_child_companies"
 require_relative "../db/migrate/support/login_link_decision_function"
 require_relative "../db/migrate/support/login_eligible_link_function"
+require_relative "../db/migrate/support/demo_email_approval_function"
 require_relative "../db/migrate/support/demo_shape_migration_functions"
 require_relative "../db/migrate/support/payroll_bridge_overlap_evidence_guards"
 require_relative "../db/migrate/support/timekeeping_phone_clock_guards"
 require_relative "../db/migrate/support/timekeeping_breaks_and_recovery_guards"
 require_relative "../db/migrate/support/timekeeping_assignment_guards"
 require_relative "../db/migrate/support/timekeeping_kiosk_guards"
+require_relative "../db/migrate/support/timekeeping_policy_settings_guards"
 require_relative "../db/migrate/support/timekeeping_shift_review_guards"
 require_relative "../db/migrate/support/audit_log_append_only_guards"
 require_relative "../db/migrate/support/company_organization_move_guard"
@@ -90,12 +92,14 @@ module DatabaseIntegrity
   def self.snapshot_sql(connection = ActiveRecord::Base.connection)
     schema = connection.select_value("SELECT current_schema()")
     File.read(PATH) + M3_7ChildCompanies.schema_sql + LoginLinkDecisionFunction.schema_sql(schema) +
-      LoginEligibleLinkFunction.schema_sql(schema) +
+      LoginEligibleLinkFunction.schema_sql(schema) + DemoEmailApprovalFunction.schema_sql(schema) +
       DemoShapeMigrationFunctions.schema_sql(schema, include_agency_notices: true, include_form_941x: true, include_w2c: true) +
       PayrollBridgeOverlapEvidenceGuards.schema_sql + TimekeepingPhoneClockGuards.schema_sql +
-      TimekeepingBreaksAndRecoveryGuards.schema_sql +
+      TimekeepingBreaksAndRecoveryGuards.schema_sql(include_kiosk: true) +
       TimekeepingAssignmentGuards.schema_sql +
-      TimekeepingKioskGuards.schema_sql(include_lock_events: true, include_settings: true) +
+      TimekeepingKioskGuards.schema_sql(include_lock_events: true, include_settings: true, include_session_extension: true,
+        include_delivery: true, include_leaving_reports: true) +
+      TimekeepingPolicySettingsGuards.schema_sql +
       TimekeepingShiftReviewGuards.schema_sql +
       AuditLogAppendOnlyGuards.schema_sql(schema) +
       CompanyOrganizationMoveGuard.schema_sql(schema)

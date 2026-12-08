@@ -1,0 +1,226 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { clientDashboardApi, clientPayPeriodsApi, type ClientDashboardSummary, type ClientNextAction } from '@/services/api';
+import { ClientDashboard } from './ClientDashboard';
+
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2 }) }));
+vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
+vi.mock('@/components/payroll-submissions/PayrollFilesEntry', () => ({ PayrollFilesEntry: () => <p>Legacy pay period files card</p> }));
+vi.mock('@/services/api', () => ({
+  clientDashboardApi: { summary: vi.fn() },
+  clientReportsApi: { dashboard: vi.fn().mockResolvedValue({ stats: {} }) },
+  clientDocumentsApi: { list: vi.fn().mockResolvedValue({ meta: { total_count: 0 } }) },
+  clientPayPeriodsApi: { list: vi.fn() },
+}));
+
+const firmDates = {
+  files_due_on: '2026-12-14', approval_due_on: '2026-12-16', pay_date: '2026-12-18',
+  files_due_overridden: false, approval_due_overridden: false, warnings: [],
+};
+const period = { start_date: '2026-11-29', end_date: '2026-12-12', pay_date: '2026-12-18', opens_on: '2026-12-12', firm_schedule: firmDates };
+
+function enabled(next_action: ClientNextAction, overrides: Partial<Extract<ClientDashboardSummary, { enabled: true }>> = {}): { data: ClientDashboardSummary } {
+  return { data: { enabled: true, can_act: true, pending_changes: 0, attention_items: [], accepts_files: true, next_action, ...overrides } };
+}
+
+function renderDashboard(summary: { data: ClientDashboardSummary }) {
+  vi.mocked(clientDashboardApi.summary).mockResolvedValue(summary);
+  return render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
+}
+
+async function nextActionRegion(name: string): Promise<HTMLElement> {
+  const heading = await screen.findByRole('heading', { name });
+  return heading.closest('[role="region"]') as HTMLElement;
+}
+
+beforeEach(() => {
+  vi.mocked(clientPayPeriodsApi.list).mockResolvedValue({ pay_periods: [] } as unknown as Awaited<ReturnType<typeof clientPayPeriodsApi.list>>);
+});
+afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+it('keeps the existing dashboard when payroll.firm_ops is off', async () => {
+  renderDashboard({ data: { enabled: false } });
+  expect(await screen.findByText('No payroll needs your approval right now.')).toBeTruthy();
+  expect(screen.getByText('Legacy pay period files card')).toBeTruthy();
+  expect(screen.queryByRole('region', { name: /Approve payroll|Send payroll files|Next payroll/ })).toBeNull();
+  expect(clientDashboardApi.summary).toHaveBeenCalledWith(undefined, 2);
+});
+
+it('falls back to the existing dashboard when the summary cannot load', async () => {
+  vi.mocked(clientDashboardApi.summary).mockRejectedValue(new Error('unavailable'));
+  render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
+  expect(await screen.findByText('Legacy pay period files card')).toBeTruthy();
+});
+
+it('reserves the attention area while it checks, without showing either dashboard early', () => {
+  vi.mocked(clientDashboardApi.summary).mockReturnValue(new Promise(() => {}));
+  render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
+  const status = screen.getByRole('status');
+  expect(status.textContent).toBe('Checking for payroll approvals…');
+  expect(status.parentElement?.className).toContain('min-h-24');
+  expect(screen.queryByText('Legacy pay period files card')).toBeNull();
+});
+
+it('asks a client manager to approve payroll first, with firm schedule dates in Guam time', async () => {
+  renderDashboard(enabled({ kind: 'approve_payroll', status: 'awaiting_approval', status_label: 'Ready for your approval', can_act: true, pay_period_id: 19, run_purpose: 'regular', ...period }));
+  const region = await nextActionRegion('Approve payroll');
+  expect(within(region).getByText('Payroll Nov 29 – Dec 12, 2026')).toBeTruthy();
+  expect(within(region).getByText('Ready for your approval')).toBeTruthy();
+  expect(within(region).getByRole('link', { name: 'Open payroll preview' })).toHaveProperty('pathname', '/companies/2/pay-runs/19/overview');
+  expect(within(region).getByRole('heading', { name: 'Firm schedule dates' })).toBeTruthy();
+  expect(within(region).getByText('Mon, Dec 14, 2026')).toBeTruthy();
+  expect(within(region).getByText('Wed, Dec 16, 2026')).toBeTruthy();
+  expect(within(region).getByText('Fri, Dec 18, 2026')).toBeTruthy();
+  expect(within(region).getByText(/Guam time \(ChST\).*separate from IRS and Guam statutory tax deposit due dates/)).toBeTruthy();
+  // One next action: the old approval and files cards are gone.
+  expect(screen.queryByText('Legacy pay period files card')).toBeNull();
+  expect(screen.queryByText('No payroll needs your approval right now.')).toBeNull();
+});
+
+it('shows a client viewer the approval read-only', async () => {
+  renderDashboard(enabled({ kind: 'approve_payroll', status: 'awaiting_approval', status_label: 'Waiting for approval', can_act: false, pay_period_id: 19, ...period }, { can_act: false }));
+  const region = await nextActionRegion('Payroll is waiting for approval');
+  expect(within(region).getByText(/A client manager approves it; you can view it/)).toBeTruthy();
+  expect(within(region).getByRole('link', { name: 'View payroll preview' })).toBeTruthy();
+  expect(within(region).queryByRole('link', { name: 'Open payroll preview' })).toBeNull();
+});
+
+it('tells a manager who is not the approver that an authorized approver decides', async () => {
+  renderDashboard(enabled({ kind: 'approve_payroll', status: 'awaiting_approval', status_label: 'Waiting for approval', can_act: false, pay_period_id: 19, ...period }));
+  const region = await nextActionRegion('Payroll is waiting for approval');
+  expect(within(region).getByText(/An authorized approver reviews and approves payroll/)).toBeTruthy();
+  expect(within(region).queryByText(/A client manager approves it/)).toBeNull();
+});
+
+it('asks for requested files instead of saying nothing is needed', async () => {
+  renderDashboard(enabled({ kind: 'send_files', status: 'files_requested', status_label: 'Requested file needed', can_act: true, requested_count: 1, thread_id: 77, period_ref: '41', ...period }));
+  const region = await nextActionRegion('Send requested files');
+  expect(within(region).getByText('Requested file needed')).toBeTruthy();
+  expect(within(region).getByText(/Cornerstone asked for a file for this pay period and is waiting on it\. Reply with it in/)).toBeTruthy();
+  expect(within(region).getByRole('link', { name: 'Send requested files' }).getAttribute('href')).toBe('/messages?thread_id=77');
+  expect(screen.queryByText('Files sent')).toBeNull();
+  expect(screen.queryByText(/don’t need to do anything/)).toBeNull();
+});
+
+it('offers no files page fallback for requested files when portal files are off', async () => {
+  renderDashboard(enabled({ kind: 'send_files', status: 'files_requested', status_label: 'Requested files needed', can_act: true, requested_count: 2, period_ref: '41', ...period }, { accepts_files: false }));
+  const region = await nextActionRegion('Send requested files');
+  expect(within(region).getByText(/asked for 2 files for this pay period and is waiting on them/)).toBeTruthy();
+  expect(within(region).queryAllByRole('link')).toHaveLength(0);
+});
+
+it('describes an approved payroll without assuming who approved it', async () => {
+  renderDashboard(enabled({ kind: 'waiting_on_cornerstone', status: 'approved', status_label: 'Payroll approved', can_act: false, pay_period_id: 19, ...period }));
+  const region = await nextActionRegion('Waiting on Cornerstone');
+  expect(within(region).getByText('This payroll is approved. Cornerstone is finishing it.')).toBeTruthy();
+});
+
+it('refreshes the next action when portal work changes', async () => {
+  vi.mocked(clientDashboardApi.summary)
+    .mockResolvedValueOnce(enabled({ kind: 'send_files', status: 'waiting_for_files', status_label: 'Nothing sent yet', can_act: true, period_ref: '2026-11-29_2026-12-12', ...period }))
+    .mockResolvedValue(enabled({ kind: 'waiting_on_cornerstone', status: 'files_sent', status_label: 'Files sent', can_act: false, period_ref: '41', ...period }));
+  render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
+  await nextActionRegion('Send payroll files');
+  await act(async () => { window.dispatchEvent(new Event('portal-work-changed')); });
+  const region = await nextActionRegion('Waiting on Cornerstone');
+  expect(within(region).getByText('Files sent')).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: 'Send payroll files' })).toBeNull();
+});
+
+it('keeps the shown next action when a refresh fails', async () => {
+  vi.mocked(clientDashboardApi.summary)
+    .mockResolvedValueOnce(enabled({ kind: 'none' }))
+    .mockRejectedValue(new Error('offline'));
+  render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
+  await nextActionRegion('No payroll in progress');
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(screen.getByRole('heading', { name: 'No payroll in progress' })).toBeTruthy();
+  expect(screen.queryByText('Legacy pay period files card')).toBeNull();
+});
+
+it('asks for payroll files when the period is open', async () => {
+  renderDashboard(enabled({ kind: 'send_files', status: 'waiting_for_files', status_label: 'Nothing sent yet', can_act: true, period_ref: '2026-11-29_2026-12-12', ...period }));
+  const region = await nextActionRegion('Send payroll files');
+  expect(within(region).getByRole('link', { name: 'Send payroll files' }).getAttribute('href')).toBe('/payroll-files/2026-11-29_2026-12-12');
+  expect(within(region).getByText('Nothing sent yet')).toBeTruthy();
+});
+
+it('says Files sent after upload with no Send payroll files card anywhere', async () => {
+  renderDashboard(enabled({ kind: 'waiting_on_cornerstone', status: 'files_sent', status_label: 'Files sent', can_act: false, period_ref: '41', last_submitted_at: '2026-12-13T01:00:00Z', ...period }));
+  const region = await nextActionRegion('Waiting on Cornerstone');
+  // The status shows once, as the badge, not repeated as the heading.
+  expect(within(region).getAllByText('Files sent')).toHaveLength(1);
+  expect(within(region).getByText(/Cornerstone has your files/)).toBeTruthy();
+  expect(within(region).getByRole('link', { name: 'View what you sent' }).getAttribute('href')).toBe('/payroll-files/41');
+  expect(screen.queryByText(/Send payroll files/)).toBeNull();
+  expect(screen.queryByText('Being prepared')).toBeNull();
+});
+
+it('says Being prepared when Cornerstone prepares payroll without client files', async () => {
+  renderDashboard(enabled({ kind: 'waiting_on_cornerstone', status: 'being_prepared', status_label: 'Being prepared', can_act: false, period_ref: '2026-11-29_2026-12-12', ...period }, { accepts_files: false }));
+  const region = await nextActionRegion('Waiting on Cornerstone');
+  expect(within(region).getByText('Being prepared')).toBeTruthy();
+  expect(within(region).getByText(/Cornerstone is preparing this payroll/)).toBeTruthy();
+  // Portal files are off, so there is no files page to open.
+  expect(within(region).queryAllByRole('link')).toHaveLength(0);
+  expect(screen.queryByText('Files sent')).toBeNull();
+  expect(screen.queryByText(/Send payroll files/)).toBeNull();
+});
+
+it('shows an unopened period as read-only schedule info with no upload link', async () => {
+  renderDashboard(enabled({ kind: 'schedule_only', status: 'not_open', status_label: 'Not open yet', can_act: false, period_ref: null, ...period }));
+  const region = await nextActionRegion('Next payroll');
+  expect(within(region).getByText('Opens Dec 12, 2026')).toBeTruthy();
+  expect(within(region).getByText(/opens for files on Dec 12, 2026/)).toBeTruthy();
+  expect(within(region).getByText('Files due')).toBeTruthy();
+  expect(within(region).getByText('Approve by')).toBeTruthy();
+  expect(within(region).getByText('Pay date')).toBeTruthy();
+  expect(within(region).queryAllByRole('link')).toHaveLength(0);
+  expect(within(region).queryAllByRole('button')).toHaveLength(0);
+});
+
+it('is quiet when no payroll is in progress', async () => {
+  renderDashboard(enabled({ kind: 'none' }));
+  expect(await nextActionRegion('No payroll in progress')).toBeTruthy();
+});
+
+it('lists live pending changes with deep links', async () => {
+  renderDashboard(enabled({ kind: 'approve_payroll', status: 'awaiting_approval', status_label: 'Ready for your approval', can_act: true, pay_period_id: 19, ...period }, {
+    pending_changes: 4,
+    attention_items: [
+      { kind: 'payroll_approvals', count: 1, can_act: true, pay_period_id: 19 },
+      { kind: 'employee_change_requests', count: 2, can_act: true },
+      { kind: 'returned_employee_updates', count: 1, can_act: true },
+    ],
+  }));
+  const card = await screen.findByRole('region', { name: 'Needs your attention' });
+  expect(within(card).getByText('4').parentElement?.textContent).toBe('4 pending items');
+  expect(within(card).getByText('1 payroll preview waiting for approval')).toBeTruthy();
+  expect(within(card).getByRole('link', { name: 'Review and approve' })).toHaveProperty('pathname', '/companies/2/pay-runs/19/overview');
+  expect(within(card).getByText('2 employee address changes to review')).toBeTruthy();
+  expect(within(card).getByRole('link', { name: 'Review address changes' }).getAttribute('href')).toBe('/change-requests');
+  expect(within(card).getByText('1 employee update sent back by Cornerstone')).toBeTruthy();
+  expect(within(card).getByRole('link', { name: 'Fix employee updates' }).getAttribute('href')).toBe('/companies/2/employees?needs_attention=true');
+});
+
+it('says nothing needs attention when the count is zero', async () => {
+  renderDashboard(enabled({ kind: 'none' }));
+  const card = await screen.findByRole('region', { name: 'Needs your attention' });
+  expect(within(card).getByText('Nothing needs your attention right now.')).toBeTruthy();
+  expect(within(card).getByText('0').parentElement?.textContent).toBe('0 pending items');
+});
+
+it.each([390, 1280])('keeps the same single next action and 44px targets at %ipx', async width => {
+  window.innerWidth = width;
+  renderDashboard(enabled({ kind: 'send_files', status: 'waiting_for_files', status_label: 'Nothing sent yet', can_act: true, period_ref: '2026-11-29_2026-12-12', ...period }, {
+    pending_changes: 1, attention_items: [{ kind: 'employee_change_requests', count: 1, can_act: true }],
+  }));
+  const region = await nextActionRegion('Send payroll files');
+  expect(within(region).getByRole('link', { name: 'Send payroll files' }).className).toContain('min-h-11');
+  expect(screen.getByRole('link', { name: 'Review address changes' }).className).toContain('min-h-11');
+  // Stacked on a phone, side by side from lg.
+  expect(region.parentElement?.parentElement?.className).toContain('lg:grid-cols-5');
+  expect(screen.getAllByRole('heading', { name: 'Send payroll files' })).toHaveLength(1);
+});

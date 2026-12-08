@@ -234,10 +234,10 @@ module EmployeeLinks
     company.demo? ? home.demo? : !home.demo?
   end
 
-  # A login whose home company is a demo works only while its address is on
-  # the allow-list (DemoOutbound); every other login is unaffected.
+  # A login whose home company is a demo works only while its address is
+  # listed for that demo (DemoOutbound); every other login is unaffected.
   def self.demo_login_allowed?(user)
-    !user.company&.demo? || DemoOutbound.allowed?(user.email)
+    !user.company&.demo? || DemoOutbound.listed?(user.company, user.email)
   end
 
   # The links a login can open from this origin: the employee app's list,
@@ -255,7 +255,18 @@ module EmployeeLinks
   def self.openable?(user, link, azp:, origin: nil)
     !link.activation_locked? && link.portal_enabled? && origin_allows_company?(azp, link.company_id) &&
       demo_boundary_allows?(user, link.company) && demo_request_allowed?(link.company, azp) &&
-      demo_origin_allowed?(link.company, origin)
+      demo_origin_allowed?(link.company, origin) && demo_address_listed?(user, link.company)
+  end
+
+  # A demo's own client and employee-app logins also need their address on
+  # that demo's list (Settings → Demo access), so removing it there closes
+  # the link even when the login's home demo still lists it. Firm staff with
+  # an employee link are never held to the demo list, as in
+  # User#payroll_access_allowed?.
+  def self.demo_address_listed?(user, company)
+    return true unless company.demo? && (user.portal_employee? || user.client? || user.time_supervisor?)
+
+    DemoOutbound.listed?(company, user.email)
   end
 
   # A request with no Origin header (not from a browser page) is judged by

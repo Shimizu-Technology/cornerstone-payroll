@@ -4,15 +4,17 @@ require "rails_helper"
 
 # p1.11: the closed list of organization-defaultable settings.
 RSpec.describe PlatformConfigCatalog do
-  it "allowlists exactly five options with owning module, pay-calculation sensitivity, validation and help text" do
+  it "allowlists exactly seven options with owning module, pay-calculation sensitivity, validation and help text" do
     options = described_class::ORG_DEFAULTABLE_KEYS
     expect(options.map(&:key)).to eq(%w[
-      tips.default overtime.mode+workweek.alignment withholding.supplemental_method
+      tips.default overtime.mode+workweek.alignment payday.non_business_day_rule payday.calendar withholding.supplemental_method
       client_portal.sensitive_documents_visible employee_portal.former_access_years
     ])
     expect(options.map { |option| [ option.key, option.owning_module, option.pay_calc ] }).to eq([
       [ "tips.default", "core.payroll", true ],
       [ "overtime.mode+workweek.alignment", "core.payroll", true ],
+      [ "payday.non_business_day_rule", "core.payroll", false ],
+      [ "payday.calendar", "core.payroll", false ],
       [ "withholding.supplemental_method", "core.payroll", true ],
       [ "client_portal.sensitive_documents_visible", "company.portals_and_hr", false ],
       [ "employee_portal.former_access_years", "company.portals_and_hr", false ]
@@ -25,7 +27,7 @@ RSpec.describe PlatformConfigCatalog do
       option.keys.each { |key| expect(OperatingProfileCatalog.find(key)).to be_present.and(have_attributes(storage: :option)) }
     end
     expect(described_class::SETTING_KEYS).to eq(%w[
-      tips.default overtime.mode workweek.alignment withholding.supplemental_method
+      tips.default overtime.mode workweek.alignment payday.non_business_day_rule payday.calendar withholding.supplemental_method
       client_portal.sensitive_documents_visible employee_portal.former_access_years
     ])
     expect(described_class::PAY_CALC_KEYS).to eq(%w[tips.default overtime.mode workweek.alignment withholding.supplemental_method])
@@ -69,7 +71,7 @@ RSpec.describe PlatformConfigCatalog do
     expect(described_class::PLAN_DEFAULTS.values).to all(be_empty)
     json = described_class.as_json_catalog
     expect(json.fetch(:provenance_labels)).to eq([
-      "Platform default", "Workbook default", "Adapter/Legacy settings", "Plan default", "Firm default", "Client override", "Legacy pinned"
+      "Platform default", "Workbook default", "Adapter/Legacy settings", "Plan default", "Firm default", "Client override", "Pinned to client"
     ])
     expect(json.to_json).not_to match(/price|\$\d/i)
   end

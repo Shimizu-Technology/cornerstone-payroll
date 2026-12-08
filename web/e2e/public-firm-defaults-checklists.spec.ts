@@ -88,7 +88,7 @@ function layered(world: World, companyId: number, on = today) {
       const inherited = firm?.options[key] ?? PLATFORM[key];
       const explicit = !profile.legacyPinned && key in profile.explicit;
       const value = profile.legacyPinned ? profile.pinned[key] : explicit ? profile.explicit[key] : inherited;
-      const [provenance, provenance_key] = profile.legacyPinned ? ['Legacy pinned', 'legacy_pinned'] : explicit ? ['Client override', 'client']
+      const [provenance, provenance_key] = profile.legacyPinned ? ['Pinned to client', 'legacy_pinned'] : explicit ? ['Client override', 'client']
         : firm && key in firm.options ? ['Firm default', 'firm'] : ['Platform default', 'platform'];
       return { key, label: LABELS[key], option_key: optionOf(key), owning_module: 'core.payroll', pay_calc: PAY_CALC.includes(key), value, provenance, provenance_key,
         explicit_override: explicit, inherits: !profile.legacyPinned && !explicit, firm_default_value: firm?.options[key] ?? null, inherited_value: inherited };
@@ -342,6 +342,77 @@ async function expectNoHorizontalOverflow(page: Page) {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(0);
 }
+/** Fully inside the viewport, and a 44px tap target. */
+async function expectTappableInView(page: Page, target: Locator) {
+  await expect(target).toBeVisible();
+  // A dialog opens from 98% scale; measure once it has settled.
+  await target.evaluate((element) => Promise.all((element.closest('.dialog-panel')?.getAnimations() ?? []).map((animation) => animation.finished)).then(() => undefined));
+  const box = (await target.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+  expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+  expect(box.height).toBeGreaterThanOrEqual(44);
+}
+/** All four Organization Package tabs show without scrolling sideways; on a phone each is a 44px target and a repeat tap moves nothing (UI-07). */
+async function expectTabsInView(page: Page, width: number) {
+  const tablist = page.getByRole('tablist', { name: 'Organization settings' });
+  const tabs = await tablist.getByRole('tab').all();
+  expect(tabs).toHaveLength(4);
+  expect(await tablist.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+  for (const tab of tabs) {
+    const box = (await tab.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    if (width < 640) expect(box.height).toBeGreaterThanOrEqual(44);
+  }
+  const selected = tablist.getByRole('tab', { selected: true });
+  const before = await selected.boundingBox();
+  await selected.click();
+  expect(await selected.boundingBox()).toEqual(before);
+}
+/** How this client runs opens with links to its sections, wrapped to fit, each a 44px target on a phone. */
+async function expectJumpLinks(page: Page, width: number) {
+  const nav = page.getByRole('navigation', { name: 'Sections on this page' });
+  await expect(nav.getByRole('link', { name: 'Firm defaults' })).toBeVisible();
+  const links = await nav.getByRole('link').all();
+  expect(links.length).toBeGreaterThan(3);
+  for (const link of links) {
+    const box = (await link.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    if (width < 640) expect(box.height).toBeGreaterThanOrEqual(44);
+  }
+  await expectNoHorizontalOverflow(page);
+  if (width < 1024) return;
+  // On desktop the page header is sticky: a jump lands each section's heading below it, not under it.
+  for (const link of links) {
+    await link.click();
+    const id = (await link.getAttribute('href'))!.slice(1);
+    const heading = page.locator(`[id="${id}"]`).locator('h1, h2, h3').first();
+    // Smooth scrolling: measure once the heading stops moving.
+    await heading.evaluate((element) => new Promise<void>((resolve) => {
+      let last = Number.NaN;
+      let still = 0;
+      const tick = () => {
+        const top = element.getBoundingClientRect().top;
+        still = top === last ? still + 1 : 0;
+        last = top;
+        if (still >= 5) resolve(); else requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }));
+    const result = await heading.evaluate((element) => {
+      const sticky = document.querySelector('h1')!.closest<HTMLElement>('.lg\\:sticky')!;
+      const rect = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + 8, rect.top + rect.height / 2);
+      return { top: rect.top, stickyBottom: sticky.getBoundingClientRect().bottom, hitsHeading: element.contains(hit) };
+    });
+    console.log(`jump ${id}: heading top ${result.top}px, sticky header bottom ${result.stickyBottom}px`);
+    expect(result.top).toBeGreaterThanOrEqual(result.stickyBottom + 8);
+    expect(result.hitsHeading).toBe(true);
+  }
+}
 async function expectNoPrices(page: Page) {
   expect(await page.locator('body').innerText()).not.toMatch(/\$\s?\d|USD|per month|per seat/i);
 }
@@ -454,7 +525,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await expect(yearsA).toHaveValue('5');
     const metaA = page.locator('[data-setting-meta="employee_portal.former_access_years"]');
     await expect(metaA.getByText('Source: Firm default', { exact: true })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Firm configuration defaults' })).toHaveAttribute('href', '/settings/organization-package?tab=firm-defaults');
+    await expect(page.locator('#profile-firm-defaults').getByRole('link', { name: 'Firm defaults', exact: true })).toHaveAttribute('href', '/settings/organization-package?tab=firm-defaults');
 
     // Client B's own sensitive-documents value is already in effect: Reset to inherited changes no pay, so it applies today.
     await page.goto('/companies/8/operating-profile');
@@ -490,8 +561,8 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
 
     // A legacy-pinned client adopts the firm defaults; its tip value moves, so it starts at the next draft period.
     await page.goto('/companies/10/operating-profile');
-    await expect(page.getByText(/This client is kept at its earlier values \(Legacy pinned\)/)).toBeVisible();
-    await expect(page.getByText('Source: Legacy pinned', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText(/This client is kept at its earlier values \(Pinned to client\)/)).toBeVisible();
+    await expect(page.getByText('Source: Pinned to client', { exact: true }).first()).toBeVisible();
     await page.getByRole('button', { name: 'Adopt firm defaults' }).click();
     const adopt = page.getByRole('dialog', { name: 'Adopt firm defaults for Harbor Bakery?' });
     await expect(adopt.getByLabel('Effective date · Guam (ChST)')).toHaveValue(nextDraft);
@@ -524,7 +595,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await page.goto('/companies/8/closeout-checklist');
     const table = page.getByRole('table');
     await expect(table.getByRole('row', { name: /Confirm EFTPS deposit/ }).getByText('Firm default')).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Firm close-out checklist defaults' })).toHaveAttribute('href', '/settings/organization-package?tab=checklists');
+    await expect(page.getByRole('main').getByRole('link', { name: 'Firm checklists', exact: true })).toHaveAttribute('href', '/settings/organization-package?tab=checklists');
     const own = page.getByRole('group', { name: 'Add a client item' });
     await own.getByLabel('Item name').fill('401(k) remittance');
     await own.getByRole('button', { name: 'Add item' }).click();
@@ -596,6 +667,7 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
       await page.setViewportSize({ width, height });
       await page.goto('/settings/organization-package?tab=firm-defaults');
       await expect(page.getByRole('table')).toBeVisible();
+      await expectTabsInView(page, width);
       await expectStickyTable(page.getByRole('table'));
       await expectNoHorizontalOverflow(page);
       await expectNoPrices(page);
@@ -623,6 +695,20 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
       if (width === 390) expect(company.scrollsAcross).toBe(true);
       await expectNoHorizontalOverflow(page);
       await expectNoPrices(page);
+
+      // Adopt firm defaults: Cancel and the action stay on screen; only the dialog body scrolls.
+      await page.goto('/companies/10/operating-profile');
+      await expectJumpLinks(page, width);
+      await page.getByRole('button', { name: 'Adopt firm defaults' }).click();
+      const adopt = page.getByRole('dialog', { name: 'Adopt firm defaults for Harbor Bakery?' });
+      for (const name of ['Cancel', 'Adopt firm defaults']) await expectTappableInView(page, adopt.getByRole('button', { name, exact: true }));
+      // Centered: the same gap on each side.
+      const panel = (await adopt.boundingBox())!;
+      const gaps = { left: panel.x, right: width - panel.x - panel.width };
+      console.log(`Adopt dialog at ${width}px: ${panel.width}px wide, left gap ${gaps.left}px, right gap ${gaps.right}px`);
+      expect(Math.abs(gaps.left - gaps.right)).toBeLessThanOrEqual(2);
+      await adopt.getByRole('button', { name: 'Cancel' }).click();
+      await expectNoHorizontalOverflow(page);
 
       await page.goto('/companies/8/pay-runs/55/work');
       // The pay-run workspace loads its processing tools lazily; the first open can be slow on a cold dev server.

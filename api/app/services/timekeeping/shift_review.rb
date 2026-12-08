@@ -361,7 +361,7 @@ module Timekeeping
           :breaks,
           :punches,
           :recovery_events,
-          { shift_exceptions: :actor_user },
+          { shift_exceptions: %i[actor_user kiosk_device] },
           { work_choice_record: %i[site work_category schedule review_group] },
           { corrections: :actor_user },
           { review_decisions: :actor_user },
@@ -414,6 +414,8 @@ module Timekeeping
           now: now
         )
       end
+
+      attach_kiosk_unsaved_actions!(company.id, page_candidates, serialized)
 
       if requested_status && requested_status != "all"
         serialized.select! { |row| row["current_review_status"] == requested_status }
@@ -476,7 +478,7 @@ module Timekeeping
           :breaks,
           :punches,
           :recovery_events,
-          { shift_exceptions: :actor_user },
+          { shift_exceptions: %i[actor_user kiosk_device] },
           { work_choice_record: %i[site work_category schedule review_group] },
           { corrections: :actor_user },
           { review_decisions: :actor_user },
@@ -512,20 +514,20 @@ module Timekeeping
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
 
-      {
-        "shift" => serialize_shift_review(
-          company: company,
-          shift: shift,
-          subject_shifts: subject_shifts,
-          dated_meal_waivers: dated_meal_waivers,
-          historical_assignments_by_subject: historical_assignments_by_subject,
-          assigned_group_ids: assigned_group_ids,
-          review_groups_by_id: review_groups_by_id,
-          self_employee_ids: self_employee_ids,
-          supervisor_view: actor.time_supervisor?,
-          now: now
-        )
-      }
+      row = serialize_shift_review(
+        company: company,
+        shift: shift,
+        subject_shifts: subject_shifts,
+        dated_meal_waivers: dated_meal_waivers,
+        historical_assignments_by_subject: historical_assignments_by_subject,
+        assigned_group_ids: assigned_group_ids,
+        review_groups_by_id: review_groups_by_id,
+        self_employee_ids: self_employee_ids,
+        supervisor_view: actor.time_supervisor?,
+        now: now
+      )
+      attach_kiosk_unsaved_actions!(company.id, [ shift ], [ row ])
+      { "shift" => row }
     rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
       raise ValidationError.new(
         "ambiguous_cross_date_unpaid_break",
@@ -1166,7 +1168,101 @@ module Timekeeping
       snapshot.merge(decision_current: decision_current, policy_summary: policy_summary)
     end
 
+    # Public batch seam for workforce hours exports (#883): each shift's
+    # current review status by the same #914 material snapshot and decision
+    # freshness check as the review queue, with policy context loaded once
+    # per worker and the company's workweeks and the workers' work profiles
+    # loaded once for the whole batch. Shifts must preload breaks, punches, recovery_events,
+    # shift_exceptions, corrections, review_decisions, work_choice_record and
+    # clock_subject. Context is complete worker evidence, used only to decide
+    # freshness and never returned.
+    def current_review_states_for(company:, shifts:, now:)
+      return {} if shifts.empty?
+
+      preload_batch_policy_context(company: company, shifts: shifts)
+      context_shifts_by_subject = load_effective_context_shifts_by_subject(company_id: company.id, shifts: shifts, now: now)
+      dated_waivers_by_subject = load_dated_meal_waivers_by_subject(company_id: company.id, shifts: shifts, now: now)
+
+      shifts.each_with_object({}) do |shift, states|
+        latest_correction = shift.corrections.max_by { |c| [ c.revision_number, c.id ] }
+        latest_decision = shift.review_decisions.max_by { |d| [ d.decision_number, d.id ] }
+        subject_shifts = filter_context_shifts_for_window(
+          context_shifts_by_subject[shift.clock_subject_id] || [ shift ],
+          shift: shift,
+          window: effective_policy_window_for(shift, now: now)
+        )
+        snapshot = build_material_snapshot(
+          company: company,
+          shift: shift,
+          latest_correction: latest_correction,
+          latest_decision: latest_decision,
+          subject_shifts: subject_shifts,
+          dated_meal_waivers: dated_waivers_by_subject[shift.clock_subject_id] || [],
+          breaks: shift.breaks.sort_by { |b| [ b.started_at, b.id ] },
+          punches: shift.punches.sort_by { |p| [ p.occurred_at, p.id ] },
+          recovery_events: shift.recovery_events.sort_by { |r| [ r.occurred_at, r.id ] },
+          exceptions: shift.shift_exceptions.sort_by { |e| [ e.recorded_at, e.id ] },
+          now: now
+        )
+        current = decision_covers_current_material?(
+          decision: latest_decision,
+          latest_correction: latest_correction,
+          current_material_fingerprint: snapshot[:material_evidence_fingerprint]
+        )
+        states[shift.id] = {
+          review_status: current ? latest_decision.review_status : "pending",
+          decision: current ? latest_decision : nil,
+          latest_correction: latest_correction
+        }
+      end
+    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
+      raise ValidationError.new(
+        "ambiguous_cross_date_unpaid_break",
+        Timekeeping::PolicyEvaluator::AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE
+      )
+    ensure
+      @batch_policy_context = nil
+    end
+
     private
+
+    # The company's workweek rows and the batch workers' work profiles, read
+    # once, so the per-shift policy facts do no queries of their own.
+    def preload_batch_policy_context(company:, shifts:)
+      employee_ids = shifts.filter_map { |shift| shift.clock_subject&.employee_id }.uniq
+      @batch_policy_context = {
+        company_id: company.id,
+        workweeks: CompanyWorkweek.where(company_id: company.id).order(effective_on: :desc, id: :desc).to_a,
+        profiles: EmployeeWorkProfile.where(company_id: company.id, employee_id: employee_ids)
+          .order(effective_on: :desc, id: :desc).group_by(&:employee_id)
+      }
+    end
+
+    def batch_policy_context_for(company_id)
+      context = @batch_policy_context
+      context if context && context[:company_id] == company_id
+    end
+
+    def policy_workweek_for(company_id, date)
+      context = batch_policy_context_for(company_id)
+      return CompanyWorkweek.for_date(company_id, date) unless context
+
+      context[:workweeks].find { |row| row.effective_on <= date && (row.ends_on.nil? || row.ends_on >= date) }
+    end
+
+    def policy_earliest_workweek_effective_on(company_id)
+      context = batch_policy_context_for(company_id)
+      return CompanyWorkweek.where(company_id: company_id).minimum(:effective_on) unless context
+
+      context[:workweeks].map(&:effective_on).min
+    end
+
+    def policy_work_profile_for(company_id, employee_id, date)
+      context = batch_policy_context_for(company_id)
+      return EmployeeWorkProfile.for_date(employee_id, date) unless context
+
+      Array(context[:profiles][employee_id]).find { |row| row.effective_on <= date && (row.ends_on.nil? || row.ends_on >= date) }
+    end
 
     def require_module_on!(company)
       raise ModuleSwitch::Off, SWITCH_KEY unless company && ModuleSwitch.on?(company, SWITCH_KEY)
@@ -1352,7 +1448,7 @@ module Timekeeping
 
       loaded = if combined_scope
         combined_scope
-          .includes(:breaks, { shift_exceptions: :actor_user }, :corrections, :work_choice_record)
+          .includes(:breaks, { shift_exceptions: %i[actor_user kiosk_device] }, :corrections, :work_choice_record)
           .to_a
       else
         []
@@ -1584,6 +1680,8 @@ module Timekeeping
         now: now
       )
 
+      attach_kiosk_unsaved_actions!(company.id, [ shift ], [ serialized_shift ])
+
       {
         "action" => "decide_shift",
         "decision" => serialize_decision(decision, supervisor_view: actor.time_supervisor?),
@@ -1606,22 +1704,61 @@ module Timekeeping
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
 
+      serialized_shift = serialize_shift_review(
+        company: company,
+        shift: shift,
+        subject_shifts: subject_shifts,
+        dated_meal_waivers: dated_meal_waivers,
+        historical_assignments_by_subject: historical_assignments_by_subject,
+        assigned_group_ids: assigned_group_ids,
+        review_groups_by_id: review_groups_by_id,
+        self_employee_ids: self_employee_ids,
+        supervisor_view: actor.time_supervisor?,
+        now: now
+      )
+      attach_kiosk_unsaved_actions!(company.id, [ shift ], [ serialized_shift ])
+
       {
         "action" => "correct_shift",
         "correction" => serialize_correction(correction),
-        "shift" => serialize_shift_review(
-          company: company,
-          shift: shift,
-          subject_shifts: subject_shifts,
-          dated_meal_waivers: dated_meal_waivers,
-          historical_assignments_by_subject: historical_assignments_by_subject,
-          assigned_group_ids: assigned_group_ids,
-          review_groups_by_id: review_groups_by_id,
-          self_employee_ids: self_employee_ids,
-          supervisor_view: actor.time_supervisor?,
-          now: now
-        )
+        "shift" => serialized_shift
       }
+    end
+
+    # Kiosk punches of this worker that didn't save, on the shift's work dates
+    # and not yet marked handled (kiosk spec 8.14). The list rides on rows
+    # the reviewer can already see, so it opens no other path to a shift. A
+    # lost clock-in usually made no shift, so Site kiosks › Didn't save is
+    # where that one shows.
+    def attach_kiosk_unsaved_actions!(company_id, shifts, rows)
+      return if shifts.empty?
+
+      dates_by_shift = shifts.to_h do |shift|
+        [ shift.id, shift.clock_in_work_date..(shift.clock_out_work_date || shift.clock_in_work_date) ]
+      end
+      zone = ActiveSupport::TimeZone[PayrollBusinessClock::TIME_ZONE]
+      from = dates_by_shift.values.map(&:begin).min
+      to = dates_by_shift.values.map(&:end).max
+      intents = TimekeepingKioskActionIntent.where(company_id: company_id, clock_subject_id: shifts.map(&:clock_subject_id).uniq)
+        .problems
+        .unreviewed
+        .where(commit_due_at: zone.local(from.year, from.month, from.day)...zone.local(to.year, to.month, to.day).tomorrow)
+        .order(:commit_due_at, :id)
+        .to_a
+      shifts.zip(rows).each do |shift, row|
+        range = dates_by_shift.fetch(shift.id)
+        row["kiosk_unsaved_actions"] = intents
+          .select { |intent| intent.clock_subject_id == shift.clock_subject_id && range.cover?(PayrollBusinessClock.date_for(intent.commit_due_at)) }
+          .map do |intent|
+            {
+              "id" => intent.id.to_s,
+              "action_kind" => intent.action_kind,
+              "at" => intent.commit_due_at.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
+              "outcome" => intent.outcome,
+              "outcome_reason" => intent.outcome_reason
+            }
+          end
+      end
     end
 
     def serialize_shift_review(
@@ -1892,7 +2029,8 @@ module Timekeeping
             "evidence_summary" => exc.evidence_summary,
             "recorded_at" => self.class.format_precise_iso8601(exc.recorded_at, exc.timezone),
             "actor_user_id" => exc.actor_user_id,
-            "actor_name" => exc.actor_user&.name
+            "actor_name" => exc.actor_user&.name.presence,
+            "actor_label" => exc.actor_label
           }
         end,
         "recovery_events" => recovery_events.map do |ev|
@@ -2035,7 +2173,7 @@ module Timekeeping
       workweek_for_date = {}
       resolve_ww = lambda do |date|
         workweek_for_date[date] ||= begin
-          ww = CompanyWorkweek.for_date(company.id, date)
+          ww = policy_workweek_for(company.id, date)
           start_weekday = ww&.starts_on_weekday || 0
           date - ((date.wday - start_weekday) % 7).days
         end
@@ -2275,7 +2413,7 @@ module Timekeeping
       workweek_cache = {}
       workweek_for = lambda do |work_date|
         workweek_cache[work_date] ||= begin
-          ww = CompanyWorkweek.for_date(company.id, work_date)
+          ww = policy_workweek_for(company.id, work_date)
           start_weekday = ww&.starts_on_weekday || 0
           {
             row: ww,
@@ -2319,14 +2457,14 @@ module Timekeeping
         end
       end
 
-      work_profile = employee_id ? EmployeeWorkProfile.for_date(employee_id, effective[:clock_in_work_date]) : nil
+      work_profile = employee_id ? policy_work_profile_for(company.id, employee_id, effective[:clock_in_work_date]) : nil
       # Only a confirmed exempt work profile may suppress overtime evidence.
       exempt = work_profile&.confirmed? == true && work_profile.exempt? == true
 
       allocations_by_ww = {}
       midweek_change_by_ww = {}
       effective_row_by_ww = {}
-      earliest_ww_effective_on = CompanyWorkweek.where(company_id: company.id).minimum(:effective_on)
+      earliest_ww_effective_on = policy_earliest_workweek_effective_on(company.id)
       touched_workweeks.each do |ww_start|
         ww_rows = (ww_start..(ww_start + 6.days)).each_with_object([]) do |d, acc|
           row = workweek_for.call(d)[:row]

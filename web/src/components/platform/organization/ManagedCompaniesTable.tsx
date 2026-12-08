@@ -37,16 +37,28 @@ function matchesFilter(company: ManagedCompanyEntitlement, filter: CompanyFilter
   return true;
 }
 
-function statusOf(company: ManagedCompanyEntitlement): { label: string; variant: 'success' | 'info' | 'outline' | 'default' } {
-  if (company.practice_copy) return { label: 'Practice copy', variant: 'outline' };
-  if (company.demo) return { label: 'Demo', variant: 'info' };
-  if (!company.active) return { label: 'Inactive', variant: 'default' };
-  if (company.live_payroll) return { label: 'Live payroll', variant: 'success' };
-  return { label: 'Not live yet', variant: 'default' };
+type Status = { label: string; variant: 'success' | 'info' | 'outline' | 'default' };
+
+/** One badge per filter a company matches, so each chip's count equals the rows showing its badge (an inactive demo is both). */
+function statusesOf(company: ManagedCompanyEntitlement): Status[] {
+  const statuses: Status[] = [];
+  if (company.practice_copy) statuses.push({ label: 'Practice copy', variant: 'outline' });
+  else if (company.demo) statuses.push({ label: 'Demo', variant: 'info' });
+  if (!company.active) statuses.push({ label: 'Inactive', variant: 'default' });
+  if (statuses.length) return statuses;
+  return [company.live_payroll ? { label: 'Live payroll', variant: 'success' } : { label: 'Not live yet', variant: 'default' }];
 }
 
 function readCompanyFilter(value: string | null): CompanyFilter {
   return COMPANY_FILTERS.some((item) => item.id === value) ? value as CompanyFilter : 'all';
+}
+
+// The address bar's params right now. react-router hands a functional update
+// the params from the render that created it, so a write landing after a newer
+// one (the search box's debounced q after a filter click on a slow device)
+// would otherwise drop that newer change.
+function currentParams(): URLSearchParams {
+  return new URLSearchParams(window.location.search);
 }
 
 /**
@@ -78,8 +90,8 @@ export function ManagedCompaniesTable({ companies, catalog }: { companies: Manag
     if (search === query) return;
     const timer = window.setTimeout(() => {
       written.current = search.trim() ? search : '';
-      setParams((current) => {
-        const next = new URLSearchParams(current);
+      setParams(() => {
+        const next = currentParams();
         if (search.trim()) next.set('q', search); else next.delete('q');
         return next;
       }, { replace: true });
@@ -88,8 +100,8 @@ export function ManagedCompaniesTable({ companies, catalog }: { companies: Manag
   }, [query, search, setParams]);
 
   function selectFilter(next: CompanyFilter) {
-    setParams((current) => {
-      const updated = new URLSearchParams(current);
+    setParams(() => {
+      const updated = currentParams();
       if (next === 'all') updated.delete('show'); else updated.set('show', next);
       return updated;
     });
@@ -149,16 +161,19 @@ export function ManagedCompaniesTable({ companies, catalog }: { companies: Manag
             </TableHeader>
             <TableBody>
               {visible.map((company) => {
-                const status = statusOf(company);
                 return (
                   <TableRow key={company.id} className="bg-white">
-                    <th scope="row" className={cn(STICKY_COLUMN_EDGE, 'sticky left-0 z-10 max-w-[11rem] whitespace-normal bg-inherit px-4 py-3 text-left text-sm font-medium text-neutral-900 sm:max-w-[16rem]')}>
+                    <th scope="row" className={cn(STICKY_COLUMN_EDGE, 'sticky left-0 z-10 min-w-[150px] max-w-[11rem] whitespace-normal bg-inherit px-4 py-3 text-left text-sm font-medium text-neutral-900 sm:min-w-[190px] sm:max-w-[16rem]')}>
                       <Link to={`${companyPackagePath(company.id)}?${new URLSearchParams({ return_to: returnTo })}`}
-                        className="break-words text-primary-800 underline-offset-4 hover:underline focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+                        className="inline-flex min-h-11 items-center break-words text-primary-800 underline-offset-4 hover:underline focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-0">
                         {company.name}
                       </Link>
                     </th>
-                    <TableCell className="px-4 py-3"><Badge variant={status.variant}>{status.label}</Badge></TableCell>
+                    <TableCell className="px-4 py-3">
+                      <span className="flex flex-wrap gap-1">
+                        {statusesOf(company).map((status) => <Badge key={status.label} variant={status.variant}>{status.label}</Badge>)}
+                      </span>
+                    </TableCell>
                     <TableCell className="px-4 py-3">
                       {company.practice_copy ? <span className="text-neutral-600">No package</span>
                         : company.legacy || !company.plan_key ? <Badge variant="warning">No plan yet</Badge>

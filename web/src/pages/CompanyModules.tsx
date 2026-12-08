@@ -1,5 +1,6 @@
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import HrOffboardingOptions from '@/components/employees/HrOffboardingOptions';
+import { TimekeepingPolicySettingsCard } from '@/components/timekeeping/TimekeepingPolicySettingsCard';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useInRouterContext } from 'react-router';
 import { ArrowRight } from 'lucide-react';
@@ -229,7 +230,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                     </p>}
                     {notInPlan && <p className="text-sm text-neutral-700">
                       Not in {planOwner(item)}, so it can’t be turned on. It needs {neededModules(item)}.{' '}
-                      <AppLink to={companyPackagePath(companyId)} className="font-medium text-primary-700 underline">See company package</AppLink>
+                      <AppLink to={companyPackagePath(companyId)} className="inline-flex min-h-11 items-center font-medium text-primary-700 underline sm:min-h-0">See company package</AppLink>
                     </p>}
                     {outsideAdvisoryPlan && <p className="text-sm text-neutral-600">
                       {item.on
@@ -239,14 +240,14 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                     {!status.practice_copy && !item.on && blocker && <p className="text-sm text-neutral-600">{blocker}</p>}
                     {!status.practice_copy && item.key === 'hr.policies' && (
                       <p className="text-sm">
-                        <AppLink to={`/companies/${companyId}/policies`} className="font-medium text-primary-700 underline">
+                        <AppLink to={`/companies/${companyId}/policies`} className="inline-flex min-h-11 items-center font-medium text-primary-700 underline sm:min-h-0">
                           {item.on || item.history.length > 0 ? 'Open policies & compliance report' : 'Set up policies (not active yet)'}
                         </AppLink>
                       </p>
                     )}
                     {!status.practice_copy && item.key === 'hr.credentials' && (
                       <p className="text-sm">
-                        <AppLink to={`/companies/${companyId}/credentials`} className="font-medium text-primary-700 underline">
+                        <AppLink to={`/companies/${companyId}/credentials`} className="inline-flex min-h-11 items-center font-medium text-primary-700 underline sm:min-h-0">
                           {item.on || item.history.length > 0 ? 'Open credential types & overview' : 'Set up credential types (not active yet)'}
                         </AppLink>
                       </p>
@@ -342,7 +343,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                   </fieldset>
                 </form>}
                 {item.history.length > 0 && <details className="text-sm text-neutral-700">
-                  <summary className="min-h-9 cursor-pointer py-2 font-medium">Change history</summary>
+                  <summary className="min-h-11 cursor-pointer py-2.5 font-medium sm:min-h-9 sm:py-2">Change history</summary>
                   <ol className="space-y-2 pl-4">
                     {item.history.map(change => <li key={`${change.id}-${change.on}`} className="break-words">
                       <strong>{change.on ? 'On' : 'Off'}</strong> · {displayTime(change.at)}{change.by && ` · ${change.by}`}
@@ -362,6 +363,13 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
           </ul>
           {status.modules.some(item => item.key === 'hr.checklists' && item.on) &&
             <HrOffboardingOptions key={companyId} companyId={companyId} />}
+          {canManage && !status.practice_copy && status.modules.some(item => item.key === 'timekeeping.phone_clock') &&
+            <TimekeepingPolicySettingsCard
+              key={`timekeeping-policy-${companyId}`}
+              companyId={companyId}
+              // Recording or withdrawing the approval changes whether Phone clock can be turned on.
+              onWordingApprovalChange={() => setAttempt(value => value + 1)}
+            />}
         </>}
       </CardContent>
     </Card>

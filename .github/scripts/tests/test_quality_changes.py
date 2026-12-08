@@ -247,6 +247,116 @@ class QualityChangesClassificationTest(unittest.TestCase):
                 self.assertFalse(decision["api_deps_changed"])
 
 
+    def test_kiosk_relevant_paths_run_kiosk_e2e(self):
+        for path in (
+            "web/src/employee/kiosk.tsx",
+            "web/src/employee/kiosk-api.ts",
+            "web/src/employee/kiosk.test.tsx",
+            "web/src/employee/kiosk/state.ts",
+            "web/src/employee/kiosk/tokens.css",
+            "web/src/employee/ui.tsx",
+            "web/src/employee/brand.ts",
+            "web/src/employee/employee.css",
+            "web/src/EmployeeApp.tsx",
+            "web/src/employee-main.tsx",
+            "web/src/services/api.ts",
+            "web/src/lib/utils.ts",
+            "web/src/components/ui/button.tsx",
+            "web/e2e/kiosk-redesign-taps.spec.ts",
+            "web/e2e/kiosk-redesign-fixtures.ts",
+            "web/e2e/fonts/fonts.css",
+            "web/e2e/fonts/LDIoaomQNQcsA88c7O9yZ4KMCoOg4Ko20yygg_vb.woff2",
+            "web/playwright.config.ts",
+            "web/vite.config.ts",
+            "web/package.json",
+            "web/package-lock.json",
+            ".github/workflows/quality.yml",
+            ".github/scripts/quality_changes.py",
+        ):
+            with self.subTest(path=path):
+                for paths in ([path], ["docs/README.md", path], ["web/src/pages/Reports.tsx", path]):
+                    decision = quality_changes.classify_paths(paths)
+                    self.assertTrue(decision["frontend"])
+                    self.assertTrue(decision["kiosk"], paths)
+
+    def test_kiosk_path_in_a_mixed_backend_diff_still_runs_kiosk_e2e(self):
+        decision = quality_changes.classify_paths(["api/app/models/user.rb", "web/src/employee/kiosk.tsx"])
+        self.assertEqual((decision["reason"], decision["frontend"], decision["kiosk"]), ("pr-full", True, True))
+
+    def test_unrelated_frontend_paths_skip_kiosk_e2e(self):
+        for paths in (
+            ["web/src/pages/Reports.tsx"],
+            ["web/src/pages/Reports.tsx", "web/src/components/reports/ReportDownloadMenu.tsx", "docs/README.md"],
+            ["web/src/lib/__fixtures__/draft-gross.json"],
+            ["web/e2e/public-home.spec.ts", "web/e2e/employee-mobile-w4.spec.ts"],
+            ["web/src/index.css"],
+            ["web/src/lib/payroll-tax-summary.ts"],
+            ["api/app/models/user.rb", "web/src/pages/Reports.tsx"],
+        ):
+            with self.subTest(paths=paths):
+                decision = quality_changes.classify_paths(paths)
+                self.assertTrue(decision["frontend"])
+                self.assertFalse(decision["kiosk"])
+
+    def test_docs_only_and_backend_only_paths_skip_kiosk_e2e(self):
+        for paths in (
+            ["README.md", "docs/plans/something.md"],
+            ["api/app/models/user.rb"],
+            ["api/db/migrate/20261208000000_x.rb", "ops/staging-v2/compose.yml"],
+        ):
+            with self.subTest(paths=paths):
+                decision = quality_changes.classify_paths(paths)
+                self.assertFalse(decision["kiosk"])
+
+    def test_empty_or_invalid_paths_fail_closed_to_kiosk_e2e(self):
+        for bad in ([], [""], ["/etc/passwd"], ["../api/x.rb"], ["docs\\x.md"]):
+            with self.subTest(bad=bad):
+                self.assertTrue(quality_changes.classify_paths(bad)["kiosk"])
+
+    def test_kiosk_patterns_cover_the_real_employee_import_graph(self):
+        """Walks what `vite --surface employee` loads at /kiosk and what the kiosk specs import."""
+        web = REPO_ROOT / "web"
+        import_re = re.compile(
+            r"""(?:import|export)\s+(?:[^'"()]*?from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)""",
+            re.S,
+        )
+        pending = [web / "src" / "employee-main.tsx"] + sorted((web / "e2e").glob("kiosk-redesign-*.ts"))
+        seen: set[Path] = set()
+        while pending:
+            file = pending.pop().resolve()
+            if file in seen or file.suffix not in (".ts", ".tsx"):
+                seen.add(file)
+                continue
+            seen.add(file)
+            for match in import_re.finditer(file.read_text(encoding="utf-8")):
+                spec = match.group(1) or match.group(2)
+                if spec in ("./App", "./App.tsx") and file.name == "employee-main.tsx":
+                    spec = "./EmployeeApp.tsx"  # vite.config.ts aliases the entry on the employee surface
+                if spec.startswith("@/"):
+                    base = web / "src" / spec[2:]
+                elif spec.startswith("."):
+                    base = file.parent / spec
+                else:
+                    continue
+                for candidate in (base, *(Path(f"{base}{ext}") for ext in (".ts", ".tsx", ".css")), base / "index.ts", base / "index.tsx"):
+                    if candidate.is_file():
+                        pending.append(candidate)
+                        break
+                else:
+                    self.fail(f"{file.relative_to(REPO_ROOT)} imports {spec!r}, which does not resolve")
+        self.assertGreater(len(seen), 100)
+        uncovered = sorted(
+            path for path in (file.relative_to(REPO_ROOT).as_posix() for file in seen)
+            if not quality_changes.is_kiosk_path(path)
+        )
+        self.assertEqual(
+            uncovered,
+            [],
+            "kiosk-e2e loads these files, but a PR changing only them would skip it; "
+            "add them to KIOSK_PATH_PREFIXES or KIOSK_EXACT_PATHS in quality_changes.py",
+        )
+
+
 class QualityChangesEventRoutingTest(unittest.TestCase):
     def test_merge_group_always_runs_all_lanes(self):
         decision = quality_changes.decide(
@@ -310,6 +420,77 @@ class QualityChangesEventRoutingTest(unittest.TestCase):
             with self.subTest(event=event):
                 decision = quality_changes.decide(event_name=event, ref="refs/heads/main", merge_queue_enabled="true")
                 self.assertTrue(decision["backend"] and decision["frontend"] and decision["browser"])
+
+    def test_merge_group_push_and_other_events_always_run_kiosk_e2e(self):
+        for event, ref, queue in (
+            ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc", "true"),
+            ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc", ""),
+            ("push", "refs/heads/main", "true"),
+            ("push", "refs/heads/main", ""),
+            ("push", "refs/heads/staging-v2", "true"),
+            ("workflow_dispatch", "refs/heads/main", "true"),
+            ("schedule", "refs/heads/main", "true"),
+            ("", "refs/heads/main", "true"),
+        ):
+            with self.subTest(event=event, ref=ref, queue=queue):
+                decision = quality_changes.decide(event_name=event, ref=ref, merge_queue_enabled=queue)
+                self.assertTrue(decision["kiosk"])
+
+    def test_pr_targeting_staging_v2_always_runs_kiosk_e2e(self):
+        decision = quality_changes.decide(event_name="pull_request", ref="refs/pull/1/merge", base_ref="staging-v2")
+        self.assertTrue(decision["kiosk"])
+
+    def test_merge_group_and_push_run_kiosk_e2e_even_for_diffs_that_skip_it_on_a_pr(self):
+        for diff in (
+            {"api/app/models/user.rb": "class User; end\n"},
+            {"docs/guide.md": "hello\n"},
+            {"web/src/pages/Reports.tsx": "export const a = 1;\n"},
+        ):
+            with self.subTest(diff=sorted(diff)):
+                with tempfile.TemporaryDirectory() as tmp:
+                    checkout, base_sha, head_sha = _build_merge_group_checkout(Path(tmp), commits=[diff])
+                    merge_group = quality_changes.decide(
+                        event_name="merge_group",
+                        ref="refs/heads/gh-readonly-queue/main/pr-3-abc",
+                        repo_dir=checkout,
+                        merge_group_base_sha=base_sha,
+                        merge_group_head_sha=head_sha,
+                        diff_base_fetch_outcome="success",
+                    )
+                    push = quality_changes.decide(
+                        event_name="push",
+                        ref="refs/heads/staging-v2",
+                        repo_dir=checkout,
+                        push_before_sha=base_sha,
+                        push_head_sha=head_sha,
+                        diff_base_fetch_outcome="success",
+                    )
+                self.assertTrue(merge_group["kiosk"])
+                self.assertTrue(push["kiosk"])
+
+    def test_real_shallow_merge_checkout_pr_runs_kiosk_e2e_only_for_kiosk_paths(self):
+        for pr_files, expected in (
+            ({"web/src/pages/Reports.tsx": "export const a = 1;\n"}, False),
+            ({"api/app/models/user.rb": "class User; end\n"}, False),
+            ({"docs/guide.md": "hello\n"}, False),
+            ({"web/src/employee/kiosk/state.ts": "export const a = 1;\n"}, True),
+            ({"web/e2e/fonts/fonts.css": "/* f */\n", "web/src/pages/Reports.tsx": "x\n"}, True),
+        ):
+            with self.subTest(pr_files=sorted(pr_files)):
+                with tempfile.TemporaryDirectory() as tmp:
+                    checkout, pr_head = _build_pr_merge_checkout(
+                        Path(tmp),
+                        pr_commits=[pr_files],
+                        main_extra_files={"web/src/employee/kiosk/main_only.ts": "// main advance\n"},
+                    )
+                    decision = quality_changes.decide(
+                        event_name="pull_request",
+                        ref="refs/pull/11/merge",
+                        base_ref="main",
+                        repo_dir=checkout,
+                        expected_head_sha=pr_head,
+                    )
+                self.assertEqual(decision["kiosk"], expected)
 
     def test_real_shallow_merge_checkout_docs_only_ignores_main_advances(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -625,6 +806,18 @@ class QualityChangesEventRoutingTest(unittest.TestCase):
             text = out_file.read_text(encoding="utf-8")
             self.assertIn("web_deps_changed=true\n", text)
             self.assertIn("api_deps_changed=false\n", text)
+            self.assertIn("kiosk=true\n", text)
+
+    def test_write_outputs_emits_kiosk_false_for_unrelated_frontend_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "github_output.txt"
+            quality_changes.write_outputs(
+                quality_changes.classify_paths(["web/src/pages/Reports.tsx"]),
+                out_file,
+            )
+            text = out_file.read_text(encoding="utf-8")
+            self.assertIn("frontend=true\n", text)
+            self.assertIn("kiosk=false\n", text)
 
 
 class PlaywrightContainerVersionGuardTest(unittest.TestCase):
@@ -830,6 +1023,18 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         self.assertNotIn("employee-webkit", jobs)
         self.assertIn("frontend-gate", jobs)
         self.assertIn("frontend-e2e", jobs)
+        self.assertIn("kiosk-e2e", jobs)
+        self.assertIn("kiosk-e2e", jobs["frontend"]["needs"])
+        self.assertEqual(jobs["kiosk-e2e"]["container"]["image"], jobs["frontend-e2e"]["container"]["image"])
+        # The path filter: `changes` exports `kiosk`, and only kiosk-e2e consumes it.
+        self.assertEqual(jobs["changes"]["outputs"]["kiosk"], "${{ steps.detect.outputs.kiosk }}")
+        self.assertIn("needs.changes.outputs.kiosk != 'false'", jobs["kiosk-e2e"]["if"])
+        self.assertIn("needs.changes.outputs.frontend != 'false'", jobs["kiosk-e2e"]["if"])
+        for other in ("frontend-gate", "frontend-e2e"):
+            self.assertNotIn("outputs.kiosk", jobs[other]["if"])
+        self.assertEqual(
+            jobs["frontend"]["steps"][0]["env"]["KIOSK_NEEDED"], "${{ needs.changes.outputs.kiosk }}"
+        )
 
         # Every container job must set defaults.run.shell: bash.
         for job_id, job in jobs.items():
@@ -853,6 +1058,37 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
             "packages"
         ]["node_modules/@playwright/test"]["version"]
         self.assertEqual(image_version, lock_version)
+
+        # kiosk-e2e pins the same container and checks it the same way.
+        kiosk = jobs["kiosk-e2e"]
+        kiosk_guards = [
+            step for step in kiosk["steps"]
+            if step.get("name") == "Verify Playwright container matches package-lock.json"
+        ]
+        self.assertEqual(len(kiosk_guards), 1)
+        self.assertEqual(kiosk_guards[0]["env"]["PLAYWRIGHT_IMAGE_VERSION"], image_version)
+
+        # Its matrix runs exactly the kiosk-* projects in playwright.config.ts, each shard set
+        # complete (1/n .. n/n), with only the employee server and failure evidence uploaded.
+        config = (REPO_ROOT / "web" / "playwright.config.ts").read_text(encoding="utf-8")
+        config_projects = set(re.findall(r"name: '(kiosk-[a-z0-9-]+)'", config))
+        self.assertTrue(config_projects, "playwright.config.ts defines kiosk projects")
+        shards = {}
+        for entry in kiosk["strategy"]["matrix"]["include"]:
+            index, total = (int(n) for n in str(entry["shard"]).split("/"))
+            shards.setdefault(entry["project"], []).append((index, total))
+        self.assertEqual(set(shards), config_projects)
+        for project, entries in shards.items():
+            total = entries[0][1]
+            self.assertEqual(sorted(entries), [(i, total) for i in range(1, total + 1)], project)
+        run_steps = [step for step in kiosk["steps"] if step.get("name") == "Kiosk E2E"]
+        self.assertEqual(len(run_steps), 1)
+        self.assertIn('--shard="${{ matrix.shard }}"', run_steps[0]["run"])
+        self.assertEqual(run_steps[0]["env"]["E2E_KIOSK_ONLY"], "1")
+        uploads = [step for step in kiosk["steps"] if str(step.get("uses", "")).startswith("actions/upload-artifact@")]
+        self.assertEqual(len(uploads), 1)
+        self.assertEqual(uploads[0].get("if"), "failure()")
+        self.assertIn("web/test-results", uploads[0]["with"]["path"])
 
         # Backend aggregator must run the lightweight operator artifact safety scan on fast paths.
         fast_path_scan_steps = [
@@ -1019,8 +1255,43 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
             ("pull_request", "success", "true", "pr-full", "skipped", "success", False),
             ("pull_request", "success", "", "pr-full", "success", "success", False),
         ]
-        for event, changes, needed, reason, gate, e2e, expect_ok in cases:
-            with self.subTest(event=event, changes=changes, needed=needed, reason=reason, gate=gate, e2e=e2e):
+        # The kiosk shards report like frontend-e2e unless a case says otherwise; KIOSK_NEEDED
+        # defaults to "true" (a path-filter hit), so the cases above stay kiosk-required.
+        cases = [
+            (event, changes, needed, reason, gate, e2e, e2e, "true", ok)
+            for event, changes, needed, reason, gate, e2e, ok in cases
+        ]
+        cases += [
+            # (event, changes, needed, reason, gate, e2e, kiosk, kiosk_needed, expect_ok)
+            ("pull_request", "success", "true", "pr-full", "success", "success", "success", "true", True),
+            ("pull_request", "success", "true", "pr-full", "success", "success", "failure", "true", False),
+            ("pull_request", "success", "true", "pr-full", "success", "success", "cancelled", "true", False),
+            ("pull_request", "success", "true", "pr-full", "success", "success", "skipped", "true", False),
+            ("merge_group", "success", "true", "merge-group", "success", "success", "failure", "true", False),
+            ("pull_request", "success", "false", "pr-docs-only", "skipped", "skipped", "failure", "false", False),
+            ("pull_request", "success", "false", "pr-docs-only", "skipped", "skipped", "success", "false", False),
+            # A pull_request that touches no kiosk path may skip kiosk-e2e, nothing else.
+            ("pull_request", "success", "true", "pr-web-only", "success", "success", "skipped", "false", True),
+            ("pull_request", "success", "true", "pr-full", "success", "success", "skipped", "false", True),
+            ("pull_request", "success", "true", "pr-web-only", "success", "success", "success", "false", True),
+            ("pull_request", "success", "true", "pr-web-only", "success", "success", "failure", "false", False),
+            ("pull_request", "success", "true", "pr-web-only", "success", "success", "cancelled", "false", False),
+            ("pull_request", "success", "true", "pr-web-only", "skipped", "success", "skipped", "false", False),
+            ("pull_request", "success", "true", "pr-web-only", "success", "skipped", "skipped", "false", False),
+            ("pull_request", "success", "true", "pr-web-only", "success", "failure", "skipped", "false", False),
+            ("pull_request", "failure", "true", "pr-web-only", "success", "success", "skipped", "false", False),
+            # Anywhere else, and whenever the filter's answer is missing or unknown, kiosk-e2e must pass.
+            ("merge_group", "success", "true", "merge-group", "success", "success", "skipped", "false", False),
+            ("push", "success", "true", "push-full", "success", "success", "skipped", "false", False),
+            ("workflow_dispatch", "success", "true", "event-workflow_dispatch", "success", "success", "skipped", "false", False),
+            ("merge_group", "success", "true", "merge-group", "success", "success", "success", "true", True),
+            ("push", "success", "true", "push-full", "success", "success", "success", "true", True),
+            ("pull_request", "success", "true", "pr-web-only", "success", "success", "skipped", "", False),
+            ("pull_request", "success", "true", "pr-web-only", "success", "success", "skipped", "unknown", False),
+            ("pull_request", "success", "true", "pr-web-only", "success", "success", "skipped", "true", False),
+        ]
+        for event, changes, needed, reason, gate, e2e, kiosk, kiosk_needed, expect_ok in cases:
+            with self.subTest(event=event, changes=changes, needed=needed, reason=reason, gate=gate, e2e=e2e, kiosk=kiosk, kiosk_needed=kiosk_needed):
                 res = subprocess.run(
                     ["bash", "-c", script],
                     env={
@@ -1028,9 +1299,11 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
                         "EVENT_NAME": event,
                         "CHANGES_RESULT": changes,
                         "LANE_NEEDED": needed,
+                        "KIOSK_NEEDED": kiosk_needed,
                         "SKIP_REASON": reason,
                         "GATE_RESULT": gate,
                         "E2E_RESULT": e2e,
+                        "KIOSK_RESULT": kiosk,
                     },
                     capture_output=True,
                     text=True,

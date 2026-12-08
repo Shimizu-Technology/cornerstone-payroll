@@ -182,9 +182,9 @@ function CompanyChecklistLoader({ companyId }: { companyId: number }) {
           </p>
           <p className="flex flex-wrap gap-x-4 gap-y-1">
             {hasCapability('manage_organization_modules')
-              ? <Link className="font-medium text-primary-800 underline underline-offset-4" to={organizationPackagePath(FIRM_CHECKLISTS_TAB)}>Firm close-out checklist defaults</Link>
+              ? <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to={organizationPackagePath(FIRM_CHECKLISTS_TAB)}>Firm checklists</Link>
               : <span>An organization admin manages the firm’s items.</span>}
-            <Link className="font-medium text-primary-800 underline underline-offset-4" to={companyOperatingProfilePath(companyId)}>How this client runs</Link>
+            <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to={companyOperatingProfilePath(companyId)}>How this client runs</Link>
           </p>
         </div>
         {!data.generation.active && (

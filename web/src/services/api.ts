@@ -1900,10 +1900,12 @@ export const payPeriodsApi = {
     api.get<{ payroll_liability_reconciliation: PayrollLiabilityReconciliation }>(
       `/admin/pay_periods/${id}/payroll_liabilities`
     ),
-  create: (data: { start_date: string; end_date: string; pay_date: string; notes?: string; starting_check_number?: string; run_purpose?: import('@/types').PayRunPurpose; includes_base_salary?: boolean; includes_recurring_items?: boolean }) =>
-    api.post<PayPeriodResponse>('/admin/pay_periods', { pay_period: data }),
-  update: (id: number, data: { start_date?: string; end_date?: string; pay_date?: string; notes?: string; run_purpose?: import('@/types').PayRunPurpose; includes_base_salary?: boolean; includes_recurring_items?: boolean }) =>
-    api.patch<PayPeriodResponse>(`/admin/pay_periods/${id}`, { pay_period: data }),
+  // confirmPayDate: staff confirmed a payday in another calendar year than the
+  // scheduled one, or a date the payday rule only proposed.
+  create: (data: { start_date: string; end_date: string; pay_date: string; notes?: string; starting_check_number?: string; run_purpose?: import('@/types').PayRunPurpose; includes_base_salary?: boolean; includes_recurring_items?: boolean }, confirmPayDate = false) =>
+    api.post<PayPeriodResponse>('/admin/pay_periods', { pay_period: data, ...(confirmPayDate ? { confirm_pay_date: true } : {}) }),
+  update: (id: number, data: { start_date?: string; end_date?: string; pay_date?: string; notes?: string; run_purpose?: import('@/types').PayRunPurpose; includes_base_salary?: boolean; includes_recurring_items?: boolean }, confirmPayDate = false) =>
+    api.patch<PayPeriodResponse>(`/admin/pay_periods/${id}`, { pay_period: data, ...(confirmPayDate ? { confirm_pay_date: true } : {}) }),
   delete: (id: number) =>
     api.delete<void>(`/admin/pay_periods/${id}`),
   runPayroll: (id: number, data?: { source_coverage_reason?: string; source_coverage_acknowledged?: boolean; employee_ids?: number[]; hours?: Record<string, RunPayrollHoursEntry>; salary_overrides?: Record<string, number>; bonuses?: Record<string, number>; tips?: Record<string, { amount: number; pool: string }>; tips_paid_out?: Record<string, number>; service_charge_wages?: Record<string, number>; loan_deductions?: Record<string, number>; named_loan_payments?: Record<string, Record<string, { mode: 'default' | 'override'; amount?: number }>>; custom_earnings?: Record<string, RunPayrollCustomEarningEntry[]>; custom_deductions?: Record<string, RunPayrollCustomEarningEntry[]>; payroll_adjustments?: Record<string, RunPayrollAdjustmentEntry[]>; payroll_field_inputs?: Record<string, Record<string, RunPayrollFieldInputEntry>> }) =>
@@ -2098,6 +2100,58 @@ export const payPeriodsApi = {
     api.post<{ results: { applied: unknown[]; skipped: unknown[]; errors: TimeTrackingImportResultError[] }; import: TimeTrackingImportData }>(`/admin/pay_periods/${id}/apply_time_tracking_import`, data),
   reconcileTimeTrackingImport: (id: number, data: { import_id: number; reconciliation_note: string; mappings: Array<{ source_user_id: string; employee_id: number | null }> }): Promise<{ data: { results: { reconciled: unknown[]; rounding_exceptions: TimeTrackingHistoricalRoundingException[]; errors: TimeTrackingImportResultError[] }; import: TimeTrackingImportData } }> =>
     api.post<{ data: { results: { reconciled: unknown[]; rounding_exceptions: TimeTrackingHistoricalRoundingException[]; errors: TimeTrackingImportResultError[] }; import: TimeTrackingImportData } }>(`/admin/pay_periods/${id}/reconcile_time_tracking_import`, data),
+};
+
+/** B-04 server-chosen next action on the client dashboard (payroll.firm_ops). */
+export type ClientNextActionKind = 'approve_payroll' | 'send_files' | 'waiting_on_cornerstone' | 'schedule_only' | 'none';
+
+export interface ClientNextAction {
+  kind: ClientNextActionKind;
+  status?: string;
+  status_label?: string;
+  can_act?: boolean;
+  start_date?: string;
+  end_date?: string;
+  pay_date?: string | null;
+  opens_on?: string;
+  run_purpose?: string;
+  /** Pay run to open (approval or preview); null when there is none yet. */
+  pay_period_id?: number | null;
+  /** Pay period files page; null when there is nothing to upload yet. */
+  period_ref?: string | null;
+  last_submitted_at?: string | null;
+  /** send_files with status files_requested: open Cornerstone file requests and their conversation. */
+  requested_count?: number;
+  thread_id?: number;
+  firm_schedule?: FirmScheduleDates | null;
+}
+
+export type ClientAttentionKind = 'payroll_approvals' | 'employee_change_requests' | 'returned_employee_updates';
+
+export interface ClientAttentionItem {
+  kind: ClientAttentionKind;
+  count: number;
+  can_act: boolean;
+  pay_period_id?: number;
+}
+
+export type ClientDashboardSummary =
+  | { enabled: false }
+  | {
+    enabled: true;
+    can_act: boolean;
+    pending_changes: number;
+    attention_items: ClientAttentionItem[];
+    next_action?: ClientNextAction;
+    accepts_files?: boolean;
+    time_zone?: string;
+    time_zone_label?: string;
+  };
+
+export const clientDashboardApi = {
+  /** Answers { enabled: false } while payroll.firm_ops is off for the company. */
+  summary: (params?: { fields?: 'counts' }, companyId?: number): Promise<{ data: ClientDashboardSummary }> =>
+    api.get<{ data: ClientDashboardSummary }>('/client/dashboard_summary', params, { companyId }),
 };
 
 export const clientPayPeriodsApi = {
@@ -4712,6 +4766,7 @@ export interface CompanyListItem {
   w9_signed_form_uploads_enabled?: boolean;
   hr_checklists_enabled?: boolean;
   form_941x_workspace_available?: boolean;
+  firm_ops_enabled?: boolean;
   has_blocked_lifecycle_activation?: boolean;
   has_open_employee_verifications?: boolean;
   employee_lifecycle_mode?: import('@/services/clientEmployeeLifecycle').EmployeeLifecycleMode;
@@ -5140,6 +5195,22 @@ export interface CompanyPayScheduleSetting {
   effective_on: string;
   ends_on?: string | null;
   notes?: string | null;
+  client_files_due_days_before_payday?: number | null;
+  client_approval_due_days_before_payday?: number | null;
+}
+
+/** C-01 firm schedule dates for one pay cycle (payroll.firm_ops). Not statutory tax deposit dates. */
+export interface FirmScheduleDates {
+  files_due_on: string | null;
+  approval_due_on: string | null;
+  pay_date: string | null;
+  files_due_overridden: boolean;
+  approval_due_overridden: boolean;
+  files_due_saved_override?: string | null;
+  approval_due_saved_override?: string | null;
+  files_due_clamped?: boolean;
+  approval_due_clamped?: boolean;
+  warnings: string[];
 }
 
 export interface CompanyWorkweekSetting {
@@ -5155,12 +5226,67 @@ export interface CompanyWorkweekSetting {
   notes?: string | null;
 }
 
+export type PaydayRuleKey = 'keep_in_calendar_year' | 'previous_business_day' | 'next_business_day' | 'no_shift';
+export type PaydayCalendarKey = 'fed_and_guam' | 'fed_only';
+
+export interface PaydayDecision {
+  scheduled_on: string;
+  pay_on: string;
+  // 'recorded' only in year calendars: a saved pay period's stored date.
+  status: 'on_schedule' | 'kept' | 'shifted' | 'needs_decision' | 'calendar_unavailable' | 'recorded';
+  pay_period_id?: number;
+  rule: PaydayRuleKey;
+  rule_label: string;
+  calendar: PaydayCalendarKey;
+  closure: string | null;
+  reason: string | null;
+  year_change: boolean;
+  requires_confirmation: boolean;
+  previous_on: string | null;
+  next_on: string | null;
+  limit_on: string | null;
+  floor_on: string | null;
+  period_end: string;
+}
+
+export interface PaydayCountFlag {
+  code: 'extra_payday' | 'short_payday_year';
+  year: number;
+  count: number;
+  expected: number;
+  message: string;
+  salary_choice?: string;
+}
+
+export interface PaydayYearCalendar {
+  year: number;
+  frequency: string;
+  rule: PaydayRuleKey;
+  rule_label: string;
+  calendar: PaydayCalendarKey;
+  pay_dates: PaydayDecision[];
+  count: number;
+  scheduled_count: number;
+  expected_count: number | null;
+  flags: PaydayCountFlag[];
+  schedule_effective_on: string;
+  schedule_ends_on: string | null;
+}
+
 export interface PayScheduleSettingsResponse {
   pay_schedule_settings: {
     pay_schedule: CompanyPayScheduleSetting;
     upcoming_pay_schedule?: CompanyPayScheduleSetting | null;
     aire_connected?: boolean;
     workweek: CompanyWorkweekSetting;
+    firm_ops_enabled?: boolean;
+    firm_deadline_defaults?: {
+      client_files_due_days_before_payday: number;
+      client_approval_due_days_before_payday: number;
+      max_days_before_payday: number;
+    };
+    next_firm_schedule?: (FirmScheduleDates & { start_date: string; end_date: string }) | null;
+    payday_rule?: { rule: PaydayRuleKey; rule_label: string; calendar: PaydayCalendarKey };
   };
 }
 
@@ -5169,9 +5295,15 @@ export const payScheduleSettingsApi = {
   update: (data: {
     effective_on: string;
     workweek_only?: true;
-    pay_schedule?: Pick<CompanyPayScheduleSetting, 'frequency' | 'period_rule' | 'period_start_weekday' | 'period_anchor_date' | 'pay_date_rule' | 'pay_date_offset_days' | 'payroll_cutoff_days_before' | 'payroll_cutoff_at_minutes' | 'time_tracking_cutoff_rule' | 'time_tracking_cutoff_days' | 'timezone' | 'notes' | 'payday_exception_reason' | 'payday_exception_ends_on'>;
+    pay_schedule?: Pick<CompanyPayScheduleSetting, 'frequency' | 'period_rule' | 'period_start_weekday' | 'period_anchor_date' | 'pay_date_rule' | 'pay_date_offset_days' | 'payroll_cutoff_days_before' | 'payroll_cutoff_at_minutes' | 'time_tracking_cutoff_rule' | 'time_tracking_cutoff_days' | 'timezone' | 'notes' | 'payday_exception_reason' | 'payday_exception_ends_on' | 'client_files_due_days_before_payday' | 'client_approval_due_days_before_payday'>;
     workweek: Pick<CompanyWorkweekSetting, 'starts_on_weekday' | 'starts_at_minutes' | 'timezone' | 'notes'>;
   }) => api.put<PayScheduleSettingsResponse>('/admin/pay_schedule_settings', { pay_schedule_settings: data }),
+  paydayProposal: (startDate: string, endDate: string) =>
+    api.get<{ payday_decision: PaydayDecision | null; pay_count?: { year: number; count: number; expected_count: number | null; flags: PaydayCountFlag[] } | null }>(
+      '/admin/pay_schedule_settings/payday_proposal', { start_date: startDate, end_date: endDate }
+    ),
+  paydayCalendar: (year: number) =>
+    api.get<{ payday_calendar: PaydayYearCalendar | null; reason?: string }>('/admin/pay_schedule_settings/payday_calendar', { year }),
 };
 
 // Initialize from localStorage on module load
@@ -5568,6 +5700,68 @@ export const clientPortalThreadsApi = {
     api.post<{ data: ClientPortalThread }>(`/client/portal_threads/${id}/mark_read`, data, { notifyMaintenance: false }),
   createMessage: (threadId: number, data: { body?: string; document_id?: number; document_ids?: number[]; idempotency_key: string }): Promise<{ data: ClientPortalMessage }> =>
     api.post<{ data: ClientPortalMessage }>(`/client/portal_threads/${threadId}/messages`, data),
+};
+
+export type ClientTeamAccessRequestType = 'add_user' | 'remove_user' | 'change_role';
+
+export interface ClientTeamAccessMember {
+  id: number;
+  name: string;
+  email: string;
+  access_level: ClientAccessLevel;
+  access_level_label: 'Manager' | 'View-only';
+  status: 'active' | 'invited';
+  status_label: 'Active' | 'Invited';
+  last_sign_in_at: string | null;
+  is_current_user: boolean;
+}
+
+export interface ClientTeamAccessResponse {
+  company: {
+    id: number;
+    name: string;
+  };
+  members: ClientTeamAccessMember[];
+  counts: {
+    total: number;
+    managers: number;
+    viewers: number;
+    active: number;
+    invited: number;
+  };
+}
+
+export interface ClientTeamAccessChangeRequestPayload {
+  request_type: ClientTeamAccessRequestType;
+  target_user_id?: number;
+  target_name?: string;
+  target_email?: string;
+  requested_role?: ClientAccessLevel;
+  notes?: string;
+  idempotency_key: string;
+}
+
+export interface ClientTeamAccessChangeRequestResponse {
+  thread_id: number;
+  message_id: number;
+  thread: ClientPortalThread;
+  message: ClientPortalMessage;
+  request: {
+    request_type: ClientTeamAccessRequestType;
+    target_user_id: number | null;
+    target_name: string;
+    target_email: string;
+    current_role: ClientAccessLevel | null;
+    requested_role: ClientAccessLevel | null;
+    notes: string | null;
+  };
+}
+
+export const clientTeamAccessApi = {
+  get: (): Promise<ClientTeamAccessResponse> =>
+    api.get<ClientTeamAccessResponse>('/client/team_access'),
+  createChangeRequest: (data: ClientTeamAccessChangeRequestPayload): Promise<ClientTeamAccessChangeRequestResponse> =>
+    api.post<ClientTeamAccessChangeRequestResponse>('/client/team_access/change_requests', data),
 };
 
 export const adminClientDocumentsApi = {
@@ -6559,6 +6753,8 @@ export interface PayrollReminderConfig {
   recipients: string[];
   days_before_due: number;
   send_overdue_alerts: boolean;
+  /** payroll.firm_ops: Files due / Approve by replace Create Payroll / Upcoming. */
+  firm_ops_enabled?: boolean;
   created_at: string | null;
   updated_at: string | null;
 }
@@ -6569,6 +6765,10 @@ export interface PayrollReminderLog {
   sent_at: string;
   recipients_snapshot: string[];
   expected_pay_date: string | null;
+  /** Payday a files_due / approval_due reminder was sent for; kept if the pay period's payday changes later. */
+  scheduled_pay_date?: string | null;
+  cycle_start_date?: string | null;
+  cycle_end_date?: string | null;
   pay_period?: {
     id: number;
     start_date: string;

@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { useEffect, useLayoutEffect, useState, type ComponentProps, type ReactNode, type ReactElement } from 'react';
 import { Link, createMemoryRouter, RouterProvider, MemoryRouter, Route, Routes, useLocation, useNavigate, useParams } from 'react-router';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import type { AirePayrollCalendarState, Employee, PayPeriod, TimeTrackingExclusionCounts } from '@/types';
 import { PayPeriodDetail as PayPeriodDetailPage } from './PayPeriodDetail';
 import { PayRunSteps } from './pay-periods/pay-run/PayRunWorkflowSteps';
@@ -353,6 +353,25 @@ it.each(['commit', 'rollback'] as const)('brings a new %s error from Reports to 
     }
   } finally { prompt.mockRestore(); }
 });
+
+// PayPeriodDetail loads these pay-run tabs with React.lazy. Importing them once up front
+// takes their cold transforms out of the tests' findBy/waitFor windows, so Suspense
+// settles at once instead of racing them on a busy machine (same fix as PR #808). The
+// explicit budget is for that cold load: Vitest's hook timeout is 10s.
+beforeAll(async () => {
+  await Promise.all([
+    import('./pay-periods/pay-run/PayRunMetadata'),
+    import('./pay-periods/pay-run/PayRunLiabilities'),
+    import('./pay-periods/pay-run/PayRunLinkedCorrections'),
+    import('./pay-periods/pay-run/PayRunChecks'),
+    import('./pay-periods/pay-run/PayRunSupportingDetails'),
+    import('./pay-periods/pay-run/PayRunNonEmployeeChecks'),
+    import('./pay-periods/pay-run/PayRunCheckPrintDialog'),
+    import('./pay-periods/pay-run/PayRunReports'),
+    import('./pay-periods/pay-run/PayRunTimecardHistory'),
+    import('./pay-periods/pay-run/PayRunCorrections'),
+  ]);
+}, 30_000);
 
 afterEach(() => {
   localStorage.clear(); cleanup(); componentMocks.finalRecordEnabled = false; });

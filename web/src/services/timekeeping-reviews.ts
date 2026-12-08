@@ -55,9 +55,14 @@ export interface TimekeepingShiftBreak {
 export interface TimekeepingShiftExceptionItem {
   id: string;
   shift_id?: string;
-  exception_type: 'meal_waiver' | 'split_shift_emergency';
+  exception_type:
+    | 'meal_waiver'
+    | 'split_shift_emergency'
+    | 'long_break_review'
+    | 'stale_shift_review'
+    | 'late_delivery_review';
   authority_kind: 'worker_report' | 'employer_attestation';
-  capture_channel: string;
+  capture_channel: 'phone' | 'manual_recovery' | 'employer_review' | 'kiosk';
   work_date: string;
   related_shift_id: string | null;
   worker_consented: boolean;
@@ -66,8 +71,10 @@ export interface TimekeepingShiftExceptionItem {
   reason: string;
   evidence_summary: string;
   recorded_at: string;
-  actor_user_id: number;
+  // Null for kiosk rows, which read as their tablet through actor_label.
+  actor_user_id: number | null;
   actor_name: string | null;
+  actor_label?: string | null;
 }
 
 export interface TimekeepingShiftRecoveryEvent {

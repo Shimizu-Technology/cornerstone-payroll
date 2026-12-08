@@ -427,6 +427,38 @@ RSpec.describe "Staff module switches", type: :request do
     end
   end
 
+  # p1.08 B5: once the Phase 1 demo-only gate lifts, a real company still
+  # needs the client's approval of the current wording revision.
+  describe "timekeeping.phone_clock wording approval" do
+    let(:key) { "timekeeping.phone_clock" }
+
+    before { stub_const("ModuleSwitch::DEMO_ONLY_KEYS", []) }
+
+    def approve!
+      Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: actor,
+        expected_version: Timekeeping::PolicySettings.for(company).version)
+    end
+
+    it "blocks status and PATCH until the current revision is approved, and again when the revision changes" do
+      sign_in(actor)
+      get path, headers: headers
+      expect(module_status).to include("activation_blocker" => Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
+      expect { toggle_module(on: true, expected_id: nil) }.not_to change(CompanyModuleSwitch, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq(Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
+
+      approve!
+      get path, headers: headers
+      expect(module_status).to include("activation_blocker" => nil)
+
+      stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-6")
+      get path, headers: headers
+      expect(module_status).to include("activation_blocker" => Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
+      expect { toggle_module(on: true, expected_id: nil) }.not_to change(CompanyModuleSwitch, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+    end
+  end
+
   describe "turning on payroll.filing_corrections_and_notices" do
     let(:key) { ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY }
 

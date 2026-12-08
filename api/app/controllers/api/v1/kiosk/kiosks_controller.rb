@@ -5,6 +5,10 @@ module Api
     module Kiosk
       class KiosksController < ActionController::API
         FORBIDDEN_IDENTIFIER_KEYS = %w[company_id employee_id kiosk_device_id kiosk_session_id clock_subject_id].freeze
+        # Delivery routes find the session from its token or grant and the
+        # intent from the client's own key, never from a raw id (spec 8.10).
+        DELIVERY_ACTIONS = %w[record_intent cancel_intent report_failed report_leaving].freeze
+        DELIVERY_FORBIDDEN_KEYS = %w[session_id intent_id device_id].freeze
 
         before_action :set_private_no_store_headers!
         before_action :reject_authorization_header!
@@ -67,18 +71,34 @@ module Api
           end
         end
 
-        def clock_in
-          input = request.request_parameters
+        # "Still here?" (spec 8.5). No body and no idempotency key.
+        def extend_session
           with_resolved_device do |company_id, device_id, device_token|
-            result = service.clock_in!(
+            payload = service.extend_worker_session!(
               company_id: company_id,
               device_id: device_id,
               device_token: device_token,
-              session_token: session_token_header,
-              action_key: extract_action_key!,
-              work_category_id: input["work_category_id"],
-              assignment_version: input["assignment_version"]
+              session_token: session_token_header
             )
+            render json: payload, status: :ok
+          end
+        end
+
+        def clock_in
+          input = request.request_parameters
+          with_resolved_device do |company_id, device_id, device_token|
+            result = recording_refusal(company_id, device_id, device_token, "clock_in") do
+              service.clock_in!(
+                company_id: company_id,
+                device_id: device_id,
+                device_token: device_token,
+                session_token: session_token_header,
+                action_key: extract_action_key!,
+                work_category_id: input["work_category_id"],
+                assignment_version: input["assignment_version"],
+                **delivery_params(input)
+              )
+            end
             response.headers["X-Idempotent-Replay"] = "true" if result.replayed
             render json: result.payload, status: result.status_code
           end
@@ -87,13 +107,130 @@ module Api
         def clock_out
           input = request.request_parameters
           with_resolved_device do |company_id, device_id, device_token|
-            result = service.clock_out!(
+            result = recording_refusal(company_id, device_id, device_token, "clock_out") do
+              service.clock_out!(
+                company_id: company_id,
+                device_id: device_id,
+                device_token: device_token,
+                session_token: session_token_header,
+                action_key: extract_action_key!,
+                shift_id: input["shift_id"],
+                shift_check: input["shift_check"],
+                **delivery_params(input)
+              )
+            end
+            response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+            render json: result.payload, status: result.status_code
+          end
+        end
+
+        def start_break
+          input = request.request_parameters
+          with_resolved_device do |company_id, device_id, device_token|
+            result = recording_refusal(company_id, device_id, device_token, "break_start") do
+              service.start_break!(
+                company_id: company_id,
+                device_id: device_id,
+                device_token: device_token,
+                session_token: session_token_header,
+                action_key: extract_action_key!,
+                break_type: input["break_type"],
+                shift_id: input["shift_id"],
+                shift_check: input["shift_check"],
+                **delivery_params(input)
+              )
+            end
+            response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+            render json: result.payload, status: result.status_code
+          end
+        end
+
+        # Ends a break; with clock_out: true it also clocks out in the same
+        # save (spec 8.6).
+        def end_break
+          input = request.request_parameters
+          with_resolved_device do |company_id, device_id, device_token|
+            kind = input["clock_out"] == true ? "break_end_clock_out" : "break_end"
+            result = recording_refusal(company_id, device_id, device_token, kind) do
+              service.end_break!(
+                company_id: company_id,
+                device_id: device_id,
+                device_token: device_token,
+                session_token: session_token_header,
+                action_key: extract_action_key!,
+                shift_id: input["shift_id"],
+                break_id: input["break_id"],
+                fully_relieved: input["fully_relieved"],
+                clock_out: input["clock_out"],
+                break_check: input["break_check"],
+                shift_check: input["shift_check"],
+                **delivery_params(input)
+              )
+            end
+            response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+            render json: result.payload, status: result.status_code
+          end
+        end
+
+        # The countdown started (spec 8.10). Writes no timecard row.
+        def record_intent
+          input = request.request_parameters
+          with_resolved_device do |company_id, device_id, device_token|
+            payload = service.record_action_intent!(
               company_id: company_id,
               device_id: device_id,
               device_token: device_token,
               session_token: session_token_header,
-              action_key: extract_action_key!,
-              shift_id: input["shift_id"]
+              action_key: input["action_key"],
+              kind: input["kind"],
+              elapsed_ms: input["elapsed_ms"]
+            )
+            render json: payload, status: :accepted
+          end
+        end
+
+        def cancel_intent
+          input = request.request_parameters
+          with_resolved_device do |company_id, device_id, device_token|
+            payload = service.cancel_action_intent!(
+              company_id: company_id,
+              device_id: device_id,
+              device_token: device_token,
+              session_token: session_token_header,
+              commit_grant: commit_grant_header,
+              action_key: params[:action_key],
+              reason: input["reason"]
+            )
+            render json: payload, status: :accepted
+          end
+        end
+
+        def report_failed
+          input = request.request_parameters
+          with_resolved_device do |company_id, device_id, device_token|
+            payload = service.report_action_failed!(
+              company_id: company_id,
+              device_id: device_id,
+              device_token: device_token,
+              session_token: session_token_header,
+              commit_grant: commit_grant_header,
+              action_key: params[:action_key],
+              kind: input["kind"],
+              queued_ms: input["queued_ms"]
+            )
+            render json: payload, status: :accepted
+          end
+        end
+
+        # "I'm going home now" after a clock-in that didn't save (spec 8.10).
+        def report_leaving
+          with_resolved_device do |company_id, device_id, device_token|
+            result = service.report_leaving!(
+              company_id: company_id,
+              device_id: device_id,
+              device_token: device_token,
+              session_token: session_token_header,
+              action_key: extract_action_key!
             )
             response.headers["X-Idempotent-Replay"] = "true" if result.replayed
             render json: result.payload, status: result.status_code
@@ -130,6 +267,47 @@ module Api
           request.headers["X-Kiosk-Session-Token"].to_s.strip
         end
 
+        def commit_grant_header
+          request.headers["X-Kiosk-Commit-Grant"].to_s.strip
+        end
+
+        # The tablet sends false once the worker has left; absent means true.
+        def attended_header
+          request.headers["X-Kiosk-Attended"].to_s.strip.downcase != "false"
+        end
+
+        def delivery_params(input)
+          { commit_grant: commit_grant_header, attended: attended_header, queued_ms: input["queued_ms"] }
+        end
+
+        # A raised 4xx rolls the punch back, so its refusal is recorded on the
+        # intent in a transaction of its own before the error renders (spec
+        # 8.10, "Outcomes"). Recording never replaces the punch's own error.
+        def recording_refusal(company_id, device_id, device_token, kind)
+          yield
+        rescue Timekeeping::Kiosk::Error => error
+          begin
+            service.record_intent_refusal!(
+              company_id: company_id,
+              device_id: device_id,
+              device_token: device_token,
+              action_key: refusal_action_key,
+              kind: kind,
+              error: error,
+              attended: attended_header
+            )
+          rescue StandardError => recording_error
+            Rails.logger.error("Kiosk refusal not recorded: code=#{error.code} error=#{recording_error.class}")
+          end
+          raise
+        end
+
+        def refusal_action_key
+          extract_action_key!
+        rescue Timekeeping::Kiosk::ValidationError
+          nil
+        end
+
         def extract_action_key!
           header_key = request.headers["Idempotency-Key"]
           body_key = request.request_parameters["action_key"]
@@ -163,7 +341,8 @@ module Api
         end
 
         def reject_client_supplied_identifiers!
-          supplied = request.request_parameters.keys.map(&:to_s) & FORBIDDEN_IDENTIFIER_KEYS
+          forbidden = DELIVERY_ACTIONS.include?(action_name) ? FORBIDDEN_IDENTIFIER_KEYS + DELIVERY_FORBIDDEN_KEYS : FORBIDDEN_IDENTIFIER_KEYS
+          supplied = request.request_parameters.keys.map(&:to_s) & forbidden
           return if supplied.empty?
 
           render json: {

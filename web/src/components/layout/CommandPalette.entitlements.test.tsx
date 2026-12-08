@@ -9,12 +9,13 @@ const actor = vi.hoisted(() => ({ role: 'admin', entitlements: undefined as unkn
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: (capability: string) => capability !== 'manage_client_configuration' || actor.clientConfiguration }));
 vi.mock('@/support/grant', () => ({ supportToken: null }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
+  user: { role: actor.role, client_access_level: 'manager' },
   isAdmin: actor.role === 'admin', isSuperAdmin: false, isAccountant: actor.role === 'accountant', isClient: actor.role === 'client',
   entitlements: actor.entitlements,
   hasCapability: (capability: string) => actor.role !== 'client' && (capability === 'manage_employee_app_switch' || actor.capabilities.includes(capability)),
 }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
-  companies: [], activeCompany: { id: 7 }, activeOrganizationId: actor.organizationId, canSwitchCompany: false, switchCompany: vi.fn(),
+  companies: [], activeCompany: { id: 7 }, activeCompanyId: 7, activeOrganizationId: actor.organizationId, canViewClientManagement: actor.role !== 'client', canSwitchCompany: false, switchCompany: vi.fn(),
 }) }));
 
 const staff = (overrides: Record<string, unknown> = {}) => ({
@@ -99,13 +100,19 @@ describe('Command menu entitlement adaptation', { timeout: 15_000 }, () => {
     expect(screen.queryByRole('button', { name: /^Close-out checklist/ })).toBeNull();
   });
 
-  it('finds Firm configuration defaults and Firm close-out checklists for those who manage organization modules', async () => {
+  it('finds Firm defaults and Firm close-out checklists for those who manage organization modules', async () => {
     actor.capabilities = ['manage_organization_modules'];
     renderPalette(staff());
     const user = userEvent.setup();
     const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+    await user.type(input, 'Firm defaults');
+    // The page named Firm defaults comes first, ahead of Organization package (which mentions firm defaults).
+    const ranked = screen.getAllByRole('button', { name: /^(Firm defaults|Organization package)/ });
+    expect(ranked.map((button) => button.textContent?.startsWith('Firm defaults') ? 'Firm defaults' : 'Organization package'))
+      .toEqual(['Firm defaults', 'Organization package']);
+    await user.clear(input);
     await user.type(input, 'firm configuration defaults');
-    expect(screen.getByRole('button', { name: /^Firm configuration defaults/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Firm defaults/ })).toBeTruthy();
     await user.clear(input);
     await user.type(input, 'close-out checklists');
     expect(screen.getByRole('button', { name: /^Firm close-out checklists/ })).toBeTruthy();

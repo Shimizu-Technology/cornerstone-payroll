@@ -22,6 +22,7 @@ module Timekeeping
         scope: "Their own records at this company",
         can: [
           "Clock in and out on their phone or the site kiosk",
+          "Change their own time clock PIN in the employee app",
           "See their own shifts, pay statements and tax forms in the employee app"
         ],
         cannot: [
@@ -37,16 +38,19 @@ module Timekeeping
           "Review team shifts in their review groups: approve, deny, ask for a correction or correct the times",
           "See hours and break details for those shifts",
           "See the company's site location rules for phone clock-ins, and the location result on each shift they review",
+          "Download team hours (PDF and CSV, with no pay data) and see team shift activity for those review groups",
+          "Unlock a team member's time clock number, or give them a new time clock PIN",
           "Open their own employee view with the same sign-in, if they also work here"
         ],
         cannot: [
           "See coworkers' pay rates, wages, pay statements, Social Security numbers, bank or tax details",
           "Open payroll registers or pay reports, or export pay data",
-          "See the company's record activity history",
+          "See the company's payroll record activity history, or any download but their own",
           "Approve, calculate, commit or void payroll",
           "Change company settings, users, plans, module switches, site location rules or tax filings",
           "Open any other company",
-          "Approve, deny or correct their own shifts (another authorized reviewer handles those)"
+          "Approve, deny or correct their own shifts (another authorized reviewer handles those)",
+          "See or reset anyone's time clock PIN outside their review groups, or reset their own here"
         ]
       },
       {
@@ -69,7 +73,8 @@ module Timekeeping
         scope: "Companies the firm assigns them",
         can: [
           "Run payroll and manage employee records for assigned companies",
-          "Review team shifts in review groups they are assigned to"
+          "Review team shifts in review groups they are assigned to",
+          "Download hours exports and see timekeeping activity history for the whole company, including shifts with no review group"
         ],
         cannot: [
           "Open companies they are not assigned to",

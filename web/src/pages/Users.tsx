@@ -1,4 +1,5 @@
 import { formatGuamDateTime } from '@/lib/utils';
+import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { roleLabel } from '@/lib/role-labels';
 import { invitationNotSent, invitationOutcomeMessage } from '@/lib/invitationOutcome';
@@ -122,6 +123,8 @@ function TaxRoleField({ value, onChange, disabled }: { value: TaxStaffRole; onCh
 }
 
 type InviteFieldErrors = { email?: string; clients?: string; taxUserId?: string };
+const INVALID_EMAIL_MESSAGE = 'Enter a full email address, like name@example.com.';
+const DEMO_INVITE_NOTE = 'This person will see demo data and get emails from the demo.';
 const CLIENT_REQUIRED_MESSAGE = 'Choose at least one client for a client portal user.';
 const TAX_USER_ID_REQUIRED_MESSAGE = 'Enter a valid positive Tax User ID from Cornerstone Tax.';
 const TAX_USER_ID_HELPER_TEXT = 'Copy the Tax User ID from Cornerstone Tax → Admin → Users.';
@@ -137,7 +140,7 @@ function inviteFieldErrors(email: string, role: UserRole, companyIds: number[], 
   const errors: InviteFieldErrors = {};
   const trimmed = email.trim();
   if (!trimmed) errors.email = 'Enter the email address to send the invitation to.';
-  else if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmed)) errors.email = 'Enter a full email address, like name@example.com.';
+  else if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmed)) errors.email = INVALID_EMAIL_MESSAGE;
   if (role === 'client' && companyIds.length === 0) errors.clients = CLIENT_REQUIRED_MESSAGE;
   if (role === 'tax_only' && parsePositiveIntegerId(taxUserId) === null) errors.taxUserId = TAX_USER_ID_REQUIRED_MESSAGE;
   return errors;
@@ -156,7 +159,14 @@ function inviteServerFieldErrors(err: ApiError): InviteFieldErrors {
   if (messages.some((message) => /already been taken/i.test(message))) {
     return { email: 'This email already has an account. Find it in the list below.' };
   }
-  return { email: messages.join(' ') };
+  return { email: emailErrorText(messages) };
+}
+
+// One sentence per problem, each on its own line. An address that isn't
+// valid gets only the format hint, since nothing else can be checked yet.
+function emailErrorText(messages: string[]): string {
+  if (messages.some((message) => /^Email is invalid\b/i.test(message))) return INVALID_EMAIL_MESSAGE;
+  return [...new Set(messages)].map((message) => (/[.!?]$/.test(message.trim()) ? message.trim() : `${message.trim()}.`)).join('\n');
 }
 
 export function Users() {
@@ -338,7 +348,9 @@ export function Users() {
 
   const handleAddNew = async (): Promise<void> => {
     const companyIds = assignmentCompanyIdsForRole(newRole, newClientIds, availableCompanies);
-    const fieldErrors = inviteFieldErrors(newEmail, newRole, companyIds, newTaxUserId);
+    const email = cleanEmailInput(newEmail);
+    setNewEmail(email);
+    const fieldErrors = inviteFieldErrors(email, newRole, companyIds, newTaxUserId);
     setNewFieldErrors(fieldErrors);
     setNewError(null);
     if (Object.keys(fieldErrors).length > 0) {
@@ -354,8 +366,8 @@ export function Users() {
     try {
       const parsedTaxUserId = newRole === 'tax_only' ? parsePositiveIntegerId(newTaxUserId) : null;
       const payload = {
-        email: newEmail.trim(),
-        name: newName.trim() || newEmail.trim().split('@')[0],
+        email,
+        name: newName.trim() || email.split('@')[0],
         role: newRole,
         ...(newRole === 'client' ? { client_access_level: newClientAccess } : {}),
         ...(newRole === 'tax_only' && parsedTaxUserId !== null
@@ -924,7 +936,9 @@ export function Users() {
             )}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 md:items-start">
               <Input id={inviteEmailId} label="Email address" type="email" autoComplete="off" required aria-required="true"
-                value={newEmail} error={newFieldErrors.email}
+                value={newEmail} error={newFieldErrors.email} className="min-h-11"
+                onPaste={(e) => pasteCleanEmail(e, (value) => { setNewEmail(value); setNewFieldErrors((current) => ({ ...current, email: undefined })); })}
+                onBlur={() => setNewEmail((value) => cleanEmailInput(value))}
                 onChange={(e) => { setNewEmail(e.target.value); setNewFieldErrors((current) => ({ ...current, email: undefined })); }} />
               <Input label="Name (optional)" value={newName} onChange={(e) => setNewName(e.target.value)} />
               <Select label="Role" value={newRole} onChange={(e) => handleNewRoleChange(e.target.value as UserRole)}>
@@ -973,6 +987,12 @@ export function Users() {
                   (next) => { setNewClientIds(next); setNewFieldErrors((current) => ({ ...current, clients: undefined })); },
                   newRole,
                   newClientIds.length > 0 ? `${newClientIds.length} client${newClientIds.length !== 1 ? 's' : ''} selected` : undefined
+                )}
+                {newRole === 'client' && availableCompanies.some((company) => company.demo && newClientIds.includes(company.id)) && (
+                  <p role="note" className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                    <FlaskConical className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                    {DEMO_INVITE_NOTE}
+                  </p>
                 )}
               </div>
             )}

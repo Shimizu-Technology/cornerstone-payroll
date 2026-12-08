@@ -117,7 +117,7 @@ module PortalNotifications
     },
     "timekeeping_kiosk_alerts" => {
       audience: "staff", default_mode: "immediate", label: "Site kiosk alerts",
-      description: "A site kiosk was paused after many wrong PINs and may need a manager to unlock it."
+      description: "A site kiosk was paused after many wrong PINs, or its setup ends soon and needs renewing."
     }
   }.freeze
 
@@ -181,7 +181,8 @@ module PortalNotifications
     "file_request_responded" => { category: "client_messages", message: true },
     "credential_expiry_reminder_staff" => { category: "credential_reminders_staff" },
     "credential_expiry_reminder_client" => { category: "credential_reminders_client", client_managers_only: true },
-    "timekeeping_kiosk_paused" => { category: "timekeeping_kiosk_alerts" }
+    "timekeeping_kiosk_paused" => { category: "timekeeping_kiosk_alerts" },
+    "timekeeping_kiosk_renewal_due" => { category: "timekeeping_kiosk_alerts" }
   }.freeze
 
   class << self
@@ -401,6 +402,19 @@ module PortalNotifications
     rescue StandardError => error
       Rails.logger.error("Kiosk pause notification failed: lock_event=#{lock_event.id} error=#{error.class}")
       nil
+    end
+
+    # A tablet's pairing ends in 7 days or 1 day (kiosk spec 8.8). Written in
+    # the reminder job's transaction with the device's reminded-at column, so
+    # a failure leaves the reminder due for the next run. A renewed pairing
+    # has a new end, so its reminders are new events.
+    def timekeeping_kiosk_renewal_due!(device:, window:, site_name:)
+      record!(event_type: "timekeeping_kiosk_renewal_due", company: device.company, actor: nil, subject: device.company,
+        dedupe_key: "timekeeping_kiosk_renewal_due:#{device.id}:#{window}:#{device.expires_at.utc.iso8601(6)}",
+        metadata: { kiosk_device_id: device.id, device_name: device.name, site_name: site_name, window: window,
+                    expires_at: device.expires_at.utc.iso8601,
+                    # At paired_at + 90 days a tablet can't be renewed, only set up again.
+                    renewable: !(device.paired_at && device.expires_at >= device.paired_at + Timekeeping::Kiosk::MAX_PAIRING_AGE) })
     end
 
     def w2_ready_to_post!(filing, actor:)

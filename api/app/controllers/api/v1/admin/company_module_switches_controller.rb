@@ -146,7 +146,7 @@ module Api
               }
             end,
             # Switches mapped to a module before their registry ships (Register
-            # Import, Firm Operations): entitlement only, never on yet.
+            # Import): entitlement only, never on yet.
             forthcoming_switches: forthcoming_switch_keys.map do |key|
               { key: key, on: false, **entitlements.switch_status(key, on: false, readiness_pending: true) }
             end
@@ -180,6 +180,10 @@ module Api
           return "PTO handoff requires an effective payroll PTO setting." if key == "hr.pto_handoff"
           return if practice
           return ModuleSwitch::DEMO_ONLY_KEY_BLOCKER if ModuleSwitch.demo_only_key?(key) && !@module_company.demo?
+          if key == Timekeeping::PhoneClock::SWITCH_KEY && !@module_company.demo? &&
+              !Timekeeping::PolicySettings.for(@module_company).kiosk_wording_approved?
+            return Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER
+          end
           if ModuleSwitch::NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && @module_company.legacy_demo?
             return ModuleSwitch::NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR
           end

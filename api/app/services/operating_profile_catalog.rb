@@ -119,7 +119,7 @@ class OperatingProfileCatalog
       allowed: OFFERINGS,
       capability: :manage_client_administration,
       what: "Named service tier preset describing which Cornerstone payroll, portal, and workforce capabilities are active for this client.",
-      example: "payroll_portals for MoSa's; workforce_suite for AIRE; payroll_service for Spike.",
+      example: "Payroll portals for a client that uploads hours in the client portal; Workforce suite for a client on a connected time app; Payroll service for a client that sends hours to Cornerstone.",
       effect: "Guides default portal and workflow posture for the client; individual switches remain explicit in the operating profile.",
       requires: [].freeze
     ),
@@ -161,7 +161,7 @@ class OperatingProfileCatalog
       allowed: [ true, false ].freeze,
       capability: :manage_client_administration,
       what: "Controls whether employer managers and client office users can access the Cornerstone client portal for this company.",
-      example: "true for MoSa's and KPI; false for clients who email hours directly to Cornerstone.",
+      example: "On for clients who upload payroll files in the portal; off for clients who email hours directly to Cornerstone.",
       effect: "Enables client portal routes, payroll submissions, document exchange, and review workflows.",
       requires: [].freeze
     ),
@@ -174,9 +174,9 @@ class OperatingProfileCatalog
       default: false,
       allowed: [ true, false ].freeze,
       capability: :manage_client_administration,
-      what: "Master switch for employee self-service sign-in and employee API access for this company (Milestone 4).",
-      example: "false for all clients during Milestone 3; true for MoSa's when the Milestone 4 pilot starts.",
-      effect: "When false, all /api/v1/employee/* endpoints reject access for this company's workers. Never enabled on test workspaces.",
+      what: "Master switch for employee self-service sign-in and employee API access for this company.",
+      example: "Off until the client is ready to invite employees; on once the employee app launches for them.",
+      effect: "When off, this company's workers can't sign in to the employee app. Never turned on for test workspaces.",
       requires: [].freeze
     ),
     Entry.new(
@@ -203,7 +203,7 @@ class OperatingProfileCatalog
       allowed: nil,
       capability: :manage_client_configuration,
       what: "Overrides which source file roles must be present (or explicitly waived) before an intake package can be applied.",
-      example: '["revel_hours", "supplemental_workbook"] for MoSa default; [] to allow applying a single file; null to inherit the adapter default.',
+      example: "Require the Revel hours report and the change workbook together, allow a single file, or use the defaults for the file format.",
       effect: "Controls package completeness checks before staff can apply an imported payroll package.",
       requires: [ "hours_source=intake_adapter" ].freeze
     ),
@@ -217,7 +217,7 @@ class OperatingProfileCatalog
       allowed: TIPS_DEFAULTS,
       capability: :manage_client_configuration,
       what: "Determines whether imported reported tips default to being paid on the paycheck or marked as already paid out in cash/daily.",
-      example: "paid_in_check for MoSa's; already_paid_out for Spike.",
+      example: "Paid on the check when tips are added to payroll; Already paid out when the client pays tips in cash daily.",
       effect: "Seeds the default tips-already-paid treatment during intake normalization unless overridden on an individual row.",
       requires: [].freeze
     ),
@@ -231,8 +231,8 @@ class OperatingProfileCatalog
       allowed: OVERTIME_MODES,
       capability: :manage_client_configuration,
       what: "How regular and overtime hours are determined from imported or recorded hours.",
-      example: "source_reports for MoSa's Revel and AIRE; weekly_split for Spike weekly totals; total_as_regular_warn_over_80 for biweekly totals without weekly split.",
-      effect: "Controls whether Payroll trusts source-reported overtime or splits hours using the company's legal workweek. Note: total_as_regular_warn_over_80 cannot detect weekly overtime when a biweekly total is 80 hours or less (for example, 45 hours in week 1 and 35 hours in week 2) unless daily or weekly hours are also supplied.",
+      example: "Source reports when the time system already splits overtime; Weekly split for weekly hour totals; Total as regular (warn over 80 hours) for biweekly totals without a weekly split.",
+      effect: "Controls whether Payroll trusts source-reported overtime or splits hours using the company's legal workweek. Note: Total as regular (warn over 80 hours) cannot detect weekly overtime when a biweekly total is 80 hours or less (for example, 45 hours in week 1 and 35 hours in week 2) unless daily or weekly hours are also supplied.",
       requires: [].freeze
     ),
     Entry.new(
@@ -245,7 +245,7 @@ class OperatingProfileCatalog
       allowed: WORKWEEK_ALIGNMENTS,
       capability: :manage_client_configuration,
       what: "Controls how intake handles a pay period whose start weekday differs from the client's saved legal workweek.",
-      example: "warn_if_offset for MoSa's where Revel splits overtime; aligned when Payroll calculates weekly overtime itself.",
+      example: "Warn if offset when the time system splits overtime; Aligned when Payroll calculates weekly overtime itself.",
       effect: "Determines whether an offset pay period blocks weekly overtime calculation or proceeds with an explicit warning.",
       requires: [].freeze
     ),
@@ -259,8 +259,8 @@ class OperatingProfileCatalog
       allowed: SUPPLEMENTAL_WITHHOLDING_METHODS,
       capability: :manage_client_configuration,
       what: "How income tax is withheld on bonus and commission runs paid separately from regular wages (IRS Pub. 15 section 7, applied to Guam territorial income tax).",
-      example: "flat_rate withholds 22% of a separate bonus; aggregate adds the bonus to the most recent regular paycheck and withholds the difference.",
-      effect: "flat_rate falls back to aggregate for an employee with no income tax withheld from regular pay this year or last. Back-pay runs always use aggregate, off-cycle tips are combined with regular pay, and 37% always applies above $1 million of supplemental wages in a year. A draft run can override this with a reason.",
+      example: "Flat supplemental rate withholds 22% of a separate bonus; Aggregate with regular pay adds the bonus to the most recent regular paycheck and withholds the difference.",
+      effect: "The flat rate falls back to aggregate for an employee with no income tax withheld from regular pay this year or last. Back-pay runs always use aggregate, off-cycle tips are combined with regular pay, and 37% always applies above $1 million of supplemental wages in a year. A draft run can override this with a reason.",
       requires: [].freeze
     ),
     Entry.new(
@@ -273,8 +273,8 @@ class OperatingProfileCatalog
       allowed: EMPLOYEE_LIFECYCLE_MODES,
       capability: :manage_organization,
       what: "Chooses whether Cornerstone pre-approves client employee changes or client managers add, edit, terminate, and rehire directly while Cornerstone verifies afterwards.",
-      example: '"approval_first" for Harbor Finch Kitchen by default; "client_managed" for Harbor Finch Market once mode-switch preflights pass.',
-      effect: 'In "approval_first", new hires and pay or tax changes wait for Cornerstone pre-approval. In "client_managed", client managers add, edit, terminate, and rehire directly without pre-approval; incomplete setup blocks pay unless an organization admin overrides it, and Cornerstone is notified to verify changes afterwards before committing payroll.',
+      example: "Cornerstone approves first by default; Client manages, Cornerstone verifies once the mode-switch checks pass.",
+      effect: "With Cornerstone approves first, new hires and pay or tax changes wait for Cornerstone pre-approval. With Client manages, client managers add, edit, terminate, and rehire directly without pre-approval; incomplete setup blocks pay unless an organization admin overrides it, and Cornerstone is notified to verify changes afterwards before committing payroll.",
       requires: [ "client_portal_enabled" ].freeze
     ),
     Entry.new(
@@ -288,7 +288,7 @@ class OperatingProfileCatalog
       capability: :manage_client_administration,
       what: "Requires Cornerstone staff approval before a client admin's employee profile changes take effect.",
       example: "true to route client edits through the staff review queue; false to allow direct edits.",
-      effect: "When true, client admin profile edits create pending EmployeeChangeRequests instead of applying immediately.",
+      effect: "When on, client admin profile edits wait in the staff review queue instead of applying immediately.",
       requires: [ "client_portal_enabled" ].freeze
     ),
     Entry.new(
@@ -357,7 +357,7 @@ class OperatingProfileCatalog
       allowed: [ "all_client_users", "user_id_array" ].freeze,
       capability: :manage_client_administration,
       what: "Specifies whether every active client portal user for this company can submit payroll files or only an explicit list of user IDs.",
-      example: '"all_client_users" for MoSa\'s; [42, 43] to restrict submissions to named client admins.',
+      example: "Leave blank so every client user can upload, or list the user IDs of the client admins who may submit payroll files.",
       effect: "Restricts which client portal users can upload payroll packages and supporting documents.",
       requires: [ "client_portal_enabled" ].freeze
     ),
@@ -384,9 +384,9 @@ class OperatingProfileCatalog
       default: false,
       allowed: [ true, false ].freeze,
       capability: :manage_client_administration,
-      what: "Allows active and former employees to view and download committed pay stubs in the employee portal (Milestone 4).",
-      example: "false during Milestone 3; true when MoSa's pilot launches.",
-      effect: "Gates /api/v1/employee/statements endpoints when employee_portal_enabled is true.",
+      what: "Allows active and former employees to view and download committed pay stubs in the employee portal.",
+      example: "Off until the employee app launches for this client; on once employees should see their pay stubs.",
+      effect: "Shows pay stubs in the employee app when the employee app is on.",
       requires: [ "employee_portal_enabled" ].freeze
     ),
     Entry.new(
@@ -398,9 +398,9 @@ class OperatingProfileCatalog
       default: false,
       allowed: [ true, false ].freeze,
       capability: :manage_client_administration,
-      what: "Allows employees to view and download posted W-2GU and 1099-NEC copies and manage electronic delivery consent (Milestone 4).",
-      example: "false during Milestone 3; true when electronic year-end forms are posted.",
-      effect: "Gates /api/v1/employee/tax_forms and consent endpoints when employee_portal_enabled is true.",
+      what: "Allows employees to view and download posted W-2GU and 1099-NEC copies and manage electronic delivery consent.",
+      example: "Off until electronic year-end forms are posted; on once they are.",
+      effect: "Shows tax forms and delivery consent in the employee app when the employee app is on.",
       requires: [ "employee_portal_enabled" ].freeze
     ),
     Entry.new(
@@ -412,8 +412,8 @@ class OperatingProfileCatalog
       default: false,
       allowed: [ true, false ].freeze,
       capability: :manage_client_administration,
-      what: "Allows employees to submit verified contact and address update requests through the employee portal (Milestone 4).",
-      example: "false during Milestone 3; true once Milestone 4 change requests are enabled.",
+      what: "Allows employees to submit verified contact and address update requests through the employee portal.",
+      example: "Off until the client wants employees to request contact changes; on once Cornerstone is ready to review them.",
       effect: "Gates employee-submitted contact and address change requests.",
       requires: [ "employee_portal_enabled" ].freeze
     ),
@@ -426,9 +426,9 @@ class OperatingProfileCatalog
       default: false,
       allowed: [ true, false ].freeze,
       capability: :manage_client_administration,
-      what: "Shows electronic-delivery consent screens for pay statements and Form W-2GU and records employee consent and withdrawals (Milestone 4).",
-      example: "false during Milestone 3 and the initial pilot; true once consent screens are turned on for a client.",
-      effect: "Gates /api/v1/employee/delivery_consents endpoints and employee consent UI; paper delivery continues during the pilot regardless of consent.",
+      what: "Shows electronic-delivery consent screens for pay statements and Form W-2GU and records employee consent and withdrawals.",
+      example: "Off while employees still get paper copies only; on once consent screens are turned on for a client.",
+      effect: "Shows the consent screens in the employee app; paper delivery continues regardless of consent.",
       requires: [ "employee_portal_enabled" ].freeze
     ),
     Entry.new(
@@ -440,9 +440,9 @@ class OperatingProfileCatalog
       default: false,
       allowed: [ true, false ].freeze,
       capability: :manage_client_administration,
-      what: "Allows employees to access employee-visible documents and acknowledgments in the employee portal (Milestone 5).",
-      example: "false during Milestone 3; true when employee handbook and document distribution turns on.",
-      effect: "Gates /api/v1/employee/documents endpoints.",
+      what: "Allows employees to access employee-visible documents and acknowledgments in the employee portal.",
+      example: "Off until the client shares documents with employees; on when handbook and document distribution turns on.",
+      effect: "Shows shared documents in the employee app.",
       requires: [ "employee_portal_enabled" ].freeze
     ),
     Entry.new(
@@ -454,8 +454,8 @@ class OperatingProfileCatalog
       default: false,
       allowed: [ true, false ].freeze,
       capability: :manage_client_administration,
-      what: "Shows employee PTO balances and enables leave requests in the employee portal (Milestone 5).",
-      example: "false during Milestone 3; true once a client configures PTO policies.",
+      what: "Shows employee PTO balances and enables leave requests in the employee portal.",
+      example: "Off until the client sets up PTO policies; on once it has.",
       effect: "Gates employee PTO balance views and leave request submissions.",
       requires: [ "employee_portal_enabled" ].freeze
     ),
@@ -497,9 +497,44 @@ class OperatingProfileCatalog
       allowed: { min: FORMER_ACCESS_YEARS_RANGE.min, max: FORMER_ACCESS_YEARS_RANGE.max }.freeze,
       capability: :manage_client_administration,
       what: "Number of years after termination that a former employee retains read-only access to pay stubs and tax forms.",
-      example: "2 years by default (Leon, November 24, 2026); any value from 1 to 10.",
-      effect: "Sets former_access_until when an employee link transitions to former status.",
+      example: "2 years by default; any value from 1 to 10.",
+      effect: "Sets how long a former employee keeps access, starting when they leave.",
       requires: [ "employee_portal_enabled" ].freeze
+    ),
+    Entry.new(
+      id: PaydayRule::RULE_SETTING,
+      label: "If payday falls on a weekend or bank holiday",
+      section: "payday",
+      storage: :option,
+      type: "enum",
+      default: PaydayRule::DEFAULT_RULE,
+      allowed: PaydayRule::RULES,
+      capability: :manage_client_configuration,
+      what: "Moves a scheduled payday that falls on a weekend or bank holiday. keep_in_calendar_year pays the business day before, " \
+        "unless that moves the payday into the prior calendar year; then it pays the business day after if that is still within " \
+        "7 days of the period end (22 GCA § 3201), and otherwise asks staff to confirm the year change. A payday never changes " \
+        "calendar year without staff confirming it.",
+      example: "keep_in_calendar_year (recommended default, Dec 7, 2026); no_shift keeps the scheduled date, as before this setting.",
+      effect: "Sets the pay date proposed for new pay periods and payday edits. Existing pay periods keep their stored pay dates. " \
+        "Companies that existed before this setting keep scheduled dates (no_shift) until staff choose a rule for them; " \
+        "companies added later follow the firm default, or keep_in_calendar_year.",
+      requires: [].freeze
+    ),
+    Entry.new(
+      id: PaydayRule::CALENDAR_SETTING,
+      label: "Bank closure calendar for paydays",
+      section: "payday",
+      storage: :option,
+      type: "enum",
+      default: BankingCalendar::DEFAULT_CALENDAR,
+      allowed: BankingCalendar::CALENDARS,
+      capability: :manage_client_configuration,
+      what: "Which days count as bank closures for paydays. fed_and_guam closes on Federal Reserve holidays and Guam legal holidays " \
+        "(Liberation Day, All Souls' Day, Our Lady of Camarin Day, Guam History and CHamoru Heritage Day, and Guam's observed " \
+        "Fridays). fed_only closes on Federal Reserve holidays only; the Federal Reserve is open the Friday before a Saturday holiday.",
+      example: "fed_and_guam (default) unless the client's bank posts deposits on Guam-only holidays.",
+      effect: "Decides which scheduled paydays the payday rule moves.",
+      requires: [].freeze
     ),
     Entry.new(
       id: "year_end.kind_of_employer",
@@ -580,9 +615,9 @@ class OperatingProfileCatalog
       default: false,
       allowed: [ true, false ].freeze,
       capability: :manage_organization,
-      what: "Enables the client's branded <slug>.shimizu-technology.com subdomain in public tenant branding, CORS, and Clerk azp allowlists (M3-6 / Milestone 4).",
-      example: "false for all clients during Milestone 3; true for mosas.shimizu-technology.com when MoSa's pilot launches.",
-      effect: "When false, tenant branding returns 404 and the subdomain origin is not allowlisted. Never enabled on test workspaces.",
+      what: "Enables the client's branded subdomain for its employee app sign-in page.",
+      example: "Off until the client's branded employee app address is ready; on once employees should sign in there.",
+      effect: "When off, the branded address isn't available and employees use the standard sign-in page. Never turned on for test workspaces.",
       requires: [].freeze
     ),
     Entry.new(
@@ -594,12 +629,19 @@ class OperatingProfileCatalog
       default: false,
       allowed: [ true, false ].freeze,
       capability: :manage_organization,
-      what: "Enables the platform's built-in clock-in, kiosk, schedule, and time-approval module for this company (Milestone 6).",
-      example: "false for all clients during Milestones 3–5; true when a client adopts the platform time module.",
-      effect: "Activates platform time-tracking features once Milestone 6 ships.",
+      what: "Enables the platform's built-in clock-in, kiosk, schedule, and time-approval module for this company.",
+      example: "Off for clients on another time system; on when a client adopts the platform time module.",
+      effect: "Activates platform time-tracking features for this company.",
       requires: [].freeze
     )
   ].freeze
+
+  # Settings a profile version leaves unset until staff choose them for the
+  # client. Unset reads through ClientOperatingProfile#option_value: the
+  # company's stored baseline (no_shift for every company that predates the
+  # setting), else the firm default, else the platform default. A save that
+  # doesn't change an unset value leaves it unset, so it keeps following them.
+  FOLLOWS_DEFAULT_IDS = [ PaydayRule::RULE_SETTING ].freeze
 
   BY_ID = ENTRIES.index_by(&:id).freeze
   COLUMN_ENTRIES = ENTRIES.select(&:column?).freeze
@@ -674,6 +716,7 @@ class OperatingProfileCatalog
       OPTION_ENTRIES.each do |entry|
         # Leave the opt-in absent from existing and legacy profiles while it is off.
         next if entry.id == BOX12_PROPOSALS_OPTION
+        next if FOLLOWS_DEFAULT_IDS.include?(entry.id)
 
         write_nested_value(result, entry.path, deep_dup_value(entry.default))
       end
@@ -682,7 +725,7 @@ class OperatingProfileCatalog
 
     def resolve_options(raw_options)
       resolved = default_options
-      return resolved unless raw_options.is_a?(Hash)
+      raw_options = {} unless raw_options.is_a?(Hash)
 
       OPTION_ENTRIES.each do |entry|
         found, value = fetch_nested_value(raw_options, entry.path)
@@ -700,19 +743,35 @@ class OperatingProfileCatalog
       deep_dup_value(entry.default)
     end
 
-    def values_for(profile, on: profile.effective_on)
+    def option_stored?(raw_options, id)
+      raw_options.is_a?(Hash) && fetch_nested_value(raw_options, OPTION_BY_ID.fetch(id.to_s).path).first
+    end
+
+    # default_on: the date an unset follows-default setting resolves on (its
+    # firm default is dated), so two versions compared on one date agree.
+    def values_for(profile, on: profile.effective_on, default_on: on)
       options = profile.inherits_legacy_workbook_defaults? ? profile.resolved_options(on: on) : profile.options
       ENTRIES.to_h do |entry|
-        [ entry.id, entry.column? ? profile.public_send(entry.id) : option_value(options, entry.id) ]
+        value = if entry.column? then profile.public_send(entry.id)
+        elsif FOLLOWS_DEFAULT_IDS.include?(entry.id) then profile.option_value(entry.id, on: default_on)
+        else option_value(options, entry.id)
+        end
+        [ entry.id, value ]
       end
     end
 
-    def attributes_from(values, inherit_workbook_defaults: false)
+    # previous: the version the values start from. A follows-default setting
+    # it left unset stays unset when the values keep what it resolved to,
+    # unless the new version makes it an explicit override (explicit_keys):
+    # an override stores its value, so it no longer tracks firm defaults.
+    def attributes_from(values, inherit_workbook_defaults: false, previous: nil, before: nil, explicit_keys: [])
       columns = values.slice(*column_ids)
       options = {}
       OPTION_ENTRIES.each do |entry|
         value = values.fetch(entry.id)
         next if entry.id == BOX12_PROPOSALS_OPTION && value == false
+        next if FOLLOWS_DEFAULT_IDS.include?(entry.id) && previous && before && !Array(explicit_keys).include?(entry.id) &&
+          !option_stored?(previous.options, entry.id) && before[entry.id] == value
 
         write_nested_value(options, entry.path, value)
       end

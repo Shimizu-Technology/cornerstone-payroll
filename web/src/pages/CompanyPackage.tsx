@@ -311,7 +311,7 @@ function PackageOverview({ companyId, entitlement, catalog, canEdit, viewAs, onC
               </Alert>
               : enforced
                 ? <p className="text-sm leading-6 text-neutral-700">Enforced: only modules in this plan can be turned on. Modules already on keep working until someone turns them off.</p>
-                : <p className="text-sm leading-6 text-neutral-700">Advisory: modules outside the plan still work. Modules marks the ones that aren’t in the plan.</p>}
+                : <p className="text-sm leading-6 text-neutral-700">Advisory mode: features outside this plan still work and are highlighted below.</p>}
         </CardContent>
       </Card>
 
