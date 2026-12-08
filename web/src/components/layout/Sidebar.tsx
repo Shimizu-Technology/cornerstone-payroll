@@ -132,6 +132,7 @@ const clientSettingsNavigation: NavItem[] = [
   { name: 'Shift review & corrections', href: '/timekeeping-review', icon: <ClipboardCheck className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Roles & access', href: '/timekeeping-roles-access', icon: <ShieldCheck className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Pay stub requests', href: '/timekeeping-pay-stubs', icon: <FileText className="h-[18px] w-[18px] shrink-0" /> },
+  { name: 'Workforce history', href: '/workforce-history', icon: <ArchiveRestore className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'My Printer & Checks', href: '/check-settings', icon: <Printer className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Payroll Fields', href: '/payroll-fields', icon: <ListPlus className="h-[18px] w-[18px] shrink-0" /> },
   { name: 'Payroll Reminders', href: '/payroll-reminders', icon: <Bell className="h-[18px] w-[18px] shrink-0" /> },
@@ -154,7 +155,7 @@ const CLIENT_MANAGEMENT_PATH = '/settings/clients';
 // Tools that belong to the Firm Operations organization module.
 const FIRM_OPERATIONS_TOOLS = ['/tools/transmittals', '/tools/finance', '/reports/client-profitability', '/tools/invoices', '/tools/expenses'];
 const PORTALS_AND_HR_SETTINGS = ['/employee-app', '/employee-app/switch'];
-const TIMEKEEPING_SETTINGS = ['/timekeeping-assignments', '/timekeeping-kiosks', '/timekeeping-review', '/timekeeping-roles-access', '/timekeeping-pay-stubs'];
+const TIMEKEEPING_SETTINGS = ['/timekeeping-assignments', '/timekeeping-kiosks', '/timekeeping-review', '/timekeeping-roles-access', '/timekeeping-pay-stubs', '/workforce-history'];
 
 const portalAdminNavigation: NavItem[] = [
   { name: 'Pay Period Files', href: '/settings/payroll-submissions', icon: <FileSpreadsheet className="h-[18px] w-[18px] shrink-0" /> },
@@ -337,6 +338,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     if (item.href === '/timekeeping-review') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
     if (item.href === '/timekeeping-roles-access') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
     if (item.href === '/timekeeping-pay-stubs') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
+    if (item.href === '/workforce-history') return !!activeCompanyId && activeCompany?.demo === true && !isClient && hasCapability('manage_external_workforce_history');
     if (!canManageClientConfiguration) return false;
     return true;
   }).map((item) => {
@@ -349,6 +351,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     if (item.href === '/timekeeping-review' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-review` };
     if (item.href === '/timekeeping-roles-access' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-roles-access` };
     if (item.href === '/timekeeping-pay-stubs' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-pay-stubs` };
+    if (item.href === '/workforce-history' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/workforce-history` };
     return item;
   });
   const primaryNavigation = (isClient ? portalNavigation : clientNavigation).map((item): NavItem => {

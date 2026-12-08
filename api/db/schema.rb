@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_08_040000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_090000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2858,6 +2858,275 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_040000) do
     t.index ["updated_by_id"], name: "index_expenses_on_updated_by_id"
     t.check_constraint "currency::text ~ '^[A-Z]{3}$'::text", name: "check_expense_currency"
     t.check_constraint "total_amount > 0::numeric", name: "check_expense_total_positive"
+  end
+
+  create_table "external_workforce_identity_mappings", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_system", null: false
+    t.string "source_worker_id", null: false
+    t.bigint "snapshot_id", null: false
+    t.bigint "worker_record_id", null: false
+    t.string "worker_status", null: false
+    t.string "source_display_name"
+    t.string "source_email"
+    t.string "disposition", null: false
+    t.string "disposition_source", default: "system", null: false
+    t.bigint "proposed_employee_id"
+    t.string "proposal_basis"
+    t.bigint "candidate_employee_ids", default: [], null: false, array: true
+    t.bigint "employee_id"
+    t.bigint "decided_by_user_id"
+    t.datetime "decided_at"
+    t.text "decision_reason"
+    t.string "login_link_status", default: "unverified", null: false
+    t.bigint "login_link_verified_by_user_id"
+    t.datetime "login_link_verified_at"
+    t.text "login_link_note"
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "disposition"], name: "idx_ext_workforce_mappings_disposition"
+    t.index ["company_id", "source_system", "employee_id"], name: "idx_ext_workforce_mappings_employee", unique: true, where: "(((disposition)::text = 'matched'::text) AND (employee_id IS NOT NULL))"
+    t.index ["company_id", "source_system", "source_worker_id"], name: "idx_ext_workforce_mappings_worker", unique: true
+    t.index ["company_id", "worker_status"], name: "idx_ext_workforce_mappings_worker_status"
+    t.index ["decided_by_user_id"], name: "idx_ext_workforce_mappings_decided_by", where: "(decided_by_user_id IS NOT NULL)"
+    t.index ["login_link_verified_by_user_id"], name: "idx_ext_workforce_mappings_login_verifier", where: "(login_link_verified_by_user_id IS NOT NULL)"
+    t.index ["proposed_employee_id", "company_id"], name: "idx_ext_workforce_mappings_proposed", where: "(proposed_employee_id IS NOT NULL)"
+    t.index ["snapshot_id", "company_id", "source_system"], name: "idx_ext_workforce_mappings_snapshot"
+    t.index ["worker_record_id", "company_id"], name: "idx_ext_workforce_mappings_record"
+    t.check_constraint "(disposition::text = 'matched'::text) = (employee_id IS NOT NULL)", name: "ext_workforce_mappings_matched_check"
+    t.check_constraint "(disposition::text = 'proposed'::text) = (proposed_employee_id IS NOT NULL AND proposal_basis IS NOT NULL) OR disposition_source::text = 'operator'::text", name: "ext_workforce_mappings_proposed_check"
+    t.check_constraint "(login_link_status::text = 'unverified'::text) = (login_link_verified_by_user_id IS NULL AND login_link_verified_at IS NULL)", name: "ext_workforce_mappings_login_verifier_check"
+    t.check_constraint "disposition::text <> 'former_worker_archive_only'::text OR worker_status::text = 'former'::text", name: "ext_workforce_mappings_archive_only_check"
+    t.check_constraint "disposition::text = ANY (ARRAY['proposed'::character varying, 'matched'::character varying, 'ambiguous'::character varying, 'unmatched'::character varying, 'former_worker_archive_only'::character varying, 'deferred_for_resolution'::character varying]::text[])", name: "ext_workforce_mappings_disposition_check"
+    t.check_constraint "disposition_source::text <> 'operator'::text OR disposition::text <> 'proposed'::text AND decided_by_user_id IS NOT NULL AND decided_at IS NOT NULL AND length(btrim(COALESCE(decision_reason, ''::text))) >= 3", name: "ext_workforce_mappings_operator_check"
+    t.check_constraint "disposition_source::text <> 'system'::text OR (disposition::text = ANY (ARRAY['proposed'::character varying, 'ambiguous'::character varying, 'unmatched'::character varying]::text[])) AND employee_id IS NULL AND decided_by_user_id IS NULL AND decided_at IS NULL AND decision_reason IS NULL", name: "ext_workforce_mappings_system_check"
+    t.check_constraint "disposition_source::text = ANY (ARRAY['system'::character varying, 'operator'::character varying]::text[])", name: "ext_workforce_mappings_disposition_source_check"
+    t.check_constraint "login_link_status::text <> 'mismatch_flagged'::text OR length(btrim(COALESCE(login_link_note, ''::text))) >= 3", name: "ext_workforce_mappings_login_mismatch_check"
+    t.check_constraint "login_link_status::text <> 'not_applicable_former'::text OR worker_status::text = 'former'::text", name: "ext_workforce_mappings_login_former_check"
+    t.check_constraint "login_link_status::text <> 'verified'::text OR disposition::text = 'matched'::text AND worker_status::text = 'current'::text", name: "ext_workforce_mappings_login_verified_check"
+    t.check_constraint "login_link_status::text = ANY (ARRAY['unverified'::character varying, 'verified'::character varying, 'not_applicable_former'::character varying, 'mismatch_flagged'::character varying]::text[])", name: "ext_workforce_mappings_login_status_check"
+    t.check_constraint "proposal_basis IS NULL OR (proposal_basis::text = ANY (ARRAY['existing_time_tracking_mapping'::character varying, 'email_and_name'::character varying]::text[]))", name: "ext_workforce_mappings_proposal_basis_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_workforce_mappings_source_check"
+    t.check_constraint "source_worker_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_workforce_mappings_worker_id_check"
+    t.check_constraint "worker_status::text = ANY (ARRAY['current'::character varying, 'former'::character varying]::text[])", name: "ext_workforce_mappings_worker_status_check"
+  end
+
+  create_table "external_workforce_payroll_obligations", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "external_workforce_snapshot_id", null: false
+    t.bigint "snapshot_record_id", null: false
+    t.string "source_system", null: false
+    t.string "obligation_kind", null: false
+    t.string "source_record_type", null: false
+    t.string "source_record_id", null: false
+    t.string "raw_source_id", null: false
+    t.string "source_worker_id"
+    t.bigint "employee_id"
+    t.bigint "pay_period_id"
+    t.bigint "target_pay_period_id"
+    t.date "work_period_start"
+    t.date "work_period_end"
+    t.date "original_work_date"
+    t.date "action_due_on"
+    t.string "obligation_status", null: false
+    t.string "destination_kind"
+    t.decimal "hours", precision: 10, scale: 2
+    t.integer "amount_cents"
+    t.string "original_checksum", null: false
+    t.string "source_embedded_checksum"
+    t.string "recomputed_checksum", null: false
+    t.string "checksum_status", null: false
+    t.string "disposition", null: false
+    t.string "reconciliation_status", null: false
+    t.text "disposition_reason"
+    t.jsonb "evidence_summary", default: {}, null: false
+    t.boolean "payment_authority", default: false, null: false
+    t.boolean "read_only_evidence", default: true, null: false
+    t.datetime "reconciled_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "checksum_status"], name: "idx_ext_wf_obligations_checksum_status"
+    t.index ["company_id", "disposition"], name: "idx_ext_wf_obligations_disposition"
+    t.index ["company_id", "employee_id", "pay_period_id"], name: "idx_ext_wf_obligations_employee_period", where: "(employee_id IS NOT NULL)"
+    t.index ["company_id", "employee_id", "work_period_start", "work_period_end"], name: "idx_ext_wf_obligations_employee_dates", where: "(employee_id IS NOT NULL)"
+    t.index ["company_id", "external_workforce_snapshot_id", "obligation_kind"], name: "idx_ext_wf_obligations_snapshot_kind"
+    t.index ["company_id", "obligation_status"], name: "idx_ext_wf_obligations_status"
+    t.index ["company_id", "source_system", "source_record_id"], name: "idx_ext_wf_obligations_idempotency", unique: true
+    t.index ["snapshot_record_id", "company_id"], name: "idx_ext_wf_obligations_snapshot_record"
+    t.check_constraint "(checksum_status::text = 'mismatch'::text) = (disposition::text = 'checksum_mismatch'::text AND reconciliation_status::text = 'checksum_mismatch'::text)", name: "ext_wf_obligations_mismatch_consistency_check"
+    t.check_constraint "checksum_status::text = ANY (ARRAY['verified'::character varying, 'mismatch'::character varying]::text[])", name: "ext_wf_obligations_checksum_status_check"
+    t.check_constraint "destination_kind IS NULL OR (destination_kind::text = ANY (ARRAY['unassigned'::character varying, 'regular'::character varying, 'supplemental'::character varying, 'not_payable'::character varying]::text[]))", name: "ext_wf_obligations_destination_check"
+    t.check_constraint "disposition::text <> 'unresolved_employee'::text OR employee_id IS NULL", name: "ext_wf_obligations_unresolved_employee_check"
+    t.check_constraint "disposition::text = ANY (ARRAY['converted'::character varying, 'unresolved_employee'::character varying, 'excluded'::character varying, 'pending_review'::character varying, 'checksum_mismatch'::character varying]::text[])", name: "ext_wf_obligations_disposition_check"
+    t.check_constraint "hours IS NULL OR hours >= 0::numeric", name: "ext_wf_obligations_hours_check"
+    t.check_constraint "jsonb_typeof(evidence_summary) = 'object'::text", name: "ext_wf_obligations_summary_json_check"
+    t.check_constraint "obligation_kind::text = ANY (ARRAY['open_settlement_case'::character varying, 'pending_payment_attestation'::character varying, 'unissued_manual_allocation'::character varying, 'excluded_hours_obligation'::character varying, 'open_statement_request'::character varying]::text[])", name: "ext_wf_obligations_kind_check"
+    t.check_constraint "obligation_status::text = ANY (ARRAY['open'::character varying, 'routed_to_next_period'::character varying, 'pending_evidence'::character varying, 'committed_unissued'::character varying, 'pending_review'::character varying, 'settled'::character varying, 'not_payable'::character varying, 'superseded'::character varying]::text[])", name: "ext_wf_obligations_status_check"
+    t.check_constraint "original_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_obligations_orig_sha_check"
+    t.check_constraint "payment_authority = false", name: "ext_wf_obligations_no_pay_authority_check"
+    t.check_constraint "raw_source_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_wf_obligations_raw_id_check"
+    t.check_constraint "read_only_evidence = true", name: "ext_wf_obligations_read_only_check"
+    t.check_constraint "recomputed_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_obligations_recomp_sha_check"
+    t.check_constraint "reconciliation_status::text = ANY (ARRAY['reconciled'::character varying, 'pending_review'::character varying, 'checksum_mismatch'::character varying]::text[])", name: "ext_wf_obligations_reconciliation_check"
+    t.check_constraint "source_embedded_checksum IS NULL OR source_embedded_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_obligations_embedded_sha_check"
+    t.check_constraint "source_record_id::text ~ '^[a-z][a-z0-9_]{1,63}:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_wf_obligations_source_id_check"
+    t.check_constraint "source_record_type::text ~ '^[a-z][a-z0-9_]{1,63}$'::text", name: "ext_wf_obligations_type_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_wf_obligations_source_check"
+    t.check_constraint "source_worker_id IS NULL OR source_worker_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_wf_obligations_worker_id_check"
+    t.check_constraint "work_period_start IS NULL OR work_period_end IS NULL OR work_period_end >= work_period_start", name: "ext_wf_obligations_period_order_check"
+  end
+
+  create_table "external_workforce_snapshot_records", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "snapshot_id", null: false
+    t.string "source_system", null: false
+    t.string "record_type", null: false
+    t.string "source_id", null: false
+    t.text "canonical_payload", null: false
+    t.string "payload_sha256", null: false
+    t.integer "payload_bytesize", null: false
+    t.integer "chunk_index", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "source_system", "record_type", "source_id"], name: "idx_ext_workforce_records_lookup"
+    t.index ["id", "company_id"], name: "idx_ext_workforce_records_identity", unique: true
+    t.index ["snapshot_id", "chunk_index"], name: "idx_ext_workforce_records_chunk"
+    t.index ["snapshot_id", "record_type", "source_id"], name: "idx_ext_workforce_records_source", unique: true
+    t.check_constraint "chunk_index >= 0", name: "ext_workforce_records_chunk_check"
+    t.check_constraint "jsonb_typeof(canonical_payload::jsonb) = 'object'::text", name: "ext_workforce_records_payload_json_check"
+    t.check_constraint "payload_bytesize = octet_length(canonical_payload)", name: "ext_workforce_records_bytesize_check"
+    t.check_constraint "payload_sha256::text = encode(sha256(convert_to(canonical_payload, 'UTF8'::name)), 'hex'::text)", name: "ext_workforce_records_payload_sha_check"
+    t.check_constraint "record_type::text ~ '^[a-z][a-z0-9_]{1,63}$'::text", name: "ext_workforce_records_type_check"
+    t.check_constraint "source_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_workforce_records_source_id_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_workforce_records_source_check"
+  end
+
+  create_table "external_workforce_snapshots", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_system", null: false
+    t.string "snapshot_key", null: false
+    t.integer "contract_version", null: false
+    t.string "bundle_sha256", null: false
+    t.text "manifest_canonical", null: false
+    t.string "manifest_sha256", null: false
+    t.integer "expected_record_count", null: false
+    t.string "status", default: "in_progress", null: false
+    t.integer "attempt_count", default: 1, null: false
+    t.bigint "started_by_user_id", null: false
+    t.datetime "last_attempt_at", null: false
+    t.datetime "completed_at"
+    t.datetime "failed_at"
+    t.string "failure_code"
+    t.text "failure_detail"
+    t.datetime "verified_at"
+    t.bigint "verified_by_user_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "created_at"], name: "idx_ext_workforce_snapshots_company_time"
+    t.index ["company_id", "source_system", "snapshot_key"], name: "idx_ext_workforce_snapshots_key", unique: true
+    t.index ["id", "company_id", "source_system"], name: "idx_ext_workforce_snapshots_identity", unique: true
+    t.index ["started_by_user_id"], name: "idx_ext_workforce_snapshots_started_by"
+    t.index ["verified_by_user_id"], name: "idx_ext_workforce_snapshots_verified_by", where: "(verified_by_user_id IS NOT NULL)"
+    t.check_constraint "(status::text <> ALL (ARRAY['completed'::character varying, 'verified'::character varying]::text[])) OR completed_at IS NOT NULL", name: "ext_workforce_snapshots_completed_check"
+    t.check_constraint "attempt_count >= 1", name: "ext_workforce_snapshots_attempt_check"
+    t.check_constraint "bundle_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "ext_workforce_snapshots_bundle_sha_check"
+    t.check_constraint "contract_version = 1", name: "ext_workforce_snapshots_contract_check"
+    t.check_constraint "expected_record_count >= 0", name: "ext_workforce_snapshots_expected_count_check"
+    t.check_constraint "failure_code IS NULL OR failure_code::text ~ '^[a-z][a-z0-9_]{1,63}$'::text", name: "ext_workforce_snapshots_failure_code_check"
+    t.check_constraint "jsonb_typeof(manifest_canonical::jsonb) = 'object'::text", name: "ext_workforce_snapshots_manifest_json_check"
+    t.check_constraint "manifest_sha256::text = encode(sha256(convert_to(manifest_canonical, 'UTF8'::name)), 'hex'::text)", name: "ext_workforce_snapshots_manifest_sha_check"
+    t.check_constraint "snapshot_key::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{2,119}$'::text", name: "ext_workforce_snapshots_key_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_workforce_snapshots_source_check"
+    t.check_constraint "status::text <> 'failed'::text OR failed_at IS NOT NULL AND failure_code IS NOT NULL", name: "ext_workforce_snapshots_failed_check"
+    t.check_constraint "status::text <> 'verified'::text OR verified_at IS NOT NULL AND verified_by_user_id IS NOT NULL", name: "ext_workforce_snapshots_verified_check"
+    t.check_constraint "status::text = ANY (ARRAY['in_progress'::character varying, 'completed'::character varying, 'failed'::character varying, 'verified'::character varying]::text[])", name: "ext_workforce_snapshots_status_check"
+  end
+
+  create_table "external_workforce_statement_imports", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "external_workforce_snapshot_id", null: false
+    t.string "source_system", null: false
+    t.string "status", null: false
+    t.boolean "payment_authority", default: false, null: false
+    t.integer "created_record_count", default: 0, null: false
+    t.integer "preserved_record_count", default: 0, null: false
+    t.integer "updated_record_count", default: 0, null: false
+    t.integer "checksum_verified_count", default: 0, null: false
+    t.integer "checksum_mismatch_count", default: 0, null: false
+    t.jsonb "record_counts", default: {}, null: false
+    t.jsonb "reconciliation_summary", default: {}, null: false
+    t.bigint "converted_by_user_id", null: false
+    t.datetime "started_at", null: false
+    t.datetime "completed_at", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "created_at"], name: "idx_ext_wf_stmt_imports_company_time"
+    t.index ["company_id", "external_workforce_snapshot_id", "created_at"], name: "idx_ext_wf_stmt_imports_snapshot_time"
+    t.index ["converted_by_user_id"], name: "idx_ext_wf_stmt_imports_actor"
+    t.check_constraint "checksum_verified_count >= 0 AND checksum_mismatch_count >= 0", name: "ext_wf_stmt_imports_checksum_counts_check"
+    t.check_constraint "created_record_count >= 0 AND preserved_record_count >= 0 AND updated_record_count >= 0", name: "ext_wf_stmt_imports_counts_check"
+    t.check_constraint "jsonb_typeof(reconciliation_summary) = 'object'::text", name: "ext_wf_stmt_imports_summary_json_check"
+    t.check_constraint "jsonb_typeof(record_counts) = 'object'::text", name: "ext_wf_stmt_imports_record_counts_json_check"
+    t.check_constraint "payment_authority = false", name: "ext_wf_stmt_imports_no_pay_authority_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_wf_stmt_imports_source_check"
+    t.check_constraint "status::text = ANY (ARRAY['completed'::character varying, 'completed_with_mismatches'::character varying, 'failed'::character varying]::text[])", name: "ext_wf_stmt_imports_status_check"
+  end
+
+  create_table "external_workforce_statement_records", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "external_workforce_snapshot_id", null: false
+    t.bigint "snapshot_record_id", null: false
+    t.string "source_system", null: false
+    t.string "record_kind", null: false
+    t.string "source_record_type", null: false
+    t.string "source_record_id", null: false
+    t.string "raw_source_id", null: false
+    t.string "source_worker_id"
+    t.bigint "employee_id"
+    t.bigint "pay_period_id"
+    t.date "work_period_start"
+    t.date "work_period_end"
+    t.date "pay_date"
+    t.string "source_batch_public_id"
+    t.string "artifact_reference"
+    t.string "original_checksum", null: false
+    t.string "source_embedded_checksum"
+    t.string "recomputed_checksum", null: false
+    t.string "checksum_status", null: false
+    t.string "disposition", null: false
+    t.string "reconciliation_status", null: false
+    t.text "disposition_reason"
+    t.jsonb "summary_evidence", default: {}, null: false
+    t.boolean "payment_authority", default: false, null: false
+    t.boolean "read_only_evidence", default: true, null: false
+    t.datetime "reconciled_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "checksum_status"], name: "idx_ext_wf_stmt_records_checksum_status"
+    t.index ["company_id", "employee_id", "pay_period_id"], name: "idx_ext_wf_stmt_records_employee_period", where: "(employee_id IS NOT NULL)"
+    t.index ["company_id", "employee_id", "work_period_start", "work_period_end"], name: "idx_ext_wf_stmt_records_employee_dates", where: "(employee_id IS NOT NULL)"
+    t.index ["company_id", "external_workforce_snapshot_id", "record_kind"], name: "idx_ext_wf_stmt_records_snapshot_kind"
+    t.index ["company_id", "record_kind", "disposition"], name: "idx_ext_wf_stmt_records_kind_disposition"
+    t.index ["company_id", "source_batch_public_id"], name: "idx_ext_wf_stmt_records_batch", where: "(source_batch_public_id IS NOT NULL)"
+    t.index ["company_id", "source_system", "record_kind", "source_record_id"], name: "idx_ext_wf_stmt_records_idempotency", unique: true
+    t.index ["snapshot_record_id", "company_id"], name: "idx_ext_wf_stmt_records_snapshot_record"
+    t.check_constraint "(checksum_status::text = 'mismatch'::text) = (disposition::text = 'checksum_mismatch'::text AND reconciliation_status::text = 'checksum_mismatch'::text)", name: "ext_wf_stmt_records_mismatch_consistency_check"
+    t.check_constraint "checksum_status::text = ANY (ARRAY['verified'::character varying, 'mismatch'::character varying]::text[])", name: "ext_wf_stmt_records_checksum_status_check"
+    t.check_constraint "disposition::text <> 'unresolved_employee'::text OR employee_id IS NULL", name: "ext_wf_stmt_records_unresolved_employee_check"
+    t.check_constraint "disposition::text = ANY (ARRAY['converted'::character varying, 'unresolved_employee'::character varying, 'excluded'::character varying, 'pending_review'::character varying, 'checksum_mismatch'::character varying]::text[])", name: "ext_wf_stmt_records_disposition_check"
+    t.check_constraint "jsonb_typeof(summary_evidence) = 'object'::text", name: "ext_wf_stmt_records_summary_json_check"
+    t.check_constraint "original_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_stmt_records_orig_sha_check"
+    t.check_constraint "payment_authority = false", name: "ext_wf_stmt_records_no_pay_authority_check"
+    t.check_constraint "raw_source_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_wf_stmt_records_raw_id_check"
+    t.check_constraint "read_only_evidence = true", name: "ext_wf_stmt_records_read_only_check"
+    t.check_constraint "recomputed_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_stmt_records_recomp_sha_check"
+    t.check_constraint "reconciliation_status::text = ANY (ARRAY['reconciled'::character varying, 'pending_review'::character varying, 'checksum_mismatch'::character varying]::text[])", name: "ext_wf_stmt_records_reconciliation_check"
+    t.check_constraint "record_kind::text = ANY (ARRAY['original_statement'::character varying, 'payroll_batch'::character varying, 'payroll_receipt'::character varying, 'batch_exclusion'::character varying, 'late_correction'::character varying]::text[])", name: "ext_wf_stmt_records_kind_check"
+    t.check_constraint "source_embedded_checksum IS NULL OR source_embedded_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_stmt_records_embedded_sha_check"
+    t.check_constraint "source_record_id::text ~ '^[a-z][a-z0-9_]{1,63}:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_wf_stmt_records_source_id_check"
+    t.check_constraint "source_record_type::text ~ '^[a-z][a-z0-9_]{1,63}$'::text", name: "ext_wf_stmt_records_type_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_wf_stmt_records_source_check"
+    t.check_constraint "source_worker_id IS NULL OR source_worker_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_wf_stmt_records_worker_id_check"
+    t.check_constraint "work_period_start IS NULL OR work_period_end IS NULL OR work_period_end >= work_period_start", name: "ext_wf_stmt_records_period_order_check"
   end
 
   create_table "federal_deposit_schedule_determinations", force: :cascade do |t|
@@ -8210,6 +8479,32 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_040000) do
   add_foreign_key "expenses", "organizations"
   add_foreign_key "expenses", "users", column: "created_by_id"
   add_foreign_key "expenses", "users", column: "updated_by_id"
+  add_foreign_key "external_workforce_identity_mappings", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_identity_mappings", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_workforce_mappings_employee", on_delete: :restrict
+  add_foreign_key "external_workforce_identity_mappings", "employees", column: ["proposed_employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_workforce_mappings_proposed_employee", on_delete: :restrict
+  add_foreign_key "external_workforce_identity_mappings", "external_workforce_snapshot_records", column: ["worker_record_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_workforce_mappings_record", on_delete: :restrict
+  add_foreign_key "external_workforce_identity_mappings", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_workforce_mappings_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_identity_mappings", "users", column: "decided_by_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_identity_mappings", "users", column: "login_link_verified_by_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_payroll_obligations", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_payroll_obligations", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_wf_obligations_employee", on_delete: :restrict
+  add_foreign_key "external_workforce_payroll_obligations", "external_workforce_snapshot_records", column: ["snapshot_record_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_wf_obligations_snapshot_record", on_delete: :restrict
+  add_foreign_key "external_workforce_payroll_obligations", "external_workforce_snapshots", column: ["external_workforce_snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_wf_obligations_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_payroll_obligations", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_wf_obligations_pay_period", on_delete: :restrict
+  add_foreign_key "external_workforce_payroll_obligations", "pay_periods", column: ["target_pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_wf_obligations_target_pay_period", on_delete: :restrict
+  add_foreign_key "external_workforce_snapshot_records", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_snapshot_records", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_workforce_records_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_snapshots", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_snapshots", "users", column: "started_by_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_snapshots", "users", column: "verified_by_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_statement_imports", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_statement_imports", "external_workforce_snapshots", column: ["external_workforce_snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_wf_stmt_imports_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_statement_imports", "users", column: "converted_by_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_statement_records", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_statement_records", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_wf_stmt_records_employee", on_delete: :restrict
+  add_foreign_key "external_workforce_statement_records", "external_workforce_snapshot_records", column: ["snapshot_record_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_wf_stmt_records_snapshot_record", on_delete: :restrict
+  add_foreign_key "external_workforce_statement_records", "external_workforce_snapshots", column: ["external_workforce_snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_wf_stmt_records_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_statement_records", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_wf_stmt_records_pay_period", on_delete: :restrict
   add_foreign_key "federal_deposit_schedule_determinations", "companies", on_delete: :restrict
   add_foreign_key "federal_deposit_schedule_determinations", "users", column: "last_edited_by_id", on_delete: :nullify
   add_foreign_key "federal_deposit_schedule_determinations", "users", column: "reviewed_by_id", on_delete: :nullify

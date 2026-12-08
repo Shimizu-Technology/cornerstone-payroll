@@ -789,6 +789,21 @@ Rails.application.routes.draw do
         post "timekeeping_assignments/work_categories/:id/archive", to: "timekeeping_assignments#archive_work_category"
         post "timekeeping_assignments/schedules", to: "timekeeping_assignments#create_schedule"
         post "timekeeping_assignments/schedules/:id/archive", to: "timekeeping_assignments#archive_schedule"
+        get "external_workforce_history", to: "external_workforce_history#index"
+        get "external_workforce_history/snapshots/:id", to: "external_workforce_history#show_snapshot"
+        post "external_workforce_history/snapshots/:id/verify", to: "external_workforce_history#verify_snapshot"
+        post "external_workforce_history/snapshots/:id/convert_statements_obligations/preview",
+          to: "external_workforce_history#preview_statement_obligation_conversion"
+        post "external_workforce_history/snapshots/:id/convert_statements_obligations",
+          to: "external_workforce_history#convert_statements_obligations"
+        get "external_workforce_history/snapshots/:id/records", to: "external_workforce_history#records"
+        get "external_workforce_history/records/:id", to: "external_workforce_history#show_record"
+        get "external_workforce_history/identity_mappings", to: "external_workforce_history#identity_mappings"
+        post "external_workforce_history/identity_mappings/:id/disposition", to: "external_workforce_history#record_disposition"
+        post "external_workforce_history/identity_mappings/:id/login_link", to: "external_workforce_history#record_login_link"
+        get "external_workforce_history/statements_obligations", to: "external_workforce_history#statements_obligations"
+        get "external_workforce_history/employees/:employee_id/period_evidence",
+          to: "external_workforce_history#employee_period_evidence"
         get "timekeeping_kiosks", to: "timekeeping_kiosks#index"
         post "timekeeping_kiosks", to: "timekeeping_kiosks#create"
         post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"
