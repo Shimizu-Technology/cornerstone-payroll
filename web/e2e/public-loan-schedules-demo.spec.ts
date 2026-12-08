@@ -15,20 +15,20 @@ const demoEmployees = [
 async function expectWrapsOnPhone(page: Page, button: ReturnType<Page['getByRole']>) {
   await page.setViewportSize({ width: 375, height: 800 });
   await expect(button).toBeVisible();
-  const metrics = await button.evaluate((el) => {
-    const box = el.getBoundingClientRect();
-    return {
-      wrapMode: getComputedStyle(el).getPropertyValue('text-wrap-mode'),
-      overflow: el.scrollWidth - el.clientWidth,
-      left: box.left,
-      right: box.right,
-      viewport: document.documentElement.clientWidth,
-    };
-  });
-  expect(metrics.wrapMode).toBe('wrap');
-  expect(metrics.overflow).toBeLessThanOrEqual(0);
-  expect(metrics.left).toBeGreaterThanOrEqual(0);
-  expect(metrics.right).toBeLessThanOrEqual(metrics.viewport);
+  // Polled: the card can re-render after a refetch, and a detached node reads
+  // empty computed styles, so measure again until the live button settles.
+  await expect
+    .poll(() =>
+      button.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return {
+          wrapMode: getComputedStyle(el).getPropertyValue('text-wrap-mode'),
+          fitsWidth: el.scrollWidth - el.clientWidth <= 0,
+          onScreen: box.left >= 0 && box.right <= document.documentElement.clientWidth,
+        };
+      }),
+    )
+    .toEqual({ wrapMode: 'wrap', fitsWidth: true, onScreen: true });
   await page.setViewportSize({ width: 1280, height: 900 });
 }
 
