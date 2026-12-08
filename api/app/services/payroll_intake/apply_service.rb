@@ -237,6 +237,9 @@ module PayrollIntake
                                unpaid_owners: {})
       raise ArgumentError, "Cannot apply to a non-editable pay period" unless pay_period.can_edit?
       raise ArgumentError, "Only previewed payroll intake sessions can be applied" unless session.applyable?
+      session.documents.in_package_order.each do |document|
+        ClientDocumentScanner.ensure_allowed!(document, purpose: :intake) if document.storage_reference.present?
+      end
 
       results = { success: [], skipped: [], errors: [] }
       applied = false

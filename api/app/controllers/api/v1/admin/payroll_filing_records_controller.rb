@@ -433,7 +433,8 @@ module Api
           ClientDocumentUploadService.new(
             company_id: current_company_id,
             current_user: current_user,
-            params: upload_params
+            params: upload_params,
+            for_link: true
           ).upload!
         end
 

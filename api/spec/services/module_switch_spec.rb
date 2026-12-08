@@ -201,6 +201,50 @@ RSpec.describe ModuleSwitch do
     end
   end
 
+  describe "payroll.firm_ops Phase 2 switch" do
+    let(:firm_ops_key) { ModuleSwitch::FIRM_OPS_KEY }
+
+    it "is default OFF, toggles on live and new-shape demo companies, and is rejected on practice copies and legacy demos" do
+      expect(described_class::KEYS).to include(firm_ops_key)
+      expect(described_class::LABELS.fetch(firm_ops_key)).to eq("Run deadlines & cycle reminders")
+      expect(described_class::PARENTS).not_to have_key(firm_ops_key)
+      expect(described_class::SECOND_FACTOR_KEYS).not_to include(firm_ops_key)
+      expect(described_class.on?(company, firm_ops_key)).to be(false)
+
+      activation = turn_on(key: firm_ops_key)
+      expect(described_class.on?(company, firm_ops_key)).to be(true)
+      turn_off(activation, reason: "Pause firm deadlines")
+      expect(described_class.on?(company, firm_ops_key)).to be(false)
+
+      new_shape_demo = create(:company, organization: company.organization, name: "New Shape Demo Co", payroll_environment: "live",
+        demo: true, test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "new-shape-demo" })
+      # A fresh actor: accessible company ids are memoized per user object.
+      demo_actor = User.find(actor.id)
+      demo_activation = described_class.turn_on_for_demo!(new_shape_demo, firm_ops_key, actor: demo_actor, expected_id: nil)
+      expect(demo_activation).to be_open
+      expect(described_class.on?(new_shape_demo, firm_ops_key)).to be(true)
+
+      legacy_demo = create(:company, organization: company.organization, name: "Legacy Shape Demo Co",
+        payroll_environment: "migration_rehearsal", test_workspace_purpose: "demo", migration_rehearsal_status: "ready", demo: false,
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "legacy-shape-demo" })
+      expect { described_class.turn_on!(legacy_demo, firm_ops_key, actor: User.find(actor.id), expected_id: nil) }
+        .to raise_error(described_class::Forbidden, /new-shape demo company/)
+
+      practice = create(:company, organization: company.organization, payroll_environment: "migration_rehearsal",
+        test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "ready")
+      practice_actor = create(:user, company: practice, organization: company.organization, role: "org_admin")
+      expect { described_class.turn_on!(practice, firm_ops_key, actor: practice_actor, expected_id: nil) }
+        .to raise_error(described_class::Invalid, /practice copies/)
+      expect(described_class.on?(practice, firm_ops_key)).to be(false)
+    end
+
+    it "leaves the organization Firm Operations switch and entitlement module untouched" do
+      expect(OrganizationModuleSwitch::FIRM_OPS_KEY).to eq("org.firm_ops.enabled")
+      expect(PlatformEntitlements::FirmOperations::MODULE_KEY).to eq("org.firm_ops")
+      expect(described_class::PAYROLL_LIFECYCLE_LOCK_KEYS).not_to include(firm_ops_key)
+    end
+  end
+
   describe ".with_open_locks" do
     it "acquires Organization FOR KEY SHARE -> Company FOR UPDATE -> sorted open CompanyModuleSwitch FOR SHARE" do
       w4 = turn_on(key: "hr.w4_summary")

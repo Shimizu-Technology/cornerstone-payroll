@@ -2,6 +2,7 @@
 
 module ModuleSwitch
   FILING_CORRECTIONS_AND_NOTICES_KEY = "payroll.filing_corrections_and_notices"
+  FIRM_OPS_KEY = "payroll.firm_ops"
 
   KEYS = %w[
     hr.checklists
@@ -24,6 +25,7 @@ module ModuleSwitch
     payroll.remittance_queue
     payroll.filing_corrections_and_notices
     timekeeping.phone_clock
+    payroll.firm_ops
   ].freeze
 
   # Switch keys acquired in canonical sorted order at payroll commit, corrective
@@ -50,7 +52,7 @@ module ModuleSwitch
     "Staff checklists", "Client checklists", "Paper I-9 dates", "New-hire reporting", "Policies",
     "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue",
-    "Corrected filings, notices & commit receipts", "Phone clock"
+    "Corrected filings, notices & commit receipts", "Phone clock", "Run deadlines & cycle reminders"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
@@ -58,7 +60,7 @@ module ModuleSwitch
   DEMO_ONLY_KEY_BLOCKER = "Phone clock is available for demo companies only during Phase 1."
   DEMO_SETUP_REASON = "Demo company setup"
   DEMO_ONLY_ACTIVATION_ERROR = "Demo activation is allowed only for demo companies"
-  NEW_SHAPE_DEMO_ONLY_KEYS = [ FILING_CORRECTIONS_AND_NOTICES_KEY ].freeze
+  NEW_SHAPE_DEMO_ONLY_KEYS = [ FILING_CORRECTIONS_AND_NOTICES_KEY, FIRM_OPS_KEY ].freeze
   NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR = "This module can only be enabled on a new-shape demo company"
 
   # Turning these on needs the admin's own second factor verified within

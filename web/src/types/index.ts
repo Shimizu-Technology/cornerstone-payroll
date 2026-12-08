@@ -33,7 +33,7 @@ export interface Department {
 // User & Auth
 // ----------------
 
-export type UserRole = 'super_admin' | 'org_admin' | 'admin' | 'manager' | 'employee' | 'accountant' | 'client' | 'tax_only';
+export type UserRole = 'super_admin' | 'org_admin' | 'admin' | 'manager' | 'employee' | 'accountant' | 'client' | 'tax_only' | 'time_supervisor';
 /** A client portal login's access: Client manager (full) or Client viewer (read-only). */
 export type ClientAccessLevel = 'manager' | 'viewer';
 export type TaxStaffRole = 'admin' | 'employee';
@@ -871,12 +871,42 @@ export interface EmployeeFormData {
 export type PayPeriodStatus = 'draft' | 'calculated' | 'approved' | 'committed' | 'retired_history';
 export type PayrollWageWarning = {
   key: string;
-  code: 'late_payday' | 'minimum_wage' | 'minimum_wage_unchecked';
+  code: 'late_payday' | 'minimum_wage' | 'minimum_wage_unchecked' | 'supplemental_standalone';
   message: string;
   review: { reason: string; owner: string; reviewed_at: string } | null;
 };
 
 export type PayRunPurpose = 'regular' | 'off_cycle_tips' | 'bonus' | 'commission' | 'correction' | 'final' | 'adjustment';
+
+export type SupplementalWithholdingMethod = 'flat_rate' | 'aggregate';
+
+// Issue #1057: how a bonus, commission, back-pay or off-cycle tips run withholds income tax.
+export interface PayPeriodSupplementalWithholding {
+  run_purpose: PayRunPurpose;
+  method_choice: boolean;
+  resolution: {
+    method: SupplementalWithholdingMethod;
+    source: string;
+    source_label: string;
+    since?: string | null;
+    reason?: string | null;
+    set_by?: string | null;
+    set_at?: string | null;
+  };
+  flat_rate?: string | null;
+  editable: boolean;
+  guam_confirmation: { confirmed: boolean; message: string };
+}
+
+export interface PayrollItemSupplementalWithholding {
+  method_used: 'flat_rate' | 'aggregate' | 'tips_combined' | 'standalone' | 'exempt' | 'regular_combined' | 'mandatory_only' | 'zero_wages';
+  requested_method: string;
+  warning?: string | null;
+  withholding: string;
+  mandatory_withholding: string;
+  lines: string[];
+  correction_entry?: boolean;
+}
 
 // CPR-71: Payroll correction lifecycle
 export type CorrectionStatus = 'voided' | 'correction';
@@ -1605,6 +1635,10 @@ export interface UnverifiedEmployeeChange {
 }
 
 export interface PayPeriod {
+  // The schedule's nominal payday and why the payday rule moved it, when
+  // staff created or edited the period after the rule existed.
+  scheduled_pay_date?: string | null;
+  pay_date_shift_reason?: string | null;
   hours_sources?: import('@/services/hours-source-choice').HoursSources | null;
   native_hours_preview_available?: boolean;
   rollback_review_required?: boolean;
@@ -1646,6 +1680,7 @@ export interface PayPeriod {
   company_workweek_id?: number | null;
   compliance_warnings?: string[];
   wage_warnings?: PayrollWageWarning[] | null;
+  supplemental_withholding?: PayPeriodSupplementalWithholding | null;
   compensation_warnings?: string[];
   annual_fica_review_note?: string | null;
   annual_fica_review_path?: string | null;
@@ -2004,6 +2039,7 @@ export interface PayrollItem {
   additional_withholding_override?: number | null;
   withholding_tax_adjustment?: number | null;
   withholding_tax_override?: number | null;
+  supplemental_withholding?: PayrollItemSupplementalWithholding | null;
   // Deductions
   retirement_payment?: number;
   roth_retirement_payment?: number;

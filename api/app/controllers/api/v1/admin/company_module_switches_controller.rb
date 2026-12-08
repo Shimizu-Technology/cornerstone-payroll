@@ -146,7 +146,7 @@ module Api
               }
             end,
             # Switches mapped to a module before their registry ships (Register
-            # Import, Firm Operations): entitlement only, never on yet.
+            # Import): entitlement only, never on yet.
             forthcoming_switches: forthcoming_switch_keys.map do |key|
               { key: key, on: false, **entitlements.switch_status(key, on: false, readiness_pending: true) }
             end
