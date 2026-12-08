@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { KeyRound, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -67,8 +67,11 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
   // leaves the admin's pending choice alone.
   const savedMode = settings?.identification_mode;
   const savedBreaks = settings?.break_types.join(',');
+  const prevSavedRef = useRef({ mode: savedMode, breaks: savedBreaks });
   useEffect(() => {
     if (savedMode === undefined || savedBreaks === undefined) return;
+    if (prevSavedRef.current.mode === savedMode && prevSavedRef.current.breaks === savedBreaks) return;
+    prevSavedRef.current = { mode: savedMode, breaks: savedBreaks };
     setMode(savedMode);
     setBreakTypes(savedBreaks === '' ? [] : savedBreaks.split(',') as KioskBreakType[]);
   }, [savedMode, savedBreaks]);
