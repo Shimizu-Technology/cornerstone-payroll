@@ -1,0 +1,194 @@
+# frozen_string_literal: true
+
+module ExternalWorkforceHistory
+  module Conversion
+    # Converts one verified-or-completed snapshot into native Payroll records.
+    #
+    # - Original evidence is only read: each record's checksum is rechecked
+    #   before it converts and the snapshot rows are never written.
+    # - Every unit of work (one source record plus the child records that
+    #   belong with it) commits atomically and records an item: converted,
+    #   skipped_existing, unmatched or failed. A retry resumes the same run and
+    #   attempts only what has not converted, so partial progress is never
+    #   repeated and never duplicated.
+    # - A snapshot older than one already converted is refused, so an older
+    #   export cannot overwrite a newer snapshot's converted state.
+    #
+    # Lock order for each batch (ExternalWorkforceHistory::Gate): Organization
+    # (FOR SHARE) -> Company (FOR SHARE) -> phone clock switch (FOR SHARE) ->
+    # the caller's authorization -> this company's snapshots (FOR UPDATE, by id).
+    class Runner
+      BATCH_SIZE = 100
+      MAX_LIMIT = 5000
+      # Dependencies convert first: categories and the site, then workers
+      # (assignments), presets, review batches, leave, schedules and time.
+      PLAN_RANK = {
+        "time_category" => 0, "setting" => 1, "worker" => 2, "schedule_time_preset" => 3, "review_batch" => 4,
+        "leave_request" => 5, "schedule" => 6, "time_entry" => 7
+      }.freeze
+      TOP_LEVEL_TYPES = PLAN_RANK.keys.freeze
+      CHILD_TYPES = Context::CHILD_RELATIONS.keys.freeze
+      IN_SCOPE_TYPES = (TOP_LEVEL_TYPES + CHILD_TYPES).freeze
+      CONVERTERS = {
+        "time_category" => "Categories", "setting" => "Settings", "worker" => "Workers", "schedule_time_preset" => "Presets",
+        "review_batch" => "ReviewBatches", "leave_request" => "LeaveRequests", "schedule" => "Schedules", "time_entry" => "TimeEntries"
+      }.freeze
+
+      def convert!(company:, snapshot_id:, authorize:, limit: nil)
+        snapshot = ExternalWorkforceSnapshot.find_by(id: snapshot_id.to_s[/\A[1-9]\d*\z/], company_id: company.id)
+        raise Error.new("snapshot_not_found", "Snapshot not found.", status: :not_found) unless snapshot
+        unless snapshot.finished?
+          raise Error.new("snapshot_not_ready", "Finish importing this snapshot before converting it (status: #{snapshot.status}).", status: :conflict)
+        end
+
+        limit = limit.present? ? limit.to_i.clamp(1, MAX_LIMIT) : nil
+        @shared = {}
+        @plan = {}
+        attempted = Set.new
+        first = true
+        processed = 0
+        loop do
+          outcome = Gate.with_locked_company(company, authorize: authorize) do |locked_company, actor|
+            run_batch(locked_company, actor, snapshot, attempted: attempted, first: first, budget: limit ? limit - processed : BATCH_SIZE)
+          end
+          first = false
+          raise stale_error(snapshot) if outcome[:stale]
+
+          processed += outcome[:processed]
+          break if outcome[:finished] || (limit && processed >= limit) || outcome[:processed].zero?
+        end
+        report(company, snapshot, processed)
+      rescue ExternalWorkforceHistory::Error, ModuleSwitch::Off, ActiveRecord::StaleObjectError
+        raise
+      rescue StandardError => error
+        mark_failed(company, snapshot, error, authorize)
+        raise
+      end
+
+      private
+
+      def run_batch(company, actor, snapshot, attempted:, first:, budget:)
+        locked = ExternalWorkforceSnapshot.where(company_id: company.id, source_system: snapshot.source_system).order(:id).lock("FOR UPDATE").to_a
+        snapshot = locked.find { |row| row.id == snapshot.id }
+        newer = locked.select { |row| (order_key(row) <=> order_key(snapshot)) > 0 }
+        if newer.any? && ExternalWorkforceConversionRun.where(company_id: company.id, snapshot_id: newer.map(&:id)).exists?
+          supersede!(company, snapshot)
+          return { stale: true, processed: 0, finished: true }
+        end
+
+        run = begin_run!(company, actor, snapshot, locked, first: first)
+        activation = CompanyModuleSwitch.open.where(company_id: company.id, key: Gate::SWITCH_KEY).lock("FOR SHARE").first!
+        ctx = Context.new(company: company, actor: actor, activation: activation, run: run, snapshot: snapshot, shared: @shared)
+        plan = plan_for(ctx)
+        pending = plan.reject { |id, _type, _source| attempted.include?(id) || ctx.items[id]&.done? }
+        batch = pending.first([ budget, BATCH_SIZE ].min)
+        batch.each do |id, _type, _source|
+          attempted << id
+          ItemWriter.new(ctx).process(ExternalWorkforceSnapshotRecord.find(id))
+        end
+        remaining = pending.size - batch.size
+        finished = remaining.zero?
+        if finished
+          sweep_orphans!(ctx)
+          LinkBuilder.new(ctx).build!
+        end
+        finish_run!(ctx, remaining: remaining)
+        { stale: false, processed: batch.size, finished: finished }
+      end
+
+      def begin_run!(company, actor, snapshot, locked, first:)
+        now = Time.current
+        run = ExternalWorkforceConversionRun.lock.find_by(company_id: company.id, source_system: snapshot.source_system, snapshot_id: snapshot.id)
+        if run.nil?
+          run = ExternalWorkforceConversionRun.create!(
+            company_id: company.id, source_system: snapshot.source_system, snapshot_id: snapshot.id, status: "in_progress",
+            started_by_user_id: actor.id, last_attempt_by_user_id: actor.id, started_at: now, last_attempt_at: now
+          )
+          older = locked.select { |row| (order_key(row) <=> order_key(snapshot)) < 0 }.map(&:id)
+          ExternalWorkforceConversionRun.where(company_id: company.id, snapshot_id: older).where.not(status: "superseded")
+            .find_each { |row| row.update!(status: "superseded", completed_at: row.completed_at) }
+        elsif first
+          run.update!(status: "in_progress", attempt_count: run.attempt_count + 1, last_attempt_by_user_id: actor.id, last_attempt_at: now,
+            completed_at: nil, failure_code: nil, failure_detail: nil)
+        end
+        run
+      end
+
+      def supersede!(company, snapshot)
+        ExternalWorkforceConversionRun.where(company_id: company.id, snapshot_id: snapshot.id).where.not(status: "superseded")
+          .find_each { |row| row.update!(status: "superseded") }
+      end
+
+      def stale_error(snapshot)
+        Error.new("stale_snapshot",
+          "A newer snapshot has already been converted, so snapshot #{snapshot.snapshot_key} cannot be converted or resumed. Nothing was changed.",
+          status: :conflict)
+      end
+
+      # Newest export wins; the import order breaks a tie.
+      def order_key(snapshot)
+        [ Time.iso8601(snapshot.manifest.fetch("exported_at")), snapshot.id ]
+      end
+
+      # [record id, type, source id] for every top-level record, in dependency
+      # order. Only the first location setting leads the site; the rest convert with it.
+      def plan_for(ctx)
+        @plan ||= {}
+        @plan[ctx.run.id] ||= begin
+          rows = ExternalWorkforceSnapshotRecord.where(snapshot_id: ctx.snapshot.id, company_id: ctx.company.id,
+            record_type: TOP_LEVEL_TYPES).order(:id).pluck(:id, :record_type, :source_id)
+          site_lead = ctx.location_settings.first&.id
+          rows.select { |id, type, _source| type != "setting" || id == site_lead }
+            .sort_by { |id, type, _source| [ PLAN_RANK.fetch(type), id ] }
+        end
+      end
+
+      # Child records whose parent is not in the snapshot can never convert.
+      def sweep_orphans!(ctx)
+        writer = ItemWriter.new(ctx)
+        ExternalWorkforceSnapshotRecord.where(snapshot_id: ctx.snapshot.id, company_id: ctx.company.id, record_type: CHILD_TYPES)
+          .order(:id).find_each do |record|
+            next if ctx.items[record.id]
+            next if record.record_type == "audit_log" && ctx.payload(record)["auditable_type"] != "LeaveRequest"
+
+            writer.write_orphan(record)
+          end
+        ExternalWorkforceSnapshotRecord.where(snapshot_id: ctx.snapshot.id, company_id: ctx.company.id, record_type: "setting")
+          .order(:id).find_each do |record|
+            next if ctx.items[record.id] || !ctx.payload(record)["key"].to_s.match?(Context::LOCATION_SETTING_KEY)
+
+            writer.write_orphan(record)
+          end
+      end
+
+      def finish_run!(ctx, remaining:)
+        run = ctx.run
+        counts = ExternalWorkforceConversionItem.where(company_id: ctx.company.id, run_id: run.id).group(:disposition).count
+        summary = { "by_disposition" => counts.sort.to_h, "remaining_units" => remaining, "updated_at" => ctx.now.iso8601 }
+        status = if remaining.positive? then "in_progress"
+        elsif counts.slice("unmatched", "failed").values.sum.positive? then "completed_with_exceptions"
+        else "completed"
+        end
+        run.update!(status: status, summary: summary, completed_at: status == "in_progress" ? nil : Time.current)
+      end
+
+      def mark_failed(company, snapshot, error, authorize)
+        return unless snapshot
+
+        Gate.with_locked_company(company, authorize: authorize) do |locked_company, _actor|
+          run = ExternalWorkforceConversionRun.lock.find_by(company_id: locked_company.id, snapshot_id: snapshot.id)
+          next unless run && run.status == "in_progress"
+
+          run.update!(status: "failed", failure_code: "interrupted", failure_detail: "#{error.class}".truncate(200))
+        end
+      rescue StandardError => failure
+        Rails.logger.warn("[ExternalWorkforceHistory] could not mark conversion failed: #{failure.class}")
+      end
+
+      def report(company, snapshot, processed)
+        run = ExternalWorkforceConversionRun.find_by!(company_id: company.id, snapshot_id: snapshot.id)
+        Workspace.run_summary(run).merge(processed: processed)
+      end
+    end
+  end
+end

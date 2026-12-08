@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_08_070000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2890,6 +2890,98 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_070000) do
     t.index ["updated_by_id"], name: "index_expenses_on_updated_by_id"
     t.check_constraint "currency::text ~ '^[A-Z]{3}$'::text", name: "check_expense_currency"
     t.check_constraint "total_amount > 0::numeric", name: "check_expense_total_positive"
+  end
+
+  create_table "external_workforce_conversion_items", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_system", null: false
+    t.bigint "run_id", null: false
+    t.bigint "snapshot_id", null: false
+    t.bigint "source_record_id", null: false
+    t.string "record_type", null: false
+    t.string "source_id", null: false
+    t.string "payload_sha256", null: false
+    t.string "disposition", null: false
+    t.string "reason_code"
+    t.text "reason"
+    t.string "owner"
+    t.string "target_type"
+    t.bigint "target_id"
+    t.jsonb "facts", default: {}, null: false
+    t.integer "attempt_count", default: 1, null: false
+    t.datetime "last_attempt_at", null: false
+    t.datetime "converted_at"
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "run_id", "disposition", "record_type"], name: "idx_ext_conversion_items_disposition"
+    t.index ["company_id", "run_id", "record_type", "source_id"], name: "idx_ext_conversion_items_run_source", unique: true
+    t.index ["company_id", "source_system", "record_type", "source_id"], name: "idx_ext_conversion_items_one_conversion", unique: true, where: "((disposition)::text = 'converted'::text)"
+    t.index ["company_id", "source_system", "record_type", "source_id"], name: "idx_ext_conversion_items_source_lookup"
+    t.index ["company_id", "target_type", "target_id"], name: "idx_ext_conversion_items_target"
+    t.index ["id", "company_id"], name: "idx_ext_conversion_items_tenant_key", unique: true
+    t.index ["snapshot_id", "company_id", "source_system"], name: "idx_ext_conversion_items_snapshot"
+    t.index ["source_record_id", "company_id"], name: "idx_ext_conversion_items_record"
+    t.check_constraint "(disposition::text <> ALL (ARRAY['unmatched'::character varying, 'failed'::character varying]::text[])) OR reason_code::text ~ '^[a-z][a-z0-9_]{1,63}$'::text AND length(btrim(COALESCE(reason, ''::text))) >= 3 AND owner IS NOT NULL", name: "ext_conversion_items_reason_check"
+    t.check_constraint "(disposition::text = 'converted'::text) = (converted_at IS NOT NULL)", name: "ext_conversion_items_converted_at_check"
+    t.check_constraint "(disposition::text = ANY (ARRAY['converted'::character varying, 'skipped_existing'::character varying]::text[])) = (target_type IS NOT NULL AND target_id IS NOT NULL)", name: "ext_conversion_items_target_check"
+    t.check_constraint "attempt_count >= 1", name: "ext_conversion_items_attempt_check"
+    t.check_constraint "disposition::text = ANY (ARRAY['converted'::character varying, 'skipped_existing'::character varying, 'unmatched'::character varying, 'failed'::character varying]::text[])", name: "ext_conversion_items_disposition_check"
+    t.check_constraint "jsonb_typeof(facts) = 'object'::text", name: "ext_conversion_items_facts_check"
+    t.check_constraint "owner IS NULL OR (owner::text = ANY (ARRAY['operator'::character varying, 'worker_mapping'::character varying, 'source_data'::character varying, 'engineering'::character varying]::text[]))", name: "ext_conversion_items_owner_check"
+    t.check_constraint "payload_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "ext_conversion_items_sha_check"
+    t.check_constraint "record_type::text ~ '^[a-z][a-z0-9_]{1,63}$'::text", name: "ext_conversion_items_type_check"
+    t.check_constraint "source_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_conversion_items_source_id_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_conversion_items_source_check"
+    t.check_constraint "target_type IS NULL OR target_type::text ~ '^[A-Z][A-Za-z0-9]{1,63}$'::text", name: "ext_conversion_items_target_type_check"
+  end
+
+  create_table "external_workforce_conversion_links", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_system", null: false
+    t.bigint "run_id", null: false
+    t.string "link_type", null: false
+    t.bigint "from_item_id", null: false
+    t.bigint "to_item_id", null: false
+    t.jsonb "details", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "link_type", "from_item_id", "to_item_id"], name: "idx_ext_conversion_links_unique", unique: true
+    t.index ["company_id", "to_item_id", "link_type"], name: "idx_ext_conversion_links_target"
+    t.index ["from_item_id", "company_id"], name: "idx_ext_conversion_links_from"
+    t.index ["run_id", "company_id"], name: "idx_ext_conversion_links_run"
+    t.check_constraint "from_item_id <> to_item_id", name: "ext_conversion_links_distinct_check"
+    t.check_constraint "jsonb_typeof(details) = 'object'::text", name: "ext_conversion_links_details_check"
+    t.check_constraint "link_type::text = ANY (ARRAY['time_entry_category'::character varying, 'time_entry_break'::character varying, 'time_entry_revision'::character varying, 'time_entry_batch_item'::character varying, 'review_batch_item'::character varying, 'leave_schedule_cover'::character varying, 'time_entry_schedule'::character varying, 'worker_category'::character varying, 'worker_review_group'::character varying, 'reviewer_candidate'::character varying]::text[])", name: "ext_conversion_links_type_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_conversion_links_source_check"
+  end
+
+  create_table "external_workforce_conversion_runs", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_system", null: false
+    t.bigint "snapshot_id", null: false
+    t.string "status", default: "in_progress", null: false
+    t.integer "attempt_count", default: 1, null: false
+    t.bigint "started_by_user_id", null: false
+    t.bigint "last_attempt_by_user_id", null: false
+    t.datetime "started_at", null: false
+    t.datetime "last_attempt_at", null: false
+    t.datetime "completed_at"
+    t.string "failure_code"
+    t.text "failure_detail"
+    t.jsonb "summary", default: {}, null: false
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "source_system", "snapshot_id"], name: "idx_ext_conversion_runs_snapshot", unique: true
+    t.index ["company_id", "status"], name: "idx_ext_conversion_runs_status"
+    t.index ["id", "company_id"], name: "idx_ext_conversion_runs_tenant_key", unique: true
+    t.index ["last_attempt_by_user_id"], name: "idx_ext_conversion_runs_last_actor"
+    t.index ["started_by_user_id"], name: "idx_ext_conversion_runs_started_by"
+    t.check_constraint "status::text <> ALL (ARRAY['completed'::character varying, 'completed_with_exceptions'::character varying]::text[]) OR completed_at IS NOT NULL", name: "ext_conversion_runs_completed_check"
+    t.check_constraint "attempt_count >= 1", name: "ext_conversion_runs_attempt_check"
+    t.check_constraint "jsonb_typeof(summary) = 'object'::text", name: "ext_conversion_runs_summary_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_conversion_runs_source_check"
+    t.check_constraint "status::text = ANY (ARRAY['in_progress'::character varying, 'completed'::character varying, 'completed_with_exceptions'::character varying, 'failed'::character varying, 'superseded'::character varying]::text[])", name: "ext_conversion_runs_status_check"
   end
 
   create_table "external_workforce_identity_mappings", force: :cascade do |t|
@@ -9007,6 +9099,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_070000) do
   add_foreign_key "expenses", "organizations"
   add_foreign_key "expenses", "users", column: "created_by_id"
   add_foreign_key "expenses", "users", column: "updated_by_id"
+  add_foreign_key "external_workforce_conversion_items", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_conversion_items", "external_workforce_conversion_runs", column: ["run_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_conversion_items_run", on_delete: :restrict
+  add_foreign_key "external_workforce_conversion_items", "external_workforce_snapshot_records", column: ["source_record_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_conversion_items_record", on_delete: :restrict
+  add_foreign_key "external_workforce_conversion_items", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_conversion_items_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_conversion_links", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_conversion_links", "external_workforce_conversion_items", column: ["from_item_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_conversion_links_from", on_delete: :restrict
+  add_foreign_key "external_workforce_conversion_links", "external_workforce_conversion_items", column: ["to_item_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_conversion_links_to", on_delete: :restrict
+  add_foreign_key "external_workforce_conversion_links", "external_workforce_conversion_runs", column: ["run_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_conversion_links_run", on_delete: :restrict
+  add_foreign_key "external_workforce_conversion_runs", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_conversion_runs", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_conversion_runs_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_conversion_runs", "users", column: "last_attempt_by_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_conversion_runs", "users", column: "started_by_user_id", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "companies", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_workforce_mappings_employee", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "employees", column: ["proposed_employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_workforce_mappings_proposed_employee", on_delete: :restrict

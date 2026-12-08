@@ -100,4 +100,47 @@ namespace :workforce_history do
       end
     end
   end
+
+  desc "Preview (default) or APPLY=true convert a snapshot into native time, schedules and leave: COMPANY_ID SNAPSHOT_KEY [ACTOR_USER_ID] [LIMIT]"
+  task convert_snapshot: :environment do
+    company = WorkforceHistoryTask.company!
+    abort "Set SNAPSHOT_KEY" if ENV["SNAPSHOT_KEY"].blank?
+
+    WorkforceHistoryTask.run do
+      TenantScope.with_company(company.id) do
+        snapshot = ExternalWorkforceSnapshot.find_by(company_id: company.id, source_system: ENV.fetch("SOURCE_SYSTEM", "aire"),
+          snapshot_key: ENV.fetch("SNAPSHOT_KEY"))
+        abort "Snapshot #{ENV['SNAPSHOT_KEY']} not found for company #{company.id}" unless snapshot
+
+        if ENV["APPLY"] == "true"
+          abort "FAILED: the phone clock is not on for this company." unless ExternalWorkforceHistory::Gate.enabled?(company)
+
+          puts JSON.pretty_generate(ExternalWorkforceHistory::Conversion::Runner.new.convert!(
+            company: company, snapshot_id: snapshot.id, limit: ENV["LIMIT"], authorize: WorkforceHistoryTask.authorizer
+          ))
+        else
+          puts JSON.pretty_generate(ExternalWorkforceHistory::Conversion::Reconciliation.new.report(company: company, snapshot_id: snapshot.id))
+          puts("PREVIEW ONLY (nothing converted). Re-run with APPLY=true and ACTOR_USER_ID to convert; repeat it to resume after a stop.")
+        end
+      end
+    end
+  end
+
+  desc "Print the source-vs-target reconciliation for a snapshot: COMPANY_ID SNAPSHOT_KEY"
+  task reconcile_snapshot: :environment do
+    company = WorkforceHistoryTask.company!
+    abort "Set SNAPSHOT_KEY" if ENV["SNAPSHOT_KEY"].blank?
+
+    WorkforceHistoryTask.run do
+      TenantScope.with_company(company.id) do
+        snapshot = ExternalWorkforceSnapshot.find_by(company_id: company.id, source_system: ENV.fetch("SOURCE_SYSTEM", "aire"),
+          snapshot_key: ENV.fetch("SNAPSHOT_KEY"))
+        abort "Snapshot #{ENV['SNAPSHOT_KEY']} not found for company #{company.id}" unless snapshot
+
+        report = ExternalWorkforceHistory::Conversion::Reconciliation.new.report(company: company, snapshot_id: snapshot.id)
+        puts JSON.pretty_generate(report)
+        abort "NOT RECONCILED: see differences" unless report[:reconciled]
+      end
+    end
+  end
 end
