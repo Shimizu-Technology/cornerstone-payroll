@@ -1750,6 +1750,12 @@ export const payPeriodsApi = {
     api.patch<PayPeriodResponse>(
       `/admin/pay_periods/${id}/supplemental_withholding_method`, { supplemental_withholding_method: method, reason }, { companyId }
     ),
+  getLoanSchedule: (id: number, companyId?: number) =>
+    api.get<{ loan_schedule: import('@/types').LoanScheduleRunBoard }>(
+      `/admin/pay_periods/${id}/loan_schedule`,
+      undefined,
+      { companyId }
+    ),
   createLoanScheduleDecision: (
     id: number,
     data: {
@@ -1759,14 +1765,20 @@ export const payPeriodsApi = {
     },
     companyId?: number
   ) =>
-    api.post<{ decision: import('@/types').LoanScheduleDecisionRecord; pay_period?: PayPeriod }>(
-      `/admin/pay_periods/${id}/loan_schedule_decisions`,
+    api.post<{
+      decision: import('@/types').LoanScheduleDecisionRecord;
+      loan_schedule: import('@/types').LoanScheduleRunBoard;
+    }>(
+      `/admin/pay_periods/${id}/loan_schedule/decisions`,
       data,
       { companyId }
     ),
   revokeLoanScheduleDecision: (id: number, decisionId: number, reason: string, companyId?: number) =>
-    api.post<{ decision: import('@/types').LoanScheduleDecisionRecord; pay_period?: PayPeriod }>(
-      `/admin/pay_periods/${id}/loan_schedule_decisions/${decisionId}/revoke`,
+    api.post<{
+      decision: import('@/types').LoanScheduleDecisionRecord;
+      loan_schedule: import('@/types').LoanScheduleRunBoard;
+    }>(
+      `/admin/pay_periods/${id}/loan_schedule/decisions/${decisionId}/revoke`,
       { reason },
       { companyId }
     ),
@@ -5663,7 +5675,9 @@ export const employeeLoansApi = {
       can_manage_loan_schedule_exceptions?: boolean;
     }>('/admin/employee_loans', params),
   get: (id: number) =>
-    api.get<{ loan: EmployeeLoan; loan_schedules_enabled?: boolean; can_manage_loan_schedule_exceptions?: boolean }>(`/admin/employee_loans/${id}`),
+    api.get<{ loan: EmployeeLoan }>(`/admin/employee_loans/${id}`),
+  getLoanSchedule: (id: number) =>
+    api.get<{ loan_schedule: import('@/types').EmployeeLoanScheduleDetail }>(`/admin/employee_loans/${id}/loan_schedule`),
   create: (data: {
     employee_id: number; name: string; tracking_mode: EmployeeLoan['tracking_mode']; original_amount?: number;
     opening_balance?: number; payment_amount?: number; start_date?: string; first_deduction_date?: string;
@@ -5677,15 +5691,22 @@ export const employeeLoansApi = {
     api.patch<{ loan: EmployeeLoan }>(`/admin/employee_loans/${id}`, { employee_loan: data }),
   delete: (id: number) =>
     api.delete<{ message: string }>(`/admin/employee_loans/${id}`),
-  recordPayment: (id: number, amount: number, date?: string, notes?: string, applyToCarried?: boolean) =>
+  recordPayment: (id: number, amount: number, date?: string, notes?: string, applyToCarriedAmount?: boolean) =>
     api.post<{ loan: EmployeeLoan; amount_applied: number }>(`/admin/employee_loans/${id}/record_payment`, {
       amount,
       date,
       notes,
-      ...(applyToCarried === undefined ? {} : { apply_to_carried: applyToCarried }),
+      ...(applyToCarriedAmount === undefined ? {} : { apply_to_carried_amount: applyToCarriedAmount }),
     }),
-  waiveCarry: (id: number, amount: number, reason: string) =>
-    api.post<{ loan: EmployeeLoan }>(`/admin/employee_loans/${id}/waive_carry`, { amount, reason }),
+  waiveScheduledCarry: (id: number, amount: number | undefined, reason: string) =>
+    api.post<{
+      waiver: { id: number; amount: string; reason: string };
+      loan: EmployeeLoan;
+      loan_schedule: import('@/types').EmployeeLoanScheduleDetail;
+    }>(`/admin/employee_loans/${id}/waive_scheduled_carry`, {
+      ...(amount === undefined ? {} : { amount: amount.toFixed(2) }),
+      reason,
+    }),
   recordAddition: (id: number, amount: number, date?: string, notes?: string) =>
     api.post<{ loan: EmployeeLoan }>(`/admin/employee_loans/${id}/record_addition`, { amount, date, notes }),
   markPaidOff: (id: number, date?: string, notes?: string) =>

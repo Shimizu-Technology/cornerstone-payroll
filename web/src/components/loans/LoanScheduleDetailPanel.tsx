@@ -5,10 +5,11 @@ import { Input } from '@/components/ui/input';
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
 import { formatCurrency } from '@/lib/utils';
 import { formatLoanFullDate, formatLoanMonthYear, validateScheduleReason } from '@/lib/loan-schedules';
-import type { EmployeeLoan } from '@/types';
+import type { EmployeeLoan, EmployeeLoanScheduleDetail } from '@/types';
 
 interface LoanScheduleDetailPanelProps {
   loan: EmployeeLoan;
+  scheduleDetail: EmployeeLoanScheduleDetail | null;
   loanSchedulesEnabled: boolean;
   canManageExceptions: boolean;
   onWaiveCarry: (loanId: number, amount: number, reason: string) => Promise<void>;
@@ -16,13 +17,17 @@ interface LoanScheduleDetailPanelProps {
 
 export function LoanScheduleDetailPanel({
   loan,
+  scheduleDetail,
   loanSchedulesEnabled,
   canManageExceptions,
   onWaiveCarry,
 }: LoanScheduleDetailPanelProps) {
-  const carriedAmount = Number(loan.carried_amount ?? 0);
-  const isScheduled = loan.deduction_schedule === 'second_payday_of_month';
-  const showPanel = (loanSchedulesEnabled && isScheduled) || carriedAmount > 0;
+  const switchOn = scheduleDetail?.switch_on ?? loanSchedulesEnabled;
+  const canManage = scheduleDetail?.can_manage ?? canManageExceptions;
+  const deductionSchedule = scheduleDetail?.deduction_schedule ?? loan.deduction_schedule ?? 'every_payday';
+  const carriedAmount = Number(scheduleDetail?.carried_amount ?? loan.carried_amount ?? 0);
+  const isScheduled = deductionSchedule === 'second_payday_of_month';
+  const showPanel = (switchOn && isScheduled) || carriedAmount > 0;
 
   const [waiveOpen, setWaiveOpen] = useState(false);
   const [waiveAmount, setWaiveAmount] = useState('');
@@ -32,9 +37,10 @@ export function LoanScheduleDetailPanel({
 
   if (!showPanel) return null;
 
-  const isEveryPaydayWithCarry = !isScheduled && carriedAmount > 0;
-  const carriedOrigins = loan.carried_from ?? [];
-  const history = loan.schedule_history ?? [];
+  const carriedOrigins = scheduleDetail?.carried_from ?? [];
+  const warnings = scheduleDetail?.warnings ?? [];
+  const months = scheduleDetail?.months ?? [];
+  const nextScheduledPayday = scheduleDetail?.next_scheduled_payday ?? null;
 
   const openWaive = () => {
     setWaiveAmount(carriedAmount.toFixed(2));
@@ -88,30 +94,27 @@ export function LoanScheduleDetailPanel({
         </span>
       </div>
 
-      {isEveryPaydayWithCarry && (
-        <div role="alert" className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+      {warnings.map((warning, idx) => (
+        <div
+          key={`${warning.code}-${idx}`}
+          role={warning.code === 'carried_on_every_payday' ? 'alert' : 'status'}
+          className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950"
+        >
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
           <p>
-            {loan.name} has {formatCurrency(carriedAmount)} carried from a voided payroll, but it now deducts every payday,
-            so the carried amount isn&apos;t collected. Waive it, or switch the loan back to the second payday to collect it.
-            {!loanSchedulesEnabled && ' Turn on scheduled loan deductions to waive or collect it.'}
+            {warning.message}
+            {!switchOn && warning.code === 'carried_on_every_payday' && !warning.message.includes('Turn on scheduled loan deductions')
+              && ' Turn on scheduled loan deductions to waive or collect it.'}
           </p>
         </div>
-      )}
-
-      {carriedAmount > 0 && loan.schedule_ineligible_reason && (
-        <div role="status" className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
-          <p>{loan.schedule_ineligible_reason}</p>
-        </div>
-      )}
+      ))}
 
       <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
         {isScheduled && (
           <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-3">
             <dt className="text-xs font-medium text-neutral-500">Next scheduled payday</dt>
             <dd className="mt-1 font-semibold text-neutral-950">
-              {loan.next_scheduled_payday ? formatLoanFullDate(loan.next_scheduled_payday) : '—'}
+              {nextScheduledPayday ? formatLoanFullDate(nextScheduledPayday) : '—'}
             </dd>
           </div>
         )}
@@ -121,14 +124,14 @@ export function LoanScheduleDetailPanel({
           {carriedAmount > 0 && carriedOrigins.length > 0 && (
             <p className="mt-1 text-xs text-neutral-600">
               {carriedOrigins
-                .map((origin) => `${formatCurrency(origin.amount)} from ${formatLoanFullDate(origin.pay_date)}`)
+                .map((origin) => `${formatCurrency(Number(origin.amount))} from ${formatLoanFullDate(origin.pay_date)}`)
                 .join(' · ')}
             </p>
           )}
         </div>
       </dl>
 
-      {carriedAmount > 0 && loanSchedulesEnabled && canManageExceptions && !waiveOpen && (
+      {carriedAmount > 0 && switchOn && canManage && !waiveOpen && (
         <div>
           <Button type="button" size="sm" variant="outline" onClick={openWaive}>
             Waive carried amount
@@ -180,7 +183,7 @@ export function LoanScheduleDetailPanel({
         </form>
       )}
 
-      {history.length > 0 && (
+      {months.length > 0 && (
         <div>
           <h5 className="mb-2 text-xs font-semibold uppercase tracking-wide text-neutral-600">Monthly schedule history</h5>
           <div className="overflow-x-auto">
@@ -195,13 +198,13 @@ export function LoanScheduleDetailPanel({
                 </tr>
               </thead>
               <tbody>
-                {history.map((entry) => (
+                {months.map((entry) => (
                   <tr key={entry.month} className="border-b last:border-0">
                     <td className="py-1.5 pr-3 font-medium text-neutral-900">{formatLoanMonthYear(entry.month)}</td>
-                    <td className="py-1.5 pr-3 text-right tabular-nums">{formatCurrency(entry.scheduled)}</td>
-                    <td className="py-1.5 pr-3 text-right tabular-nums">{formatCurrency(entry.taken)}</td>
-                    <td className="py-1.5 pr-3 text-right tabular-nums">{formatCurrency(entry.short)}</td>
-                    <td className="py-1.5 text-right tabular-nums">{formatCurrency(entry.waived)}</td>
+                    <td className="py-1.5 pr-3 text-right tabular-nums">{formatCurrency(Number(entry.scheduled))}</td>
+                    <td className="py-1.5 pr-3 text-right tabular-nums">{formatCurrency(Number(entry.paid))}</td>
+                    <td className="py-1.5 pr-3 text-right tabular-nums">{formatCurrency(Number(entry.open))}</td>
+                    <td className="py-1.5 text-right tabular-nums">{formatCurrency(Number(entry.waived))}</td>
                   </tr>
                 ))}
               </tbody>

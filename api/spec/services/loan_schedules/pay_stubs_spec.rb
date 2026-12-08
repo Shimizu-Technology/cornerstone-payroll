@@ -172,4 +172,75 @@ RSpec.describe "Scheduled loan pay stubs and check stubs" do
     expect(fallback_text).not_to include("incl. $50.00 carried")
     expect(fallback_text).not_to include("short, carries")
   end
+
+  it "reads real PR 2 calculated and committed loan_schedule_lines for skipped, carried, short, and path-2 payoff stubs" do
+    ensure_verified_test_tax_years(2026)
+    co, admin = loan_schedule_company!
+    turn_on_loan_schedules!(co, admin)
+    emp = sample_employee!(co, "Jordan", pay_rate: 25)
+    truck = legacy_scheduled_loan!(emp, actor: admin, name: "Truck loan", amount: 100, balance: 1_000)
+
+    # Path 2: payroll-field scheduled loan with $30 left on a $50 installment (balance-capped payoff)
+    field_def = create(:payroll_field_definition, company: co, name: "Tool Loan", kind: "deduction",
+      category: "loan", tax_treatment: "post_tax_deduction", amount_type: "fixed", default_amount: 50)
+    tool = EmployeeLoan.create!(
+      employee: emp, company: co, name: "Tool Loan", payment_amount: 50,
+      original_amount: 30, opening_balance: 30, current_balance: 30, balance_as_of: Date.new(2026, 1, 1),
+      first_deduction_date: Date.new(2026, 11, 1), status: "active", created_by: admin,
+      deduction_schedule: LoanSchedules::SECOND_PAYDAY_OF_MONTH
+    )
+    EmployeePayrollField.create!(employee: emp, payroll_field_definition: field_def, employee_loan: tool, amount: 50, active: true)
+
+    # Oct 15 (first payday -> not_scheduled, no notes) and Oct 31 (skip Truck loan -> skipped statement note)
+    oct15 = commit_run!(calculate_run!(regular_run!(co, "2026-10-01", "2026-10-15", "2026-10-15"), [ emp ]), admin)
+    expect(PayStubGenerator.new(oct15.payroll_items.first).statement[:loan_notes]).to eq([])
+
+    oct31 = commit_run!(calculate_run!(regular_run!(co, "2026-10-16", "2026-10-31", "2026-10-31"), [ emp ],
+      named: { emp => { truck => 0 } }), admin)
+    oct31_item = oct31.payroll_items.first
+    expect(PayStubGenerator.new(oct31_item).statement[:loan_notes]).to contain_exactly(
+      include(
+        employee_loan_id: truck.id,
+        kind: "statement",
+        lines: [ "Truck loan: $100.00 scheduled for this payday was not taken and carries to your next scheduled payday." ]
+      )
+    )
+
+    # Nov 15 (first payday) then Nov 30 (Truck carries $100 from Oct 31 -> target $200, lowered to $140 -> short $60; Tool pays off $30)
+    commit_run!(calculate_run!(regular_run!(co, "2026-11-01", "2026-11-15", "2026-11-15"), [ emp ]), admin)
+    nov30 = commit_run!(calculate_run!(regular_run!(co, "2026-11-16", "2026-11-30", "2026-11-30"), [ emp ],
+      named: { emp => { truck => 140 } }), admin)
+    nov30_item = nov30.payroll_items.first
+    nov30_item.update!(payment_delivery_method: "paper_check", check_number: "2001")
+
+    generator = PayStubGenerator.new(PayrollItem.find(nov30_item.id))
+    expect(generator.statement[:loan_notes]).to contain_exactly(
+      include(
+        employee_loan_id: truck.id,
+        loan_name: "Truck loan",
+        kind: "deduction",
+        lines: [
+          "Includes $100.00 carried from Oct 31, 2026",
+          "$140.00 of $200.00 taken; $60.00 carries to your next scheduled payday"
+        ]
+      ),
+      include(
+        employee_loan_id: tool.id,
+        loan_name: "Tool Loan",
+        deduction_label: "Tool Loan",
+        kind: "deduction",
+        lines: [ "Final payment; loan paid off" ]
+      )
+    )
+
+    stub_pdf = pdf_text(generator.generate)
+    expect(stub_pdf).to include("Includes $100.00 carried from Oct 31, 2026")
+    expect(stub_pdf).to include("$140.00 of $200.00 taken; $60.00 carries to your next scheduled payday")
+    expect(stub_pdf).to include("Final payment; loan paid off")
+
+    check_pdf = pdf_text(CheckGenerator.new(PayrollItem.find(nov30_item.id), company: co).generate)
+    expect(check_pdf).to include("incl. $100.00 carried")
+    expect(check_pdf).to include("$60.00 short, carries")
+    expect(check_pdf).to include("final payment")
+  end
 end

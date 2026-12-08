@@ -12,7 +12,7 @@ export interface NamedLoanDraft { mode: 'default' | 'override'; amount: number |
 
 function scheduledBreakdownText(option: NamedLoanOption): string {
   const target = Number(option.target ?? 0);
-  const scheduled = Number(option.scheduled_amount ?? 0);
+  const scheduled = Number(option.line_scheduled_amount ?? 0);
   const carried = Number(option.carried_amount ?? 0);
   const originDates = formatCarriedOriginShortList(option.carried_from);
   const coveredMissed = (option.missed ?? []).filter((entry) => entry.covered && Number(entry.amount) > 0);
@@ -27,7 +27,7 @@ function scheduledBreakdownText(option: NamedLoanOption): string {
   coveredMissed.forEach((entry) => {
     const monthName = formatLoanMonthName(entry.month);
     const slotDay = formatLoanMonthDay(entry.slot_pay_date);
-    parts.push(`${monthName} ${formatCurrency(entry.amount)} (not taken ${slotDay})`);
+    parts.push(`${monthName} ${formatCurrency(Number(entry.amount))} (not taken ${slotDay})`);
   });
   if (carried > 0) {
     parts.push(`carried ${formatCurrency(carried)}${originDates ? ` (${originDates})` : ''}`);

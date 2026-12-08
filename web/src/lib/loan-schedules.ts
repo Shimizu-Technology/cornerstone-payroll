@@ -81,19 +81,6 @@ export function formatCarriedOriginShortList(origins: LoanCarriedOrigin[] | unde
   return `${formatLoanMonthDay(uniqueDates[uniqueDates.length - 1])} and ${uniqueDates.length - 1} earlier`;
 }
 
-export function formatYearEndDayReason(dayReason: string): string {
-  switch (dayReason) {
-    case 'bank_holiday':
-      return 'is a bank holiday';
-    case 'saturday':
-      return 'is a Saturday';
-    case 'sunday':
-      return 'is a Sunday';
-    default:
-      return dayReason.startsWith('is ') ? dayReason : `is ${dayReason}`;
-  }
-}
-
 export function validateScheduleReason(reason: string): string | null {
   const trimmed = reason.trim();
   if (trimmed.length < 5) return 'Enter a reason of at least 5 characters.';

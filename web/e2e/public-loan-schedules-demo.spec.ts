@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 
 // Synthetic demo script journey for scheduled loan deductions
-// (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §10). Neutral synthetic data only.
+// (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §10), wired to PR 2's real endpoints
+// and payload shapes (§6.6). Neutral synthetic data only.
 const companyId = 1;
 const demoEmployees = [
   { id: 101, first_name: 'Employee', last_name: 'Alpha', status: 'active', employment_type: 'hourly', pay_rate: 25 },
@@ -16,8 +17,10 @@ async function installBaseRoutes(
     getLoans?: () => unknown;
     onCreateLoan?: (body: Record<string, unknown>) => unknown;
     getLoanDetail?: (id: number) => unknown;
+    getLoanSchedule?: (id: number) => unknown;
     onWaiveCarry?: (id: number, body: Record<string, unknown>) => unknown;
     getPayPeriod?: (id: number) => unknown;
+    getPayPeriodLoanSchedule?: (id: number) => unknown;
     getFieldInputs?: (id: number) => unknown;
     onCreateDecision?: (id: number, body: Record<string, unknown>) => unknown;
     onCreatePayPeriod?: (body: Record<string, unknown>) => unknown;
@@ -68,7 +71,10 @@ async function installBaseRoutes(
     } else if (/^\/admin\/employee_loans\/(\d+)$/.test(path) && method === 'GET' && handlers.getLoanDetail) {
       const id = Number(path.split('/').pop());
       body = handlers.getLoanDetail(id);
-    } else if (/^\/admin\/employee_loans\/(\d+)\/waive_carry$/.test(path) && method === 'POST' && handlers.onWaiveCarry) {
+    } else if (/^\/admin\/employee_loans\/(\d+)\/loan_schedule$/.test(path) && method === 'GET' && handlers.getLoanSchedule) {
+      const id = Number(path.split('/')[3]);
+      body = handlers.getLoanSchedule(id);
+    } else if (/^\/admin\/employee_loans\/(\d+)\/waive_scheduled_carry$/.test(path) && method === 'POST' && handlers.onWaiveCarry) {
       const id = Number(path.split('/')[3]);
       body = handlers.onWaiveCarry(id, request.postDataJSON());
     } else if (path === '/admin/pay_periods' && method === 'POST' && handlers.onCreatePayPeriod) {
@@ -76,10 +82,13 @@ async function installBaseRoutes(
     } else if (/^\/admin\/pay_periods\/(\d+)$/.test(path) && method === 'GET' && handlers.getPayPeriod) {
       const id = Number(path.split('/').pop());
       body = { pay_period: handlers.getPayPeriod(id) };
+    } else if (/^\/admin\/pay_periods\/(\d+)\/loan_schedule$/.test(path) && method === 'GET' && handlers.getPayPeriodLoanSchedule) {
+      const id = Number(path.split('/')[3]);
+      body = { loan_schedule: handlers.getPayPeriodLoanSchedule(id) };
     } else if (/^\/admin\/pay_periods\/(\d+)\/payroll_field_inputs$/.test(path) && method === 'GET' && handlers.getFieldInputs) {
       const id = Number(path.split('/')[3]);
       body = { payroll_field_inputs: handlers.getFieldInputs(id) };
-    } else if (/^\/admin\/pay_periods\/(\d+)\/loan_schedule_decisions$/.test(path) && method === 'POST' && handlers.onCreateDecision) {
+    } else if (/^\/admin\/pay_periods\/(\d+)\/loan_schedule\/decisions$/.test(path) && method === 'POST' && handlers.onCreateDecision) {
       const id = Number(path.split('/')[3]);
       body = handlers.onCreateDecision(id, request.postDataJSON());
     } else if (path.endsWith('/checks')) {
@@ -117,23 +126,31 @@ test('demo script: set up scheduled loan, inspect carried detail, and waive with
       schedule_active: true,
       status: 'active',
       deduction_schedule: 'second_payday_of_month',
-      carried_amount: 200,
-      carried_from: [
-        { pay_date: '2027-02-28', amount: 100 },
-        { pay_date: '2027-03-31', amount: 100 },
-      ],
-      next_scheduled_payday: '2027-04-30',
-      schedule_history: [
-        { month: '2027-01-01', scheduled: 100, taken: 100, short: 0, waived: 0 },
-        { month: '2027-02-01', scheduled: 100, taken: 0, short: 100, waived: 0 },
-        { month: '2027-03-01', scheduled: 100, taken: 0, short: 100, waived: 0 },
-      ],
+      carried_amount: '200.00',
       notes: 'Synthetic demo installment loan.',
       created_at: '2027-01-01T00:00:00Z',
       updated_at: '2027-03-31T00:00:00Z',
       transactions: [],
     },
   ];
+  let alphaSchedule: Record<string, unknown> = {
+    deduction_schedule: 'second_payday_of_month',
+    switch_on: true,
+    can_manage: true,
+    carried_amount: '200.00',
+    carried_from: [
+      { pay_date: '2027-02-28', amount: '100.00' },
+      { pay_date: '2027-03-31', amount: '100.00' },
+    ],
+    next_scheduled_payday: '2027-04-30',
+    warnings: [],
+    months: [
+      { month: '2027-01-01', slot_pay_date: '2027-01-31', pay_period_id: 2, scheduled: '100.00', paid: '100.00', waived: '0.00', open: '0.00' },
+      { month: '2027-02-01', slot_pay_date: '2027-02-28', pay_period_id: 4, scheduled: '100.00', paid: '0.00', waived: '0.00', open: '100.00' },
+      { month: '2027-03-01', slot_pay_date: '2027-03-31', pay_period_id: 6, scheduled: '100.00', paid: '0.00', waived: '0.00', open: '100.00' },
+    ],
+    entries: [],
+  };
   const createdPayloads: Array<Record<string, unknown>> = [];
 
   await installBaseRoutes(page, {
@@ -159,7 +176,7 @@ test('demo script: set up scheduled loan, inspect carried detail, and waive with
         schedule_active: true,
         status: 'active',
         deduction_schedule: loanInput.deduction_schedule,
-        carried_amount: 0,
+        carried_amount: '0.00',
         created_at: '2027-01-01T00:00:00Z',
         updated_at: '2027-01-01T00:00:00Z',
       };
@@ -168,19 +185,39 @@ test('demo script: set up scheduled loan, inspect carried detail, and waive with
     },
     getLoanDetail: (id) => ({
       loan: loans.find((loan) => loan.id === id),
-      loan_schedules_enabled: true,
-      can_manage_loan_schedule_exceptions: true,
+    }),
+    getLoanSchedule: (id) => ({
+      loan_schedule: id === 201 ? alphaSchedule : {
+        deduction_schedule: 'second_payday_of_month',
+        switch_on: true,
+        can_manage: true,
+        carried_amount: '0.00',
+        carried_from: [],
+        next_scheduled_payday: '2027-01-31',
+        warnings: [],
+        months: [],
+        entries: [],
+      },
     }),
     onWaiveCarry: (id, body) => {
       const target = loans.find((loan) => loan.id === id)!;
-      target.carried_amount = Number(target.carried_amount) - Number(body.amount);
-      target.carried_from = [{ pay_date: '2027-03-31', amount: 100 }];
-      target.schedule_history = [
-        { month: '2027-01-01', scheduled: 100, taken: 100, short: 0, waived: 0 },
-        { month: '2027-02-01', scheduled: 100, taken: 0, short: 100, waived: 100 },
-        { month: '2027-03-01', scheduled: 100, taken: 0, short: 100, waived: 0 },
-      ];
-      return { loan: target };
+      const nextCarried = (Number(target.carried_amount) - Number(body.amount)).toFixed(2);
+      target.carried_amount = nextCarried;
+      alphaSchedule = {
+        ...alphaSchedule,
+        carried_amount: nextCarried,
+        carried_from: [{ pay_date: '2027-03-31', amount: '100.00' }],
+        months: [
+          { month: '2027-01-01', slot_pay_date: '2027-01-31', pay_period_id: 2, scheduled: '100.00', paid: '100.00', waived: '0.00', open: '0.00' },
+          { month: '2027-02-01', slot_pay_date: '2027-02-28', pay_period_id: 4, scheduled: '100.00', paid: '0.00', waived: '100.00', open: '0.00' },
+          { month: '2027-03-01', slot_pay_date: '2027-03-31', pay_period_id: 6, scheduled: '100.00', paid: '0.00', waived: '0.00', open: '100.00' },
+        ],
+      };
+      return {
+        waiver: { id: 301, amount: String(body.amount), reason: String(body.reason) },
+        loan: target,
+        loan_schedule: alphaSchedule,
+      };
     },
   });
 
@@ -226,10 +263,166 @@ test('demo script: first payday, off-cycle collect override, missed-month card, 
   const createdPeriods: Array<Record<string, unknown>> = [];
   const decisionsRecorded: Array<Record<string, unknown>> = [];
 
+  const buildLoanSchedule = (id: number) => {
+    if (id === 10) {
+      return {
+        enabled: true,
+        pay_period_id: 10,
+        month: '2027-01-01',
+        payday_run: true,
+        editable: true,
+        can_manage: true,
+        slot: {
+          status: 'not_scheduled',
+          basis: 'schedule',
+          decision_id: null,
+          blocked_reason: null,
+          calendar_status: 'not_scheduled',
+          payday_position: 1,
+          reason: null,
+          detail: {},
+          rows: [],
+        },
+        cards: [],
+        collect: { available: false, active_decision_id: null, applied: false, carried: [] },
+        correction_notice: null,
+        decisions: [],
+        lines: [],
+      };
+    }
+    if (id === 11) {
+      return {
+        enabled: true,
+        pay_period_id: 11,
+        month: '2027-03-01',
+        payday_run: false,
+        editable: true,
+        can_manage: true,
+        slot: {
+          status: bonusCollected ? 'collect_only' : 'not_scheduled',
+          basis: bonusCollected ? 'run_override' : 'schedule',
+          decision_id: bonusCollected ? 501 : null,
+          blocked_reason: null,
+          calendar_status: null,
+          payday_position: null,
+          reason: null,
+          detail: {},
+          rows: [],
+        },
+        cards: [],
+        collect: {
+          available: true,
+          active_decision_id: bonusCollected ? 501 : null,
+          applied: bonusCollected,
+          carried: [
+            { employee_loan_id: 201, employee_name: 'Employee Alpha', loan_name: 'Truck loan', amount: '100.00' },
+            { employee_loan_id: 202, employee_name: 'Employee Beta', loan_name: 'Uniform deduction', amount: '30.00' },
+          ],
+        },
+        correction_notice: null,
+        decisions: bonusCollected
+          ? [{
+              id: 501,
+              decision: 'collect_carried_on_run',
+              covers: [],
+              reason: 'Collect carried balances on March bonus run',
+              decided_by: 'Demo Admin',
+              created_at: '2027-03-05T09:00:00Z',
+              revoked_at: null,
+              revoked_by: null,
+              revoke_reason: null,
+              applied: true,
+            }]
+          : [],
+        lines: [],
+      };
+    }
+    return {
+      enabled: true,
+      pay_period_id: 12,
+      month: '2027-12-01',
+      payday_run: true,
+      editable: true,
+      can_manage: true,
+      slot: {
+        status: yearEndDraftCreated ? 'not_scheduled' : 'needs_review',
+        basis: 'schedule',
+        decision_id: null,
+        blocked_reason: null,
+        calendar_status: yearEndDraftCreated ? 'not_scheduled' : 'needs_review',
+        payday_position: yearEndDraftCreated ? 1 : null,
+        reason: yearEndDraftCreated ? null : 'possible_paydays_disagree',
+        detail: {},
+        rows: [],
+      },
+      cards: [
+        ...(yearEndDraftCreated
+          ? []
+          : [{
+              type: 'needs_review',
+              blocking: true,
+              answered_by_decision_id: null,
+              reason: 'possible_paydays_disagree',
+              rows: [],
+              question: "Is this payroll December's scheduled loan payday (the second payday of December, or the only one)?",
+              message: "December's scheduled loan payday needs review on this payroll. Answer it on the run board.",
+              actions: ['create_draft_payroll', 'scheduled_payday', 'not_scheduled_payday'],
+              uncreated_period_ends: ['2027-12-31'],
+              create_first: 'Create the payroll for the period ending Dec 31 with its pay date, and this question goes away.',
+              year_end: {
+                period_start: '2027-12-16',
+                period_end: '2027-12-31',
+                scheduled_on: '2027-12-31',
+                proposed_on: '2028-01-03',
+                closure: "New Year's Day",
+                question: 'Dec 31, 2027 is a bank holiday. Will the Dec 16–31 payroll be paid on Fri Dec 31, 2027 (2027 W-2) or Mon Jan 3, 2028 (2028 W-2)?',
+              },
+            }]),
+        ...(missedMonthTaken
+          ? []
+          : [{
+              type: 'missed_month',
+              blocking: true,
+              month: '2027-11-01',
+              slot_pay_date: '2027-11-15',
+              message: "November's scheduled payday was Nov 15, and November's loan installment wasn't taken for this employee: Employee Alpha (Truck loan $100.00).",
+              action_label: "Take November's installment on this payroll",
+              loans: [{
+                employee_id: 101,
+                employee_name: 'Employee Alpha',
+                employee_loan_id: 201,
+                loan_name: 'Truck loan',
+                amount: '100.00',
+                covered: false,
+                decision_id: null,
+              }],
+              covers: [{ employee_loan_id: 201, month: '2027-11-01' }],
+              actions: ['take_missed_month'],
+            }]),
+      ],
+      collect: { available: false, active_decision_id: null, applied: false, carried: [] },
+      correction_notice: null,
+      decisions: missedMonthTaken
+        ? [{
+            id: 502,
+            decision: 'take_missed_month',
+            covers: [{ employee_loan_id: 201, month: '2027-11-01' }],
+            reason: 'Take missed November installment on Dec 15 run',
+            decided_by: 'Demo Admin',
+            created_at: '2027-12-15T09:00:00Z',
+            revoked_at: null,
+            revoked_by: null,
+            revoke_reason: null,
+            applied: true,
+          }]
+        : [],
+      lines: [],
+    };
+  };
+
   await installBaseRoutes(page, {
     getPayPeriod: (id) => {
       if (id === 10) {
-        // Step 1: Jan 15, 2027 first payday
         return {
           id: 10,
           company_id: companyId,
@@ -241,11 +434,9 @@ test('demo script: first payday, off-cycle collect override, missed-month card, 
           includes_base_salary: true,
           includes_recurring_items: true,
           payroll_items: [],
-          loan_schedule: { enabled: true, slot_status: 'not_scheduled', slot_month: '2027-01-01', can_manage_exceptions: true },
         };
       }
       if (id === 11) {
-        // Step 6: Mar 5, 2027 bonus run with off-cycle collect override
         return {
           id: 11,
           company_id: companyId,
@@ -257,35 +448,15 @@ test('demo script: first payday, off-cycle collect override, missed-month card, 
           includes_base_salary: false,
           includes_recurring_items: false,
           payroll_items: [],
-          loan_schedule: {
-            enabled: true,
-            slot_status: bonusCollected ? 'collect_only' : 'not_scheduled',
-            slot_month: '2027-03-01',
-            can_collect_carried: true,
-            carried_loan_count: 2,
-            carried_total: 130,
-            can_manage_exceptions: true,
-            decisions: bonusCollected
-              ? [{
-                  id: 501,
-                  decision: 'collect_carried_on_run',
-                  covers: [],
-                  reason: 'Collect carried balances on March bonus run',
-                  decided_by_name: 'Demo Admin',
-                  created_at: '2027-03-05T09:00:00Z',
-                }]
-              : [],
-          },
         };
       }
-      // Run 12: Dec 15, 2027 with Dec 31 bank holiday card + missed November installment for Employee Alpha only
       return {
         id: 12,
         company_id: companyId,
         start_date: '2027-12-01',
         end_date: '2027-12-15',
         pay_date: '2027-12-15',
-        status: 'calculated',
+        status: missedMonthTaken ? 'draft' : 'calculated',
         run_purpose: 'regular',
         includes_base_salary: true,
         includes_recurring_items: true,
@@ -304,41 +475,9 @@ test('demo script: first payday, off-cycle collect override, missed-month card, 
           withholding_tax: 200,
           effective_payment_delivery_method: 'direct_deposit',
         }],
-        loan_schedule: {
-          enabled: true,
-          slot_status: yearEndDraftCreated ? 'not_scheduled' : 'needs_review',
-          slot_month: '2027-12-01',
-          can_manage_exceptions: true,
-          year_end_draft_prompt: yearEndDraftCreated
-            ? null
-            : {
-                period_start: '2027-12-16',
-                period_end: '2027-12-31',
-                scheduled_on: '2027-12-31',
-                proposed_on: '2028-01-03',
-                day_reason: 'bank_holiday',
-              },
-          blockers: missedMonthTaken
-            ? []
-            : [{
-                reason: 'missed_month',
-                message: 'Missed November installment',
-                missed_months: [{
-                  month: '2027-11-01',
-                  slot_pay_date: '2027-11-15',
-                  moved_to_month: '2027-12-01',
-                  loans: [{
-                    employee_id: 101,
-                    employee_name: 'Employee Alpha',
-                    employee_loan_id: 201,
-                    loan_name: 'Truck loan',
-                    amount: 100,
-                  }],
-                }],
-              }],
-        },
       };
     },
+    getPayPeriodLoanSchedule: buildLoanSchedule,
     getFieldInputs: (id) => {
       if (id === 10) {
         return {
@@ -347,14 +486,13 @@ test('demo script: first payday, off-cycle collect override, missed-month card, 
           named_loan_options: [
             {
               employee_id: 101, loan_id: 201, name: 'Truck loan', tracking_mode: 'balance_tracked',
-              current_balance: 1000, scheduled_amount: 0, current_amount: 0, eligible: true, mode: 'default',
-              deduction_schedule: 'second_payday_of_month', slot_status: 'not_scheduled', target: 0,
-              next_scheduled_payday: '2027-01-31',
+              current_balance: 1000, scheduled_amount: 0, line_scheduled_amount: 0, current_amount: 0, eligible: true, mode: 'default',
+              deduction_schedule: 'second_payday_of_month', slot_status: 'not_scheduled', blocked_reason: null, target: 0,
+              carried_amount: 0, carried_from: [], missed: [], missed_amount: 0, next_scheduled_payday: '2027-01-31',
             },
             {
               employee_id: 103, loan_id: 203, name: 'Control loan', tracking_mode: 'balance_tracked',
               current_balance: 500, scheduled_amount: 25, current_amount: 25, eligible: true, mode: 'default',
-              deduction_schedule: 'every_payday',
             },
           ],
         };
@@ -366,10 +504,13 @@ test('demo script: first payday, off-cycle collect override, missed-month card, 
           named_loan_options: [
             {
               employee_id: 102, loan_id: 202, name: 'Uniform deduction', tracking_mode: 'recurring_no_balance',
-              current_balance: null, scheduled_amount: 0, current_amount: bonusCollected ? 30 : 0, eligible: true, mode: 'default',
+              current_balance: null, scheduled_amount: bonusCollected ? 30 : 0, line_scheduled_amount: 0,
+              current_amount: bonusCollected ? 30 : 0, eligible: true, mode: 'default',
               deduction_schedule: 'second_payday_of_month',
               slot_status: bonusCollected ? 'collect_only' : 'not_scheduled',
-              carried_amount: 30, carried_from: [{ pay_date: '2027-02-28', amount: 30 }],
+              blocked_reason: null,
+              carried_amount: 30, carried_from: [{ pay_date: '2027-02-28', amount: '30.00' }],
+              missed: [], missed_amount: 0,
               target: bonusCollected ? 30 : 0, next_scheduled_payday: '2027-03-31',
             },
           ],
@@ -381,12 +522,15 @@ test('demo script: first payday, off-cycle collect override, missed-month card, 
         named_loan_options: [
           {
             employee_id: 101, loan_id: 201, name: 'Truck loan', tracking_mode: 'balance_tracked',
-            current_balance: 900, scheduled_amount: 0, current_amount: missedMonthTaken ? 100 : 0, eligible: true, mode: 'default',
+            current_balance: 900, scheduled_amount: missedMonthTaken ? 100 : 0, line_scheduled_amount: 0,
+            current_amount: missedMonthTaken ? 100 : 0, eligible: true, mode: 'default',
             deduction_schedule: 'second_payday_of_month',
             slot_status: 'not_scheduled',
+            blocked_reason: null,
+            carried_amount: 0, carried_from: [],
             missed_amount: missedMonthTaken ? 100 : 0,
             missed: missedMonthTaken
-              ? [{ month: '2027-11-01', slot_pay_date: '2027-11-15', amount: 100, covered: true, decision_id: 502 }]
+              ? [{ month: '2027-11-01', slot_pay_date: '2027-11-15', amount: '100.00', covered: true, decision_id: 502 }]
               : [],
             target: missedMonthTaken ? 100 : 0,
             next_scheduled_payday: '2027-12-31',
@@ -398,7 +542,21 @@ test('demo script: first payday, off-cycle collect override, missed-month card, 
       decisionsRecorded.push({ id, ...body });
       if (id === 11 && body.decision === 'collect_carried_on_run') bonusCollected = true;
       if (id === 12 && body.decision === 'take_missed_month') missedMonthTaken = true;
-      return { decision: { id: 502, ...body } };
+      return {
+        decision: {
+          id: id === 11 ? 501 : 502,
+          pay_period_id: id,
+          decision: body.decision,
+          covers: body.covers ?? [],
+          reason: body.reason,
+          decided_by: 'Demo Admin',
+          created_at: '2027-12-15T09:00:00Z',
+          revoked_at: null,
+          revoked_by: null,
+          revoke_reason: null,
+        },
+        loan_schedule: buildLoanSchedule(id),
+      };
     },
     onCreatePayPeriod: (body) => {
       createdPeriods.push(body);
@@ -438,6 +596,10 @@ test('demo script: first payday, off-cycle collect override, missed-month card, 
   await page.getByRole('button', { name: "Take November's installment on this payroll" }).first().click();
 
   await expect.poll(() => decisionsRecorded.some((d) => d.decision === 'take_missed_month')).toBe(true);
-  await page.locator('#payroll-hours > summary').click();
+  await expect(page.getByText('Draft', { exact: true }).first()).toBeVisible();
+  const hoursDetails = page.locator('#payroll-hours');
+  if (!(await hoursDetails.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await page.locator('#payroll-hours > summary').click();
+  }
   await expect(linkedLoans.getByText(/November \$100\.00 \(not taken Nov 15\) = up to \$100\.00/)).toBeVisible();
 });

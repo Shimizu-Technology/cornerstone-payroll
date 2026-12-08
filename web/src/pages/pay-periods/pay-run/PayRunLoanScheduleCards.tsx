@@ -7,19 +7,17 @@ import { payPeriodsApi } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
 import {
   formatLoanFullDate,
-  formatLoanMonthDay,
   formatLoanMonthName,
   formatLoanPeriodRange,
   formatLoanWeekdayDate,
-  formatYearEndDayReason,
   validateScheduleReason,
   yearFromIsoDate,
 } from '@/lib/loan-schedules';
 import type {
-  LoanScheduleBlocker,
   LoanScheduleDecisionRecord,
   LoanScheduleDecisionType,
-  LoanScheduleMissedMonthGroup,
+  LoanScheduleRunBoard,
+  LoanScheduleRunCard,
   PayPeriod,
 } from '@/types';
 
@@ -32,9 +30,10 @@ const DECISION_LABELS: Record<LoanScheduleDecisionType, string> = {
 
 interface PayRunLoanScheduleCardsProps {
   payPeriod: PayPeriod;
+  loanSchedule: LoanScheduleRunBoard | null;
   companyId?: number;
   disabled?: boolean;
-  onChanged?: () => void | Promise<unknown>;
+  onChanged?: (updatedBoard?: LoanScheduleRunBoard) => void | Promise<unknown>;
 }
 
 interface PendingDecisionDraft {
@@ -47,38 +46,43 @@ interface PendingDecisionDraft {
 
 export function PayRunLoanScheduleCards({
   payPeriod,
+  loanSchedule,
   companyId,
   disabled = false,
   onChanged,
 }: PayRunLoanScheduleCardsProps) {
-  const schedule = payPeriod.loan_schedule;
   const effectiveCompanyId = companyId ?? payPeriod.company_id;
+  const yearEndCard = (loanSchedule?.cards ?? []).find(
+    (card): card is Extract<LoanScheduleRunCard, { type: 'needs_review' }> =>
+      card.type === 'needs_review' && card.blocking && Boolean(card.year_end),
+  );
+  const yearEndInfo = yearEndCard?.year_end;
+
   const [pendingDecision, setPendingDecision] = useState<PendingDecisionDraft | null>(null);
   const [decisionReason, setDecisionReason] = useState('');
   const [revokingDecisionId, setRevokingDecisionId] = useState<number | null>(null);
   const [revokeReason, setRevokeReason] = useState('');
-  const [yearEndPayDate, setYearEndPayDate] = useState<string>(
-    schedule?.year_end_draft_prompt?.scheduled_on ?? ''
-  );
+  const [yearEndPayDate, setYearEndPayDate] = useState<string>(yearEndInfo?.scheduled_on ?? '');
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError, actionErrorAttempt] = useFeedbackState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
-  if (!schedule?.enabled) return null;
+  if (!loanSchedule) return null;
 
-  const isEditable = (payPeriod.status === 'draft' || payPeriod.status === 'calculated')
+  const blockingCards = (loanSchedule.cards ?? []).filter((card) => card.blocking);
+  if (!loanSchedule.enabled && blockingCards.length === 0) return null;
+
+  const isEditable = loanSchedule.editable
     && payPeriod.correction_status !== 'voided'
     && !disabled;
-  const canManage = Boolean(schedule.can_manage_exceptions) && isEditable;
-  const activeDecisions = (schedule.decisions ?? []).filter((entry) => !entry.revoked_at);
-  const hasActiveCollect = activeDecisions.some((entry) => entry.decision === 'collect_carried_on_run');
-  const blockers = schedule.blockers ?? [];
-  const showNeedsReview = schedule.slot_status === 'needs_review';
-  const yearEndPrompt = schedule.year_end_draft_prompt;
-  const monthName = formatLoanMonthName(schedule.slot_month || payPeriod.pay_date);
+  const canManage = Boolean(loanSchedule.can_manage) && isEditable;
+  const activeDecisions = (loanSchedule.decisions ?? []).filter((entry) => !entry.revoked_at);
+  const collect = loanSchedule.collect;
+  const showCollectPrompt = loanSchedule.enabled && Boolean(collect?.available) && !collect?.active_decision_id;
+  const monthName = formatLoanMonthName(loanSchedule.month || payPeriod.pay_date);
 
-  const selectedYearEndDate = yearEndPrompt
-    ? (yearEndPayDate === yearEndPrompt.proposed_on ? yearEndPrompt.proposed_on : yearEndPrompt.scheduled_on)
+  const selectedYearEndDate = yearEndInfo
+    ? (yearEndPayDate === yearEndInfo.proposed_on ? yearEndInfo.proposed_on : yearEndInfo.scheduled_on)
     : '';
 
   const openDecisionPrompt = (draft: PendingDecisionDraft) => {
@@ -101,7 +105,7 @@ export function PayRunLoanScheduleCards({
 
     setSubmitting(true);
     try {
-      await payPeriodsApi.createLoanScheduleDecision(
+      const res = await payPeriodsApi.createLoanScheduleDecision(
         payPeriod.id,
         {
           decision: pendingDecision.decision,
@@ -113,7 +117,7 @@ export function PayRunLoanScheduleCards({
       setPendingDecision(null);
       setDecisionReason('');
       setActionSuccess('Saved loan schedule decision. Recalculate this payroll to apply it.');
-      await onChanged?.();
+      await onChanged?.(res.loan_schedule);
     } catch (error) {
       setActionError(error instanceof Error ? error.message : 'Could not save loan schedule decision.');
     } finally {
@@ -132,11 +136,16 @@ export function PayRunLoanScheduleCards({
 
     setSubmitting(true);
     try {
-      await payPeriodsApi.revokeLoanScheduleDecision(payPeriod.id, decision.id, revokeReason.trim(), effectiveCompanyId);
+      const res = await payPeriodsApi.revokeLoanScheduleDecision(
+        payPeriod.id,
+        decision.id,
+        revokeReason.trim(),
+        effectiveCompanyId,
+      );
       setRevokingDecisionId(null);
       setRevokeReason('');
       setActionSuccess('Revoked loan schedule decision. Recalculate this payroll to update amounts.');
-      await onChanged?.();
+      await onChanged?.(res.loan_schedule);
     } catch (error) {
       setActionError(error instanceof Error ? error.message : 'Could not revoke loan schedule decision.');
     } finally {
@@ -145,21 +154,21 @@ export function PayRunLoanScheduleCards({
   };
 
   const handleCreateYearEndDraft = async () => {
-    if (!yearEndPrompt || !selectedYearEndDate) return;
+    if (!yearEndInfo || !selectedYearEndDate) return;
     setActionError(null);
     setActionSuccess(null);
     setSubmitting(true);
     try {
       await payPeriodsApi.create(
         {
-          start_date: yearEndPrompt.period_start,
-          end_date: yearEndPrompt.period_end,
+          start_date: yearEndInfo.period_start,
+          end_date: yearEndInfo.period_end,
           pay_date: selectedYearEndDate,
           run_purpose: 'regular',
         },
         true,
       );
-      const rangeText = formatLoanPeriodRange(yearEndPrompt.period_start, yearEndPrompt.period_end);
+      const rangeText = formatLoanPeriodRange(yearEndInfo.period_start, yearEndInfo.period_end);
       setActionSuccess(`Created the ${rangeText} draft payroll paid on ${formatLoanFullDate(selectedYearEndDate)}.`);
       await onChanged?.();
     } catch (error) {
@@ -200,204 +209,65 @@ export function PayRunLoanScheduleCards({
     );
   };
 
-  const renderMissedMonthGroup = (group: LoanScheduleMissedMonthGroup, blockerIndex: number) => {
-    const missedMonthName = formatLoanMonthName(group.month);
-    const movedMonthName = group.moved_to_month ? formatLoanMonthName(group.moved_to_month) : 'the next month';
-    const formKey = `missed_month:${blockerIndex}:${group.month}`;
-    const covers = group.loans.map((item) => ({
-      employee_loan_id: item.employee_loan_id,
-      month: group.month,
-    }));
+  const renderCard = (card: LoanScheduleRunCard, index: number) => {
+    if (!card.blocking) return null;
 
-    return (
-      <div key={group.month} className="space-y-2 rounded-xl border border-danger-200 bg-white/80 p-3">
-        <p className="text-sm leading-6 text-danger-950">
-          {missedMonthName}&apos;s scheduled payday was {formatLoanMonthDay(group.slot_pay_date)}, which was committed before
-          the next payroll moved to {movedMonthName}, so {missedMonthName}&apos;s loan installment wasn&apos;t taken for these
-          employees:
-        </p>
-        <ul className="list-disc space-y-1 pl-5 text-sm text-danger-900">
-          {group.loans.map((item) => (
-            <li key={`${item.employee_loan_id}-${group.month}`}>
-              <span className="font-medium">{item.employee_name}</span> ({item.loan_name}{' '}
-              {formatCurrency(item.amount)})
-            </li>
-          ))}
-        </ul>
-        <p className="text-xs text-danger-800">
-          This action applies only to the listed loans above. You can still lower or skip any amount on the worksheet.
-        </p>
-        {canManage && pendingDecision?.key !== formKey && (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="border-danger-300 bg-white text-danger-900 hover:bg-danger-100"
-            disabled={submitting}
-            onClick={() => openDecisionPrompt({
-              key: formKey,
-              decision: 'take_missed_month',
-              title: `Take ${missedMonthName}'s installment on this payroll`,
-              submitLabel: `Take ${missedMonthName}'s installment on this payroll`,
-              covers,
-            })}
-          >
-            Take {missedMonthName}&apos;s installment on this payroll
-          </Button>
-        )}
-        {renderDecisionForm(formKey)}
-      </div>
-    );
-  };
+    if (card.type === 'needs_review') {
+      const yearEnd = card.year_end;
+      const canAnswer = canManage
+        && card.actions.includes('scheduled_payday')
+        && card.actions.includes('not_scheduled_payday');
 
-  const renderBlockerCard = (blocker: LoanScheduleBlocker, index: number) => {
-    const key = `${blocker.reason}:${index}`;
-    const notScheduledKey = `already_recorded:${index}`;
-
-    if (blocker.reason === 'missed_month' && blocker.missed_months?.length) {
       return (
-        <Alert key={key} tone="error">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-danger-700" aria-hidden="true" />
-            <div className="min-w-0 flex-1 space-y-3">
-              <p className="font-semibold text-danger-950">Missed scheduled loan installment</p>
-              {blocker.missed_months.map((group) => renderMissedMonthGroup(group, index))}
-            </div>
-          </div>
-        </Alert>
-      );
-    }
-
-    const heading = blocker.reason === 'already_recorded'
-      ? 'Scheduled loan installment already recorded for this month'
-      : blocker.reason === 'later_month_recorded'
-        ? 'Later month already recorded'
-        : blocker.reason === 'duplicate_period'
-          ? 'Duplicate regular payroll for this period'
-          : 'Scheduled loan deductions blocked';
-
-    return (
-      <Alert key={key} tone="error">
-        <div className="flex items-start gap-3">
-          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-danger-700" aria-hidden="true" />
-          <div className="min-w-0 flex-1 space-y-2">
-            <p className="font-semibold text-danger-950">{heading}</p>
-            <p className="text-sm leading-6 text-danger-900">{blocker.message}</p>
-            {blocker.reason === 'already_recorded' && blocker.can_override_not_scheduled !== false && canManage && pendingDecision?.key !== notScheduledKey && (
-              <div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="border-danger-300 bg-white text-danger-900 hover:bg-danger-100"
-                  disabled={submitting}
-                  onClick={() => openDecisionPrompt({
-                    key: notScheduledKey,
-                    decision: 'not_scheduled_payday',
-                    title: 'Confirm this payroll takes no scheduled loan installment',
-                    submitLabel: 'Confirm no scheduled installment',
-                  })}
-                >
-                  This payroll takes no scheduled installment
-                </Button>
-              </div>
-            )}
-            {renderDecisionForm(notScheduledKey)}
-          </div>
-        </div>
-      </Alert>
-    );
-  };
-
-  const hasVisibleContent = Boolean(
-    schedule.correction_source_took_scheduled_loans
-    || showNeedsReview
-    || blockers.length > 0
-    || (schedule.can_collect_carried && !hasActiveCollect)
-    || activeDecisions.length > 0
-  );
-
-  if (!hasVisibleContent) return null;
-
-  return (
-    <section aria-label="Scheduled loan deductions" className="space-y-3">
-      {actionError && <ActionFeedback retryKey={actionErrorAttempt} tone="error" message={actionError} />}
-      {actionSuccess && (
-        <Alert tone="success">
-          <div className="flex items-center gap-2 text-sm text-success-900">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-success-700" aria-hidden="true" />
-            <span>{actionSuccess}</span>
-          </div>
-        </Alert>
-      )}
-
-      {schedule.correction_source_took_scheduled_loans && (
-        <Alert tone="warning">
-          <div className="flex items-start gap-3">
-            <Info className="mt-0.5 h-5 w-5 shrink-0 text-warning-800" aria-hidden="true" />
-            <p className="text-sm leading-6 text-warning-950">
-              The payroll this corrects took scheduled loan deductions. They will carry to{' '}
-              {schedule.next_scheduled_payday ? formatLoanMonthDay(schedule.next_scheduled_payday) : 'the next scheduled payday'}{' '}
-              unless you collect them on this run.
-            </p>
-          </div>
-        </Alert>
-      )}
-
-      {showNeedsReview && (
-        <Alert tone="warning">
+        <Alert key={`needs_review:${index}`} tone="warning">
           <div className="flex items-start gap-3">
             <CalendarClock className="mt-0.5 h-5 w-5 shrink-0 text-warning-800" aria-hidden="true" />
             <div className="min-w-0 flex-1 space-y-3">
-              {yearEndPrompt ? (
+              {yearEnd ? (
                 <>
                   <p className="font-semibold text-warning-950">Confirm year-end pay date before deducting scheduled loans</p>
-                  <p className="text-sm leading-6 text-warning-900">
-                    {formatLoanFullDate(yearEndPrompt.scheduled_on)} {formatYearEndDayReason(yearEndPrompt.day_reason)}. Will the{' '}
-                    {formatLoanPeriodRange(yearEndPrompt.period_start, yearEndPrompt.period_end)} payroll be paid on
-                  </p>
+                  <p className="text-sm leading-6 text-warning-900">{yearEnd.question}</p>
                   <fieldset className="space-y-2" aria-label="Year-end pay date choice">
                     <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-warning-200 bg-white px-3 py-2 text-sm text-neutral-900">
                       <input
                         type="radio"
                         name={`year_end_pay_date_${payPeriod.id}`}
-                        value={yearEndPrompt.scheduled_on}
-                        checked={selectedYearEndDate === yearEndPrompt.scheduled_on}
-                        onChange={() => setYearEndPayDate(yearEndPrompt.scheduled_on)}
+                        value={yearEnd.scheduled_on}
+                        checked={selectedYearEndDate === yearEnd.scheduled_on}
+                        onChange={() => setYearEndPayDate(yearEnd.scheduled_on)}
                         disabled={!isEditable || submitting}
                       />
                       <span>
-                        {formatLoanWeekdayDate(yearEndPrompt.scheduled_on)} ({yearFromIsoDate(yearEndPrompt.scheduled_on)} W-2)
+                        {formatLoanWeekdayDate(yearEnd.scheduled_on)} ({yearFromIsoDate(yearEnd.scheduled_on)} W-2)
                       </span>
                     </label>
                     <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-warning-200 bg-white px-3 py-2 text-sm text-neutral-900">
                       <input
                         type="radio"
                         name={`year_end_pay_date_${payPeriod.id}`}
-                        value={yearEndPrompt.proposed_on}
-                        checked={selectedYearEndDate === yearEndPrompt.proposed_on}
-                        onChange={() => setYearEndPayDate(yearEndPrompt.proposed_on)}
+                        value={yearEnd.proposed_on}
+                        checked={selectedYearEndDate === yearEnd.proposed_on}
+                        onChange={() => setYearEndPayDate(yearEnd.proposed_on)}
                         disabled={!isEditable || submitting}
                       />
                       <span>
-                        {formatLoanWeekdayDate(yearEndPrompt.proposed_on)} ({yearFromIsoDate(yearEndPrompt.proposed_on)} W-2)
+                        {formatLoanWeekdayDate(yearEnd.proposed_on)} ({yearFromIsoDate(yearEnd.proposed_on)} W-2)
                       </span>
                     </label>
                   </fieldset>
-                  {isEditable && (
+                  {isEditable && card.actions.includes('create_draft_payroll') && (
                     <div>
                       <Button type="button" size="sm" disabled={submitting} onClick={() => void handleCreateYearEndDraft()}>
                         {submitting
                           ? 'Creating draft…'
-                          : `Create the ${formatLoanPeriodRange(yearEndPrompt.period_start, yearEndPrompt.period_end)} draft payroll with this pay date`}
+                          : `Create the ${formatLoanPeriodRange(yearEnd.period_start, yearEnd.period_end)} draft payroll with this pay date`}
                       </Button>
                     </div>
                   )}
-                  {canManage && (
+                  {canAnswer && (
                     <div className="border-t border-warning-200 pt-2">
                       <p className="text-xs text-warning-900">
-                        Not ready to create it? Answer the loan question instead: is this payroll {monthName}&apos;s scheduled
-                        loan payday?
+                        Not ready to create it? Answer the loan question instead: {card.question}
                       </p>
                       <div className="mt-2 flex flex-wrap gap-2">
                         <Button
@@ -437,18 +307,15 @@ export function PayRunLoanScheduleCards({
               ) : (
                 <>
                   <p className="font-semibold text-warning-950">Confirm whether scheduled loans should deduct on this payroll</p>
-                  {schedule.needs_review_reason && (
-                    <p className="text-sm leading-6 text-warning-900">{schedule.needs_review_reason}</p>
+                  {card.message && (
+                    <p className="text-sm leading-6 text-warning-900">{card.message}</p>
                   )}
-                  {schedule.uncreated_period_end && (
-                    <p className="text-sm leading-6 text-warning-900">
-                      Create the payroll for the period ending {formatLoanMonthDay(schedule.uncreated_period_end)} with its pay
-                      date, and this question goes away.
-                    </p>
+                  {card.create_first && (
+                    <p className="text-sm leading-6 text-warning-900">{card.create_first}</p>
                   )}
-                  {schedule.month_paydays && schedule.month_paydays.length > 0 && (
+                  {card.rows.length > 0 && (
                     <ul className="space-y-1 rounded-xl border border-warning-200 bg-white/80 p-2.5 text-xs text-neutral-800">
-                      {schedule.month_paydays.map((row, idx) => (
+                      {card.rows.map((row, idx) => (
                         <li key={`${row.period_end}-${row.pay_period_id ?? idx}`} className="flex flex-wrap justify-between gap-2">
                           <span>Period ending {formatLoanFullDate(row.period_end)}</span>
                           <span className="font-medium">
@@ -458,10 +325,8 @@ export function PayRunLoanScheduleCards({
                       ))}
                     </ul>
                   )}
-                  <p className="text-sm font-medium text-warning-950">
-                    Is this payroll {monthName}&apos;s scheduled loan payday (the second payday of {monthName}, or the only one)?
-                  </p>
-                  {canManage ? (
+                  <p className="text-sm font-medium text-warning-950">{card.question}</p>
+                  {canAnswer ? (
                     <>
                       <div className="flex flex-wrap gap-2">
                         <Button
@@ -506,19 +371,147 @@ export function PayRunLoanScheduleCards({
             </div>
           </div>
         </Alert>
+      );
+    }
+
+    if (card.type === 'missed_month') {
+      const formKey = `missed_month:${index}:${card.month}`;
+      const canTakeMissed = canManage && card.actions.includes('take_missed_month') && card.covers.length > 0;
+
+      return (
+        <Alert key={formKey} tone="error">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-danger-700" aria-hidden="true" />
+            <div className="min-w-0 flex-1 space-y-3">
+              <p className="font-semibold text-danger-950">Missed scheduled loan installment</p>
+              <div className="space-y-2 rounded-xl border border-danger-200 bg-white/80 p-3">
+                <p className="text-sm leading-6 text-danger-950">{card.message}</p>
+                <ul className="list-disc space-y-1 pl-5 text-sm text-danger-900">
+                  {card.loans.map((item) => (
+                    <li key={`${item.employee_loan_id}-${card.month}`}>
+                      <span className="font-medium">{item.employee_name}</span> ({item.loan_name}{' '}
+                      {formatCurrency(Number(item.amount))})
+                    </li>
+                  ))}
+                </ul>
+                <p className="text-xs text-danger-800">
+                  This action applies only to the listed loans above. You can still lower or skip any amount on the worksheet.
+                </p>
+                {canTakeMissed && pendingDecision?.key !== formKey && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="border-danger-300 bg-white text-danger-900 hover:bg-danger-100"
+                    disabled={submitting}
+                    onClick={() => openDecisionPrompt({
+                      key: formKey,
+                      decision: 'take_missed_month',
+                      title: card.action_label,
+                      submitLabel: card.action_label,
+                      covers: card.covers,
+                    })}
+                  >
+                    {card.action_label}
+                  </Button>
+                )}
+                {renderDecisionForm(formKey)}
+              </div>
+            </div>
+          </div>
+        </Alert>
+      );
+    }
+
+    const notScheduledKey = `already_recorded:${index}`;
+    const heading = card.type === 'already_recorded'
+      ? 'Scheduled loan installment already recorded for this month'
+      : card.type === 'later_month_recorded'
+        ? 'Later month already recorded'
+        : card.type === 'duplicate_period'
+          ? 'Duplicate regular payroll for this period'
+          : 'Scheduled loan deductions blocked';
+
+    return (
+      <Alert key={`${card.type}:${index}`} tone="error">
+        <div className="flex items-start gap-3">
+          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-danger-700" aria-hidden="true" />
+          <div className="min-w-0 flex-1 space-y-2">
+            <p className="font-semibold text-danger-950">{heading}</p>
+            <p className="text-sm leading-6 text-danger-900">{card.message}</p>
+            {card.type === 'already_recorded'
+              && card.actions.includes('not_scheduled_payday')
+              && canManage
+              && pendingDecision?.key !== notScheduledKey && (
+                <div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="border-danger-300 bg-white text-danger-900 hover:bg-danger-100"
+                    disabled={submitting}
+                    onClick={() => openDecisionPrompt({
+                      key: notScheduledKey,
+                      decision: 'not_scheduled_payday',
+                      title: 'Confirm this payroll takes no scheduled loan installment',
+                      submitLabel: 'Confirm no scheduled installment',
+                    })}
+                  >
+                    This payroll takes no scheduled installment
+                  </Button>
+                </div>
+            )}
+            {renderDecisionForm(notScheduledKey)}
+          </div>
+        </div>
+      </Alert>
+    );
+  };
+
+  const hasVisibleContent = Boolean(
+    loanSchedule.correction_notice
+    || blockingCards.length > 0
+    || showCollectPrompt
+    || activeDecisions.length > 0
+  );
+
+  if (!hasVisibleContent) return null;
+
+  const carriedLoans = collect?.carried ?? [];
+  const carriedTotal = carriedLoans.reduce((sum, entry) => sum + Number(entry.amount), 0);
+
+  return (
+    <section aria-label="Scheduled loan deductions" className="space-y-3">
+      {actionError && <ActionFeedback retryKey={actionErrorAttempt} tone="error" message={actionError} />}
+      {actionSuccess && (
+        <Alert tone="success">
+          <div className="flex items-center gap-2 text-sm text-success-900">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-success-700" aria-hidden="true" />
+            <span>{actionSuccess}</span>
+          </div>
+        </Alert>
       )}
 
-      {blockers.map((blocker, index) => renderBlockerCard(blocker, index))}
+      {loanSchedule.correction_notice && (
+        <Alert tone="warning">
+          <div className="flex items-start gap-3">
+            <Info className="mt-0.5 h-5 w-5 shrink-0 text-warning-800" aria-hidden="true" />
+            <p className="text-sm leading-6 text-warning-950">{loanSchedule.correction_notice}</p>
+          </div>
+        </Alert>
+      )}
 
-      {schedule.can_collect_carried && !hasActiveCollect && (
+      {blockingCards.map((card, index) => renderCard(card, index))}
+
+      {showCollectPrompt && (
         <div className="rounded-xl border border-neutral-200 bg-white p-4 text-sm">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <p className="font-semibold text-neutral-950">Carried loan amounts on this run</p>
               <p className="mt-1 text-xs leading-5 text-neutral-600">
                 Off-cycle and correction runs do not take scheduled loan deductions by default.
-                {Number(schedule.carried_total ?? 0) > 0
-                  ? ` ${formatCurrency(Number(schedule.carried_total))} carried across ${schedule.carried_loan_count ?? 1} loan${(schedule.carried_loan_count ?? 1) === 1 ? '' : 's'} can be collected here, and you can still lower or skip any employee on the worksheet.`
+                {carriedTotal > 0
+                  ? ` ${formatCurrency(carriedTotal)} carried across ${carriedLoans.length} loan${carriedLoans.length === 1 ? '' : 's'} can be collected here, and you can still lower or skip any employee on the worksheet.`
                   : ' You can opt in to collect already-carried amounts here, then lower or skip per employee.'}
               </p>
             </div>
@@ -553,11 +546,11 @@ export function PayRunLoanScheduleCards({
                   <p className="font-medium text-neutral-950">{DECISION_LABELS[decision.decision]}</p>
                   <p className="mt-0.5 text-xs text-neutral-600">
                     Reason: {decision.reason}
-                    {decision.decided_by_name ? ` · Recorded by ${decision.decided_by_name}` : ''}
+                    {decision.decided_by ? ` · Recorded by ${decision.decided_by}` : ''}
                   </p>
-                  {decision.ignored && (
+                  {decision.applied === false && (
                     <p role="status" className="mt-1 text-xs text-amber-800">
-                      {decision.ignored_reason || 'This decision no longer applies because the underlying condition cleared.'}
+                      This decision no longer applies because the underlying condition cleared.
                     </p>
                   )}
                 </div>

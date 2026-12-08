@@ -10,7 +10,7 @@ import { Header } from '@/components/layout/Header';
 import { LoanScheduleDetailPanel } from '@/components/loans/LoanScheduleDetailPanel';
 import { employeeLoansApi, employeesApi } from '@/services/api';
 import { formatCurrency, formatDate } from '@/lib/utils';
-import type { EmployeeLoan, Employee, LoanDeductionSchedule, LoanSchedule, LoanTransaction } from '@/types';
+import type { EmployeeLoan, EmployeeLoanScheduleDetail, Employee, LoanDeductionSchedule, LoanSchedule, LoanTransaction } from '@/types';
 
 const guamToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Guam' }).format(new Date());
 
@@ -33,6 +33,7 @@ export default function EmployeeLoans() {
   const [showForm, setShowForm] = useState(false);
   const [expandedLoanId, setExpandedLoanId] = useState<number | null>(null);
   const [expandedLoan, setExpandedLoan] = useState<EmployeeLoan | null>(null);
+  const [expandedLoanSchedule, setExpandedLoanSchedule] = useState<EmployeeLoanScheduleDetail | null>(null);
   const [filterEmployee, setFilterEmployee] = useState<string>('');
   const [filterStatus, setFilterStatus] = useState<string>('active');
   const [formData, setFormData] = useState({
@@ -116,10 +117,31 @@ export default function EmployeeLoans() {
     notes: '',
   });
 
-  const keepUpdatedLoanVisible = async (loan: EmployeeLoan) => {
+  const loadLoanScheduleDetail = async (loan: EmployeeLoan, switchOnHint = loanSchedulesEnabled) => {
+    const shouldLoad = switchOnHint || loan.deduction_schedule === 'second_payday_of_month' || Number(loan.carried_amount ?? 0) > 0;
+    if (!shouldLoad || typeof employeeLoansApi.getLoanSchedule !== 'function') {
+      setExpandedLoanSchedule(null);
+      return;
+    }
+    try {
+      const scheduleRes = await employeeLoansApi.getLoanSchedule(loan.id);
+      setExpandedLoanSchedule(scheduleRes.loan_schedule);
+      if (scheduleRes.loan_schedule.switch_on !== undefined) setLoanSchedulesEnabled(Boolean(scheduleRes.loan_schedule.switch_on));
+      if (scheduleRes.loan_schedule.can_manage !== undefined) setCanManageExceptions(Boolean(scheduleRes.loan_schedule.can_manage));
+    } catch {
+      setExpandedLoanSchedule(null);
+    }
+  };
+
+  const keepUpdatedLoanVisible = async (loan: EmployeeLoan, scheduleDetail?: EmployeeLoanScheduleDetail | null) => {
     setExpandedLoan(loan);
     setEditDeductionSchedule(loan.deduction_schedule || 'every_payday');
     setApplyPaymentToCarried(true);
+    if (scheduleDetail !== undefined) {
+      setExpandedLoanSchedule(scheduleDetail);
+    } else {
+      await loadLoanScheduleDetail(loan);
+    }
     if (filterStatus && filterStatus !== loan.status) {
       setFilterStatus(loan.status);
       return;
@@ -155,20 +177,21 @@ export default function EmployeeLoans() {
     if (expandedLoanId === id) {
       setExpandedLoanId(null);
       setExpandedLoan(null);
+      setExpandedLoanSchedule(null);
       setStopReason('');
       return;
     }
     setExpandingId(id);
     setExpandedLoanId(id);
     setExpandedLoan(null);
+    setExpandedLoanSchedule(null);
     setStopReason('');
     try {
       const res = await employeeLoansApi.get(id);
       setExpandedLoan(res.loan);
       setEditDeductionSchedule(res.loan.deduction_schedule || 'every_payday');
       setApplyPaymentToCarried(true);
-      if (res.loan_schedules_enabled !== undefined) setLoanSchedulesEnabled(Boolean(res.loan_schedules_enabled));
-      if (res.can_manage_loan_schedule_exceptions !== undefined) setCanManageExceptions(Boolean(res.can_manage_loan_schedule_exceptions));
+      await loadLoanScheduleDetail(res.loan);
     } catch (error) {
       setExpandedLoanId(null);
       setLoadError(error instanceof Error ? error.message : 'Could not load loan details');
@@ -260,8 +283,8 @@ export default function EmployeeLoans() {
   };
 
   const handleWaiveCarry = async (loanId: number, amount: number, reason: string) => {
-    const res = await employeeLoansApi.waiveCarry(loanId, amount, reason);
-    await keepUpdatedLoanVisible(res.loan);
+    const res = await employeeLoansApi.waiveScheduledCarry(loanId, amount, reason);
+    await keepUpdatedLoanVisible(res.loan, res.loan_schedule);
   };
 
   const handleRecordAddition = async (loanId: number) => {
@@ -670,6 +693,7 @@ export default function EmployeeLoans() {
 
                     <LoanScheduleDetailPanel
                       loan={expandedLoan}
+                      scheduleDetail={expandedLoanSchedule}
                       loanSchedulesEnabled={loanSchedulesEnabled}
                       canManageExceptions={canManageExceptions}
                       onWaiveCarry={handleWaiveCarry}
@@ -689,6 +713,7 @@ export default function EmployeeLoans() {
                           });
                           setExpandedLoan(result.loan);
                           setEditDeductionSchedule(result.loan.deduction_schedule || 'every_payday');
+                          await loadLoanScheduleDetail(result.loan);
                           await loadLoans();
                         } catch (error) {
                           setLoanActionError(error instanceof Error ? error.message : 'Could not update repayment schedule');

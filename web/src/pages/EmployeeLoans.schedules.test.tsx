@@ -1,16 +1,17 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EmployeeLoan } from '@/types';
+import type { EmployeeLoan, EmployeeLoanScheduleDetail } from '@/types';
 import EmployeeLoans from './EmployeeLoans';
 
 const apiMocks = vi.hoisted(() => ({
   listLoans: vi.fn(),
   getLoan: vi.fn(),
+  getLoanSchedule: vi.fn(),
   createLoan: vi.fn(),
   updateLoan: vi.fn(),
   recordPayment: vi.fn(),
-  waiveCarry: vi.fn(),
+  waiveScheduledCarry: vi.fn(),
   listEmployees: vi.fn(),
 }));
 
@@ -18,10 +19,11 @@ vi.mock('@/services/api', () => ({
   employeeLoansApi: {
     list: apiMocks.listLoans,
     get: apiMocks.getLoan,
+    getLoanSchedule: apiMocks.getLoanSchedule,
     create: apiMocks.createLoan,
     update: apiMocks.updateLoan,
     recordPayment: apiMocks.recordPayment,
-    waiveCarry: apiMocks.waiveCarry,
+    waiveScheduledCarry: apiMocks.waiveScheduledCarry,
   },
   employeesApi: { list: apiMocks.listEmployees },
 }));
@@ -52,6 +54,7 @@ describe('EmployeeLoans scheduled deductions UI', () => {
       scheduled: true,
       schedule_active: true,
       deduction_schedule: 'every_payday',
+      carried_amount: '0.00',
       notes: 'Practice copy: in the live client this loan deducts on the second payday of each month. Scheduled loan deductions don\'t run in practice copies, so here it deducts every payday.',
       transactions: [],
     } as unknown as EmployeeLoan;
@@ -63,11 +66,7 @@ describe('EmployeeLoans scheduled deductions UI', () => {
       loan_schedules_enabled: false,
       can_manage_loan_schedule_exceptions: true,
     });
-    apiMocks.getLoan.mockResolvedValue({
-      loan: practiceLoan,
-      loan_schedules_enabled: false,
-      can_manage_loan_schedule_exceptions: true,
-    });
+    apiMocks.getLoan.mockResolvedValue({ loan: practiceLoan });
 
     render(<EmployeeLoans />);
     fireEvent.click(await screen.findByRole('button', { name: /Set up deduction/ }));
@@ -77,6 +76,7 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     fireEvent.click(screen.getByRole('button', { name: /Alex Rivera/ }));
     const notesBox = await screen.findByLabelText('Loan notes');
     expect(within(notesBox).getByText(/Practice copy: in the live client this loan deducts on the second payday/)).toBeTruthy();
+    expect(apiMocks.getLoanSchedule).not.toHaveBeenCalled();
   });
 
   it('shows the schedule radio and plain helper text when the switch is on and submits deduction_schedule', async () => {
@@ -115,7 +115,7 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     })));
   });
 
-  it('shows the Scheduled deductions panel, waiver dialog validation, and manual payment carry checkbox', async () => {
+  it('loads GET /loan_schedule, validates waive_scheduled_carry, and posts apply_to_carried_amount on record_payment', async () => {
     const carriedLoan = {
       id: 4,
       employee_id: 10,
@@ -129,12 +129,40 @@ describe('EmployeeLoans scheduled deductions UI', () => {
       scheduled: true,
       schedule_active: true,
       deduction_schedule: 'second_payday_of_month',
-      carried_amount: 50,
-      carried_from: [{ pay_date: '2026-11-25', amount: 50 }],
-      next_scheduled_payday: '2026-12-31',
-      schedule_history: [{ month: '2026-11-01', scheduled: 100, taken: 50, short: 50, waived: 0 }],
+      carried_amount: '50.00',
       transactions: [],
     } as unknown as EmployeeLoan;
+
+    const initialSchedule: EmployeeLoanScheduleDetail = {
+      deduction_schedule: 'second_payday_of_month',
+      switch_on: true,
+      can_manage: true,
+      carried_amount: '50.00',
+      carried_from: [{ pay_date: '2026-11-25', amount: '50.00' }],
+      next_scheduled_payday: '2026-12-31',
+      warnings: [],
+      months: [{
+        month: '2026-11-01',
+        slot_pay_date: '2026-11-25',
+        pay_period_id: 12,
+        scheduled: '100.00',
+        paid: '50.00',
+        waived: '0.00',
+        open: '50.00',
+      }],
+      entries: [],
+    };
+
+    const waivedSchedule: EmployeeLoanScheduleDetail = {
+      ...initialSchedule,
+      carried_amount: '20.00',
+      carried_from: [{ pay_date: '2026-11-25', amount: '20.00' }],
+      months: [{
+        ...initialSchedule.months[0],
+        waived: '30.00',
+        open: '20.00',
+      }],
+    };
 
     apiMocks.listLoans.mockResolvedValue({
       loans: [carriedLoan],
@@ -143,16 +171,15 @@ describe('EmployeeLoans scheduled deductions UI', () => {
       loan_schedules_enabled: true,
       can_manage_loan_schedule_exceptions: true,
     });
-    apiMocks.getLoan.mockResolvedValue({
-      loan: carriedLoan,
-      loan_schedules_enabled: true,
-      can_manage_loan_schedule_exceptions: true,
-    });
-    apiMocks.waiveCarry.mockResolvedValue({
-      loan: { ...carriedLoan, carried_amount: 20 },
+    apiMocks.getLoan.mockResolvedValue({ loan: carriedLoan });
+    apiMocks.getLoanSchedule.mockResolvedValue({ loan_schedule: initialSchedule });
+    apiMocks.waiveScheduledCarry.mockResolvedValue({
+      waiver: { id: 8, amount: '30.00', reason: 'Approved hardship waiver by admin' },
+      loan: { ...carriedLoan, carried_amount: '20.00' },
+      loan_schedule: waivedSchedule,
     });
     apiMocks.recordPayment.mockResolvedValue({
-      loan: { ...carriedLoan, carried_amount: 0, current_balance: 850 },
+      loan: { ...carriedLoan, carried_amount: '0.00', current_balance: 850 },
       amount_applied: 50,
     });
 
@@ -160,6 +187,7 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Alex Rivera/ }));
 
     const panel = await screen.findByRole('region', { name: 'Scheduled deductions' });
+    await waitFor(() => expect(apiMocks.getLoanSchedule).toHaveBeenCalledWith(4));
     expect(within(panel).getByText('Dec 31, 2026')).toBeTruthy();
     expect(within(panel).getByText('$50.00 from Nov 25, 2026')).toBeTruthy();
     expect(within(panel).getByText('November 2026')).toBeTruthy();
@@ -172,11 +200,11 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     fireEvent.change(within(panel).getByLabelText(/Reason/), { target: { value: 'no' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Confirm waiver' }));
     expect(await within(panel).findByText(/at least 5 characters/)).toBeTruthy();
-    expect(apiMocks.waiveCarry).not.toHaveBeenCalled();
+    expect(apiMocks.waiveScheduledCarry).not.toHaveBeenCalled();
 
     fireEvent.change(within(panel).getByLabelText(/Reason/), { target: { value: 'Approved hardship waiver by admin' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Confirm waiver' }));
-    await waitFor(() => expect(apiMocks.waiveCarry).toHaveBeenCalledWith(4, 30, 'Approved hardship waiver by admin'));
+    await waitFor(() => expect(apiMocks.waiveScheduledCarry).toHaveBeenCalledWith(4, 30, 'Approved hardship waiver by admin'));
 
     // Record payment checkbox defaults checked
     const applyBox = screen.getByLabelText(/Apply to carried amount \(up to \$20\.00\)/) as HTMLInputElement;
@@ -189,7 +217,7 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     await waitFor(() => expect(apiMocks.recordPayment).toHaveBeenCalledWith(4, 50, undefined, undefined, true));
   });
 
-  it('allows waiving a carried amount on an every-payday loan left by a void and shows the warning', async () => {
+  it('allows waiving a carried amount on an every-payday loan left by a void and renders server warnings', async () => {
     const everyPaydayCarry = {
       id: 7,
       employee_id: 10,
@@ -201,11 +229,30 @@ describe('EmployeeLoans scheduled deductions UI', () => {
       scheduled: true,
       schedule_active: true,
       deduction_schedule: 'every_payday',
-      carried_amount: 100,
-      carried_from: [{ pay_date: '2026-11-30', amount: 100 }],
-      schedule_ineligible_reason: 'Paused — carried amount waits until the deduction is resumed.',
+      carried_amount: '100.00',
       transactions: [],
     } as unknown as EmployeeLoan;
+
+    const scheduleDetail: EmployeeLoanScheduleDetail = {
+      deduction_schedule: 'every_payday',
+      switch_on: true,
+      can_manage: true,
+      carried_amount: '100.00',
+      carried_from: [{ pay_date: '2026-11-30', amount: '100.00' }],
+      next_scheduled_payday: null,
+      warnings: [
+        {
+          code: 'carried_on_every_payday',
+          message: "Uniform deduction has $100.00 carried from a voided payroll, but it now deducts every payday, so the carried amount isn't collected. Waive it, or switch the loan back to the second payday to collect it.",
+        },
+        {
+          code: 'carried_not_eligible',
+          message: 'Uniform deduction has $100.00 carried. It is collected from the first deduction date, Dec 31, 2026.',
+        },
+      ],
+      months: [],
+      entries: [],
+    };
 
     apiMocks.listLoans.mockResolvedValue({
       loans: [everyPaydayCarry],
@@ -214,18 +261,15 @@ describe('EmployeeLoans scheduled deductions UI', () => {
       loan_schedules_enabled: true,
       can_manage_loan_schedule_exceptions: true,
     });
-    apiMocks.getLoan.mockResolvedValue({
-      loan: everyPaydayCarry,
-      loan_schedules_enabled: true,
-      can_manage_loan_schedule_exceptions: true,
-    });
+    apiMocks.getLoan.mockResolvedValue({ loan: everyPaydayCarry });
+    apiMocks.getLoanSchedule.mockResolvedValue({ loan_schedule: scheduleDetail });
 
     render(<EmployeeLoans />);
     fireEvent.click(await screen.findByRole('button', { name: /Alex Rivera/ }));
 
     const panel = await screen.findByRole('region', { name: 'Scheduled deductions' });
-    expect(within(panel).getByText(/carried from a voided payroll, but it now deducts every payday/)).toBeTruthy();
-    expect(within(panel).getByText(/Paused — carried amount waits/)).toBeTruthy();
+    expect(await within(panel).findByText(/carried from a voided payroll, but it now deducts every payday/)).toBeTruthy();
+    expect(within(panel).getByText(/collected from the first deduction date, Dec 31, 2026/)).toBeTruthy();
 
     fireEvent.click(within(panel).getByRole('button', { name: 'Waive carried amount' }));
     expect(within(panel).getByText('The waived amount will not be collected on future payrolls.')).toBeTruthy();

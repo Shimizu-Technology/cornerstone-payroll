@@ -27,7 +27,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { currentAppPath, payRunsPath, safeInternalReturnPath } from '@/lib/routes';
-import type { AddBackResult, ExpectedEntries, NewHireDocumentGap, PayPeriod, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
+import type { AddBackResult, ExpectedEntries, LoanScheduleRunBoard, NewHireDocumentGap, PayPeriod, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
 import { preservesWorksheetJobHours, type HoursEntry, type PayrollFieldDraftEntry, MAX_HOURS_PER_PERIOD, toNumber, payrollFieldAmountsEqual, effectiveLoanDeduction, unavailableSavedWageRateLabels, buildHoursMap, derivePayrollUiState, numericRecordsEqual, tipRecordsEqual, hoursRecordsEqual, type PayPeriodDetailProps, type CoverageAcknowledgement, type EmploymentGroup } from './payRunSupport';
 
 export type AddBackSource = 'expected_entries' | 'roster';
@@ -54,6 +54,7 @@ export function usePayRunController({
   const returnTo = safeInternalReturnPath(searchParams.get('return_to'), payRunsPath(companyId));
   const currentPath = currentAppPath(location.pathname, location.search);
   const [payPeriod, setPayPeriod] = useState<PayPeriod | null>(null);
+  const [loanSchedule, setLoanSchedule] = useState<LoanScheduleRunBoard | null>(null);
   const initialPayPeriodRef = useRef(initialPayPeriod);
   const loadRequestIdRef = useRef(0);
   const comparisonRequestIdRef = useRef(0);
@@ -272,7 +273,7 @@ export function usePayRunController({
         : null;
       initialPayPeriodRef.current = undefined;
 
-      const [ppResponse, empResponse, liabilityResponse, payrollFieldResponse] = await Promise.all([
+      const [ppResponse, empResponse, liabilityResponse, payrollFieldResponse, loanScheduleResponse] = await Promise.all([
         prefetchedPayPeriod
           ? Promise.resolve({ pay_period: prefetchedPayPeriod })
           : payPeriodsApi.get(periodId),
@@ -290,6 +291,9 @@ export function usePayRunController({
           console.warn('Failed to load payroll field worksheet', err);
           return { payroll_field_inputs: { fields: [], assignments: [] } };
         }),
+        typeof payPeriodsApi.getLoanSchedule === 'function'
+          ? payPeriodsApi.getLoanSchedule(periodId).catch(() => null)
+          : Promise.resolve(null),
       ]);
 
       if (!isCurrentRequest()) return 'superseded';
@@ -300,6 +304,7 @@ export function usePayRunController({
       const knownEmployeeIds = new Set(payrollItemsRef.current.map(item => item.employee_id));
       const addedItems = (ppResponse.pay_period.payroll_items || []).filter(item => !knownEmployeeIds.has(item.employee_id));
       setPayPeriod(ppResponse.pay_period);
+      setLoanSchedule(loanScheduleResponse?.loan_schedule ?? null);
       setPayrollItems(ppResponse.pay_period.payroll_items || []);
       setEmployees(empResponse);
       if (!retainInputs) {
@@ -1722,7 +1727,7 @@ export function usePayRunController({
     processing: { onPreviewDownloaded: (revision: number) => setPayPeriod(current => current?.id === payRunId && current.company_id === companyId
       ? { ...current, last_preview_download: { revision, downloaded_at: new Date().toISOString() } } : current), hasManualHours: Object.values(hoursMap).some(entry => toNumber(entry.regular) + toNumber(entry.overtime) > 0), calculationFailures, canEditPayPeriod, canImportMosa, canImportSpikeIntake, canImportTimeTracking, canLinkAireRecord, companyId, correctionCalculationHeld, enabledIntakeAdapters, financialActionsHeld, handleApprove, handleRunPayroll, handleUnapprove, hasLinkedAireRecord, hasPendingCalculationChanges, hasStagedWorksheetChanges, isApproved, isCalculated, isCommitted, isDraft, isVoided, openIntakeAdapter, openPayDateCorrection, payPeriod, payRunId, payrollItems, processing, processingAction, returnTo, savedImportReloadRequired, setAireRecordsOpen, setCommitPeriodId, setImportModalOpen, setPayrollIntakeImportOpen, setRefreshBaseSalary, setRefreshRecurring, setRefreshSetupOpen, setTimeTrackingAutoPreview, setTimeTrackingImportOpen, standaloneLoanConflicts },
     feedback: { calculationFailures, calculationNotice, calendarRefreshError, companyId, currentPath, documentBlockedEmployees, employees, error, errorFeedbackAttempt, payPeriod, payrollItems, processing, reloadSavedSourceImport, savedImportReloadRequired, timeTrackingImportOpen, worksheetRefreshWarning },
-    blockers: { adoptingConfirmedWorkweek, canEditPayPeriod, canImportMosa, canImportSpikeIntake, clientApprovalLoading, companyId, enabledIntakeAdapters, financialActionsHeld, handleAdoptConfirmedWorkweek, handleRunPayroll, hasPendingCalculationChanges, onLoanScheduleChanged: () => loadPayPeriod(payPeriod.id, true, true), openClientApproval, openIntakeAdapter, processing, reloadClientReview, payPeriod, setImportModalOpen, setPayrollIntakeImportOpen },
+    blockers: { adoptingConfirmedWorkweek, canEditPayPeriod, canImportMosa, canImportSpikeIntake, clientApprovalLoading, companyId, enabledIntakeAdapters, financialActionsHeld, handleAdoptConfirmedWorkweek, handleRunPayroll, hasPendingCalculationChanges, loanSchedule, onLoanScheduleChanged: (updatedBoard?: LoanScheduleRunBoard) => { if (updatedBoard) setLoanSchedule(updatedBoard); return loadPayPeriod(payPeriod.id, true, true); }, openClientApproval, openIntakeAdapter, processing, reloadClientReview, payPeriod, setImportModalOpen, setPayrollIntakeImportOpen },
     source: { sourceCoverageProcessing: processing, onReviewSourceCoverage: isDraft || isCalculated ? () => { if (!processing) void handleRunPayroll(); } : undefined, aireSourceRefreshToken, companyId, currentAireRecord, hoursMap, invalidateAireSource, loadPayPeriod, payPeriod, setTimeTrackingAutoPreview, setTimeTrackingImportOpen },
     metadata: { formatCorrectionPayDate, isApproved, isCalculated, isCommitted, isCorrection, isVoided, payDateCorrections, payPeriod, processedBy, statusConfig },
     refreshDialog: { error, handleRefreshSetup, processing, refreshBaseSalary, refreshRecurring, refreshSetupOpen, setRefreshBaseSalary, setRefreshRecurring, setRefreshSetupOpen, sourceCoverageOpen },

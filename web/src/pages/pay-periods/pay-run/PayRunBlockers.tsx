@@ -42,6 +42,7 @@ export function PayRunBlockers({
   openIntakeAdapter,
   processing,
   reloadClientReview,
+  loanSchedule,
   onLoanScheduleChanged,
   payPeriod,
   setImportModalOpen,
@@ -56,9 +57,10 @@ export function PayRunBlockers({
   const showHours = part === 'all' || part === 'hours';
   const showApproval = part === 'all' || part === 'approval';
   return (<>
-{showLifecycle && payPeriod.loan_schedule?.enabled && (
+{showLifecycle && loanSchedule && (loanSchedule.enabled || (loanSchedule.cards?.length ?? 0) > 0) && (
   <PayRunLoanScheduleCards
     payPeriod={payPeriod}
+    loanSchedule={loanSchedule}
     companyId={effectiveCompanyId}
     disabled={processing || financialActionsHeld || !canEditPayPeriod}
     onChanged={onLoanScheduleChanged}

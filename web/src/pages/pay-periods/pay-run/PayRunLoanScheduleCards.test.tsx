@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PayPeriod, PayPeriodLoanScheduleSummary } from '@/types';
+import type { LoanScheduleRunBoard, PayPeriod } from '@/types';
 import { PayRunLoanScheduleCards } from './PayRunLoanScheduleCards';
 
 const apiMocks = vi.hoisted(() => ({
@@ -18,7 +18,7 @@ vi.mock('@/services/api', () => ({
   },
 }));
 
-function makePayPeriod(loanSchedule: PayPeriodLoanScheduleSummary | null): PayPeriod {
+function makePayPeriod(): PayPeriod {
   return {
     id: 42,
     company_id: 7,
@@ -29,8 +29,40 @@ function makePayPeriod(loanSchedule: PayPeriodLoanScheduleSummary | null): PayPe
     run_purpose: 'regular',
     includes_base_salary: true,
     includes_recurring_items: true,
-    loan_schedule: loanSchedule,
   } as unknown as PayPeriod;
+}
+
+function makeBoard(overrides: Partial<LoanScheduleRunBoard> = {}): LoanScheduleRunBoard {
+  return {
+    enabled: true,
+    pay_period_id: 42,
+    month: '2027-12-01',
+    payday_run: true,
+    editable: true,
+    can_manage: true,
+    slot: {
+      status: 'scheduled',
+      basis: 'schedule',
+      decision_id: null,
+      blocked_reason: null,
+      calendar_status: 'scheduled',
+      payday_position: 2,
+      reason: null,
+      detail: {},
+      rows: [],
+    },
+    cards: [],
+    collect: {
+      available: false,
+      active_decision_id: null,
+      applied: false,
+      carried: [],
+    },
+    correction_notice: null,
+    decisions: [],
+    lines: [],
+    ...overrides,
+  };
 }
 
 beforeEach(() => {
@@ -40,9 +72,12 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('PayRunLoanScheduleCards', () => {
-  it('renders nothing when the company switch is off', () => {
+  it('renders nothing when the company switch is off and there are no blocking cards', () => {
     const { container } = render(
-      <PayRunLoanScheduleCards payPeriod={makePayPeriod({ enabled: false, slot_status: 'needs_review' })} />
+      <PayRunLoanScheduleCards
+        payPeriod={makePayPeriod()}
+        loanSchedule={makeBoard({ enabled: false, cards: [] })}
+      />
     );
     expect(container.firstChild).toBeNull();
   });
@@ -50,22 +85,43 @@ describe('PayRunLoanScheduleCards', () => {
   it('renders the Dec 31 holiday year-end card with one-click draft creation and yes/no fallback', async () => {
     const onChanged = vi.fn();
     apiMocks.createPayPeriod.mockResolvedValue({ pay_period: { id: 99 } });
-    apiMocks.createLoanScheduleDecision.mockResolvedValue({ decision: { id: 1 } });
+    apiMocks.createLoanScheduleDecision.mockResolvedValue({ decision: { id: 1 }, loan_schedule: makeBoard() });
 
     render(
       <PayRunLoanScheduleCards
-        payPeriod={makePayPeriod({
-          enabled: true,
-          slot_status: 'needs_review',
-          slot_month: '2027-12-01',
-          can_manage_exceptions: true,
-          year_end_draft_prompt: {
-            period_start: '2027-12-16',
-            period_end: '2027-12-31',
-            scheduled_on: '2027-12-31',
-            proposed_on: '2028-01-03',
-            day_reason: 'bank_holiday',
+        payPeriod={makePayPeriod()}
+        loanSchedule={makeBoard({
+          slot: {
+            status: 'needs_review',
+            basis: 'schedule',
+            decision_id: null,
+            blocked_reason: null,
+            calendar_status: 'needs_review',
+            payday_position: null,
+            reason: 'possible_paydays_disagree',
+            detail: {},
+            rows: [],
           },
+          cards: [{
+            type: 'needs_review',
+            blocking: true,
+            answered_by_decision_id: null,
+            reason: 'possible_paydays_disagree',
+            rows: [],
+            question: "Is this payroll December's scheduled loan payday (the second payday of December, or the only one)?",
+            message: "December's scheduled loan payday needs review on this payroll. Answer it on the run board.",
+            actions: ['create_draft_payroll', 'scheduled_payday', 'not_scheduled_payday'],
+            uncreated_period_ends: ['2027-12-31'],
+            create_first: 'Create the payroll for the period ending Dec 31 with its pay date, and this question goes away.',
+            year_end: {
+              period_start: '2027-12-16',
+              period_end: '2027-12-31',
+              scheduled_on: '2027-12-31',
+              proposed_on: '2028-01-03',
+              closure: "New Year's Day",
+              question: 'Dec 31, 2027 is a bank holiday. Will the Dec 16–31 payroll be paid on Fri Dec 31, 2027 (2027 W-2) or Mon Jan 3, 2028 (2028 W-2)?',
+            },
+          }],
         })}
         onChanged={onChanged}
       />
@@ -102,40 +158,41 @@ describe('PayRunLoanScheduleCards', () => {
   });
 
   it('lists only affected loans on the missed-month card and submits their exact covers pairs', async () => {
-    apiMocks.createLoanScheduleDecision.mockResolvedValue({ decision: { id: 8 } });
+    apiMocks.createLoanScheduleDecision.mockResolvedValue({ decision: { id: 8 }, loan_schedule: makeBoard() });
 
     render(
       <PayRunLoanScheduleCards
-        payPeriod={makePayPeriod({
-          enabled: true,
-          slot_status: 'blocked',
-          can_manage_exceptions: true,
-          blockers: [{
-            reason: 'missed_month',
-            message: 'Missed November installment',
-            missed_months: [{
-              month: '2026-11-01',
-              slot_pay_date: '2026-11-15',
-              moved_to_month: '2026-12-01',
-              loans: [{
-                employee_id: 1,
-                employee_name: 'Employee A',
-                employee_loan_id: 101,
-                loan_name: 'Truck loan',
-                amount: 100,
-              }],
+        payPeriod={makePayPeriod()}
+        loanSchedule={makeBoard({
+          month: '2026-12-01',
+          cards: [{
+            type: 'missed_month',
+            blocking: true,
+            month: '2026-11-01',
+            slot_pay_date: '2026-11-15',
+            message: "November's scheduled payday was Nov 15, and November's loan installment wasn't taken for this employee: Employee A (Truck loan $100.00).",
+            action_label: "Take November's installment on this payroll",
+            loans: [{
+              employee_id: 1,
+              employee_name: 'Employee A',
+              employee_loan_id: 101,
+              loan_name: 'Truck loan',
+              amount: '100.00',
+              covered: false,
+              decision_id: null,
             }],
+            covers: [{ employee_loan_id: 101, month: '2026-11-01' }],
+            actions: ['take_missed_month'],
           }],
         })}
       />
     );
 
     expect(screen.getByText(/November's scheduled payday was Nov 15/)).toBeTruthy();
-    expect(screen.getByText(/Employee A/)).toBeTruthy();
-    expect(screen.getByText(/Truck loan \$100\.00/)).toBeTruthy();
+    expect(screen.getAllByText(/Employee A/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Truck loan \$100\.00/).length).toBeGreaterThan(0);
 
     fireEvent.click(screen.getByRole('button', { name: "Take November's installment on this payroll" }));
-    fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: 'short' } });
     fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: 'Take missed November installment on Dec 1' } });
     fireEvent.click(screen.getAllByRole('button', { name: "Take November's installment on this payroll" })[0]);
 
@@ -151,32 +208,44 @@ describe('PayRunLoanScheduleCards', () => {
   });
 
   it('renders already_recorded, later_month_recorded, duplicate_period, off-cycle collect, correction notice, and revoke', async () => {
-    apiMocks.createLoanScheduleDecision.mockResolvedValue({ decision: { id: 12 } });
-    apiMocks.revokeLoanScheduleDecision.mockResolvedValue({ decision: { id: 5 } });
+    apiMocks.createLoanScheduleDecision.mockResolvedValue({ decision: { id: 12 }, loan_schedule: makeBoard() });
+    apiMocks.revokeLoanScheduleDecision.mockResolvedValue({ decision: { id: 5 }, loan_schedule: makeBoard() });
 
     render(
       <PayRunLoanScheduleCards
-        payPeriod={makePayPeriod({
-          enabled: true,
-          slot_status: 'blocked',
-          can_manage_exceptions: true,
-          correction_source_took_scheduled_loans: true,
-          next_scheduled_payday: '2026-12-31',
-          can_collect_carried: true,
-          carried_loan_count: 1,
-          carried_total: 30,
-          blockers: [
+        payPeriod={makePayPeriod()}
+        loanSchedule={makeBoard({
+          correction_notice: 'The payroll this corrects took scheduled loan deductions. They will carry to Dec 31, 2026 unless you collect them on this run.',
+          collect: {
+            available: true,
+            active_decision_id: null,
+            applied: false,
+            carried: [{ employee_loan_id: 101, employee_name: 'Employee A', loan_name: 'Truck loan', amount: '30.00' }],
+          },
+          cards: [
             {
-              reason: 'already_recorded',
+              type: 'already_recorded',
+              blocking: true,
+              loans: [{ employee_loan_id: 101, employee_id: 1, employee_name: 'Employee A', loan_name: 'Truck loan' }],
+              recorded_pay_period_id: 801,
+              recorded_pay_date: '2026-11-15',
               message: "November's scheduled loan deduction was already recorded on the Nov 15 payroll.",
+              actions: ['change_pay_date', 'void_and_redo', 'not_scheduled_payday'],
             },
             {
-              reason: 'later_month_recorded',
+              type: 'later_month_recorded',
+              blocking: true,
+              loans: [{ employee_loan_id: 101, employee_id: 1, employee_name: 'Employee A', loan_name: 'Truck loan' }],
+              recorded_pay_period_id: 815,
+              recorded_pay_date: '2026-12-15',
               message: "December's scheduled loan deduction was already recorded on the Dec 15 payroll.",
+              actions: ['void_and_redo', 'change_pay_date'],
             },
             {
-              reason: 'duplicate_period',
+              type: 'duplicate_period',
+              blocking: true,
               message: 'Two regular payrolls cover the period ending Nov 30 (#812 and #815). Delete or void one.',
+              duplicates: [{ period_end: '2026-11-30', pay_period_ids: [812, 815] }],
             },
           ],
           decisions: [{
@@ -184,14 +253,18 @@ describe('PayRunLoanScheduleCards', () => {
             decision: 'scheduled_payday',
             covers: [],
             reason: 'Confirmed by payroll admin',
-            decided_by_name: 'Payroll Admin',
+            decided_by: 'Payroll Admin',
             created_at: '2026-12-01T10:00:00Z',
+            revoked_at: null,
+            revoked_by: null,
+            revoke_reason: null,
+            applied: true,
           }],
         })}
       />
     );
 
-    expect(screen.getByText(/The payroll this corrects took scheduled loan deductions\. They will carry to Dec 31 unless you collect them on this run\./)).toBeTruthy();
+    expect(screen.getByText(/The payroll this corrects took scheduled loan deductions\. They will carry to Dec 31, 2026 unless you collect them on this run\./)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'This payroll takes no scheduled installment' })).toBeTruthy();
     expect(screen.getByText(/Two regular payrolls cover the period ending Nov 30/)).toBeTruthy();
 
