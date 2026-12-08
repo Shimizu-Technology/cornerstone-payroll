@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { build, type ConfigEnv, type UserConfig } from 'vite';
 import viteConfig from '../../vite.config';
+import { REAL_BUILD_TIMEOUT_MS } from '../test-support/timeouts';
 
 const resolveConfig = viteConfig as (input: ConfigEnv) => UserConfig;
 
@@ -80,5 +81,5 @@ describe('application surface build', () => {
     expect(html).toContain('viewport-fit=cover');
     expect(html).toContain('<meta name="robots" content="noindex, nofollow" />');
     expect(html).not.toMatch(/manifest|og:image|application\/ld\+json|Guam-Native Payroll Software/);
-  }, 30_000);
+  }, REAL_BUILD_TIMEOUT_MS);
 });
