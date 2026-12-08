@@ -91,7 +91,7 @@ RSpec.describe CompanyPayScheduleChangeService do
 
     it "persists schedule and next_business_day operating profile atomically without a draft period and overrides legacy no_shift baseline" do
       company.update!(pay_frequency: "semimonthly", payday_rule_baseline: "no_shift")
-      effective_on = Date.new(2026, 8, 10)
+      effective_on = Date.new(2026, 8, 13)
       expect(company.pay_periods).to be_empty
       expect(PaydayRule.settings_for(company, on: effective_on).first).to eq("no_shift")
 
@@ -122,9 +122,47 @@ RSpec.describe CompanyPayScheduleChangeService do
       )
     end
 
+    it "refuses a semimonthly_nth_weekdays effective_on that is not an on-grid period start and suggests the nearest valid dates" do
+      company.update!(pay_frequency: "semimonthly")
+
+      expect {
+        described_class.call!(
+          company: company,
+          actor: actor,
+          effective_on: Date.new(2026, 12, 15),
+          schedule_attributes: nth_schedule_attributes,
+          workweek_attributes: workweek_attributes
+        )
+      }.to raise_error(
+        described_class::ChangeError,
+        "Start this schedule on the first day of a pay period (for example Thu Dec 10, 2026 or Thu Dec 24, 2026)."
+      )
+
+      expect(company.company_pay_schedules.count).to eq(1)
+      expect(company.company_pay_schedules.find_by!(ends_on: nil).ends_on).to be_nil
+
+      # When the previous configuration starts on Dec 10, only the later valid start (Thu Dec 24, 2026) is suggested
+      company.company_pay_schedules.find_by!(ends_on: nil).update_columns(effective_on: Date.new(2026, 12, 10))
+      company.company_workweeks.find_by!(ends_on: nil).update_columns(effective_on: Date.new(2026, 12, 10))
+      allow_any_instance_of(described_class).to receive(:configuration_date).and_return(Date.new(2026, 12, 10))
+
+      expect {
+        described_class.call!(
+          company: company,
+          actor: actor,
+          effective_on: Date.new(2026, 12, 15),
+          schedule_attributes: nth_schedule_attributes,
+          workweek_attributes: workweek_attributes
+        )
+      }.to raise_error(
+        described_class::ChangeError,
+        "Start this schedule on the first day of a pay period (for example Thu Dec 24, 2026)."
+      )
+    end
+
     it "does not create a new ClientOperatingProfile version when payday_non_business_day_rule matches the already-effective rule" do
       company.update!(pay_frequency: "semimonthly", payday_rule_baseline: nil)
-      effective_on = Date.new(2026, 8, 10)
+      effective_on = Date.new(2026, 8, 13)
       current_rule = PaydayRule.settings_for(company, on: effective_on).first
 
       expect {
@@ -142,7 +180,7 @@ RSpec.describe CompanyPayScheduleChangeService do
 
     it "rolls back schedule and workweek atomically when operating_profile_lock_version is stale" do
       company.update!(pay_frequency: "semimonthly", payday_rule_baseline: "no_shift")
-      effective_on = Date.new(2026, 8, 10)
+      effective_on = Date.new(2026, 8, 13)
       ClientOperatingProfiles::UpdateService.new(
         company: company,
         actor: actor,
@@ -170,26 +208,38 @@ RSpec.describe CompanyPayScheduleChangeService do
       expect(PaydayRule.settings_for(company, on: effective_on).first).to eq("keep_in_calendar_year")
     end
 
-    it "rejects effective_on overlapping a calculated period and rolls back atomically" do
-      company.update!(pay_frequency: "semimonthly", payday_rule_baseline: "no_shift")
-      create(:pay_period, company: company, status: "calculated",
-        start_date: Date.new(2026, 8, 1), end_date: Date.new(2026, 8, 15), pay_date: Date.new(2026, 8, 15))
+    %w[calculated approved committed retired_history].each do |period_status|
+      it "rejects a holiday-rule change overlapping a #{period_status} period and rolls back atomically" do
+        company.update!(pay_frequency: "semimonthly", payday_rule_baseline: "no_shift")
+        period = create(:pay_period, company: company, status: "calculated",
+          start_date: Date.new(2026, 8, 1), end_date: Date.new(2026, 8, 15), pay_date: Date.new(2026, 8, 15))
+        case period_status
+        when "approved"
+          period.update_columns(status: "approved")
+        when "committed"
+          period.update_columns(status: "committed", committed_at: Time.current)
+        when "retired_history"
+          batch = create(:historical_import_batch, company: company, status: "locked", locked_at: Time.current)
+          period.update_columns(status: "retired_history", retired_to_historical_import_batch_id: batch.id)
+        end
 
-      expect {
-        described_class.call!(
-          company: company,
-          actor: actor,
-          effective_on: Date.new(2026, 8, 10),
-          schedule_attributes: nth_schedule_attributes,
-          workweek_attributes: workweek_attributes,
-          payday_non_business_day_rule: "next_business_day",
-          operating_profile_lock_version: 0
-        )
-      }.to raise_error(ClientOperatingProfiles::UpdateService::Invalid, /calculated, approved, or committed/)
+        expect {
+          described_class.call!(
+            company: company,
+            actor: actor,
+            effective_on: Date.new(2026, 8, 13),
+            schedule_attributes: nth_schedule_attributes,
+            workweek_attributes: workweek_attributes,
+            payday_non_business_day_rule: "next_business_day",
+            operating_profile_lock_version: 0
+          )
+        }.to raise_error(ClientOperatingProfiles::UpdateService::Invalid, /calculated, approved, or committed/)
 
-      expect(company.company_pay_schedules.count).to eq(1)
-      expect(company.company_workweeks.count).to eq(1)
-      expect(company.client_operating_profiles.count).to eq(0)
+        expect(company.company_pay_schedules.count).to eq(1)
+        expect(company.company_pay_schedules.find_by!(ends_on: nil)).to have_attributes(period_rule: "manual", ends_on: nil)
+        expect(company.company_workweeks.count).to eq(1)
+        expect(company.client_operating_profiles.count).to eq(0)
+      end
     end
 
     it "still requires a draft pay period when ClientOperatingProfiles::UpdateService changes a non-payday-rule setting" do

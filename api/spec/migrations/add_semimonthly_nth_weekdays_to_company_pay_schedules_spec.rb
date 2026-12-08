@@ -36,6 +36,102 @@ RSpec.describe AddSemimonthlyNthWeekdaysToCompanyPaySchedules, type: :migration 
     ensure_migrated_up!
   end
 
+  it "validates all 4 constraints cleanly over pre-existing manual, weekly, biweekly, classic semimonthly, legacy 15th/month-end, and needs_confirmation rows" do
+    org = create(:organization, slug: "mig-nth-preexisting-#{SecureRandom.hex(4)}")
+    company = create(:company, organization: org)
+    actor = create(:user, organization: org, company: company, role: "admin")
+
+    begin
+      expect(CompanyPaySchedule.where(period_rule: "semimonthly_nth_weekdays").count).to eq(0)
+      connection.transaction { expand_migration.down }
+      connection.clear_cache!
+
+      legacy_schedule_class = Class.new(ActiveRecord::Base) do
+        self.table_name = "company_pay_schedules"
+      end
+      legacy_schedule_class.reset_column_information
+
+      now = Time.current
+      seeded_ids = [
+        {
+          company_id: company.id, frequency: "semimonthly", period_rule: "manual", pay_date_rule: "manual",
+          source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by_id: actor.id,
+          confirmed_at: now, notes: "Pre-existing manual",
+          effective_on: Date.new(2024, 1, 1), ends_on: Date.new(2024, 3, 31)
+        },
+        {
+          company_id: company.id, frequency: "weekly", period_rule: "weekly", period_start_weekday: 0,
+          pay_date_rule: "days_after_period_end", pay_date_offset_days: 5,
+          source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by_id: actor.id,
+          confirmed_at: now, notes: "Pre-existing weekly",
+          effective_on: Date.new(2024, 4, 1), ends_on: Date.new(2024, 6, 30)
+        },
+        {
+          company_id: company.id, frequency: "biweekly", period_rule: "biweekly", period_start_weekday: 0,
+          period_anchor_date: Date.new(2024, 7, 7), pay_date_rule: "days_after_period_end", pay_date_offset_days: 6,
+          source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by_id: actor.id,
+          confirmed_at: now, notes: "Pre-existing biweekly",
+          effective_on: Date.new(2024, 7, 1), ends_on: Date.new(2024, 9, 30)
+        },
+        {
+          company_id: company.id, frequency: "semimonthly", period_rule: "semimonthly",
+          pay_date_rule: "days_after_period_end", pay_date_offset_days: 5,
+          source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by_id: actor.id,
+          confirmed_at: now, notes: "Pre-existing classic semimonthly",
+          effective_on: Date.new(2024, 10, 1), ends_on: Date.new(2024, 12, 31)
+        },
+        {
+          company_id: company.id, frequency: "semimonthly", period_rule: "semimonthly",
+          pay_date_rule: "semimonthly_15th_and_month_end",
+          source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by_id: actor.id,
+          confirmed_at: now, notes: "Pre-existing legacy 15th/month-end",
+          effective_on: Date.new(2025, 1, 1), ends_on: Date.new(2025, 6, 30)
+        },
+        {
+          company_id: company.id, frequency: "semimonthly", period_rule: "manual", pay_date_rule: "manual",
+          source: "legacy_system_default", confirmation_status: "needs_confirmation",
+          effective_on: Date.new(2025, 7, 1), ends_on: nil
+        }
+      ].map { |attrs| legacy_schedule_class.create!(attrs).id }
+
+      expect {
+        connection.transaction do
+          expand_migration.up
+          validate_migration.up
+        end
+      }.not_to raise_error
+      CompanyPaySchedule.reset_column_information
+      connection.clear_cache!
+
+      expected_constraints = [
+        described_class::PERIOD_RULE_CONSTRAINT,
+        described_class::WEEKDAY_CONSTRAINT,
+        described_class::ORDINALS_CONSTRAINT,
+        described_class::CONFIG_CONSTRAINT
+      ]
+      validated_checks = connection.check_constraints(:company_pay_schedules)
+        .select { |check| check.name.in?(expected_constraints) }
+      expect(validated_checks.map(&:name)).to match_array(expected_constraints)
+      expect(validated_checks).to all(be_validated)
+
+      rows = CompanyPaySchedule.where(id: seeded_ids).order(:effective_on).to_a
+      expect(rows.size).to eq(6)
+      expect(rows.map(&:pay_date_rule)).to include("semimonthly_15th_and_month_end")
+      expect(rows.map(&:confirmation_status)).to include("needs_confirmation")
+      expect(rows).to all(have_attributes(
+        semimonthly_weekday: nil,
+        semimonthly_first_ordinal: nil,
+        semimonthly_second_ordinal: nil
+      ))
+    ensure
+      ensure_migrated_up!
+      CompanyPaySchedule.where(company_id: company.id).delete_all
+      actor.delete
+      company.delete
+      org.delete
+    end
+  end
+
   it "admits all existing period_rule values plus semimonthly_nth_weekdays and rejects invalid values" do
     org = create(:organization, slug: "mig-nth-rules-#{SecureRandom.hex(4)}")
     company = create(:company, organization: org)

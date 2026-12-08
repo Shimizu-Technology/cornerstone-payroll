@@ -378,12 +378,13 @@ RSpec.describe PayrollGoLiveSetupTransferService do
     create(:employee, company:, department: create(:department, company:),
       first_name: "Talia", last_name: "Reyes", pay_rate: 15, ssn_encrypted: source.ssn_encrypted)
 
-    review = described_class.preview!(company:, source_company:, batch:, effective_on:, actor:)
+    nth_effective_on = Date.new(2026, 9, 24)
+    review = described_class.preview!(company:, source_company:, batch:, effective_on: nth_effective_on, actor:)
     expect(review.validation_errors).to be_empty
 
     described_class.apply!(review:, actor:, acknowledgement: described_class::ACKNOWLEDGEMENT)
 
-    copied = CompanyPaySchedule.for_date(company.id, effective_on)
+    copied = CompanyPaySchedule.for_date(company.id, nth_effective_on)
     expect(copied).to have_attributes(
       frequency: "semimonthly",
       period_rule: "semimonthly_nth_weekdays",

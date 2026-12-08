@@ -55,6 +55,7 @@ class CompanyPayScheduleChangeService
       requested_workweek = CompanyWorkweek.new(workweek_attrs)
       validate_no_queued_configuration!(current_schedule, current_workweek)
       validate_effective_date!(current_schedule, current_workweek)
+      validate_nth_weekday_effective_on!(current_schedule, current_workweek)
       validate_overtime_threshold_boundary!(current_workweek, requested_workweek)
       validate_published_calendars!
       validate_workweek_periods!(ends_on: nil, requested: requested_workweek) if @effective_on < configuration_date
@@ -301,6 +302,29 @@ class CompanyPayScheduleChangeService
     return if latest_effective_on.blank? || @effective_on > latest_effective_on
 
     raise ChangeError, "Effective date must be after the current configuration's effective date (#{latest_effective_on})"
+  end
+
+  def validate_nth_weekday_effective_on!(*records)
+    return unless @schedule_attributes[:period_rule].to_s == "semimonthly_nth_weekdays"
+
+    candidate = CompanyPaySchedule.new(
+      @schedule_attributes.slice(
+        :period_rule, :pay_date_rule, :pay_date_offset_days,
+        :semimonthly_weekday, :semimonthly_first_ordinal, :semimonthly_second_ordinal
+      )
+    )
+    return unless PaySchedule::NthWeekdayCalendar.configured?(candidate)
+
+    period = PaySchedule::NthWeekdayCalendar.period_containing(candidate, @effective_on)
+    return if period && period.first == @effective_on
+
+    latest_effective_on = records.compact.map(&:effective_on).compact.max
+    nearest = [ period&.first, period&.last&.next_day ].compact.select do |date|
+      latest_effective_on.nil? || date > latest_effective_on
+    end
+    examples = nearest.map { |date| date.strftime("%a %b %-d, %Y") }.join(" or ")
+    suffix = examples.present? ? " (for example #{examples})" : ""
+    raise ChangeError, "Start this schedule on the first day of a pay period#{suffix}."
   end
 
   def validate_published_calendars!
