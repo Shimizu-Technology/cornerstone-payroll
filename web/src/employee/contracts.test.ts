@@ -43,6 +43,12 @@ describe('employee API contracts', () => {
     expect(parseContext({})).not.toHaveProperty('supervisorWorkspaceUrl');
   });
 
+  it('offers email-to-self only when the server says so (#880)', () => {
+    expect(parseContext({ features: { statement_email: true } }).features.statementEmail).toBe(true);
+    expect(parseContext({ features: { statement_email: 'yes' } }).features).not.toHaveProperty('statementEmail');
+    expect(parseContext({}).features).not.toHaveProperty('statementEmail');
+  });
+
   it('reads the AIRE presenter summary and QuickBooks rows into one list', () => {
     const page = parseStatementPage({
       statements: [

@@ -10,6 +10,9 @@ class StaffRolePolicy
   CAPABILITY_ROLES = {
     break_glass: %w[super_admin org_admin admin],
     override_client_approval: %w[super_admin org_admin admin],
+    # Pay a time change found after approval or commit through one later
+    # payroll instead of recalculating (p2.10).
+    approve_late_time_correction: %w[super_admin org_admin admin],
     override_employee_readiness: %w[super_admin org_admin],
     manage_source_delegations: %w[super_admin org_admin admin manager],
     manage_payroll_go_live_setup: %w[super_admin org_admin admin manager],
@@ -61,12 +64,19 @@ class StaffRolePolicy
     manage_organization_modules: %w[super_admin org_admin],
     # Organization-level Tax staff shared login feature gate (#866).
     manage_tax_staff_shared_login: %w[super_admin org_admin],
+    # External workforce history snapshots and worker identity decisions
+    # (p3.12): firm admins only, never managers, accountants or supervisors.
+    manage_external_workforce_history: %w[super_admin org_admin admin],
+    # Dated period ownership fence (p3.16): who may hand a company's pay
+    # periods between the external time source and native timekeeping.
+    manage_period_ownership_fence: %w[super_admin org_admin admin],
     manage_platform: %w[super_admin]
   }.freeze
 
   CAPABILITY_ERRORS = {
     break_glass: "Admin access required",
     override_client_approval: "Admin access required",
+    approve_late_time_correction: "Admin access required to approve a late-correction plan",
     override_employee_readiness: "Organization or platform admin access required",
     manage_source_delegations: "Manager or admin access required",
     manage_payroll_go_live_setup: "Manager or admin access required",
@@ -99,10 +109,16 @@ class StaffRolePolicy
     manage_employee_app_switch: "Only organization admins can change the employee app switch",
     manage_organization_modules: "Only organization admins can manage organization module switches",
     manage_tax_staff_shared_login: "Only organization admins can change Tax staff shared login settings",
+    manage_external_workforce_history: "Firm admin access required for external workforce history",
+    manage_period_ownership_fence: "Firm admin access required to hand pay periods between timekeeping writers",
     manage_platform: "Super admin access required"
   }.freeze
 
   CONTROLLER_CAPABILITIES = {
+    "api/v1/admin/external_workforce_history" => :manage_external_workforce_history,
+    "api/v1/admin/external_workforce_cutoff_carries" => :manage_external_workforce_history,
+    "api/v1/admin/timekeeping_period_ownership_fences" => :manage_period_ownership_fence,
+    "api/v1/admin/timekeeping_handoff_rehearsals" => :manage_period_ownership_fence,
     "api/v1/admin/overrides_report" => :manage_client_administration,
     "api/v1/admin/payroll_entry_resolutions" => :payroll_operations,
     "api/v1/admin/payroll_standing_changes" => :manage_client_configuration,
@@ -141,12 +157,15 @@ class StaffRolePolicy
     "api/v1/admin/timekeeping_kiosks" => :manage_client_administration,
     "api/v1/admin/timekeeping_policy_settings" => :manage_client_administration,
     "api/v1/admin/timekeeping_kiosk_pins" => :manage_client_administration,
+    "api/v1/admin/timekeeping_statements" => :manage_client_configuration,
     "api/v1/admin/timekeeping_reviews" => :manage_client_configuration,
     "api/v1/admin/timekeeping_roles_access" => :manage_client_configuration,
     "api/v1/admin/timekeeping_location_rules" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_cutoffs" => :manage_client_configuration,
     "api/v1/admin/timekeeping_native_hours_previews" => :manage_client_configuration,
     "api/v1/admin/timekeeping_activity_history" => :manage_client_configuration,
     "api/v1/admin/timekeeping_workforce_exports" => :manage_client_configuration,
+    "api/v1/admin/native_time_pay_applications" => :manage_client_configuration,
     "api/v1/admin/employee_tax_forms" => :manage_client_administration,
     "api/v1/admin/payroll_submission_periods" => :payroll_operations,
     "api/v1/admin/record_activities" => :view_record_activity,
@@ -227,6 +246,9 @@ class StaffRolePolicy
     "api/v1/admin/pay_periods#correction_preflight" => :break_glass,
     "api/v1/admin/pay_periods#override_client_approval" => :override_client_approval,
     "api/v1/admin/pay_periods#record_client_approval" => :override_client_approval,
+    "api/v1/admin/payroll_source_freshness#show" => :payroll_operations,
+    "api/v1/admin/payroll_source_freshness#create_disposition" => :approve_late_time_correction,
+    "api/v1/admin/payroll_source_freshness#create_delivery" => :approve_late_time_correction,
     "api/v1/admin/payroll_run_receipts#show" => :payroll_operations,
     "api/v1/admin/payroll_run_receipts#pdf" => :payroll_operations,
     "api/v1/admin/users#lookup_clerk_id" => :recover_clerk_invitation,
@@ -272,6 +294,7 @@ class StaffRolePolicy
     "api/v1/admin/aire_payroll_calendars#publish" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_calendars#retry_delivery" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_calendars#change_cutoff" => :manage_time_tracking_lock,
+    "api/v1/admin/timekeeping_cutoffs#change" => :manage_time_tracking_lock,
     "api/v1/admin/aire_payroll_cockpits#approve_time_entry" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_cockpits#approve_time_entry_overtime" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_cockpits#correct_time_entry" => :manage_client_configuration,

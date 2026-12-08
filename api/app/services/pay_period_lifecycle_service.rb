@@ -17,10 +17,11 @@ class PayPeriodLifecycleService
     end
   end
   class CommitConflict < Error
-    attr_reader :code
+    attr_reader :code, :details
 
-    def initialize(code, message)
+    def initialize(code, message, details = {})
       @code = code
+      @details = details
       super(message)
     end
   end
@@ -54,12 +55,14 @@ class PayPeriodLifecycleService
         validate_employer_contribution_tracking!
         validate_payment_delivery!
         validate_source_earnings!
+        validate_applied_payroll_time!
         materialize_scoped_payment_delivery_methods!
         pay_period.update!(
           status: "approved",
           approved_by_id: actor&.id,
           approved_at: Time.current
         )
+        source_freshness.seal!(stage: "staff_approval", actor: actor, at: pay_period.approved_at)
         PayrollReview::RevisionService.new(pay_period: pay_period, actor: actor).publish!
       end
     end
@@ -137,6 +140,8 @@ class PayPeriodLifecycleService
         @acknowledged_outstanding_file_requests = requests.map { |request| { id: request.id, title: request.title, status: request.status } }
         validate_payment_delivery!
         validate_source_earnings!
+        validate_source_freshness!
+        validate_applied_payroll_time!(conflict: true)
         committed_items = pay_period.payroll_items.includes(
           :employee,
           payroll_item_deductions: :deduction_type,
@@ -153,6 +158,7 @@ class PayPeriodLifecycleService
           committed_at: Time.current,
           committed_by_id: actor&.id
         )
+        source_freshness.seal!(stage: "commit", actor: actor, at: pay_period.committed_at)
         record_verification_acknowledgements!(required_verification_items)
 
         PortalNotifications.payroll_committed!(pay_period, actor: actor)
@@ -322,6 +328,28 @@ class PayPeriodLifecycleService
 
     raise InvalidTransitionError,
           "Payroll source revision changed after calculation. Apply the current source package and recalculate before approval or commit."
+  end
+
+  def source_freshness
+    @source_freshness ||= PayrollSourceFreshness.new(pay_period)
+  end
+
+  # A material native time change since approval blocks commit until payroll
+  # is recalculated and approved again, or an approved plan pays the change.
+  def validate_source_freshness!
+    source_freshness.verify_for_commit!
+  rescue PayrollSourceFreshness::StaleError => e
+    raise CommitConflict.new(e.code, e.message, e.details)
+  end
+
+  # Payroll time hours must still match the native time they were applied from
+  # and stay authorized, at approval and again at commit.
+  def validate_applied_payroll_time!(conflict: false)
+    source_freshness.verify_applied_payroll_time!
+  rescue PayrollSourceFreshness::StaleError => e
+    raise CommitConflict.new(e.code, e.message, e.details) if conflict
+
+    raise InvalidTransitionError, e.message
   end
 
   def validate_client_approval!

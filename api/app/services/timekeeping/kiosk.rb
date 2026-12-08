@@ -976,6 +976,7 @@ module Timekeeping
       failure_to_raise = nil
       pending_alert = nil
       response_payload = nil
+      notice_company = notice_employee = nil
 
       with_kiosk_company_lock(company_id) do |locked_company, activation|
         device = lock_and_verify_device!(
@@ -1143,17 +1144,22 @@ module Timekeeping
             "last_action_problem" => KioskDelivery.serialize_problem(problem, calendar[:timezone]),
             "assignment_version" => assignment.version,
             "allowed_work_categories" => allowed_categories,
-            "break_types" => settings.break_types
+            "break_types" => settings.break_types,
+            # "Send me my pay stub" is offered only where it can be fulfilled (#880).
+            "pay_stub_requests" => WorkerStatements.company_usable?(locked_company.organization, locked_company)
           },
           "session_max_expires_at" => session_max_expires_at(session, device).in_time_zone(calendar[:timezone]).iso8601(3),
           "commit_grant" => serialize_commit_grant(raw_commit_grant, session, calendar[:timezone])
         }
+        notice_company = locked_company
+        notice_employee = employee
       end
 
       # Alerts go out after the commit, never while holding the advisory lock.
       PortalNotifications.timekeeping_kiosk_paused!(**pending_alert) if pending_alert
       raise failure_to_raise if failure_to_raise
 
+      attach_cutoff_notice!(response_payload, notice_company, notice_employee) if notice_company
       response_payload
     end
 
@@ -1426,7 +1432,7 @@ module Timekeeping
           .active
           .lock("FOR UPDATE")
           .first
-        occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee)))
+        occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee, kind: :close, shift: shift)))
         reject = lambda do |code, message, details = nil|
           record_rejected_outcome!(
             action_type: "clock_out",
@@ -2311,7 +2317,39 @@ module Timekeeping
       raise
     end
 
+    # The employee behind a live worker session on a current paired device,
+    # for side features that never touch clock state (the cutoff notice,
+    # #879). Read only: takes no worker or session row lock.
+    def verified_session_employee(company_id:, device_id:, device_token:, session_token:)
+      device_digest = KioskPinVerifier.digest_token(device_token)
+      session_digest = KioskPinVerifier.digest_token(session_token)
+      raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired.") unless device_digest
+      raise UnauthorizedError.new("kiosk_session_unauthorized", "No active worker session.") unless session_digest
+
+      with_kiosk_company_lock(company_id) do |locked_company, activation|
+        device = lock_and_verify_device!(
+          company: locked_company, activation: activation, device_id: device_id, token_digest: device_digest, lock_mode: "FOR SHARE"
+        )
+        session = TimekeepingKioskSession.where(company_id: locked_company.id, kiosk_device_id: device.id, session_token_digest: session_digest).first
+        unless session&.active? && session.module_switch_id == activation.id
+          raise UnauthorizedError.new("kiosk_session_unauthorized", "Your kiosk session is no longer active. Sign in again.")
+        end
+
+        assert_worker_session_current!(device, session, Time.current)
+        [ locked_company, session.employee ]
+      end
+    end
+
     private
+
+    # After the sign-in commits, so the cutoff notice (#879) is never part of
+    # the sign-in decision: a failure here leaves the session as it is.
+    def attach_cutoff_notice!(payload, company, employee)
+      notice = Timekeeping::Cutoff.worker_notice(company: company, employee: employee)
+      payload["cutoff_notice"] = notice if notice
+    rescue StandardError => error
+      Rails.logger.error("[Kiosk] cutoff notice unavailable company=#{company.id} error=#{error.class}")
+    end
 
     # Canonical parent lock order for admin mutations:
     #   Organization (FOR SHARE) -> Company (FOR SHARE) -> CompanyModuleSwitch (FOR SHARE)
@@ -3165,11 +3203,19 @@ module Timekeeping
       true
     end
 
-    def capture_punch_at!(employee)
+    def capture_punch_at!(employee, kind: :open, shift: nil)
       occurred_at = Time.current.floor(6)
       unless employee_eligible_for_kiosk?(employee, occurred_at)
         raise ForbiddenError.new("worker_ineligible", "You are not authorized to clock in or out.")
       end
+
+      # The dated period ownership fence (p3.16, #889): native writes for a
+      # date open only once the handoff is verified.
+      block = Timekeeping::PeriodOwnershipFence.native_block(
+        company: employee.company_id,
+        work_dates: [ PayrollBusinessClock.date_for(occurred_at), shift&.clock_in_work_date ].compact.uniq, kind: kind
+      )
+      raise ConflictError.new(block.code, block.message, details: block.details) if block
 
       occurred_at
     end

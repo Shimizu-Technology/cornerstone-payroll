@@ -3,7 +3,7 @@
 // with Older and Newer. Phone: Pay opens directly on the full list by year,
 // with the latest stub on top; a stub opens as its own screen.
 import { useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
-import { ArrowLeft, ArrowRight, Banknote, CalendarDays, ChevronLeft, ChevronRight, Download, FileText, House } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Banknote, CalendarDays, ChevronLeft, ChevronRight, Download, FileText, House, Mail } from 'lucide-react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { formatDateRange } from '@/lib/display-date';
 import { formatGuamDateTime } from '@/lib/utils';
@@ -12,6 +12,8 @@ import { askManager } from './brand';
 import type { AmountLine, EarlierVersion, EmployeeContextInfo, EarningLine, StatementDetail, StatementPage, StatementSummary, TaxLine } from './contracts';
 import { useBrand, useHideAmounts, useReadySession } from './contexts';
 import { useDownload } from './download';
+import { guamDate } from './kiosk-pin';
+import { emailOwnStatement, statementEmailProblem } from './statement-email';
 import { focusHeadingOnNextScreen } from './focus';
 import {
   comparisonLine, daysUntilLabel, formatHours, formatMoney, hoursLabel, longDate, paymentLine, paymentStatus, pdfDownloadLabel, shortDate, splitCurrencySegments, weekdayDate,
@@ -749,6 +751,41 @@ function StubDetail({ id, siblings, linkSuffix = '', newScreen = false }: { id: 
   return <StubDetailView state={state} reload={reload} siblings={siblings} linkSuffix={linkSuffix} newScreen={newScreen} />;
 }
 
+/**
+ * Email this stub to yourself as a link (#880). The outcome line is reserved
+ * up front, so the button never moves when it appears (UI-07).
+ */
+function StubEmailButton({ id }: { id: string }): ReactElement | null {
+  const { api, state: session } = useReadySession();
+  const linkId = session.link.id;
+  const [state, setState] = useState<'idle' | 'working' | 'sent' | 'failed'>('idle');
+  const [message, setMessage] = useState('');
+  if (!session.info.features.statementEmail) return null;
+  const send = async (): Promise<void> => {
+    setState('working');
+    setMessage('');
+    try {
+      const sent = await emailOwnStatement(api, linkId, id);
+      setState('sent');
+      setMessage(`Sent to your email. The link works ${sent.maxUses} times until ${guamDate(sent.expiresAt)}.`);
+    } catch (error) {
+      setState('failed');
+      setMessage(statementEmailProblem(error));
+    }
+  };
+  return (
+    <div className="space-y-2">
+      <EmpButton variant="secondary" block className="emp-narrow-button" onClick={() => { void send(); }}
+        disabled={state === 'working'} aria-busy={state === 'working'}>
+        <Mail aria-hidden="true" className="size-6" />
+        {state === 'working' ? 'Sending…' : 'Email it to me'}
+      </EmpButton>
+      <p className={state === 'failed' ? 'emp-field-error' : 'emp-hint'} role={state === 'failed' ? 'alert' : 'status'}
+        style={{ minHeight: '1.5em' }}>{message}</p>
+    </div>
+  );
+}
+
 function StubDetailView({
   state,
   reload,
@@ -848,6 +885,7 @@ function StubDetailView({
           <StubPdfButton id={stub.id} filename={`${quickbooks ? 'original-pay-stub' : 'pay-stub'}-${stub.payDate}.pdf`}
             label={quickbooks ? 'View original stub (PDF)' : 'Download PDF'} />
         )}
+        {(quickbooks ? stub.originalPdf : stub.pdfAvailable) && <StubEmailButton key={stub.id} id={stub.id} />}
         {/* A QuickBooks note is the recorded-adjustment note: the amounts above include it, the PDF doesn't. */}
         {quickbooks && stub.originalPdf && stub.note && (
           <p className="emp-hint">This PDF is the original QuickBooks stub from before the recorded adjustment, so its amounts differ from the ones above.</p>

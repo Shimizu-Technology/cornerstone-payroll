@@ -14,6 +14,7 @@ module ProcessRole
       | /api/v1/(?:employee|kiosk|auth)/.+
       | /api/v1/public/tenant_branding
       | /api/v1/public/employee_terms
+      | /api/v1/public/statement_links/(?:lookup|download)
       | /api/v1/public/tenant_branding/logo/:slug/:file
       | /api/v1/public/tenant_branding/icons/:slug/:file
       | /api/v1/public/tenant_branding/manifest(?:/:file)?

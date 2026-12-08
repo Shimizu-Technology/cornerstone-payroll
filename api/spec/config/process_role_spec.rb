@@ -31,7 +31,7 @@ RSpec.describe "APP_PROCESS_ROLE" do
     result = boot_role("employee_web", "/api/v1/admin/companies")
     expect(result).to include(up: 200, up_queries: [], forbidden: 404)
     expect(result[:cable_mount_path]).to be_nil
-    expect(result[:paths]).to all(match(%r{\A(?:(?:/up|/health/dependencies)\(|/api/v1/(?:employee/|kiosk/|auth/|public/employee_terms\z|public/tenant_branding(?:\z|/(?:logo|icons)/|/manifest(?:\z|/))))}))
+    expect(result[:paths]).to all(match(%r{\A(?:(?:/up|/health/dependencies)\(|/api/v1/(?:employee/|kiosk/|auth/|public/employee_terms\z|public/statement_links/(?:lookup|download)\z|public/tenant_branding(?:\z|/(?:logo|icons)/|/manifest(?:\z|/))))}))
     expect(result[:paths]).to include("/api/v1/employee/context(.:format)", "/api/v1/public/employee_terms", "/api/v1/public/tenant_branding",
       "/api/v1/public/tenant_branding/logo/:slug/:file", "/api/v1/public/tenant_branding/icons/:slug/:file",
       "/api/v1/public/tenant_branding/manifest", "/api/v1/public/tenant_branding/manifest/:file", "/health/dependencies(.:format)")

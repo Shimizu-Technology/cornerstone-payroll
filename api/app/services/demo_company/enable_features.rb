@@ -26,7 +26,8 @@ module DemoCompany
       "payroll.remittance_tax_dates" => "Reserved for upcoming tax deposit due-date slice (R4) pending Guam DRT holiday confirmation.",
       "payroll.remittance_client_view" => "Reserved for future client-facing remittance view (requires a full pay period on payroll.remittance_recording first).",
       "payroll.remittance_queue" => "Reserved for upcoming cross-client remittance queue.",
-      "timekeeping.phone_clock" => "Phone clock stays off by default until explicitly enabled for a test fixture company."
+      "timekeeping.phone_clock" => "Phone clock stays off by default until explicitly enabled for a test fixture company.",
+      "timekeeping.cutoff_controls" => "Cutoff notices and approver reminders stay off until explicitly enabled for a test fixture company."
     }.freeze
 
     HARBOR_FINCH_FIXTURE_KEYS = [ Roster::KITCHEN, Roster::CATERING, Roster::MARKET ].freeze

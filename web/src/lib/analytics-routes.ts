@@ -45,6 +45,8 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/supervisor/location-rules' },
   { path: '/supervisor/hours' },
   { path: '/supervisor/activity' },
+  { path: '/supervisor/kiosk-pins' },
+  { path: '/supervisor/pay-stubs' },
   { path: '/employees' },
   { path: '/employees/contact-details' },
   { path: '/contact-details' },
@@ -79,6 +81,8 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
       { path: 'timekeeping-location-rules' },
       { path: 'timekeeping-workforce-exports' },
       { path: 'timekeeping-activity-history' },
+      { path: 'timekeeping-pay-stubs' },
+      { path: 'workforce-history' },
       { path: 'messages' },
       { path: 'documents' },
       { path: 'change-requests' },
@@ -174,6 +178,7 @@ export const EMPLOYEE_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/go-paperless' },
   { path: '/clock' },
   { path: '/kiosk' },
+  { path: '/pay-stub' },
   { path: '/schedule' },
 ];
 

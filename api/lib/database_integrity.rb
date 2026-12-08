@@ -14,6 +14,13 @@ require_relative "../db/migrate/support/timekeeping_policy_settings_guards"
 require_relative "../db/migrate/support/timekeeping_shift_review_guards"
 require_relative "../db/migrate/support/audit_log_append_only_guards"
 require_relative "../db/migrate/support/company_organization_move_guard"
+require_relative "../db/migrate/support/payroll_source_seal_guards"
+require_relative "../db/migrate/support/native_time_pay_guards"
+require_relative "../db/migrate/support/external_workforce_history_guards"
+require_relative "../db/migrate/support/external_workforce_statement_obligation_guards"
+require_relative "../db/migrate/support/external_workforce_cutoff_carry_guards"
+require_relative "../db/migrate/support/timekeeping_period_ownership_fence_guards"
+require_relative "../db/migrate/support/timekeeping_handoff_rehearsal_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -101,8 +108,15 @@ module DatabaseIntegrity
         include_delivery: true, include_leaving_reports: true) +
       TimekeepingPolicySettingsGuards.schema_sql +
       TimekeepingShiftReviewGuards.schema_sql +
+      PayrollSourceSealGuards.schema_sql +
+      NativeTimePayGuards.schema_sql +
       AuditLogAppendOnlyGuards.schema_sql(schema) +
-      CompanyOrganizationMoveGuard.schema_sql(schema)
+      CompanyOrganizationMoveGuard.schema_sql(schema) +
+      ExternalWorkforceHistoryGuards.schema_sql +
+      ExternalWorkforceStatementObligationGuards.schema_sql +
+      ExternalWorkforceCutoffCarryGuards.schema_sql +
+      TimekeepingPeriodOwnershipFenceGuards.schema_sql +
+      TimekeepingHandoffRehearsalGuards.schema_sql
   end
 
   def self.normalize_trigger(definition, namespace)

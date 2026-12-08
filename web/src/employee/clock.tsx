@@ -36,6 +36,7 @@ import type {
 } from './contracts';
 import { isClockReviewException } from './contracts';
 import { useReadySession } from './contexts';
+import { PhoneCutoffNoticeBlock } from './cutoffNotice';
 import { focusHeadingOnNextScreen } from './focus';
 import { shortDate } from './format';
 import { Card, Chip, EmpButton, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
@@ -1127,6 +1128,7 @@ export function ClockHomeCard(): ReactElement | null {
   return (
     <Card title="Time clock">
       <ClockActionControls clock={clock} showHistoryLink />
+      <PhoneCutoffNoticeBlock />
     </Card>
   );
 }
@@ -1966,6 +1968,7 @@ export function ClockScreen(): ReactElement {
     <Page title="Time clock" before={back}>
       <Card title="Current status">
         <ClockActionControls clock={clock} showHistoryLink={false} onRecoverLocation={recoverLocation} />
+        <PhoneCutoffNoticeBlock />
       </Card>
 
       {canEdit && (clock.pendingRecord || clock.recordRetryError) && (

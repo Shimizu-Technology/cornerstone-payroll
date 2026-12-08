@@ -65,6 +65,27 @@ const componentMocks = vi.hoisted(() => ({
 
 vi.mock('@/services/payroll-approval-api', () => ({ sendPayrollApprovalRequest: apiMocks.recordClientApproval }));
 
+// Signed-in authority and the active client, left empty unless a test sets them.
+const sessionMocks = vi.hoisted(() => ({
+  auth: null as null | { hasCapability: (capability: string) => boolean },
+  activeCompany: null as null | Record<string, unknown>,
+}));
+vi.mock('@/contexts/AuthContext', async importOriginal => ({
+  ...await importOriginal<typeof import('@/contexts/AuthContext')>(),
+  useOptionalAuth: () => sessionMocks.auth,
+}));
+vi.mock('@/contexts/CompanyContext', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/contexts/CompanyContext')>();
+  return { ...actual, useCompany: () => ({ ...actual.useCompany(), ...(sessionMocks.activeCompany ? { activeCompany: sessionMocks.activeCompany } : {}) }) };
+});
+vi.mock('./pay-periods/pay-run/PayRunSourceFreshness', () => ({
+  PayRunSourceFreshness: ({ placement, canApprovePlan, refreshKey, onChanged }: { placement: string; canApprovePlan: boolean; refreshKey?: number; onChanged?: () => void }) => (
+    <div data-testid={`source-freshness-${placement}`} data-can-approve={String(canApprovePlan)} data-refresh-key={refreshKey}>
+      <button type="button" onClick={onChanged}>Record plan from {placement}</button>
+    </div>
+  ),
+}));
+
 vi.mock('@/services/api', () => ({
   default: { delete: apiMocks.delete },
   ApiError: class ApiError extends Error {},
@@ -226,6 +247,38 @@ function mockCommittedRunReads(): void {
   apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
   apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
 }
+
+it('lets only an admin on the writable active client approve a late-correction plan, and refreshes both time checks together', async (): Promise<void> => {
+  vi.clearAllMocks();
+  mockCommittedRunReads();
+  const user = userEvent.setup();
+  sessionMocks.auth = { hasCapability: capability => capability === 'approve_late_time_correction' };
+  sessionMocks.activeCompany = { id: 7, name: 'Native Client', workspace_can_write: true };
+  try {
+    const period = { ...initialPayPeriod, cycle: 'regular' } as PayPeriod;
+    render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
+    const work = await screen.findByTestId('source-freshness-work');
+    expect(work.dataset.canApprove).toBe('true');
+    expect(work.dataset.refreshKey).toBe('0');
+
+    await user.click(screen.getByRole('link', { name: 'Go to checks' }));
+    const release = await screen.findByTestId('source-freshness-release');
+    expect(release.dataset.canApprove).toBe('true');
+    expect(release.dataset.refreshKey).toBe('1');
+
+    await user.click(within(release).getByRole('button', { name: 'Record plan from release' }));
+    await waitFor(() => expect(screen.getByTestId('source-freshness-work').dataset.refreshKey).toBe('2'));
+    expect(screen.getByTestId('source-freshness-release').dataset.refreshKey).toBe('2');
+
+    cleanup();
+    sessionMocks.auth = { hasCapability: capability => capability === 'payroll_operations' };
+    render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
+    expect((await screen.findByTestId('source-freshness-work')).dataset.canApprove).toBe('false');
+  } finally {
+    sessionMocks.auth = null;
+    sessionMocks.activeCompany = null;
+  }
+});
 
 it('mounts Checks, Reports and Activity only when first opened and keeps them after leaving', async (): Promise<void> => {
   vi.clearAllMocks();

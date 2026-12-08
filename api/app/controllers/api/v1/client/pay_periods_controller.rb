@@ -52,6 +52,8 @@ module Api
             end
           end
           render json: { payroll_review: PayrollReview::PackagePresenter.call(review_package, include_notification_status: true) }
+        rescue PayrollReview::RevisionService::TimeChangedError => e
+          render json: { error: PayrollReview::RevisionService::TimeChangedError::CLIENT_MESSAGE, code: e.code }, status: :conflict
         rescue PayrollReview::RevisionService::StaleRevisionError => e
           render json: { error: e.message, code: "stale_payroll_review_revision" }, status: :unprocessable_entity
         rescue PayrollReview::RevisionService::Error => e

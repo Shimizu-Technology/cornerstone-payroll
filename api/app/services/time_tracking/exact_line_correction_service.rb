@@ -12,6 +12,7 @@ module TimeTracking
     end
 
     def preview
+      require_legacy_owned_period!
       context = validated_context!(remote_proof: fetch_remote_proof)
       money = financial_preview(context)
       proof = proof_digest(context, money)
@@ -31,6 +32,7 @@ module TimeTracking
     end
 
     def confirm!(preview_token:, reason:, acknowledge_accounting_only:)
+      require_legacy_owned_period!
       token = verifier.verified(preview_token.to_s, purpose: PURPOSE)
       unless token && token["import_id"] == @import.id && token["actor_id"] == @actor.id && token["identity"] == @identity
         raise ArgumentError, "Correction preview expired or belongs to another operator; review it again"
@@ -53,6 +55,10 @@ module TimeTracking
         @source.lock!
         @actor.lock!
         validate_actor!
+        # Re-checked here, after the User lock, so the fence row is taken
+        # FOR SHARE in this write's transaction in the User -> Fence order the
+        # handshake transitions use.
+        require_legacy_owned_period!
         @import.lock!
         # The exact line is a stable idempotency key. A crash after commit can
         # replay the same signed preview without creating another supplemental.
@@ -137,6 +143,12 @@ module TimeTracking
       end
     rescue PayrollBatchPayloadValidator::Error, ConnectionIdentity::Error => e
       raise ArgumentError, e.message
+    end
+
+    # A native-owned period is never corrected from the external source
+    # (p3.16, #889); legacy periods keep this named action.
+    def require_legacy_owned_period!
+      Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: @import.pay_period)
     end
 
     def validated_context!(remote_proof:)

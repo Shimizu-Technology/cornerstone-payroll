@@ -1,5 +1,6 @@
 import { PayRunWageWarnings } from './pay-periods/pay-run/PayRunWageWarnings';
 import { PayRunSupplementalWithholding } from './pay-periods/pay-run/PayRunSupplementalWithholding';
+import { PayRunSourceFreshness } from './pay-periods/pay-run/PayRunSourceFreshness';
 import { PayrollCommitReceiptCard } from '@/components/payroll/PayrollCommitReceiptCard';
 import { PayRunCloseoutChecklist } from '@/components/payroll/PayRunCloseoutChecklist';
 import { canWriteCompany } from '@/lib/company-write-access';
@@ -48,6 +49,15 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
   // A tab stays mounted once opened so returning to it keeps its state.
   const [openedTabs, setOpenedTabs] = useState<ReadonlySet<PayRunWorkspaceTab>>(() => new Set([activeTab]));
   if (!openedTabs.has(activeTab)) setOpenedTabs(new Set([...openedTabs, activeTab]));
+  // The Payroll and Checks time-check panels reload together when either
+  // records a plan, and when the user switches tabs (p2.10).
+  const [freshnessKey, setFreshnessKey] = useState(0);
+  const freshnessTab = useRef(activeTab);
+  useEffect(() => {
+    if (freshnessTab.current === activeTab) return;
+    freshnessTab.current = activeTab;
+    setFreshnessKey((key) => key + 1);
+  }, [activeTab]);
   const opened = (tab: PayRunWorkspaceTab) => openedTabs.has(tab);
   const state = usePayRunController({ ...props, loadsNonEmployeeChecks: !opened('checks') });
   const { activeCompany } = useCompany();
@@ -151,6 +161,12 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
     ...(payPeriod.status === 'committed' && payPeriod.correction_status !== 'voided' ? [{ text: preparedChecks ? `${preparedChecks} check${preparedChecks === 1 ? '' : 's'} prepared, not issued` : 'Review check preparation and payment delivery', href: route('checks') }] : []),
     ...(payPeriod.parallel_run ? [{ text: 'Parallel comparison · cannot commit', href: route('activity') }] : []),
   ];
+  const canApproveLateCorrection = auth?.hasCapability('approve_late_time_correction') === true && !!activeCompany &&
+    activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany);
+  const onFreshnessChanged = () => {
+    setFreshnessKey((key) => key + 1);
+    void sections.corrections.loadPayPeriod(payPeriod.id, true, true);
+  };
   return <div>
     <UnsavedPayrollChangesGuard dirty={(sections.processing.isDraft || sections.processing.isCalculated) && sections.hours.hasStagedWorksheetChanges} />
     <SourceCoverageDialog {...sections.coverage} />
@@ -176,6 +192,8 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
             if (saved) sections.corrections.setPayPeriod(previous => applySavedPayPeriodMetadata(previous, saved));
             return sections.corrections.loadPayPeriod(payPeriod.id, true, true);
           }} />
+        {payPeriod.status !== 'draft' && <PayRunSourceFreshness payPeriod={payPeriod} placement="work" canApprovePlan={canApproveLateCorrection}
+          refreshKey={freshnessKey} onChanged={onFreshnessChanged} />}
         <PayRunSteps sections={sections} />
         {payPeriod.status === 'committed' && (
           <PayrollCommitReceiptCard
@@ -198,6 +216,8 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
       </section>
       <section hidden={activeTab !== 'checks'} aria-label="Checks and payments workspace" className="space-y-6">
         <DeferredTab opened={opened('checks')} label="Loading checks and payments">
+          <PayRunSourceFreshness payPeriod={payPeriod} placement="release" canApprovePlan={canApproveLateCorrection}
+            refreshKey={freshnessKey} onChanged={onFreshnessChanged} />
           {props.checksContent?.({ refreshToken: sections.checks.checkPrintRefreshToken, searchTerm: sections.checks.searchTerm, onChecksLoaded: sections.nonEmployeeChecks.handleNonEmployeeChecksLoaded }) ?? <><PayRunChecks {...sections.checks} /><PayRunNonEmployeeChecks {...sections.nonEmployeeChecks} /><PayRunCheckPrintDialog {...sections.printDialog} /></>}
           <PayRunSupportingDetails {...sections.supporting} section="checks" />
         </DeferredTab>

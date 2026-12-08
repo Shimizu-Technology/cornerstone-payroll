@@ -6,6 +6,19 @@ module PayrollReview
     class Error < StandardError; end
     class StaleRevisionError < Error; end
 
+    # Native time changed after Cornerstone approved (p2.10). Staff recheck
+    # the time; the client portal shows CLIENT_MESSAGE, never staff steps.
+    class TimeChangedError < Error
+      CODE = "payroll_time_changed"
+      CLIENT_MESSAGE = "Employee time changed after this payroll was prepared. Cornerstone needs to recheck " \
+        "the updated time before you can approve it."
+      STAFF_GUIDANCE = "Open the time check on this pay run's Payroll tab to review the changes."
+
+      def code = CODE
+
+      def staff_message = "#{message} #{STAFF_GUIDANCE}"
+    end
+
     def initialize(pay_period:, actor: nil)
       @pay_period = pay_period
       @actor = actor
@@ -131,6 +144,7 @@ module PayrollReview
         validate_approver!(approver)
         deny_self_decision!(review_package, approver) if approval_method == "client_portal"
         validate_recording_method!(approval_method, approver, recorded_by, evidence_reference)
+        verify_source_freshness!
         yield pay_period if block_given?
 
         review_package.update!(
@@ -143,6 +157,7 @@ module PayrollReview
           approval_notes: notes.to_s.strip.presence,
           approval_evidence_reference: evidence_reference.to_s.strip.presence
         )
+        seal_source_freshness!(review_package)
         audit!(review_package, "approved")
         notify!(review_package, "payroll_review_decided", decision: "approved")
       end
@@ -162,12 +177,14 @@ module PayrollReview
       with_decision_lock do
         @actor = validate_admin_recorder!(actor)
         package = decision_package!(revision_id)
+        verify_source_freshness!
         self_override = actor.id.in?([ package.generated_by_id, pay_period.calculated_by_id, pay_period.approved_by_id ])
         package.update!(
           status: "approved", approved_at: Time.current, approved_by: actor, approval_recorded_by: actor,
           approval_method: "cornerstone_override", approval_acknowledgement: acknowledgement,
           override_reason: reason, self_override: self_override
         )
+        seal_source_freshness!(package)
         audit!(package, "overridden")
         notify_override!(package)
         package
@@ -203,14 +220,31 @@ module PayrollReview
 
     attr_reader :pay_period, :actor
 
+    # Organization (FOR KEY SHARE) before Company (FOR UPDATE), the order every
+    # payroll change uses, so audit and notification inserts never invert it.
     # A client decision re-reads the client portal entitlement under the
     # company lock; staff-recorded approvals and overrides aren't gated.
     def with_decision_lock
       company = Company.find(pay_period.company_id)
-      company.with_lock(requires_new: true) do
+      Company.transaction(requires_new: true) do
+        Organization.where(id: company.organization_id).lock("FOR KEY SHARE").load
+        company.lock!
         PlatformEntitlements.require_module!(company, PlatformEntitlements::CLIENT_PORTAL_MODULE) if actor&.client?
         pay_period.with_lock { yield }
       end
+    end
+
+    # A client approves the same native time Cornerstone approved. A change
+    # since then needs recalculation or an approved late-correction plan.
+    def verify_source_freshness!
+      PayrollSourceFreshness.new(pay_period).verify_for_client_approval!
+    rescue PayrollSourceFreshness::StaleError => e
+      raise TimeChangedError, e.message
+    end
+
+    def seal_source_freshness!(package)
+      PayrollSourceFreshness.new(pay_period).seal!(stage: "client_approval", actor: package.approval_recorded_by,
+        at: package.approved_at, review_package: package)
     end
 
     def approval_required?

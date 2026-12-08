@@ -1,0 +1,92 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WorkerStatementsPanel } from '@/components/timekeeping/WorkerStatementsPanel';
+import { ApiError } from '@/services/api';
+import type { StatementsApi, StatementsHelp, WorkerStatements } from '@/services/timekeeping-statements';
+
+const HELP: StatementsHelp = {
+  scope: 'review_groups',
+  review_groups_assigned: true,
+  open_request_count: 1,
+  requests: [{ id: '31', employee_id: '7', full_name: 'Kai Reyes', source: 'kiosk', status: 'open', requested_at: '2026-12-07T23:15:00Z', resolved_at: null }],
+  workers: [
+    { employee_id: '5', full_name: 'Ana Cruz', email_on_file: true, open_request_id: null },
+    { employee_id: '7', full_name: 'Kai Reyes', email_on_file: true, open_request_id: '31' },
+    { employee_id: '9', full_name: 'Noel Tan', email_on_file: false, open_request_id: null },
+  ],
+  limits: { link_hours: 72, uses_per_link: 3, sends_per_worker_per_day: 10, sends_per_statement_per_day: 3 },
+};
+
+const KAI: WorkerStatements = {
+  worker: HELP.workers[1],
+  sends_left_today: 10,
+  statements: [{ id: '501', pay_date: '2026-11-27', period_start: '2026-11-14', period_end: '2026-11-21', sent_today: 0, sent_total: 0, can_send: true }],
+  recent_links: [],
+};
+
+function fakeApi(): StatementsApi & { [K in keyof StatementsApi]: ReturnType<typeof vi.fn> } {
+  return { getHelp: vi.fn(), getWorker: vi.fn(), send: vi.fn(), dismiss: vi.fn() } as never;
+}
+
+function renderPanel(statementsApi: StatementsApi, audience: 'staff' | 'supervisor' = 'supervisor') {
+  return render(<MemoryRouter><WorkerStatementsPanel statementsApi={statementsApi} audience={audience} /></MemoryRouter>);
+}
+
+describe('WorkerStatementsPanel (#880)', () => {
+  let statementsApi: ReturnType<typeof fakeApi>;
+  beforeEach(() => {
+    statementsApi = fakeApi();
+    statementsApi.getHelp.mockResolvedValue(HELP);
+    statementsApi.getWorker.mockResolvedValue(KAI);
+  });
+  afterEach(cleanup);
+
+  it('flags the time clock request and sends the chosen stub for it, with no address or pay shown', async () => {
+    statementsApi.send.mockResolvedValue({ link: {}, request: { ...HELP.requests[0], status: 'fulfilled' } });
+    renderPanel(statementsApi);
+    expect(await screen.findByText('1 worker asked for a pay stub at the time clock')).toBeTruthy();
+    expect(screen.getByText(/you never see the stub or the pay on it/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Choose a pay stub for Noel Tan' }).hasAttribute('disabled')).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send Kai Reyes a pay stub' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Paid Nov 27, 2026')).toBeTruthy();
+    const sendButton = within(dialog).getByRole('button', { name: 'Send the Nov 27, 2026 pay stub' });
+    fireEvent.click(sendButton);
+
+    await waitFor(() => expect(statementsApi.send).toHaveBeenCalledWith('7', { statementId: '501', requestId: '31' }));
+    expect(await within(dialog).findByText("Sent the Nov 27, 2026 pay stub to Kai Reyes's email on file.")).toBeTruthy();
+    // The outcome line was reserved: the Send button is still the same element in the same list.
+    expect(within(dialog).getByRole('button', { name: 'Send the Nov 27, 2026 pay stub' })).toBe(sendButton);
+    expect(document.body.textContent).not.toMatch(/\$|@|https?:/);
+  });
+
+  it('closes a request only with a reason and shows a refused send plainly', async () => {
+    statementsApi.dismiss.mockResolvedValue({ request: { ...HELP.requests[0], status: 'dismissed' } });
+    statementsApi.send.mockRejectedValue(new ApiError('This pay stub has already been emailed 3 times today. Try again tomorrow.', 429));
+    renderPanel(statementsApi, 'staff');
+
+    fireEvent.click(await screen.findByRole('button', { name: "Close Kai Reyes's request" }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close request' }));
+    expect(within(dialog).getByText('Say why you’re closing this request.')).toBeTruthy();
+    expect(statementsApi.dismiss).not.toHaveBeenCalled();
+    fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: 'Gave a printed copy' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close request' }));
+    await waitFor(() => expect(statementsApi.dismiss).toHaveBeenCalledWith('31', 'Gave a printed copy'));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose a pay stub for Ana Cruz' }));
+    const chooser = await screen.findByRole('dialog');
+    fireEvent.click(await within(chooser).findByRole('button', { name: 'Send the Nov 27, 2026 pay stub' }));
+    expect(await within(chooser).findByText('This pay stub has already been emailed 3 times today. Try again tomorrow.')).toBeTruthy();
+  });
+
+  it('hides itself where pay stub links are switched off', async () => {
+    statementsApi.getHelp.mockRejectedValue(new ApiError('off', 404));
+    const { container } = renderPanel(statementsApi);
+    await waitFor(() => expect(statementsApi.getHelp).toHaveBeenCalled());
+    await waitFor(() => expect(container.textContent).toBe(''));
+  });
+});

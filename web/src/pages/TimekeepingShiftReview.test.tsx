@@ -26,6 +26,14 @@ vi.mock('@/services/timekeeping-reviews', async () => {
   };
 });
 
+// The cutoff panel (#879) stays hidden here: its own tests live beside it.
+vi.mock('@/services/timekeeping-cutoff', async () => {
+  const actual = await vi.importActual<typeof import('@/services/timekeeping-cutoff')>('@/services/timekeeping-cutoff');
+  const { ApiError: OffError } = await vi.importActual<typeof import('@/services/api')>('@/services/api');
+  const off = { get: vi.fn(() => Promise.reject(new OffError('off', 404))), acknowledge: vi.fn(), change: vi.fn() };
+  return { ...actual, staffCutoffApi: off, supervisorCutoffApi: off };
+});
+
 function buildShift(overrides: Partial<TimekeepingShiftReviewItem> = {}): TimekeepingShiftReviewItem {
   return {
     id: '101',

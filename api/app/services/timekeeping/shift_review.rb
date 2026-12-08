@@ -955,6 +955,17 @@ module Timekeeping
         in_cal = resolve_calendar(locked_company.id, in_at)
         out_work_date = PayrollBusinessClock.date_for(out_at)
 
+        # The dated period ownership fence (p3.16, #889): a correction writes
+        # native hours, and can move a shift across native_effective_on, so
+        # the shift's current and corrected Guam dates must all be dates the
+        # native writer owns right now. Taken after the User lock (canonical order).
+        fence_block = Timekeeping::PeriodOwnershipFence.native_block(
+          company: locked_company.id,
+          work_dates: [ shift.clock_in_work_date, in_cal[:work_date], out_work_date ].compact.uniq,
+          kind: :open
+        )
+        raise ConflictError.new(fence_block.code, fence_block.message, details: fence_block.details) if fence_block
+
         if in_cal[:work_date] < out_work_date && resolved_unpaid.positive?
           # Named meal intervals place the deduction on the right dates, so they count as exact.
           exact_unpaid_total = recorded_qualifying_unpaid + meal_interval_seconds
