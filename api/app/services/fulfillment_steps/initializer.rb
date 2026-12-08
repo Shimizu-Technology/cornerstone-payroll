@@ -54,6 +54,14 @@ module FulfillmentSteps
         }
       end
 
+      # Paid or committed within WINDOW_DAYS: the runs steps can start on.
+      def recent?(period)
+        cutoff = PayrollBusinessClock.today - WINDOW_DAYS
+        return true if period.pay_date.present? && period.pay_date >= cutoff
+
+        period.committed_at.present? && PayrollBusinessClock.date_for(period.committed_at) >= cutoff
+      end
+
       private
 
       def steps_for(company, period)
@@ -66,11 +74,7 @@ module FulfillmentSteps
       end
 
       def validate_recent!(period)
-        cutoff = PayrollBusinessClock.today - WINDOW_DAYS
-        return if period.pay_date.present? && period.pay_date >= cutoff
-        return if period.committed_at.present? && PayrollBusinessClock.date_for(period.committed_at) >= cutoff
-
-        raise Invalid, RECENCY_MESSAGE
+        raise Invalid, RECENCY_MESSAGE unless recent?(period)
       end
     end
   end

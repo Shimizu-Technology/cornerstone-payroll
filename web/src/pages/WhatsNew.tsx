@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
-import { useLocation } from 'react-router';
+import { Link, useLocation } from 'react-router';
 import { Sparkles } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
+import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { ActionFeedback } from '@/components/ui/action-feedback';
-import { ReleaseNoteCard } from '@/components/release-notes/ReleaseNoteCard';
+import { Card } from '@/components/ui/card';
+import { CardSkeleton } from '@/components/ui/skeleton';
+import { EarlierChangeSummaryItem, ReleaseNoteCard } from '@/components/release-notes/ReleaseNoteCard';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { supportToken } from '@/support/grant';
@@ -152,40 +154,59 @@ export function WhatsNew(): ReactElement {
       <Header
         organizationWide
         title="What's new"
-        description="A plain-language list of recent updates, why they changed, and where to find them."
+        description="Recent updates to Cornerstone Payroll, why they changed, and where to find them."
         mobileSticky={false}
       />
 
-      <div className="mx-auto max-w-3xl space-y-6 p-4 sm:p-6 lg:p-8">
+      <div className="mx-auto max-w-4xl space-y-6 p-4 sm:p-6 lg:p-8">
         {error && (
-          <div className="space-y-3">
-            <ActionFeedback tone="error" message={`Updates unavailable. ${error}`} />
-            <Button
-              variant="outline"
-              onClick={() => void loadPage(1, false)}
-              className="min-h-11 px-5 text-[15px]"
-            >
-              Try again
-            </Button>
-          </div>
+          <Alert tone="error" className="space-y-3 p-5 text-[15px] leading-6">
+            <div>
+              <p className="font-semibold text-danger-950">
+                We couldn&apos;t load updates right now.
+              </p>
+              {error && error !== 'Could not load updates right now.' && (
+                <p className="mt-1 text-danger-900">{error}</p>
+              )}
+            </div>
+            <div>
+              <Button
+                variant="outline"
+                onClick={() => void loadPage(1, false)}
+                className="min-h-11 bg-white px-5 text-[15px] sm:min-h-11"
+              >
+                Try again
+              </Button>
+            </div>
+          </Alert>
         )}
 
         {loading && !error && (
-          <div className="rounded-2xl border border-neutral-200 bg-white p-8 text-center">
-            <p className="text-base text-neutral-700">Loading updates…</p>
+          <div role="status" aria-label="Loading updates" className="space-y-5">
+            <span className="sr-only">Loading updates…</span>
+            <CardSkeleton />
+            <CardSkeleton />
           </div>
         )}
 
         {!loading && !error && !hasAnyNotes && (
-          <div className="rounded-2xl border border-neutral-200 bg-white p-10 text-center">
+          <Card className="p-10 text-center">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-neutral-100 text-neutral-600">
               <Sparkles className="h-6 w-6" aria-hidden="true" />
             </div>
             <h2 className="mt-4 font-display text-xl font-bold text-neutral-950">No updates yet.</h2>
             <p className="mt-2 text-base leading-7 text-neutral-700">
-              When new updates are published for your workspace, you will see them here.
+              When new updates are ready, you&apos;ll see them here.
             </p>
-          </div>
+            <div className="mt-6">
+              <Link
+                to="/app"
+                className="inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 bg-white px-5 py-2.5 text-[15px] font-semibold text-neutral-800 transition hover:border-primary-300 hover:bg-primary-50/60 hover:text-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2"
+              >
+                Back to Home
+              </Link>
+            </div>
+          </Card>
         )}
 
         {!loading && !error && notes.length > 0 && (
@@ -206,7 +227,7 @@ export function WhatsNew(): ReactElement {
                   variant="outline"
                   disabled={loadingMore}
                   onClick={() => void loadPage(pagination.page + 1, true)}
-                  className="min-h-11 px-5 text-[15px]"
+                  className="min-h-11 px-5 text-[15px] sm:min-h-11"
                 >
                   {loadingMore ? 'Loading more updates…' : 'Show older updates'}
                 </Button>
@@ -225,17 +246,17 @@ export function WhatsNew(): ReactElement {
                 Month-by-month summaries of earlier updates.
               </p>
             </div>
-            <div className="space-y-5">
+            <Card className="divide-y divide-neutral-200 overflow-hidden">
               {earlierChanges.map((summary) => (
-                <ReleaseNoteCard
+                <EarlierChangeSummaryItem
                   key={summary.id}
                   note={summary}
                   activeCompanyId={activeCompanyId}
-                  isSummary
+                  highlighted={highlightedId === summary.id}
                   screenshotCompanyScope={companyScope}
                 />
               ))}
-            </div>
+            </Card>
           </section>
         )}
       </div>

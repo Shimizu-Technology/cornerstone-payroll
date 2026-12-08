@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReleaseNotesUnreadProvider } from '@/contexts/ReleaseNotesUnreadContext';
 import { useReleaseNotesUnread } from '@/hooks/useReleaseNotesUnread';
-import { MajorReleaseBanner } from './MajorReleaseBanner';
+import { MajorReleaseBanner, MajorReleaseBannerContent } from './MajorReleaseBanner';
 
 const unreadCountMock = vi.hoisted(() => vi.fn());
 const markReadMock = vi.hoisted(() => vi.fn());
@@ -62,13 +62,20 @@ describe('MajorReleaseBanner', () => {
 
     render(<MemoryRouter initialEntries={['/app']}><MajorReleaseBanner /></MemoryRouter>);
 
-    expect(await screen.findByTestId('major-release-banner')).toBeTruthy();
+    const banner = await screen.findByTestId('major-release-banner');
+    expect(banner.className).toContain('bg-warning-50');
+    expect(banner.className).toContain('border-warning-200');
     expect(screen.getByText("What's new").className).toContain('text-[15px]');
     expect(screen.getByText('Simpler payroll approval flow')).toBeTruthy();
     const link = screen.getByRole('link', { name: 'See what changed' });
     expect(link.getAttribute('href')).toBe('/app/whats-new#note-77');
+    expect(link.className).toContain('rounded-full');
+    expect(link.className).toContain('min-h-11');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss update announcement' }));
+    const dismissBtn = screen.getByRole('button', { name: 'Dismiss update announcement' });
+    expect(dismissBtn.className).toContain('rounded-full');
+    expect(dismissBtn.className).toContain('min-h-11');
+    fireEvent.click(dismissBtn);
 
     await waitFor(() => expect(screen.queryByTestId('major-release-banner')).toBeNull());
     expect(markReadMock).toHaveBeenCalledWith({ dismiss_major_note_id: 77 }, undefined);
@@ -130,5 +137,22 @@ describe('MajorReleaseBanner', () => {
 
     fireEvent(window, new Event('focus'));
     await waitFor(() => expect(unreadCountMock).toHaveBeenCalledTimes(2));
+  });
+
+  it('renders a static warm-amber preview when previewOnly is enabled', () => {
+    render(
+      <MemoryRouter>
+        <MajorReleaseBannerContent
+          note={{ id: 0, title: 'Preview headline', what_changed: 'Preview summary.' }}
+          previewOnly
+        />
+      </MemoryRouter>,
+    );
+
+    const preview = screen.getByTestId('major-release-banner-preview');
+    expect(preview.className).toContain('bg-warning-50');
+    expect(screen.getByText('Preview headline')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'See what changed' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Dismiss update announcement' })).toBeNull();
   });
 });

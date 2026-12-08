@@ -964,6 +964,13 @@ Rails.application.routes.draw do
             post :decisions, action: :create_decision
             post "decisions/:decision_id/revoke", action: :revoke_decision, as: :revoke_decision
           end
+          resources :fulfillment_steps, only: [ :index, :update ], controller: "pay_periods/fulfillment_steps" do
+            get :linkable_documents, on: :collection
+            member do
+              post :proof, action: :attach_proof
+              get "proof_documents/:document_id", action: :download_proof, as: :proof_document
+            end
+          end
           member do
             get :client_review
             post :record_client_approval
