@@ -6,10 +6,12 @@ loan ledgers, pay stubs. All examples use synthetic employees and amounts.
 
 ## 1. What we are building
 
+**The normal case (Leon, for KPI):** KPI is semimonthly, so this is the same recurring loan deduction it has today, taken only on the second of its two paydays each month. The amount is a fixed number that staff type in. It is the amount taken on that payday, for example the month's total. The system never calculates, splits or doubles it. More than that amount comes out only when an earlier scheduled payday's deduction was skipped or short, and carry-forward exists only for that case. Biweekly clients (where a month can have three paydays and only the second deducts) use the same rule and the same code. Nothing in this design adds steps or screens to the semimonthly path for their sake.
+
 | # | Decision (already made) | Where this doc covers it |
 |---|---|---|
 | 1 | A loan can deduct on **the second payday of each month**, by pay date, regular runs only. "Every payday" stays the default and is unchanged. A month with three paydays deducts only on the second. Works for semimonthly and biweekly. | §4 |
-| 2 | On that payday it takes the loan's full payment amount (the amount per scheduled deduction). | §5 |
+| 2 | On that payday it takes the loan's amount exactly as staff typed it ("Amount taken each time", e.g. the month's total). The system never calculates or doubles it. | §5 |
 | 3 | If the full amount can't come out (net pay too small, or staff lower or skip it), take what fits, never below $0 net, in the existing deduction order, and carry the rest to the next scheduled payday automatically. An org admin or accountant can waive a carried amount with a required reason (audited). A balance-tracked loan never takes more than its balance. | §3, §5, §6 |
 | 4 | Off-cycle, bonus, supplemental and correction runs never take scheduled loan deductions unless an org admin or accountant overrides on that run (audited, reason). | §4.1, §6 |
 | 5 | Stubs and loan reports say it plainly: "Loan repayment $100.00 (includes $50.00 carried from Nov 25, 2026)". | §7 |
@@ -177,6 +179,12 @@ Computed, not stored in the ledger: apply total credits (`payments − payment_r
 
 ## 4. "Second payday of the month"
 
+### 4.0 Semimonthly (KPI): the normal case
+
+A semimonthly schedule has two paydays in every month, so "second payday" just means the later of the month's two pay dates. That's month end when paydays are the 15th and the last day. When the client pays some days after the period ends, it's the later of the two pay dates that fall in the month. The algorithm below needs no semimonthly-specific branch. It finds two rows, and the second deducts. Biweekly adds no code either: a third row in a month gets ordinal 3, which is simply "not the second".
+
+A semimonthly month can have one or three paydays only if a weekend or holiday rule moves the month-end payday forward into the next month. That happens under `next_business_day`, or when an earlier business day isn't allowed, for example because it would fall before the period end. `PaydayRule` already flags those cases (`needs_decision` when no allowed shift exists), and §4.2 stops the run for review instead of guessing. So switching on for KPI includes checking their payday rule and the year calendar on the pay schedule screen (§8). If month end can move forward, Q2 decides what happens.
+
 ### 4.1 Which runs can be scheduled paydays
 
 Only a run with `cycle = "regular"`, `run_purpose = "regular"`, `correction_status` null, `parallel_run = false`, no `test_workspace_role`, status not `retired_history`. Everything else (off-cycle tips, bonus, commission, final, adjustment, `cycle = "supplemental"`, correction runs, parallel and practice runs) is **not a scheduled payday**. On those runs, scheduled loans are only collected with an active `collect_carried_on_run` decision, and that collects only what is already carried (`owed`). It does not take next month's installment early. Collect decisions are accepted only on these runs; on a regular payday that isn't the second, carried amounts wait for the next scheduled payday.
@@ -226,6 +234,8 @@ The result (status, month, ordinal, basis, decision id, the schedule id and the 
 `LoanSchedules.applies?(loan)` is true only when `loan.deduction_schedule == "second_payday_of_month"`. For any other loan, every line of today's code runs exactly as now.
 
 If a loan is set to second payday but the company switch is not on (a practice copy, or an inconsistent state), calculation fails closed: "Truck loan deducts on the second payday, but scheduled loan deductions are off for this client." It never falls back to every payday. Practice copies (where switches are always off) therefore can't calculate scheduled loans in v1.
+
+`scheduled_amount` is `loan.payment_amount` exactly as entered ("Amount taken each time"). Nothing multiplies, prorates or derives it from the number of paydays. The only additions are amounts carried from a skipped or short scheduled payday.
 
 `EmployeeLoan#scheduled_payment_for` takes an optional `pay_period:`. For scheduled loans it delegates to `LoanSchedules::Due.for(loan, run_context)`:
 
@@ -286,19 +296,22 @@ Reasons: required, 5–500 characters, matching `ModuleSwitch.turn_off!`.
 **Loan setup and edit** (`web/src/pages/EmployeeLoans.tsx`; the import flow `InstallmentLoanSetup.tsx` stays every-payday):
 
 ```
-When to deduct   (•) Every payday   ( ) Second payday of each month
-Payment per scheduled deduction  [ 100.00 ]
-First deduction on or after      [ 2026-11-01 ]  → first scheduled payday: Nov 25, 2026
+When to deduct           (•) Every payday   ( ) Second payday of each month
+Amount taken each time   [ 100.00 ]
+First deduction on or after   [ 2026-11-01 ]   → first deduction: Nov 30, 2026
 ```
+
+That's the whole change to the form. With "Second payday of each month" chosen, one helper line sits under the amount: "Taken once a month, on the second payday." There are no other fields. With the switch on, the amount label reads "Amount taken each time" for both choices, since it's accurate for both. With the switch off, the form is exactly today's.
 
 **Loan detail, "Scheduled deductions" panel:** next scheduled payday (projected), carried now with origins ("$50.00 from Nov 25, 2026"), and a history table (month · scheduled · taken · short · waived · reversed). **Waive carried amount** (capability only) opens amount (default all) and required reason. The copy says plainly that for a balance-tracked loan a waiver drops the catch-up but **does not reduce the loan balance**; the balance is still repaid by later installments. For a recurring deduction, the waived amount is never collected.
 
 **Worksheet** (`PayRunLoanInputs.tsx`; `NamedPayrollLoanInput.options` adds keys only for scheduled loans: `deduction_schedule`, `slot_status`, `scheduled_amount`, `carried_amount`, `carried_from`, `target`, `taken`, `short`, `next_scheduled_payday`):
 
 ```
-Truck loan · second payday      Scheduled $100.00 · Carried $50.00 (Nov 25) · Up to $150.00   [ default | amount ]
-  after calculation:            Taken $90.00 · Short $60.00 → carries to Dec 23, 2026
-Not a scheduled payday:         Not deducted this payday · Next: Dec 23, 2026 · Carried $60.00
+Truck loan · second payday      $100.00   [ default | amount ]                      (normal case: nothing else shown)
+  with a carry:                 $100.00 + carried $50.00 (Nov 25) = up to $150.00   [ default | amount ]
+  if short after calculation:   Taken $90.00 · Short $60.00 → carries to Dec 31, 2026
+First payday of the month:      Not deducted this payday · Next: Dec 31, 2026
 ```
 
 **Run board:**
@@ -367,13 +380,13 @@ Rendering:
 - Posted stubs (`EmployeeDocuments::PostPayStub`) read the frozen line, so reprints match.
 
 Reports:
-- **Installment loan report** (`InstallmentLoanReportBuilder`, PDF + XLSX): add Schedule, Payment per scheduled deduction, Carried as of date, Waived to date. Schedule events (due / short / waived / reversed) are interleaved with loan transactions for scheduled loans. All values are computed from entries dated on or before `as_of_date` and in `pay_period_scope`.
+- **Installment loan report** (`InstallmentLoanReportBuilder`, PDF + XLSX): add When to deduct, Amount taken each time, Carried as of date, Waived to date. Schedule events (due / short / waived / reversed) are interleaved with loan transactions for scheduled loans. All values are computed from entries dated on or before `as_of_date` and in `pay_period_scope`.
 - **New XLSX sheet "Scheduled loan deductions"** covering both tracking modes (the installment report only lists balance-tracked loans): employee, loan, schedule, month, scheduled, taken, short, carried after, waived, reason.
 - Payroll register: unchanged amounts; no new column in v1.
 
 ## 8. The switch
 
-- Key `payroll.loan_deduction_schedules`, label "Scheduled loan deductions", added to `ModuleSwitch::KEYS` and `LABELS`. Its activation checks (`CHECKS`): "Confirmed automatic pay schedule reviewed for this client" and "Demo test payroll script passed (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §10)".
+- Key `payroll.loan_deduction_schedules`, label "Scheduled loan deductions", added to `ModuleSwitch::KEYS` and `LABELS`. Its activation checks (`CHECKS`): "Confirmed automatic pay schedule reviewed for this client", "Payday holiday rule reviewed: month-end payday stays in its month, or Q2's outcome accepted" and "Demo test payroll script passed (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §10)".
 - **Activation blocker:** the company's current `CompanyPaySchedule` must be `confirmed` and non-manual.
 - **Turn-off blocker:** refused while any loan has `deduction_schedule != "every_payday"` (each must be switched back, which needs `owed = 0`). Turning the switch off can therefore never silently move a client from monthly to every-payday deductions.
 - Added to `ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS`, so commit, void, reopen and correction flows hold the activation `FOR SHARE`. With no activation row this adds one more value to an `IN (…)` list and locks nothing.
@@ -397,7 +410,7 @@ Unit (RSpec, `api/spec/services/loan_schedules/`, `api/spec/models/`):
 - Permissions: waiver, waiver reversal and decisions for each role (allowed: super_admin, org_admin, accountant; denied: admin, manager, client roles); reasons required; AuditLog rows.
 - RLS isolation for the three tables.
 
-Multi-month sequences (one spec file, a biweekly and a semimonthly company, real `PayPeriodLifecycleService` calls):
+Multi-month sequences (one spec file, a semimonthly company first, since that's KPI's shape, then the same sequences on a biweekly company, real `PayPeriodLifecycleService` calls):
 1. Miss → catch-up: skip in Jan → Feb takes 2×.
 2. Partial: net pay fits $20 of $50 → next month $80.
 3. Waive: carry $100, waive $60 → next $140; reverse the waiver → recalculated run must refresh.
@@ -422,32 +435,34 @@ Worksheet drafts (p2.07; owned by whichever PR lands second, §6.5):
 
 Use a new-shape demo company (`ModuleSwitch.turn_on_for_demo!`) with synthetic employees. Expected values are exact; record each step's result in the PR.
 
-Setup: a confirmed biweekly schedule with Friday paydays starting Jan 8, 2027, and the switch on. Four synthetic employees:
-- **Employee A**: balance-tracked, $1,000.00, $100.00 per scheduled deduction, second payday.
-- **Employee B**: recurring, $50.00 per scheduled deduction, second payday.
-- **Employee C**: balance-tracked, $25.00 every payday (control).
-- **Employee D**: balance-tracked, $130.00, $100.00 per scheduled deduction, second payday.
+Setup (KPI's shape): a confirmed **semimonthly** schedule with periods 1st–15th and 16th–month end. To keep the dates easy to read, it pays on the period end with the payday rule set to keep the scheduled date (`no_shift`), so the paydays are the 15th and the last day of each month. The switch is on. Four synthetic employees:
+- **Employee A**: balance-tracked, $1,000.00, amount taken each time $100.00, second payday.
+- **Employee B**: recurring, amount taken each time $50.00, second payday.
+- **Employee C**: balance-tracked, $25.00, every payday (control).
+- **Employee D**: balance-tracked, $130.00, amount taken each time $100.00, second payday.
 
 | Step | Run | Expect |
 |---|---|---|
-| 1 | Jan 8 regular | A/B/D not deducted ("Next: Jan 22"); C $25. |
-| 2 | Jan 22 regular, commit | A $100, B $50, D $100 (balance $30), C $25. Stubs plain. |
-| 3 | Feb 5 regular | A/B/D none. |
-| 4 | Feb 19 regular: set A to 0; give B hours so only $20 fits | A stub note "not taken… carries"; B "$20.00 of $50.00 taken; $30.00 carries"; D $30 "Final payment; loan paid off". |
+| 1 | Jan 15 regular | A/B/D not deducted ("Next: Jan 31"); C $25. |
+| 2 | Jan 31 regular, commit | A $100, B $50, D $100 (balance $30), C $25. Stubs plain, no carry text. |
+| 3 | Feb 15 regular | A/B/D none. |
+| 4 | Feb 28 regular: set A to 0; give B hours so only $20 fits | A stub note "not taken… carries"; B "$20.00 of $50.00 taken; $30.00 carries"; D $30 "Final payment; loan paid off". |
 | 5 | Mar 1 bonus run | No loans. Accountant adds "Collect carried loan amounts" with a reason; set A to 0 on this run. B takes $30 only. |
-| 6 | Mar 5 regular (none), then Mar 19 regular | A $200 "Includes $100.00 carried from Feb 19, 2027"; B $50; D none (paid off). |
-| 7 | Void Mar 19; open its correction run | Correction run shows the carry notice and takes nothing. Owed: A $200, B $50. |
+| 6 | Mar 15 regular (none), then Mar 31 regular | A $200 "Includes $100.00 carried from Feb 28, 2027"; B $50; D none (paid off). |
+| 7 | Void Mar 31; open its correction run | Correction run shows the carry notice and takes nothing. Owed: A $200, B $50. |
 | 8 | Org admin waives $100 of A's carry with a reason | A owed $100; loan detail shows the waiver; balance unchanged at $900. |
-| 9 | Apr 2, Apr 16, Apr 30 regular | Only Apr 16 deducts: A $200 "Includes $100.00 carried from Mar 19, 2027"; B $100 "Includes $50.00 carried from Mar 19, 2027". |
-| 10 | Create the Jun 25 run before Jun 11 | Jun 25 is shown as the second payday. |
+| 9 | Apr 15 regular, then Apr 30 regular | Apr 15 none. Apr 30: A $200 "Includes $100.00 carried from Mar 31, 2027"; B $100 "Includes $50.00 carried from Mar 31, 2027". |
+| 10 | Create the May 31 run before the May 15 run | May 31 is shown as the second payday. |
 | 11 | Edit the schedule so June overlaps two schedules (on a copy) | Board shows "needs review"; approve blocked until a decision. |
 | 12 | Try to turn the switch off | Refused: loans still on second payday. |
 | 13 | Reports | Installment loan report and "Scheduled loan deductions" sheet match steps 1–9. |
 
+**Biweekly check (short, separate demo company):** a confirmed biweekly schedule with Friday paydays Apr 2, Apr 16 and Apr 30, 2027, and one employee with a $50.00 recurring deduction on the second payday. Run all three: only Apr 16 deducts, and Apr 2 and Apr 30 show "Not deducted this payday".
+
 ## 11. Open questions (each has a default the build will use)
 
 - **Q1. Employee not on the scheduled payday's run** (unpaid leave, not yet rehired). Default: no due that month, matching today's every-payday behavior, where an absent payday doesn't catch up later. Alternative: accrue the due anyway.
-- **Q2. A month left with one payday by a holiday shift.** Default: no scheduled deduction that month, with a board warning on that payday. Alternative: treat the last payday of a one-payday month as scheduled.
+- **Q2. A month left with one payday by a holiday shift.** This matters for KPI only if their payday rule can move the month-end payday into the next month (§4.0). Default: no scheduled deduction that month, with a board warning on that payday. Alternative: treat the last payday of a one-payday month as scheduled.
 - **Q3. Manual (cash) payments.** Default: applied to the carried amount first (checkbox on). Alternative: they reduce only the balance.
 - **Q4. Company "admin" role.** The decision names org admin and accountant. Default: `super_admin`, `org_admin`, `accountant` only. Should `admin` be included?
 - **Q5. Showing short and skipped amounts on employee stubs.** Default: yes, with the wording in §7. Alternative: report only.
