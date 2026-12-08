@@ -19,6 +19,25 @@ export interface TimekeepingShiftPunch {
   work_date: string;
   timezone: string;
   notes: string | null;
+  location_check?: TimekeepingLocationCheck | null;
+}
+
+/** p3.03: the stored result of a phone clock-in location check, never coordinates. */
+export interface TimekeepingLocationCheck {
+  result: 'inside' | 'outside' | 'refused' | 'unavailable' | 'no_site_pin';
+  decision: 'allowed' | 'allowed_flagged' | 'blocked';
+  reason: string | null;
+  site_name: string | null;
+  radius_meters: number | null;
+  distance_meters: number | null;
+  accuracy_meters: number | null;
+}
+
+/** A clock-in the site location rules refused, shown beside a location-blocked recovery. */
+export interface TimekeepingLocationBlockAttempt {
+  attempted_at: string;
+  code: string;
+  location_check: TimekeepingLocationCheck | null;
 }
 
 export interface TimekeepingShiftBreak {
@@ -170,6 +189,8 @@ export interface TimekeepingShiftReviewItem {
   self_review_blocked: boolean;
   current_review_status: ShiftReviewStatus;
   has_exceptions: boolean;
+  location_flagged?: boolean;
+  location_block_attempts?: TimekeepingLocationBlockAttempt[];
   original: {
     clocked_in_at: string;
     clocked_out_at: string | null;

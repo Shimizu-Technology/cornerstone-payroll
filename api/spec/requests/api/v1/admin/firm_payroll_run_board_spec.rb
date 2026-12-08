@@ -27,6 +27,28 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
     CompanyModuleSwitch.create!(company: company, key: ModuleSwitch::FIRM_OPS_KEY, turned_on_at: Time.current, turned_on_by: admin)
   end
 
+  def notices_on!(company)
+    CompanyModuleSwitch.create!(company: company, key: ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, turned_on_at: Time.current, turned_on_by: admin)
+  end
+
+  def agency_notice!(company, status: "open", response_due_on: Date.new(2026, 12, 1), notice_code: "CP161", title: "Form 941 balance notice")
+    attributes = {
+      company: company,
+      agency: "irs",
+      notice_code: notice_code,
+      title: title,
+      notice_date: Date.new(2026, 11, 20),
+      received_on: Date.new(2026, 11, 22),
+      response_due_on: response_due_on,
+      status: status,
+      created_by: admin
+    }
+    if AgencyNotice::CLOSED_STATUSES.include?(status)
+      attributes.merge!(disposition: "resolved_no_balance", resolved_by: admin, resolved_at: 1.hour.ago)
+    end
+    AgencyNotice.create!(attributes)
+  end
+
   # Biweekly from Sun Nov 1, 2026, paid six days after the period ends:
   # Nov 1-14 (Nov 20), Nov 15-28 (Dec 4), Nov 29-Dec 12 (Dec 18).
   def schedule!(company, files: nil, approval: nil)
@@ -425,6 +447,84 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       parent.update_columns(turned_off_at: Time.current, turned_off_by_id: admin.id, off_reason: "Pause estimates")
       expect(rows_for(board, company_a).sole.fetch("tax_deposits")).to eq("active" => false)
     end
+
+    it "surfaces open overdue agency notices when Phase 1 is on and degrades cleanly when Phase 1 is off or notices are not overdue" do
+      create(:pay_period, :committed, company: company_a, start_date: Date.new(2026, 11, 15), end_date: Date.new(2026, 11, 28), pay_date: Date.new(2026, 12, 4))
+      notices_on!(company_a)
+
+      # Non-overdue and non-response-pending notices never produce blockers.
+      agency_notice!(company_a, status: "response_sent", response_due_on: Date.new(2026, 12, 1), notice_code: "CP-SENT")
+      agency_notice!(company_a, status: "resolved", response_due_on: Date.new(2026, 12, 1), notice_code: "CP-RES")
+      agency_notice!(company_a, status: "closed_no_action", response_due_on: Date.new(2026, 12, 1), notice_code: "CP-CLOSED")
+      agency_notice!(company_a, status: "open", response_due_on: Date.new(2026, 12, 7), notice_code: "CP-TODAY")
+      agency_notice!(company_a, status: "open", response_due_on: Date.new(2026, 12, 15), notice_code: "CP-FUTURE")
+      agency_notice!(company_a, status: "open", response_due_on: nil, notice_code: "CP-NODUE")
+
+      clean_body = board
+      clean_row = rows_for(clean_body, company_a).sole
+      expect(clean_row.fetch("blockers").map { |blocker| blocker["kind"] }).not_to include("overdue_agency_notices")
+      expect(clean_body.dig("summary", "blocked_count")).to eq(0)
+
+      # One open overdue notice -> singular label, danger severity, direct deep link, counted in blocked_count.
+      agency_notice!(company_a, status: "open", response_due_on: Date.new(2026, 12, 6), notice_code: "CP-OPEN")
+      one_body = board
+      one_row = rows_for(one_body, company_a).sole
+      expect(one_row.fetch("blockers")).to include(
+        "kind" => "overdue_agency_notices",
+        "label" => "1 overdue agency notice",
+        "severity" => "danger",
+        "overdue" => false,
+        "count" => 1,
+        "link" => "/app/agency-notices?status=overdue&company_id=#{company_a.id}"
+      )
+      expect(one_body.dig("summary", "blocked_count")).to eq(1)
+      expect(one_body.dig("summary", "overdue_count")).to eq(0)
+
+      # Second in_progress overdue notice -> plural label and count 2.
+      agency_notice!(company_a, status: "in_progress", response_due_on: Date.new(2026, 12, 2), notice_code: "CP-PROG")
+      two_body = board
+      two_row = rows_for(two_body, company_a).sole
+      expect(two_row.fetch("blockers")).to include(
+        "kind" => "overdue_agency_notices",
+        "label" => "2 overdue agency notices",
+        "severity" => "danger",
+        "overdue" => false,
+        "count" => 2,
+        "link" => "/app/agency-notices?status=overdue&company_id=#{company_a.id}"
+      )
+
+      # Turning Phase 1 off degrades cleanly: existing overdue rows produce zero notice blockers.
+      CompanyModuleSwitch.find_by!(company: company_a, key: ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
+        .update_columns(turned_off_at: Time.current, turned_off_by_id: admin.id, off_reason: "Pause notices")
+      off_body = board
+      expect(rows_for(off_body, company_a).sole.fetch("blockers").map { |blocker| blocker["kind"] }).not_to include("overdue_agency_notices")
+      expect(off_body.dig("summary", "blocked_count")).to eq(0)
+    end
+
+    it "shows overdue agency notice blockers on demo company rows while keeping live firm counters unchanged" do
+      create(:pay_period, :committed, company: company_a, start_date: Date.new(2026, 11, 15), end_date: Date.new(2026, 11, 28), pay_date: Date.new(2026, 12, 4))
+      demo = create(:company, organization: org, name: "Sample Demo Notice Co", payroll_environment: "live", demo: true,
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "sample-demo-notice-co" })
+      ModuleSwitch.turn_on_for_demo!(demo, ModuleSwitch::FIRM_OPS_KEY, actor: User.find(admin.id), expected_id: nil)
+      ModuleSwitch.turn_on_for_demo!(demo, ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, actor: User.find(admin.id), expected_id: nil)
+      schedule!(demo)
+      commit_history!(demo)
+      agency_notice!(demo, status: "open", response_due_on: Date.new(2026, 12, 3), notice_code: "CP-DEMO")
+
+      body = board
+      demo_row = rows_for(body, demo).sole
+      expect(demo_row).to include("is_demo" => true)
+      expect(demo_row.fetch("blockers")).to include(
+        "kind" => "overdue_agency_notices",
+        "label" => "1 overdue agency notice",
+        "severity" => "danger",
+        "overdue" => false,
+        "count" => 1,
+        "link" => "/app/agency-notices?status=overdue&company_id=#{demo.id}"
+      )
+      expect(body.dig("summary", "total_active_runs")).to eq(1)
+      expect(body.dig("summary", "blocked_count")).to eq(0)
+    end
   end
 
   describe "query budget" do
@@ -441,6 +541,7 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       company = create(:company, organization: org, name: name, client_payroll_approval_required: true)
       portal_files!(company)
       scheduled_board_company!(company)
+      notices_on!(company)
       staff = create(:user, company: company, organization: org, role: "accountant", platform_owner: false)
       create(:company_assignment, user: staff, company: company)
       PortalNotificationRecipient.create!(company: company, user: staff, team_role: "lead")
@@ -450,6 +551,7 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
         start_date: Date.new(2026, 12, 22), end_date: Date.new(2026, 12, 23), pay_date: Date.new(2026, 12, 29))
       EmployeeVerificationItem.create!(company: company, employee: create(:employee, company: company), event_kind: "new_hire",
         status: "pending_verification", source_actor: admin)
+      agency_notice!(company, status: "open", response_due_on: Date.new(2026, 12, 2), notice_code: "CP-QUERY")
       company
     end
 
@@ -459,9 +561,10 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       one = board_queries
       busy_company!("Query Two Foods")
       busy_company!("Query Three Foods")
-      board
+      payload = board
       three = board_queries
-      expect(board.dig("summary", "total_active_runs")).to eq(9)
+      expect(payload.dig("summary", "total_active_runs")).to eq(9)
+      expect(payload.fetch("data")).to all(satisfy { |row| row.fetch("blockers").any? { |b| b["kind"] == "overdue_agency_notices" } })
       expect(three).to eq(one)
     end
 

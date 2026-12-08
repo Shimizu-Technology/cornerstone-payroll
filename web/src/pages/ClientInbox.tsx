@@ -235,8 +235,10 @@ export function ClientInbox(): ReactElement {
     if (!switchCompany(row.company_id)) return;
     scrollPositions.set(scrollKey, getScroll().scrollTop);
     const back = location.pathname + location.search;
-    const target = new URLSearchParams(path.includes('/pay-runs/') ? { return_to: back } : { inbox: back });
-    navigate(`${path}?${target}`);
+    const [pathname, existingQuery] = path.split('?', 2);
+    const target = new URLSearchParams(existingQuery);
+    target.set(pathname.includes('/pay-runs/') ? 'return_to' : 'inbox', back);
+    navigate(`${pathname}?${target}`);
   };
 
   const open = (row: InboxRow): void => {

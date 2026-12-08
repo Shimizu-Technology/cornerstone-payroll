@@ -79,6 +79,7 @@ module Api
           end
 
           user = User.new(permitted)
+          user.email = EmailInput.clean(user.email)
           user.role = requested_role
           user.company_id = current_user.company_id
           user.organization = current_user.organization
@@ -86,8 +87,10 @@ module Api
           user.invitation_status = "pending"
           user.invited_by = current_user
           user.invited_at = Time.current
-          user.name = user.email.split("@").first.titleize if user.name.blank?
+          # A blank address leaves the name blank too; validation names both.
+          user.name = user.email.to_s.split("@").first.to_s.titleize.presence if user.name.blank?
 
+          demo_targets = []
           if user.time_supervisor?
             normalized_ids = normalize_company_ids(company_ids)
             selected = Company.where(id: normalized_ids).to_a
@@ -97,6 +100,7 @@ module Api
               raise ActiveRecord::RecordInvalid, user
             end
             user.company = selected.min_by(&:id)
+            demo_targets = selected if user.company&.demo?
           end
 
           if user.client? && company_ids_provided
@@ -110,6 +114,7 @@ module Api
                 raise ActiveRecord::RecordInvalid, user
               end
               user.company = selected.first
+              demo_targets = selected
             elsif selected.any?(&:test_workspace?)
               unless selected.one? && assignable_company_ids.include?(selected.first.id) && selected.first.sandbox?
                 user.errors.add(:base, "Choose one practice copy for a separate practice-only login")
@@ -139,6 +144,7 @@ module Api
                 will_be_role: user.role
               )
             end
+            authorize_demo_access!(user, demo_targets)
             user.save!
             sync_company_assignments!(user, company_ids: company_ids, role: user.role, company_ids_provided: company_ids_provided)
             user.association(:company_assignments).reset
@@ -948,6 +954,7 @@ module Api
             raise ActiveRecord::RecordInvalid, assignment unless assignment.valid?
           end
           (existing_assignments - retained_assignments).each(&:destroy!)
+          authorize_demo_access!(user, Company.where(id: new_company_ids).to_a) if (user.client? || user.time_supervisor?) && user.company&.demo?
           new_company_ids.each do |company_id|
             company = Company.find(company_id)
             user.company_assignments.create!(
@@ -961,6 +968,26 @@ module Api
             user.errors.add(:base, "Choose at least one client for an active client portal user, or deactivate the login instead.")
             raise ActiveRecord::RecordInvalid, user
           end
+        end
+
+        # A client or time supervisor login on a demo needs an address listed
+        # for each demo it can open. This admin's invite approves it while the
+        # demo's "Only allow listed addresses" switch is off (DemoAccess).
+        def authorize_demo_access!(user, companies)
+          # Ascending id, so two invites naming the same demos lock them in one order.
+          demos = companies.select(&:demo?).uniq(&:id).sort_by(&:id)
+          return if demos.empty? || !user.email.to_s.match?(URI::MailTo::EMAIL_REGEXP)
+
+          demos.each do |company|
+            DemoAccess.authorize_invite!(company: company, email: user.email, actor: current_user,
+              source: user.time_supervisor? ? "supervisor_invite" : "client_invite")
+          end
+        rescue DemoAccess::NotApproved
+          user.errors.add(:email, DemoAccess::NOT_APPROVED_MESSAGE)
+          raise ActiveRecord::RecordInvalid, user
+        rescue DemoAccess::Error => error
+          user.errors.add(:base, error.message)
+          raise ActiveRecord::RecordInvalid, user
         end
 
         def current_assignment_ids_for(user)

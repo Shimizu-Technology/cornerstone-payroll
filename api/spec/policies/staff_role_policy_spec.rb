@@ -251,7 +251,9 @@ RSpec.describe StaffRolePolicy do
       expectations = {
         "api/v1/admin/organizations/checklist_defaults" => [ %w[show update], :manage_organization_modules ],
         "api/v1/admin/companies/checklist_items" => [ %w[show update], :manage_client_configuration ],
-        "api/v1/admin/pay_periods/custom_checklist_items" => [ %w[index update], :payroll_operations ]
+        "api/v1/admin/pay_periods/custom_checklist_items" => [ %w[index update], :payroll_operations ],
+        "api/v1/admin/fulfillment_step_defaults" => [ %w[show update], :manage_client_configuration ],
+        "api/v1/admin/pay_periods/fulfillment_steps" => [ %w[create], :payroll_operations ]
       }
       expectations.each do |controller_path, (actions, capability)|
         actions.each do |action|

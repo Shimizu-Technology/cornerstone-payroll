@@ -89,6 +89,12 @@ Rails.application.routes.draw do
       post "cable_ticket", to: "cable_tickets#create" if payroll_routes
       post "activity/heartbeat", to: "activity_heartbeats#create" if payroll_routes
       resource :notification_settings, only: [ :show, :update ] if payroll_routes
+      resources :release_notes, only: [ :index ], format: false do
+        collection do
+          get :unread_count
+          post :mark_read
+        end
+      end if payroll_routes
       get "companies", to: "companies#index" if payroll_routes
       # Tax Practice staff APIs (#970): isolated, grant-gated, never a Payroll company scope.
       namespace :tax_practice, format: false do
@@ -259,6 +265,10 @@ Rails.application.routes.draw do
         post "clock/out", to: "kiosks#clock_out"
         post "breaks/start", to: "kiosks#start_break"
         post "breaks/end", to: "kiosks#end_break"
+        post "sessions/leaving_report", to: "kiosks#report_leaving"
+        post "actions/intent", to: "kiosks#record_intent"
+        post "actions/:action_key/cancel", to: "kiosks#cancel_intent", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
+        post "actions/:action_key/failed", to: "kiosks#report_failed", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
       end if employee_routes
 
       # Company-scoped time supervisor workspace (#874): team review, the
@@ -267,6 +277,7 @@ Rails.application.routes.draw do
       namespace :supervisor, format: false do
         get :context, to: "context#show"
         get :roles_access, to: "roles_access#show"
+        get :location_rules, to: "location_rules#show"
         get "timekeeping_reviews", to: "timekeeping_reviews#index"
         get "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
@@ -516,6 +527,7 @@ Rails.application.routes.draw do
           get :payday_calendar
           get :payday_proposal
         end
+        resource :fulfillment_step_defaults, only: [ :show, :update ]
         resource :payroll_go_live, only: [ :show ], controller: :payroll_go_live do
           post :preview_setup
           post :apply_setup
@@ -610,6 +622,12 @@ Rails.application.routes.draw do
             put :bulk_update
           end
         end
+        # Settings → Demo access: each demo company's approved addresses.
+        get "demo_access", to: "demo_access#index"
+        get "demo_access/:company_id", to: "demo_access#show", constraints: { company_id: /\d+/ }
+        patch "demo_access/:company_id", to: "demo_access#update", constraints: { company_id: /\d+/ }
+        post "demo_access/:company_id/emails", to: "demo_access#create_email", constraints: { company_id: /\d+/ }
+        delete "demo_access/:company_id/emails/:id", to: "demo_access#destroy_email", constraints: { company_id: /\d+/, id: /\d+/ }
         resources :users, only: [ :index, :show, :create, :update, :destroy ] do
           member do
             post :activate
@@ -898,12 +916,17 @@ Rails.application.routes.draw do
         post "timekeeping_assignments/work_categories/:id/archive", to: "timekeeping_assignments#archive_work_category"
         post "timekeeping_assignments/schedules", to: "timekeeping_assignments#create_schedule"
         post "timekeeping_assignments/schedules/:id/archive", to: "timekeeping_assignments#archive_schedule"
+        get "timekeeping_policy_settings", to: "timekeeping_policy_settings#show"
+        put "timekeeping_policy_settings", to: "timekeeping_policy_settings#update"
+        post "timekeeping_policy_settings/wording_approval", to: "timekeeping_policy_settings#wording_approval"
         get "timekeeping_kiosks", to: "timekeeping_kiosks#index"
         post "timekeeping_kiosks", to: "timekeeping_kiosks#create"
         post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"
         post "timekeeping_kiosks/:id/unlock", to: "timekeeping_kiosks#unlock"
         post "timekeeping_kiosks/:id/renew", to: "timekeeping_kiosks#renew"
         post "timekeeping_kiosks/unlock_all", to: "timekeeping_kiosks#unlock_all"
+        get "timekeeping_kiosks/unsaved_actions", to: "timekeeping_kiosks#unsaved_actions"
+        post "timekeeping_kiosks/unsaved_actions/:id/handle", to: "timekeeping_kiosks#handle_unsaved_action"
         put "timekeeping_kiosks/settings", to: "timekeeping_kiosks#update_settings"
         post "timekeeping_kiosks/workers/pins/assign_all", to: "timekeeping_kiosks#assign_all_worker_pins"
         post "timekeeping_kiosks/workers/:employee_id/pin", to: "timekeeping_kiosks#assign_worker_pin"
@@ -915,6 +938,11 @@ Rails.application.routes.draw do
         post "timekeeping_kiosk_pins/workers/:employee_id/reset", to: "timekeeping_kiosk_pins#reset"
 
         get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
+        get "timekeeping_location_rules", to: "timekeeping_location_rules#show"
+        put "timekeeping_location_rules/policy", to: "timekeeping_location_rules#update_policy"
+        get "timekeeping_location_rules/place_search", to: "timekeeping_location_rules#place_search", format: false
+        put "timekeeping_location_rules/sites/:id/pin", to: "timekeeping_location_rules#update_site"
+        delete "timekeeping_location_rules/sites/:id/pin", to: "timekeeping_location_rules#clear_site"
         get  "timekeeping_reviews", to: "timekeeping_reviews#index"
         get  "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
@@ -1017,6 +1045,7 @@ Rails.application.routes.draw do
           end
           resources :payroll_liabilities, only: [ :index ]
           resources :custom_checklist_items, only: [ :index, :update ], controller: "pay_periods/custom_checklist_items"
+          post "fulfillment_steps/initialize", to: "pay_periods/fulfillment_steps#create", as: :initialize_fulfillment_steps
           member do
             get :client_review
             post :record_client_approval

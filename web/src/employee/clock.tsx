@@ -8,6 +8,7 @@ import {
   History,
   LogIn,
   LogOut,
+  MapPin,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -15,12 +16,15 @@ import {
   Utensils,
   Wrench,
 } from 'lucide-react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, type EmployeeApi } from './api';
 import type {
   ClockBreak,
   ClockBreakType,
   ClockExceptionType,
+  ClockLocationCheck,
+  ClockLocationReading,
+  ClockLocationRules,
   ClockPunch,
   ClockRecoveryEvent,
   ClockRecoveryKind,
@@ -47,6 +51,92 @@ interface PendingClockAttempt {
   siteId?: string | null;
   workCategoryId?: string | null;
   assignmentVersion?: number | null;
+  /** The one reading taken for this clock-in, so Retry resends the same punch. */
+  location?: ClockLocationReading | null;
+  /** When that reading was taken (epoch ms). A stale one is re-read on Retry. */
+  locationCapturedAt?: number | null;
+}
+
+function storedLocation(value: unknown): ClockLocationReading | null {
+  if (!value || typeof value !== 'object') return null;
+  const reading = value as Record<string, unknown>;
+  if (reading.status === 'refused') return { status: 'refused' };
+  if (reading.status === 'unavailable') {
+    const reason = reading.reason === 'timeout' || reading.reason === 'unsupported' ? reading.reason : 'position_unavailable';
+    return { status: 'unavailable', reason };
+  }
+  if (reading.status === 'captured' && typeof reading.latitude === 'number' && typeof reading.longitude === 'number'
+    && typeof reading.accuracyMeters === 'number') {
+    return { status: 'captured', latitude: reading.latitude, longitude: reading.longitude, accuracyMeters: reading.accuracyMeters };
+  }
+  return null;
+}
+
+const LOCATION_TIMEOUT_MS = 15_000;
+/**
+ * A reading older than this is not resent on Retry: an offline tap on site
+ * must not be replayable from home hours later.
+ */
+const LOCATION_MAX_AGE_MS = 2 * 60_000;
+
+function locationIsFresh(attempt: PendingClockAttempt, now: number): boolean {
+  const capturedAt = attempt.locationCapturedAt;
+  return Boolean(attempt.location) && typeof capturedAt === 'number' && Number.isFinite(capturedAt)
+    && now - capturedAt >= 0 && now - capturedAt <= LOCATION_MAX_AGE_MS;
+}
+
+/**
+ * Reads the phone's location once, for this clock-in only. Never rejects:
+ * a refusal or failure is itself the answer the employer's policy handles.
+ */
+function requestPunchLocation(): Promise<ClockLocationReading> {
+  return new Promise((resolve) => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      resolve({ status: 'unavailable', reason: 'unsupported' });
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const { latitude, longitude, accuracy } = position.coords;
+        // A reading with a missing number can't place anyone; say so instead of sending nulls.
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || !Number.isFinite(accuracy)) {
+          resolve({ status: 'unavailable', reason: 'position_unavailable' });
+          return;
+        }
+        resolve({ status: 'captured', latitude, longitude, accuracyMeters: Math.max(0, Math.round(accuracy)) });
+      },
+      (error) => {
+        if (error.code === error.PERMISSION_DENIED) resolve({ status: 'refused' });
+        else resolve({ status: 'unavailable', reason: error.code === error.TIMEOUT ? 'timeout' : 'position_unavailable' });
+      },
+      { enableHighAccuracy: true, timeout: LOCATION_TIMEOUT_MS, maximumAge: 0 },
+    );
+  });
+}
+
+/** A location is read only when a site this clock-in could match has a pin. */
+function needsLocation(rules: ClockLocationRules | null, siteId: string | null): boolean {
+  if (!rules || rules.pinnedSiteIds.length === 0) return false;
+  return siteId === null || rules.pinnedSiteIds.includes(siteId);
+}
+
+type LocationBlockKind = 'location_outside_site' | 'location_refused' | 'location_unavailable';
+
+function locationBlockKind(error: unknown): LocationBlockKind | null {
+  if (!(error instanceof EmployeeApiError)) return null;
+  return error.kind === 'location_outside_site' || error.kind === 'location_refused' || error.kind === 'location_unavailable'
+    ? error.kind
+    : null;
+}
+
+function locationCheckLabel(check: ClockLocationCheck): { label: string; tone: 'good' | 'warn' | 'neutral' } | null {
+  switch (check.result) {
+    case 'inside': return { label: check.siteName ? `At ${check.siteName}` : 'On site', tone: 'good' };
+    case 'outside': return { label: check.distanceMeters !== null ? `About ${check.distanceMeters} m from site` : 'Outside the site', tone: 'warn' };
+    case 'refused': return { label: 'Location not shared', tone: 'warn' };
+    case 'unavailable': return { label: 'Location unavailable', tone: 'warn' };
+    default: return null;
+  }
 }
 
 function pendingStorageKey(linkId: string): string {
@@ -70,6 +160,10 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
         siteId: typeof parsed.siteId === 'string' && parsed.siteId.trim() !== '' ? parsed.siteId : null,
         workCategoryId: typeof parsed.workCategoryId === 'string' && parsed.workCategoryId.trim() !== '' ? parsed.workCategoryId : null,
         assignmentVersion: typeof parsed.assignmentVersion === 'number' && Number.isInteger(parsed.assignmentVersion) ? parsed.assignmentVersion : null,
+        location: storedLocation(parsed.location),
+        locationCapturedAt: typeof parsed.locationCapturedAt === 'number' && Number.isFinite(parsed.locationCapturedAt)
+          ? parsed.locationCapturedAt
+          : null,
       };
     }
     return null;
@@ -188,6 +282,7 @@ function recoverySourceLabel(source: ClockRecoverySource): string {
     case 'outage': return 'System outage';
     case 'missed_punch': return 'Missed punch';
     case 'device_offline': return 'Device offline';
+    case 'location_blocked': return 'Location blocked clock-in';
   }
 }
 
@@ -291,6 +386,16 @@ function conflictMessage(error: EmployeeApiError): string {
       return 'You do not have an active work choice assignment. You can still clock in without selecting a site or category.';
     case 'incomplete_work_choice':
       return 'Select both a site and a work category, or leave both blank to clock in.';
+    case 'location_outside_site':
+      return "You're not at your work site, so this clock-in wasn't saved. Clock in when you're on site, or record the time you worked for review.";
+    case 'location_refused':
+      return "Your employer needs your location to clock in. Allow location for this site in your browser settings and try again, or record the time you worked for review.";
+    case 'location_unavailable':
+      return "We couldn't get your location, so this clock-in wasn't saved. Step outside or turn on location services and try again, or record the time you worked for review.";
+    case 'invalid_location':
+      return 'Your location reading could not be used. Try clocking in again.';
+    case 'location_rules_off':
+      return 'Site location rules are off now. Choose another recovery source.';
     case 'resource_not_found':
       return 'Time clock is not turned on for this employer.';
     case 'employee_app_unavailable':
@@ -394,10 +499,13 @@ function usePhoneClock(refreshOnEntry = false) {
   const [recordSubmitting, setRecordSubmitting] = useState(false);
   const [recordRetryError, setRecordRetryError] = useState<string | null>(null);
   const [savedRecordKey, setSavedRecordKey] = useState<string | null>(null);
+  const [locating, setLocating] = useState(false);
+  const [locationBlock, setLocationBlock] = useState<LocationBlockKind | null>(null);
   const activeLinkRef = useRef<string | null>(linkId);
   const recordSubmissionRef = useRef<PendingRecordAttempt | null>(null);
   const submissionRef = useRef<{ actionKey: string } | null>(null);
   const refreshSeqRef = useRef(0);
+  const locatingRef = useRef(false);
   activeLinkRef.current = enabled ? linkId : null;
 
   useEffect(() => {
@@ -409,6 +517,9 @@ function usePhoneClock(refreshOnEntry = false) {
     setRecordSubmitting(false);
     setRecordRetryError(null);
     setSavedRecordKey(null);
+    setLocating(false);
+    locatingRef.current = false;
+    setLocationBlock(null);
     activeLinkRef.current = enabled ? linkId : null;
     return () => {
       refreshSeqRef.current += 1;
@@ -460,6 +571,7 @@ function usePhoneClock(refreshOnEntry = false) {
     setSubmitting(true);
     setErrorNotice(null);
     setSavedNotice(null);
+    setLocationBlock(null);
     setPending(attempt);
     writePendingAttempt(linkId, attempt);
 
@@ -470,7 +582,10 @@ function usePhoneClock(refreshOnEntry = false) {
         const workChoice = siteId || workCategoryId || assignmentVersion != null
           ? { siteId, workCategoryId, assignmentVersion }
           : undefined;
-        result = await api.clockIn(linkId, attempt.actionKey, workChoice);
+        // Without site location rules the request is exactly what it was before.
+        result = attempt.location
+          ? await api.clockIn(linkId, attempt.actionKey, workChoice, attempt.location)
+          : await api.clockIn(linkId, attempt.actionKey, workChoice);
       } else if (attempt.action === 'clock_out') {
         result = await api.clockOut(linkId, attempt.actionKey, attempt.shiftId);
       } else if (attempt.action === 'break_start') {
@@ -510,6 +625,7 @@ function usePhoneClock(refreshOnEntry = false) {
         return;
       }
       clearPending();
+      setLocationBlock(locationBlockKind(error));
       setErrorNotice(error instanceof EmployeeApiError ? conflictMessage(error) : 'We could not save that punch. Try again.');
       await refreshClock(() => activeLinkRef.current === linkId);
     } finally {
@@ -517,7 +633,52 @@ function usePhoneClock(refreshOnEntry = false) {
     }
   }, [api, applyOrRefresh, linkId, refreshClock, reportError]);
 
-  const clockIn = useCallback((choice?: { siteId: string; workCategoryId: string; assignmentVersion: number | null }) => {
+  const locationRules = state.status === 'ready' ? (state.data.locationRules ?? null) : null;
+
+  // The only times the clock reads a location: a new clock-in tap, or a Retry
+  // of one whose reading is missing or too old, while the rules are on.
+  // locatingRef rejects a second tap in the same tick, before the state shows it.
+  const readLocation = useCallback(async (): Promise<ClockLocationReading | null> => {
+    const startedFor = linkId;
+    locatingRef.current = true;
+    setLocating(true);
+    setErrorNotice(null);
+    setSavedNotice(null);
+    setLocationBlock(null);
+    try {
+      const reading = await requestPunchLocation();
+      return activeLinkRef.current === startedFor ? reading : null;
+    } finally {
+      if (activeLinkRef.current === startedFor) {
+        locatingRef.current = false;
+        setLocating(false);
+      }
+    }
+  }, [linkId]);
+
+  const resubmitClockIn = useCallback(async (attempt: PendingClockAttempt) => {
+    if (attempt.action !== 'clock_in') {
+      void submitAttempt(attempt);
+      return;
+    }
+    if (!needsLocation(locationRules, attempt.siteId ?? null)) {
+      const sanitized: PendingClockAttempt = attempt.location || attempt.locationCapturedAt != null
+        ? { ...attempt, location: null, locationCapturedAt: null }
+        : attempt;
+      void submitAttempt(sanitized);
+      return;
+    }
+    if (locationIsFresh(attempt, Date.now())) {
+      void submitAttempt(attempt);
+      return;
+    }
+    const location = await readLocation();
+    if (!location) return;
+    void submitAttempt({ ...attempt, location, locationCapturedAt: Date.now() });
+  }, [locationRules, readLocation, submitAttempt]);
+
+  const clockIn = useCallback(async (choice?: { siteId: string; workCategoryId: string; assignmentVersion: number | null }) => {
+    if (locatingRef.current) return;
     const nextSiteId = choice?.siteId ?? null;
     const nextCategoryId = choice?.workCategoryId ?? null;
     const nextVersion = choice ? (choice.assignmentVersion ?? null) : null;
@@ -525,17 +686,25 @@ function usePhoneClock(refreshOnEntry = false) {
       && (pending.siteId ?? null) === nextSiteId
       && (pending.workCategoryId ?? null) === nextCategoryId
       && (pending.assignmentVersion ?? null) === nextVersion;
-    const attempt: PendingClockAttempt = matchesPending
-      ? pending
-      : {
-        action: 'clock_in',
-        actionKey: createActionKey(),
-        siteId: nextSiteId,
-        workCategoryId: nextCategoryId,
-        assignmentVersion: nextVersion,
-      };
-    void submitAttempt(attempt);
-  }, [pending, submitAttempt]);
+    if (matchesPending) {
+      await resubmitClockIn(pending);
+      return;
+    }
+    let location: ClockLocationReading | null = null;
+    if (needsLocation(locationRules, nextSiteId)) {
+      location = await readLocation();
+      if (!location) return;
+    }
+    void submitAttempt({
+      action: 'clock_in',
+      actionKey: createActionKey(),
+      siteId: nextSiteId,
+      workCategoryId: nextCategoryId,
+      assignmentVersion: nextVersion,
+      location,
+      locationCapturedAt: location ? Date.now() : null,
+    });
+  }, [locationRules, pending, readLocation, resubmitClockIn, submitAttempt]);
 
   const clockOut = useCallback((shiftId?: string | null) => {
     const attempt: PendingClockAttempt = pending?.action === 'clock_out' && (pending.shiftId ?? null) === (shiftId ?? null)
@@ -570,9 +739,9 @@ function usePhoneClock(refreshOnEntry = false) {
   }, [pending, submitAttempt]);
 
   const retryPending = useCallback(() => {
-    if (!pending) return;
-    void submitAttempt(pending);
-  }, [pending, submitAttempt]);
+    if (!pending || locatingRef.current) return;
+    void resubmitClockIn(pending);
+  }, [pending, resubmitClockIn]);
 
   const submitRecord = useCallback(async (attempt: PendingRecordAttempt): Promise<{ ok: boolean; error?: string }> => {
     if (recordSubmissionRef.current) return { ok: false, error: 'A time record is already saving.' };
@@ -644,6 +813,9 @@ function usePhoneClock(refreshOnEntry = false) {
     reload,
     pending,
     submitting,
+    locating,
+    locationBlock,
+    locationRules,
     savedNotice,
     errorNotice,
     clockIn,
@@ -676,14 +848,18 @@ function BreakTotalsLine({ shift }: { shift: ClockShift }): ReactElement | null 
 function ClockActionControls({
   clock,
   showHistoryLink,
+  onRecoverLocation,
 }: {
   clock: ReturnType<typeof usePhoneClock>;
   showHistoryLink: boolean;
+  /** On the clock screen, opens recovery in place; elsewhere a link goes there. */
+  onRecoverLocation?: () => void;
 }): ReactElement {
   const {
-    state, reload, isViewOnly, pending, submitting, savedNotice, errorNotice,
+    state, reload, isViewOnly, pending, submitting: saving, locating, locationBlock, locationRules, savedNotice, errorNotice,
     clockIn, clockOut, startBreak, endBreak, retryPending,
   } = clock;
+  const submitting = saving || locating;
   const [mealFullyRelieved, setMealFullyRelieved] = useState(false);
 
   const activeBreakId = state.status === 'ready' ? (state.data.activeShift?.activeBreak?.id ?? null) : null;
@@ -767,12 +943,25 @@ function ClockActionControls({
         </FormMessage>
       )}
 
-      {submitting && !savedNotice && <FormMessage tone="info">Saving your punch…</FormMessage>}
+      {locating && <FormMessage tone="info">Checking your location for this clock-in…</FormMessage>}
+      {saving && !savedNotice && <FormMessage tone="info">Saving your punch…</FormMessage>}
 
       {!submitting && (errorNotice || (pending && canSubmit)) && (
         <FormMessage tone={errorNotice ? 'bad' : 'info'}>
           <div className="space-y-2">
             <p>{errorNotice ?? pendingRecoveryMessage(pending!)}</p>
+            {locationBlock && canSubmit && data.status === 'clocked_out' && (
+              onRecoverLocation ? (
+                <EmpButton variant="secondary" className="emp-btn-small" onClick={onRecoverLocation}>
+                  <Wrench aria-hidden="true" className="size-4" />
+                  Record the time I worked
+                </EmpButton>
+              ) : (
+                <Link to="/clock?recover=location_blocked" className="emp-link" onClick={focusHeadingOnNextScreen}>
+                  Record the time I worked
+                </Link>
+              )
+            )}
             {pending && canSubmit && (
               <EmpButton
                 variant="secondary"
@@ -837,19 +1026,25 @@ function ClockActionControls({
               disabled={submitting || partialChoice}
               onClick={() => {
                 if (hasChoices && selectedSiteId && selectedWorkCategoryId) {
-                  clockIn({
+                  void clockIn({
                     siteId: selectedSiteId,
                     workCategoryId: selectedWorkCategoryId,
                     assignmentVersion: data.workChoices?.assignmentVersion ?? null,
                   });
                 } else {
-                  clockIn();
+                  void clockIn();
                 }
               }}
             >
               <LogIn aria-hidden="true" className="size-5" />
               Clock in
             </EmpButton>
+          )}
+          {data.status === 'clocked_out' && locationRules && (
+            <p className="emp-hint flex items-start gap-1.5" data-testid="clock-location-notice">
+              <MapPin aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+              <span>{locationRules.notice}</span>
+            </p>
           )}
           {data.status === 'working' && active && (
             <>
@@ -940,15 +1135,19 @@ function PunchEvidenceList({ punches }: { punches: ClockPunch[] }): ReactElement
   if (punches.length === 0) return null;
   return (
     <ul className="mt-2 space-y-1 text-sm text-neutral-600" aria-label="Saved punches">
-      {punches.map((punch) => (
-        <li key={punch.id} className="flex flex-wrap items-center justify-between gap-2">
-          <span>
-            {punch.punchType === 'clock_in' ? 'Clock in' : 'Clock out'}
-            {punch.captureChannel === 'manual_recovery' ? ' (recovered)' : ''}
-          </span>
-          <span>{formatClockDateTime(punch.occurredAt, punch.timezone)}</span>
-        </li>
-      ))}
+      {punches.map((punch) => {
+        const location = punch.locationCheck ? locationCheckLabel(punch.locationCheck) : null;
+        return (
+          <li key={punch.id} className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex flex-wrap items-center gap-1.5">
+              {punch.punchType === 'clock_in' ? 'Clock in' : 'Clock out'}
+              {punch.captureChannel === 'manual_recovery' ? ' (recovered)' : ''}
+              {location && <Chip tone={location.tone}>{location.label}</Chip>}
+            </span>
+            <span>{formatClockDateTime(punch.occurredAt, punch.timezone)}</span>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -1307,16 +1506,22 @@ interface RecoveryBreakDraft {
 
 function ManualRecoveryCard({
   clock,
+  presetLocationBlocked = false,
 }: {
   clock: ReturnType<typeof usePhoneClock>;
+  /** Opened from a clock-in the site location rules refused (p3.03). */
+  presetLocationBlocked?: boolean;
 }): ReactElement | null {
   const { state, isViewOnly, recoverTime } = clock;
-  const [open, setOpen] = useState(false);
+  const locationRulesOn = state.status === 'ready' && state.data.locationRules != null;
+  const presetLocation = presetLocationBlocked && locationRulesOn;
+  const [presetChecked, setPresetChecked] = useState(state.status === 'ready');
+  const [open, setOpen] = useState(presetLocation);
   const [recoveryKind, setRecoveryKind] = useState<ClockRecoveryKind>('outage_shift');
-  const [recoverySource, setRecoverySource] = useState<ClockRecoverySource>('outage');
-  const [startDate, setStartDate] = useState('');
+  const [recoverySource, setRecoverySource] = useState<ClockRecoverySource>(presetLocation ? 'location_blocked' : 'outage');
+  const [startDate, setStartDate] = useState(presetLocation && state.status === 'ready' ? state.data.localDate : '');
   const [startTime, setStartTime] = useState('08:00');
-  const [endDate, setEndDate] = useState('');
+  const [endDate, setEndDate] = useState(presetLocation && state.status === 'ready' ? state.data.localDate : '');
   const [endTime, setEndTime] = useState('17:00');
   const [target, setTarget] = useState<{ shiftId: string | null; breakId: string | null } | null>(null);
   const [activeBreakEndDate, setActiveBreakEndDate] = useState('');
@@ -1326,6 +1531,17 @@ function ManualRecoveryCard({
   const [breaks, setBreaks] = useState<RecoveryBreakDraft[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (state.status !== 'ready' || presetChecked) return;
+    setPresetChecked(true);
+    if (presetLocationBlocked && state.data.locationRules != null && !open) {
+      setOpen(true);
+      setRecoverySource('location_blocked');
+      setStartDate((prev) => prev || state.data.localDate);
+      setEndDate((prev) => prev || state.data.localDate);
+    }
+  }, [open, presetChecked, presetLocationBlocked, state]);
 
   if (state.status !== 'ready') return null;
   const data = state.data;
@@ -1467,6 +1683,7 @@ function ManualRecoveryCard({
                 onChange={(e) => {
                   const nextKind = e.target.value as ClockRecoveryKind;
                   setRecoveryKind(nextKind);
+                  if (nextKind !== 'outage_shift' && recoverySource === 'location_blocked') setRecoverySource('missed_punch');
                   if (nextKind === 'missed_clock_out' && target === null) bindCurrentTarget();
                 }}
               >
@@ -1485,6 +1702,9 @@ function ManualRecoveryCard({
                 <option value="outage">System outage</option>
                 <option value="missed_punch">Missed punch</option>
                 <option value="device_offline">Device offline</option>
+                {locationRulesOn && recoveryKind === 'outage_shift' && (
+                  <option value="location_blocked">Location blocked my clock-in</option>
+                )}
               </select>
             </label>
           </div>
@@ -1678,7 +1898,7 @@ function ManualRecoveryCard({
               required
               rows={2}
               className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
-              placeholder="Describe the outage or missed punch"
+              placeholder={recoverySource === 'location_blocked' ? 'Where you worked and why the phone placed you off site' : 'Describe the outage or missed punch'}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
             />
@@ -1708,6 +1928,18 @@ function ManualRecoveryCard({
 /** Dedicated /clock screen with current shift status, break controls, manual recovery, and saved shift/punch history. */
 export function ClockScreen(): ReactElement {
   const clock = usePhoneClock(true);
+  const [searchParams] = useSearchParams();
+  // The location preset belongs to the saved-record count it was asked at, so
+  // once a record saves it is spent and the card does not pop back open.
+  const [locationRecoveryAt, setLocationRecoveryAt] = useState<{ savedKey: string | null } | null>(
+    () => (searchParams.get('recover') === 'location_blocked' ? { savedKey: null } : null),
+  );
+  const locationRecovery = locationRecoveryAt !== null && locationRecoveryAt.savedKey === clock.savedRecordKey;
+  const [recoveryOpenCount, setRecoveryOpenCount] = useState(0);
+  const recoverLocation = (): void => {
+    setLocationRecoveryAt({ savedKey: clock.savedRecordKey });
+    setRecoveryOpenCount((count) => count + 1);
+  };
 
   const back = (
     <Link to="/" className="emp-back" onClick={focusHeadingOnNextScreen}>
@@ -1733,7 +1965,7 @@ export function ClockScreen(): ReactElement {
   return (
     <Page title="Time clock" before={back}>
       <Card title="Current status">
-        <ClockActionControls clock={clock} showHistoryLink={false} />
+        <ClockActionControls clock={clock} showHistoryLink={false} onRecoverLocation={recoverLocation} />
       </Card>
 
       {canEdit && (clock.pendingRecord || clock.recordRetryError) && (
@@ -1750,7 +1982,11 @@ export function ClockScreen(): ReactElement {
         </Card>
       )}
 
-      <ManualRecoveryCard key={`${clock.linkId}:${clock.savedRecordKey}`} clock={clock} />
+      <ManualRecoveryCard
+        key={`${clock.linkId}:${clock.savedRecordKey}:${recoveryOpenCount}`}
+        clock={clock}
+        presetLocationBlocked={locationRecovery}
+      />
 
       <Card title="Recent shifts">
         {clock.state.status === 'loading' ? (

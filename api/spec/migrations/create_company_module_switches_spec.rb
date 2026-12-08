@@ -39,8 +39,28 @@ require Rails.root.join("db/migrate/20261207120400_index_review_exceptions")
 require Rails.root.join("db/migrate/20261207120500_validate_review_exception_constraints")
 require Rails.root.join("db/migrate/20261207130000_allow_kiosk_session_extension")
 require Rails.root.join("db/migrate/20261207130100_add_renewal_reminders_to_kiosk_devices")
+require Rails.root.join("db/migrate/20261207140000_create_timekeeping_kiosk_action_intents")
+require Rails.root.join("db/migrate/20261207140100_index_kiosk_intent_references")
+require Rails.root.join("db/migrate/20261207140200_link_kiosk_intents_to_clock_actions")
+require Rails.root.join("db/migrate/20261207140300_create_timekeeping_kiosk_leaving_reports")
+require Rails.root.join("db/migrate/20261208000000_add_site_location_rules")
+require Rails.root.join("db/migrate/20261208000100_add_location_blocked_recovery_source")
 
 RSpec.describe CreateCompanyModuleSwitches do
+  # The p1.08 kiosk migrations after the shift review tables, newest first:
+  # their keys reference the kiosk sessions, so they roll back before them.
+  def later_kiosk_migrations
+    [
+      AddLocationBlockedRecoverySource.new, AddSiteLocationRules.new,
+      CreateTimekeepingKioskLeavingReports.new, LinkKioskIntentsToClockActions.new,
+      KioskPlainIndexMigration.wrap(IndexKioskIntentReferences.new), CreateTimekeepingKioskActionIntents.new,
+      AddRenewalRemindersToKioskDevices.new, AllowKioskSessionExtension.new,
+      ValidateReviewExceptionConstraints.new, KioskPlainIndexMigration.wrap(IndexReviewExceptions.new),
+      AllowReviewExceptions.new, ValidateKioskBreakConstraints.new, KioskPlainIndexMigration.wrap(IndexKioskBreaksDevice.new),
+      AddKioskToTimekeepingBreaks.new
+    ]
+  end
+
   [ false, true ].each do |enforced|
     it "installs the switch policy with enforcement #{enforced} to match the notification ledger" do
       ApplicationRecord.with_connection do |connection|
@@ -71,6 +91,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         assignments_tables = CreateTimekeepingAssignmentsTables.new
         shift_review_tables = CreateTimekeepingShiftReviewTables.new
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        later_kiosk = later_kiosk_migrations
+        later_kiosk.each { |migration| migration.suppress_messages { migration.down } }
         shift_review_tables.suppress_messages { shift_review_tables.down }
         kiosk_tables = CreateTimekeepingKioskTables.new
         kiosk_clock_evidence = ExtendTimekeepingClockForKiosk.new
@@ -78,24 +100,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         kiosk_settings = CreateTimekeepingKioskSettings.new
         kiosk_pin_lookup = AddPinLookupDigestToKioskCredentials.new
         kiosk_pin_lookup_index = KioskPlainIndexMigration.wrap(IndexKioskCredentialsPinLookup.new)
-        kiosk_breaks = AddKioskToTimekeepingBreaks.new
-        kiosk_breaks_index = KioskPlainIndexMigration.wrap(IndexKioskBreaksDevice.new)
-        kiosk_breaks_validate = ValidateKioskBreakConstraints.new
-        review_exceptions = AllowReviewExceptions.new
-        review_exceptions_index = KioskPlainIndexMigration.wrap(IndexReviewExceptions.new)
-        review_exceptions_validate = ValidateReviewExceptionConstraints.new
-        allow_kiosk_session_extension = AllowKioskSessionExtension.new
-        add_renewal_reminders = AddRenewalRemindersToKioskDevices.new
-        add_renewal_reminders.suppress_messages { add_renewal_reminders.down }
-        allow_kiosk_session_extension.suppress_messages { allow_kiosk_session_extension.down }
         firm_ops_key = AddPayrollFirmOpsModuleSwitchKey.new
         validate_firm_ops_key = ValidatePayrollFirmOpsModuleSwitchKey.new
-        review_exceptions_validate.suppress_messages { review_exceptions_validate.down }
-        review_exceptions_index.suppress_messages { review_exceptions_index.down }
-        review_exceptions.suppress_messages { review_exceptions.down }
-        kiosk_breaks_validate.suppress_messages { kiosk_breaks_validate.down }
-        kiosk_breaks_index.suppress_messages { kiosk_breaks_index.down }
-        kiosk_breaks.suppress_messages { kiosk_breaks.down }
         kiosk_pin_lookup_index.suppress_messages { kiosk_pin_lookup_index.down }
         kiosk_pin_lookup.suppress_messages { kiosk_pin_lookup.down }
         kiosk_settings.suppress_messages { kiosk_settings.down }
@@ -176,17 +182,10 @@ RSpec.describe CreateCompanyModuleSwitches do
         kiosk_settings.suppress_messages { kiosk_settings.up }
         kiosk_pin_lookup.suppress_messages { kiosk_pin_lookup.up }
         kiosk_pin_lookup_index.suppress_messages { kiosk_pin_lookup_index.up }
-        kiosk_breaks.suppress_messages { kiosk_breaks.up }
-        kiosk_breaks_index.suppress_messages { kiosk_breaks_index.up }
-        kiosk_breaks_validate.suppress_messages { kiosk_breaks_validate.up }
-        review_exceptions.suppress_messages { review_exceptions.up }
-        review_exceptions_index.suppress_messages { review_exceptions_index.up }
-        review_exceptions_validate.suppress_messages { review_exceptions_validate.up }
         shift_review_tables.suppress_messages { shift_review_tables.up }
         firm_ops_key.suppress_messages { firm_ops_key.up }
         validate_firm_ops_key.suppress_messages { validate_firm_ops_key.up }
-        allow_kiosk_session_extension.suppress_messages { allow_kiosk_session_extension.up }
-        add_renewal_reminders.suppress_messages { add_renewal_reminders.up }
+        later_kiosk.reverse_each { |migration| migration.suppress_messages { migration.up } }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
@@ -197,8 +196,11 @@ RSpec.describe CreateCompanyModuleSwitches do
         User.reset_column_information
         CompanyModuleSwitch.reset_column_information
         TimekeepingKioskWorkerCredential.reset_column_information
+        TimekeepingKioskSession.reset_column_information
+        TimekeepingKioskDevice.reset_column_information
         TimekeepingBreak.reset_column_information
         TimekeepingShiftException.reset_column_information
+        TimekeepingSite.reset_column_information
       end
     end
   end
@@ -216,16 +218,8 @@ RSpec.describe CreateCompanyModuleSwitches do
       tables = CreateTimekeepingPhoneClockTables::TABLES
       child_tables = CreateTimekeepingBreaksAndRecoveryTables::NEW_TABLES
       migration = CreateTimekeepingPhoneClockTables.new
-      dependent_migrations = [
-        AddRenewalRemindersToKioskDevices.new,
-        AllowKioskSessionExtension.new,
+      dependent_migrations = later_kiosk_migrations + [
         CreateTimekeepingShiftReviewTables.new,
-        ValidateReviewExceptionConstraints.new,
-        KioskPlainIndexMigration.wrap(IndexReviewExceptions.new),
-        AllowReviewExceptions.new,
-        ValidateKioskBreakConstraints.new,
-        KioskPlainIndexMigration.wrap(IndexKioskBreaksDevice.new),
-        AddKioskToTimekeepingBreaks.new,
         KioskPlainIndexMigration.wrap(IndexKioskCredentialsPinLookup.new),
         AddPinLookupDigestToKioskCredentials.new,
         CreateTimekeepingKioskSettings.new,
@@ -237,7 +231,7 @@ RSpec.describe CreateCompanyModuleSwitches do
       ]
       all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES +
         CreateTimekeepingKioskTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES +
-        [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s ]
+        [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s, AddSiteLocationRules::TABLE.to_s ]
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")

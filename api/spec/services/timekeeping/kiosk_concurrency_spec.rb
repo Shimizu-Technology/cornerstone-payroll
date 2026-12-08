@@ -49,6 +49,10 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
       conn.execute(<<~SQL)
         SET LOCAL lock_timeout = '5s';
         SET LOCAL row_security = off;
+        ALTER TABLE timekeeping_kiosk_leaving_reports DISABLE TRIGGER ALL;
+        ALTER TABLE timekeeping_kiosk_action_intent_reviews DISABLE TRIGGER ALL;
+        ALTER TABLE timekeeping_kiosk_action_intents DISABLE TRIGGER ALL;
+        ALTER TABLE timekeeping_shift_exceptions DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_clock_actions DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_punches DISABLE TRIGGER ALL;
         ALTER TABLE timekeeping_work_choice_records DISABLE TRIGGER ALL;
@@ -65,6 +69,10 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
         ALTER TABLE timekeeping_sites DISABLE TRIGGER ALL;
         ALTER TABLE company_module_switches DISABLE TRIGGER ALL;
         ALTER TABLE audit_logs DISABLE TRIGGER ALL;
+        DELETE FROM timekeeping_kiosk_leaving_reports WHERE company_id = #{company.id};
+        DELETE FROM timekeeping_kiosk_action_intent_reviews WHERE company_id = #{company.id};
+        DELETE FROM timekeeping_kiosk_action_intents WHERE company_id = #{company.id};
+        DELETE FROM timekeeping_shift_exceptions WHERE company_id = #{company.id};
         DELETE FROM timekeeping_work_choice_records WHERE company_id = #{company.id};
         DELETE FROM timekeeping_clock_actions WHERE company_id = #{company.id};
         DELETE FROM timekeeping_punches WHERE company_id = #{company.id};
@@ -89,6 +97,10 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
         DELETE FROM users WHERE id = #{admin.id};
         DELETE FROM companies WHERE id = #{company.id};
         DELETE FROM organizations WHERE id = #{organization.id};
+        ALTER TABLE timekeeping_kiosk_leaving_reports ENABLE TRIGGER ALL;
+        ALTER TABLE timekeeping_kiosk_action_intent_reviews ENABLE TRIGGER ALL;
+        ALTER TABLE timekeeping_kiosk_action_intents ENABLE TRIGGER ALL;
+        ALTER TABLE timekeeping_shift_exceptions ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_clock_actions ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_punches ENABLE TRIGGER ALL;
         ALTER TABLE timekeeping_work_choice_records ENABLE TRIGGER ALL;
@@ -236,7 +248,82 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
         ses = kiosk.start_worker_session!(
           company_id: company.id, device_id: device_id, device_token: paired["device_token"], worker_code: "CONC1", pin: "2468"
         )
-        { device_id: device_id, device_token: paired["device_token"], session_token: ses["session_token"] }
+        { device_id: device_id, device_token: paired["device_token"], session_token: ses["session_token"],
+          commit_grant: ses.dig("commit_grant", "token") }
+      end
+    end
+
+    # The race between /failed and a late retry (spec 8.10, R4-B1d): both
+    # lock the session row, then the intent row. Either the commit saves and
+    # the intent is committed, or the commit gets 401 and the intent is
+    # unresolved; never unresolved with a punch on the timecard.
+    def race_commit_and_failure!(ids, key, at:)
+      travel_to(at, with_usec: true)
+      barrier = Queue.new
+      results = {}
+      commit = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          barrier.pop
+          TenantScope.with_company(company.id) do
+            results[:commit] = kiosk.clock_in!(company_id: company.id, device_id: ids[:device_id], device_token: ids[:device_token],
+              session_token: nil, action_key: key, commit_grant: ids[:commit_grant])
+          end
+        end
+      rescue StandardError => error
+        results[:commit_error] = error
+      end
+      failed = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          barrier.pop
+          TenantScope.with_company(company.id) do
+            results[:failed] = kiosk.report_action_failed!(company_id: company.id, device_id: ids[:device_id],
+              device_token: ids[:device_token], session_token: nil, commit_grant: ids[:commit_grant], action_key: key,
+              kind: "clock_in", queued_ms: 0)
+          end
+        end
+      rescue StandardError => error
+        results[:failed_error] = error
+      end
+      @lock_waiters.push(commit, failed)
+      2.times { barrier.push(:go) }
+      join!(commit)
+      join!(failed)
+      travel_back
+      results
+    end
+
+    it "settles a late commit and a failure report racing at the grant's expiry one way only" do
+      ids = setup_signed_in_worker!
+      intent_for = ->(key) { TenantScope.with_company(company.id) { TimekeepingKioskActionIntent.find_by!(action_key: key) } }
+      grant_expiry = -> { TenantScope.with_company(company.id) { TimekeepingKioskSession.order(:id).last.commit_grant_expires_at } }
+      notice = lambda do |key|
+        TenantScope.with_company(company.id) do
+          kiosk.record_action_intent!(company_id: company.id, device_id: ids[:device_id], device_token: ids[:device_token],
+            session_token: ids[:session_token], action_key: key, kind: "clock_in", elapsed_ms: 0)
+        end
+      end
+
+      # Inside the grant: the commit saves, and the report changes nothing.
+      notice.call("race-live")
+      results = race_commit_and_failure!(ids, "race-live", at: grant_expiry.call - 0.000001)
+      expect(results[:failed_error]).to be_nil
+      expect(results[:commit].status_code).to eq(201)
+      expect(intent_for.call("race-live").outcome).to eq("committed")
+
+      # At the expiry: the commit gets 401 and the report marks it unresolved.
+      ses = TenantScope.with_company(company.id) do
+        kiosk.start_worker_session!(company_id: company.id, device_id: ids[:device_id], device_token: ids[:device_token],
+          worker_code: "CONC1", pin: "2468")
+      end
+      ids = ids.merge(session_token: ses["session_token"], commit_grant: ses.dig("commit_grant", "token"))
+      notice.call("race-expired")
+      results = race_commit_and_failure!(ids, "race-expired", at: grant_expiry.call)
+      expect(results[:failed_error]).to be_nil
+      expect(results[:commit_error]).to have_attributes(code: "kiosk_session_expired")
+      expect(intent_for.call("race-expired").outcome).to eq("unresolved")
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingClockAction.where(company_id: company.id, action_key: "race-expired")).to be_empty
+        expect(TimekeepingShift.where(company_id: company.id).count).to eq(1)
       end
     end
 

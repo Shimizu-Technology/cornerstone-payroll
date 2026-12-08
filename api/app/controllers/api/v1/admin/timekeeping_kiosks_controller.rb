@@ -15,7 +15,8 @@ module Api
         before_action :require_module_enabled!,
           only: %i[create renew configure_worker_credential update_settings assign_worker_pin assign_all_worker_pins]
         before_action :require_switch_history!,
-          only: %i[index revoke disable_worker_credential unlock unlock_all unlock_worker_credential]
+          only: %i[index revoke disable_worker_credential unlock unlock_all unlock_worker_credential unsaved_actions
+                   handle_unsaved_action]
 
         def index
           render json: service.workspace_payload(company: current_company)
@@ -133,6 +134,21 @@ module Api
             authorize: write_authorizer
           )
           render json: { credential: credential }
+        end
+
+        # Didn't save (spec 8.8): stays readable after the module is switched off.
+        def unsaved_actions
+          render json: service.unsaved_actions_payload(company: current_company, state: params[:state], cursor: params[:cursor])
+        end
+
+        def handle_unsaved_action
+          skip_default_audit_log!
+          render json: service.handle_unsaved_action!(
+            company: current_company,
+            intent_id: params[:id],
+            note: request.request_parameters["note"],
+            authorize: write_authorizer
+          )
         end
 
         private

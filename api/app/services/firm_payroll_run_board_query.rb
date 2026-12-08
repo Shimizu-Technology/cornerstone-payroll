@@ -29,8 +29,8 @@ class FirmPayrollRunBoardQuery
   STALE_INTAKE_DAYS = 2
 
   # Each rule reads one preloaded signal and returns a blocker or nil. Later
-  # slices append rules here (open agency notices, fulfillment steps) along
-  # with the signal they preload in #signals.
+  # slices append rules here (fulfillment steps) along with the signal they
+  # preload in #signals.
   BLOCKER_RULES = %i[
     pay_date_blocker
     files_blocker
@@ -40,6 +40,7 @@ class FirmPayrollRunBoardQuery
     lifecycle_blocker
     readiness_blocker
     tax_deposit_blocker
+    agency_notice_blocker
   ].freeze
 
   SUMMARY_KEYS = %w[
@@ -225,7 +226,8 @@ class FirmPayrollRunBoardQuery
       contacts: FirmPayrollRunBoard::StaffContacts.new(companies).by_company,
       tax_deposits: FirmPayrollRunBoard::TaxDepositStatus.new(companies, today: @today).by_company,
       pending_verifications: pending_verification_counts,
-      readiness_gaps: readiness_gap_counts
+      readiness_gaps: readiness_gap_counts,
+      overdue_agency_notices: overdue_agency_notice_counts
     }
   end
 
@@ -242,6 +244,17 @@ class FirmPayrollRunBoardQuery
     Employee.active.where(company_id: company_ids, readiness_gate_enforced: true)
       .readiness_incomplete_for_period(rates_on: @today, w4_on: @today)
       .group(:company_id).count
+  end
+
+  # Open overdue Employer Payroll Agency Notices for board companies where
+  # Phase 1 (payroll.filing_corrections_and_notices) is also active. Loaded in
+  # one batch so the query count stays O(1) across companies.
+  def overdue_agency_notice_counts
+    eligible = companies.reject(&:legacy_demo?)
+    enabled_ids = ModuleSwitch.enabled_company_ids(eligible, ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
+    return {} if enabled_ids.empty?
+
+    AgencyNotice.overdue(@today).where(company_id: enabled_ids).group(:company_id).count
   end
 
   def stage_for(run, package)
@@ -392,6 +405,19 @@ class FirmPayrollRunBoardQuery
     count = status[:overdue_count]
     blocker("tax_deposit_overdue", "#{count} statutory tax #{count == 1 ? 'deposit' : 'deposits'} overdue",
       severity: "danger", count: count)
+  end
+
+  def agency_notice_blocker(context)
+    count = signals[:overdue_agency_notices][context[:company].id].to_i
+    return unless count.positive?
+
+    blocker(
+      "overdue_agency_notices",
+      "#{count} overdue agency #{count == 1 ? 'notice' : 'notices'}",
+      severity: "danger",
+      count: count,
+      link: "/app/agency-notices?status=overdue&company_id=#{context[:company].id}"
+    )
   end
 
   def summarize(rows)

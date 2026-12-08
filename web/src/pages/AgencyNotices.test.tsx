@@ -1523,4 +1523,34 @@ describe('AgencyNotices page', () => {
     expect(within(dialog).getByTestId('detail-linked-w2c-link').textContent).toContain('W-2c batch 2025-1 (SSA pending · Guam DRT filed)');
     expect(screen.getByTestId('notice-linked-w2c-link-101').textContent).toContain('W-2c batch 2025-1 (SSA pending · Guam DRT filed)');
   });
+
+  it('honors company_id, status=overdue, and inbox return link from the Payroll Run Board', async () => {
+    render(
+      <MemoryRouter initialEntries={['/app/agency-notices?status=overdue&company_id=10&inbox=%2Fapp%2Fclient-inbox%3Fview%3Druns']}>
+        <AgencyNotices />
+        <LocationSearchProbe />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() =>
+      expect(apiMocks.list).toHaveBeenCalledWith(
+        expect.objectContaining({ company_id: '10', status: 'overdue', page: 1 }),
+        expect.any(AbortSignal),
+      ),
+    );
+    expect((screen.getByLabelText('Client', { selector: '#notice-filter-client' }) as HTMLSelectElement).value).toBe('10');
+    expect((screen.getByLabelText('Status', { selector: '#notice-filter-status' }) as HTMLSelectElement).value).toBe('overdue');
+
+    const backLink = screen.getByRole('link', { name: 'Back to Client Inbox' });
+    expect(backLink.getAttribute('href')).toBe('/app/client-inbox?view=runs');
+
+    fireEvent.change(screen.getByLabelText('Client', { selector: '#notice-filter-client' }), { target: { value: '' } });
+    await waitFor(() =>
+      expect(apiMocks.list).toHaveBeenLastCalledWith(
+        expect.objectContaining({ company_id: undefined, status: 'overdue', page: 1 }),
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(screen.getByTestId('location-search').textContent).toBe('?status=overdue&inbox=%2Fapp%2Fclient-inbox%3Fview%3Druns');
+  });
 });

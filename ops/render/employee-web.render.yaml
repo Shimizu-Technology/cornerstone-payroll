@@ -101,6 +101,8 @@ services:
         sync: false
       - key: PORTAL_EMAIL_NOTIFICATIONS_ENABLED
         sync: false
+      - key: SENTRY_DSN              # optional; Sentry stays off when unset
+        sync: false
       - key: TRUSTED_PROXY_CIDRS
         sync: false
       - key: ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY

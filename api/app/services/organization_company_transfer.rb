@@ -296,7 +296,32 @@ class OrganizationCompanyTransfer
     items.where.not(assignee_id: nil).where.not(assignee_id: destination_users).update_all(assignee_id: nil)
     # completed_by_name keeps a completed item readable.
     items.where.not(completed_by_id: nil).where.not(completed_by_id: destination_users).update_all(completed_by_id: nil)
+    clear_demo_access_users!(destination_users)
+
+    step_defaults = CompanyFulfillmentStepDefault.where(company_id: company.id)
+    step_defaults.where.not(default_assignee_id: nil).where.not(default_assignee_id: destination_users).update_all(default_assignee_id: nil)
+    step_defaults.where.not(updated_by_id: nil).where.not(updated_by_id: destination_users).update_all(updated_by_id: nil)
+
+    # Step events keep their actor as append-only history; the live step
+    # rows keep no user from another organization. lock_version moves so a
+    # form opened before the transfer can't write the old user back.
+    steps = PayPeriodFulfillmentStep.where(company_id: company.id)
+    steps.where.not(assigned_to_id: nil).where.not(assigned_to_id: destination_users)
+      .update_all("assigned_to_id = NULL, lock_version = lock_version + 1")
+    steps.where.not(completed_by_id: nil).where.not(completed_by_id: destination_users)
+      .update_all("completed_by_id = NULL, lock_version = lock_version + 1")
     removed
+  end
+
+  # A demo's approved addresses and its "Only allow listed addresses" switch
+  # are keyed by company and move with it unchanged, so its logins keep
+  # working. Only who added or changed them is cleared when that person
+  # stays behind.
+  def clear_demo_access_users!(destination_users)
+    DemoEmailApproval.where(company_id: company.id).where.not(created_by_id: nil)
+      .where.not(created_by_id: destination_users).update_all(created_by_id: nil, updated_at: Time.current)
+    DemoAccessSetting.where(company_id: company.id).where.not(updated_by_id: nil)
+      .where.not(updated_by_id: destination_users).update_all(updated_by_id: nil, updated_at: Time.current)
   end
 
   def transfer_invoices!(destination, destination_book:, issuer_legal_name:)

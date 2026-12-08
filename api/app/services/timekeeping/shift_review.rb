@@ -14,6 +14,8 @@ module Timekeeping
     SUPERVISOR_HIDDEN_DECISION_METADATA_KEYS = %w[work_profile_pay_basis work_profile_overtime_status].freeze
     CURSOR_VERSION = 1
     MAX_CURSOR_LENGTH = 256
+    LOCATION_ATTEMPT_LOOKBACK = 2.hours
+    LOCATION_ATTEMPTS_LIMIT = 10
 
     class Error < StandardError
       attr_reader :code, :status, :details
@@ -389,6 +391,8 @@ module Timekeeping
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
 
+      location_attempts_by_shift = load_location_block_attempts_by_shift(page_candidates)
+
       serialized = page_candidates.map do |shift|
         shift_window = effective_policy_window_for(shift, now: now)
         local_subject_shifts = filter_context_shifts_for_window(
@@ -406,9 +410,12 @@ module Timekeeping
           review_groups_by_id: review_groups_by_id,
           self_employee_ids: self_employee_ids,
           supervisor_view: actor.time_supervisor?,
+          location_attempts_by_shift: location_attempts_by_shift,
           now: now
         )
       end
+
+      attach_kiosk_unsaved_actions!(company.id, page_candidates, serialized)
 
       if requested_status && requested_status != "all"
         serialized.select! { |row| row["current_review_status"] == requested_status }
@@ -507,20 +514,20 @@ module Timekeeping
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
 
-      {
-        "shift" => serialize_shift_review(
-          company: company,
-          shift: shift,
-          subject_shifts: subject_shifts,
-          dated_meal_waivers: dated_meal_waivers,
-          historical_assignments_by_subject: historical_assignments_by_subject,
-          assigned_group_ids: assigned_group_ids,
-          review_groups_by_id: review_groups_by_id,
-          self_employee_ids: self_employee_ids,
-          supervisor_view: actor.time_supervisor?,
-          now: now
-        )
-      }
+      row = serialize_shift_review(
+        company: company,
+        shift: shift,
+        subject_shifts: subject_shifts,
+        dated_meal_waivers: dated_meal_waivers,
+        historical_assignments_by_subject: historical_assignments_by_subject,
+        assigned_group_ids: assigned_group_ids,
+        review_groups_by_id: review_groups_by_id,
+        self_employee_ids: self_employee_ids,
+        supervisor_view: actor.time_supervisor?,
+        now: now
+      )
+      attach_kiosk_unsaved_actions!(company.id, [ shift ], [ row ])
+      { "shift" => row }
     rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
       raise ValidationError.new(
         "ambiguous_cross_date_unpaid_break",
@@ -1673,6 +1680,8 @@ module Timekeeping
         now: now
       )
 
+      attach_kiosk_unsaved_actions!(company.id, [ shift ], [ serialized_shift ])
+
       {
         "action" => "decide_shift",
         "decision" => serialize_decision(decision, supervisor_view: actor.time_supervisor?),
@@ -1695,28 +1704,67 @@ module Timekeeping
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
 
+      serialized_shift = serialize_shift_review(
+        company: company,
+        shift: shift,
+        subject_shifts: subject_shifts,
+        dated_meal_waivers: dated_meal_waivers,
+        historical_assignments_by_subject: historical_assignments_by_subject,
+        assigned_group_ids: assigned_group_ids,
+        review_groups_by_id: review_groups_by_id,
+        self_employee_ids: self_employee_ids,
+        supervisor_view: actor.time_supervisor?,
+        now: now
+      )
+      attach_kiosk_unsaved_actions!(company.id, [ shift ], [ serialized_shift ])
+
       {
         "action" => "correct_shift",
         "correction" => serialize_correction(correction),
-        "shift" => serialize_shift_review(
-          company: company,
-          shift: shift,
-          subject_shifts: subject_shifts,
-          dated_meal_waivers: dated_meal_waivers,
-          historical_assignments_by_subject: historical_assignments_by_subject,
-          assigned_group_ids: assigned_group_ids,
-          review_groups_by_id: review_groups_by_id,
-          self_employee_ids: self_employee_ids,
-          supervisor_view: actor.time_supervisor?,
-          now: now
-        )
+        "shift" => serialized_shift
       }
+    end
+
+    # Kiosk punches of this worker that didn't save, on the shift's work dates
+    # and not yet marked handled (kiosk spec 8.14). The list rides on rows
+    # the reviewer can already see, so it opens no other path to a shift. A
+    # lost clock-in usually made no shift, so Site kiosks › Didn't save is
+    # where that one shows.
+    def attach_kiosk_unsaved_actions!(company_id, shifts, rows)
+      return if shifts.empty?
+
+      dates_by_shift = shifts.to_h do |shift|
+        [ shift.id, shift.clock_in_work_date..(shift.clock_out_work_date || shift.clock_in_work_date) ]
+      end
+      zone = ActiveSupport::TimeZone[PayrollBusinessClock::TIME_ZONE]
+      from = dates_by_shift.values.map(&:begin).min
+      to = dates_by_shift.values.map(&:end).max
+      intents = TimekeepingKioskActionIntent.where(company_id: company_id, clock_subject_id: shifts.map(&:clock_subject_id).uniq)
+        .problems
+        .unreviewed
+        .where(commit_due_at: zone.local(from.year, from.month, from.day)...zone.local(to.year, to.month, to.day).tomorrow)
+        .order(:commit_due_at, :id)
+        .to_a
+      shifts.zip(rows).each do |shift, row|
+        range = dates_by_shift.fetch(shift.id)
+        row["kiosk_unsaved_actions"] = intents
+          .select { |intent| intent.clock_subject_id == shift.clock_subject_id && range.cover?(PayrollBusinessClock.date_for(intent.commit_due_at)) }
+          .map do |intent|
+            {
+              "id" => intent.id.to_s,
+              "action_kind" => intent.action_kind,
+              "at" => intent.commit_due_at.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
+              "outcome" => intent.outcome,
+              "outcome_reason" => intent.outcome_reason
+            }
+          end
+      end
     end
 
     def serialize_shift_review(
       company:, shift:, subject_shifts:, historical_assignments_by_subject:,
       assigned_group_ids:, review_groups_by_id:, self_employee_ids:, now:,
-      dated_meal_waivers: [], supervisor_view: false
+      dated_meal_waivers: [], supervisor_view: false, location_attempts_by_shift: nil
     )
       corrections = shift.corrections.sort_by { |c| [ c.revision_number, c.id ] }
       decisions = shift.review_decisions.sort_by { |d| [ d.decision_number, d.id ] }
@@ -1859,8 +1907,10 @@ module Timekeeping
         end
       end
 
+      location_flagged = location_flagged?(punches, recovery_events)
       has_exceptions = visible_exceptions.any? ||
         recovery_events.any? ||
+        location_flagged ||
         policy_summary["meal_waiver_pending_employer_attestation"] ||
         policy_summary["split_shift_exceeds_14_hours"] ||
         (policy_summary["meal_required"] && !policy_summary["qualifying_unpaid_meal_taken"] && !policy_summary["meal_waiver_effective"]) ||
@@ -1946,9 +1996,12 @@ module Timekeeping
             "occurred_at" => self.class.format_precise_iso8601(punch.occurred_at, punch.timezone),
             "work_date" => punch.work_date.iso8601,
             "timezone" => punch.timezone,
-            "notes" => punch.metadata&.dig("notes")
+            "notes" => punch.metadata&.dig("notes"),
+            "location_check" => punch.metadata&.dig("location_check")
           }
         end,
+        "location_flagged" => location_flagged,
+        "location_block_attempts" => location_block_attempts(shift, recovery_events, preloaded: location_attempts_by_shift),
         "breaks" => breaks.map do |brk|
           {
             "id" => brk.id.to_s,
@@ -2014,6 +2067,60 @@ module Timekeeping
           "revision_token" => snapshot[:revision_token]
         }
       }
+    end
+
+    # p3.03: a phone clock-in let through but flagged by the site location
+    # rules, or a shift the worker recovered because the rules refused it.
+    def location_flagged?(punches, recovery_events)
+      punches.any? { |punch| punch.metadata&.dig("location_check", "decision") == "allowed_flagged" } ||
+        recovery_events.any? { |event| event.recovery_source == "location_blocked" }
+    end
+
+    # The refused clock-ins behind a location-blocked recovery: the worker's
+    # own rejected attempts from two hours before the recovered start to the
+    # recovered end. Result, distance and accuracy only, never coordinates.
+    # preloaded: the batch from load_location_block_attempts_by_shift, so the
+    # workspace list runs one query for the page instead of one per shift.
+    def location_block_attempts(shift, recovery_events, preloaded: nil)
+      return [] unless location_attempts_apply?(shift, recovery_events)
+      return preloaded.fetch(shift.id, []) if preloaded
+
+      load_location_block_attempts_by_shift([ shift ]).fetch(shift.id, [])
+    end
+
+    def location_attempts_apply?(shift, recovery_events)
+      shift.clocked_out_at.present? && recovery_events.any? { |event| event.recovery_source == "location_blocked" }
+    end
+
+    def load_location_block_attempts_by_shift(shifts)
+      eligible = shifts.select { |shift| location_attempts_apply?(shift, shift.recovery_events) }
+      return {} if eligible.empty?
+
+      from = eligible.map { |shift| shift.clocked_in_at - LOCATION_ATTEMPT_LOOKBACK }.min
+      to = eligible.map(&:clocked_out_at).max
+      actions = TimekeepingClockAction
+        .where(company_id: eligible.map(&:company_id).uniq, clock_subject_id: eligible.map(&:clock_subject_id).uniq,
+          action_type: "clock_in", capture_channel: "phone", outcome_kind: "rejected")
+        .where(created_at: from..to)
+        .where("outcome_payload->>'code' IN (?)", Timekeeping::PhoneClock::LOCATION_BLOCK_CODES.values)
+        .order(:created_at, :id)
+        .to_a
+      actions_by_subject = actions.group_by(&:clock_subject_id)
+
+      eligible.to_h do |shift|
+        window = (shift.clocked_in_at - LOCATION_ATTEMPT_LOOKBACK)..shift.clocked_out_at
+        attempts = (actions_by_subject[shift.clock_subject_id] || [])
+          .select { |action| action.company_id == shift.company_id && window.cover?(action.created_at) }
+          .first(LOCATION_ATTEMPTS_LIMIT)
+          .map do |action|
+            {
+              "attempted_at" => self.class.format_precise_iso8601(action.created_at, shift.timezone),
+              "code" => action.outcome_payload["code"],
+              "location_check" => action.outcome_payload["location_check"]
+            }
+          end
+        [ shift.id, attempts ]
+      end
     end
 
     def build_material_snapshot(

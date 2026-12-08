@@ -56,7 +56,7 @@ class CreateTaxTransmittalsNotificationsAndSettings < ActiveRecord::Migration[8.
     # A transmittal's or notification's return must belong to its client. The
     # (id, tax_client_id, organization_id) key on tax_returns these foreign
     # keys point at, idx_tax_returns_client_tenant_key, is created and dropped
-    # by 20261208060000_create_tax_return_documents (p2.06).
+    # by 20261209060000_create_tax_return_documents (p2.06).
 
     create_table :tax_transmittals do |t|
       t.references :organization, null: false, index: false, foreign_key: { on_delete: :restrict }

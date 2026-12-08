@@ -24,7 +24,8 @@ module Api
             action_key: extract_action_key!,
             site_id: input["site_id"],
             work_category_id: input["work_category_id"],
-            assignment_version: input["assignment_version"]
+            assignment_version: input["assignment_version"],
+            location: input["location"]
           )
           skip_default_audit_log!
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed

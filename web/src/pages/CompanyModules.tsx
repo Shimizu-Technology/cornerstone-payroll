@@ -1,5 +1,6 @@
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import HrOffboardingOptions from '@/components/employees/HrOffboardingOptions';
+import { TimekeepingPolicySettingsCard } from '@/components/timekeeping/TimekeepingPolicySettingsCard';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useInRouterContext } from 'react-router';
 import { ArrowRight } from 'lucide-react';
@@ -362,6 +363,13 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
           </ul>
           {status.modules.some(item => item.key === 'hr.checklists' && item.on) &&
             <HrOffboardingOptions key={companyId} companyId={companyId} />}
+          {canManage && !status.practice_copy && status.modules.some(item => item.key === 'timekeeping.phone_clock') &&
+            <TimekeepingPolicySettingsCard
+              key={`timekeeping-policy-${companyId}`}
+              companyId={companyId}
+              // Recording or withdrawing the approval changes whether Phone clock can be turned on.
+              onWordingApprovalChange={() => setAttempt(value => value + 1)}
+            />}
         </>}
       </CardContent>
     </Card>

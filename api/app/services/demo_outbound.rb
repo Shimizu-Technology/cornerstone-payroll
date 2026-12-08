@@ -4,9 +4,13 @@ require "digest"
 require "set"
 
 # Outbound containment for demo companies. A demo company may email or invite
-# only the exact addresses in DEMO_EMAIL_ALLOWLIST (private configuration,
-# comma separated). Addresses are compared after strip + downcase only, so
-# plus-addressed aliases (name+tag@domain) are distinct entries.
+# only addresses listed for it: the exact addresses in DEMO_EMAIL_ALLOWLIST
+# (private configuration, comma separated, every demo) and the demo's own
+# list (Settings → Demo access, DemoAccess). Every client or employee-app
+# login on a demo needs a listed address, so its logins are covered too; an
+# address that only appears on a demo employee or contact record never is.
+# Addresses are compared after strip + downcase only, so plus-addressed
+# aliases (name+tag@domain) are distinct entries.
 #
 # Senders check at issue or enqueue and again right before delivery. Inside
 # DemoOutbound.scoped(company) the mail and Clerk transports filter the final
@@ -46,18 +50,28 @@ module DemoOutbound
     ENV.fetch(ENV_KEY, "").split(",").filter_map { |entry| normalize(entry) }.to_set
   end
 
+  # On the server's list (DEMO_EMAIL_ALLOWLIST), which applies to every demo.
   def allowed?(email)
     address = normalize(email)
     address.present? && allowlist.include?(address)
   end
 
-  # A demo contact may hold an allow-listed address or a reserved,
-  # non-delivering one. Live companies are not affected.
+  # On the server's list or this demo's own list. False for a live company:
+  # callers decide on demo containment first.
+  def listed?(company, email)
+    return false if normalize(email).nil?
+    return true if allowed?(email)
+
+    company&.demo? == true && DemoEmailApproval.approved?(company_id: company.id, email: email)
+  end
+
+  # A demo contact may hold a listed address or a reserved, non-delivering
+  # one. Live companies are not affected.
   def contact_email_allowed?(company, email)
     return true unless company&.demo? || company&.organization&.demo?
 
     address = normalize(email)
-    address.nil? || allowed?(address) || address.split("@", 2).last.to_s.match?(NON_DELIVERING_DOMAIN)
+    address.nil? || listed?(company, address) || address.split("@", 2).last.to_s.match?(NON_DELIVERING_DOMAIN)
   end
 
   def demo_organization?(organization)
@@ -92,11 +106,12 @@ module DemoOutbound
     return false unless organization_permit?(organization: organization, email: email, channel: channel, user: user)
     return true unless demo_target?(company, user)
 
-    if EMPLOYEE_CHANNELS.include?(channel.to_s) && !employee_app_open?(company&.demo? ? company : demo_company_for(user))
+    demo = company&.demo? ? company : demo_company_for(user)
+    if EMPLOYEE_CHANNELS.include?(channel.to_s) && !employee_app_open?(demo)
       refuse!(company: company || demo_company_for(user), email: email, channel: channel, user: user, reason: "employee_app_off")
       return false
     end
-    return true if allowed?(email)
+    return true if listed?(demo, email)
 
     refuse!(company: company || demo_company_for(user), email: email, channel: channel, user: user)
     false
@@ -197,8 +212,8 @@ module DemoOutbound
       end.uniq
       filtered[key] = kept if kept.any?
     end
-    # A demo never puts an address outside the allow-list in Reply-To.
-    reply_to = [ filtered.delete(:reply_to), filtered.delete("reply_to") ].flatten.compact.select { |email| allowed?(email) }.uniq
+    # A demo never puts an unlisted address in Reply-To.
+    reply_to = [ filtered.delete(:reply_to), filtered.delete("reply_to") ].flatten.compact.select { |email| listed?(company, email) }.uniq
     filtered[:reply_to] = reply_to if reply_to.any?
     return nil unless Array(filtered[:to]).any?
 
