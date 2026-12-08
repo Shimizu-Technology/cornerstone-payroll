@@ -189,6 +189,10 @@ export function resolveReleaseNotePath(wherePath: string | null | undefined, act
   return trimmed;
 }
 
+export function formatReleaseNoteWhoItAffects(label: string): string {
+  return label.replace(/^Client portal users using Client Portal$/i, 'Client portal users');
+}
+
 export function resolveReleaseNoteWhoItAffects(
   note: {
     who_it_affects?: string | null;
@@ -219,6 +223,13 @@ export function resolveReleaseNoteWhoItAffects(
     feature = gateOptions.module_switch_keys.find((opt) => opt.key === note.module_switch_key)?.label;
   } else if (note.platform_module_key) {
     feature = gateOptions.platform_module_keys.find((opt) => opt.key === note.platform_module_key)?.label;
+  }
+
+  if (
+    note.audience === 'client_portal' &&
+    (note.module_switch_key === 'client_portal_enabled' || feature?.toLowerCase() === 'client portal')
+  ) {
+    feature = undefined;
   }
 
   return feature ? `${base} using ${feature}` : base;

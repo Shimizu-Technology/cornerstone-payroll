@@ -128,7 +128,7 @@ describe('ReleaseNotesAdmin', () => {
     const user = userEvent.setup();
     vi.mocked(adminReleaseNotesApi.list).mockResolvedValue({
       release_notes: [
-        makeNote({ id: 1, title: 'Staff draft update', status: 'draft', audience: 'firm_staff' }),
+        makeNote({ id: 1, title: 'Staff draft update', status: 'draft', audience: 'firm_staff', external_key: '2026-12-staff-draft' }),
         makeNote({
           id: 2,
           title: 'Approved client update',
@@ -156,6 +156,7 @@ describe('ReleaseNotesAdmin', () => {
     );
 
     expect(await screen.findByText('Staff draft update')).toBeTruthy();
+    expect(within(screen.getByTestId('admin-release-note-1')).getByText(/Key: 2026-12-staff-draft/)).toBeTruthy();
     expect(screen.getByText('Approved client update')).toBeTruthy();
     expect(screen.getByText('Live staff update')).toBeTruthy();
 
@@ -393,7 +394,7 @@ describe('ReleaseNotesAdmin', () => {
     const uploadButton = screen.getByRole('button', { name: /Upload screenshot/i }) as HTMLButtonElement;
     expect(uploadButton.disabled).toBe(true);
 
-    await user.type(screen.getByLabelText(/Caption \/ alt text/i), 'Demo pay period checklist screen');
+    await user.type(screen.getByLabelText(/Image description/i), 'Demo pay period checklist screen');
     expect(uploadButton.disabled).toBe(false);
 
     await user.click(uploadButton);
@@ -460,13 +461,13 @@ describe('ReleaseNotesAdmin', () => {
 
     const fileB = new File(['b'], 'b.png', { type: 'image/png' });
     fireEvent.change(screen.getByLabelText(/Screenshot image/i), { target: { files: [fileB] } });
-    await user.type(screen.getByLabelText(/Caption \/ alt text/i), 'Caption B');
+    await user.type(screen.getByLabelText(/Image description/i), 'Caption B');
     await user.click(screen.getByRole('button', { name: /Upload screenshot/i }));
 
     await user.click(within(screen.getByTestId('admin-release-note-101')).getByRole('button', { name: 'Edit' }));
     const fileA = new File(['a'], 'a.png', { type: 'image/png' });
     fireEvent.change(screen.getByLabelText(/Screenshot image/i), { target: { files: [fileA] } });
-    await user.type(screen.getByLabelText(/Caption \/ alt text/i), 'Caption A pending');
+    await user.type(screen.getByLabelText(/Image description/i), 'Caption A pending');
 
     resolveUploadB({
       release_note: {
@@ -482,7 +483,7 @@ describe('ReleaseNotesAdmin', () => {
     });
     // Note A's editor and screenshot selection must remain untouched
     expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Note A saved');
-    expect((screen.getByLabelText(/Caption \/ alt text/i) as HTMLInputElement).value).toBe('Caption A pending');
+    expect((screen.getByLabelText(/Image description/i) as HTMLInputElement).value).toBe('Caption A pending');
 
     // 3) Create draft, close editor before create resolves -> editor must stay closed
     let resolveCreate!: (value: { release_note: AdminReleaseNoteItem }) => void;
@@ -541,7 +542,7 @@ describe('ReleaseNotesAdmin', () => {
     fireEvent.change(screen.getByLabelText(/Screenshot image/i), {
       target: { files: [new File(['png'], 'shot.png', { type: 'image/png' })] },
     });
-    await user.type(screen.getByLabelText(/Caption \/ alt text/i), 'Updated shot');
+    await user.type(screen.getByLabelText(/Image description/i), 'Updated shot');
     await user.click(screen.getByRole('button', { name: /Upload screenshot/i }));
 
     // Both form text and editingNote lock_version must reflect serverAfterShot
@@ -642,7 +643,7 @@ describe('ReleaseNotesAdmin', () => {
     // Prepare a file + caption so Upload screenshot would otherwise be enabled
     const pngFile = new File(['png'], 'new-shot.png', { type: 'image/png' });
     fireEvent.change(screen.getByLabelText(/Screenshot image/i), { target: { files: [pngFile] } });
-    await user.type(screen.getByLabelText(/Caption \/ alt text/i), 'New screenshot caption');
+    await user.type(screen.getByLabelText(/Image description/i), 'New screenshot caption');
 
     const removeShotBtn = screen.getByRole('button', { name: /Remove/i }) as HTMLButtonElement;
     const uploadShotBtn = screen.getByRole('button', { name: /Upload screenshot/i }) as HTMLButtonElement;
@@ -988,14 +989,265 @@ describe('ReleaseNotesAdmin', () => {
     expect(screen.getByText('No release notes match the current filter.')).toBeTruthy();
 
     // Trigger reload via save 409 without fresh note; reload fails -> must show error without empty state
+    await user.type(screen.getByLabelText('Title'), ' edited');
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
-    expect(await screen.findByText('Reload failed')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    const reloadErrorText = await screen.findByText('Reload failed');
+    const loadErrorAlert = reloadErrorText.closest('[role="alert"]') as HTMLElement;
+    expect(loadErrorAlert).toBeTruthy();
+    expect(within(loadErrorAlert).getByRole('button', { name: 'Try again' })).toBeTruthy();
     expect(screen.queryByText('No release notes match the current filter.')).toBeNull();
 
     // Retrying succeeds and restores empty state cleanly
-    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await user.click(within(loadErrorAlert).getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('No release notes match the current filter.')).toBeTruthy();
     expect(screen.queryByText('Reload failed')).toBeNull();
+  });
+
+  it('disables Save changes when clean, separates workflow actions, and guards Approve/Publish with inline guidance', async () => {
+    const user = userEvent.setup();
+    const clientDraft = makeNote({
+      id: 901,
+      title: 'Client note needing approval',
+      audience: 'client_portal',
+      status: 'draft',
+    });
+
+    vi.mocked(adminReleaseNotesApi.list).mockResolvedValue({
+      release_notes: [clientDraft],
+      gate_options: GATE_OPTIONS,
+      permissions: { can_approve: true },
+    });
+
+    render(
+      <MemoryRouter>
+        <ReleaseNotesAdmin />
+      </MemoryRouter>,
+    );
+
+    const card = await screen.findByTestId('admin-release-note-901');
+    expect(within(card).getByText('Approve this client note before publishing.')).toBeTruthy();
+
+    await user.click(within(card).getByRole('button', { name: 'Edit' }));
+
+    const saveBtn = screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+    expect(screen.getByText('All edits saved.')).toBeTruthy();
+
+    const workflowSection = screen.getByTestId('editor-workflow-actions');
+    expect(within(workflowSection).getByText('Approve this client note before publishing.')).toBeTruthy();
+    expect((within(workflowSection).getByRole('button', { name: /Approve for clients/i }) as HTMLButtonElement).disabled).toBe(false);
+    expect((within(workflowSection).getByRole('button', { name: 'Publish' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Editing enables Save changes and disables workflow actions without removing the workflow section
+    await user.type(screen.getByLabelText('Title'), ' updated');
+    expect(saveBtn.disabled).toBe(false);
+    expect((within(workflowSection).getByRole('button', { name: /Approve for clients/i }) as HTMLButtonElement).disabled).toBe(true);
+
+    await user.click(screen.getByRole('button', { name: 'Discard changes' }));
+    expect(saveBtn.disabled).toBe(true);
+    expect((within(workflowSection).getByRole('button', { name: /Approve for clients/i }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('confirms before closing or switching with unsaved changes and uses two-step inline confirmation before deleting', async () => {
+    const user = userEvent.setup();
+    const draftA = makeNote({ id: 911, title: 'Draft Alpha', status: 'draft', lock_version: 2 });
+    const draftB = makeNote({ id: 912, title: 'Draft Beta', status: 'draft', lock_version: 1 });
+
+    vi.mocked(adminReleaseNotesApi.list).mockResolvedValue({
+      release_notes: [draftA, draftB],
+      gate_options: GATE_OPTIONS,
+      permissions: { can_approve: true },
+    });
+    vi.mocked(adminReleaseNotesApi.destroy).mockResolvedValue(undefined);
+
+    render(
+      <MemoryRouter>
+        <ReleaseNotesAdmin />
+      </MemoryRouter>,
+    );
+
+    const cardA = await screen.findByTestId('admin-release-note-911');
+    const cardB = screen.getByTestId('admin-release-note-912');
+
+    // Clean close needs no confirmation
+    await user.click(within(cardA).getByRole('button', { name: 'Edit' }));
+    await user.click(screen.getByRole('button', { name: 'Close editor' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Release note editor and preview' })).toBeNull();
+
+    // Dirty close opens confirmation dialog; Keep editing preserves changes
+    await user.click(within(cardA).getByRole('button', { name: 'Edit' }));
+    await user.type(screen.getByLabelText('Title'), ' unsaved');
+    await user.click(screen.getByRole('button', { name: 'Close editor' }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Discard unsaved changes?')).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: 'Keep editing' }));
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Draft Alpha unsaved');
+
+    // Dirty switch to another note opens dialog; Discard and continue switches cleanly
+    await user.click(within(cardB).getByRole('button', { name: 'Edit' }));
+    const switchDialog = await screen.findByRole('dialog');
+    await user.click(within(switchDialog).getByRole('button', { name: 'Discard and continue' }));
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Draft Beta');
+    await user.click(screen.getByRole('button', { name: 'Close editor' }));
+
+    // Two-step inline delete confirmation on draft card (focus, Escape, and group announcement)
+    await user.click(within(cardA).getByRole('button', { name: 'Delete' }));
+    expect(adminReleaseNotesApi.destroy).not.toHaveBeenCalled();
+
+    const confirmGroup = within(cardA).getByRole('group', { name: 'Confirm deleting Draft Alpha' });
+    const confirmStatus = within(confirmGroup).getByRole('status');
+    expect(confirmStatus.textContent).toBe('Delete this draft permanently?');
+    expect(confirmStatus.getAttribute('aria-live')).toBe('polite');
+    const cancelBtn = within(confirmGroup).getByRole('button', { name: 'Cancel' });
+    expect(document.activeElement).toBe(cancelBtn);
+
+    await user.click(cancelBtn);
+    expect(within(cardA).queryByText('Delete this draft permanently?')).toBeNull();
+    expect(adminReleaseNotesApi.destroy).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(within(cardA).getByRole('button', { name: 'Delete' }));
+
+    // Escape cancels and returns focus to Delete
+    await user.click(within(cardA).getByRole('button', { name: 'Delete' }));
+    expect(document.activeElement).toBe(within(cardA).getByRole('button', { name: 'Cancel' }));
+    await user.keyboard('{Escape}');
+    expect(within(cardA).queryByText('Delete this draft permanently?')).toBeNull();
+    expect(document.activeElement).toBe(within(cardA).getByRole('button', { name: 'Delete' }));
+
+    await user.click(within(cardA).getByRole('button', { name: 'Delete' }));
+    await user.click(within(cardA).getByRole('button', { name: 'Confirm delete' }));
+    await waitFor(() => expect(adminReleaseNotesApi.destroy).toHaveBeenCalledWith(911, 2));
+    expect(screen.queryByTestId('admin-release-note-911')).toBeNull();
+  });
+
+  it('previews monthly summaries with EarlierChangeSummaryItem, skips scrolling on Create draft, and toggles filter scroll fade', async () => {
+    const user = userEvent.setup();
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    vi.mocked(adminReleaseNotesApi.list).mockResolvedValue({
+      release_notes: [],
+      gate_options: GATE_OPTIONS,
+      permissions: { can_approve: true },
+    });
+    vi.mocked(adminReleaseNotesApi.create).mockResolvedValue({
+      release_note: makeNote({
+        id: 950,
+        title: 'December 2026',
+        what_changed: '• Faster pay runs\n• Clearer reports',
+        why: 'Monthly roundup.',
+        where_label: 'Open Reports',
+        where_path: '/reports',
+        category: 'summary',
+      }),
+    });
+
+    render(
+      <MemoryRouter>
+        <ReleaseNotesAdmin />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('No release notes match the current filter.');
+
+    // Right-edge scroll fade appears when status filter overflows and hides once scrolled to end
+    const filterRow = screen.getByRole('group', { name: 'Filter by status' });
+    Object.defineProperty(filterRow, 'scrollWidth', { configurable: true, value: 420 });
+    Object.defineProperty(filterRow, 'clientWidth', { configurable: true, value: 340 });
+    Object.defineProperty(filterRow, 'scrollLeft', { configurable: true, writable: true, value: 0 });
+    fireEvent.scroll(filterRow);
+    expect(screen.getByTestId('status-filter-scroll-fade')).toBeTruthy();
+
+    Object.defineProperty(filterRow, 'scrollLeft', { configurable: true, writable: true, value: 80 });
+    fireEvent.scroll(filterRow);
+    expect(screen.queryByTestId('status-filter-scroll-fade')).toBeNull();
+
+    // Opening editor scrolls once
+    await user.click(screen.getByRole('button', { name: /New release note/i }));
+    expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+
+    await user.selectOptions(screen.getByLabelText('Category'), 'summary');
+    await user.type(screen.getByLabelText('Title'), 'December 2026');
+    await user.type(screen.getByLabelText('What changed'), '• Faster pay runs\n• Clearer reports');
+    await user.type(screen.getByLabelText('Why'), 'Monthly roundup.');
+    await user.type(screen.getByLabelText('Where label (optional)'), 'Open Reports');
+    await user.type(screen.getByLabelText('Where path (optional)'), '/reports');
+
+    expect(
+      screen.getByText("Renders with the exact same Earlier changes summary shown on the What's new page."),
+    ).toBeTruthy();
+    const summaryPreview = screen.getByTestId('earlier-change-preview') as HTMLDetailsElement;
+    expect(summaryPreview.tagName).toBe('DETAILS');
+    expect(summaryPreview.open).toBe(true);
+    expect(summaryPreview.getAttribute('id')).toBeNull();
+    expect(summaryPreview.querySelectorAll('ul > li')).toHaveLength(2);
+    expect(within(summaryPreview).getByText('Take me there')).toBeTruthy();
+    expect(within(summaryPreview).queryByRole('link', { name: /Take me there/i })).toBeNull();
+
+    // Saving "Create draft" transitions 'new' -> numeric id without scrolling again
+    await user.click(screen.getByRole('button', { name: 'Create draft' }));
+    await screen.findByText(/Draft saved\./i);
+    expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows screenshot picker states, new-draft placeholder, major banner preview, and Where path hint', async () => {
+    const user = userEvent.setup();
+    const draft = makeNote({ id: 921, title: 'Screenshot states note', where_label: null, where_path: null });
+
+    vi.mocked(adminReleaseNotesApi.list).mockResolvedValue({
+      release_notes: [draft],
+      gate_options: GATE_OPTIONS,
+      permissions: { can_approve: true },
+    });
+
+    render(
+      <MemoryRouter>
+        <ReleaseNotesAdmin />
+      </MemoryRouter>,
+    );
+
+    await screen.findByTestId('admin-release-note-921');
+
+    // New draft placeholder + Major banner preview + Where preview hint + clean gate labels
+    await user.click(screen.getByRole('button', { name: /New release note/i }));
+    expect(screen.getByText('Save this draft first to attach screenshots.')).toBeTruthy();
+    expect(screen.queryByLabelText(/Screenshot image/i)).toBeNull();
+
+    // Gate labels omit raw snake_case keys
+    const switchSelect = screen.getByLabelText('Feature switch');
+    expect(within(switchSelect).getByText('Client Portal')).toBeTruthy();
+    expect(switchSelect.textContent).not.toContain('client_portal_enabled');
+
+    // Where label without path shows hint
+    await user.type(screen.getByLabelText('Where label (optional)'), 'Pay Periods');
+    expect(screen.getByText(/Add a Where path \(starting with \/\)/i)).toBeTruthy();
+
+    // Major update checkbox shows live top banner preview
+    expect(screen.queryByTestId('major-release-banner-preview')).toBeNull();
+    await user.click(screen.getByRole('checkbox'));
+    expect(screen.getByTestId('major-release-banner-preview')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Discard changes' }));
+    await user.click(screen.getByRole('button', { name: 'Close editor' }));
+
+    // Existing draft screenshot picker: Choose image -> thumbnail preview & Clear selection -> inline dirty note
+    await user.click(within(screen.getByTestId('admin-release-note-921')).getByRole('button', { name: 'Edit' }));
+    expect(screen.getByText('Choose image')).toBeTruthy();
+
+    const fileInput = screen.getByLabelText(/Screenshot image/i) as HTMLInputElement;
+    const pngFile = new File(['png-data'], 'demo-preview.png', { type: 'image/png' });
+    fireEvent.change(fileInput, { target: { files: [pngFile] } });
+
+    expect(screen.getByText('Change image')).toBeTruthy();
+    expect(screen.getByAltText('Selected screenshot preview').getAttribute('src')).toBe('blob:mock-preview');
+    expect(screen.getByText('demo-preview.png')).toBeTruthy();
+
+    await user.type(screen.getByLabelText('Title'), ' dirty');
+    expect(screen.getByText(/Save or discard your text edits first/i)).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Clear selection' }));
+    expect(screen.queryByAltText('Selected screenshot preview')).toBeNull();
+    expect(screen.getByText('Choose image')).toBeTruthy();
   });
 });
