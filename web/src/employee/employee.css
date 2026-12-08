@@ -293,7 +293,7 @@ html:has(.emp-shell) {
 .emp-brand-name-row {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
 }
@@ -316,9 +316,9 @@ html:has(.emp-shell) {
 
 .emp-brand-name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* Wrap instead of truncating so the company name survives large text sizes (audit SF-5). */
+  overflow-wrap: anywhere;
+  white-space: normal;
   font-family: "Plus Jakarta Sans", "Source Sans 3", system-ui, sans-serif;
   font-size: 1.06rem;
   font-weight: 800;
@@ -497,7 +497,7 @@ html:has(.emp-shell) {
     max-width: 1120px;
     min-height: 68px;
     margin: 0 auto;
-    padding: 0 24px;
+    padding: 6px 24px;
     gap: 24px;
   }
 
