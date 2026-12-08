@@ -49,6 +49,9 @@ module EmployeeAppSwitch
     DENIAL_AUDIT_THROTTLE_SECONDS = 60
     DENIAL_AUDIT_CACHE_MAX_ENTRIES = 1_000
 
+    # retire_windows! called inside an open application transaction.
+    class EnclosingTransactionError < StandardError; end
+
     STATE_CACHE = Concurrent::AtomicReference.new
     ROLE_CACHE = Concurrent::AtomicReference.new
     ATTESTATION_CACHE = Concurrent::AtomicReference.new
@@ -142,7 +145,9 @@ module EmployeeAppSwitch
     # company.
     def demo_open?(company, today: PayrollBusinessClock.today, retire_windows: true)
       if verified?
-        retire_windows! if retire_windows
+        # Readers can run inside a payroll transaction; the system sweep
+        # retires those windows later instead.
+        retire_windows! if retire_windows && !enclosing_transaction?
         return true
       end
 
@@ -317,7 +322,16 @@ module EmployeeAppSwitch
 
     # Company and support reads can open the demo as soon as enforcement is
     # verified. The system sweep can retire any windows those reads leave open.
+    #
+    # Each organization gets its own short transaction holding a SKIP LOCKED
+    # Organization FOR KEY SHARE lock. Inside an enclosing transaction those
+    # locks would last until it ends, out of ascending order and too weak for
+    # a later FOR SHARE (OutOfOrderLockError, NestedUpgradeError), so callers
+    # must run it outside one; it raises EnclosingTransactionError otherwise.
     def retire_windows!(now: Time.current)
+      if enclosing_transaction?
+        raise EnclosingTransactionError, "Retire early access windows outside any open transaction"
+      end
       return 0 if TenantScope.current&.mode == "company" || Current.view_as_grant
 
       actor = AuditActor.system_job(name)
@@ -330,15 +344,24 @@ module EmployeeAppSwitch
       end
       Rails.logger.info("[EmployeeAppSwitch::Enforcement] retired early access windows=#{count}") if count.positive?
       count
+    rescue EnclosingTransactionError
+      raise
     rescue StandardError => error
       Rails.logger.warn("[EmployeeAppSwitch::Enforcement] could not retire early access: #{error.class}")
       0
     end
 
+    # A joinable transaction is one application code opened. The test
+    # framework's per-example transaction is not joinable, so transactional
+    # specs still count as outside one.
+    def enclosing_transaction?
+      EmployeeAppEarlyAccessWindow.connection.current_transaction.joinable?
+    end
+
     def retire_organization_window!(organization_id, now:, actor:)
       EmployeeAppEarlyAccessWindow.transaction(requires_new: true) do
         # Set, end, and emergency stop lock the organization before the window.
-        next 0 unless Organization.where(id: organization_id).lock("FOR KEY SHARE SKIP LOCKED").pick(:id)
+        next 0 unless OrganizationLock.acquire(organization_id, mode: "FOR KEY SHARE", skip_locked: true)
 
         window = EmployeeAppEarlyAccessWindow.open.lock("FOR UPDATE SKIP LOCKED").find_by(organization_id: organization_id)
         next 0 unless window

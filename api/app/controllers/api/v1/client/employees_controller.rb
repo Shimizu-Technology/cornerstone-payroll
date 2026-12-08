@@ -266,7 +266,8 @@ module Api
           response_payload = nil
 
           ActiveRecord::Base.transaction do
-            Company.lock.find(current_company_id)
+            locked_company = Company.lock.find(current_company_id)
+            PlatformEntitlements.require_module!(locked_company, PlatformEntitlements::CLIENT_PORTAL_MODULE)
             revalidate_client_company_write_access!
             current_mode = CompanyFeatures.for(current_company).employee_lifecycle_mode
             if @expected_lifecycle_mode.present? && current_mode != @expected_lifecycle_mode
@@ -401,7 +402,8 @@ module Api
           response_payload = nil
 
           ActiveRecord::Base.transaction do
-            Company.lock.find(current_company_id)
+            locked_company = Company.lock.find(current_company_id)
+            PlatformEntitlements.require_module!(locked_company, PlatformEntitlements::CLIENT_PORTAL_MODULE)
             revalidate_client_company_write_access!
             current_mode = CompanyFeatures.for(current_company).employee_lifecycle_mode
             if @expected_lifecycle_mode.present? && current_mode != @expected_lifecycle_mode

@@ -2040,7 +2040,7 @@ export function HistoricalPayroll(): ReactElement {
       </div>
 
       <Dialog open={Boolean(paycheck)} onOpenChange={(open) => !open && setPaycheck(null)}>
-        <DialogContent className="max-h-[88vh] max-w-3xl overflow-y-auto">
+        <DialogContent className="max-h-[88dvh] max-w-3xl overflow-y-auto">
           <DialogHeader><DialogTitle>{paycheck?.source_employee_name}</DialogTitle><DialogDescription>{paycheck ? `${shortDate(paycheck.pay_date)} payday · ${formatDateRange(paycheck.period_start, paycheck.period_end)}` : ''}</DialogDescription></DialogHeader>
           {paycheck && <PaycheckDetail paycheck={paycheck} />}
           <DialogFooter><Button variant="outline" onClick={() => setPaycheck(null)}>Close</Button></DialogFooter>

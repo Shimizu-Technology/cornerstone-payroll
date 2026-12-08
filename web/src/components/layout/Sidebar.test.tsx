@@ -15,6 +15,8 @@ const actor = vi.hoisted(() => ({
   otherOpen: false,
   logoDigest: null as string | null,
   displayName: null as string | null,
+  firmOpsEnabled: false,
+  practicePortal: false,
 }));
 const getBlobMock = vi.hoisted(() => vi.fn());
 vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: getBlobMock } }));
@@ -36,6 +38,8 @@ vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
     brand_logo_digest: actor.logoDigest,
     payroll_intake_source_types: actor.mosa ? ['mosa_revel'] : [],
     client_capabilities: actor.delegated ? ['manage_client_configuration', 'manage_client_administration'] : [],
+    firm_ops_enabled: actor.firmOpsEnabled,
+    practice_portal: actor.practicePortal,
   },
   canViewClientManagement: false,
 }) }));
@@ -54,6 +58,8 @@ beforeEach(() => {
   actor.otherOpen = false;
   actor.logoDigest = null;
   actor.displayName = null;
+  actor.firmOpsEnabled = false;
+  actor.practicePortal = false;
 });
 afterEach(() => {
   cleanup();
@@ -142,6 +148,27 @@ it.each(['manager', 'viewer'])('shows client branding navigation only to a %s', 
   render(<MemoryRouter><Sidebar /></MemoryRouter>);
   expect(Boolean(screen.queryByRole('link', { name: 'Employee app branding & help' }))).toBe(access === 'manager');
   expect(screen.getByText(access === 'manager' ? 'Client manager' : 'Client viewer')).toBeTruthy();
+});
+
+it('shows Team Access navigation only to client managers when payroll.firm_ops is ON and never to viewers or when OFF', () => {
+  actor.role = 'client';
+  actor.access = 'manager';
+  actor.firmOpsEnabled = false;
+  const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+  expect(screen.queryByRole('link', { name: 'Team Access' })).toBeNull();
+
+  actor.firmOpsEnabled = true;
+  view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+  expect(screen.getByRole('link', { name: 'Team Access' }).getAttribute('href')).toBe('/team-access');
+
+  actor.access = 'viewer';
+  view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+  expect(screen.queryByRole('link', { name: 'Team Access' })).toBeNull();
+
+  actor.access = 'manager';
+  actor.practicePortal = true;
+  view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+  expect(screen.queryByRole('link', { name: 'Team Access' })).toBeNull();
 });
 
 it('keeps To verify dormant and exposes it to payroll operators when a client is active or has open work', () => {

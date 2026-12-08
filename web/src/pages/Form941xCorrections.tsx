@@ -548,7 +548,7 @@ function Form941xWorkspace({ companyName, initialCorrectionId }: {
             <div className="flex items-start gap-3">
               <Lock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <p>
-                Corrected filings is turned off for this client. Recorded Form 941-X corrections and their proof stay
+                Corrected filings, notices &amp; commit receipts is turned off for this client. Recorded Form 941-X corrections and their proof stay
                 readable, and IRS outcomes can still be recorded on filed corrections.
               </p>
             </div>
@@ -646,9 +646,18 @@ interface EditorProps {
 function CorrectionEditor({ meta, existing, onCancel, onSaved, onPairedCreated }: EditorProps) {
   const today = meta.as_of_chst ? new Date(`${meta.as_of_chst}T00:00:00`) : new Date();
   const defaultQuarter = Math.max(1, Math.floor(today.getMonth() / 3));
-  const [input, setInput] = useState<Form941xInput>(() => (
-    existing ? inputFromDetail(existing) : emptyInput(today.getFullYear(), defaultQuarter)
-  ));
+  const defaultOriginals = !existing
+    ? meta.original_filing_records.filter(
+      record => record.tax_year === today.getFullYear() && record.quarter === defaultQuarter,
+    )
+    : [];
+  const [input, setInput] = useState<Form941xInput>(() => {
+    if (existing) return inputFromDetail(existing);
+    const base = emptyInput(today.getFullYear(), defaultQuarter);
+    return defaultOriginals.length === 1
+      ? { ...base, original_filing_record_id: defaultOriginals[0].id }
+      : base;
+  });
   const [preview, setPreview] = useState<Form941xPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -661,8 +670,11 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved, onPairedCreated }
   const suggestionRequestRef = useRef(0);
   // Column 1 values applied from the payroll suggestion that staff have not edited since.
   const suggestedLinesRef = useRef<Partial<Record<Form941xLineKey, string>>>({});
+  const hasDefaultInAppOriginal = defaultOriginals.length > 0;
   const [sourceMode, setSourceMode] = useState<'in_app' | 'external'>(
-    existing?.original_filing_record_id ? 'in_app' : 'external',
+    existing
+      ? (existing.original_filing_record_id ? 'in_app' : 'external')
+      : (hasDefaultInAppOriginal ? 'in_app' : 'external'),
   );
 
   const taxYear = existing?.tax_year ?? input.tax_year ?? today.getFullYear();
@@ -704,10 +716,15 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved, onPairedCreated }
         (Object.entries(suggested) as Array<[Form941xLineKey, string]>).forEach(([lineKey, suggestedValue]) => {
           if (lineValues[lineKey]?.corrected === suggestedValue) lineValues[lineKey] = { ...lineValues[lineKey], corrected: '' };
         });
+        const nextTaxYear = key === 'tax_year' ? Number(value) : (current.tax_year ?? today.getFullYear());
+        const nextQuarter = key === 'quarter' ? Number(value) : (current.quarter ?? 1);
+        const matchingOriginals = meta.original_filing_records.filter(
+          record => record.tax_year === nextTaxYear && record.quarter === nextQuarter,
+        );
         return {
           ...current,
           [key]: value,
-          original_filing_record_id: null,
+          original_filing_record_id: sourceMode === 'in_app' && matchingOriginals.length === 1 ? matchingOriginals[0].id : null,
           ...(key === 'tax_year' ? { linked_w2c_batch_id: null } : {}),
           line_values: lineValues,
         };
@@ -723,7 +740,16 @@ function CorrectionEditor({ meta, existing, onCancel, onSaved, onPairedCreated }
 
   const chooseSource = (mode: 'in_app' | 'external') => {
     setSourceMode(mode);
-    if (mode === 'external') setField('original_filing_record_id', null);
+    if (mode === 'external') {
+      setField('original_filing_record_id', null);
+      return;
+    }
+    const matchingOriginals = meta.original_filing_records.filter(
+      record => record.tax_year === taxYear && record.quarter === quarter,
+    );
+    if (!input.original_filing_record_id && matchingOriginals.length === 1) {
+      setField('original_filing_record_id', matchingOriginals[0].id);
+    }
   };
 
   const setPostmarkField = <K extends keyof Form941xPostmarkProof>(key: K, value: Form941xPostmarkProof[K]) => {
@@ -2025,6 +2051,8 @@ function CorrectionDetail({
 
       <FilingSubmissionPanel
         detail={detail}
+        busyKey={busy}
+        onDownloadProof={(id, name) => void download(id, name)}
         onRecorded={() => {
           setRevision(current => current + 1);
           onChanged();
@@ -2042,6 +2070,8 @@ function CorrectionDetail({
       <DispositionPanel
         detail={detail}
         busy={busy === 'disposition'}
+        busyKey={busy}
+        onDownloadProof={(id, name) => void download(id, name)}
         onSubmit={input => void run('disposition', () => form941xApi.recordDisposition(detail.id, { ...input, lock_version: detail.lock_version }))}
       />
 
@@ -2079,20 +2109,23 @@ function EvidenceSection({ detail, busy, onDownload, onAttached, onStale }: {
   onStale: (message: string) => void;
 }) {
   const replaced = detail.evidence.history.filter(entry => entry.previous_document);
+  const showExternalOriginalSlot = !detail.original_filing_record_id || Boolean(detail.evidence.external_original);
   return (
     <section aria-label="Proof documents" className="space-y-4 rounded-lg border border-neutral-200 p-3">
       <h3 className="text-sm font-semibold text-neutral-950">Proof</h3>
-      <div className="grid gap-4 md:grid-cols-2">
-        <EvidenceSlot
-          key={`external_original-${detail.lock_version}`}
-          title="External original return"
-          field="external_original"
-          detail={detail}
-          busy={busy}
-          onDownload={onDownload}
-          onAttached={onAttached}
-          onStale={onStale}
-        />
+      <div className={showExternalOriginalSlot ? 'grid gap-4 md:grid-cols-2' : 'grid gap-4'}>
+        {showExternalOriginalSlot && (
+          <EvidenceSlot
+            key={`external_original-${detail.lock_version}`}
+            title="External original return"
+            field="external_original"
+            detail={detail}
+            busy={busy}
+            onDownload={onDownload}
+            onAttached={onAttached}
+            onStale={onStale}
+          />
+        )}
         <EvidenceSlot
           key={`statute_extension-${detail.lock_version}`}
           title="Statute extension proof"
@@ -2141,6 +2174,7 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
   const current = detail.evidence[field];
   const reference = detail.external_original_reference;
   const [file, setFile] = useState<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [attachMode, setAttachMode] = useState<'upload' | 'link'>('upload');
   const [clientDocumentId, setClientDocumentId] = useState('');
   const [filedOn, setFiledOn] = useState(reference?.original_filed_on ?? '');
@@ -2180,6 +2214,7 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
           },
       );
       setFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       setClientDocumentId('');
       onAttached(response.data);
     } catch (failure) {
@@ -2200,7 +2235,7 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
       {current ? (
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
           <span className="min-w-0 truncate">{current.title}</span>
-          <Button variant="ghost" size="sm" loading={busy === `download:${current.id}`} onClick={() => onDownload(current.id, current.file_name)}>
+          <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-9" loading={busy === `download:${current.id}`} onClick={() => onDownload(current.id, current.file_name)}>
             <Download className="mr-1 h-4 w-4" aria-hidden="true" />
             Download
           </Button>
@@ -2262,6 +2297,7 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
             <div className="space-y-1.5">
               <Label htmlFor={`${field}-file`}>{current ? 'Replace file' : 'Upload file'}</Label>
               <input
+                ref={fileInputRef}
                 id={`${field}-file`}
                 type="file"
                 className="block w-full text-sm text-neutral-700"
@@ -2279,7 +2315,7 @@ function EvidenceSlot({ title, field, detail, busy, onDownload, onAttached, onSt
             />
           )}
           {error && <p className="text-sm text-danger-700">{error}</p>}
-          <Button type="submit" variant="outline" size="sm" loading={uploading} disabled={!readyToAttach || fitBlocks941ss}>
+          <Button type="submit" variant="outline" size="sm" className="min-h-11 sm:min-h-9" loading={uploading} disabled={!readyToAttach || fitBlocks941ss}>
             <Upload className="mr-1 h-4 w-4" aria-hidden="true" />
             {attachMode === 'link' ? 'Link proof' : current ? 'Replace proof' : 'Attach proof'}
           </Button>

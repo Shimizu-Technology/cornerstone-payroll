@@ -1086,7 +1086,7 @@ export function ImportModal({ initialPreview, open, onOpenChange, payPeriodId, c
 
   return (
     <Dialog open={open} onOpenChange={handleClose} dismissOnEscape={!loading && step !== 'applying'}>
-      <DialogContent className={cn('dialog-top max-h-[calc(100vh-8rem)] overflow-y-auto', showSources ? 'dialog-full' : 'dialog-wide max-w-6xl')}>
+      <DialogContent className={cn('dialog-top max-h-[calc(100dvh-8rem)] overflow-y-auto', showSources ? 'dialog-full' : 'dialog-wide max-w-6xl')}>
         <DialogHeader>
           <DialogTitle>Import Payroll Data</DialogTitle>
           <DialogDescription>

@@ -233,8 +233,14 @@ class Form941xWorksheetPdfGenerator
     pdf.start_new_page if pdf.cursor < 140
     section_title(pdf, "Statutory Deadlines, Refundable Cap & Interest-Free Summary")
 
+    basis_label = {
+      "section_7502_postmark" => "IRC §7502 postmark",
+      "actual_filing_date" => "actual filing date",
+      "expected_filing_date" => "expected filing date",
+      "current_chst_date" => "current ChST date"
+    }.fetch(statute.filing_date_basis.to_s, statute.filing_date_basis.to_s.humanize.downcase)
     rows = [
-      [ "Effective Filing Date", "#{statute.effective_filing_date&.iso8601 || '—'} (#{statute.filing_date_basis.to_s.humanize.downcase})",
+      [ "Effective Filing Date", "#{statute.effective_filing_date&.iso8601 || '—'} (#{basis_label})",
         "§6513(c) Deemed Date", statute.deemed_filing_date&.iso8601 || "—" ],
       [ "3-Year Deadline", statute.three_year_expires_on&.iso8601 || "—",
         "Controlling Assessment Statute", statute.assessment_statute_expires_on&.iso8601 || "—" ]

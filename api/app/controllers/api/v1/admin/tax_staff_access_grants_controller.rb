@@ -6,6 +6,7 @@ module Api
       class TaxStaffAccessGrantsController < BaseController
         include InvitationDeliveryOutcome
         include RecentVerification
+        include StaffSeatLimitHandling
         include TaxStaffInviteWorkflow
 
         rescue_from KeyError, ActionController::ParameterMissing do |error|
@@ -24,6 +25,40 @@ module Api
           render json: { error: error.message, code: error.code }, status: error.status
         end
 
+        rescue_from OrganizationModuleSwitchService::Forbidden do |error|
+          render json: { error: error.message, code: "organization_forbidden" }, status: :forbidden
+        end
+
+        rescue_from OrganizationModuleSwitchService::ModuleNotEntitled do |error|
+          render json: {
+            error: error.message,
+            code: "module_not_entitled",
+            module_key: error.module_key,
+            switch_key: error.switch_key
+          }, status: :forbidden
+        end
+
+        rescue_from OrganizationModuleSwitchService::StepUpRequired do
+          render_shared_login_second_factor_required
+        end
+
+        rescue_from OrganizationModuleSwitchService::Invalid do |error|
+          render json: { error: error.message, code: "invalid_setting_value" }, status: :unprocessable_content
+        end
+
+        rescue_from OrganizationModuleSwitchService::NotReady do |error|
+          render json: {
+            error: error.message,
+            code: "organization_module_not_ready",
+            failing_checks: error.failures.map(&:as_json)
+          }, status: :unprocessable_content
+        end
+
+        rescue_from OrganizationModuleSwitchService::Conflict do |error|
+          render json: { error: error.message, code: "switch_conflict" }, status: :conflict
+        end
+
+        prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
         before_action :forbid_view_as!
         before_action :forbid_write_maintenance!, only: %i[create invite update revoke update_settings]
 
@@ -82,11 +117,13 @@ module Api
           result, invitation_delivery = outcome
           user = result.user.reload
           grant = TaxStaffAccessGrant.includes(:user, :granted_by, :revoked_by).find(result.grant.id)
-          render json: {
+          payload = {
             data: grant_json(grant),
             user: invited_user_json(user),
             **invitation_delivery
-          }, status: :created
+          }
+          payload[:warnings] = result.warnings if result.warnings.any?
+          render json: payload, status: :created
         end
 
         # PATCH/PUT /api/v1/admin/tax_staff_access_grants/:id
@@ -133,24 +170,31 @@ module Api
             params.dig(:settings, :tax_staff_shared_login_enabled)
           end
           enabled = parse_strict_boolean(raw_enabled)
-
-          if enabled
-            require_direct_recent_verification!(
-              impersonation_error: "Exit Sign in as before changing Tax staff shared login settings."
-            )
-            return if performed?
+          expected_id = parse_optional_expected_id
+          reason = if params.key?(:reason)
+            params[:reason]
+          elsif params[:settings].is_a?(ActionController::Parameters) && params[:settings].key?(:reason)
+            params.dig(:settings, :reason)
           end
 
           updated_org = grant_service.update_shared_login_setting!(
             organization_id: organization.id,
             enabled: enabled,
-            reason: params[:reason].presence || params.dig(:settings, :reason).presence
+            reason: reason,
+            expected_id: expected_id,
+            session_claims: @clerk_token_payload
           )
+          open_switch_id = OrganizationModuleSwitch
+            .for_organization(updated_org)
+            .for_key(OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY)
+            .open
+            .pick(:id)
 
           render json: {
             data: {
               organization_id: updated_org.id,
-              tax_staff_shared_login_enabled: updated_org.tax_staff_shared_login_enabled?
+              tax_staff_shared_login_enabled: updated_org.tax_staff_shared_login_enabled?,
+              open_switch_id: open_switch_id
             }
           }
         end
@@ -173,28 +217,35 @@ module Api
         end
 
         def resolve_target_organization
-          raw_id = params[:organization_id].presence ||
+          param_id = params[:organization_id].presence ||
             params.dig(:tax_staff_access_grant, :organization_id).presence ||
-            params.dig(:settings, :organization_id).presence ||
-            request.headers["X-Organization-Id"].presence
+            params.dig(:settings, :organization_id).presence
+          header_id = request.headers["X-Organization-Id"].presence
+
+          if param_id && header_id && param_id.to_s != header_id.to_s
+            render json: { error: "You do not have access to this organization" }, status: :forbidden
+            return nil
+          end
+
+          raw_id = param_id || header_id
 
           if raw_id.blank?
             return current_user.organization
           end
 
-          unless raw_id.to_s.match?(/\A[1-9]\d*\z/)
+          unless raw_id.to_s.match?(/\A[1-9]\d{0,18}\z/) && raw_id.to_i <= 2**63 - 1
             render json: { error: "Invalid organization_id" }, status: :unprocessable_content
+            return nil
+          end
+
+          unless current_user.super_admin? || raw_id.to_i == current_user.organization_id
+            render json: { error: "You do not have access to this organization" }, status: :forbidden
             return nil
           end
 
           organization = Organization.find_by(id: raw_id.to_i)
           unless organization
             render json: { error: "Organization not found" }, status: :not_found
-            return nil
-          end
-
-          unless current_user.super_admin? || organization.id == current_user.organization_id
-            render json: { error: "You do not have access to this organization" }, status: :forbidden
             return nil
           end
 
@@ -246,6 +297,34 @@ module Api
               code: "invalid_setting_value",
               status: :unprocessable_content
             )
+          end
+        end
+
+        def parse_optional_expected_id
+          settings = params[:settings]
+          has_key = params.key?(:expected_id) || (settings.is_a?(ActionController::Parameters) && settings.key?(:expected_id))
+          return :unset unless has_key
+
+          raw = params.key?(:expected_id) ? params[:expected_id] : settings[:expected_id]
+          return nil if raw.nil? || raw == ""
+          return raw if raw.is_a?(Integer) && raw.positive?
+          return raw.to_i if raw.is_a?(String) && raw.match?(/\A[1-9]\d{0,18}\z/) && raw.to_i <= 2**63 - 1
+
+          raise TaxStaffAccess::GrantService::Error.new(
+            "expected_id must be a positive integer or null",
+            code: "invalid_setting_value",
+            status: :unprocessable_content
+          )
+        end
+
+        def render_shared_login_second_factor_required
+          label = OrganizationModuleSwitchService.label_for(OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY)
+          if impersonated_session?
+            render json: { error: "Exit Sign in as before turning on #{label}." }, status: :forbidden
+          elsif !MfaPolicy.second_factor_enrolled?(@clerk_token_payload)
+            render_enrollment_required(message: "Set up two-step sign-in on your own account before turning on #{label}.")
+          else
+            render_reverification_required(level: "second_factor")
           end
         end
 

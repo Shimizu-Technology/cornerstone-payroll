@@ -24,9 +24,10 @@ module Api
           :promoted_payment_preview, :prepare_promoted_payment,
           :correct_pay_date, :void, :create_correction_run, :reopen_unpaid, :refresh_setup, :correction_preflight, :correction_history, :generate_fit_check, :complete_rollback_review,
           :corrective_paycheck_preview, :corrective_paychecks, :supplemental_pay_periods,
-          :comparison, :payroll_field_inputs, :client_review, :record_client_approval, :override_client_approval, :corrected_hours, :connect_corrected_hours
+          :comparison, :payroll_field_inputs, :client_review, :record_client_approval, :override_client_approval, :corrected_hours, :connect_corrected_hours,
+          :supplemental_withholding_method
         ]
-        around_action :with_financial_pay_period_lock, only: [ :review_wage_warning, :update, :destroy, :run_payroll, :refresh_setup, :generate_fit_check ]
+        around_action :with_financial_pay_period_lock, only: [ :review_wage_warning, :update, :destroy, :run_payroll, :refresh_setup, :generate_fit_check, :supplemental_withholding_method ]
 
         # GET /api/v1/admin/pay_periods
         def index
@@ -68,22 +69,25 @@ module Api
             return render json: { error: "Enter a review reason of 1 to 1,000 characters." }, status: :unprocessable_entity
           end
 
-          warnings = wage_warnings_for(@pay_period)
-          warning = warnings.find { |entry| entry.fetch(:key) == params[:warning_key] }
-          unless warning
+          result = PayrollWageWarnings.record_review!(period: @pay_period, warning_key: params[:warning_key], reason: reason,
+            user: current_user, audit_logs: pay_period_audit_logs(@pay_period))
+          unless result
             return render json: { error: "This warning has changed. Reload payroll and review the current warning." }, status: :conflict
           end
 
-          unless warning[:review]
-            log = AuditLog.record!(
-              user: current_user, company_id: @pay_period.company_id,
-              action: PayrollWageWarnings::REVIEW_ACTION, record_type: "pay_periods", record_id: @pay_period.id,
-              metadata: { warning_key: warning.fetch(:key), warning_code: warning.fetch(:code), reason: reason }
-            )
-            warnings = PayrollWageWarnings.new(@pay_period).warnings(audit_logs: [ *pay_period_audit_logs(@pay_period), log ])
-          end
+          logs = result.is_a?(AuditLog) ? [ *pay_period_audit_logs(@pay_period), result ] : pay_period_audit_logs(@pay_period)
+          render json: { wage_warnings: PayrollWageWarnings.new(@pay_period).warnings(audit_logs: logs) }
+        end
 
-          render json: { wage_warnings: warnings }
+        # PATCH /api/v1/admin/pay_periods/:id/supplemental_withholding_method
+        # A bonus or commission run's own withholding method, before approval.
+        # A blank method returns the run to the company setting.
+        def supplemental_withholding_method
+          SupplementalWithholdingOverrideService.new(pay_period: @pay_period, actor: current_user)
+            .call(method: params[:supplemental_withholding_method], reason: params[:reason])
+          render json: { pay_period: pay_period_json(@pay_period.reload) }
+        rescue SupplementalWithholdingOverrideService::Error, ActiveRecord::RecordInvalid => e
+          render json: { error: e.message }, status: :unprocessable_entity
         end
 
         def corrected_hours
@@ -190,13 +194,17 @@ module Api
             if starting_check_number.present?
               apply_starting_check_number!(starting_check_number, company: locked_company)
             end
+            payday_guard = PaydayRule::PayPeriodGuard.prepare!(@pay_period, confirmed: params[:confirm_pay_date])
             @pay_period.save!
+            payday_guard.record_confirmation!(actor: current_user)
           end
 
           if @pay_period.persisted?
             render json: { pay_period: pay_period_json(@pay_period),
               unconfirmed_contact_changes: EmployeeContactChangeToConfirm.unconfirmed_count(current_company) }, status: :created
           end
+        rescue PaydayRule::PayPeriodGuard::ConfirmationRequired => e
+          render json: { error: e.message, errors: [ e.message ], payday_decision: e.decision.as_json }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
           errors = e.record&.errors&.full_messages.presence || [ e.message ]
           Rails.logger.warn("[PayPeriods#create] Rejected for company=#{current_company_id} user=#{current_user_id}: #{errors.join('; ')}")
@@ -240,7 +248,10 @@ module Api
                 update_attributes["includes_base_salary"] = update_attributes["run_purpose"] == "regular" unless update_attributes.key?("includes_base_salary")
                 update_attributes["includes_recurring_items"] = update_attributes["run_purpose"] == "regular" unless update_attributes.key?("includes_recurring_items")
               end
-              @pay_period.update!(update_attributes)
+              @pay_period.assign_attributes(update_attributes)
+              payday_guard = PaydayRule::PayPeriodGuard.prepare!(@pay_period, confirmed: params[:confirm_pay_date])
+              @pay_period.save!
+              payday_guard.record_confirmation!(actor: current_user)
               dates_changed = start_date_was != @pay_period.start_date || end_date_was != @pay_period.end_date || pay_date_was != @pay_period.pay_date
 
               inputs_changed = @pay_period.previous_changes.keys.intersect?(PayrollReview::CalculationSnapshot::PAY_PERIOD_FIELDS)
@@ -250,6 +261,8 @@ module Api
             end
 
             render json: { pay_period: pay_period_json(@pay_period) }
+          rescue PaydayRule::PayPeriodGuard::ConfirmationRequired => e
+            render json: { error: e.message, errors: [ e.message ], payday_decision: e.decision.as_json }, status: :unprocessable_entity
           rescue ActiveRecord::RecordInvalid
             render json: { errors: @pay_period.errors.full_messages }, status: :unprocessable_entity
           end
@@ -1550,6 +1563,8 @@ module Api
             promoted_payment_prepared_by_id: pay_period.promoted_payment_prepared_by_id,
             training_baseline_locked: pay_period.training_baseline?,
             company_pay_schedule_id: pay_period.company_pay_schedule_id,
+            scheduled_pay_date: pay_period.scheduled_pay_date,
+            pay_date_shift_reason: pay_period.pay_date_shift_reason,
             company_workweek_id: pay_period.company_workweek_id,
             compliance_warnings: pay_period.compliance_warnings(fica_review_note: fica_review_note) + Array(w4_notices),
             compensation_warnings: pay_period.mid_period_compensation_warnings,
@@ -1641,6 +1656,7 @@ module Api
             # Fetch only current/shared rows in one query, preserving the detail
             # query budget even when there is no current review.
             reviews = reviews.current.or(reviews.shared_history).to_a
+            json[:supplemental_withholding] = supplemental_withholding_json(pay_period) if SupplementalWithholding.applies_to_run?(pay_period)
             json[:payroll_review] = PayrollReview::PackagePresenter.call(reviews.find { |package| !package.superseded? })
             json[:payroll_review_history] = reviews.select { |package| package.sent_for_client_approval_at || package.changes_requested_at }
               .map { |package| PayrollReview::PackagePresenter.call(package, include_source_manifest: false) }
@@ -1722,6 +1738,47 @@ module Api
           json
         end
 
+        def supplemental_withholding_json(pay_period)
+          method_run = SupplementalWithholding.method_run?(pay_period)
+          resolution = if method_run
+            SupplementalWithholding.method_resolution(pay_period)
+          elsif SupplementalWithholding.effective_purpose(pay_period) == "off_cycle_tips"
+            { "method" => "aggregate", "source" => "tips_rule", "source_label" => "Tips are combined with regular pay" }
+          else
+            { "method" => "aggregate", "source" => "back_pay_rule", "source_label" => "Back pay always uses aggregate" }
+          end
+          {
+            run_purpose: SupplementalWithholding.effective_purpose(pay_period),
+            method_choice: method_run,
+            resolution: resolution,
+            flat_rate: AnnualTaxConfig.for_year(pay_period.pay_date.year)&.supplemental_flat_rate&.to_s,
+            editable: method_run && pay_period.can_edit? && (pay_period.draft? || pay_period.calculated?),
+            guam_confirmation: SupplementalWithholding.guam_confirmation_note
+          }
+        end
+
+        def supplemental_withholding_item_json(item)
+          snapshot = SupplementalWithholding.snapshot_for(item)
+          return unless snapshot
+
+          lines = SupplementalWithholding.explanation(snapshot, override: item.withholding_tax_override)
+          if item.correction_entry?
+            # A corrective paycheck carries the corrected paycheck's full
+            # calculation but withholds only the difference.
+            difference = ActiveSupport::NumberHelper.number_to_currency(item.withholding_tax.to_d)
+            lines = [ "Corrected paycheck in full (this correction withholds the difference, #{difference}):", *lines ]
+          end
+          {
+            method_used: snapshot["method_used"],
+            requested_method: snapshot["requested_method"],
+            warning: snapshot["warning"],
+            withholding: snapshot["withholding"],
+            mandatory_withholding: snapshot["mandatory_withholding"],
+            correction_entry: item.correction_entry?,
+            lines: lines
+          }
+        end
+
         def document_block_json(error)
           return {} unless error.is_a?(PayPeriodLifecycleService::DocumentsBlockedError) && error.employees.any?
 
@@ -1778,6 +1835,7 @@ module Api
             withholding_tax_override: item.withholding_tax_override,
             gross_pay: item.gross_pay,
             withholding_tax: item.withholding_tax,
+            supplemental_withholding: supplemental_withholding_item_json(item),
             social_security_tax: item.social_security_tax,
             medicare_tax: item.medicare_tax,
             additional_medicare_tax: item.additional_medicare_tax,

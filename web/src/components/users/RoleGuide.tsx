@@ -11,6 +11,8 @@ export interface RoleOption {
   cannot: string;
   assignment: string;
   legacy?: boolean;
+  /** Invited from a company's Roles & access page, never from Users. */
+  separateInvite?: boolean;
   exceptional?: boolean;
 }
 

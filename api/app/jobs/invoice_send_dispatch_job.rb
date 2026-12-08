@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
+# Runs as system: the Firm Operations check reads organization_entitlements,
+# an RLS-protected table, for every organization with due sends.
 class InvoiceSendDispatchJob < ApplicationJob
-  self.rls_mode = :exempt_tables_only
+  self.rls_mode = :system
 
   queue_as :default
 
@@ -26,8 +28,11 @@ class InvoiceSendDispatchJob < ApplicationJob
                                      updated_at: Time.current) if stale_ids.any?
     end
 
+    # Schedules of an organization enforced without Firm Operations stay
+    # pending, unsent, and resume if the module returns.
+    blocked = PlatformEntitlements::FirmOperations.blocked_organization_ids
     ids = InvoiceSendSchedule.transaction do
-      schedules = InvoiceSendSchedule.due.order(:send_at, :id).limit(100)
+      schedules = InvoiceSendSchedule.due.where.not(organization_id: blocked).order(:send_at, :id).limit(100)
                                      .lock("FOR UPDATE SKIP LOCKED").to_a
       schedules.each { |schedule| schedule.update!(status: "queued") }
       schedules.map(&:id)

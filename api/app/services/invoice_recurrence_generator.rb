@@ -1,8 +1,11 @@
 # frozen_string_literal: true
 
 class InvoiceRecurrenceGenerator
-  def self.generate_due!(today: nil)
-    InvoiceRecurrence.where(active: true).where("next_on <= ?", today || PayrollBusinessClock.today + 1).order(:id).pluck(:id).each do |id|
+  # Recurrences of organizations in except_organization_ids are left as they
+  # are (Firm Operations not entitled) and resume if the module returns.
+  def self.generate_due!(today: nil, except_organization_ids: [])
+    InvoiceRecurrence.where(active: true).where("next_on <= ?", today || PayrollBusinessClock.today + 1)
+                     .where.not(organization_id: except_organization_ids).order(:id).pluck(:id).each do |id|
       begin
         120.times { break unless generate!(id, today: today) }
       rescue StandardError => e

@@ -37,7 +37,7 @@ module EmployeeAppSwitch
       reason = EmployeeAppSwitch.reason!(@reason)
       queued = []
       summary = ApplicationRecord.transaction do
-        @organization.lock!
+        OrganizationLock.acquire!(@organization, mode: "FOR UPDATE")
         EarlyAccess.authorize!(@actor, @organization)
         window = EmployeeAppEarlyAccessWindow.current_for(@organization.id)
         EarlyAccess.end_window!(window, @actor, "Demo employee access stopped: #{reason}") if window

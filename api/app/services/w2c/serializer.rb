@@ -39,6 +39,12 @@ module W2c
       eligibility = W2c::ChannelEligibility.evaluate(batch)
       users = users_by_id(batch)
       evidence = evidence_history(batch, users)
+      # Keep EFW2C preflight alerts visible while an export is still actionable
+      # (pre-filing statuses, or filed with no SSA record / a rejected SSA record);
+      # hide stale profile alerts once SSA submission is recorded or accepted.
+      efw2c_actionable = batch.status.in?(%w[draft reviewed ready_to_file]) ||
+        (batch.status == "filed" && (batch.ssa_filing_record.nil? || batch.ssa_filing_record.status == "rejected"))
+      efw2c_problems = efw2c_actionable ? W2c::Readiness.efw2c_problems(batch, eligibility: eligibility) : []
       latest_download = batch.latest_efw2c_download_audit
 
       summary(batch).merge(
@@ -93,8 +99,9 @@ module W2c
         items: items.map { |item| item(item, batch: batch, resolver: resolver) },
         w3c_totals: W2c::W3cTotals.call(items),
         readiness: {
-          review_blockers: batch.status == "draft" ? W2c::Readiness.review_blockers(batch) : [],
-          ready_blockers: batch.status == "reviewed" ? W2c::Readiness.ready_blockers(batch) : []
+          review_blockers: batch.status == "draft" ? W2c::Readiness.review_blockers(batch, eligibility: eligibility) : [],
+          ready_blockers: batch.status == "reviewed" ? W2c::Readiness.ready_blockers(batch, eligibility: eligibility, efw2c_all: efw2c_problems) : [],
+          efw2c_problems: efw2c_problems
         },
         permissions: {
           writable: writable,
@@ -164,7 +171,7 @@ module W2c
       document = batch.external_document_for(agency)
       {
         source: record ? "in_app" : (batch.external_reference_for(agency).present? || document ? "external" : nil),
-        filing_record: record && filing_record(record),
+        filing_record: record && filing_record(record, include_proof: false),
         external_reference: batch.external_reference_for(agency),
         external_document: document && {
           id: document.id,
@@ -176,7 +183,8 @@ module W2c
       }
     end
 
-    def filing_record(record)
+    def filing_record(record, include_proof: true)
+      proof_doc = include_proof ? latest_proof_document(record) : nil
       {
         id: record.id,
         filing_type: record.filing_type,
@@ -185,8 +193,20 @@ module W2c
         status: record.status,
         confirmation_number: W2c::Fields.redact_ssn_text(record.confirmation_number),
         submitted_at: record.submitted_at&.iso8601,
-        sequence_number: record.sequence_number
+        sequence_number: record.sequence_number,
+        proof_document_id: proof_doc&.id,
+        proof_filename: proof_doc && W2c::Fields.redact_ssn_text(proof_doc.file_name)
       }
+    end
+
+    def latest_proof_document(record)
+      events = if record.association(:events).loaded?
+        record.events.select { |ev| ev.evidence_document_id.present? }.sort_by { |ev| [ ev.occurred_at, ev.id ] }
+      else
+        record.events.where.not(evidence_document_id: nil).includes(:evidence_document).order(:occurred_at, :id).to_a
+      end
+      doc = events.last&.evidence_document
+      doc if doc && doc.company_id == record.company_id
     end
 
     def drt_sibling(batch, users)

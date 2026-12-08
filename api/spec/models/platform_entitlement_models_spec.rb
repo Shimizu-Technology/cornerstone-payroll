@@ -27,6 +27,8 @@ RSpec.describe "Platform entitlement records" do
       expect(organization_entitlement(enabled_module_keys: %w[company.website])).not_to be_valid
       expect(organization_entitlement(enabled_module_keys: %w[org.firm_ops org.firm_ops])).not_to be_valid
       expect(organization_entitlement(limits: { "client_limit" => 0 })).not_to be_valid
+      expect(organization_entitlement(limits: { "client_limit" => 2_147_483_647 })).to be_valid
+      expect(organization_entitlement(limits: { "client_limit" => 2_147_483_648 })).not_to be_valid
       expect(organization_entitlement(limits: { "client_limit" => nil, "staff_seat_limit" => nil })).to be_valid
       expect(organization_entitlement(limits: { "staff_seat_limit" => 0 })).not_to be_valid
       expect(organization_entitlement(limits: { "seasonal_seat_limit" => -1 })).not_to be_valid

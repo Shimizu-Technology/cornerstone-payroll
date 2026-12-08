@@ -1,7 +1,26 @@
 # frozen_string_literal: true
 
 module TimekeepingBreaksAndRecoveryGuards
-  def self.schema_sql
+  # The breaks migration installs the guards without kiosk columns, which
+  # arrive in 20261207120000 (p1.08 B3, spec 8.1 M4); the integrity snapshot
+  # includes them. With kiosk columns a break's kiosk ids are frozen, and its
+  # end channel is written once, on the active -> completed update.
+  def self.schema_sql(include_kiosk: false)
+    kiosk_identity_new = include_kiosk ? ",\n              NEW.kiosk_device_id, NEW.kiosk_session_id" : ""
+    kiosk_identity_old = include_kiosk ? ",\n              OLD.kiosk_device_id, OLD.kiosk_session_id" : ""
+    end_channel_guard = if include_kiosk
+      <<-SQL
+          IF NEW.end_capture_channel IS DISTINCT FROM OLD.end_capture_channel
+             AND NOT (OLD.end_capture_channel IS NULL AND OLD.status = 'active' AND NEW.status = 'completed') THEN
+            RAISE EXCEPTION 'Timekeeping break end capture channel can only be set once, when the break ends'
+              USING ERRCODE = 'check_violation';
+          END IF;
+
+      SQL
+    else
+      ""
+    end
+
     <<~SQL
       CREATE OR REPLACE FUNCTION protect_timekeeping_shift_entry_source() RETURNS trigger
       LANGUAGE plpgsql AS $$
@@ -79,18 +98,18 @@ module TimekeepingBreaksAndRecoveryGuards
               NEW.module_switch_id, NEW.actor_user_id, NEW.employee_account_link_id,
               NEW.break_type, NEW.capture_channel, NEW.started_at, NEW.start_work_date,
               NEW.workweek_started_on, NEW.timezone, NEW.notes, NEW.start_action_key,
-              NEW.metadata, NEW.created_at)
+              NEW.metadata, NEW.created_at#{kiosk_identity_new})
              IS DISTINCT FROM
              (OLD.id, OLD.company_id, OLD.clock_subject_id, OLD.employee_id, OLD.shift_id,
               OLD.module_switch_id, OLD.actor_user_id, OLD.employee_account_link_id,
               OLD.break_type, OLD.capture_channel, OLD.started_at, OLD.start_work_date,
               OLD.workweek_started_on, OLD.timezone, OLD.notes, OLD.start_action_key,
-              OLD.metadata, OLD.created_at) THEN
+              OLD.metadata, OLD.created_at#{kiosk_identity_old}) THEN
             RAISE EXCEPTION 'Timekeeping break start facts, notes, and metadata are immutable'
               USING ERRCODE = 'check_violation';
           END IF;
 
-          IF OLD.status = 'completed' THEN
+#{end_channel_guard}          IF OLD.status = 'completed' THEN
             RAISE EXCEPTION 'Completed timekeeping breaks are immutable'
               USING ERRCODE = 'check_violation';
           END IF;

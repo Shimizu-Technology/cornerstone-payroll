@@ -1,6 +1,8 @@
 import { HoursSourceConflictDialog } from '@/components/payroll/HoursSourceConflictDialog';
 // Staff surface entry. Vite resolves the employee surface to EmployeeApp.tsx.
-import { Component, lazy, Suspense, useEffect, useRef, type ErrorInfo, type ReactElement, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, type ReactElement, type ReactNode } from 'react';
+import { AppErrorFallback } from '@/components/AppErrorFallback';
+import { Sentry } from '@/lib/sentry';
 import { createBrowserRouter, RouterProvider, Routes, Route, Navigate, useLocation } from 'react-router';
 import { ClerkProvider } from '@clerk/react';
 // Pinned so a Clerk CDN update can't change the sign-in markup our styles target.
@@ -23,6 +25,8 @@ import { TaxOnlyAccessNotice } from '@/components/auth/TaxOnlyAccessNotice';
 import { isMfaRequiredCode } from '@/services/api';
 
 const ClientOperatingProfile = lazy(() => import('@/pages/ClientOperatingProfile').then(module => ({ default: module.ClientOperatingProfile })));
+const CompanyCloseoutChecklist = lazy(() => import('@/pages/CompanyCloseoutChecklist').then(module => ({ default: module.CompanyCloseoutChecklist })));
+const CompanyPackage = lazy(() => import('@/pages/CompanyPackage').then(module => ({ default: module.CompanyPackage })));
 const CompanyPolicies = lazy(() => import('@/pages/CompanyPolicies').then(module => ({ default: module.CompanyPolicies })));
 const CompanyCredentials = lazy(() => import('@/pages/CompanyCredentials').then(module => ({ default: module.CompanyCredentials })));
 const EmployeeAppRollout = lazy(() => import('@/pages/EmployeeAppRollout').then(module => ({ default: module.EmployeeAppRollout })));
@@ -31,6 +35,10 @@ const EmployeeAppSettings = lazy(() => import('@/pages/EmployeeAppSettings').the
 const TimekeepingAssignments = lazy(() => import('@/pages/TimekeepingAssignments'));
 const TimekeepingKiosks = lazy(() => import('@/pages/TimekeepingKiosks'));
 const TimekeepingShiftReview = lazy(() => import('@/pages/TimekeepingShiftReview'));
+const TimekeepingRolesAccess = lazy(() => import('@/pages/TimekeepingRolesAccess'));
+const TimekeepingWorkforceExports = lazy(() => import('@/pages/TimekeepingWorkforceExports'));
+const TimekeepingActivityHistory = lazy(() => import('@/pages/TimekeepingActivityHistory'));
+const SupervisorWorkspace = lazy(() => import('@/pages/supervisor/SupervisorWorkspace'));
 const EmployeeAppSwitch = lazy(() => import('@/pages/EmployeeAppSwitch').then(module => ({ default: module.EmployeeAppSwitch })));
 const ClientInbox = lazy(() => import('@/pages/ClientInbox').then(module => ({ default: module.ClientInbox })));
 const AgencyNotices = lazy(() => import('@/pages/AgencyNotices').then(module => ({ default: module.AgencyNotices })));
@@ -64,6 +72,7 @@ import { ClientGrant, ClientSupportView } from '@/support/ClientSupportView';
 import { StartSupportView } from '@/support/StartSupportView';
 import { SupportAccessLogs } from '@/support/SupportAccessLogs';
 import { supportToken } from '@/support/grant';
+import { reverificationCopy } from '@/lib/clerkReverificationCopy';
 
 const ClientDashboard = lazy(() => import('@/pages/client/ClientDashboard').then((module) => ({ default: module.ClientDashboard })));
 const ClientPayPeriods = lazy(() => import('@/pages/client/ClientPayPeriods').then((module) => ({ default: module.ClientPayPeriods })));
@@ -72,6 +81,7 @@ const ClientReports = lazy(() => import('@/pages/client/ClientReports').then((mo
 const ClientDocuments = lazy(() => import('@/pages/client/ClientDocuments').then((module) => ({ default: module.ClientDocuments })));
 const EmployeeContactChangesToConfirm = lazy(() => import('@/pages/EmployeeContactChangesToConfirm').then((module) => ({ default: module.EmployeeContactChangesToConfirm })));
 const ClientChangeRequests = lazy(() => import('@/pages/client/ClientChangeRequests').then((module) => ({ default: module.ClientChangeRequests })));
+const ClientTeamAccess = lazy(() => import('@/pages/client/ClientTeamAccess').then((module) => ({ default: module.ClientTeamAccess })));
 const Form500Page = lazy(() => import('@/pages/Form500Page').then((module) => ({ default: module.Form500Page })));
 const AdminClientDocumentsPage = lazy(() => import('@/pages/AdminClientDocumentsPage').then((module) => ({ default: module.AdminClientDocumentsPage })));
 const AdminClientMessagesPage = lazy(() => import('@/pages/AdminClientMessagesPage').then((module) => ({ default: module.AdminClientMessagesPage })));
@@ -79,7 +89,9 @@ const EmployeeVerificationQueue = lazy(() => import('@/pages/EmployeeVerificatio
 const AdminEmployeeChangeRequestsPage = lazy(() => import('@/pages/AdminEmployeeChangeRequestsPage').then((module) => ({ default: module.AdminEmployeeChangeRequestsPage })));
 const TaxConfigs = lazy(() => import('@/pages/TaxConfigs'));
 const Users = lazy(() => import('@/pages/Users').then((module) => ({ default: module.Users })));
+const DemoAccess = lazy(() => import('@/pages/DemoAccess').then((module) => ({ default: module.DemoAccess })));
 const Organizations = lazy(() => import('@/pages/Organizations').then((module) => ({ default: module.Organizations })));
+const OrganizationPackage = lazy(() => import('@/pages/OrganizationPackage').then((module) => ({ default: module.OrganizationPackage })));
 const AuditLogs = lazy(() => import('@/pages/AuditLogs').then((module) => ({ default: module.AuditLogs })));
 const Activity = lazy(() => import('@/pages/Activity').then((module) => ({ default: module.Activity })));
 const CheckSettingsPage = lazy(() => import('@/pages/CheckSettings').then((module) => ({ default: module.CheckSettingsPage })));
@@ -347,41 +359,17 @@ function PageLoader(): ReactElement {
   );
 }
 
-class RouteErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
-  state = { hasError: false };
-
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-
-  componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error('Route render failed:', error, errorInfo);
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return (
-        <div className="flex min-h-screen items-center justify-center bg-neutral-50 px-4 py-12">
-          <div className="max-w-md rounded-[1.35rem] border border-neutral-200 bg-white p-6 text-center shadow-[0_18px_45px_-32px_rgba(15,23,42,0.45)]">
-            <p className="text-xs font-bold uppercase tracking-[0.16em] text-primary-700">Cornerstone Payroll</p>
-            <h1 className="mt-3 font-display text-2xl font-extrabold tracking-tight text-neutral-950">Something went wrong</h1>
-            <p className="mt-2 text-sm leading-6 text-neutral-500">
-              Refresh the page to reload the workspace. If this keeps happening, contact support with the page you were opening.
-            </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="mt-5 inline-flex items-center justify-center rounded-full bg-primary-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-primary-800"
-            >
-              Reload page
-            </button>
-          </div>
-        </div>
-      );
-    }
-
-    return this.props.children;
-  }
+function RouteErrorBoundary({ children }: { children: ReactNode }): ReactElement {
+  return (
+    <Sentry.ErrorBoundary
+      fallback={<AppErrorFallback />}
+      onError={(error, componentStack) => {
+        console.error('Route render failed:', error, { componentStack });
+      }}
+    >
+      {children}
+    </Sentry.ErrorBoundary>
+  );
 }
 
 function W4ExemptRenewalsRoute() {
@@ -423,6 +411,8 @@ function AppRoutes() {
         <Route path="/app/remittance-queue" element={<StaffOnlyRoute><RemittanceQueue /></StaffOnlyRoute>} />
         <Route path="/app/sign-in-as" element={<CapabilityRoute capability="start_view_as"><StartSupportView /></CapabilityRoute>} />
         <Route path="/support-access" element={<ClientOnlyRoute><SupportAccessLogs /></ClientOnlyRoute>} />
+        <Route path="/team-access" element={<ClientOnlyRoute><ClientTeamAccess /></ClientOnlyRoute>} />
+        <Route path="/client/team-access" element={<ClientOnlyRoute><ClientTeamAccess /></ClientOnlyRoute>} />
         <Route path="/messages" element={<ClientOnlyRoute><ClientMessages /></ClientOnlyRoute>} />
         <Route path="/payroll-files" element={<PayrollFilesRoute><PayrollPeriodsList audience="client" /></PayrollFilesRoute>} />
         <Route path="/payroll-files/:ref" element={<PayrollFilesRoute><PayrollPeriodPage audience="client" /></PayrollFilesRoute>} />
@@ -446,6 +436,8 @@ function AppRoutes() {
           <Route path="historical-payroll" element={<HistoricalPayrollRoute><HistoricalPayroll /></HistoricalPayrollRoute>} />
           <Route path="aire-history-approval" element={<CapabilityRoute capability="payroll_operations"><AireHistoryApproval /></CapabilityRoute>} />
           <Route path="operating-profile" element={<StaffOnlyRoute><ClientOperatingProfile /></StaffOnlyRoute>} />
+          <Route path="closeout-checklist" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><CompanyCloseoutChecklist /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="package" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CompanyPackage /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="policies" element={<CompanyPolicies />} />
           <Route path="credentials" element={<CompanyCredentials />} />
           <Route path="employee-app" element={<EmployeeAppSettings />} />
@@ -455,6 +447,9 @@ function AppRoutes() {
           <Route path="timekeeping-assignments" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingAssignments /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-kiosks" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingKiosks /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-review" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingShiftReview /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-roles-access" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration"><TimekeepingRolesAccess /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-workforce-exports" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingWorkforceExports /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-activity-history" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingActivityHistory /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="messages" element={<ClientOnlyRoute><ClientMessages /></ClientOnlyRoute>} />
           <Route path="documents" element={<ClientOnlyRoute><ClientDocuments /></ClientOnlyRoute>} />
           <Route path="change-requests" element={<ClientOnlyRoute><ClientChangeRequests /></ClientOnlyRoute>} />
@@ -504,7 +499,10 @@ function AppRoutes() {
         <Route path="tools/invoices/assistant" element={<AdminOnlyRoute><FinanceBookGate><InvoiceMaker /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="tools/invoices/billing-profiles/:profileId/style" element={<AdminOnlyRoute><FinanceBookGate><InvoiceStyleSettings /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="settings/users" element={<AdminOnlyRoute><Users /></AdminOnlyRoute>} />
+        <Route path="settings/demo-access" element={<AdminOnlyRoute><DemoAccess /></AdminOnlyRoute>} />
         <Route path="settings/organizations" element={<SuperAdminOnlyRoute><Organizations /></SuperAdminOnlyRoute>} />
+        {/* A support view signs in as a client, so it skips the admin gate to show the page's explanation instead of a silent redirect. */}
+        <Route path="settings/organization-package" element={supportToken ? <OrganizationPackage /> : <AdminOnlyRoute><OrganizationPackage /></AdminOnlyRoute>} />
         <Route path="settings/tax-config" element={<AdminOnlyRoute><TaxConfigs /></AdminOnlyRoute>} />
         <Route path="settings/audit-logs" element={<AuditHistoryRoute><AuditLogs /></AuditHistoryRoute>} />
         <Route path="settings/activity" element={<AdminOnlyRoute><Activity /></AdminOnlyRoute>} />
@@ -530,6 +528,7 @@ function AppRoutes() {
 }
 
 const clerkPubKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
+const staffClerkLocalization = { reverification: reverificationCopy };
 
 function AppWithClerk({ children }: { children: React.ReactNode }) {
   if (!clerkPubKey) {
@@ -537,7 +536,7 @@ function AppWithClerk({ children }: { children: React.ReactNode }) {
     return <>{children}</>;
   }
   return (
-    <ClerkProvider publishableKey={clerkPubKey} ui={clerkUi}>
+    <ClerkProvider publishableKey={clerkPubKey} ui={clerkUi} localization={staffClerkLocalization}>
       {children}
     </ClerkProvider>
   );
@@ -564,6 +563,17 @@ function StaffWorkspace(): ReactElement {
   }
   if (isAuthenticated && user?.role === 'tax_only') {
     return isPublicPath(pathname) ? content : <TaxOnlyAccessNotice />;
+  }
+  // A company-scoped time supervisor (#874) gets its own workspace and never
+  // mounts the staff or client shell.
+  if (isAuthenticated && user?.role === 'time_supervisor') {
+    return isPublicPath(pathname) ? content : (
+      <RouteErrorBoundary>
+        <Suspense fallback={<PageLoader />}>
+          <SupervisorWorkspace />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
   }
 
   return <CompanyProvider>{content}</CompanyProvider>;

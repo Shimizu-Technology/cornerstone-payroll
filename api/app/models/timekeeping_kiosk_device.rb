@@ -13,6 +13,7 @@ class TimekeepingKioskDevice < ApplicationRecord
   has_many :sessions, class_name: "TimekeepingKioskSession", foreign_key: :kiosk_device_id, dependent: :restrict_with_error
   has_many :punches, class_name: "TimekeepingPunch", foreign_key: :kiosk_device_id, dependent: :restrict_with_error
   has_many :clock_actions, class_name: "TimekeepingClockAction", foreign_key: :kiosk_device_id, dependent: :restrict_with_error
+  has_many :lock_events, class_name: "TimekeepingKioskLockEvent", foreign_key: :kiosk_device_id, dependent: :restrict_with_error
 
   scope :paired, -> { where(status: "paired") }
   scope :pending_pairing, -> { where(status: "pending_pairing") }
@@ -24,6 +25,7 @@ class TimekeepingKioskDevice < ApplicationRecord
   validates :name, presence: true, length: { maximum: 120 }
   validates :status, inclusion: { in: STATUSES }
   validates :failed_pin_attempts, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
+  validates :consecutive_pin_failures, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
   validates :pairing_code_digest, format: { with: DIGEST_PATTERN }, allow_nil: true
   validates :device_token_digest, format: { with: DIGEST_PATTERN }, allow_nil: true
   validates :revocation_reason, length: { maximum: 240 }, allow_nil: true

@@ -2,6 +2,7 @@
 
 class ClientDocument < ApplicationRecord
   include PortalInboxUpdates
+  include ScannedUpload
   MAX_FILE_SIZE = 25.megabytes
   CATEGORIES = %w[
     payroll_source
@@ -70,6 +71,7 @@ class ClientDocument < ApplicationRecord
   validates :preview_status, inclusion: { in: PREVIEW_STATUSES }
 
   before_destroy :protect_retained_evidence, prepend: true
+  before_commit :ensure_link_scan_started
   after_create_commit :enqueue_scan
 
   scope :active, -> { where(archived_at: nil) }
@@ -77,7 +79,7 @@ class ClientDocument < ApplicationRecord
   scope :client_visible, -> { where(visible_to_client: true) }
   # Files a person may attach to a message: shared with the client, not
   # archived and not held back by the safety check.
-  scope :attachable, -> { active.client_visible.where.not(scan_status: ClientDocumentScanner::BLOCKED_STATUSES) }
+  scope :attachable, -> { ClientDocumentScanner.usable(active.client_visible) }
 
   def self.detected_content_type(file)
     ClientDocumentFileValidator.new(file).validate!
@@ -118,6 +120,8 @@ class ClientDocument < ApplicationRecord
   class SharedForReview < StandardError; end
   # Raised instead of archiving or deleting immutable compliance evidence.
   class RetainedEvidenceError < StandardError; end
+  # An upload from create_for_link! reached commit without its scan started.
+  class LinkScanNotStarted < StandardError; end
 
   def payroll_submission_draft?
     payroll_drafts_using_file.exists?
@@ -129,12 +133,58 @@ class ClientDocument < ApplicationRecord
     payroll_drafts_using_file.posted.exists?
   end
 
+  def scan_storage_keys
+    [ file_key ]
+  end
+
   def ensure_usable_for!(purpose, staff_read: false)
     if archived? && !(staff_read && %i[download preview].include?(purpose))
       raise ClientDocumentScanner::Blocked, "This file has been archived. Contact Cornerstone if you need it."
     end
 
     ClientDocumentScanner.ensure_allowed!(self, purpose: purpose)
+  end
+
+  # Upload-then-link flows. The link guards (validations and database
+  # triggers) refuse a pending file, which is right for a file picked by id.
+  # A file the request itself uploads is created not_scanned, linked, and then
+  # handed to the scanner by start_scan_after_link! in the same transaction,
+  # so it commits pending with its links and its scan queued. Every read still
+  # goes through ensure_usable_for!, which refuses it until the scan is clean.
+  def self.create_for_link!(**attributes)
+    raise ArgumentError, "create_for_link! must run inside the linking transaction" unless connection.transaction_open?
+
+    create!(**attributes, scan_status: "not_scanned").tap { |document| document.send(:awaiting_link_scan=, true) }
+  end
+
+  # Set only on the in-memory record create_for_link! returned. A document
+  # loaded by id never carries it. Only a scanner that starts uploads pending
+  # needs the shortcut; otherwise the file takes the usual gate, which keeps
+  # refusing not_scanned when enforcement is on without a real scanner.
+  def awaiting_link_scan?
+    @awaiting_link_scan == true && scan_status == "not_scanned" && ClientDocumentScanner.adapter.initial_status == "pending"
+  end
+
+  # The link-time scan check: this request's own upload before its scan
+  # starts, or a file that is usable now.
+  def linkable_scan_status?
+    awaiting_link_scan? || ClientDocumentScanner.usable_status?(scan_status)
+  end
+
+  def ensure_linkable!
+    raise ClientDocumentScanner::Blocked, "This file has been archived. Contact Cornerstone if you need it." if archived?
+    return if awaiting_link_scan?
+
+    ensure_usable_for!(:download, staff_read: false)
+  end
+
+  # The no-op scanner starts files not_scanned, so this changes nothing then.
+  def start_scan_after_link!
+    return unless @awaiting_link_scan
+
+    self.awaiting_link_scan = false
+    initial_status = ClientDocumentScanner.adapter.initial_status
+    update!(scan_status: initial_status) unless initial_status == scan_status
   end
 
   def archive_or_destroy!(actor:)
@@ -161,7 +211,7 @@ class ClientDocument < ApplicationRecord
   def retain_as_evidence!
     ModuleSwitch.with_open_locks(company, [], company_lock: "FOR NO KEY UPDATE") do
       with_lock do
-        ensure_usable_for!(:download, staff_read: false)
+        ensure_linkable!
         update!(evidence_retained: true) unless evidence_retained?
         self
       end
@@ -191,7 +241,7 @@ class ClientDocument < ApplicationRecord
   end
 
   def preview_available?(staff_read: false)
-    (staff_read || !archived?) && (preview_ready? || preview_served_from_original? || sheet_preview?)
+    (staff_read || !archived?) && upload_scan_usable? && (preview_ready? || preview_served_from_original? || sheet_preview?)
   end
 
   def preview_filename
@@ -212,6 +262,14 @@ class ClientDocument < ApplicationRecord
     "failed"
   end
   private
+
+  attr_writer :awaiting_link_scan
+
+  def ensure_link_scan_started
+    return unless @awaiting_link_scan == true && ClientDocumentScanner.adapter.initial_status == "pending"
+
+    raise LinkScanNotStarted, "Call start_scan_after_link! before the upload's transaction commits"
+  end
 
   def payroll_drafts_using_file
     PayrollSubmissionDraft.where(company_id: company_id).where("paycheck_document_id = :id OR direct_deposit_document_id = :id", id: id)

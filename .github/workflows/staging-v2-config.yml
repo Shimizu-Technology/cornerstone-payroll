@@ -1,0 +1,64 @@
+name: Staging v2 configuration
+
+# Runs the staging v2 configuration checks for main only when a file that can change them
+# moves. Quality used to run them (with two uncached Docker builds) on every push to main,
+# about 30 times a day, for a lane that is not a required check. Quality still runs the same
+# checks on staging-v2, where ops/staging-v2/pair_evidence.py requires that job by name.
+#
+# A push to main also writes the Docker layer cache that staging-v2 and pull requests read.
+# This workflow is not a required check; its path filter cannot leave a required context
+# Pending because backend, frontend and browser stay in quality.yml.
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/staging-v2-config.yml
+      - .github/actions/staging-v2-config/**
+      - ops/staging-v2/**
+      - api/Dockerfile
+      - api/.dockerignore
+      - api/Gemfile
+      - api/Gemfile.lock
+      - api/vendor/**
+      - web/Dockerfile
+      - web/.dockerignore
+      - web/Caddyfile.staging
+      - web/package.json
+      - web/package-lock.json
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/staging-v2-config.yml
+      - .github/actions/staging-v2-config/**
+      - ops/staging-v2/**
+      - api/Dockerfile
+      - api/.dockerignore
+      - api/Gemfile
+      - api/Gemfile.lock
+      - api/vendor/**
+      - web/Dockerfile
+      - web/.dockerignore
+      - web/Caddyfile.staging
+      - web/package.json
+      - web/package-lock.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-v2-config-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  staging-v2-config:
+    name: Staging v2 configuration (path-filtered)
+    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/staging-v2-config
+        with:
+          clerk_publishable_key: ${{ secrets.STAGING_CLERK_PUBLISHABLE_KEY }}

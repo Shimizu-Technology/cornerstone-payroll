@@ -3,6 +3,9 @@
 class PayPeriod < ApplicationRecord
   include TracksRecordCreation
 
+  # The company moved to another organization while with_financial_lock waited.
+  class OrganizationChanged < StandardError; end
+
   belongs_to :created_by, class_name: "User", optional: true
 
   # Retired: tax_sync_status, tax_sync_attempts, tax_sync_last_error,
@@ -43,6 +46,9 @@ class PayPeriod < ApplicationRecord
              optional: true,
              inverse_of: :promoted_live_copies
   belongs_to :promoted_payment_prepared_by,
+             class_name: "User",
+             optional: true
+  belongs_to :supplemental_withholding_method_set_by,
              class_name: "User",
              optional: true
   has_many :training_replay_copies,
@@ -139,6 +145,10 @@ class PayPeriod < ApplicationRecord
   validates :cycle, inclusion: { in: CYCLES }
   validates :run_purpose, inclusion: { in: RUN_PURPOSES }
   validates :run_purpose_source, inclusion: { in: RUN_PURPOSE_SOURCES }
+  validates :supplemental_withholding_method, inclusion: { in: SupplementalWithholding::METHODS }, allow_nil: true
+  validates :supplemental_withholding_method_reason, presence: true, length: { maximum: 1_000 },
+            if: -> { supplemental_withholding_method.present? }
+  validates :supplemental_withholding_method_reason, absence: true, unless: -> { supplemental_withholding_method.present? }
   validates :test_workspace_role, inclusion: { in: TEST_WORKSPACE_ROLES }, allow_nil: true
   validates :promotion_payment_disposition,
             inclusion: { in: PROMOTION_PAYMENT_DISPOSITIONS },
@@ -211,6 +221,7 @@ class PayPeriod < ApplicationRecord
   validate :supplemental_target_must_be_regular
   validate :off_cycle_tips_excludes_base_salary
   validate :purpose_fields_change_only_in_draft
+  validate :supplemental_withholding_method_changes_only_in_draft
   validate :parallel_run_marker_cannot_be_cleared
   validate :parallel_run_cannot_be_committed
   validate :intake_stale_session_matches_period
@@ -454,12 +465,21 @@ class PayPeriod < ApplicationRecord
     pay_date.present? && PriorProviderHistoryOnboarding.unresolved_reversed_for(company_id, tax_year: pay_date.year).exists?
   end
 
-  # Financial writers lock Company before PayPeriod so compensation changes
-  # cannot race payroll reads or writes. Acquire the two locks in this order.
+  # Financial writers lock Organization (FOR SHARE), then Company, then
+  # PayPeriod, so entitlement writers (Organization FOR NO KEY UPDATE) and
+  # compensation changes cannot race payroll reads or writes. Callers must not
+  # already hold a Company lock (unless Organization FOR SHARE or stronger is
+  # already held) or a weaker Organization lock.
   # FOR NO KEY UPDATE also lets foreign-key checks from source previews finish.
   def with_financial_lock(lock: true, **transaction_options)
     self.class.transaction(**transaction_options) do
-      Company.lock(lock).find(company_id)
+      organization_id = Company.where(id: company_id).pick(:organization_id)
+      OrganizationLock.acquire!(organization_id, mode: "FOR SHARE")
+      locked_company = Company.lock(lock).find(company_id)
+      if locked_company.organization_id != organization_id
+        raise OrganizationChanged,
+          "Company ##{company_id} organization changed from #{organization_id} to #{locked_company.organization_id} while acquiring locks"
+      end
       lock!(lock)
       yield
     end
@@ -832,6 +852,13 @@ class PayPeriod < ApplicationRecord
     errors.add(:run_purpose, "base salary, and recurring employee setup can only change while the pay period is a draft")
   end
 
+  def supplemental_withholding_method_changes_only_in_draft
+    return unless persisted? && will_save_change_to_supplemental_withholding_method?
+    return if status_in_database == "draft"
+
+    errors.add(:supplemental_withholding_method, "can only change while the pay period is a draft")
+  end
+
   def end_date_after_start_date
     return unless start_date && end_date
 
@@ -960,8 +987,8 @@ class PayPeriod < ApplicationRecord
     unless first_half || second_half
       errors.add(:base, "The fixed semimonthly schedule requires periods of the 1st–15th or 16th–month end")
     end
-    unless pay_date == schedule.scheduled_pay_date_for(end_date)
-      errors.add(:pay_date, "must be the scheduled month-end or following 15th; weekends and holidays do not shift it")
+    unless PaydayRule.pay_date_follows_schedule?(schedule, end_date, pay_date, pay_period: self)
+      errors.add(:pay_date, "must be the scheduled month-end or following 15th, or the date the company's payday rule moves it to")
     end
   end
 

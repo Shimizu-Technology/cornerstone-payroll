@@ -22,7 +22,7 @@ module EmployeeAppSwitch
       ids = parse_ids(company_ids)
 
       window = EmployeeAppEarlyAccessWindow.transaction do
-        organization.lock!
+        OrganizationLock.acquire!(organization, mode: "FOR UPDATE")
         authorize!(actor, organization)
         approver!(actor)
         if Enforcement.database_state[:enforced]
@@ -50,7 +50,7 @@ module EmployeeAppSwitch
     def end!(organization:, actor:, reason:)
       reason = EmployeeAppSwitch.reason!(reason)
       window = EmployeeAppEarlyAccessWindow.transaction do
-        organization.lock!
+        OrganizationLock.acquire!(organization, mode: "FOR UPDATE")
         authorize!(actor, organization)
         window = EmployeeAppEarlyAccessWindow.current_for(organization.id)
         raise Invalid, "No early-access window is open." unless window

@@ -178,8 +178,10 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
 
     it "refuses granting Tax staff access to client and reserved employee roles with 422 role_not_eligible" do
       reserved_employee = create(:user, organization: organization, company: company, role: :employee)
+      time_supervisor = create(:user, organization: organization, company: company, role: :time_supervisor)
+      portal_employee = create(:user, organization: organization, company: company, role: :portal_employee)
 
-      [ client_user, reserved_employee ].each do |ineligible_user|
+      [ client_user, reserved_employee, time_supervisor, portal_employee ].each do |ineligible_user|
         post "/api/v1/admin/tax_staff_access_grants", params: {
           user_id: ineligible_user.id,
           tax_role: "employee"
@@ -191,8 +193,24 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
   end
 
   describe "organization tax_staff_shared_login_enabled settings endpoint" do
+    let(:fresh_second_factor_claims) do
+      {
+        "sub" => org_admin.clerk_id,
+        "iat" => Time.current.to_i,
+        "fva" => [ 0, 0 ],
+        "two_factor_enabled" => true
+      }
+    end
+
     before do
-      allow_any_instance_of(Api::V1::Admin::TaxStaffAccessGrantsController).to receive(:require_recent_verification!)
+      allow_any_instance_of(Api::V1::Admin::TaxStaffAccessGrantsController)
+        .to receive(:update_settings).and_wrap_original do |original, *args|
+          controller = original.receiver
+          if controller.instance_variable_get(:@clerk_token_payload).nil? && controller.send(:auth_disabled?)
+            controller.instance_variable_set(:@clerk_token_payload, fresh_second_factor_claims)
+          end
+          original.call(*args)
+        end
     end
 
     it "denies non-org-admin roles and cross-organization org_admins" do
@@ -202,6 +220,7 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
 
         patch "/api/v1/admin/tax_staff_access_grants/settings", params: { tax_staff_shared_login_enabled: true }
         expect(response).to have_http_status(:forbidden), "expected 403 for #{denied_user.role}"
+        expect(response.headers["Cache-Control"]).to include("private").and include("no-store")
       end
 
       allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(org_admin)
@@ -213,7 +232,7 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
       expect(other_org.reload.tax_staff_shared_login_enabled?).to be(false)
     end
 
-    it "toggles tax_staff_shared_login_enabled true/false and writes security AuditLogs with before/after values" do
+    it "delegates to org.tax_staff_shared_login, keeps switch and column synchronized, requires off-reason, and writes security AuditLogs" do
       expect(organization.tax_staff_shared_login_enabled?).to be(false)
 
       patch "/api/v1/admin/tax_staff_access_grants/settings", params: {
@@ -221,20 +240,46 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
         reason: "Enable shared Tax staff entrance for pilot"
       }
       expect(response).to have_http_status(:ok)
+      expect(response.headers["Cache-Control"]).to include("private").and include("no-store")
       expect(response.parsed_body.dig("data", "tax_staff_shared_login_enabled")).to be(true)
       expect(organization.reload.tax_staff_shared_login_enabled?).to be(true)
 
-      enable_log = AuditLog.where(action: "tax_staff_shared_login#updated", record_id: organization.id).order(:id).last
+      open_switch = OrganizationModuleSwitch.for_organization(organization)
+        .for_key(OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY).open.sole
+      expect(response.parsed_body.dig("data", "open_switch_id")).to eq(open_switch.id)
+
+      enable_log = AuditLog.where(action: "organization_module_switch#turned_on", record_id: open_switch.id).order(:id).last
       expect(enable_log).to have_attributes(
-        record_type: "organizations",
+        organization_id: organization.id,
+        company_id: nil,
+        record_type: "OrganizationModuleSwitch",
         event_category: "security",
         user_id: org_admin.id
       )
       expect(enable_log.metadata).to include(
-        "before_values" => { "tax_staff_shared_login_enabled" => false },
-        "after_values" => { "tax_staff_shared_login_enabled" => true },
+        "switch_key" => OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY,
+        "switch_id" => open_switch.id,
+        "before_values" => { "on" => false, "tax_staff_shared_login_enabled" => false },
+        "after_values" => { "on" => true, "tax_staff_shared_login_enabled" => true },
         "reason" => "Enable shared Tax staff entrance for pilot"
       )
+
+      # Disabling without a reason is refused with 422.
+      patch "/api/v1/admin/tax_staff_access_grants/settings", params: {
+        tax_staff_shared_login_enabled: false
+      }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(organization.reload.tax_staff_shared_login_enabled?).to be(true)
+      expect(open_switch.reload).to be_open
+
+      # Stale expected_id is refused with 409.
+      patch "/api/v1/admin/tax_staff_access_grants/settings", params: {
+        tax_staff_shared_login_enabled: false,
+        expected_id: open_switch.id + 999,
+        reason: "Stale disable attempt"
+      }
+      expect(response).to have_http_status(:conflict)
+      expect(organization.reload.tax_staff_shared_login_enabled?).to be(true)
 
       patch "/api/v1/admin/tax_staff_access_grants/settings", params: {
         tax_staff_shared_login_enabled: false,
@@ -242,23 +287,70 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
       }
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("data", "tax_staff_shared_login_enabled")).to be(false)
+      expect(response.parsed_body.dig("data", "open_switch_id")).to be_nil
       expect(organization.reload.tax_staff_shared_login_enabled?).to be(false)
+      expect(open_switch.reload).not_to be_open
+      expect(open_switch.off_reason).to eq("Disable shared login")
 
-      disable_log = AuditLog.where(action: "tax_staff_shared_login#updated", record_id: organization.id).order(:id).last
+      disable_log = AuditLog.where(action: "organization_module_switch#turned_off", record_id: open_switch.id).order(:id).last
       expect(disable_log.metadata).to include(
-        "before_values" => { "tax_staff_shared_login_enabled" => true },
-        "after_values" => { "tax_staff_shared_login_enabled" => false },
-        "reason" => "Disable shared login"
+        "switch_key" => OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY,
+        "switch_id" => open_switch.id,
+        "before_values" => { "on" => true, "tax_staff_shared_login_enabled" => true },
+        "after_values" => { "on" => false, "tax_staff_shared_login_enabled" => false },
+        "reason" => "Disable shared login",
+        "off_reason" => "Disable shared login"
       )
     end
 
-    it "requires fresh step-up verification when turning on, but allows turning off without step-up" do
-      allow_any_instance_of(Api::V1::Admin::TaxStaffAccessGrantsController).to receive(:require_recent_verification!).and_call_original
+    it "enforces org.tax_practice entitlement when enforced while allowing advisory organizations" do
+      OrganizationEntitlement.create!(
+        organization: organization,
+        effective_on: PayrollBusinessClock.today,
+        version: 1,
+        enforcement_mode: "enforced",
+        enabled_module_keys: %w[org.firm_ops],
+        reason: "Enforce without tax practice"
+      )
+
+      patch "/api/v1/admin/tax_staff_access_grants/settings", params: {
+        tax_staff_shared_login_enabled: true
+      }
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("module_not_entitled")
+      expect(organization.reload.tax_staff_shared_login_enabled?).to be(false)
+      expect(OrganizationModuleSwitch.for_organization(organization)).to be_empty
+    end
+
+    it "blocks settings mutations while a contained workspace (demo or practice copy) is selected" do
+      demo = create(:company,
+        organization: organization,
+        payroll_environment: "live",
+        demo: true,
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "tax-settings-demo" })
+      practice = create(:company,
+        organization: organization,
+        payroll_environment: "migration_rehearsal",
+        test_workspace_purpose: "sandbox",
+        migration_source_company: company,
+        migration_rehearsal_status: "ready")
+
+      [ demo, practice ].each do |contained|
+        patch "/api/v1/admin/tax_staff_access_grants/settings",
+          params: { tax_staff_shared_login_enabled: true },
+          headers: { "X-Company-Id" => contained.id.to_s }
+        expect(response).to have_http_status(:forbidden), contained.name
+        expect(response.parsed_body["code"]).to eq(Company::CONTAINED_COMPANY_RESTRICTED_CODE)
+      end
+      expect(organization.reload.tax_staff_shared_login_enabled?).to be(false)
+    end
+
+    it "requires fresh second-factor step-up verification when turning on, blocks Clerk act impersonation, and allows turning off without step-up" do
       allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(false)
       allow_any_instance_of(ApplicationController).to receive(:current_user).and_call_original
       org_admin.update!(clerk_id: "user_org_admin_stepup_1")
 
-      # Stale first factor -> 403 reverification-error when turning ON.
+      # Stale second factor -> 403 reverification-error when turning ON.
       allow_any_instance_of(ApplicationController).to receive(:verify_clerk_token).and_return(
         "sub" => org_admin.clerk_id,
         "iat" => Time.current.to_i,
@@ -270,9 +362,25 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
         headers: { "Authorization" => "Bearer fake.stale.token" }
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body.dig("clerk_error", "reason")).to eq("reverification-error")
+      expect(response.parsed_body.dig("clerk_error", "metadata", "reverification", "level")).to eq("second_factor")
       expect(organization.reload.tax_staff_shared_login_enabled?).to be(false)
 
-      # Fresh factor -> succeeds turning ON.
+      # Clerk impersonation ("act" claim) is refused even with fresh factors.
+      allow_any_instance_of(ApplicationController).to receive(:verify_clerk_token).and_return(
+        "sub" => org_admin.clerk_id,
+        "iat" => Time.current.to_i,
+        "fva" => [ 0, 0 ],
+        "two_factor_enabled" => true,
+        "act" => { "sub" => "user_support_impersonator" }
+      )
+      patch "/api/v1/admin/tax_staff_access_grants/settings",
+        params: { tax_staff_shared_login_enabled: true },
+        headers: { "Authorization" => "Bearer fake.act.token" }
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["error"]).to include("Exit Sign in as")
+      expect(organization.reload.tax_staff_shared_login_enabled?).to be(false)
+
+      # Fresh second factor -> succeeds turning ON.
       allow_any_instance_of(ApplicationController).to receive(:verify_clerk_token).and_return(
         "sub" => org_admin.clerk_id,
         "iat" => Time.current.to_i,
@@ -285,7 +393,7 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
       expect(response).to have_http_status(:ok)
       expect(organization.reload.tax_staff_shared_login_enabled?).to be(true)
 
-      # Turning OFF (kill switch) succeeds even with stale factor.
+      # Turning OFF (kill switch) succeeds even with stale factor, provided a reason is supplied.
       allow_any_instance_of(ApplicationController).to receive(:verify_clerk_token).and_return(
         "sub" => org_admin.clerk_id,
         "iat" => Time.current.to_i,
@@ -293,7 +401,7 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
         "two_factor_enabled" => true
       )
       patch "/api/v1/admin/tax_staff_access_grants/settings",
-        params: { tax_staff_shared_login_enabled: false },
+        params: { tax_staff_shared_login_enabled: false, reason: "Emergency kill switch" },
         headers: { "Authorization" => "Bearer fake.stale.token" }
       expect(response).to have_http_status(:ok)
       expect(organization.reload.tax_staff_shared_login_enabled?).to be(false)

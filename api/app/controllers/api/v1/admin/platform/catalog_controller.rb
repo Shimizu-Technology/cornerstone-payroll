@@ -12,6 +12,7 @@ module Api
             render json: {
               modules: PlatformModuleCatalog.as_json_catalog,
               plans: PlatformPlanCatalog.as_json_catalog,
+              layered_config: PlatformConfigCatalog.as_json_catalog,
               enforcement_modes: EntitlementVersioning::ENFORCEMENT_MODES,
               payer_types: CompanyEntitlement::PAYER_TYPES,
               organization_limit_keys: OrganizationEntitlement::LIMIT_KEYS,

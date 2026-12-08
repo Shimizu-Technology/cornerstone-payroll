@@ -9,7 +9,9 @@ module Api
       class ClientProfitabilityController < BaseController
         BOOLEAN = ActiveModel::Type::Boolean.new
 
+        skip_before_action :enforce_firm_ops_entitlement!
         before_action :resolve_profitability_organization!
+        before_action :enforce_firm_ops_entitlement!
 
         def show
           render json: overview
@@ -168,6 +170,8 @@ module Api
         def current_organization
           @profitability_organization
         end
+
+        alias firm_ops_organization current_organization
 
         def settings
           @settings ||= ClientProfitabilitySetting.for(current_organization)
