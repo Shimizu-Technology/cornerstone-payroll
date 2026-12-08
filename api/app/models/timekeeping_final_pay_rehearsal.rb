@@ -47,6 +47,12 @@ class TimekeepingFinalPayRehearsal < ApplicationRecord
     conceded_delivered_at.present?
   end
 
+  # Nothing conceded means no conceded wages to pay: there is no payment to
+  # record, so the dispute is not held open waiting for one.
+  def conceded_payment_required?
+    conceded_amount_cents.to_i.positive?
+  end
+
   # What a disputed rehearsal still lacks before it can be called compliant.
   def missing_dispute_steps
     return [] unless disputed?
@@ -54,7 +60,7 @@ class TimekeepingFinalPayRehearsal < ApplicationRecord
     [].tap do |missing|
       missing << "worker_notice" unless worker_notice_recorded?
       missing << "director_of_labor_notice" unless director_notice_recorded?
-      missing << "conceded_wages_paid" unless conceded_paid?
+      missing << "conceded_wages_paid" if conceded_payment_required? && !conceded_paid?
     end
   end
 

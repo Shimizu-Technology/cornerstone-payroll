@@ -116,9 +116,15 @@ class CreateTimekeepingFinalPayRehearsals < ActiveRecord::Migration[8.1]
         "disputed_by_id IS NOT NULL AND delivered_at IS NULL)",
         name: :final_pay_rehearsals_dispute_amounts_check
       t.check_constraint "(status = 'resolved') = (resolved_at IS NOT NULL)", name: :final_pay_rehearsals_resolved_status_check
-      t.check_constraint "resolved_at IS NULL OR (resolved_by_id IS NOT NULL AND resolution_kind IN (#{quoted(RESOLUTIONS)}) AND " \
+      # A resolution needs both notices and the conceded wages paid, unless
+      # nothing was conceded (then there is no conceded payment to make). With
+      # no resolution none of its columns are set.
+      t.check_constraint "(resolved_at IS NULL AND resolved_by_id IS NULL AND resolution_kind IS NULL AND " \
+        "resolution_note IS NULL AND resolution_reference IS NULL) OR " \
+        "(resolved_at IS NOT NULL AND resolved_by_id IS NOT NULL AND resolution_kind IN (#{quoted(RESOLUTIONS)}) AND " \
         "char_length(btrim(resolution_note)) BETWEEN 10 AND 1000 AND resolution_reference IS NOT NULL AND " \
-        "worker_notice_recorded_at IS NOT NULL AND director_notice_recorded_at IS NOT NULL AND conceded_delivered_at IS NOT NULL)",
+        "worker_notice_recorded_at IS NOT NULL AND director_notice_recorded_at IS NOT NULL AND " \
+        "(conceded_amount_cents = 0 OR conceded_delivered_at IS NOT NULL))",
         name: :final_pay_rehearsals_resolution_check
       t.check_constraint "(status = 'delivered') = (delivered_at IS NOT NULL)", name: :final_pay_rehearsals_delivered_status_check
       t.check_constraint "(delivery_reference IS NULL OR char_length(btrim(delivery_reference)) BETWEEN 3 AND 200) AND " \

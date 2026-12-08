@@ -18,8 +18,8 @@ module Timekeeping
   # evidence and never pays or disburses anything.
   #
   # Lock order: Organization (FOR KEY SHARE) -> Company (FOR UPDATE) ->
-  # module switch (FOR SHARE) -> PayPeriod / rehearsal (FOR UPDATE) ->
-  # Employee (FOR SHARE).
+  # module switch (FOR SHARE) -> User -> CompanyAssignment (access revalidation)
+  # -> PayPeriod / rehearsal (FOR UPDATE) -> Employee (FOR SHARE).
   class FinalPayRehearsal
     SWITCH_KEY = Timekeeping::ShiftReview::SWITCH_KEY
     CALCULATED_RUN_STATUSES = %w[calculated approved committed].freeze
@@ -27,6 +27,17 @@ module Timekeeping
     NOTE_RANGE = (10..1000)
     RECIPIENTS = { "worker" => :worker, "director_of_labor" => :director }.freeze
     FUTURE_TOLERANCE = 5.minutes
+    EFFECTIVE_IN_DATE = "COALESCE(latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date)"
+    EFFECTIVE_OUT_DATE = "COALESCE(latest_corr.corrected_clock_out_work_date, timekeeping_shifts.clock_out_work_date)"
+    LATEST_CORRECTION_JOIN = "LEFT JOIN LATERAL (" \
+      "SELECT c.id, c.revision_number, c.corrected_clock_in_work_date, c.corrected_clock_out_work_date " \
+      "FROM timekeeping_shift_corrections c WHERE c.company_id = timekeeping_shifts.company_id " \
+      "AND c.shift_id = timekeeping_shifts.id ORDER BY c.revision_number DESC, c.id DESC LIMIT 1) latest_corr ON TRUE"
+    LATEST_DECISION_JOIN = "LEFT JOIN LATERAL (" \
+      "SELECT d.id, d.review_status, d.target_source_revision, d.shift_correction_id " \
+      "FROM timekeeping_shift_review_decisions d WHERE d.company_id = timekeeping_shifts.company_id " \
+      "AND d.shift_id = timekeeping_shifts.id ORDER BY d.decision_number DESC, d.id DESC LIMIT 1) latest_dec ON TRUE"
+    private_constant :EFFECTIVE_IN_DATE, :EFFECTIVE_OUT_DATE, :LATEST_CORRECTION_JOIN, :LATEST_DECISION_JOIN
 
     class Error < StandardError
       attr_reader :code, :status, :details
@@ -41,13 +52,24 @@ module Timekeeping
 
     Result = Data.define(:rehearsal, :replayed)
 
-    def self.enabled_for?(company)
-      company.present? && company.demo? && ModuleSwitch.on?(company, SWITCH_KEY)
+    # Mirrors the database guard (a company flagged demo that is not a practice
+    # copy) so a legacy demo shape is a plain 404 here, never a 500 there.
+    def self.demo_gate?(company)
+      company.present? && company[:demo] == true && !company.practice_copy?
     end
 
-    def initialize(company:, actor:)
+    def self.enabled_for?(company)
+      demo_gate?(company) && ModuleSwitch.on?(company, SWITCH_KEY)
+    end
+
+    # revalidate: optional ->(locked_company) {} run under the Company lock that
+    # re-checks the caller's write access (the controller passes its fresh
+    # assignment check). Without it the actor is reloaded under the lock and
+    # must still be a payroll-access admin of this company.
+    def initialize(company:, actor:, revalidate: nil)
       @company = company
       @actor = actor
+      @revalidate = revalidate
     end
 
     # Read-only. What a separation on this date would touch, before anyone
@@ -56,17 +78,17 @@ module Timekeeping
     # payroll is calculated.
     def preview(employee_id:, effective_date:, separation_kind:)
       Current.prevent_view_as_side_effects!
+      raise_unless_enabled!(@company)
       kind = validate_kind!(separation_kind)
       date = parse_date!(effective_date, "separation date")
       employee = find_employee!(employee_id)
-      raise_unless_enabled!(@company)
       earned_through(employee, date).merge(
         "employee" => { "id" => employee.id, "name" => employee.display_name, "status" => employee.status,
                          "hire_date" => employee.hire_date&.iso8601, "termination_date" => employee.termination_date&.iso8601 },
         "separation_kind" => kind,
         "effective_date" => date.iso8601,
         "can_record_separation" => employee.status == "active",
-        "final_pay_deadline" => preview_deadline(kind, date),
+        "final_pay_deadline" => preview_deadline(kind, date, employee),
         "dispute_rule" => { "citation" => FinalPayRules::DISPUTE_CITATION,
                             "summary" => "Disputed wages: pay the conceded amount unconditionally and on time, notify the worker " \
                               "and the Director of Labor, and keep the rest open until it is resolved." },
@@ -76,32 +98,52 @@ module Timekeeping
 
     def create!(employee_id:, pay_period_id:, separation_kind:, notice_given_at: nil)
       Current.prevent_view_as_side_effects!
+      raise_unless_enabled!(@company)
       kind = validate_kind!(separation_kind)
       notice_at = notice_given_at.present? ? parse_time!(notice_given_at, "notice date") : nil
       raise Error.new("notice_not_applicable", "Only a resignation has a notice date.") if notice_at && kind != "resignation"
+      require_not_future!(notice_at, "notice_in_future", "A notice date cannot be in the future.") if notice_at
 
       with_gate do |company|
         employee = find_employee!(employee_id)
         period = PayPeriod.where(company_id: company.id).lock.find_by(id: pay_period_id) or
           raise Error.new("pay_period_not_found", "Pay period not found.", status: :not_found)
-        existing = TimekeepingFinalPayRehearsal.lock.find_by(pay_period_id: period.id, employee_id: employee.id)
+        existing = TimekeepingFinalPayRehearsal.where(company_id: company.id)
+          .lock.find_by(pay_period_id: period.id, employee_id: employee.id)
         if existing
-          if existing.separation_kind == kind
-            next Result.new(rehearsal: existing, replayed: true)
+          if existing.separation_kind != kind
+            raise Error.new("rehearsal_exists", "This worker's final pay was already rehearsed for this payroll as a " \
+              "#{existing.separation_kind}.", status: :conflict)
           end
-          raise Error.new("rehearsal_exists", "This worker's final pay was already rehearsed for this payroll as a " \
-            "#{existing.separation_kind}.", status: :conflict)
+          if existing.notice_given_at&.utc&.floor(6) != notice_at
+            raise Error.new("rehearsal_notice_conflict", "This worker's final pay was already rehearsed for this payroll " \
+              "with a different notice date.", status: :conflict)
+          end
+          next Result.new(rehearsal: existing, replayed: true)
         end
 
         employee.lock!("FOR SHARE")
         separated_on = require_separated!(employee)
+        if notice_at && notice_at > FinalPayRules.end_of_day(separated_on)
+          raise Error.new("notice_after_separation", "A resignation notice cannot be dated after the separation date.")
+        end
         require_kind_matches_separation!(employee, kind)
         require_final_run!(period)
         item = period.payroll_items.find_by(employee_id: employee.id) or
           raise Error.new("worker_not_on_final_run", "#{employee.display_name} is not on this final payroll.")
+        if item.payroll_reversed_at.present?
+          raise Error.new("paycheck_reversed", "#{employee.display_name}'s paycheck on this payroll was reversed. " \
+            "Rehearse the final pay on a live payroll.")
+        end
         days = paid_native_days!(item, employee, separated_on)
         deadline = FinalPayRules.deadline(kind: kind, separated_on: separated_on,
-          regular_payday: FinalPayRules.regular_payday(company.id, separated_on), final_run_pay_date: period.pay_date)
+          regular_payday: FinalPayRules.regular_payday(company.id, separated_on, company_pay_schedule_id: period.company_pay_schedule_id),
+          final_run_pay_date: period.pay_date)
+        if deadline.deadline_on < separated_on
+          raise Error.new("deadline_before_separation", "The final payroll's pay date (#{period.pay_date.iso8601}) is before " \
+            "the separation date (#{separated_on.iso8601}), so there is no valid deadline to rehearse.",
+            details: { "pay_date" => period.pay_date.iso8601, "separated_on" => separated_on.iso8601 })
+        end
         calculation = build_calculation(employee, period, item, days, separated_on, deadline, kind, notice_at)
         rehearsal = TimekeepingFinalPayRehearsal.create!(
           company_id: company.id, employee: employee, pay_period: period, separation_kind: kind,
@@ -118,9 +160,10 @@ module Timekeeping
       end
     end
 
-    def record_delivery!(rehearsal_id:, method:, delivered_at:, reference:, proof_reference: nil)
+    def record_delivery!(rehearsal_id:, employee_id:, method:, delivered_at:, reference:, proof_reference: nil)
       Current.prevent_view_as_side_effects!
-      with_rehearsal(rehearsal_id) do |rehearsal|
+      raise_unless_enabled!(@company)
+      with_rehearsal(rehearsal_id, employee_id: employee_id) do |rehearsal|
         raise Error.new("already_disputed", "This rehearsal is disputed. Record the conceded payment instead.",
           status: :conflict) if rehearsal.disputed?
         raise Error.new("delivery_already_recorded", "Delivery was already recorded.", status: :conflict) if rehearsal.delivered_at
@@ -135,9 +178,10 @@ module Timekeeping
       end
     end
 
-    def open_dispute!(rehearsal_id:, total_claimed_cents:, conceded_amount_cents:, unconditional:, release_required: false)
+    def open_dispute!(rehearsal_id:, employee_id:, total_claimed_cents:, conceded_amount_cents:, unconditional:, release_required: false)
       Current.prevent_view_as_side_effects!
-      with_rehearsal(rehearsal_id) do |rehearsal|
+      raise_unless_enabled!(@company)
+      with_rehearsal(rehearsal_id, employee_id: employee_id) do |rehearsal|
         raise Error.new("already_disputed", "This worker's wages are already disputed.", status: :conflict) if rehearsal.disputed?
         raise Error.new("already_delivered", "Final pay was already delivered. A dispute opens before delivery.",
           status: :conflict) if rehearsal.delivered_at
@@ -159,14 +203,16 @@ module Timekeeping
       end
     end
 
-    def record_notice!(rehearsal_id:, recipient:, recorded_at:, reference:)
+    def record_notice!(rehearsal_id:, employee_id:, recipient:, recorded_at:, reference:)
       Current.prevent_view_as_side_effects!
+      raise_unless_enabled!(@company)
       kind = RECIPIENTS.fetch(recipient.to_s) do
         raise Error.new("invalid_recipient", "A notice goes to the worker or to the Director of Labor.")
       end
-      with_rehearsal(rehearsal_id) do |rehearsal|
+      with_rehearsal(rehearsal_id, employee_id: employee_id) do |rehearsal|
         require_open_dispute!(rehearsal)
         at = parse_time!(recorded_at, "notice date")
+        require_not_future!(at, "notice_in_future", "A notice cannot be recorded for a time that has not happened.")
         ref = reference!(reference, "notice reference")
         if kind == :worker
           raise Error.new("notice_already_recorded", "The worker's notice was already recorded.", status: :conflict) if rehearsal.worker_notice_recorded?
@@ -183,11 +229,15 @@ module Timekeeping
       end
     end
 
-    def record_conceded_payment!(rehearsal_id:, amount_cents:, method:, delivered_at:, reference:, unconditional:,
+    def record_conceded_payment!(rehearsal_id:, employee_id:, amount_cents:, method:, delivered_at:, reference:, unconditional:,
                                  release_required: false, proof_reference: nil)
       Current.prevent_view_as_side_effects!
-      with_rehearsal(rehearsal_id) do |rehearsal|
+      raise_unless_enabled!(@company)
+      with_rehearsal(rehearsal_id, employee_id: employee_id) do |rehearsal|
         require_open_dispute!(rehearsal)
+        if rehearsal.conceded_amount_cents.to_i.zero?
+          raise Error.new("no_conceded_wages", "Nothing was conceded on this dispute, so there is no conceded payment to record.")
+        end
         raise Error.new("conceded_payment_already_recorded", "The conceded wages were already recorded as paid.",
           status: :conflict) if rehearsal.conceded_paid?
 
@@ -211,9 +261,10 @@ module Timekeeping
     # The open amount is never zeroed by paying the conceded wages. Only this
     # explicit, audited resolution closes the dispute, and only after both
     # notices and the conceded payment are on record.
-    def resolve!(rehearsal_id:, resolution_kind:, note:, reference:)
+    def resolve!(rehearsal_id:, employee_id:, resolution_kind:, note:, reference:)
       Current.prevent_view_as_side_effects!
-      with_rehearsal(rehearsal_id) do |rehearsal|
+      raise_unless_enabled!(@company)
+      with_rehearsal(rehearsal_id, employee_id: employee_id) do |rehearsal|
         require_open_dispute!(rehearsal)
         kind = resolution_kind.to_s
         unless TimekeepingFinalPayRehearsal::RESOLUTIONS.include?(kind)
@@ -284,7 +335,7 @@ module Timekeeping
         "conceded_payment" => delivery_json(rehearsal.conceded_delivery_method, rehearsal.conceded_delivered_at,
           rehearsal.conceded_delivery_reference, rehearsal.conceded_proof_reference, rehearsal.conceded_on_time),
         "compliance" => { "missing" => missing, "conceded_paid_on_time" => rehearsal.conceded_on_time,
-                          "complete" => missing.empty? && rehearsal.conceded_on_time == true },
+                          "complete" => missing.empty? && (!rehearsal.conceded_payment_required? || rehearsal.conceded_on_time == true) },
         "resolution" => rehearsal.resolved_at && { "kind" => rehearsal.resolution_kind, "note" => rehearsal.resolution_note,
           "reference" => rehearsal.resolution_reference, "resolved_at" => rehearsal.resolved_at.utc.iso8601 }
       }
@@ -307,6 +358,7 @@ module Timekeeping
       result = nil
       ModuleSwitch.with_open_locks(@company, [ SWITCH_KEY ]) do |locked|
         company = locked.fetch(:company)
+        revalidate_access!(company)
         raise_unless_enabled!(company, activations: locked.fetch(:activations))
         @company = company
         result = yield(company)
@@ -314,17 +366,36 @@ module Timekeeping
       result
     end
 
-    def with_rehearsal(rehearsal_id)
+    # Under the Company lock (and the module switch lock): the caller's access
+    # may have been revoked or narrowed since the request was authorized.
+    def revalidate_access!(company)
+      return @revalidate.call(company) if @revalidate
+
+      fresh = User.lock.find_by(id: @actor.id)
+      company.company_assignments.where(user_id: fresh&.id).lock.load if fresh
+      allowed = fresh && fresh.payroll_access_allowed? && fresh.can_access_company?(company.id) &&
+        StaffRolePolicy.allowed?(fresh, :manage_client_administration, company: company)
+      raise Error.new("forbidden", "Authorization required.", status: :forbidden) unless allowed
+
+      @actor = fresh
+    end
+
+    def with_rehearsal(rehearsal_id, employee_id:)
       with_gate do |company|
-        rehearsal = TimekeepingFinalPayRehearsal.where(company_id: company.id).lock.find_by(id: rehearsal_id) or
+        rehearsal = TimekeepingFinalPayRehearsal.where(company_id: company.id, employee_id: employee_id)
+          .lock.find_by(id: rehearsal_id) or
           raise Error.new("rehearsal_not_found", "Final pay rehearsal not found.", status: :not_found)
         yield rehearsal
       end
     end
 
     def raise_unless_enabled!(company, activations: nil)
-      on = company.demo? && (activations ? activations.key?(SWITCH_KEY) : ModuleSwitch.on?(company, SWITCH_KEY))
+      on = self.class.demo_gate?(company) && (activations ? activations.key?(SWITCH_KEY) : ModuleSwitch.on?(company, SWITCH_KEY))
       raise Error.new("module_switched_off", "Final pay rehearsal is switched off for this company.", status: :not_found) unless on
+    end
+
+    def require_not_future!(time, code, message)
+      raise Error.new(code, message) if time > Time.current + FUTURE_TOLERANCE
     end
 
     def find_employee!(employee_id)
@@ -412,8 +483,16 @@ module Timekeeping
       }
     end
 
-    def preview_deadline(kind, date)
-      payday = FinalPayRules.regular_payday(@company.id, date)
+    # The pay schedule that pays this worker: the one on their most recent
+    # paycheck's pay period. Unknown (nil) means no schedule filter.
+    def worker_pay_schedule_id(employee)
+      PayPeriod.joins(:payroll_items)
+        .where(company_id: @company.id, payroll_items: { employee_id: employee.id })
+        .where.not(company_pay_schedule_id: nil).order(pay_date: :desc, id: :desc).pick(:company_pay_schedule_id)
+    end
+
+    def preview_deadline(kind, date, employee)
+      payday = FinalPayRules.regular_payday(@company.id, date, company_pay_schedule_id: worker_pay_schedule_id(employee))
       return FinalPayRules.deadline(kind: kind, separated_on: date, regular_payday: payday).as_json if kind == "discharge" || payday
 
       rule = FinalPayRules::RULES.fetch(kind)
@@ -425,30 +504,30 @@ module Timekeeping
       records = DailyTimeRecord.current.native_clock.where(company_id: @company.id, employee_id: employee.id)
         .where("actual_worked_hours > 0")
       earned = records.where("work_date <= ?", date)
-      paid_record_ids = PayrollTimeAllocation.native_clock.where(company_id: @company.id, employee_id: employee.id)
-        .select(:daily_time_record_id)
       subject_ids = TimekeepingClockSubject.where(company_id: @company.id, employee_id: employee.id).select(:id)
       shifts = TimekeepingShift.where(company_id: @company.id, clock_subject_id: subject_ids)
-      approved = TimekeepingShiftReviewDecision.where(company_id: @company.id, review_status: "approved").select(:shift_id)
-      pending = shifts.where(status: "completed").where("clock_in_work_date <= ?", date).where.not(id: approved)
+      pending = pending_review_shifts(shifts, date)
+      after_dates = post_separation_dates(records, shifts, date)
       credential = TimekeepingKioskWorkerCredential.where(company_id: @company.id, employee_id: employee.id).order(:id).last
       link = EmployeeAccountLink.where(company_id: @company.id, employee_id: employee.id).order(:id).last
+      open_shifts = shifts.active.where("clock_in_work_date <= ?", date)
       {
         "earned_time" => {
           "through" => date.iso8601,
           "day_count" => earned.count,
           "hours" => earned.sum(:actual_worked_hours).to_d.to_s("F"),
-          "unpaid_day_count" => earned.where.not(id: paid_record_ids).count,
-          "after_separation_day_count" => records.where("work_date > ?", date).count,
+          "unpaid_day_count" => earned.where.not(id: paid_record_ids(employee)).count,
+          "after_separation_day_count" => after_dates.size,
+          "after_separation_dates" => after_dates.map(&:iso8601),
           "note" => "Time earned on or before the separation date is still reviewed and paid after separation. " \
             "Time after it needs an authorized rehire."
         },
         "open_work" => {
-          "open_shift_count" => shifts.active.where("clock_in_work_date <= ?", date).count,
-          "open_break_count" => TimekeepingBreak.active.where(company_id: @company.id, shift_id: shifts.active.select(:id)).count
+          "open_shift_count" => open_shifts.count,
+          "open_break_count" => TimekeepingBreak.active.where(company_id: @company.id, shift_id: open_shifts.select(:id)).count
         },
         "pending_reviews" => { "shift_count" => pending.count,
-          "work_dates" => pending.order(:clock_in_work_date).distinct.pluck(:clock_in_work_date).map(&:iso8601) },
+          "work_dates" => pending.distinct.order(Arel.sql(EFFECTIVE_IN_DATE)).pluck(Arel.sql(EFFECTIVE_IN_DATE)).map(&:iso8601) },
         "access_revocation" => {
           "kiosk_credential" => credential&.status || "none",
           "employee_app" => link&.status || "none",
@@ -457,15 +536,49 @@ module Timekeeping
       }
     end
 
+    # Native days already carried by a live paycheck. A reversed paycheck, a
+    # voided run, a parallel (rehearsal) run and retired history pay nobody, so
+    # the days they hold are still unpaid.
+    def paid_record_ids(employee)
+      PayrollTimeAllocation.native_clock.where(company_id: @company.id, employee_id: employee.id)
+        .joins(payroll_item: :pay_period)
+        .where(payroll_items: { payroll_reversed_at: nil }, pay_periods: { parallel_run: false })
+        .where("pay_periods.correction_status IS DISTINCT FROM 'voided' AND pay_periods.status <> 'retired_history'")
+        .select(:daily_time_record_id)
+    end
+
+
+    # Completed shifts, on their effective (corrected) work date, whose latest
+    # review does not stand: never reviewed, sent back for correction, or
+    # approved/denied before a later correction. A current denial is settled.
+    def pending_review_shifts(shifts, date)
+      shifts.where(status: "completed").joins(LATEST_CORRECTION_JOIN).joins(LATEST_DECISION_JOIN)
+        .where("#{EFFECTIVE_IN_DATE} <= ?", date)
+        .where("latest_dec.id IS NULL OR latest_dec.target_source_revision <> COALESCE(latest_corr.revision_number, 0) OR " \
+          "latest_dec.shift_correction_id IS DISTINCT FROM latest_corr.id OR latest_dec.review_status NOT IN ('approved', 'denied')")
+    end
+
+    # Work dates after the separation date: projected native days plus any
+    # shift, projected or not, that starts after it or runs past it (an
+    # overnight shift that began on the separation date clocks out the next day).
+    def post_separation_dates(records, shifts, date)
+      dates = records.where("work_date > ?", date).distinct.pluck(:work_date)
+      shifts.joins(LATEST_CORRECTION_JOIN)
+        .where("#{EFFECTIVE_IN_DATE} > :date OR #{EFFECTIVE_OUT_DATE} > :date", date: date)
+        .pluck(Arel.sql(EFFECTIVE_IN_DATE), Arel.sql(EFFECTIVE_OUT_DATE)).each do |work_in, work_out|
+        dates << work_in if work_in > date
+        dates << work_out if work_out && work_out > date
+      end
+      dates.uniq.sort
+    end
+
     def delivery_evidence!(rehearsal, method, delivered_at, reference, proof_reference)
       unless TimekeepingFinalPayRehearsal::METHODS.include?(method.to_s)
         raise Error.new("invalid_delivery_method", "Delivery method must be one of: #{TimekeepingFinalPayRehearsal::METHODS.join(', ')}.")
       end
       at = parse_time!(delivered_at, "delivery time")
-      if at > Time.current + FUTURE_TOLERANCE
-        raise Error.new("delivery_in_future", "Delivery cannot be recorded for a time that has not happened.")
-      end
-      if at < FinalPayRules.end_of_day(rehearsal.separated_on - 1)
+      require_not_future!(at, "delivery_in_future", "Delivery cannot be recorded for a time that has not happened.")
+      if at < FinalPayRules.start_of_day(rehearsal.separated_on)
         raise Error.new("delivery_before_separation", "Delivery cannot be earlier than the separation date.")
       end
 
@@ -513,7 +626,7 @@ module Timekeeping
     end
 
     def parse_time!(value, label)
-      Time.iso8601(value.to_s)
+      Time.iso8601(value.to_s).utc.floor(6)
     rescue ArgumentError
       raise Error.new("invalid_time", "Enter a valid #{label} (ISO 8601).")
     end

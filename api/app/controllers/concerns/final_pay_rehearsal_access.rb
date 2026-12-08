@@ -12,6 +12,10 @@ module FinalPayRehearsalAccess
     include RecentVerification
     prepend_before_action :prevent_caching
     before_action :refuse_impersonation
+    # Before any parameter or worker lookup: a company outside the demo gate
+    # answers 404 module_switched_off whatever was sent. The service re-checks
+    # under the Company lock.
+    before_action :ensure_enabled!
     rescue_from Timekeeping::FinalPayRehearsal::Error, with: :render_rehearsal_error
     rescue_from Timekeeping::FinalPayRules::UnknownKind, with: :render_rules_error
     rescue_from ActiveRecord::ReadOnlyError, with: :render_view_as_forbidden
@@ -21,7 +25,15 @@ module FinalPayRehearsalAccess
   private
 
   def rehearsal_service
-    Timekeeping::FinalPayRehearsal.new(company: current_company, actor: current_user)
+    Timekeeping::FinalPayRehearsal.new(company: current_company, actor: current_user,
+      revalidate: ->(locked_company) { revalidate_current_company_write_access!(company: locked_company) })
+  end
+
+  def ensure_enabled!
+    return if Timekeeping::FinalPayRehearsal.enabled_for?(current_company)
+
+    raise Timekeeping::FinalPayRehearsal::Error.new("module_switched_off",
+      "Final pay rehearsal is switched off for this company.", status: :not_found)
   end
 
   def prevent_caching

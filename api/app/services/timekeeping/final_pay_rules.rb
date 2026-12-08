@@ -58,16 +58,29 @@ module Timekeeping
       [ cursor, "next_weekday_calendar_unavailable" ]
     end
 
+    # timestamp(6) columns hold microseconds. Truncate to them so a deadline and
+    # the evidence measured against it compare the same way in Ruby and in the
+    # database check constraints.
     def end_of_day(date)
-      PayrollBusinessClock.zone.local(date.year, date.month, date.day).end_of_day.utc
+      PayrollBusinessClock.zone.local(date.year, date.month, date.day).end_of_day.utc.floor(6)
     end
 
-    # The next regular payday on or after the separation date, from the company's
-    # own regular pay periods.
-    def regular_payday(company_id, separated_on)
-      PayPeriod.where(company_id: company_id, cycle: "regular", run_purpose: "regular", parallel_run: false,
-        correction_status: nil, test_workspace_role: nil)
-        .where.not(status: "retired_history").where("pay_date >= ?", separated_on).minimum(:pay_date)
+    def start_of_day(date)
+      PayrollBusinessClock.zone.local(date.year, date.month, date.day).beginning_of_day.utc
+    end
+
+    # The next regular payday for a separation date, from the company's own
+    # regular pay periods: the earliest pay date of a period that covers or
+    # follows the separation date. When no such period exists yet, the first
+    # payday strictly after the separation date. A prior period whose payday
+    # falls on the separation date (end_date before it) is not the next payday.
+    # When the worker's pay schedule is known only its periods count.
+    def regular_payday(company_id, separated_on, company_pay_schedule_id: nil)
+      periods = PayPeriod.where(company_id: company_id, cycle: "regular", run_purpose: "regular", parallel_run: false,
+        correction_status: nil, test_workspace_role: nil).where.not(status: "retired_history")
+      periods = periods.where(company_pay_schedule_id: company_pay_schedule_id) if company_pay_schedule_id
+      periods.where("end_date >= ? AND pay_date >= ?", separated_on, separated_on).minimum(:pay_date) ||
+        periods.where("pay_date > ?", separated_on).minimum(:pay_date)
     end
   end
 end

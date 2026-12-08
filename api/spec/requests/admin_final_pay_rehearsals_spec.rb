@@ -178,4 +178,136 @@ RSpec.describe "Admin final pay rehearsals (p3.11 / #884)", type: :request do
     expect(response).to have_http_status(:unprocessable_content)
     expect(body["code"]).to eq("invalid_date")
   end
+
+  describe "a worker in the path must own the rehearsal" do
+    let(:ben) { native_pay_employee!(company, admin, setup[:group], first_name: "Ben", pay_rate: 20) }
+
+    # Ana and Ben are both on one calculated final payroll, each with a rehearsal.
+    def both_rehearsals!
+      approved_native_shifts!(company: company, employee: ben, admin: admin, setup: setup, dates: (7..11).map { |day| Date.new(2026, 12, day) })
+      TenantScope.with_company(company.id) do
+        EmployeeStatusTransitionService.terminate!(employee: ben.reload, actor: admin,
+          attributes: { effective_date: "2026-12-11", last_worked_on: "2026-12-11", reason_category: "involuntary" })
+      end
+      final = native_pay_period!(company, run_purpose: "final")
+      TenantScope.with_company(company.id) do
+        [ ana, ben ].each do |worker|
+          final.payroll_items.create!(company: company, employee: worker, employment_type: "hourly", pay_rate: 20, payment_delivery_method: "paper_check")
+        end
+      end
+      apply_native_time!(final, admin)
+      calculate_native_period!(final, admin)
+      TenantScope.with_company(company.id) do
+        service = Timekeeping::FinalPayRehearsal.new(company: company, actor: admin)
+        [ ana, ben ].map { |worker| service.create!(employee_id: worker.id, pay_period_id: final.id, separation_kind: "discharge").rehearsal }
+      end
+    end
+
+    it "answers 404 for another worker's rehearsal or an unknown worker on every member write, leaving the rehearsal untouched" do
+      _ana_rehearsal, bens = both_rehearsals!
+      delivered_at = guam.local(2026, 12, 14, 12).iso8601
+      writes = {
+        "delivery" => { method: "paper_check", delivered_at: delivered_at, reference: "CHK-77" },
+        "dispute" => { total_claimed_cents: 100_000, conceded_amount_cents: 80_000, unconditional: true },
+        "notices" => { recipient: "worker", recorded_at: delivered_at, reference: "Letter 1" },
+        "conceded_payment" => { amount_cents: 80_000, method: "paper_check", delivered_at: delivered_at, reference: "CHK-78", unconditional: true },
+        "resolution" => { resolution_kind: "paid_in_full", note: "Remaining wages paid after review", reference: "Case 55" }
+      }
+
+      [ ana.id, 0 ].each do |wrong_worker_id|
+        writes.each do |endpoint, params|
+          post "/api/v1/admin/employees/#{wrong_worker_id}/final_pay_rehearsals/#{bens.id}/#{endpoint}", params: params.to_json, headers: headers
+          expect(response).to have_http_status(:not_found), "#{endpoint} as worker #{wrong_worker_id}: #{response.body}"
+          expect(body["code"]).to eq("rehearsal_not_found")
+        end
+      end
+      expect(bens.reload).to have_attributes(status: "calculated", delivered_at: nil, disputed_at: nil)
+      expect(bens.events.pluck(:event_type)).to eq([ "calculated" ])
+      expect(AuditLog.where(record_type: "TimekeepingFinalPayRehearsal", record_id: bens.id).pluck(:action)).to eq([ "final_pay_rehearsal.calculated" ])
+
+      post "/api/v1/admin/employees/#{ben.id}/final_pay_rehearsals/#{bens.id}/delivery", params: writes["delivery"].to_json, headers: headers
+      expect(response).to have_http_status(:ok), response.body
+    end
+  end
+
+  describe "access revoked after the request was authorized" do
+    it "refuses to commit when the administrator loses access before the locked write" do
+      run
+      allow(ModuleSwitch).to receive(:with_open_locks).and_wrap_original do |original, *args, **options, &block|
+        User.where(id: admin.id).update_all(active: false)
+        original.call(*args, **options, &block)
+      end
+
+      post base, params: { pay_period_id: run.id, separation_kind: "discharge" }.to_json, headers: headers
+
+      expect(response).to have_http_status(:forbidden)
+      expect(body["code"]).to eq("company_context_unavailable")
+      expect(TimekeepingFinalPayRehearsal.unscoped.where(company_id: company.id)).to be_empty
+      expect(TimekeepingFinalPayRehearsalEvent.unscoped.where(company_id: company.id)).to be_empty
+    end
+  end
+
+  describe "the dark gate answers before any input is read" do
+    let(:real) { create(:company, organization: organization, name: "Real Client", payroll_environment: "live") }
+
+    def expect_switched_off(target_company)
+      real_id = 987_654
+      calls = [
+        [ :post, "/api/v1/admin/employees/#{real_id}/final_pay_rehearsals", { pay_period_id: "nope", separation_kind: "layoff", notice_given_at: "garbage" } ],
+        [ :get, "/api/v1/admin/employees/#{real_id}/separation_preview", { effective_date: "garbage", separation_kind: "layoff" } ],
+        [ :post, "/api/v1/admin/employees/#{real_id}/final_pay_rehearsals/#{real_id}/delivery", { method: "cash", delivered_at: "garbage" } ],
+        [ :post, "/api/v1/admin/employees/#{real_id}/final_pay_rehearsals/#{real_id}/dispute", { total_claimed_cents: "x" } ],
+        [ :post, "/api/v1/admin/employees/#{real_id}/final_pay_rehearsals/#{real_id}/notices", { recipient: "nobody", recorded_at: "garbage" } ],
+        [ :post, "/api/v1/admin/employees/#{real_id}/final_pay_rehearsals/#{real_id}/conceded_payment", { amount_cents: "x" } ],
+        [ :post, "/api/v1/admin/employees/#{real_id}/final_pay_rehearsals/#{real_id}/resolution", { resolution_kind: "x" } ],
+        [ :get, "/api/v1/admin/employees/#{real_id}/final_pay_rehearsals/#{real_id}", {} ]
+      ]
+      calls.each do |verb, path, params|
+        if verb == :get
+          get path, params: params, headers: headers(target_company: target_company)
+        else
+          post path, params: params.to_json, headers: headers(target_company: target_company)
+        end
+        expect(response).to have_http_status(:not_found), "#{verb} #{path}: #{response.body}"
+        expect(body["code"]).to eq("module_switched_off"), "#{verb} #{path}: #{response.body}"
+      end
+    end
+
+    it "is a 404 module_switched_off for a company that is not a demo company, even for bad input and unknown workers" do
+      expect_switched_off(real)
+    end
+
+    it "is a 404 module_switched_off with the phone clock switched off, even for bad input and unknown workers" do
+      TenantScope.with_company(company.id) do
+        ModuleSwitch.turn_off!(company, Timekeeping::ShiftReview::SWITCH_KEY, actor: admin, expected_id: setup[:activation].id,
+          reason: "Switch off the rehearsal")
+      end
+      expect_switched_off(company)
+    end
+  end
+
+  describe "a dispute where nothing is conceded" do
+    it "resolves after both notices and refuses a conceded payment that has nothing to pay" do
+      id = create_rehearsal!
+      post "#{base}/#{id}/dispute", headers: headers, params: { total_claimed_cents: 50_000, conceded_amount_cents: 0, unconditional: true }.to_json
+      expect(response).to have_http_status(:ok), response.body
+      expect(body.dig("final_pay_rehearsal", "dispute", "compliance", "missing")).to eq(%w[worker_notice director_of_labor_notice])
+
+      %w[worker director_of_labor].each do |recipient|
+        post "#{base}/#{id}/notices", headers: headers,
+          params: { recipient: recipient, recorded_at: guam.local(2026, 12, 14, 10).iso8601, reference: "Letter #{recipient}" }.to_json
+        expect(response).to have_http_status(:ok), response.body
+      end
+      post "#{base}/#{id}/conceded_payment", headers: headers,
+        params: { amount_cents: 0, method: "paper_check", delivered_at: guam.local(2026, 12, 14, 12).iso8601, reference: "CHK-0", unconditional: true }.to_json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(body["code"]).to eq("no_conceded_wages")
+
+      post "#{base}/#{id}/resolution", headers: headers,
+        params: { resolution_kind: "determined_not_owed", note: "Nothing further is owed after review", reference: "Case 56" }.to_json
+      expect(response).to have_http_status(:ok), response.body
+      expect(body.dig("final_pay_rehearsal", "dispute", "conceded_payment")).to be_nil
+      expect(body.dig("final_pay_rehearsal", "status")).to eq("resolved")
+    end
+  end
 end

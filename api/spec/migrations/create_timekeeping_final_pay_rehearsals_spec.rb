@@ -68,11 +68,17 @@ RSpec.describe CreateTimekeepingFinalPayRehearsals do
       ApplicationRecord.transaction(requires_new: true) { connection.execute(sql) }
     end
 
-    it "refuses a rehearsal for a company that is not a demo company, in the database" do
+    it "refuses a rehearsal for a company that is not a demo company, in the database, even when its worker and run belong to it" do
       real = create(:company, organization: organization, name: "Real Client", payroll_environment: "live")
-      attributes = rehearsal.attributes.except("id").merge("company_id" => real.id)
+      worker = TenantScope.as_system(reason: "p3.11 real client fixture") { create(:employee, :hourly, company: real, department: nil) }
+      period = TenantScope.as_system(reason: "p3.11 real client fixture") { create(:pay_period, company: real, run_purpose: "final", status: "calculated") }
+      attributes = rehearsal.attributes.except("id").merge("company_id" => real.id, "employee_id" => worker.id, "pay_period_id" => period.id)
+
+      # The composite foreign keys hold, so only the demo guard can refuse this row.
+      expect(Employee.unscoped.where(id: worker.id, company_id: real.id)).to exist
+      expect(PayPeriod.unscoped.where(id: period.id, company_id: real.id)).to exist
       expect { ApplicationRecord.transaction(requires_new: true) { TimekeepingFinalPayRehearsal.insert_all!([ attributes ]) } }
-        .to raise_error(ActiveRecord::StatementInvalid, /FOREIGN KEY|demo company/i)
+        .to raise_error(ActiveRecord::CheckViolation, /demo company/i)
     end
 
     it "keeps the calculation facts and every recorded piece of evidence" do
@@ -105,6 +111,27 @@ RSpec.describe CreateTimekeepingFinalPayRehearsals do
       expect(rehearsal.reload.status).to eq("calculated")
       raw_update("#{claim}, conceded_unconditional = true")
       expect { raw_update("disputed_open_amount_cents = 0, conceded_amount_cents = 100000") }.to raise_error(ActiveRecord::StatementInvalid)
+    end
+
+    it "needs both notices and, only when something was conceded, the conceded payment to resolve, and no resolution columns without one" do
+      claim = "disputed_at = now(), disputed_by_id = #{admin.id}, total_claimed_cents = 100000, " \
+        "conceded_unconditional = true, worker_notice_recorded_at = now(), worker_notice_reference = 'Letter worker', " \
+        "director_notice_recorded_at = now(), director_notice_reference = 'Letter director'"
+      resolution = "resolved_at = now(), resolved_by_id = #{admin.id}, resolution_kind = 'determined_not_owed', " \
+        "resolution_note = 'Nothing further is owed', resolution_reference = 'Case 56'"
+      owed = "conceded_amount_cents = 80000, disputed_open_amount_cents = 20000"
+      nothing_conceded = "conceded_amount_cents = 0, disputed_open_amount_cents = 100000"
+
+      expect { raw_update("#{claim}, #{owed}, status = 'resolved', #{resolution}") }.to raise_error(ActiveRecord::StatementInvalid, /resolution_check/)
+      # Resolution columns without a resolution are refused.
+      expect { raw_update("resolved_by_id = #{admin.id}") }.to raise_error(ActiveRecord::StatementInvalid, /resolution_check|no_dispute_check/)
+      expect { raw_update("resolution_note = 'Nothing further is owed'") }.to raise_error(ActiveRecord::StatementInvalid, /resolution_check/)
+      expect { raw_update("#{claim}, status = 'disputed_open', #{nothing_conceded}, #{resolution}") }
+        .to raise_error(ActiveRecord::StatementInvalid, /resolved_status_check/)
+      expect(rehearsal.reload.status).to eq("calculated")
+
+      raw_update("#{claim}, #{nothing_conceded}, status = 'resolved', #{resolution}")
+      expect(rehearsal.reload).to have_attributes(status: "resolved", conceded_amount_cents: 0, conceded_delivered_at: nil)
     end
 
     it "keeps events append-only" do

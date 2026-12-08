@@ -13,7 +13,6 @@ module Api
         # GET /api/v1/admin/employees/:employee_id/final_pay_rehearsals
         def index
           skip_default_audit_log!
-          ensure_enabled!
           rehearsals = TimekeepingFinalPayRehearsal.where(company_id: current_company_id, employee_id: params[:employee_id])
             .order(:id)
           render json: { final_pay_rehearsals: rehearsals.map { |row| Timekeeping::FinalPayRehearsal.present(row) } }
@@ -22,7 +21,6 @@ module Api
         # GET /api/v1/admin/employees/:employee_id/final_pay_rehearsals/:id
         def show
           skip_default_audit_log!
-          ensure_enabled!
           render json: { final_pay_rehearsal: Timekeeping::FinalPayRehearsal.present(find_rehearsal!, events: true) }
         end
 
@@ -38,7 +36,7 @@ module Api
         # POST .../:id/delivery
         def delivery
           skip_default_audit_log!
-          render json: { final_pay_rehearsal: present(rehearsal_service.record_delivery!(rehearsal_id: params[:id],
+          render json: { final_pay_rehearsal: present(rehearsal_service.record_delivery!(rehearsal_id: params[:id], employee_id: params[:employee_id],
             method: params[:method], delivered_at: params[:delivered_at], reference: params[:reference],
             proof_reference: params[:proof_reference])) }
         end
@@ -46,7 +44,7 @@ module Api
         # POST .../:id/dispute
         def dispute
           skip_default_audit_log!
-          render json: { final_pay_rehearsal: present(rehearsal_service.open_dispute!(rehearsal_id: params[:id],
+          render json: { final_pay_rehearsal: present(rehearsal_service.open_dispute!(rehearsal_id: params[:id], employee_id: params[:employee_id],
             total_claimed_cents: params[:total_claimed_cents], conceded_amount_cents: params[:conceded_amount_cents],
             unconditional: params[:unconditional], release_required: params[:release_required])) }
         end
@@ -54,14 +52,14 @@ module Api
         # POST .../:id/notices
         def notices
           skip_default_audit_log!
-          render json: { final_pay_rehearsal: present(rehearsal_service.record_notice!(rehearsal_id: params[:id],
+          render json: { final_pay_rehearsal: present(rehearsal_service.record_notice!(rehearsal_id: params[:id], employee_id: params[:employee_id],
             recipient: params[:recipient], recorded_at: params[:recorded_at], reference: params[:reference])) }
         end
 
         # POST .../:id/conceded_payment
         def conceded_payment
           skip_default_audit_log!
-          render json: { final_pay_rehearsal: present(rehearsal_service.record_conceded_payment!(rehearsal_id: params[:id],
+          render json: { final_pay_rehearsal: present(rehearsal_service.record_conceded_payment!(rehearsal_id: params[:id], employee_id: params[:employee_id],
             amount_cents: params[:amount_cents], method: params[:method], delivered_at: params[:delivered_at],
             reference: params[:reference], unconditional: params[:unconditional], release_required: params[:release_required],
             proof_reference: params[:proof_reference])) }
@@ -70,7 +68,7 @@ module Api
         # POST .../:id/resolution
         def resolution
           skip_default_audit_log!
-          render json: { final_pay_rehearsal: present(rehearsal_service.resolve!(rehearsal_id: params[:id],
+          render json: { final_pay_rehearsal: present(rehearsal_service.resolve!(rehearsal_id: params[:id], employee_id: params[:employee_id],
             resolution_kind: params[:resolution_kind], note: params[:note], reference: params[:reference])) }
         end
 
@@ -78,13 +76,6 @@ module Api
 
         def present(rehearsal)
           Timekeeping::FinalPayRehearsal.present(rehearsal.reload, events: true)
-        end
-
-        def ensure_enabled!
-          return if Timekeeping::FinalPayRehearsal.enabled_for?(current_company)
-
-          raise Timekeeping::FinalPayRehearsal::Error.new("module_switched_off",
-            "Final pay rehearsal is switched off for this company.", status: :not_found)
         end
 
         def find_rehearsal!
