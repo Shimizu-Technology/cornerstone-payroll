@@ -39,6 +39,11 @@ BEGIN
       REVOKE ALL ON FUNCTION payroll_employee_login_link_decision(bigint, bigint, bigint[]) FROM PUBLIC;
       GRANT EXECUTE ON FUNCTION payroll_employee_login_link_decision(bigint, bigint, bigint[]) TO payroll_app;
     END IF;
+    -- Settings → Demo access: a yes or no for one demo company and address.
+    IF to_regprocedure('payroll_demo_email_approved(bigint, text)') IS NOT NULL THEN
+      REVOKE ALL ON FUNCTION payroll_demo_email_approved(bigint, text) FROM PUBLIC;
+      GRANT EXECUTE ON FUNCTION payroll_demo_email_approved(bigint, text) TO payroll_app;
+    END IF;
     -- audit_logs is append-only for the runtime role (WISP addendum G-8).
     IF to_regclass('audit_logs') IS NOT NULL THEN
       REVOKE UPDATE, DELETE, TRUNCATE ON TABLE audit_logs FROM payroll_app;

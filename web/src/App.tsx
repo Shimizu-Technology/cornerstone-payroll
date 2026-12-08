@@ -89,6 +89,7 @@ const EmployeeVerificationQueue = lazy(() => import('@/pages/EmployeeVerificatio
 const AdminEmployeeChangeRequestsPage = lazy(() => import('@/pages/AdminEmployeeChangeRequestsPage').then((module) => ({ default: module.AdminEmployeeChangeRequestsPage })));
 const TaxConfigs = lazy(() => import('@/pages/TaxConfigs'));
 const Users = lazy(() => import('@/pages/Users').then((module) => ({ default: module.Users })));
+const DemoAccess = lazy(() => import('@/pages/DemoAccess').then((module) => ({ default: module.DemoAccess })));
 const Organizations = lazy(() => import('@/pages/Organizations').then((module) => ({ default: module.Organizations })));
 const OrganizationPackage = lazy(() => import('@/pages/OrganizationPackage').then((module) => ({ default: module.OrganizationPackage })));
 const AuditLogs = lazy(() => import('@/pages/AuditLogs').then((module) => ({ default: module.AuditLogs })));
@@ -498,6 +499,7 @@ function AppRoutes() {
         <Route path="tools/invoices/assistant" element={<AdminOnlyRoute><FinanceBookGate><InvoiceMaker /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="tools/invoices/billing-profiles/:profileId/style" element={<AdminOnlyRoute><FinanceBookGate><InvoiceStyleSettings /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="settings/users" element={<AdminOnlyRoute><Users /></AdminOnlyRoute>} />
+        <Route path="settings/demo-access" element={<AdminOnlyRoute><DemoAccess /></AdminOnlyRoute>} />
         <Route path="settings/organizations" element={<SuperAdminOnlyRoute><Organizations /></SuperAdminOnlyRoute>} />
         {/* A support view signs in as a client, so it skips the admin gate to show the page's explanation instead of a silent redirect. */}
         <Route path="settings/organization-package" element={supportToken ? <OrganizationPackage /> : <AdminOnlyRoute><OrganizationPackage /></AdminOnlyRoute>} />

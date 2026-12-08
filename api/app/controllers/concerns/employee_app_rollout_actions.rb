@@ -183,7 +183,7 @@ module EmployeeAppRolloutActions
   end
 
   def issue_invite(record, options)
-    EmployeeLinks::Invite.call(employee: record, **options, **delivery_options)
+    EmployeeLinks::Invite.call(employee: record, **options, **delivery_options, explain_demo_refusal: true)
   end
 
   def delivery_result(result)

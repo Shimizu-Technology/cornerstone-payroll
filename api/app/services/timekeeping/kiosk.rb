@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "base64"
 require "digest"
 require "json"
 
@@ -22,9 +23,13 @@ module Timekeeping
     DEVICE_FAILURE_CODES = %w[kiosk_device_unauthorized kiosk_device_expired].freeze
     # Errors from a work choice the tablet chose from an old list (spec 8.4).
     STALE_CATEGORY_CODES = %w[assignment_changed work_category_archived work_category_not_assigned].freeze
+    UNSAVED_PAGE_SIZE = 50
 
     class Error < StandardError
       attr_reader :code, :status, :details, :retry_after
+      # Set by the punch lock helpers once they hold the session, so a raised
+      # refusal can still be recorded on its intent (spec 8.10, "Outcomes").
+      attr_accessor :kiosk_context
 
       def initialize(code, message, status:, details: {}, retry_after: nil)
         @code = code
@@ -72,6 +77,47 @@ module Timekeeping
     end
 
     Result = Data.define(:status_code, :payload, :replayed)
+
+    # One punch's delivery (spec 8.10): whether it came on the commit grant,
+    # whether the worker was still at the screen, the intent its key names,
+    # and when it arrived and is recorded.
+    class Delivery
+      attr_reader :attended, :queued_ms, :session, :intent, :kind, :action_key, :arrival, :recorded_at
+
+      def initialize(grant:, attended:, queued_ms:)
+        @grant = grant
+        @attended = attended
+        @queued_ms = queued_ms
+      end
+
+      def grant?
+        @grant
+      end
+
+      def begun?
+        !@kind.nil?
+      end
+
+      def bind!(session)
+        @session = session
+      end
+
+      def begin!(kind:, action_key:, intent:)
+        @kind = kind
+        @action_key = action_key
+        @intent = intent
+      end
+
+      def record!(arrival)
+        @arrival = arrival
+        @recorded_at = KioskDelivery.recorded_at(arrival: arrival, session_started_at: session.started_at,
+          intent: intent, queued_ms: queued_ms)
+      end
+
+      def late?
+        !arrival.nil? && KioskDelivery.late?(arrival: arrival, recorded_at: recorded_at)
+      end
+    end
 
     class << self
       # Demo companies that have turned the switch on at least once keep
@@ -147,6 +193,8 @@ module Timekeeping
         pin_only_limit: KioskSettings::PIN_ONLY_LIMIT,
         pin_only_warning_at: KioskSettings::PIN_ONLY_WARNING_AT,
         active_credential_count: credentials_by_emp.values.count(&:active?),
+        # The Didn't save badge (spec 8.8).
+        unsaved_open_count: KioskDelivery.unsaved_scope(company_id: company.id, state: "open", now: Time.current).count,
         sites: sites.map do |site|
           {
             id: site.id.to_s,
@@ -261,6 +309,11 @@ module Timekeeping
           reason: "device_revoked",
           now: now
         )
+        revoke_commit_grants!(
+          TimekeepingKioskSession.where(company_id: locked_company.id, kiosk_device_id: device.id),
+          reason: "device_revoked",
+          now: now
+        )
 
         device.update!(
           status: "revoked",
@@ -367,6 +420,8 @@ module Timekeeping
           reason: "credential_updated",
           now: now
         )
+        revoke_commit_grants_for_subject!(company_id: locked_company.id, clock_subject_id: subject.id,
+          reason: "credential_updated", now: now)
 
         AuditLog.record!(
           user: actor,
@@ -424,6 +479,8 @@ module Timekeeping
           reason: "credential_disabled",
           now: now
         )
+        revoke_commit_grants_for_subject!(company_id: locked_company.id, clock_subject_id: credential.clock_subject_id,
+          reason: "credential_disabled", now: now)
 
         AuditLog.record!(
           user: actor,
@@ -540,6 +597,8 @@ module Timekeeping
           reason: "pin_reset",
           now: now
         )
+        revoke_commit_grants_for_subject!(company_id: locked_company.id, clock_subject_id: subject.id,
+          reason: "pin_reset", now: now)
 
         AuditLog.record!(
           user: actor,
@@ -609,6 +668,8 @@ module Timekeeping
             reason: "pin_reset",
             now: now
           )
+          revoke_commit_grants_for_subject!(company_id: locked_company.id, clock_subject_id: credential.clock_subject_id,
+            reason: "pin_reset", now: now)
           {
             employee_id: employee.id.to_s,
             full_name: employee.full_name,
@@ -1011,6 +1072,7 @@ module Timekeeping
         assert_worker_eligible_for_sign_in!(employee, now)
 
         raw_session_token = KioskPinVerifier.generate_session_token
+        raw_commit_grant = KioskPinVerifier.generate_commit_grant
         session = TimekeepingKioskSession.create!(
           company: locked_company,
           kiosk_device: device,
@@ -1021,7 +1083,8 @@ module Timekeeping
           session_token_digest: KioskPinVerifier.digest_token(raw_session_token),
           status: "active",
           started_at: now,
-          expires_at: [ now + SESSION_TTL, device.expires_at ].min
+          expires_at: [ now + SESSION_TTL, device.expires_at ].min,
+          **commit_grant_attributes(raw_commit_grant, device, now)
         )
 
         active_shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
@@ -1033,6 +1096,8 @@ module Timekeeping
 
         active_break = active_break_for(locked_company, active_shift)
         calendar = resolve_calendar(locked_company.id, now)
+        problem = KioskDelivery.last_action_problem(company_id: locked_company.id, clock_subject_id: subject.id, now: now,
+          clocked_out: active_shift.nil?, current_session_id: session.id)
 
         audit_kiosk_event!(
           company: locked_company,
@@ -1072,11 +1137,13 @@ module Timekeeping
               "open_check" => StaleShiftCheck.open_check(active_shift, at: now)
             ) : nil,
             "active_break" => active_break ? serialize_active_break(active_break, at: now) : nil,
+            "last_action_problem" => KioskDelivery.serialize_problem(problem, calendar[:timezone]),
             "assignment_version" => assignment.version,
             "allowed_work_categories" => allowed_categories,
             "break_types" => settings.break_types
           },
-          "session_max_expires_at" => session_max_expires_at(session, device).in_time_zone(calendar[:timezone]).iso8601(3)
+          "session_max_expires_at" => session_max_expires_at(session, device).in_time_zone(calendar[:timezone]).iso8601(3),
+          "commit_grant" => serialize_commit_grant(raw_commit_grant, session, calendar[:timezone])
         }
       end
 
@@ -1161,8 +1228,14 @@ module Timekeeping
       end
     end
 
-    def clock_in!(company_id:, device_id:, device_token:, session_token:, action_key:, work_category_id: nil, assignment_version: nil)
+    # Every punch also takes the delivery fields of spec 8.10: commit_grant
+    # (header X-Kiosk-Commit-Grant, used when the session is no longer live),
+    # attended (header X-Kiosk-Attended) and queued_ms, the tablet's
+    # monotonic time since the count ended.
+    def clock_in!(company_id:, device_id:, device_token:, session_token:, action_key:, work_category_id: nil, assignment_version: nil,
+                  commit_grant: nil, attended: true, queued_ms: nil)
       key = normalize_action_key!(action_key)
+      queued = normalize_queued_ms!(queued_ms)
       parsed_category_id = normalize_optional_positive_id!(
         work_category_id,
         code: "invalid_work_category",
@@ -1174,12 +1247,15 @@ module Timekeeping
         message: "Supply a valid assignment version."
       )
 
-      with_fenced_kiosk_punch_locks(
+      with_fenced_kiosk_delivery_locks(
         company_id: company_id,
         device_id: device_id,
         device_token: device_token,
-        session_token: session_token
-      ) do |locked_company, activation, device, session, site, employee, subject, assignment, recheck|
+        session_token: session_token,
+        commit_grant: commit_grant,
+        attended: attended,
+        queued_ms: queued
+      ) do |locked_company, activation, device, session, site, employee, subject, assignment, recheck, delivery|
         fingerprint = build_fingerprint(
           action_type: "clock_in",
           company_id: locked_company.id,
@@ -1195,6 +1271,8 @@ module Timekeeping
         if (replayed = replay_or_conflict!(locked_company, subject, key, "clock_in", fingerprint))
           next replayed
         end
+        begin_delivery!(delivery, locked_company: locked_company, device: device, subject: subject, action_key: key,
+          kind: "clock_in")
 
         validated_choice = if parsed_category_id
           begin
@@ -1235,7 +1313,7 @@ module Timekeeping
           )
         end
 
-        occurred_at = recheck.call(capture_punch_at!(employee))
+        occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee)))
         calendar = resolve_calendar(locked_company.id, occurred_at)
 
         overlapping = subject.shifts.where(company_id: locked_company.id)
@@ -1269,6 +1347,9 @@ module Timekeeping
           clock_in_work_date: calendar[:work_date],
           workweek_started_on: calendar[:workweek_started_on]
         )
+        reviews = [
+          record_late_delivery_review!(delivery, shift: shift, employee: employee, brk: nil, device: device, session: session)
+        ].compact
 
         record_kiosk_clock_evidence!(
           action_type: "clock_in",
@@ -1286,7 +1367,9 @@ module Timekeeping
           action_key: key,
           fingerprint: fingerprint,
           existing_punches: [],
-          validated_choice: validated_choice
+          validated_choice: validated_choice,
+          extra_payload: reviews.any? ? { "review_exceptions" => reviews.map { |exception| ReviewExceptions.serialize_reference(exception) } } : {},
+          extra_audit_metadata: delivery_audit_metadata(delivery, reviews)
         )
       end
     end
@@ -1296,8 +1379,10 @@ module Timekeeping
     # shift that is stale at the recorded time, saves and writes a
     # stale_shift_review in the same transaction, and so does a clock-out of
     # a long unscheduled shift (8.12).
-    def clock_out!(company_id:, device_id:, device_token:, session_token:, action_key:, shift_id: nil, shift_check: nil)
+    def clock_out!(company_id:, device_id:, device_token:, session_token:, action_key:, shift_id: nil, shift_check: nil,
+                   commit_grant: nil, attended: true, queued_ms: nil)
       key = normalize_action_key!(action_key)
+      queued = normalize_queued_ms!(queued_ms)
       requested_shift_id = normalize_optional_positive_id!(
         shift_id,
         code: "invalid_shift_id",
@@ -1309,12 +1394,15 @@ module Timekeeping
         message: "Supply still_working or forgot_clock_out for shift_check."
       )
 
-      with_fenced_kiosk_punch_locks(
+      with_fenced_kiosk_delivery_locks(
         company_id: company_id,
         device_id: device_id,
         device_token: device_token,
-        session_token: session_token
-      ) do |locked_company, activation, device, session, site, employee, subject, _assignment, recheck|
+        session_token: session_token,
+        commit_grant: commit_grant,
+        attended: attended,
+        queued_ms: queued
+      ) do |locked_company, activation, device, session, site, employee, subject, _assignment, recheck, delivery|
         fingerprint = build_fingerprint(
           action_type: "clock_out",
           company_id: locked_company.id,
@@ -1328,12 +1416,14 @@ module Timekeeping
         if (replayed = replay_or_conflict!(locked_company, subject, key, "clock_out", fingerprint))
           next replayed
         end
+        begin_delivery!(delivery, locked_company: locked_company, device: device, subject: subject, action_key: key,
+          kind: "clock_out")
 
         shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .active
           .lock("FOR UPDATE")
           .first
-        occurred_at = recheck.call(capture_punch_at!(employee))
+        occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee)))
         reject = lambda do |code, message, details = nil|
           record_rejected_outcome!(
             action_type: "clock_out",
@@ -1407,10 +1497,11 @@ module Timekeeping
             recorded_at: occurred_at,
             action_key: key,
             channel: kiosk_review_channel(device, session)
-          )
+          ),
+          record_late_delivery_review!(delivery, shift: shift, employee: employee, brk: nil, device: device, session: session)
         ].compact
 
-        record_kiosk_clock_evidence!(
+        result = record_kiosk_clock_evidence!(
           action_type: "clock_out",
           response_status: 200,
           company: locked_company,
@@ -1428,7 +1519,11 @@ module Timekeeping
           existing_punches: nil,
           extra_payload: { "review_exceptions" => reviews.map { |exception| ReviewExceptions.serialize_reference(exception) } },
           extra_audit_metadata: { shift_check: normalized_shift_check, review_exception_ids: reviews.map(&:id) }
+            .merge(delivery_audit_metadata(delivery))
         )
+        next result unless normalized_shift_check == "forgot_clock_out" && !delivery.grant?
+
+        with_next_session(result, replace_session_for_new_shift!(locked_company, device, session, site))
       end
     end
 
@@ -1437,8 +1532,9 @@ module Timekeeping
     # A break started on a stale shift with no answer starts anyway and
     # writes a stale_shift_review naming the new break.
     def start_break!(company_id:, device_id:, device_token:, session_token:, action_key:, break_type:, shift_id: nil,
-                     shift_check: nil)
+                     shift_check: nil, commit_grant: nil, attended: true, queued_ms: nil)
       key = normalize_action_key!(action_key)
+      queued = normalize_queued_ms!(queued_ms)
       normalized_type = normalize_kiosk_break_type!(break_type)
       requested_shift_id = normalize_optional_positive_id!(
         shift_id,
@@ -1452,12 +1548,15 @@ module Timekeeping
         message: "Supply still_working for shift_check, or leave it out."
       )
 
-      with_fenced_kiosk_punch_locks(
+      with_fenced_kiosk_delivery_locks(
         company_id: company_id,
         device_id: device_id,
         device_token: device_token,
-        session_token: session_token
-      ) do |locked_company, activation, device, session, site, employee, subject, _assignment, recheck|
+        session_token: session_token,
+        commit_grant: commit_grant,
+        attended: attended,
+        queued_ms: queued
+      ) do |locked_company, activation, device, session, site, employee, subject, _assignment, recheck, delivery|
         fingerprint = build_fingerprint(
           action_type: "break_start",
           company_id: locked_company.id,
@@ -1471,6 +1570,8 @@ module Timekeeping
         if (replayed = replay_or_conflict!(locked_company, subject, key, "break_start", fingerprint))
           next replayed
         end
+        begin_delivery!(delivery, locked_company: locked_company, device: device, subject: subject, action_key: key,
+          kind: "break_start")
 
         assert_kiosk_breaks_allowed!(locked_company)
         unless KioskSettings.for(locked_company).break_types.include?(normalized_type)
@@ -1481,7 +1582,7 @@ module Timekeeping
           .active
           .lock("FOR UPDATE")
           .first
-        occurred_at = recheck.call(capture_punch_at!(employee))
+        occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee)))
         reject = lambda do |code, message|
           record_rejected_outcome!(
             action_type: "break_start",
@@ -1548,7 +1649,8 @@ module Timekeeping
             recorded_at: occurred_at,
             action_key: key,
             channel: kiosk_review_channel(device, session)
-          )
+          ),
+          record_late_delivery_review!(delivery, shift: shift, employee: employee, brk: brk, device: device, session: session)
         ].compact
 
         payload = {
@@ -1581,7 +1683,7 @@ module Timekeeping
             shift_check: normalized_shift_check,
             review_exception_ids: reviews.map(&:id),
             work_date: brk.start_work_date.iso8601
-          }
+          }.merge(delivery_audit_metadata(delivery))
         )
       end
     end
@@ -1593,8 +1695,10 @@ module Timekeeping
     # over its limit saves paid with a long_break_review whatever the worker
     # answered.
     def end_break!(company_id:, device_id:, device_token:, session_token:, action_key:, shift_id: nil, break_id: nil,
-                   fully_relieved: nil, clock_out: nil, break_check: nil, shift_check: nil)
+                   fully_relieved: nil, clock_out: nil, break_check: nil, shift_check: nil,
+                   commit_grant: nil, attended: true, queued_ms: nil)
       key = normalize_action_key!(action_key)
+      queued = normalize_queued_ms!(queued_ms)
       requested_shift_id = normalize_optional_positive_id!(
         shift_id,
         code: "invalid_shift_id",
@@ -1626,12 +1730,15 @@ module Timekeeping
         raise ValidationError.new("invalid_shift_check", "A forgotten clock-out also clocks out: send clock_out: true.")
       end
 
-      with_fenced_kiosk_punch_locks(
+      with_fenced_kiosk_delivery_locks(
         company_id: company_id,
         device_id: device_id,
         device_token: device_token,
-        session_token: session_token
-      ) do |locked_company, activation, device, session, site, employee, subject, _assignment, recheck|
+        session_token: session_token,
+        commit_grant: commit_grant,
+        attended: attended,
+        queued_ms: queued
+      ) do |locked_company, activation, device, session, site, employee, subject, _assignment, recheck, delivery|
         extra = { break_id: requested_break_id }
         extra[:fully_relieved] = requested_relief unless requested_relief.nil?
         extra[:clock_out] = true if clock_out_requested
@@ -1651,13 +1758,15 @@ module Timekeeping
         if (replayed = replay_or_conflict!(locked_company, subject, key, "break_end", fingerprint))
           next replayed
         end
+        begin_delivery!(delivery, locked_company: locked_company, device: device, subject: subject, action_key: key,
+          kind: clock_out_requested ? "break_end_clock_out" : "break_end")
 
         assert_kiosk_breaks_allowed!(locked_company)
         shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .active
           .lock("FOR UPDATE")
           .first
-        occurred_at = recheck.call(capture_punch_at!(employee))
+        occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee)))
         reject = lambda do |code, message, details = nil|
           record_rejected_outcome!(
             action_type: "break_end",
@@ -1823,6 +1932,9 @@ module Timekeeping
           channel: review_channel
         )
         reviews << stale_review if stale_review
+        late_review = record_late_delivery_review!(delivery, shift: shift, employee: employee, brk: brk, device: device,
+          session: session)
+        reviews << late_review if late_review
 
         payload = {
           "action" => clock_out_requested ? "break_end_clock_out" : "break_end",
@@ -1836,7 +1948,7 @@ module Timekeeping
           "review_exceptions" => reviews.map { |exception| ReviewExceptions.serialize_reference(exception) }
         }
         payload["punch"] = clock_out_payload["punch"] if clock_out_payload
-        record_kiosk_break_action!(
+        result = record_kiosk_break_action!(
           action_type: "break_end",
           response_status: 200,
           company: locked_company,
@@ -1861,9 +1973,332 @@ module Timekeeping
             shift_check: normalized_shift_check,
             review_exception_ids: reviews.map(&:id),
             work_date: brk.end_work_date.iso8601
+          }.merge(delivery_audit_metadata(delivery))
+        )
+        next result unless forgot_clock_out && !delivery.grant?
+
+        with_next_session(result, replace_session_for_new_shift!(locked_company, device, session, site))
+      end
+    end
+
+    # --- Delivery (spec 8.10) ---
+
+    # The countdown started. Writes no timecard row. Idempotent on the
+    # device and key; a repeat must name the same kind, session and worker.
+    def record_action_intent!(company_id:, device_id:, device_token:, session_token:, action_key:, kind:, elapsed_ms:)
+      key = normalize_action_key!(action_key)
+      action_kind = normalize_action_kind!(kind)
+      elapsed = normalize_ms!(elapsed_ms, max: KioskDelivery::MAX_ELAPSED_MS, code: "invalid_elapsed_ms",
+        message: "Supply elapsed_ms as a whole number of milliseconds.")
+
+      with_kiosk_notice_session(company_id: company_id, device_id: device_id, device_token: device_token,
+        session_token: session_token, commit_grant: nil) do |locked_company, device, session, now|
+        unless session.usable?(now)
+          raise UnauthorizedError.new("kiosk_session_expired", "Your kiosk session expired. Sign in again.")
+        end
+
+        existing = lock_intent(locked_company, device, key)
+        if existing
+          assert_intent_matches!(existing, kind: action_kind, session: session, clock_subject_id: session.clock_subject_id)
+          next({})
+        end
+
+        trusted = elapsed <= KioskDelivery::TRUSTED_ELAPSED_MS
+        insert_intent!(
+          {
+            company_id: locked_company.id,
+            kiosk_device_id: device.id,
+            kiosk_session_id: session.id,
+            clock_subject_id: session.clock_subject_id,
+            employee_id: session.employee_id,
+            action_key: key,
+            action_kind: action_kind,
+            created_by: "notice",
+            elapsed_ms: elapsed,
+            received_at: now,
+            commit_due_at: trusted ? now + KioskDelivery::COUNTDOWN : now,
+            timing_trusted: trusted,
+            grant_expires_at: grant_expires_at_for(session)
+          },
+          match: { kind: action_kind, session: session }
+        )
+        {}
+      end
+    end
+
+    # Cancel, or the screen slept or closed during the count. Changes only an
+    # intent with no outcome yet, of this session.
+    def cancel_action_intent!(company_id:, device_id:, device_token:, session_token:, commit_grant:, action_key:, reason:)
+      key = normalize_action_key!(action_key)
+      unless reason.is_a?(String) && TimekeepingKioskActionIntent::CANCEL_REASONS.include?(reason)
+        raise ValidationError.new("invalid_cancel_reason", "Supply canceled, slept or closed_mid_count for reason.")
+      end
+
+      with_kiosk_notice_session(company_id: company_id, device_id: device_id, device_token: device_token,
+        session_token: session_token, commit_grant: commit_grant) do |locked_company, device, session, now|
+        intent = lock_intent(locked_company, device, key)
+        raise intent_not_found_error unless intent && intent.kiosk_session_id == session.id
+
+        if intent.outcome.nil?
+          intent.update!(outcome: reason == "canceled" ? "canceled" : "dropped", outcome_reason: reason, outcome_at: now)
+        end
+        {}
+      end
+    end
+
+    # The tablet gave up. While the grant is live a retry may still be in
+    # flight, so nothing changes and the sweep decides later [R4-B1d]. The
+    # session row is locked before the intent, as a punch locks them, so a
+    # late retry and this report can't both win.
+    def report_action_failed!(company_id:, device_id:, device_token:, session_token:, commit_grant:, action_key:, kind:, queued_ms:)
+      key = normalize_action_key!(action_key)
+      action_kind = normalize_action_kind!(kind)
+      queued = normalize_queued_ms!(queued_ms)
+
+      with_kiosk_notice_session(company_id: company_id, device_id: device_id, device_token: device_token,
+        session_token: session_token, commit_grant: commit_grant) do |locked_company, device, session, now|
+        next({ "state" => "grant_live" }) if now < grant_expires_at_for(session)
+
+        intent = lock_intent(locked_company, device, key)
+        if intent
+          raise intent_not_found_error unless intent.kiosk_session_id == session.id
+
+          assert_intent_matches!(intent, kind: action_kind, session: session, clock_subject_id: session.clock_subject_id)
+          intent.update!(outcome: "unresolved", outcome_reason: "tablet_gave_up", outcome_at: now) if intent.outcome.nil?
+        else
+          insert_intent!(
+            {
+              company_id: locked_company.id,
+              kiosk_device_id: device.id,
+              kiosk_session_id: session.id,
+              clock_subject_id: session.clock_subject_id,
+              employee_id: session.employee_id,
+              action_key: key,
+              action_kind: action_kind,
+              created_by: "failure_report",
+              received_at: now,
+              commit_due_at: [ session.started_at, now - Rational(queued, 1000) ].max,
+              timing_trusted: false,
+              grant_expires_at: grant_expires_at_for(session),
+              outcome: "unresolved",
+              outcome_reason: "tablet_gave_up",
+              outcome_at: now
+            },
+            match: { kind: action_kind, session: session }
+          )
+        end
+        {}
+      end
+    end
+
+    # "I'm going home now" after a clock-in that didn't save (spec 8.10).
+    # Recomputes the worker's notice under the punch locks, saves the report
+    # and ends the session. A repeat with the same key replays, even though
+    # the first one ended the session.
+    def report_leaving!(company_id:, device_id:, device_token:, session_token:, action_key:)
+      key = normalize_action_key!(action_key)
+      # A replay still needs the worker's own session token, so a request that
+      # carries only the device token can't read a report back.
+      unless KioskPinVerifier.digest_token(session_token)
+        raise UnauthorizedError.new("kiosk_session_unauthorized", "Sign in with your worker code and PIN first.")
+      end
+
+      if (replayed = replay_leaving_report(company_id: company_id, device_id: device_id, device_token: device_token, action_key: key))
+        return replayed
+      end
+
+      with_fenced_kiosk_punch_locks(
+        company_id: company_id,
+        device_id: device_id,
+        device_token: device_token,
+        session_token: session_token
+      ) do |locked_company, _activation, device, session, _site, employee, subject, _assignment, _recheck, now|
+        existing = TimekeepingKioskLeavingReport.find_by(company_id: locked_company.id, kiosk_device_id: device.id, action_key: key)
+        next leaving_report_result(existing, replayed: true) if existing
+
+        active_shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id).active.exists?
+        problem = KioskDelivery.last_action_problem(company_id: locked_company.id, clock_subject_id: subject.id, now: now,
+          clocked_out: !active_shift, current_session_id: session.id)
+        unless problem && problem[:state] == "not_saved" && problem[:intent].action_kind == "clock_in" && problem[:can_report_leaving]
+          raise ConflictError.new("leaving_report_not_allowed", "There's no lost clock-in to report leaving for.")
+        end
+
+        intent = problem[:intent]
+        report = TimekeepingKioskLeavingReport.create!(
+          company: locked_company,
+          kiosk_device: device,
+          kiosk_session: session,
+          clock_subject: subject,
+          employee: employee,
+          intent: intent,
+          action_key: key,
+          reported_at: now
+        )
+        session.update!(status: "ended", session_token_digest: nil, ended_at: now, ended_reason: "worker_done")
+
+        audit_kiosk_event!(
+          company: locked_company,
+          device: device,
+          action: "timekeeping_kiosk#leaving_report",
+          record_type: "TimekeepingKioskLeavingReport",
+          record_id: report.id,
+          metadata: {
+            intent_id: intent.id,
+            employee_id: employee.id,
+            clock_subject_id: subject.id,
+            kiosk_device_id: device.id,
+            kiosk_session_id: session.id,
+            lost_clock_in_at: intent.commit_due_at.iso8601,
+            reported_at: now.iso8601
           }
         )
+        leaving_report_result(report, replayed: false)
       end
+    end
+
+    # A raised 4xx rolls the punch transaction back, and a refusal written
+    # inside it would vanish with it, so the controller records it here, in
+    # a new transaction that verifies only the device (spec 8.10,
+    # "Outcomes"). A 401 is never recorded: the grant or session is gone,
+    # and the sweep marks the intent unresolved, which is true. A key reused
+    # for another action names someone else's intent, so it's left alone.
+    # When nothing can be written (module off, device revoked) nothing is.
+    def record_intent_refusal!(company_id:, device_id:, device_token:, action_key:, kind:, error:, attended:)
+      status = Rack::Utils.status_code(error.status == :unprocessable_entity ? :unprocessable_content : error.status)
+      return false unless status.between?(400, 499) && status != 401 && error.code != "clock_action_key_reused"
+      return false unless TimekeepingKioskActionIntent::ACTION_KINDS.include?(kind)
+
+      key = begin
+        normalize_action_key!(action_key)
+      rescue ValidationError
+        nil
+      end
+      token_digest = KioskPinVerifier.digest_token(device_token)
+      return false unless key && token_digest
+
+      # No context means the request never authenticated a session or grant
+      # (a pre-auth 422 carries only the device token), so it names no intent.
+      context = error.kiosk_context
+      return false unless context
+
+      reason = error.code.to_s.match?(/\A[a-z][a-z_]{1,63}\z/) ? error.code : "refused"
+      with_kiosk_company_lock(company_id) do |locked_company, activation|
+        device = lock_and_verify_device!(company: locked_company, activation: activation, device_id: device_id,
+          token_digest: token_digest, lock_mode: "FOR SHARE")
+        now = Time.current
+        refusal = { outcome: "refused", outcome_reason: reason, outcome_attended: attended, outcome_at: now }
+        intent = lock_intent(locked_company, device, key)
+        if intent
+          next false unless intent.outcome.nil? && intent.action_kind == kind
+          next false unless context[:kiosk_session_id] == intent.kiosk_session_id &&
+            context[:clock_subject_id] == intent.clock_subject_id
+
+          intent.update!(refusal)
+        else
+          session = TimekeepingKioskSession.find_by(company_id: locked_company.id, kiosk_device_id: device.id,
+            id: context[:kiosk_session_id], clock_subject_id: context[:clock_subject_id])
+          next false unless session
+
+          # A concurrent /actions/intent notice can win the insert; the row it
+          # left is checked against this kind and session, then refused if open.
+          row = insert_intent!(
+            {
+              company_id: locked_company.id,
+              kiosk_device_id: device.id,
+              kiosk_session_id: session.id,
+              clock_subject_id: session.clock_subject_id,
+              employee_id: session.employee_id,
+              action_key: key,
+              action_kind: kind,
+              created_by: "commit",
+              received_at: now,
+              commit_due_at: now,
+              timing_trusted: false,
+              grant_expires_at: grant_expires_at_for(session)
+            }.merge(refusal),
+            match: { kind: kind, session: session }
+          )
+          row.update!(refusal) if row.outcome.nil?
+        end
+        true
+      end
+    rescue ModuleSwitch::Off, Error
+      false
+    end
+
+    # Payroll › Site kiosks › Didn't save (spec 8.8): 50 a page, newest
+    # first, with an opaque cursor. Readable after the module is switched off.
+    def unsaved_actions_payload(company:, state: nil, cursor: nil)
+      raise ModuleSwitch::Off, "This module is off" unless self.class.manageable_while_paused?(company)
+
+      clean_state = state.presence || "open"
+      unless %w[open handled].include?(clean_state)
+        raise ValidationError.new("invalid_state", "Supply open or handled for state.")
+      end
+
+      after = decode_unsaved_cursor!(cursor)
+      scope = KioskDelivery.unsaved_scope(company_id: company.id, state: clean_state, now: Time.current)
+      if after
+        scope = scope.where("(timekeeping_kiosk_action_intents.outcome_at, timekeeping_kiosk_action_intents.id) < (?, ?)", *after)
+      end
+      rows = scope
+        .select("timekeeping_kiosk_action_intents.*", KioskDelivery::WORKER_TOLD_AT_SQL)
+        .includes(:employee, :kiosk_device, :leaving_report, kiosk_session: :site, review: :actor_user)
+        .order(outcome_at: :desc, id: :desc)
+        .limit(UNSAVED_PAGE_SIZE + 1)
+        .to_a
+      page = rows.first(UNSAVED_PAGE_SIZE)
+      {
+        unsaved_actions: page.map { |intent| KioskDelivery.serialize_unsaved(intent, worker_told_at: intent.worker_told_at) },
+        next_cursor: rows.size > UNSAVED_PAGE_SIZE ? encode_unsaved_cursor(page.last) : nil
+      }
+    end
+
+    # Mark handled (spec 8.8): one append-only review per intent, under the
+    # company lock and the intent's row lock; a second gets already_handled.
+    def handle_unsaved_action!(company:, intent_id:, note:, authorize:)
+      parsed_id = parse_positive_id!(intent_id, code: "invalid_unsaved_action", message: "Invalid Didn't save entry ID.")
+      clean_note = note.nil? ? nil : (note.is_a?(String) ? note.strip.presence : false)
+      if clean_note == false || (clean_note && clean_note.length > TimekeepingKioskActionIntentReview::NOTE_MAX_LENGTH)
+        raise ValidationError.new("invalid_note", "A note must be text of 500 characters or fewer.")
+      end
+
+      with_admin_locked_company(company, authorize: authorize, require_open: false) do |locked_company, _activation, actor|
+        intent = TimekeepingKioskActionIntent.where(company_id: locked_company.id).problems
+          .lock("FOR UPDATE")
+          .find_by(id: parsed_id)
+        raise NotFoundError.new("unsaved_action_not_found", "Didn't save entry not found.") unless intent
+        raise already_handled_error if TimekeepingKioskActionIntentReview.exists?(company_id: locked_company.id, intent_id: intent.id)
+
+        review = TimekeepingKioskActionIntentReview.create!(company: locked_company, intent: intent, actor_user: actor, note: clean_note)
+        AuditLog.record!(
+          user: actor,
+          organization_id: locked_company.organization_id,
+          company_id: locked_company.id,
+          action: "timekeeping_kiosk#unsaved_action_handled",
+          record_type: "TimekeepingKioskActionIntent",
+          record_id: intent.id,
+          event_category: "configuration",
+          metadata: {
+            intent_id: intent.id,
+            review_id: review.id,
+            employee_id: intent.employee_id,
+            action_kind: intent.action_kind,
+            outcome: intent.outcome,
+            note_present: clean_note.present?
+          }
+        )
+
+        told_at = TimekeepingKioskSession.where(company_id: locked_company.id, clock_subject_id: intent.clock_subject_id)
+          .where("started_at > ?", intent.outcome_at)
+          .minimum(:started_at)
+        intent.association(:review).target = review
+        { unsaved_action: KioskDelivery.serialize_unsaved(intent, worker_told_at: told_at) }
+      end
+    rescue ActiveRecord::RecordNotUnique => error
+      raise already_handled_error if error.message.include?("idx_tk_kiosk_intent_reviews_intent")
+
+      raise
     end
 
     private
@@ -1944,7 +2379,8 @@ module Timekeeping
     #     -> TimekeepingKioskWorkerCredential (FOR SHARE)
     #     -> TimekeepingKioskSession (FOR UPDATE)
     #     -> TimekeepingWorkerAssignment (FOR SHARE) & site membership
-    #     -> time recheck -> replay check -> TimekeepingShift (FOR UPDATE) -> time recheck
+    #     -> time recheck -> replay check -> TimekeepingKioskActionIntent (FOR UPDATE)
+    #     -> TimekeepingShift (FOR UPDATE) -> time recheck
     # Employee -> ClockSubject -> credential -> session is the same worker order
     # sign-in and staff credential changes use, so they serialize on the
     # clock subject instead of deadlocking. The yielded recheck re-reads the
@@ -1963,6 +2399,7 @@ module Timekeeping
       raise UnauthorizedError.new("kiosk_session_unauthorized", "Sign in with your worker code and PIN first.") unless session_digest
 
       failure_to_raise = nil
+      context = nil
       result = with_kiosk_company_lock(company_id) do |locked_company, activation|
         device = lock_and_verify_device!(
           company: locked_company,
@@ -1983,7 +2420,7 @@ module Timekeeping
         probed_session_id, probed_employee_id, probed_subject_id = probe
 
         begin
-          site = lock_and_verify_active_site!(company: locked_company, site_id: device.site_id)
+          site = TimekeepingSite.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: device.site_id)
 
           employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: probed_employee_id)
           subject = TimekeepingClockSubject
@@ -1999,9 +2436,13 @@ module Timekeeping
             .where(company_id: locked_company.id, kiosk_device_id: device.id, session_token_digest: session_digest)
             .lock("FOR UPDATE")
             .find_by(id: probed_session_id)
-          unless session&.active? && session.module_switch_id == activation.id && session.site_id == site.id
+          unless session&.active? && session.module_switch_id == activation.id && session.site_id == device.site_id
             raise UnauthorizedError.new("kiosk_session_unauthorized", "Your kiosk session is no longer active. Sign in again.")
           end
+          context = { kiosk_session_id: session.id, clock_subject_id: probed_subject_id, employee_id: probed_employee_id }
+          # After the session checks, so a dead session answers 401 before an
+          # archived site and a site_archived refusal carries its context.
+          raise ForbiddenError.new("site_archived", "This kiosk site is no longer active.") unless site&.active?
 
           unless employee && employee_eligible_for_kiosk?(employee, Time.current)
             raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
@@ -2048,6 +2489,523 @@ module Timekeeping
       raise failure_to_raise if failure_to_raise
 
       result
+    rescue Error => error
+      error.kiosk_context ||= context if context
+      raise
+    end
+
+    # Picks the lock helper for a punch (spec 8.10): the live session while
+    # its token still names one, otherwise the commit grant. After the action
+    # its intent gets its outcome in the same transaction: committed, or
+    # refused for a stored rejection. A raised refusal rolls back and is
+    # recorded by the controller instead (record_intent_refusal!).
+    def with_fenced_kiosk_delivery_locks(company_id:, device_id:, device_token:, session_token:, commit_grant:, attended:,
+                                         queued_ms:, &block)
+      delivery = Delivery.new(
+        grant: grant_delivery?(company_id, device_id, session_token, commit_grant),
+        attended: attended != false,
+        queued_ms: queued_ms
+      )
+      action = lambda do |locked_company, activation, device, session, site, employee, subject, assignment, recheck, _verified_at|
+        delivery.bind!(session)
+        result = block.call(locked_company, activation, device, session, site, employee, subject, assignment, recheck, delivery)
+        finalize_delivery!(locked_company, device, subject, delivery, result)
+        result
+      end
+
+      if delivery.grant?
+        with_fenced_kiosk_grant_locks(company_id: company_id, device_id: device_id, device_token: device_token,
+          commit_grant: commit_grant, &action)
+      else
+        with_fenced_kiosk_punch_locks(company_id: company_id, device_id: device_id, device_token: device_token,
+          session_token: session_token, &action)
+      end
+    end
+
+    # The grant is used only when no live session answers to the session
+    # token: a tablet that still holds its session keeps using it.
+    def grant_delivery?(company_id, device_id, session_token, commit_grant)
+      return false unless KioskPinVerifier.digest_token(commit_grant)
+
+      session_digest = KioskPinVerifier.digest_token(session_token)
+      return true unless session_digest
+
+      !TimekeepingKioskSession.active
+        .where(company_id: company_id, kiosk_device_id: device_id, session_token_digest: session_digest)
+        .where("expires_at > ?", Time.current)
+        .exists?
+    end
+
+    # A punch delivered on the commit grant (spec 8.10) takes the same locks
+    # in the same order as with_fenced_kiosk_punch_locks, then checks, in
+    # this order: (1) the session is found by grant digest on this device and
+    # locked; (2) the grant is unexpired and not revoked; (3) the session is
+    # active or expired, or ended for a reason that leaves the grant usable,
+    # never revoked; (4) the switch, the site, the pairing and the credential
+    # all predate the sign-in, so a PIN reset or re-pair kills the grant even
+    # without the revoke columns; (5) everything a live punch revalidates.
+    # Checks 1 to 4 answer 401 kiosk_session_expired and the tablet stops
+    # retrying. The action itself runs the replay check, then the
+    # single-action rule and the intent match (begin_delivery!).
+    def with_fenced_kiosk_grant_locks(company_id:, device_id:, device_token:, commit_grant:)
+      device_digest = KioskPinVerifier.digest_token(device_token)
+      grant_digest = KioskPinVerifier.digest_token(commit_grant)
+      raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired.") unless device_digest
+      raise commit_grant_expired_error unless grant_digest
+
+      context = nil
+      with_kiosk_company_lock(company_id) do |locked_company, activation|
+        device = lock_and_verify_device!(
+          company: locked_company,
+          activation: activation,
+          device_id: device_id,
+          token_digest: device_digest,
+          lock_mode: "FOR SHARE"
+        )
+
+        probe = TimekeepingKioskSession
+          .where(company_id: locked_company.id, kiosk_device_id: device.id, commit_grant_digest: grant_digest)
+          .pick(:id, :employee_id, :clock_subject_id)
+        raise commit_grant_expired_error unless probe
+
+        probed_session_id, probed_employee_id, probed_subject_id = probe
+        site = TimekeepingSite.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: device.site_id)
+        employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: probed_employee_id)
+        subject = TimekeepingClockSubject
+          .where(company_id: locked_company.id, employee_id: probed_employee_id)
+          .lock("FOR UPDATE")
+          .find_by(id: probed_subject_id)
+        credential = TimekeepingKioskWorkerCredential
+          .where(company_id: locked_company.id, employee_id: probed_employee_id, clock_subject_id: probed_subject_id)
+          .lock("FOR SHARE")
+          .first
+        session = TimekeepingKioskSession
+          .where(company_id: locked_company.id, kiosk_device_id: device.id, commit_grant_digest: grant_digest)
+          .lock("FOR UPDATE")
+          .find_by(id: probed_session_id)
+
+        raise commit_grant_expired_error unless session && grant_deliverable?(session, Time.current)
+
+        context = { kiosk_session_id: session.id, clock_subject_id: probed_subject_id, employee_id: probed_employee_id }
+        unless session.module_switch_id == activation.id && session.site_id == device.site_id &&
+            device.paired_at.present? && device.paired_at <= session.started_at &&
+            credential.present? && credential.configured_at <= session.started_at
+          raise commit_grant_expired_error
+        end
+
+        # Check 5 starts here: an archived site refuses with the context, not 401.
+        raise ForbiddenError.new("site_archived", "This kiosk site is no longer active.") unless site&.active?
+        unless employee && employee_eligible_for_kiosk?(employee, Time.current)
+          raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
+        end
+        unless credential.active? && !credential.locked?
+          raise ForbiddenError.new("worker_ineligible", "Your kiosk access has been disabled.")
+        end
+        raise ForbiddenError.new("worker_ineligible", "Worker clock profile is unavailable.") unless subject
+
+        assignment = lock_and_verify_site_assignment!(company: locked_company, clock_subject: subject, site_id: site.id)
+
+        recheck = lambda do |at|
+          assert_device_current!(device, at)
+          raise commit_grant_expired_error unless at < session.commit_grant_expires_at
+          unless employee_eligible_for_kiosk?(employee, at)
+            raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
+          end
+          raise ForbiddenError.new("worker_ineligible", "Your kiosk access has been disabled.") if credential.locked?(at)
+
+          at
+        end
+        verified_at = recheck.call(Time.current.floor(6))
+
+        yield locked_company, activation, device, session, site, employee, subject, assignment, recheck, verified_at
+      end
+    rescue Error => error
+      error.kiosk_context ||= context if context
+      raise
+    end
+
+    def grant_deliverable?(session, now)
+      return false unless session.commit_grant_live?(now)
+
+      %w[active expired].include?(session.status) ||
+        (session.status == "ended" && TimekeepingKioskSession::GRANT_DELIVERABLE_ENDED_REASONS.include?(session.ended_reason))
+    end
+
+    def commit_grant_expired_error
+      UnauthorizedError.new("kiosk_session_expired", "Your kiosk session expired. Sign in again.")
+    end
+
+    # After the replay check: a grant delivers one action, so another
+    # succeeded action on its session with another key is commit_grant_used;
+    # then the key's intent, if any, must name this kind, session and worker.
+    # The intent row is locked after the session, the order /failed uses.
+    def begin_delivery!(delivery, locked_company:, device:, subject:, action_key:, kind:)
+      session = delivery.session
+      if delivery.grant? &&
+          TimekeepingClockAction.where(company_id: locked_company.id, kiosk_session_id: session.id, outcome_kind: "succeeded")
+            .where.not(action_key: action_key)
+            .exists?
+        raise ConflictError.new("commit_grant_used", "This sign-in already saved its action. Sign in again to do more.")
+      end
+
+      intent = lock_intent(locked_company, device, action_key)
+      if intent
+        assert_intent_matches!(intent, kind: kind, session: session, clock_subject_id: subject.id)
+        # A settled intent (canceled, dropped, refused) was told to the worker
+        # as not saved; a commit must not write a punch onto it.
+        if intent.outcome
+          raise ConflictError.new("clock_action_key_reused", "This action key was already used for a different clock action.")
+        end
+      end
+      delivery.begin!(kind: kind, action_key: action_key, intent: intent)
+    end
+
+    # Every commit upserts its intent (created_by: commit when the notice
+    # never arrived) and writes its outcome; an outcome already written stays.
+    def finalize_delivery!(locked_company, device, subject, delivery, result)
+      return unless delivery.begun? && result.is_a?(Result) && !result.replayed
+
+      action = TimekeepingClockAction.find_by(company_id: locked_company.id, clock_subject_id: subject.id,
+        action_key: delivery.action_key)
+      return unless action
+
+      outcome = if action.outcome_kind == "succeeded"
+        { outcome: "committed", outcome_reason: nil, clock_action_id: action.id }
+      else
+        { outcome: "refused", outcome_reason: refusal_reason(action.outcome_payload["code"]) }
+      end
+      outcome.merge!(outcome_attended: delivery.attended, outcome_at: Time.current)
+
+      intent = delivery.intent
+      unless intent
+        session = delivery.session
+        arrival = delivery.arrival || Time.current
+        intent = insert_intent!(
+          {
+            company_id: locked_company.id,
+            kiosk_device_id: device.id,
+            kiosk_session_id: session.id,
+            clock_subject_id: subject.id,
+            employee_id: session.employee_id,
+            action_key: delivery.action_key,
+            action_kind: delivery.kind,
+            created_by: "commit",
+            received_at: arrival,
+            commit_due_at: delivery.recorded_at || arrival,
+            timing_trusted: false,
+            grant_expires_at: grant_expires_at_for(session)
+          }.merge(outcome),
+          match: { kind: delivery.kind, session: session }
+        )
+      end
+      intent.update!(outcome) if intent.outcome.nil?
+    end
+
+    def refusal_reason(code)
+      code.to_s.match?(/\A[a-z][a-z_]{1,63}\z/) ? code.to_s : "refused"
+    end
+
+    def lock_intent(locked_company, device, action_key)
+      TimekeepingKioskActionIntent
+        .where(company_id: locked_company.id, kiosk_device_id: device.id, action_key: action_key)
+        .lock("FOR UPDATE")
+        .first
+    end
+
+    def assert_intent_matches!(intent, kind:, session:, clock_subject_id:)
+      return if intent.action_kind == kind && intent.kiosk_session_id == session.id && intent.clock_subject_id == clock_subject_id
+
+      raise ConflictError.new("clock_action_key_reused", "This action key was already used for a different clock action.")
+    end
+
+    # Inserts in a savepoint; a concurrent insert of the same device key
+    # returns that row instead, which must match the same kind and session.
+    def insert_intent!(attributes, match:)
+      TimekeepingKioskActionIntent.transaction(requires_new: true) { TimekeepingKioskActionIntent.create!(attributes) }
+    rescue ActiveRecord::RecordNotUnique => error
+      raise unless error.message.include?("idx_tk_kiosk_intents_device_key")
+
+      existing = TimekeepingKioskActionIntent
+        .where(company_id: attributes[:company_id], kiosk_device_id: attributes[:kiosk_device_id], action_key: attributes[:action_key])
+        .lock("FOR UPDATE")
+        .first!
+      if match
+        assert_intent_matches!(existing, kind: match[:kind], session: match[:session],
+          clock_subject_id: match[:session].clock_subject_id)
+      end
+      existing
+    end
+
+    # Sessions from before the grant existed fall back to their own expiry.
+    def grant_expires_at_for(session)
+      session.commit_grant_expires_at || session.expires_at
+    end
+
+    # Intent notices (spec 8.10, "How a notice authenticates"): the session
+    # token while the session is active; after that the grant, for up to 24
+    # hours after it expires, revoked or not, since a notice can only close
+    # an intent and changes no timecard. Locks the session row before any
+    # intent, the order a punch uses.
+    def with_kiosk_notice_session(company_id:, device_id:, device_token:, session_token:, commit_grant:)
+      device_digest = KioskPinVerifier.digest_token(device_token)
+      session_digest = KioskPinVerifier.digest_token(session_token)
+      grant_digest = KioskPinVerifier.digest_token(commit_grant)
+      raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired.") unless device_digest
+      raise notice_unauthorized_error unless session_digest || grant_digest
+
+      with_kiosk_company_lock(company_id) do |locked_company, activation|
+        device = lock_and_verify_device!(
+          company: locked_company,
+          activation: activation,
+          device_id: device_id,
+          token_digest: device_digest,
+          lock_mode: "FOR SHARE"
+        )
+        now = Time.current
+        # A session past its own expiry no longer answers to its token; the
+        # grant takes over, with its 24-hour cap, if one came along.
+        token_session_expired = false
+        session = if session_digest
+          found = TimekeepingKioskSession.active
+            .where(company_id: locked_company.id, kiosk_device_id: device.id, session_token_digest: session_digest)
+            .lock("FOR UPDATE")
+            .first
+          token_session_expired = found.present? && !found.usable?(now)
+          found if found&.usable?(now)
+        end
+        if session.nil? && grant_digest
+          session = TimekeepingKioskSession
+            .where(company_id: locked_company.id, kiosk_device_id: device.id, commit_grant_digest: grant_digest)
+            .lock("FOR UPDATE")
+            .first
+          session = nil unless session && now < session.commit_grant_expires_at + KioskDelivery::NOTICE_GRANT_GRACE
+        end
+        unless session
+          raise(token_session_expired ? commit_grant_expired_error : notice_unauthorized_error)
+        end
+
+        yield locked_company, device, session, now
+      end
+    end
+
+    def notice_unauthorized_error
+      UnauthorizedError.new("kiosk_session_unauthorized", "Sign in again.")
+    end
+
+    def intent_not_found_error
+      NotFoundError.new("intent_not_found", "No countdown with this key belongs to this sign-in.")
+    end
+
+    def already_handled_error
+      ConflictError.new("already_handled", "This entry was already marked handled.")
+    end
+
+    def replay_leaving_report(company_id:, device_id:, device_token:, action_key:)
+      token_digest = KioskPinVerifier.digest_token(device_token)
+      raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired.") unless token_digest
+
+      with_kiosk_company_lock(company_id) do |locked_company, activation|
+        device = lock_and_verify_device!(company: locked_company, activation: activation, device_id: device_id,
+          token_digest: token_digest, lock_mode: "FOR SHARE")
+        report = TimekeepingKioskLeavingReport.find_by(company_id: locked_company.id, kiosk_device_id: device.id,
+          action_key: action_key)
+        report && leaving_report_result(report, replayed: true)
+      end
+    end
+
+    def leaving_report_result(report, replayed:)
+      Result.new(
+        status_code: 201,
+        payload: { "reported_at" => format_instant(report.reported_at, PayrollBusinessClock::TIME_ZONE) },
+        replayed: replayed
+      )
+    end
+
+    def commit_grant_attributes(raw_grant, device, now)
+      {
+        commit_grant_digest: KioskPinVerifier.digest_token(raw_grant),
+        commit_grant_expires_at: [ now + TimekeepingKioskSession::COMMIT_GRANT_TTL, device.expires_at ].min
+      }
+    end
+
+    # React memory only, like the session token (spec 8.3).
+    def serialize_commit_grant(raw_grant, session, timezone)
+      { "token" => raw_grant, "expires_at" => session.commit_grant_expires_at.in_time_zone(timezone).iso8601(3) }
+    end
+
+    # Revoking grants [R4-B1a]: every session of the subject (or device) whose
+    # grant is still live, ended or not, in id order under FOR UPDATE.
+    def revoke_commit_grants_for_subject!(company_id:, clock_subject_id:, reason:, now:)
+      revoke_commit_grants!(TimekeepingKioskSession.where(company_id: company_id, clock_subject_id: clock_subject_id),
+        reason: reason, now: now)
+    end
+
+    def revoke_commit_grants!(scope, reason:, now:)
+      sessions = scope.where.not(commit_grant_digest: nil)
+        .where(commit_grant_revoked_at: nil)
+        .where("commit_grant_expires_at > ?", now)
+        .order(:id)
+        .lock("FOR UPDATE")
+        .to_a
+      sessions.each { |session| session.update!(commit_grant_revoked_at: now, commit_grant_revoked_reason: reason) }
+      sessions.size
+    end
+
+    # After "No, I forgot to clock out" on a live session (spec 8.10): the
+    # session ends and a new one, with its own grant, takes its place for
+    # Clock in for a new shift. The old row ends first, so one active session
+    # per device holds. The tokens are returned once and never stored: the
+    # replay payload leaves next_session out.
+    def replace_session_for_new_shift!(locked_company, device, session, site)
+      now = Time.current
+      # The device's own expiry has passed: no session can start, and the
+      # punch still commits, without next_session.
+      return nil if now >= device.expires_at
+
+      session.update!(status: "ended", session_token_digest: nil, ended_at: now, ended_reason: "replaced_for_new_shift")
+      raw_session_token = KioskPinVerifier.generate_session_token
+      raw_commit_grant = KioskPinVerifier.generate_commit_grant
+      next_session = TimekeepingKioskSession.create!(
+        company: locked_company,
+        kiosk_device: device,
+        site: site,
+        clock_subject_id: session.clock_subject_id,
+        employee_id: session.employee_id,
+        module_switch_id: session.module_switch_id,
+        session_token_digest: KioskPinVerifier.digest_token(raw_session_token),
+        status: "active",
+        started_at: now,
+        expires_at: [ now + SESSION_TTL, device.expires_at ].min,
+        **commit_grant_attributes(raw_commit_grant, device, now)
+      )
+      audit_kiosk_event!(
+        company: locked_company,
+        device: device,
+        action: "timekeeping_kiosk#session_started",
+        record_type: "TimekeepingKioskSession",
+        record_id: next_session.id,
+        metadata: {
+          kiosk_device_id: device.id,
+          kiosk_session_id: next_session.id,
+          replaced_session_id: session.id,
+          site_id: site.id,
+          employee_id: session.employee_id,
+          clock_subject_id: session.clock_subject_id,
+          expires_at: next_session.expires_at.iso8601
+        }
+      )
+
+      timezone = PayrollBusinessClock::TIME_ZONE
+      {
+        "token" => raw_session_token,
+        "expires_at" => next_session.expires_at.in_time_zone(timezone).iso8601(3),
+        "session_max_expires_at" => session_max_expires_at(next_session, device).in_time_zone(timezone).iso8601(3),
+        "commit_grant" => serialize_commit_grant(raw_commit_grant, next_session, timezone)
+      }
+    end
+
+    def with_next_session(result, next_session)
+      return result unless next_session
+
+      Result.new(status_code: result.status_code, payload: result.payload.merge("next_session" => next_session), replayed: false)
+    end
+
+    LATE_ACTION_LABELS = {
+      "clock_in" => "clock-in",
+      "clock_out" => "clock-out",
+      "break_start" => "break start",
+      "break_end" => "break end",
+      "break_end_clock_out" => "break end and clock-out"
+    }.freeze
+
+    # Any punch recorded more than 2 minutes before it arrived (spec 8.10),
+    # in the action's transaction, under the derived child key.
+    def record_late_delivery_review!(delivery, shift:, employee:, brk:, device:, session:)
+      return nil unless delivery.late?
+
+      timezone = shift.timezone
+      late_seconds = (delivery.arrival.to_r - delivery.recorded_at.to_r).floor
+      metadata = {
+        "action_kind" => delivery.kind,
+        "received_at" => delivery.arrival.in_time_zone(timezone).iso8601(6),
+        "recorded_at" => delivery.recorded_at.in_time_zone(timezone).iso8601(6),
+        "queued_ms" => delivery.queued_ms,
+        "timing_trusted" => delivery.intent&.timing_trusted == true,
+        "intent_received_at" => delivery.intent&.received_at&.in_time_zone(timezone)&.iso8601(6)
+      }
+      metadata["break_id"] = brk.id.to_s if brk
+      timing = delivery.intent&.timing_trusted ? "the countdown notice" : "the tablet's own delay count"
+      ReviewExceptions.record!(
+        company_id: shift.company_id,
+        clock_subject_id: shift.clock_subject_id,
+        employee_id: employee.id,
+        shift_id: shift.id,
+        module_switch_id: shift.module_switch_id,
+        exception_type: "late_delivery_review",
+        authority_kind: "worker_report",
+        recorded_at: delivery.recorded_at,
+        work_date: shift.clock_in_work_date,
+        workweek_started_on: shift.workweek_started_on,
+        timezone: timezone,
+        reason: "A kiosk #{LATE_ACTION_LABELS.fetch(delivery.kind)} reached the server more than 2 minutes after the time " \
+          "it was saved at, so a manager should check the time.",
+        evidence_summary: "Saved at #{delivery.recorded_at.in_time_zone(timezone).strftime('%-l:%M:%S %p')}, received at " \
+          "#{delivery.arrival.in_time_zone(timezone).strftime('%-l:%M:%S %p')} (#{late_seconds / 60} min #{late_seconds % 60} s later). " \
+          "Time placed by #{timing}.",
+        client_action_key: derived_child_action_key(delivery.action_key, "late_delivery_review"),
+        metadata: metadata,
+        **kiosk_review_channel(device, session)
+      )
+    end
+
+    def delivery_audit_metadata(delivery, reviews = nil)
+      metadata = {
+        delivered_with: delivery.grant? ? "commit_grant" : "session",
+        attended: delivery.attended,
+        queued_ms: delivery.queued_ms
+      }
+      if delivery.arrival
+        metadata[:received_at] = delivery.arrival.iso8601(6)
+        metadata[:recorded_at] = delivery.recorded_at.iso8601(6)
+      end
+      metadata[:review_exception_ids] = reviews.map(&:id) if reviews
+      metadata
+    end
+
+    def normalize_action_kind!(raw)
+      return raw if raw.is_a?(String) && TimekeepingKioskActionIntent::ACTION_KINDS.include?(raw)
+
+      raise ValidationError.new("invalid_action_kind", "Supply a valid kind: clock_in, clock_out, break_start, break_end or break_end_clock_out.")
+    end
+
+    # 0 when omitted (the first try), otherwise 0 to 1 200 000 (spec 8.10).
+    def normalize_queued_ms!(raw)
+      return 0 if raw.nil?
+
+      normalize_ms!(raw, max: KioskDelivery::MAX_QUEUED_MS, code: "invalid_queued_ms",
+        message: "Supply queued_ms as a whole number of milliseconds from 0 to 1200000.")
+    end
+
+    def normalize_ms!(raw, max:, code:, message:)
+      return raw if raw.is_a?(Integer) && raw.between?(0, max)
+
+      raise ValidationError.new(code, message)
+    end
+
+    def encode_unsaved_cursor(intent)
+      Base64.urlsafe_encode64("#{intent.outcome_at.utc.iso8601(6)}|#{intent.id}", padding: false)
+    end
+
+    def decode_unsaved_cursor!(raw)
+      return nil if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+
+      at_text, id_text = Base64.urlsafe_decode64(raw.to_s.strip).split("|", 2)
+      at = Time.iso8601(at_text.to_s)
+      raise ArgumentError unless id_text.to_s.match?(POSITIVE_ID_PATTERN) && id_text.to_i <= 2**63 - 1
+
+      [ at, id_text.to_i ]
+    rescue ArgumentError
+      raise ValidationError.new("invalid_cursor", "Invalid cursor.")
     end
 
     # Takes the worker locks still missing in canonical order (Employee ->
@@ -2970,6 +3928,8 @@ module Timekeeping
       elsif message.include?("idx_timekeeping_breaks_one_active_per_shift") ||
           message.include?("timekeeping_breaks_no_overlapping_intervals")
         raise ConflictError.new("overlapping_break", "This break overlaps an existing break on this shift.")
+      elsif message.include?("idx_tk_kiosk_leaving_key") || message.include?("idx_tk_kiosk_leaving_intent")
+        raise ConflictError.new("leaving_report_not_allowed", "This lost clock-in already has a leaving report.")
       elsif message.include?("idx_timekeeping_clock_actions_scoped_key") ||
           message.include?("idx_timekeeping_punches_scoped_action_key") ||
           message.include?("idx_timekeeping_breaks_scoped_start_key") ||

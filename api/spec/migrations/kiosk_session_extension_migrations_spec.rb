@@ -109,6 +109,8 @@ RSpec.describe "Kiosk session extension and renewal reminder migrations" do
         expect(connection.select_value(<<~SQL)).to be(true)
           SELECT convalidated FROM pg_constraint WHERE conname = 'tk_kiosk_sessions_expiry_window_check'
         SQL
+        # M8 (p1.08 B4b) replaces the function again, adding the commit grant.
+        connection.execute(TimekeepingKioskGuards.session_lifecycle_sql(extension: true, grant: true))
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
       end
     end

@@ -285,3 +285,34 @@ it('lists every enabled client alphabetically in the Client filter, including cl
   expect((screen.getByLabelText('Client') as HTMLSelectElement).value).toBe('5');
   expect(screen.getByText('No payroll runs match these filters.')).toBeTruthy();
 });
+
+it('renders, filters, and deep-links overdue agency notice blockers', async () => {
+  const noticeRow: RunBoardRow = {
+    ...readyRow,
+    blockers: [
+      {
+        kind: 'overdue_agency_notices',
+        label: '2 overdue agency notices',
+        severity: 'danger',
+        overdue: false,
+        count: 2,
+        link: '/app/agency-notices?status=overdue&company_id=3',
+      },
+    ],
+  };
+  mocks.runBoard.mockResolvedValue(response({ data: [baseRow, noticeRow, demoRow] }));
+  render(<Harness />);
+  await waitFor(() => expect(tableRows()).toHaveLength(3));
+
+  expect(screen.getByRole('option', { name: 'Overdue agency notice' })).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Blocker'), { target: { value: 'overdue_agency_notices' } });
+  expect(tableRows()).toHaveLength(1);
+  expect(within(tableRows()[0]).getByText('Bravo Tide Rentals')).toBeTruthy();
+
+  const linkButton = within(tableRows()[0]).getByRole('button', { name: '2 overdue agency notices' });
+  fireEvent.click(linkButton);
+  expect(mocks.onOpenLink).toHaveBeenLastCalledWith(noticeRow, '/app/agency-notices?status=overdue&company_id=3');
+
+  const cardButton = within(screen.getAllByTestId('run-board-card')[0]).getByRole('button', { name: '2 overdue agency notices' });
+  expect(cardButton.className).toContain('min-h-11');
+});

@@ -547,4 +547,37 @@ describe('Payroll runs tab (C-03)', () => {
     await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox'));
     await screen.findByText('message item 1');
   });
+
+  it('merges the inbox return link cleanly when opening an overdue agency notice blocker with existing query params', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    mocks.runBoard.mockResolvedValue({
+      enabled: true,
+      data: [{
+        ...boardRow,
+        blockers: [{
+          kind: 'overdue_agency_notices',
+          label: '1 overdue agency notice',
+          severity: 'danger',
+          overdue: false,
+          count: 1,
+          link: '/app/agency-notices?status=overdue&company_id=2',
+        }],
+      }],
+      summary: { total_active_runs: 1, overdue_count: 0, awaiting_files_count: 0, changes_requested_count: 0, draft_count: 1,
+        awaiting_approval_count: 0, ready_to_commit_count: 0, waiting_on_client_count: 0, blocked_count: 1, unassigned_count: 1 },
+      meta: { as_of: '2026-12-07', enabled_company_count: 1, live_company_count: 1, demo_run_count: 0 },
+    });
+    render(<MemoryRouter initialEntries={['/app/client-inbox?view=runs&blocker=overdue_agency_notices']}><ClientInbox /><Destination /></MemoryRouter>);
+    const table = await screen.findByRole('table');
+    fireEvent.click(within(table).getByRole('button', { name: '1 overdue agency notice' }));
+    expect(mocks.switchCompany).toHaveBeenCalledWith(2);
+    const destination = screen.getByTestId('destination').textContent!;
+    expect(destination.split('?')).toHaveLength(2);
+    const [path, query] = destination.split('?');
+    expect(path).toBe('/app/agency-notices');
+    const params = new URLSearchParams(query);
+    expect(params.get('status')).toBe('overdue');
+    expect(params.get('company_id')).toBe('2');
+    expect(params.get('inbox')).toBe('/app/client-inbox?view=runs&blocker=overdue_agency_notices');
+  });
 });

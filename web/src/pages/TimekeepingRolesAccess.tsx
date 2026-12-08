@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { useAuth } from '@/contexts/AuthContext';
+import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
 import { invitationNotSent, invitationOutcomeMessage } from '@/lib/invitationOutcome';
 import { useCompany } from '@/contexts/CompanyContext';
 import { ApiError } from '@/services/api';
@@ -27,12 +28,17 @@ function errorMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError && error.data && typeof error.data === 'object') {
     const raw = (error.data as { error?: unknown }).error;
     if (typeof raw === 'string' && raw) return raw;
-    if (Array.isArray(raw) && raw.every((item) => typeof item === 'string')) return raw.join(' ');
+    // One sentence per problem, each on its own line.
+    if (Array.isArray(raw) && raw.every((item) => typeof item === 'string')) {
+      return [...new Set(raw)].map((item) => (/[.!?]$/.test(item.trim()) ? item.trim() : `${item.trim()}.`)).join('\n');
+    }
   }
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-function InviteTimeSupervisor({ companyId }: { companyId: number }): ReactElement {
+const DEMO_INVITE_NOTE = 'This person will see demo data and get emails from the demo.';
+
+function InviteTimeSupervisor({ companyId, demo }: { companyId: number; demo: boolean }): ReactElement {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [saving, setSaving] = useState(false);
@@ -41,7 +47,9 @@ function InviteTimeSupervisor({ companyId }: { companyId: number }): ReactElemen
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    if (!email.trim()) {
+    const address = cleanEmailInput(email);
+    setEmail(address);
+    if (!address) {
       setError('Enter the email address to send the invitation to.');
       return;
     }
@@ -49,8 +57,8 @@ function InviteTimeSupervisor({ companyId }: { companyId: number }): ReactElemen
     setError(null);
     setInvited(null);
     try {
-      const response = await timekeepingRolesAccessApi.inviteTimeSupervisor({ email: email.trim(), name: name.trim(), companyId });
-      setInvited({ email: email.trim(), message: invitationOutcomeMessage(response), notSent: invitationNotSent(response) });
+      const response = await timekeepingRolesAccessApi.inviteTimeSupervisor({ email: address, name: name.trim(), companyId });
+      setInvited({ email: address, message: invitationOutcomeMessage(response), notSent: invitationNotSent(response) });
       setName('');
       setEmail('');
     } catch (err) {
@@ -77,12 +85,15 @@ function InviteTimeSupervisor({ companyId }: { companyId: number }): ReactElemen
             value={email}
             autoComplete="off"
             onChange={(event) => setEmail(event.target.value)}
+            onPaste={(event) => pasteCleanEmail(event, setEmail)}
+            onBlur={() => setEmail((value) => cleanEmailInput(value))}
             disabled={saving}
             aria-invalid={error ? true : undefined}
           />
+          {demo && <p role="note" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{DEMO_INVITE_NOTE}</p>}
           <div className="space-y-2">
             <Button type="submit" loading={saving} loadingLabel="Sending…">Send invitation</Button>
-            {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
+            {error && <p role="alert" className="whitespace-pre-line text-sm text-danger-600">{error}</p>}
           </div>
         </form>
         {invited && (
@@ -109,7 +120,7 @@ function InviteTimeSupervisor({ companyId }: { companyId: number }): ReactElemen
 
 export default function TimekeepingRolesAccess(): ReactElement {
   const { hasCapability } = useAuth();
-  const { activeCompanyId } = useCompany();
+  const { activeCompanyId, companies } = useCompany();
   const [state, setState] = useState<LoadState>({ status: 'loading' });
 
   useEffect(() => {
@@ -139,7 +150,10 @@ export default function TimekeepingRolesAccess(): ReactElement {
       {state.status === 'error' && <Alert tone="error">{state.message}</Alert>}
       {state.status === 'ready' && (
         <>
-          {hasCapability('manage_organization') && <InviteTimeSupervisor companyId={state.guide.company.id} />}
+          {hasCapability('manage_organization') && (
+            <InviteTimeSupervisor companyId={state.guide.company.id}
+              demo={(companies ?? []).some((company) => company.id === state.guide.company.id && company.demo === true)} />
+          )}
           <RolesAccessGuidePanel guide={state.guide} />
         </>
       )}
