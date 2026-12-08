@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_230000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_110000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6862,6 +6862,99 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_230000) do
     t.check_constraint "subject_kind::text = 'employee'::text AND employee_id IS NOT NULL", name: "timekeeping_clock_subjects_kind_check"
   end
 
+  create_table "timekeeping_final_pay_rehearsal_events", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "final_pay_rehearsal_id", null: false
+    t.string "event_type", null: false
+    t.bigint "actor_id", null: false
+    t.jsonb "payload", default: {}, null: false
+    t.datetime "occurred_at", null: false
+    t.datetime "created_at", null: false
+    t.index ["actor_id"], name: "index_timekeeping_final_pay_rehearsal_events_on_actor_id"
+    t.index ["company_id", "final_pay_rehearsal_id", "id"], name: "idx_final_pay_rehearsal_events_rehearsal"
+    t.check_constraint "event_type::text = ANY (ARRAY['calculated'::character varying, 'delivery_recorded'::character varying, 'dispute_opened'::character varying, 'worker_notice_recorded'::character varying, 'director_notice_recorded'::character varying, 'conceded_payment_recorded'::character varying, 'resolved'::character varying]::text[])", name: "final_pay_rehearsal_events_type_check"
+    t.check_constraint "jsonb_typeof(payload) = 'object'::text", name: "final_pay_rehearsal_events_payload_check"
+  end
+
+  create_table "timekeeping_final_pay_rehearsals", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.string "separation_kind", null: false
+    t.date "separated_on", null: false
+    t.date "last_worked_on"
+    t.datetime "notice_given_at"
+    t.string "rule_key", null: false
+    t.string "ruleset_version", null: false
+    t.string "citation", null: false
+    t.date "deadline_on", null: false
+    t.datetime "deadline_at", null: false
+    t.bigint "earned_gross_cents", null: false
+    t.jsonb "calculation", default: {}, null: false
+    t.string "calculation_digest", null: false
+    t.string "status", default: "calculated", null: false
+    t.string "delivery_method"
+    t.datetime "delivered_at"
+    t.string "delivery_reference"
+    t.string "delivery_proof_reference"
+    t.bigint "delivery_recorded_by_id"
+    t.boolean "on_time"
+    t.bigint "total_claimed_cents"
+    t.bigint "conceded_amount_cents"
+    t.boolean "conceded_unconditional"
+    t.bigint "disputed_open_amount_cents"
+    t.datetime "disputed_at"
+    t.bigint "disputed_by_id"
+    t.datetime "worker_notice_recorded_at"
+    t.string "worker_notice_reference"
+    t.datetime "director_notice_recorded_at"
+    t.string "director_notice_reference"
+    t.string "conceded_delivery_method"
+    t.datetime "conceded_delivered_at"
+    t.string "conceded_delivery_reference"
+    t.string "conceded_proof_reference"
+    t.bigint "conceded_recorded_by_id"
+    t.boolean "conceded_on_time"
+    t.datetime "resolved_at"
+    t.bigint "resolved_by_id"
+    t.string "resolution_kind"
+    t.string "resolution_note"
+    t.string "resolution_reference"
+    t.bigint "created_by_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "employee_id", "id"], name: "idx_final_pay_rehearsals_worker"
+    t.index ["company_id", "status"], name: "idx_final_pay_rehearsals_status"
+    t.index ["conceded_recorded_by_id"], name: "idx_final_pay_rehearsals_conceded_recorded_by"
+    t.index ["created_by_id"], name: "idx_final_pay_rehearsals_created_by"
+    t.index ["delivery_recorded_by_id"], name: "idx_final_pay_rehearsals_delivery_recorded_by"
+    t.index ["disputed_by_id"], name: "idx_final_pay_rehearsals_disputed_by"
+    t.index ["id", "company_id"], name: "idx_final_pay_rehearsals_tenant_key", unique: true
+    t.index ["pay_period_id", "employee_id"], name: "idx_final_pay_rehearsals_run_worker", unique: true
+    t.index ["resolved_by_id"], name: "idx_final_pay_rehearsals_resolved_by"
+    t.check_constraint "(conceded_delivered_at IS NULL) = (conceded_delivery_method IS NULL) AND (conceded_delivered_at IS NULL) = (conceded_delivery_reference IS NULL) AND (conceded_delivered_at IS NULL) = (conceded_on_time IS NULL) AND (conceded_delivered_at IS NULL) = (conceded_recorded_by_id IS NULL) AND (conceded_proof_reference IS NULL OR conceded_delivered_at IS NOT NULL)", name: "final_pay_rehearsals_conceded_shape_check"
+    t.check_constraint "(delivered_at IS NULL) = (delivery_method IS NULL) AND (delivered_at IS NULL) = (delivery_reference IS NULL) AND (delivered_at IS NULL) = (on_time IS NULL) AND (delivered_at IS NULL) = (delivery_recorded_by_id IS NULL) AND (delivery_proof_reference IS NULL OR delivered_at IS NOT NULL)", name: "final_pay_rehearsals_delivery_shape_check"
+    t.check_constraint "(delivery_reference IS NULL OR char_length(btrim(delivery_reference::text)) >= 3 AND char_length(btrim(delivery_reference::text)) <= 200) AND (delivery_proof_reference IS NULL OR char_length(btrim(delivery_proof_reference::text)) >= 3 AND char_length(btrim(delivery_proof_reference::text)) <= 200) AND (conceded_delivery_reference IS NULL OR char_length(btrim(conceded_delivery_reference::text)) >= 3 AND char_length(btrim(conceded_delivery_reference::text)) <= 200) AND (conceded_proof_reference IS NULL OR char_length(btrim(conceded_proof_reference::text)) >= 3 AND char_length(btrim(conceded_proof_reference::text)) <= 200) AND (worker_notice_reference IS NULL OR char_length(btrim(worker_notice_reference::text)) >= 3 AND char_length(btrim(worker_notice_reference::text)) <= 200) AND (director_notice_reference IS NULL OR char_length(btrim(director_notice_reference::text)) >= 3 AND char_length(btrim(director_notice_reference::text)) <= 200) AND (resolution_reference IS NULL OR char_length(btrim(resolution_reference::text)) >= 3 AND char_length(btrim(resolution_reference::text)) <= 200)", name: "final_pay_rehearsals_reference_check"
+    t.check_constraint "(status::text = 'delivered'::text) = (delivered_at IS NOT NULL)", name: "final_pay_rehearsals_delivered_status_check"
+    t.check_constraint "(status::text = 'resolved'::text) = (resolved_at IS NOT NULL)", name: "final_pay_rehearsals_resolved_status_check"
+    t.check_constraint "(status::text = ANY (ARRAY['disputed_open'::character varying, 'resolved'::character varying]::text[])) = (disputed_at IS NOT NULL)", name: "final_pay_rehearsals_dispute_status_check"
+    t.check_constraint "(worker_notice_recorded_at IS NULL) = (worker_notice_reference IS NULL) AND (director_notice_recorded_at IS NULL) = (director_notice_reference IS NULL)", name: "final_pay_rehearsals_notice_shape_check"
+    t.check_constraint "calculation_digest::text ~ '^[0-9a-f]{64}$'::text AND jsonb_typeof(calculation) = 'object'::text", name: "final_pay_rehearsals_calculation_check"
+    t.check_constraint "conceded_delivered_at IS NULL OR conceded_on_time = (conceded_delivered_at <= deadline_at)", name: "final_pay_rehearsals_conceded_on_time_check"
+    t.check_constraint "conceded_delivery_method IS NULL OR (conceded_delivery_method::text = ANY (ARRAY['paper_check'::character varying, 'direct_deposit'::character varying, 'hand_delivered_check'::character varying]::text[]))", name: "final_pay_rehearsals_conceded_method_check"
+    t.check_constraint "deadline_on >= separated_on", name: "final_pay_rehearsals_deadline_check"
+    t.check_constraint "delivered_at IS NULL OR on_time = (delivered_at <= deadline_at)", name: "final_pay_rehearsals_on_time_check"
+    t.check_constraint "delivery_method IS NULL OR (delivery_method::text = ANY (ARRAY['paper_check'::character varying, 'direct_deposit'::character varying, 'hand_delivered_check'::character varying]::text[]))", name: "final_pay_rehearsals_delivery_method_check"
+    t.check_constraint "disputed_at IS NOT NULL OR total_claimed_cents IS NULL AND conceded_amount_cents IS NULL AND conceded_unconditional IS NULL AND disputed_open_amount_cents IS NULL AND disputed_by_id IS NULL AND worker_notice_recorded_at IS NULL AND director_notice_recorded_at IS NULL AND conceded_delivered_at IS NULL AND resolved_at IS NULL", name: "final_pay_rehearsals_no_dispute_check"
+    t.check_constraint "disputed_at IS NULL OR total_claimed_cents IS NOT NULL AND conceded_amount_cents IS NOT NULL AND conceded_amount_cents >= 0 AND conceded_amount_cents <= total_claimed_cents AND conceded_unconditional IS TRUE AND disputed_open_amount_cents = (total_claimed_cents - conceded_amount_cents) AND disputed_open_amount_cents > 0 AND disputed_by_id IS NOT NULL AND delivered_at IS NULL", name: "final_pay_rehearsals_dispute_amounts_check"
+    t.check_constraint "earned_gross_cents >= 0", name: "final_pay_rehearsals_earned_check"
+    t.check_constraint "last_worked_on IS NULL OR last_worked_on <= separated_on", name: "final_pay_rehearsals_last_worked_check"
+    t.check_constraint "resolved_at IS NULL OR resolved_by_id IS NOT NULL AND (resolution_kind::text = ANY (ARRAY['paid_in_full'::character varying, 'determined_not_owed'::character varying, 'director_of_labor_ruling'::character varying]::text[])) AND char_length(btrim(resolution_note::text)) >= 10 AND char_length(btrim(resolution_note::text)) <= 1000 AND resolution_reference IS NOT NULL AND worker_notice_recorded_at IS NOT NULL AND director_notice_recorded_at IS NOT NULL AND conceded_delivered_at IS NOT NULL", name: "final_pay_rehearsals_resolution_check"
+    t.check_constraint "separation_kind::text = 'resignation'::text OR notice_given_at IS NULL", name: "final_pay_rehearsals_notice_kind_check"
+    t.check_constraint "separation_kind::text = ANY (ARRAY['discharge'::character varying, 'resignation'::character varying]::text[])", name: "final_pay_rehearsals_kind_check"
+    t.check_constraint "status::text = ANY (ARRAY['calculated'::character varying, 'delivered'::character varying, 'disputed_open'::character varying, 'resolved'::character varying]::text[])", name: "final_pay_rehearsals_status_check"
+  end
+
   create_table "timekeeping_kiosk_action_intent_reviews", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "intent_id", null: false
@@ -9017,6 +9110,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_230000) do
   add_foreign_key "timekeeping_clock_actions", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_clock_subjects", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_clock_subjects", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_clock_subjects_employee", on_delete: :restrict
+  add_foreign_key "timekeeping_final_pay_rehearsal_events", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_final_pay_rehearsal_events", "timekeeping_final_pay_rehearsals", column: ["final_pay_rehearsal_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_final_pay_rehearsal_events_rehearsal", on_delete: :restrict
+  add_foreign_key "timekeeping_final_pay_rehearsal_events", "users", column: "actor_id", on_delete: :restrict
+  add_foreign_key "timekeeping_final_pay_rehearsals", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_final_pay_rehearsals", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_final_pay_rehearsals_employee", on_delete: :restrict
+  add_foreign_key "timekeeping_final_pay_rehearsals", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_final_pay_rehearsals_pay_period", on_delete: :restrict
+  add_foreign_key "timekeeping_final_pay_rehearsals", "users", column: "conceded_recorded_by_id", on_delete: :restrict
+  add_foreign_key "timekeeping_final_pay_rehearsals", "users", column: "created_by_id", on_delete: :restrict
+  add_foreign_key "timekeeping_final_pay_rehearsals", "users", column: "delivery_recorded_by_id", on_delete: :restrict
+  add_foreign_key "timekeeping_final_pay_rehearsals", "users", column: "disputed_by_id", on_delete: :restrict
+  add_foreign_key "timekeeping_final_pay_rehearsals", "users", column: "resolved_by_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_action_intents", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_action_intents", "timekeeping_clock_actions", column: ["clock_action_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_intents_clock_action", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_action_intents", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_kiosk_intents_subject", on_delete: :restrict

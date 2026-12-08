@@ -50,6 +50,7 @@ module RlsTables
     time_tracking_financial_correction_links time_tracking_imports time_tracking_late_hours_runs
     time_tracking_legacy_identity_bindings time_tracking_manual_allocations time_tracking_sources
     timecards timekeeping_breaks timekeeping_clock_actions timekeeping_clock_subjects
+    timekeeping_final_pay_rehearsal_events timekeeping_final_pay_rehearsals
     timekeeping_kiosk_action_intent_reviews timekeeping_kiosk_action_intents timekeeping_kiosk_devices
     timekeeping_kiosk_leaving_reports timekeeping_kiosk_lock_events timekeeping_kiosk_sessions timekeeping_kiosk_settings
     timekeeping_kiosk_worker_credentials timekeeping_policy_settings

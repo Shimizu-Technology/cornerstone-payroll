@@ -724,6 +724,16 @@ Rails.application.routes.draw do
             post :resolve_configuration_review_item
           end
           resource :hours_evidence, only: :show, controller: :employee_hours_evidence
+          resource :separation_preview, only: :show, controller: :employee_separation_previews
+          resources :final_pay_rehearsals, only: %i[index show create], controller: :employee_final_pay_rehearsals do
+            member do
+              post :delivery
+              post :dispute
+              post :notices
+              post :conceded_payment
+              post :resolution
+            end
+          end
           resources :withholding_letters, only: %i[index create], controller: :employee_withholding_letters do
             get :rehire_status, on: :collection
           end

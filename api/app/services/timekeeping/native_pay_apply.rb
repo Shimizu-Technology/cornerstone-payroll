@@ -19,7 +19,7 @@ module Timekeeping
   # DailyTimeRecord revision, which PayrollSourceFreshness (p2.10) then binds
   # to approval and commit.
   #
-  # Lock order: Organization (FOR KEY SHARE) -> Company (FOR UPDATE) ->
+  # Lock order: Organization (FOR SHARE) -> Company (FOR UPDATE) ->
   # module switches (FOR SHARE, sorted) -> PayPeriod (FOR UPDATE) ->
   # authorization (FOR SHARE) -> the preview's Employee, User and clock
   # subject locks -> PayrollItem (FOR UPDATE).
@@ -127,7 +127,9 @@ module Timekeeping
       fingerprint = Digest::SHA256.hexdigest(JSON.generate([ "native_time_pay_v1", @pay_period.id, expected ]))
 
       result = nil
-      ModuleSwitch.with_open_locks(@pay_period.company, LOCK_KEYS) do |locked|
+      # The preview re-reads under an Organization FOR SHARE lock, and a held
+      # lock never upgrades inside one transaction (#953): take it up front.
+      ModuleSwitch.with_open_locks(@pay_period.company, LOCK_KEYS, organization_lock: "FOR SHARE") do |locked|
         company = locked.fetch(:company)
         unless company.demo? && locked.fetch(:activations).key?(SWITCH_KEY)
           raise Error.new("module_switched_off", "Phone clock is switched off for this company.", status: :not_found)
@@ -209,6 +211,15 @@ module Timekeeping
         if !final_run && !employee.active?
           blockers << blocker(row, "employee_inactive", "#{name} is no longer active. Pay their time on a final payroll " \
             "and leave them out of this run.")
+          next
+        end
+        # Time earned on or before the separation date is paid after separation.
+        # A later work date needs an authorized rehire first (p3.11).
+        late_dates = post_separation_dates(employee, revisions_by_employee[row["employee_id"]])
+        if late_dates.any?
+          blockers << blocker(row, "post_separation_time", "#{name} has time after the separation date " \
+            "(#{late_dates.map { |date| date.strftime('%b %-d') }.join(', ')}). Deny or correct those days in Time review, " \
+            "or rehire the worker, before paying it.")
           next
         end
         problem = row_problem(row, employee, item)
@@ -320,6 +331,12 @@ module Timekeeping
       raise Error.new("outside_review_scope", "Payroll time for #{count} #{count == 1 ? 'worker is' : 'workers are'} " \
         "not in your preview. Ask an admin who reviews every time group to apply it, so nobody is left out.",
         status: :forbidden, details: { "missing_employee_count" => count })
+    end
+
+    def post_separation_dates(employee, revisions)
+      return [] unless employee.status == "terminated" && employee.termination_date
+
+      Array(revisions).map { |rev| Date.iso8601(rev["work_date"]) }.select { |date| date > employee.termination_date }.sort
     end
 
     def row_problem(row, employee, item)

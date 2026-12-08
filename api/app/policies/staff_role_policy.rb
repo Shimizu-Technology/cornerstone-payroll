@@ -194,7 +194,11 @@ class StaffRolePolicy
     "api/v1/admin/client_profitability" => :view_client_profitability,
     "api/v1/admin/activity" => :view_system_activity,
     "api/v1/admin/client_operating_profiles" => :payroll_operations,
-    "api/v1/admin/employee_contact_hygiene" => :manage_client_configuration
+    "api/v1/admin/employee_contact_hygiene" => :manage_client_configuration,
+    # Worker lifecycle and final-pay rehearsal (p3.11): administrators only,
+    # never a time supervisor, and no pay figures outside the admin workspace.
+    "api/v1/admin/employee_separation_previews" => :manage_client_administration,
+    "api/v1/admin/employee_final_pay_rehearsals" => :manage_client_administration
   }.freeze
 
   ACTION_CAPABILITIES = {
