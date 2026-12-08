@@ -41,11 +41,26 @@ RSpec.describe "Scheduled loan deductions admin API", type: :request do
 
   describe "loan create and update" do
     it "refuses a scheduled loan while the switch is off, and creates one when it is on" do
+      get "/api/v1/admin/employee_loans"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("loan_schedules_enabled" => false, "can_manage_loan_schedule_exceptions" => true)
+
       create_loan("second_payday_of_month")
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body).to include("code" => "loan_schedules_off", "error" => LoanSchedules::OFF_MESSAGE)
 
       turn_on_loan_schedules!(company, admin)
+      get "/api/v1/admin/employee_loans"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("loan_schedules_enabled" => true, "can_manage_loan_schedule_exceptions" => true)
+
+      current[:user] = user_with("manager")
+      allow(StaffRolePolicy).to receive(:client_management_allowed?).and_return(false)
+      get "/api/v1/admin/employee_loans"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("loan_schedules_enabled" => true, "can_manage_loan_schedule_exceptions" => false)
+      current[:user] = admin
+
       create_loan("second_payday_of_month")
       expect(response).to have_http_status(:created)
       expect(response.parsed_body.dig("loan", "deduction_schedule")).to eq("second_payday_of_month")
@@ -101,11 +116,23 @@ RSpec.describe "Scheduled loan deductions admin API", type: :request do
       get "/api/v1/admin/employee_loans/#{loan.id}/loan_schedule"
       expect(response).to have_http_status(:ok)
       detail = response.parsed_body.fetch("loan_schedule")
-      expect(detail).to include("deduction_schedule" => "second_payday_of_month", "carried_amount" => "100.00",
+      expect(detail).to include("deduction_schedule" => "second_payday_of_month", "carried_amount" => "100.00", "can_manage" => true,
         "carried_from" => [ { "pay_date" => "2026-10-31", "amount" => "100.00" } ])
       expect(detail.fetch("months")).to eq([ { "month" => "2026-10-01", "slot_pay_date" => "2026-10-31",
         "pay_period_id" => PayPeriod.find_by!(company: company, pay_date: Date.new(2026, 10, 31)).id,
         "scheduled" => "100.00", "paid" => "0.00", "waived" => "0.00", "open" => "100.00" } ])
+    end
+
+    it "applies manual payments to carried_amount when apply_to_carried_amount is true and leaves carry intact when false" do
+      post "/api/v1/admin/employee_loans/#{loan.id}/record_payment",
+        params: { amount: "40.00", apply_to_carried_amount: false }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("loan", "carried_amount")).to eq("100.00")
+
+      post "/api/v1/admin/employee_loans/#{loan.id}/record_payment",
+        params: { amount: "40.00", apply_to_carried_amount: true }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("loan", "carried_amount")).to eq("60.00")
     end
 
     {
