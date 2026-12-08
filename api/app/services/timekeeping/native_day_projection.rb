@@ -640,7 +640,7 @@ module Timekeeping
         "overtime_authorization_status" => decision&.overtime_authorization_status || "not_applicable",
         "decision_current" => snap[:decision_current],
         "reviewer_user_id" => decision&.actor_user_id,
-        "reviewer_name" => decision&.actor_user&.name,
+        "reviewer_name" => decision&.auto_approval? ? "System (auto-approval)" : decision&.actor_user&.name,
         "decided_at" => decision&.decided_at&.utc&.iso8601(6),
         "material_evidence_fingerprint" => snap[:material_evidence_fingerprint],
         "revision_token" => snap[:revision_token],

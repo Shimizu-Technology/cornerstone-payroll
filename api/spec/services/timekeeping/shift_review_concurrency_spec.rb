@@ -39,6 +39,7 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
         SET LOCAL session_replication_role = 'replica';
         DELETE FROM audit_logs WHERE company_id = #{company.id};
         DELETE FROM timekeeping_shift_review_decisions WHERE company_id = #{company.id};
+        DELETE FROM timekeeping_review_batches WHERE company_id = #{company.id};
         DELETE FROM timekeeping_shift_corrections WHERE company_id = #{company.id};
         DELETE FROM timekeeping_review_group_reviewers WHERE company_id = #{company.id};
         DELETE FROM timekeeping_work_choice_records WHERE company_id = #{company.id};
@@ -287,6 +288,66 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
     TenantScope.with_company(company.id) do
       expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: shift.id).count).to eq(0)
       expect(TimekeepingShift.where(company_id: company.id, id: neighbor_id)).to exist
+    end
+  end
+
+  it "serializes concurrent identical bulk_decide! requests so one saves and one returns replayed" do
+    shift = create_shift_fixture!
+    initial_token = TenantScope.with_company(company.id) do
+      Timekeeping::ShiftReview.new.shift_detail_payload(company: company, actor: reviewer_1, shift_id: shift.id)
+        .dig("shift", "source_revision", "revision_token")
+    end
+
+    ready = Queue.new
+    barrier = Queue.new
+    item = {
+      "shift_id" => shift.id.to_s,
+      "expected_correction_revision" => 0,
+      "expected_decision_number" => 0,
+      "expected_revision_token" => initial_token
+    }
+
+    threads = Array.new(2) do
+      Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          ready << true
+          raise "Timed out waiting for start barrier" if barrier.pop(timeout: 10).nil?
+
+          TenantScope.with_company(company.id) do
+            result = Timekeeping::ShiftReview.new.bulk_decide!(
+              company: company,
+              actor: reviewer_1,
+              action_key: "concurrent-bulk-approve-1",
+              review_status: "approved",
+              reason: "Concurrent bulk approval test",
+              items: [ item ]
+            )
+            [ result.status_code, result.replayed, result.payload["summary"], result.payload.dig("batch", "id") ]
+          end
+        end
+      end
+    end
+
+    begin
+      wait_for_ready!(ready: ready, threads: threads, barrier: barrier, count: 2)
+      2.times { barrier << true }
+      outcomes = threads.map { |t| bounded_thread_value(t) }
+    ensure
+      2.times { barrier << true }
+      threads.each { |t| t.join(2) }
+    end
+
+    expect(outcomes.map(&:first)).to eq([ 200, 200 ])
+    expect(outcomes.map(&:last).uniq.size).to eq(1)
+    expect(outcomes.map { |o| o[1] }.sort_by { |flag| flag ? 1 : 0 }).to eq([ false, true ])
+
+    replayed_outcome = outcomes.find { |o| o[1] }
+    expect(replayed_outcome[2]).to eq("requested" => 1, "saved" => 0, "replayed" => 1, "refused" => 0)
+
+    TenantScope.with_company(company.id) do
+      expect(TimekeepingReviewBatch.where(company_id: company.id, action_key: "concurrent-bulk-approve-1").count).to eq(1)
+      expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: shift.id).count).to eq(1)
+      expect(AuditLog.where(company_id: company.id, action: "timekeeping_review_batch#create").count).to eq(1)
     end
   end
 end

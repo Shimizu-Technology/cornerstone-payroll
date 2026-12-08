@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_08_060000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_070000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6693,8 +6693,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_060000) do
     t.integer "lock_version", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.boolean "auto_approve_ordinary_shifts", default: false, null: false
+    t.integer "auto_approve_max_minutes"
     t.index ["company_id"], name: "idx_tk_clock_rules_company", unique: true
     t.index ["updated_by_user_id"], name: "idx_tk_clock_rules_updated_by"
+    t.check_constraint "NOT auto_approve_ordinary_shifts OR auto_approve_max_minutes IS NOT NULL", name: "tk_clock_rules_auto_approve_enabled_requires_max_check"
+    t.check_constraint "auto_approve_max_minutes IS NULL OR auto_approve_max_minutes >= 1 AND auto_approve_max_minutes <= 1440", name: "tk_clock_rules_auto_approve_max_minutes_check"
     t.check_constraint "daily_alert_minutes IS NULL OR daily_alert_minutes >= 1 AND daily_alert_minutes <= 1440", name: "tk_clock_rules_daily_alert_check"
     t.check_constraint "early_clock_in_minutes IS NULL OR early_clock_in_minutes >= 0 AND early_clock_in_minutes <= 120", name: "tk_clock_rules_early_window_check"
     t.check_constraint "lock_version >= 0", name: "tk_clock_rules_lock_version_check"
@@ -7024,6 +7028,48 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_060000) do
     t.check_constraint "workweek_started_on <= work_date", name: "timekeeping_recovery_events_workweek_check"
   end
 
+  create_table "timekeeping_review_batches", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "module_switch_id", null: false
+    t.bigint "actor_user_id", null: false
+    t.string "actor_role", null: false
+    t.string "review_status", null: false
+    t.string "reason", null: false
+    t.string "action_key", null: false
+    t.string "request_fingerprint", null: false
+    t.string "status", default: "active", null: false
+    t.integer "requested_count", default: 0, null: false
+    t.integer "saved_count", default: 0, null: false
+    t.integer "refused_count", default: 0, null: false
+    t.bigint "review_group_ids", default: [], null: false, array: true
+    t.jsonb "results_snapshot", default: [], null: false
+    t.datetime "finalized_at"
+    t.datetime "undone_at"
+    t.bigint "undone_by_user_id"
+    t.string "undo_reason"
+    t.string "undo_action_key"
+    t.string "undo_request_fingerprint"
+    t.integer "reverted_count", default: 0, null: false
+    t.integer "preserved_count", default: 0, null: false
+    t.jsonb "undo_results_snapshot", default: [], null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["actor_user_id"], name: "idx_tk_review_batches_actor"
+    t.index ["company_id", "action_key"], name: "idx_tk_review_batches_company_action_key", unique: true
+    t.index ["company_id", "created_at"], name: "idx_tk_review_batches_company_created", order: { created_at: :desc }
+    t.index ["company_id", "undo_action_key"], name: "idx_tk_review_batches_company_undo_action_key", unique: true, where: "(undo_action_key IS NOT NULL)"
+    t.index ["id", "company_id"], name: "idx_tk_review_batches_tenant_key", unique: true
+    t.index ["undone_by_user_id"], name: "idx_tk_review_batches_undone_by"
+    t.check_constraint "char_length(btrim(action_key::text)) >= 1 AND char_length(btrim(action_key::text)) <= 128", name: "tk_review_batches_action_key_check"
+    t.check_constraint "char_length(btrim(actor_role::text)) >= 1 AND char_length(btrim(actor_role::text)) <= 64", name: "tk_review_batches_actor_role_check"
+    t.check_constraint "char_length(btrim(reason::text)) >= 1 AND char_length(btrim(reason::text)) <= 1000", name: "tk_review_batches_reason_check"
+    t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_review_batches_fingerprint_check"
+    t.check_constraint "requested_count >= 0 AND saved_count >= 0 AND refused_count >= 0 AND reverted_count >= 0 AND preserved_count >= 0", name: "tk_review_batches_counts_check"
+    t.check_constraint "review_status::text = ANY (ARRAY['approved'::character varying, 'needs_correction'::character varying]::text[])", name: "tk_review_batches_review_status_check"
+    t.check_constraint "status::text = 'active'::text AND undone_at IS NULL AND undone_by_user_id IS NULL AND undo_reason IS NULL AND undo_action_key IS NULL AND undo_request_fingerprint IS NULL OR status::text = 'undone'::text AND finalized_at IS NOT NULL AND undone_at IS NOT NULL AND undone_by_user_id IS NOT NULL AND char_length(btrim(undo_reason::text)) >= 1 AND char_length(btrim(undo_reason::text)) <= 1000 AND char_length(btrim(undo_action_key::text)) >= 1 AND char_length(btrim(undo_action_key::text)) <= 128 AND undo_request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_review_batches_lifecycle_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'undone'::character varying]::text[])", name: "tk_review_batches_status_check"
+  end
+
   create_table "timekeeping_review_group_reviewers", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "review_group_id", null: false
@@ -7314,7 +7360,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_060000) do
     t.bigint "shift_id", null: false
     t.bigint "module_switch_id", null: false
     t.bigint "review_group_id", null: false
-    t.bigint "actor_user_id", null: false
+    t.bigint "actor_user_id"
     t.integer "decision_number", null: false
     t.bigint "supersedes_decision_id"
     t.bigint "shift_correction_id"
@@ -7328,21 +7374,29 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_060000) do
     t.datetime "decided_at", null: false
     t.jsonb "metadata", default: {}, null: false
     t.datetime "created_at", null: false
+    t.string "decision_source", default: "manual", null: false
+    t.bigint "review_batch_id"
     t.index [ "actor_user_id" ], name: "index_timekeeping_shift_review_decisions_on_actor_user_id"
     t.index [ "company_id", "clock_subject_id", "action_key" ], name: "idx_tk_shift_review_decisions_action_key", unique: true
+    t.index [ "company_id", "review_batch_id" ], name: "idx_tk_shift_review_decisions_company_batch", where: "(review_batch_id IS NOT NULL)"
     t.index [ "company_id", "review_group_id", "decided_at" ], name: "idx_tk_shift_review_decisions_group_decided", order: { decided_at: :desc }
     t.index [ "company_id", "shift_id", "decision_number" ], name: "idx_tk_shift_review_decisions_shift_number", unique: true
     t.index [ "company_id", "shift_id", "supersedes_decision_id" ], name: "idx_tk_shift_review_decisions_supersedes_unique", unique: true, where: "(supersedes_decision_id IS NOT NULL)"
     t.index [ "employee_id" ], name: "index_timekeeping_shift_review_decisions_on_employee_id"
     t.index [ "id", "company_id", "shift_id" ], name: "idx_tk_shift_review_decisions_tenant_shift_key", unique: true
+    t.check_constraint "(decision_source::text = ANY (ARRAY['bulk_batch'::character varying, 'batch_undo'::character varying]::text[])) AND review_batch_id IS NOT NULL OR (decision_source::text = ANY (ARRAY['manual'::character varying, 'auto_approval'::character varying]::text[])) AND review_batch_id IS NULL", name: "tk_shift_review_decisions_batch_source_check"
     t.check_constraint "char_length(btrim(action_key::text)) >= 1 AND char_length(btrim(action_key::text)) <= 128", name: "tk_shift_review_decisions_action_key_check"
     t.check_constraint "char_length(btrim(reason::text)) >= 1 AND char_length(btrim(reason::text)) <= 1000", name: "tk_shift_review_decisions_reason_check"
     t.check_constraint "compensable_worked_seconds >= 0", name: "tk_shift_review_decisions_compensable_seconds_check"
     t.check_constraint "decision_number = 1 AND supersedes_decision_id IS NULL OR decision_number > 1 AND supersedes_decision_id IS NOT NULL", name: "tk_shift_review_decisions_supersedes_check"
     t.check_constraint "decision_number >= 1", name: "tk_shift_review_decisions_number_check"
+    t.check_constraint "decision_source::text <> 'auto_approval'::text OR review_status::text = 'approved'::text", name: "tk_shift_review_decisions_auto_approval_status_check"
+    t.check_constraint "decision_source::text = 'auto_approval'::text AND actor_user_id IS NULL OR decision_source::text <> 'auto_approval'::text AND actor_user_id IS NOT NULL", name: "tk_shift_review_decisions_actor_source_check"
+    t.check_constraint "decision_source::text = ANY (ARRAY['manual'::character varying, 'bulk_batch'::character varying, 'batch_undo'::character varying, 'auto_approval'::character varying]::text[])", name: "tk_shift_review_decisions_source_check"
     t.check_constraint "overtime_authorization_status::text = ANY (ARRAY['not_applicable'::character varying, 'pending'::character varying, 'approved'::character varying, 'denied_unauthorized'::character varying]::text[])", name: "tk_shift_review_decisions_ot_status_check"
     t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_shift_review_decisions_fingerprint_check"
-    t.check_constraint "review_status::text = ANY (ARRAY['approved'::character varying, 'denied'::character varying, 'needs_correction'::character varying]::text[])", name: "tk_shift_review_decisions_review_status_check"
+    t.check_constraint "review_status::text <> 'pending'::text OR decision_source::text = 'batch_undo'::text", name: "tk_shift_review_decisions_pending_source_check"
+    t.check_constraint "review_status::text = ANY (ARRAY['approved'::character varying, 'denied'::character varying, 'needs_correction'::character varying, 'pending'::character varying]::text[])", name: "tk_shift_review_decisions_review_status_check"
     t.check_constraint "target_source_revision = 0 AND shift_correction_id IS NULL OR target_source_revision > 0 AND shift_correction_id IS NOT NULL", name: "tk_shift_review_decisions_source_revision_check"
   end
 
@@ -9169,6 +9223,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_060000) do
   add_foreign_key "timekeeping_recovery_events", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_recovery_events_subject", on_delete: :restrict
   add_foreign_key "timekeeping_recovery_events", "timekeeping_shifts", column: ["shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_timekeeping_recovery_events_shift", on_delete: :restrict
   add_foreign_key "timekeeping_recovery_events", "users", column: "actor_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_review_batches", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_review_batches", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_review_batches_module_switch", on_delete: :restrict
+  add_foreign_key "timekeeping_review_batches", "users", column: "actor_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_review_batches", "users", column: "undone_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_review_group_reviewers", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_review_group_reviewers", "timekeeping_review_groups", column: ["review_group_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_review_group_reviewers_group", on_delete: :restrict
   add_foreign_key "timekeeping_review_group_reviewers", "users", column: "assigned_by_user_id", on_delete: :restrict
@@ -9216,6 +9274,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_060000) do
   add_foreign_key "timekeeping_shift_review_decisions", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_review_decisions_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_shift_review_decisions", "employees", on_delete: :restrict
   add_foreign_key "timekeeping_shift_review_decisions", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_shift_review_decisions_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_review_decisions", "timekeeping_review_batches", column: ["review_batch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_review_decisions_batch", on_delete: :restrict
   add_foreign_key "timekeeping_shift_review_decisions", "timekeeping_review_groups", column: ["review_group_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_review_decisions_review_group", on_delete: :restrict
   add_foreign_key "timekeeping_shift_review_decisions", "timekeeping_shift_corrections", column: ["shift_correction_id", "company_id", "shift_id", "target_source_revision"], primary_key: ["id", "company_id", "shift_id", "revision_number"], name: "fk_tk_shift_review_decisions_correction", on_delete: :restrict
   add_foreign_key "timekeeping_shift_review_decisions", "timekeeping_shift_review_decisions", column: ["supersedes_decision_id", "company_id", "shift_id"], primary_key: ["id", "company_id", "shift_id"], name: "fk_tk_shift_review_decisions_supersedes", on_delete: :restrict

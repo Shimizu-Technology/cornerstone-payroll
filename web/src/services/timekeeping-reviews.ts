@@ -115,6 +115,8 @@ export interface TimekeepingLongBreakCorrectionSource {
   worker_said_relieved: boolean;
 }
 
+export type DecisionSource = 'manual' | 'bulk_batch' | 'batch_undo' | 'auto_approval';
+
 export interface TimekeepingShiftReviewDecisionItem {
   id: string;
   shift_id: string;
@@ -123,9 +125,11 @@ export interface TimekeepingShiftReviewDecisionItem {
   shift_correction_id: string | null;
   target_source_revision: number;
   review_group_id: number;
-  actor_user_id: number;
+  review_batch_id?: string | null;
+  decision_source?: DecisionSource;
+  actor_user_id: number | null;
   actor_name: string | null;
-  review_status: ShiftDecisionStatus;
+  review_status: ShiftReviewStatus;
   overtime_authorization_status: OvertimeAuthorizationStatus;
   compensable_worked_seconds: number;
   reason: string;
@@ -250,6 +254,7 @@ export interface TimekeepingShiftReviewItem {
   entry_source: 'phone' | 'kiosk' | 'manual_recovery';
   self_review_blocked: boolean;
   current_review_status: ShiftReviewStatus;
+  auto_approved?: boolean;
   has_exceptions: boolean;
   /** Attendance evidence from clock-in (p2.08); absent for older shifts. */
   attendance?: AttendanceSummary | null;
@@ -368,10 +373,73 @@ export interface BulkDecisionResult {
   details?: Record<string, unknown>;
 }
 
+export interface TimekeepingReviewBatchItem {
+  id: string;
+  action_key: string;
+  review_status: 'approved' | 'needs_correction';
+  status: 'active' | 'undone';
+  reversible: boolean;
+  reason: string;
+  actor_user_id: number;
+  actor_name: string;
+  actor_role: string;
+  requested_count: number;
+  saved_count: number;
+  refused_count: number;
+  review_group_ids: number[];
+  created_at: string;
+  finalized_at: string | null;
+  undone_at: string | null;
+  undone_by_user_id: number | null;
+  undone_by_name: string | null;
+  undo_reason: string | null;
+  reverted_count: number;
+  preserved_count: number;
+}
+
+export interface UndoBatchResult {
+  shift_id: string;
+  outcome: 'reverted' | 'preserved';
+  decision_id?: string | null;
+  decision_number?: number | null;
+  review_status?: ShiftReviewStatus | null;
+  code?: string;
+  message?: string;
+  newer_decision?: {
+    id: string;
+    decision_number: number;
+    review_status: ShiftReviewStatus;
+    decision_source: DecisionSource;
+    actor_name: string;
+    decided_at: string;
+  };
+  newer_correction?: {
+    id: string;
+    revision_number: number;
+    actor_name: string;
+    recorded_at: string;
+  };
+}
+
+export interface UndoBatchResponse {
+  action: 'undo_batch';
+  batch: TimekeepingReviewBatchItem;
+  already_undone: boolean;
+  summary: {
+    total: number;
+    reverted: number;
+    preserved: number;
+    previously_reverted?: number;
+    previously_preserved?: number;
+  };
+  results: UndoBatchResult[];
+}
+
 export interface BulkDecisionResponse {
   action: 'bulk_decide';
   action_key: string;
   review_status: 'approved' | 'needs_correction';
+  batch?: TimekeepingReviewBatchItem;
   summary: { requested: number; saved: number; replayed: number; refused: number };
   results: BulkDecisionResult[];
 }
@@ -437,13 +505,21 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
         `${base}/timekeeping_reviews/shifts/${shiftId}`,
       ),
 
-    /** One reason for every selected shift; each row reports its own outcome. Staff review only. */
+    /** One reason for every selected shift; each row reports its own outcome. */
     bulkDecide: (payload: {
       action_key: string;
       review_status: 'approved' | 'needs_correction';
       reason: string;
       items: BulkDecisionItem[];
     }) => api.post<BulkDecisionResponse>(`${base}/timekeeping_reviews/bulk_decisions`, payload),
+
+    listBatches: () =>
+      api.get<{ batches: TimekeepingReviewBatchItem[] }>(`${base}/timekeeping_reviews/batches`),
+
+    undoBatch: (
+      batchId: string | number,
+      payload: { action_key: string; reason: string },
+    ) => api.post<UndoBatchResponse>(`${base}/timekeeping_reviews/batches/${batchId}/undo`, payload),
 
     createDecision: (
       shiftId: string | number,

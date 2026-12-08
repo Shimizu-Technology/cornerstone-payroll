@@ -46,14 +46,20 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
   const [scheduleRequired, setScheduleRequired] = useState(rules.schedule_required);
   const [daily, setDaily] = useState(hoursText(rules.daily_alert_minutes));
   const [weekly, setWeekly] = useState(hoursText(rules.weekly_alert_minutes));
+  const [autoApprove, setAutoApprove] = useState(rules.auto_approve_ordinary_shifts);
+  const [autoMax, setAutoMax] = useState(hoursText(rules.auto_approve_max_minutes));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+
+  const maxAutoMinutes = rules.limits.max_auto_approve_minutes ?? 1440;
+  const defaultAutoMinutes = rules.limits.default_auto_approve_minutes ?? 480;
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const earlyMinutes = parseMinutes(early);
     const dailyMinutes = parseHours(daily);
     const weeklyMinutes = parseHours(weekly);
+    const autoMaxMinutes = parseHours(autoMax);
     if (earlyMinutes === 'invalid' || (earlyMinutes !== null && earlyMinutes > rules.limits.max_early_clock_in_minutes)) {
       setError(`Enter an early clock-in window from 0 to ${rules.limits.max_early_clock_in_minutes} minutes, or leave it blank.`);
       return;
@@ -66,6 +72,14 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
       setError('Enter a weekly hours alert above 0 and up to 168 hours, or leave it blank.');
       return;
     }
+    if (autoMaxMinutes === 'invalid' || (autoMaxMinutes !== null && autoMaxMinutes > maxAutoMinutes)) {
+      setError('Enter a maximum auto-approval shift length above 0 and up to 24 hours.');
+      return;
+    }
+    if (autoApprove && autoMaxMinutes === null) {
+      setError('Enter a maximum auto-approval shift length above 0 and up to 24 hours when auto-approval is on.');
+      return;
+    }
     setSaving(true);
     setError('');
     try {
@@ -74,6 +88,8 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
         schedule_required: scheduleRequired,
         daily_alert_minutes: dailyMinutes,
         weekly_alert_minutes: weeklyMinutes,
+        auto_approve_ordinary_shifts: autoApprove,
+        auto_approve_max_minutes: autoMaxMinutes,
         expected_lock_version: rules.lock_version,
       }));
     } catch (err) {
@@ -127,6 +143,39 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
         <p className="text-neutral-600">
           Shows an alert on a worker's clock and on their shifts in review once their time passes this many hours in a day, or in the company workweek.
           It's a heads-up only: it doesn't change pay, overtime or approvals. Leave a field blank for no alert.
+        </p>
+      </section>
+
+      <section className="space-y-2" aria-labelledby="clock-rules-auto-approve">
+        <h2 id="clock-rules-auto-approve" className="text-base font-semibold text-neutral-900">Ordinary-shift auto-approval</h2>
+        <label className="flex min-h-11 items-center gap-2">
+          <input
+            type="checkbox"
+            className="size-4"
+            checked={autoApprove}
+            onChange={(event) => {
+              const checked = event.target.checked;
+              setAutoApprove(checked);
+              if (checked && autoMax.trim() === '') {
+                setAutoMax(hoursText(defaultAutoMinutes));
+              }
+            }}
+          />
+          Automatically approve ordinary shifts
+        </label>
+        <label className="block max-w-xs font-medium text-neutral-800">
+          Maximum shift length (hours)
+          <input
+            className={controlClassName('mt-1')}
+            inputMode="decimal"
+            placeholder="8"
+            value={autoMax}
+            onChange={(event) => setAutoMax(event.target.value)}
+          />
+        </label>
+        <p className="text-neutral-600">
+          Off by default. When on, completed phone and kiosk shifts within this length are approved automatically at clock-out.
+          Exceptions, overtime, hours alerts, schedule or meal issues, missing required work details, locked periods, and shifts needing a different reviewer remain in review.
         </p>
       </section>
 

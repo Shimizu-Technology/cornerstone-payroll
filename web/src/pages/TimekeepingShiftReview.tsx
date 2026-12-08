@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
-import { BulkReviewDialog, PeriodLocksPanel, ShiftHistory } from '@/components/timekeeping/ShiftReviewExtras';
+import { BulkReviewDialog, PeriodLocksPanel, ReviewBatchesPanel, ShiftHistory } from '@/components/timekeeping/ShiftReviewExtras';
 import { formatGuamInstant } from '@/lib/guam-instant';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -302,7 +302,7 @@ interface TimekeepingShiftReviewProps {
 
 export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi = timekeepingReviewsApi }: TimekeepingShiftReviewProps = {}) {
   const canAttest = audience === 'staff';
-  // Bulk review and period locks are staff actions (p2.09); supervisors review one shift at a time.
+  // Period locks and employer exception attestations stay staff-only; both staff and supervisors can bulk review and undo approval batches (p3.09).
   const isStaff = audience === 'staff';
   const [workspace, setWorkspace] = useState<TimekeepingReviewWorkspace | null>(null);
   const [selectedShift, setSelectedShift] = useState<TimekeepingShiftReviewItem | null>(null);
@@ -354,9 +354,10 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
   const [staleCorrectionDraft, setStaleCorrectionDraft] = useState<StaleCorrectionDraft | null>(null);
   const [refreshBlockedShiftId, setRefreshBlockedShiftId] = useState<string | null>(null);
 
-  // Bulk review, locked-period override (p2.09)
+  // Bulk review, reversible batches, locked-period override (p2.09, p3.09)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkStatus, setBulkStatus] = useState<'approved' | 'needs_correction' | null>(null);
+  const [batchesRefreshToken, setBatchesRefreshToken] = useState(0);
   const [canCorrectLocked, setCanCorrectLocked] = useState(false);
   const [lockAcknowledged, setLockAcknowledged] = useState(false);
 
@@ -366,8 +367,11 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
   const detailSeqRef = useRef(0);
 
   const hydrateFormsFromShift = useCallback((shift: TimekeepingShiftReviewItem) => {
+    const currentStatus = shift.current_decision?.review_status;
     setDecisionStatus(
-      shift.current_decision?.review_status ?? (shift.status === 'completed' ? 'approved' : 'needs_correction'),
+      currentStatus && currentStatus !== 'pending'
+        ? currentStatus
+        : (shift.status === 'completed' ? 'approved' : 'needs_correction'),
     );
     setOtStatus(
       shift.current_decision?.overtime_authorization_status
@@ -965,6 +969,12 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
 
           {isStaff && <PeriodLocksPanel onChanged={() => void loadWorkspace({ preserveSelection: true })} />}
 
+          <ReviewBatchesPanel
+            reviewsApi={reviewsApi}
+            refreshToken={batchesRefreshToken}
+            onUndone={() => void loadWorkspace({ preserveSelection: true })}
+          />
+
           <Card>
             <CardContent className="flex items-center gap-3 overflow-x-auto pt-4 [&>*]:shrink-0" data-scroll-row>
               <label className="flex items-center gap-2 text-sm">
@@ -1055,8 +1065,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
             <Card className="lg:col-span-5">
               <CardHeader className="space-y-2">
                 <CardTitle>Assigned review queue</CardTitle>
-                {/* Always rendered for staff so selecting a shift never moves the queue (UI-07). */}
-                {isStaff && (
+                {/* Always rendered so selecting a shift never moves the queue (UI-07). */}
                 <div className="flex items-center gap-2 overflow-x-auto text-sm [&>*]:shrink-0" data-scroll-row aria-label="Bulk review">
                   <label className="flex items-center gap-2">
                     <input
@@ -1075,7 +1084,6 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                     Send back selected
                   </Button>
                 </div>
-                )}
               </CardHeader>
               <CardContent className="space-y-2">
                 {loading ? (
@@ -1092,7 +1100,6 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                       const isSelected = selectedShift?.id === shift.id;
                       return (
                         <li key={shift.id} className="flex items-start gap-2 py-2">
-                          {isStaff && (
                           <input
                             type="checkbox"
                             className="mt-3"
@@ -1102,7 +1109,6 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                             title={shift.auto_closure && !shift.effective.corrected ? 'Correct the automatic close before approving it in bulk.' : undefined}
                             onChange={(e) => toggleSelected(shift.id, e.target.checked)}
                           />
-                          )}
                           <button
                             type="button"
                             className={`w-full rounded-md p-2 text-left transition ${
@@ -1128,6 +1134,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                                   <span>{shift.review_group.name}</span>
                                 </>
                               )}
+                              {shift.auto_approved && <Badge variant="info">Auto-approved</Badge>}
                               {shift.effective.corrected && <Badge variant="default">Corrected r{shift.source_revision.correction_revision}</Badge>}
                               {shift.has_exceptions && <Badge variant="warning">Exception</Badge>}
                               {shift.compensable_time.overtime_flagged && <Badge variant="warning">OT</Badge>}
@@ -1195,11 +1202,19 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                           Revision token: {selectedShift.source_revision.revision_token} · Group: {selectedShift.review_group?.name || 'Unassigned'} · Timezone: {selectedShift.effective.timezone}
                         </p>
                       </div>
-                      <Badge variant={REVIEW_STATUS_BADGE[selectedShift.current_review_status] ?? 'default'}>
-                        {selectedShift.current_review_status}
-                      </Badge>
+                      <div className="flex items-center gap-2">
+                        {selectedShift.auto_approved && <Badge variant="info">Auto-approved</Badge>}
+                        <Badge variant={REVIEW_STATUS_BADGE[selectedShift.current_review_status] ?? 'default'}>
+                          {selectedShift.current_review_status}
+                        </Badge>
+                      </div>
                     </CardHeader>
                     <CardContent className="space-y-4 text-sm">
+                      {selectedShift.auto_approved && selectedShift.current_decision && (
+                        <Alert tone="info">
+                          Approved automatically as an ordinary shift on {formatGuamInstant(selectedShift.current_decision.decided_at)}. {selectedShift.current_decision.reason}
+                        </Alert>
+                      )}
                       {selectedShift.self_review_blocked && (
                         <Alert tone="warning">
                           Self-review is prohibited: another authorized reviewer in this review group must decide or correct your own shift.
@@ -1774,9 +1789,13 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                           <ul className="mt-1 space-y-1.5">
                             {selectedShift.decisions.map((dec) => (
                               <li key={dec.id} className="rounded border p-2">
-                                <span className="font-medium">Decision #{dec.decision_number}</span> — {dec.review_status} · OT: {dec.overtime_authorization_status} · Compensable: {formatSecondsAsHours(dec.compensable_worked_seconds)} (rev {dec.target_source_revision})
+                                <span className="font-medium">Decision #{dec.decision_number}</span> — {dec.review_status}
+                                {dec.decision_source === 'auto_approval' && ' (auto-approved)'}
+                                {dec.decision_source === 'bulk_batch' && dec.review_batch_id && ` (batch #${dec.review_batch_id})`}
+                                {dec.decision_source === 'batch_undo' && dec.review_batch_id && ` (undo batch #${dec.review_batch_id})`}
+                                {' '}· OT: {dec.overtime_authorization_status} · Compensable: {formatSecondsAsHours(dec.compensable_worked_seconds)} (rev {dec.target_source_revision})
                                 <span className="block text-muted-foreground">
-                                  Reason: {dec.reason} · By: {dec.actor_name || `User #${dec.actor_user_id}`} at {dec.decided_at}
+                                  Reason: {dec.reason} · By: {dec.actor_name || (dec.decision_source === 'auto_approval' ? 'System (auto-approval)' : `User #${dec.actor_user_id}`)} at {dec.decided_at}
                                 </span>
                               </li>
                             ))}
@@ -1814,10 +1833,12 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
         open={bulkStatus !== null}
         status={bulkStatus ?? 'approved'}
         items={selectedItems}
+        reviewsApi={reviewsApi}
         onClose={(changed) => {
           setBulkStatus(null);
           if (changed) {
             setSelectedIds(new Set());
+            setBatchesRefreshToken((token) => token + 1);
             void loadWorkspace({ preserveSelection: true });
           }
         }}

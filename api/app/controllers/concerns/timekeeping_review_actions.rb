@@ -16,7 +16,7 @@ module TimekeepingReviewActions
 
     prepend_before_action :set_no_store_cache_headers
     before_action :require_module_enabled!
-    before_action :forbid_impersonated_writes!, except: %i[index show_shift]
+    before_action :forbid_impersonated_writes!, except: %i[index show_shift batches]
   end
 
   def index
@@ -33,6 +33,46 @@ module TimekeepingReviewActions
       actor: current_user,
       shift_id: params[:shift_id]
     )
+  end
+
+  def bulk_decisions
+    return render_view_as_forbidden if Current.view_as_grant.present?
+
+    skip_default_audit_log!
+    input = request.request_parameters
+    result = review_service.bulk_decide!(
+      company: current_company,
+      actor: current_user,
+      action_key: extract_action_key!,
+      review_status: input["review_status"],
+      reason: input["reason"],
+      items: input["items"]
+    )
+    response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+    render json: result.payload, status: result.status_code
+  end
+
+  def batches
+    render json: review_service.list_batches(
+      company: current_company,
+      actor: current_user
+    )
+  end
+
+  def undo_batch
+    return render_view_as_forbidden if Current.view_as_grant.present?
+
+    skip_default_audit_log!
+    input = request.request_parameters
+    result = review_service.undo_batch!(
+      company: current_company,
+      actor: current_user,
+      batch_id: params[:batch_id],
+      action_key: extract_action_key!,
+      reason: input["reason"]
+    )
+    response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+    render json: result.payload, status: result.status_code
   end
 
   def create_decision

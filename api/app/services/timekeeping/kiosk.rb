@@ -1775,6 +1775,18 @@ module Timekeeping
         shift.work_choice_record
       end
 
+      if action_type == "clock_out"
+        shift.association(:punches).reset
+        Timekeeping::AutoApproval.evaluate_and_approve!(
+          company: company,
+          activation: activation,
+          subject: subject,
+          shift: shift,
+          occurred_at: occurred_at,
+          capture_channel: "kiosk"
+        )
+      end
+
       punches = existing_punches ? existing_punches + [ punch ] : shift.punches.order(:occurred_at, :id).to_a
       payload = {
         "action" => action_type,
