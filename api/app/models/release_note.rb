@@ -158,8 +158,6 @@ class ReleaseNote < ApplicationRecord
     )
   end
 
-  private
-
   def normalize_fields
     self.title = title.strip if title.is_a?(String)
     self.what_changed = what_changed.strip if what_changed.is_a?(String)
@@ -172,6 +170,8 @@ class ReleaseNote < ApplicationRecord
       public_send(:"#{attr}=", trimmed.presence)
     end
   end
+
+  private
 
   def default_published_at
     self.published_at ||= Time.current if published?

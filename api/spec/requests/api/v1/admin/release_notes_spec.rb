@@ -107,9 +107,11 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
       }
       expect(response).to have_http_status(:created)
       note_id = response.parsed_body.dig("release_note", "id")
+      version = response.parsed_body.dig("release_note", "lock_version")
       expect(response.parsed_body.dig("release_note", "status")).to eq("draft")
 
       patch "/api/v1/admin/release_notes/#{note_id}", params: {
+        lock_version: version,
         release_note: {
           title: "Run board filter shortcut",
           what_changed: "Press slash to jump straight to the filter box.",
@@ -124,17 +126,19 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
       }
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("release_note", "title")).to eq("Run board filter shortcut")
+      version = response.parsed_body.dig("release_note", "lock_version")
 
-      post "/api/v1/admin/release_notes/#{note_id}/publish"
+      post "/api/v1/admin/release_notes/#{note_id}/publish", params: { lock_version: version }
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("release_note", "status")).to eq("published")
       expect(response.parsed_body.dig("release_note", "published_at")).to be_present
+      version = response.parsed_body.dig("release_note", "lock_version")
 
       # Cannot delete a published note directly
-      delete "/api/v1/admin/release_notes/#{note_id}"
+      delete "/api/v1/admin/release_notes/#{note_id}", params: { lock_version: version }
       expect(response).to have_http_status(:unprocessable_content)
 
-      post "/api/v1/admin/release_notes/#{note_id}/unpublish"
+      post "/api/v1/admin/release_notes/#{note_id}/unpublish", params: { lock_version: version }
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("release_note", "status")).to eq("draft")
       expect(response.parsed_body.dig("release_note", "published_at")).to be_nil
@@ -173,12 +177,12 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
       expect(response).to have_http_status(:forbidden)
 
       # Neither org_admin nor super_admin can publish an unapproved client note
-      post "/api/v1/admin/release_notes/#{note_id}/publish"
+      post "/api/v1/admin/release_notes/#{note_id}/publish", params: { lock_version: initial_version }
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body["error"]).to include("approved")
 
       act_as(super_admin)
-      post "/api/v1/admin/release_notes/#{note_id}/publish"
+      post "/api/v1/admin/release_notes/#{note_id}/publish", params: { lock_version: initial_version }
       expect(response).to have_http_status(:unprocessable_content)
 
       # Approving without lock_version is rejected
@@ -190,11 +194,13 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("release_note", "status")).to eq("approved")
       expect(response.parsed_body.dig("release_note", "approved_by_name")).to eq(super_admin.name)
-      expect(response.parsed_body.dig("release_note", "lock_version")).to eq(initial_version + 1)
+      approved_version = response.parsed_body.dig("release_note", "lock_version")
+      expect(approved_version).to eq(initial_version + 1)
 
       # Editing an approved draft resets approval back to draft so wording can't be swapped post-approval
       act_as(org_admin)
       patch "/api/v1/admin/release_notes/#{note_id}", params: {
+        lock_version: approved_version,
         release_note: {
           title: "Updated client portal upload layout"
         }
@@ -208,25 +214,29 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
       act_as(super_admin)
       post "/api/v1/admin/release_notes/#{note_id}/approve", params: { lock_version: edited_version }
       expect(response).to have_http_status(:ok)
+      reapproved_version = response.parsed_body.dig("release_note", "lock_version")
 
       act_as(org_admin)
-      post "/api/v1/admin/release_notes/#{note_id}/publish"
+      post "/api/v1/admin/release_notes/#{note_id}/publish", params: { lock_version: reapproved_version }
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("release_note", "status")).to eq("published")
+      published_version = response.parsed_body.dig("release_note", "lock_version")
 
       # Org admin cannot edit a published client note without unpublishing first
       patch "/api/v1/admin/release_notes/#{note_id}", params: {
+        lock_version: published_version,
         release_note: { title: "Sneaky edit" }
       }
       expect(response).to have_http_status(:forbidden)
 
       # Unpublishing clears approval so it cannot be re-published without re-approval
-      post "/api/v1/admin/release_notes/#{note_id}/unpublish"
+      post "/api/v1/admin/release_notes/#{note_id}/unpublish", params: { lock_version: published_version }
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("release_note", "status")).to eq("draft")
       expect(response.parsed_body.dig("release_note", "approved_at")).to be_nil
+      unpublished_version = response.parsed_body.dig("release_note", "lock_version")
 
-      post "/api/v1/admin/release_notes/#{note_id}/publish"
+      post "/api/v1/admin/release_notes/#{note_id}/publish", params: { lock_version: unpublished_version }
       expect(response).to have_http_status(:unprocessable_content)
     end
 
@@ -245,6 +255,7 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
       # Another admin edits the draft before super_admin clicks Approve
       act_as(org_admin)
       patch "/api/v1/admin/release_notes/#{note.id}", params: {
+        lock_version: loaded_version,
         release_note: { title: "Changed after review" }
       }
       expect(response).to have_http_status(:ok)
@@ -262,6 +273,7 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
       # Even a screenshot upload on the draft bumps lock_version so the prior version also returns 409
       act_as(org_admin)
       post "/api/v1/admin/release_notes/#{note.id}/screenshots", params: {
+        lock_version: after_edit_version,
         file: uploaded_png,
         caption: "Newly added draft screenshot"
       }
@@ -297,6 +309,7 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
 
       act_as(org_admin)
       patch "/api/v1/admin/release_notes/#{note.id}", params: {
+        lock_version: note.lock_version,
         release_note: { title: "Edited right after approval" }
       }
       expect(response).to have_http_status(:ok)
@@ -315,7 +328,7 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
       note = create(:release_note, :published, organization: organization, audience: "firm_staff", published_at: original_published_at)
 
       act_as(org_admin)
-      post "/api/v1/admin/release_notes/#{note.id}/publish"
+      post "/api/v1/admin/release_notes/#{note.id}/publish", params: { lock_version: note.lock_version }
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["code"]).to eq("already_published")
       expect(note.reload.published_at).to eq(original_published_at)
@@ -329,6 +342,7 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
       act_as(super_admin)
 
       patch "/api/v1/admin/release_notes/#{staff_published.id}", params: {
+        lock_version: staff_published.lock_version,
         release_note: { audience: "client_portal" }
       }
       expect(response).to have_http_status(:unprocessable_content)
@@ -336,6 +350,7 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
       expect(staff_published.reload.audience).to eq("firm_staff")
 
       patch "/api/v1/admin/release_notes/#{client_published.id}", params: {
+        lock_version: client_published.lock_version,
         release_note: { audience: "firm_staff" }
       }
       expect(response).to have_http_status(:unprocessable_content)
@@ -361,6 +376,7 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
 
       # Missing caption is rejected
       post "/api/v1/admin/release_notes/#{note.id}/screenshots", params: {
+        lock_version: note.lock_version,
         file: uploaded_png,
         caption: ""
       }
@@ -368,6 +384,7 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
 
       # Valid upload succeeds
       post "/api/v1/admin/release_notes/#{note.id}/screenshots", params: {
+        lock_version: note.lock_version,
         file: uploaded_png,
         caption: "Demo company pay period summary"
       }
@@ -391,7 +408,9 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
       expect(response.body.b).to eq(png_bytes)
 
       # Delete removes screenshot and records audit
-      delete "/api/v1/admin/release_notes/#{note.id}/screenshots/#{screenshot_id}"
+      delete "/api/v1/admin/release_notes/#{note.id}/screenshots/#{screenshot_id}", params: {
+        lock_version: note.reload.lock_version
+      }
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("release_note", "screenshots")).to eq([])
       expect(AuditLog.where(record_type: "ReleaseNote", record_id: note.id, action: %w[
@@ -405,6 +424,7 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
 
       act_as(org_admin)
       post "/api/v1/admin/release_notes/#{note.id}/screenshots", params: {
+        lock_version: note.lock_version,
         file: uploaded_png,
         caption: "Client portal summary card"
       }
@@ -423,7 +443,9 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
 
       # Org admin deletes the screenshot, which must also revoke approval
       act_as(org_admin)
-      delete "/api/v1/admin/release_notes/#{note.id}/screenshots/#{screenshot_id}"
+      delete "/api/v1/admin/release_notes/#{note.id}/screenshots/#{screenshot_id}", params: {
+        lock_version: note.lock_version
+      }
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("release_note", "status")).to eq("draft")
       expect(response.parsed_body.dig("release_note", "approved_at")).to be_nil
@@ -437,6 +459,7 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
 
       act_as(org_admin)
       post "/api/v1/admin/release_notes/#{note.id}/screenshots", params: {
+        lock_version: note.lock_version,
         file: uploaded_png,
         caption: "Should roll back on revoke failure"
       }
@@ -754,8 +777,9 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
       # Unpublish with current lock_version, then unpublishing again returns 409 not_published with fresh note
       post "/api/v1/admin/release_notes/#{note.id}/unpublish", params: { lock_version: pub_version }
       expect(response).to have_http_status(:ok)
+      unpub_version = response.parsed_body.dig("release_note", "lock_version")
 
-      post "/api/v1/admin/release_notes/#{note.id}/unpublish"
+      post "/api/v1/admin/release_notes/#{note.id}/unpublish", params: { lock_version: unpub_version }
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["code"]).to eq("not_published")
       expect(response.parsed_body.dig("release_note", "status")).to eq("draft")
@@ -763,6 +787,162 @@ RSpec.describe "Api::V1::Admin::ReleaseNotes", type: :request do
       # Invalid lock_version format returns 422
       patch "/api/v1/admin/release_notes/#{note.id}", params: { lock_version: "abc", release_note: { title: "Bad" } }
       expect(response).to have_http_status(:unprocessable_content)
+    end
+
+    it "requires lock_version (422 if missing) on update, destroy, publish, unpublish, and both screenshot actions" do
+      note = create(:release_note, organization: organization, audience: "firm_staff", status: "draft")
+      shot = ReleaseNotes::ScreenshotStorageService.new.attach!(
+        note: note,
+        file: uploaded_png,
+        caption: "Existing shot",
+        uploaded_by: org_admin
+      )
+      act_as(org_admin)
+
+      patch "/api/v1/admin/release_notes/#{note.id}", params: { release_note: { title: "Missing lock" } }
+      expect(response).to have_http_status(:unprocessable_content)
+
+      delete "/api/v1/admin/release_notes/#{note.id}"
+      expect(response).to have_http_status(:unprocessable_content)
+
+      post "/api/v1/admin/release_notes/#{note.id}/publish"
+      expect(response).to have_http_status(:unprocessable_content)
+
+      post "/api/v1/admin/release_notes/#{note.id}/unpublish"
+      expect(response).to have_http_status(:unprocessable_content)
+
+      post "/api/v1/admin/release_notes/#{note.id}/screenshots", params: {
+        file: uploaded_png,
+        caption: "Missing lock upload"
+      }
+      expect(response).to have_http_status(:unprocessable_content)
+
+      delete "/api/v1/admin/release_notes/#{note.id}/screenshots/#{shot.id}"
+      expect(response).to have_http_status(:unprocessable_content)
+    end
+
+    it "returns 404 after taking the lock if the note was archived concurrently" do
+      note = create(:release_note, organization: organization, audience: "client_portal", status: "draft")
+      shot = ReleaseNotes::ScreenshotStorageService.new.attach!(
+        note: note,
+        file: uploaded_png,
+        caption: "Shot before archive",
+        uploaded_by: org_admin
+      )
+      stale_loaded_note = ReleaseNote.find(note.id)
+      version_before_archive = stale_loaded_note.lock_version
+
+      # Archive the note in DB while simulating a controller that loaded it prior to archiving
+      note.archive!(by: org_admin)
+      allow_any_instance_of(Api::V1::Admin::ReleaseNotesController).to receive(:set_release_note) do |controller|
+        controller.instance_variable_set(:@release_note, stale_loaded_note)
+      end
+
+      act_as(super_admin)
+
+      patch "/api/v1/admin/release_notes/#{note.id}", params: {
+        lock_version: version_before_archive,
+        release_note: { title: "After archive" }
+      }
+      expect(response).to have_http_status(:not_found)
+
+      delete "/api/v1/admin/release_notes/#{note.id}", params: { lock_version: version_before_archive }
+      expect(response).to have_http_status(:not_found)
+
+      post "/api/v1/admin/release_notes/#{note.id}/approve", params: { lock_version: version_before_archive }
+      expect(response).to have_http_status(:not_found)
+
+      post "/api/v1/admin/release_notes/#{note.id}/publish", params: { lock_version: version_before_archive }
+      expect(response).to have_http_status(:not_found)
+
+      post "/api/v1/admin/release_notes/#{note.id}/unpublish", params: { lock_version: version_before_archive }
+      expect(response).to have_http_status(:not_found)
+
+      uploaded_keys = []
+      allow_any_instance_of(R2StorageService).to receive(:upload_immutable_private).and_wrap_original do |orig, key, *args, **kwargs|
+        uploaded_keys << key
+        orig.call(key, *args, **kwargs)
+      end
+      post "/api/v1/admin/release_notes/#{note.id}/screenshots", params: {
+        lock_version: version_before_archive,
+        file: uploaded_png,
+        caption: "Upload after archive"
+      }
+      expect(response).to have_http_status(:not_found)
+      expect(uploaded_keys.size).to eq(1)
+      expect(R2StorageService.new.exists?(uploaded_keys.first)).to be(false)
+
+      delete "/api/v1/admin/release_notes/#{note.id}/screenshots/#{shot.id}", params: { lock_version: version_before_archive }
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "keeps approval intact on a no-op save by another admin and avoids special super-admin approver stamping on published edits" do
+      other_super_admin = create(:user, organization: organization, company: company_a, role: "super_admin")
+      original_approved_at = 1.hour.ago.change(usec: 0)
+      note = create(
+        :release_note,
+        :approved,
+        organization: organization,
+        audience: "client_portal",
+        approver: super_admin,
+        approved_at: original_approved_at,
+        updated_by: super_admin,
+        title: "Approved client copy"
+      )
+
+      # No-op save by a different admin (org_admin) must NOT reset approval
+      act_as(org_admin)
+      patch "/api/v1/admin/release_notes/#{note.id}", params: {
+        lock_version: note.lock_version,
+        release_note: {
+          title: "  Approved client copy  ",
+          what_changed: note.what_changed,
+          why: note.why,
+          where_label: note.where_label,
+          where_path: note.where_path,
+          audience: note.audience,
+          category: note.category,
+          released_on: note.released_on.iso8601,
+          major: note.major
+        }
+      }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("release_note", "status")).to eq("approved")
+      expect(note.reload).to be_approved
+      expect(note.approved_by_id).to eq(super_admin.id)
+      expect(note.approved_at.change(usec: 0)).to eq(original_approved_at)
+
+      # Publish, then another super_admin edits text -> approval metadata stays consistent (no approver re-stamping)
+      post "/api/v1/admin/release_notes/#{note.id}/publish", params: { lock_version: note.lock_version }
+      expect(response).to have_http_status(:ok)
+
+      act_as(other_super_admin)
+      patch "/api/v1/admin/release_notes/#{note.id}", params: {
+        lock_version: note.reload.lock_version,
+        release_note: { title: "Minor typo fix on published client note" }
+      }
+      expect(response).to have_http_status(:ok)
+      expect(note.reload).to be_published
+      expect(note.title).to eq("Minor typo fix on published client note")
+      expect(note.approved_by_id).to eq(super_admin.id)
+      expect(note.approved_at.change(usec: 0)).to eq(original_approved_at)
+      expect(note.updated_by_id).to eq(other_super_admin.id)
+    end
+
+    it "returns 503 when libvips is unavailable instead of a NameError 500" do
+      note = create(:release_note, organization: organization, audience: "firm_staff", status: "draft")
+      allow_any_instance_of(ReleaseNotes::ScreenshotStorageService)
+        .to receive(:load_vips!)
+        .and_raise(ReleaseNotes::ScreenshotStorageService::ImageProcessorUnavailable, "Screenshot image processing is temporarily unavailable")
+
+      act_as(org_admin)
+      post "/api/v1/admin/release_notes/#{note.id}/screenshots", params: {
+        lock_version: note.lock_version,
+        file: uploaded_png,
+        caption: "No libvips test"
+      }
+      expect(response).to have_http_status(:service_unavailable)
+      expect(response.parsed_body).to eq("error" => "Screenshot image processing is temporarily unavailable")
     end
 
     it "allows a super admin from organization A to manage release notes in organization B via X-Organization-Id" do

@@ -89,17 +89,19 @@ module Api
         # PATCH /api/v1/admin/release_notes/:id
         def update
           skip_default_audit_log!
-          expected_lock_version = parse_expected_lock_version
-          if expected_lock_version == :invalid
-            return render json: { error: "lock_version must be a non-negative integer" },
-              status: :unprocessable_content
-          end
+          expected_lock_version = require_expected_lock_version
+          return unless expected_lock_version
 
           attrs = release_note_params.to_h
           error_response = nil
 
           @release_note.with_lock do
-            if expected_lock_version && @release_note.lock_version != expected_lock_version
+            if @release_note.archived?
+              error_response = not_found_response
+              next
+            end
+
+            if @release_note.lock_version != expected_lock_version
               error_response = stale_lock_response
               next
             end
@@ -125,18 +127,18 @@ module Api
               next
             end
 
-            @release_note.assign_attributes(attrs.merge(updated_by: current_user))
+            @release_note.assign_attributes(attrs)
+            @release_note.normalize_fields
+            content_changed = (@release_note.changed - %w[updated_by_id]).any?
+            @release_note.updated_by = current_user if content_changed
             approval_reset = false
 
             if @release_note.client_portal?
-              if @release_note.approved? && @release_note.changed?
+              if @release_note.approved? && content_changed
                 @release_note.status = "draft"
                 @release_note.approved_by = nil
                 @release_note.approved_at = nil
                 approval_reset = true
-              elsif @release_note.published? && @release_note.changed? && can_approve_notes?
-                @release_note.approved_by = current_user
-                @release_note.approved_at = Time.current
               end
             elsif @release_note.approved?
               # Moving an approved client note to firm_staff returns it to draft.
@@ -177,17 +179,19 @@ module Api
         # DELETE /api/v1/admin/release_notes/:id
         def destroy
           skip_default_audit_log!
-          expected_lock_version = parse_expected_lock_version
-          if expected_lock_version == :invalid
-            return render json: { error: "lock_version must be a non-negative integer" },
-              status: :unprocessable_content
-          end
+          expected_lock_version = require_expected_lock_version
+          return unless expected_lock_version
 
           cleanups = []
           error_response = nil
 
           @release_note.with_lock do
-            if expected_lock_version && @release_note.lock_version != expected_lock_version
+            if @release_note.archived?
+              error_response = not_found_response
+              next
+            end
+
+            if @release_note.lock_version != expected_lock_version
               error_response = stale_lock_response
               next
             end
@@ -228,15 +232,19 @@ module Api
         # POST /api/v1/admin/release_notes/:id/approve
         def approve
           skip_default_audit_log!
-          expected_lock_version = parse_expected_lock_version
-          if expected_lock_version.nil? || expected_lock_version == :invalid
-            return render json: { error: "lock_version is required to approve a release note" },
-              status: :unprocessable_content
-          end
+          expected_lock_version = require_expected_lock_version(
+            missing_message: "lock_version is required to approve a release note"
+          )
+          return unless expected_lock_version
 
           error_response = nil
 
           @release_note.with_lock do
+            if @release_note.archived?
+              error_response = not_found_response
+              next
+            end
+
             unless @release_note.client_portal?
               error_response = {
                 json: { error: "Only client-facing release notes require approval" },
@@ -246,14 +254,7 @@ module Api
             end
 
             if @release_note.lock_version != expected_lock_version
-              error_response = {
-                json: {
-                  error: STALE_NOTE_MESSAGE,
-                  code: "stale_release_note",
-                  release_note: ReleaseNotes::Presenter.admin_json(@release_note)
-                },
-                status: :conflict
-              }
+              error_response = stale_lock_response
               next
             end
 
@@ -278,16 +279,18 @@ module Api
         # POST /api/v1/admin/release_notes/:id/publish
         def publish
           skip_default_audit_log!
-          expected_lock_version = parse_expected_lock_version
-          if expected_lock_version == :invalid
-            return render json: { error: "lock_version must be a non-negative integer" },
-              status: :unprocessable_content
-          end
+          expected_lock_version = require_expected_lock_version
+          return unless expected_lock_version
 
           error_response = nil
 
           @release_note.with_lock do
-            if expected_lock_version && @release_note.lock_version != expected_lock_version
+            if @release_note.archived?
+              error_response = not_found_response
+              next
+            end
+
+            if @release_note.lock_version != expected_lock_version
               error_response = stale_lock_response
               next
             end
@@ -325,16 +328,18 @@ module Api
         # POST /api/v1/admin/release_notes/:id/unpublish
         def unpublish
           skip_default_audit_log!
-          expected_lock_version = parse_expected_lock_version
-          if expected_lock_version == :invalid
-            return render json: { error: "lock_version must be a non-negative integer" },
-              status: :unprocessable_content
-          end
+          expected_lock_version = require_expected_lock_version
+          return unless expected_lock_version
 
           error_response = nil
 
           @release_note.with_lock do
-            if expected_lock_version && @release_note.lock_version != expected_lock_version
+            if @release_note.archived?
+              error_response = not_found_response
+              next
+            end
+
+            if @release_note.lock_version != expected_lock_version
               error_response = stale_lock_response
               next
             end
@@ -403,11 +408,8 @@ module Api
         # POST /api/v1/admin/release_notes/:id/screenshots
         def create_screenshot
           skip_default_audit_log!
-          expected_lock_version = parse_expected_lock_version
-          if expected_lock_version == :invalid
-            return render json: { error: "lock_version must be a non-negative integer" },
-              status: :unprocessable_content
-          end
+          expected_lock_version = require_expected_lock_version
+          return unless expected_lock_version
 
           if @release_note.client_portal? && @release_note.published? && !can_approve_notes?
             return render json: {
@@ -429,7 +431,12 @@ module Api
 
           begin
             @release_note.with_lock do
-              if expected_lock_version && @release_note.lock_version != expected_lock_version
+              if @release_note.archived?
+                error_response = not_found_response
+                next
+              end
+
+              if @release_note.lock_version != expected_lock_version
                 error_response = stale_lock_response
                 next
               end
@@ -481,6 +488,8 @@ module Api
           }, status: :created
         rescue ReleaseNotes::ScreenshotStorageService::InvalidImage => e
           render json: { error: e.message }, status: :unprocessable_content
+        rescue ReleaseNotes::ScreenshotStorageService::ImageProcessorUnavailable => e
+          render json: { error: e.message }, status: :service_unavailable
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages.to_sentence, details: e.record.errors.messages },
             status: :unprocessable_content
@@ -512,17 +521,19 @@ module Api
         # DELETE /api/v1/admin/release_notes/:id/screenshots/:screenshot_id
         def destroy_screenshot
           skip_default_audit_log!
-          expected_lock_version = parse_expected_lock_version
-          if expected_lock_version == :invalid
-            return render json: { error: "lock_version must be a non-negative integer" },
-              status: :unprocessable_content
-          end
+          expected_lock_version = require_expected_lock_version
+          return unless expected_lock_version
 
           cleanup = nil
           error_response = nil
 
           @release_note.with_lock do
-            if expected_lock_version && @release_note.lock_version != expected_lock_version
+            if @release_note.archived?
+              error_response = not_found_response
+              next
+            end
+
+            if @release_note.lock_version != expected_lock_version
               error_response = stale_lock_response
               next
             end
@@ -627,6 +638,13 @@ module Api
           render json: { error: "Release note not found" }, status: :not_found
         end
 
+        def not_found_response
+          {
+            json: { error: "Release note not found" },
+            status: :not_found
+          }
+        end
+
         def stale_lock_response
           {
             json: {
@@ -636,6 +654,20 @@ module Api
             },
             status: :conflict
           }
+        end
+
+        def require_expected_lock_version(missing_message: "lock_version is required")
+          expected = parse_expected_lock_version
+          if expected.nil?
+            render json: { error: missing_message }, status: :unprocessable_content
+            return nil
+          end
+          if expected == :invalid
+            render json: { error: "lock_version must be a non-negative integer" }, status: :unprocessable_content
+            return nil
+          end
+
+          expected
         end
 
         def can_approve_notes?

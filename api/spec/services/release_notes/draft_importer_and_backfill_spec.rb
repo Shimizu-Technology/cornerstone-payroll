@@ -414,5 +414,23 @@ RSpec.describe "ReleaseNotes services (DraftImporter, EarlierChangesBackfill, Sc
     ensure
       ENV["R2_PUBLIC_URL"] = saved
     end
+
+    it "validates image decode via streaming avg without copy_memory and raises ImageProcessorUnavailable when libvips is missing" do
+      # Confirm streaming decode without copy_memory
+      require "vips"
+      expect_any_instance_of(Vips::Image).not_to receive(:copy_memory)
+      upload = uploaded_io(png_bytes, filename: "stream.png", content_type: "image/png")
+      validated = service.validate_file!(upload)
+      expect(validated[:width]).to eq(1)
+      expect(validated[:height]).to eq(1)
+
+      # Simulate missing libvips with Vips undefined -> must raise ImageProcessorUnavailable, not NameError
+      hide_const("Vips")
+      allow(service).to receive(:require).with("vips").and_raise(LoadError, "Could not open library 'vips.42'")
+
+      expect do
+        service.validate_file!(uploaded_io(png_bytes, filename: "missing-vips.png", content_type: "image/png"))
+      end.to raise_error(described_class::ImageProcessorUnavailable, /temporarily unavailable/)
+    end
   end
 end

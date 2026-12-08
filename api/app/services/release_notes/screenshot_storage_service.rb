@@ -10,6 +10,7 @@ module ReleaseNotes
   # only through authenticated endpoints that verify note visibility.
   class ScreenshotStorageService
     class InvalidImage < StandardError; end
+    class ImageProcessorUnavailable < StandardError; end
 
     MAX_BYTES = ReleaseNoteScreenshot::MAX_BYTES
     MAX_EDGE = 4_096
@@ -174,8 +175,15 @@ module ReleaseNotes
 
     private
 
-    def decode_image!(bytes, content_type)
+    def load_vips!
       require "vips"
+    rescue LoadError, StandardError => e
+      Rails.logger.error("[ReleaseNotes::ScreenshotStorage] libvips unavailable: #{e.class}: #{e.message}")
+      raise ImageProcessorUnavailable, "Screenshot image processing is temporarily unavailable"
+    end
+
+    def decode_image!(bytes, content_type)
+      load_vips!
 
       image = case content_type
       when "image/png"
@@ -193,10 +201,14 @@ module ReleaseNotes
       end
 
       validate_dimensions!(image.width, image.height)
-      image.copy_memory
+      image.avg
       [ image.width, image.height ]
-    rescue ::Vips::Error
-      raise InvalidImage, "That image could not be read. Export it as PNG, JPEG, or WebP and try again."
+    rescue StandardError => e
+      if defined?(::Vips::Error) && e.is_a?(::Vips::Error)
+        raise InvalidImage, "That image could not be read. Export it as PNG, JPEG, or WebP and try again."
+      end
+
+      raise
     end
 
     def validate_dimensions!(width, height)
