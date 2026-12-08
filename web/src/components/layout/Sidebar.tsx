@@ -9,9 +9,11 @@ import {
   PanelLeftOpen,
   LogOut,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
+import { canViewReleaseNotes, useReleaseNotesUnread } from '@/hooks/useReleaseNotesUnread';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
 import { useAuth } from '@/contexts/AuthContext';
@@ -171,6 +173,8 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const isClient = user?.role === 'client';
+  const showWhatsNew = canViewReleaseNotes(user?.role);
+  const { hasUnread: hasUnreadReleaseNotes } = useReleaseNotesUnread();
   const fetchedW2cCorrectionsAvailable = useW2cCorrectionsAvailability(
     activeCompanyId,
     w2cCorrectionsAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
@@ -386,6 +390,27 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                 <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
                 Account &amp; security
               </NavLink>
+              {showWhatsNew && (
+                <NavLink
+                  to="/app/whats-new"
+                  onClick={() => { setUserMenuOpen(false); onNavigate?.(); }}
+                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+                >
+                  <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="flex-1">What&apos;s new</span>
+                  {hasUnreadReleaseNotes && (
+                    <>
+                      <span
+                        data-testid="whats-new-unread-dot"
+                        className="h-2.5 w-2.5 shrink-0 rounded-full bg-primary-600"
+                        aria-hidden="true"
+                      />
+                      {' '}
+                      <span className="sr-only">(unread updates)</span>
+                    </>
+                  )}
+                </NavLink>
+              )}
               {user?.role !== 'employee' && (
                 <NavLink
                   to="/app/notifications"
@@ -413,10 +438,17 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
               'flex w-full items-center rounded-xl border border-neutral-200/80 bg-neutral-50/70 hover:bg-neutral-100 transition-colors',
               collapsed ? 'justify-center px-1.5 py-2' : 'gap-3 px-3 py-2.5'
             )}
-            aria-label="Open account menu"
+            aria-label={showWhatsNew && hasUnreadReleaseNotes ? 'Open account menu (unread updates)' : 'Open account menu'}
           >
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-100 text-sm font-semibold text-primary-700">
+            <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-100 text-sm font-semibold text-primary-700">
               {(user?.name || 'User').charAt(0).toUpperCase()}
+              {showWhatsNew && hasUnreadReleaseNotes && (
+                <span
+                  data-testid="account-menu-unread-dot"
+                  className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-primary-600 ring-2 ring-white"
+                  aria-hidden="true"
+                />
+              )}
             </div>
             {!collapsed && (
               <div className="min-w-0 flex-1 text-left">

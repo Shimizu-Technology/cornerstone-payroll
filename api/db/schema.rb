@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_230000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -5922,6 +5922,63 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_230000) do
     t.index ["reviewed_by_id"], name: "index_quarterly_compliance_tasks_on_reviewed_by_id"
   end
 
+  create_table "release_note_reads", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "user_id", null: false
+    t.bigint "release_note_id", null: false
+    t.datetime "read_at"
+    t.datetime "dismissed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["organization_id", "user_id"], name: "idx_release_note_reads_org_user"
+    t.index ["release_note_id"], name: "index_release_note_reads_on_release_note_id"
+    t.index ["user_id", "release_note_id"], name: "idx_release_note_reads_user_note", unique: true
+    t.check_constraint "read_at IS NOT NULL OR dismissed_at IS NOT NULL", name: "release_note_reads_state_present_check"
+  end
+
+  create_table "release_notes", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "title", limit: 200, null: false
+    t.text "what_changed", null: false
+    t.text "why", null: false
+    t.string "where_label", limit: 120
+    t.string "where_path", limit: 300
+    t.string "who_it_affects", limit: 200
+    t.string "audience", null: false
+    t.string "category", default: "new", null: false
+    t.date "released_on", null: false
+    t.string "status", default: "draft", null: false
+    t.datetime "published_at"
+    t.bigint "approved_by_id"
+    t.datetime "approved_at"
+    t.bigint "created_by_id"
+    t.bigint "updated_by_id"
+    t.bigint "published_by_id"
+    t.string "module_switch_key", limit: 120
+    t.string "platform_module_key", limit: 120
+    t.string "required_capability", limit: 120
+    t.boolean "major", default: false, null: false
+    t.jsonb "screenshots", default: [], null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["approved_by_id"], name: "idx_release_notes_approved_by", where: "(approved_by_id IS NOT NULL)"
+    t.index ["created_by_id"], name: "idx_release_notes_created_by", where: "(created_by_id IS NOT NULL)"
+    t.index ["organization_id", "audience", "status", "released_on", "published_at"], name: "idx_release_notes_org_audience_feed"
+    t.check_constraint "NOT (audience::text = 'client_portal'::text AND status::text = 'published'::text) OR approved_at IS NOT NULL AND approved_by_id IS NOT NULL", name: "release_notes_client_portal_approval_check"
+    t.check_constraint "approved_at IS NULL AND approved_by_id IS NULL OR approved_at IS NOT NULL AND approved_by_id IS NOT NULL", name: "release_notes_approval_pair_check"
+    t.check_constraint "audience::text = ANY (ARRAY['firm_staff'::character varying, 'client_portal'::character varying, 'employee'::character varying]::text[])", name: "release_notes_audience_check"
+    t.check_constraint "category::text <> 'summary'::text OR major = false", name: "release_notes_summary_not_major_check"
+    t.check_constraint "category::text = ANY (ARRAY['new'::character varying, 'changed'::character varying, 'fixed'::character varying, 'moved'::character varying, 'summary'::character varying]::text[])", name: "release_notes_category_check"
+    t.check_constraint "char_length(btrim(title::text)) >= 1 AND char_length(btrim(title::text)) <= 200", name: "release_notes_title_check"
+    t.check_constraint "char_length(btrim(what_changed)) >= 1", name: "release_notes_what_changed_check"
+    t.check_constraint "char_length(btrim(why)) >= 1", name: "release_notes_why_check"
+    t.check_constraint "jsonb_typeof(screenshots) = 'array'::text", name: "release_notes_screenshots_array_check"
+    t.check_constraint "status::text <> 'approved'::text OR approved_at IS NOT NULL AND approved_by_id IS NOT NULL", name: "release_notes_approved_status_check"
+    t.check_constraint "status::text <> 'published'::text OR published_at IS NOT NULL", name: "release_notes_published_at_check"
+    t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'approved'::character varying, 'published'::character varying]::text[])", name: "release_notes_status_check"
+    t.check_constraint "where_label IS NULL AND where_path IS NULL OR where_label IS NOT NULL AND char_length(btrim(where_label::text)) >= 1 AND char_length(btrim(where_label::text)) <= 120 AND where_path IS NOT NULL AND \"left\"(where_path::text, 2) <> '//'::text AND where_path::text ~ '^/[A-Za-z0-9/_.?=&:%~+-]+$'::text AND POSITION((':'::text) IN (replace(where_path::text, ':companyId'::text, ''::text))) = 0 AND split_part(where_path::text, '?'::text, 1) !~ '(^|/)\\.\\.(/|$)'::text", name: "release_notes_where_pair_check"
+  end
+
   create_table "remittance_settlement_applications", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "settlement_id", null: false
@@ -8766,6 +8823,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_230000) do
   add_foreign_key "quarterly_compliance_tasks", "quarterly_compliance_packets"
   add_foreign_key "quarterly_compliance_tasks", "users", column: "assigned_to_id"
   add_foreign_key "quarterly_compliance_tasks", "users", column: "reviewed_by_id"
+  add_foreign_key "release_note_reads", "organizations", on_delete: :restrict
+  add_foreign_key "release_note_reads", "release_notes", on_delete: :cascade
+  add_foreign_key "release_note_reads", "users", on_delete: :cascade
+  add_foreign_key "release_notes", "organizations", on_delete: :restrict
+  add_foreign_key "release_notes", "users", column: "approved_by_id", on_delete: :restrict
+  add_foreign_key "release_notes", "users", column: "created_by_id", on_delete: :nullify
+  add_foreign_key "release_notes", "users", column: "published_by_id", on_delete: :nullify
+  add_foreign_key "release_notes", "users", column: "updated_by_id", on_delete: :nullify
   add_foreign_key "remittance_settlement_applications", "companies", on_delete: :restrict
   add_foreign_key "remittance_settlement_applications", "non_employee_checks", column: ["non_employee_check_id", "company_id"], primary_key: ["id", "company_id"]
   add_foreign_key "remittance_settlement_applications", "remittance_settlements", column: ["settlement_id", "company_id"], primary_key: ["id", "company_id"]

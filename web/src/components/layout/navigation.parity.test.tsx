@@ -87,6 +87,19 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: vi.fn() } }));
 vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => state.counts }));
+vi.mock('@/hooks/useReleaseNotesUnread', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/useReleaseNotesUnread')>();
+  return {
+    ...actual,
+    useReleaseNotesUnread: () => ({
+      unreadCount: 0,
+      hasUnread: false,
+      majorNote: null,
+      dismissMajorNote: vi.fn(),
+      refresh: vi.fn(),
+    }),
+  };
+});
 vi.mock('@/hooks/useW2cCorrectionsAvailability', () => ({
   useW2cCorrectionsAvailability: (_companyId: number | null, enabled: boolean) => enabled && state.w2cAvailable,
 }));
@@ -1365,7 +1378,7 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
     expect(readCommandTitles(dialog)).toContain('Pay periods');
   });
 
-  it('surfaces Account & security and Notifications in ⌘K while keeping them in the account menu and hiding Notifications from employees', async () => {
+  it("surfaces Account & security, What's new, and Notifications in ⌘K while keeping them in the account menu and hiding What's new and Notifications from employees", async () => {
     function LocationEcho() {
       const location = useLocation();
       return <output data-testid="account-cmd-location">{location.pathname}</output>;
@@ -1381,9 +1394,10 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
       </MemoryRouter>,
     );
 
-    // Neither item is moved into the main sidebar <nav>; both remain in the account menu.
+    // Account items stay in the account menu rather than the main sidebar <nav>.
     const navLinks = within(screen.getByRole('navigation')).getAllByRole('link').map((el) => el.textContent?.trim());
     expect(navLinks).not.toContain('Account & security');
+    expect(navLinks).not.toContain("What's new");
     expect(navLinks).not.toContain('Notifications');
 
     const dialog = screen.getByRole('dialog', { name: 'Command palette' });
@@ -1395,13 +1409,19 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
     expect(screen.getByTestId('account-cmd-location').textContent).toBe('/app/account-security');
 
     await user.clear(input);
+    await user.type(input, "What's new");
+    const whatsNewButton = within(dialog).getByRole('button', { name: /^What's new/ });
+    await user.click(whatsNewButton);
+    expect(screen.getByTestId('account-cmd-location').textContent).toBe('/app/whats-new');
+
+    await user.clear(input);
     await user.type(input, 'Notifications');
     const notificationsButton = within(dialog).getByRole('button', { name: /^Notifications/ });
     await user.click(notificationsButton);
     expect(screen.getByTestId('account-cmd-location').textContent).toBe('/app/notifications');
     staffView.unmount();
 
-    // Preserve the existing Notifications visibility rule (user.role !== 'employee').
+    // Preserve the existing Notifications and What's new visibility rules for employees.
     configureScenario('employee', 'normal');
     render(
       <MemoryRouter initialEntries={['/app']}>
@@ -1413,6 +1433,10 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
 
     await user.type(employeeInput, 'Account & security');
     expect(within(employeeDialog).getByRole('button', { name: /^Account & security/ })).toBeTruthy();
+
+    await user.clear(employeeInput);
+    await user.type(employeeInput, "What's new");
+    expect(within(employeeDialog).queryByRole('button', { name: /^What's new/ })).toBeNull();
 
     await user.clear(employeeInput);
     await user.type(employeeInput, 'Notifications');
