@@ -59,9 +59,6 @@ module PayrollIntake
         Company.lock.find(company.id)
         pay_period.with_lock do
           raise ArgumentError, "Cannot apply to a non-editable pay period" unless pay_period.can_edit?
-          # Before any paycheck is built: recalculation rewrites scheduled
-          # loan lines, which an approved run freezes.
-          LoanSchedules.release_frozen_lines!(pay_period, reason: "Payroll intake was applied after approval.")
           if pay_period.pending_portal_submission? ||
             PayrollImportRecord.where(payroll_intake_session_id: session.id).joins(:submission_imports).exists? ||
             session.documents.where.not(payroll_submission_document_id: nil).exists?
@@ -174,6 +171,10 @@ module PayrollIntake
                 next
               end
 
+              # This row is about to be built and calculated. Recalculation
+              # rewrites scheduled loan lines, which an approved run freezes.
+              # A rolled-back or all-skipped apply keeps the approval.
+              LoanSchedules.release_frozen_lines!(pay_period, reason: "Payroll intake was applied after approval.")
               apply_values!(payroll_item, employee, values)
               row.update!(
                 employee: employee,
@@ -248,7 +249,10 @@ module PayrollIntake
       applied = false
 
       ActiveRecord::Base.transaction(requires_new: true) do
-        LoanSchedules.release_frozen_lines!(pay_period, reason: "A reviewed payroll import was applied after approval.")
+        # Company, then pay period: the order with_import_lock and
+        # ImportService#apply! take. The caller usually holds both already.
+        Company.lock.find(company.id)
+        pay_period.lock!
         if universal_workbook?
           session.lock!
           raise ArgumentError, "Only previewed payroll intake sessions can be applied" unless session.applyable?
@@ -910,6 +914,8 @@ module PayrollIntake
           next
         end
 
+        # As in #call: release an approved run only for a row about to be built.
+        LoanSchedules.release_frozen_lines!(pay_period, reason: "A reviewed payroll import was applied after approval.")
         apply_values!(payroll_item, employee, values, matched_row: matched_row)
         row.update!(
           employee: employee,

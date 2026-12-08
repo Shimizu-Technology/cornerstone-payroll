@@ -184,7 +184,6 @@ module Api
               unless pay_period.can_edit?
                 return render json: { error: "Cannot apply to a non-draft pay period" }, status: :unprocessable_entity
               end
-              LoanSchedules.release_frozen_lines!(pay_period, reason: "A timecard was applied to payroll after approval.")
 
               if pay_period.pay_period_excluded_employees.exists?(employee_id: employee.id)
                 return render json: { error: "Employee is excluded from this pay period" }, status: :unprocessable_entity
@@ -207,7 +206,14 @@ module Api
               end
 
               kept_saved_hours = !hours_source_write.accept?(item, source: "timecard_ocr")
+              # Keeping the saved hours changes nothing, so the run stays
+              # approved; the keep choice's audit record still commits.
               next if kept_saved_hours
+
+              # The paycheck is about to be recalculated, which rewrites
+              # scheduled loan lines that an approved run freezes. Each
+              # refusal above returns before this, so a 422 keeps the approval.
+              LoanSchedules.release_frozen_lines!(pay_period, reason: "A timecard was applied to payroll after approval.")
 
               multi_rate_error = apply_timecard_hours_to_payroll_item(item, employee, total_hours)
               raise ActiveRecord::Rollback if multi_rate_error
