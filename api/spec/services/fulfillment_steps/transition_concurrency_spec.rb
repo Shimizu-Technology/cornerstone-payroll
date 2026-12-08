@@ -117,7 +117,7 @@ RSpec.describe "Fulfillment step prerequisite concurrency", :postgres_concurrenc
 
     expect(outcome(reopener)).to have_attributes(step_key: "prep_tax_checks", status: "in_progress")
     expect(outcome(starter)).to be_a(FulfillmentSteps::TransitionService::Invalid)
-    expect(outcome(starter).message).to start_with("Finish “Prepare FIT/GRT checks”")
+    expect(outcome(starter).message).to start_with("Finish “Prepare tax checks”")
     expect(step("drop_tax_checks").status).to eq("not_started")
   end
 
@@ -133,7 +133,7 @@ RSpec.describe "Fulfillment step prerequisite concurrency", :postgres_concurrenc
 
     expect(outcome(starter)).to have_attributes(step_key: "drop_tax_checks", status: "in_progress")
     expect(outcome(reopener)).to be_a(FulfillmentSteps::TransitionService::Invalid)
-    expect(outcome(reopener).message).to start_with("Reopen “Drop FIT/GRT checks (Treasurer of Guam)” first")
+    expect(outcome(reopener).message).to start_with("Reopen “Drop off tax checks” first")
     expect(step("prep_tax_checks").status).to eq("done")
   end
 end

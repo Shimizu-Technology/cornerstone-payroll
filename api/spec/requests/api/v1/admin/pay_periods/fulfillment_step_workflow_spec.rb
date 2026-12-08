@@ -71,7 +71,7 @@ RSpec.describe "Admin pay run fulfillment step workflow", type: :request do
   it "enforces forward prerequisites and refuses reopening a prerequisite while its dependent step has started" do
     patch_step("drop_tax_checks", status: "in_progress")
     expect(response).to have_http_status(:unprocessable_content)
-    expect(response.parsed_body["error"]).to eq("Finish “Prepare FIT/GRT checks” before starting “Drop FIT/GRT checks (Treasurer of Guam)”.")
+    expect(response.parsed_body["error"]).to eq("Finish “Prepare tax checks” before starting “Drop off tax checks”.")
 
     patch_step("prep_tax_checks", status: "in_progress")
     expect(response).to have_http_status(:ok), response.body
@@ -89,10 +89,10 @@ RSpec.describe "Admin pay run fulfillment step workflow", type: :request do
 
     patch_step("prep_tax_checks", status: "in_progress")
     expect(response).to have_http_status(:unprocessable_content)
-    expect(response.parsed_body["error"]).to include("Reopen “Drop FIT/GRT checks (Treasurer of Guam)” first")
+    expect(response.parsed_body["error"]).to include("Reopen “Drop off tax checks” first")
     get base, headers: headers
     prep = response.parsed_body["steps"].find { |row| row["step_key"] == "prep_tax_checks" }
-    expect(prep["reopen_blocked_by"]).to eq("Drop FIT/GRT checks (Treasurer of Guam)")
+    expect(prep["reopen_blocked_by"]).to eq("Drop off tax checks")
 
     patch_step("drop_tax_checks", status: "not_started")
     expect(response).to have_http_status(:ok), response.body

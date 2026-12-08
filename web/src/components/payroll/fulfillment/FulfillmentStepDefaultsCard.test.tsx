@@ -12,8 +12,8 @@ function defaults(overrides: Partial<FulfillmentStepDefaultsResponse> = {}): Ful
     company_id: 7,
     firm_ops_enabled: true,
     steps: [
-      { step_key: 'prep_tax_checks', label: 'Prepare FIT/GRT checks', enabled: true, due_offset_days_from_payday: 0, proof_required: false, default_assignee_id: null, default_assignee: null, source: 'platform' },
-      { step_key: 'drop_tax_checks', label: 'Drop FIT/GRT checks', enabled: true, due_offset_days_from_payday: 1, proof_required: true, default_assignee_id: 3, default_assignee: { id: 3, name: 'Sample Preparer', eligible: true }, source: 'company' },
+      { step_key: 'prep_tax_checks', label: 'Prepare tax checks', enabled: true, due_offset_days_from_payday: 0, proof_required: false, default_assignee_id: null, default_assignee: null, source: 'platform' },
+      { step_key: 'drop_tax_checks', label: 'Drop off tax checks', enabled: true, due_offset_days_from_payday: 1, proof_required: true, default_assignee_id: 3, default_assignee: { id: 3, name: 'Sample Preparer', eligible: true }, source: 'company' },
       { step_key: 'prep_payroll_checks', label: 'Prepare payroll checks', enabled: true, due_offset_days_from_payday: 0, proof_required: false, default_assignee_id: 12, default_assignee: { id: 12, name: null, eligible: false }, source: 'organization' },
       { step_key: 'deliver_payroll_checks', label: 'Deliver payroll checks', enabled: true, due_offset_days_from_payday: 0, proof_required: true, default_assignee_id: null, default_assignee: null, source: 'platform' },
     ],

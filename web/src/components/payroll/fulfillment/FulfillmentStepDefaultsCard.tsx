@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
+import { CORE_STEP_LABELS } from '@/services/closeout-checklists';
 import {
   fulfillmentStepsApi,
   type FulfillmentStepDefault,
@@ -100,7 +101,7 @@ export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId:
   return (
     <Card className="min-w-0" data-testid="fulfillment-step-defaults">
       <CardHeader>
-        <div className="flex items-center gap-3"><ClipboardCheck className="h-5 w-5 text-primary-700" aria-hidden="true" /><CardTitle>Check prep, drop-off & delivery steps</CardTitle></div>
+        <div className="flex items-center gap-3"><ClipboardCheck className="h-5 w-5 text-primary-700" aria-hidden="true" /><CardTitle>Core steps</CardTitle></div>
         <CardDescription>
           Who owns each post-commit step by default, when it is due counted from payday, and whether it needs proof. Changes apply to pay runs committed afterwards; steps already on a run keep their settings. These are firm working targets, not statutory tax deposit dates.
         </CardDescription>
@@ -115,7 +116,7 @@ export function FulfillmentStepDefaultsCard({ companyId, canEdit }: { companyId:
             return (
               <div key={step.step_key} className="rounded-xl border border-neutral-200 p-3" data-testid={`defaults-${step.step_key}`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="min-w-0 font-semibold text-neutral-950 [overflow-wrap:anywhere]">{step.label}</p>
+                  <p className="min-w-0 font-semibold text-neutral-950 [overflow-wrap:anywhere]">{CORE_STEP_LABELS[step.step_key] ?? step.label}</p>
                   <span className="text-xs text-neutral-600">{inherited ? 'Will use the firm default' : SOURCE_LABELS[step.source ?? ''] ?? ''}</span>
                 </div>
                 <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

@@ -49,11 +49,11 @@ export function fulfillmentView(overrides: Partial<FulfillmentView> = {}): Fulfi
     run: { status: 'committed', voided: false, start_date: '2026-11-15', end_date: '2026-11-28', pay_date: '2026-12-04', committed_at: '2026-12-03T02:00:00Z' },
     progress: { done: 3, applicable: 5, label: '3 of 5', complete: false, open_step_count: 2, open_item_count: 0 },
     steps: [
-      step({ id: 1, step_key: 'prep_tax_checks', label: 'Prepare FIT/GRT checks', position: 1, status: 'done', completed_at: '2026-12-04T02:00:00Z', completed_by: { id: 3, name: 'Sample Preparer' }, reopen_blocked_by: null }),
-      step({ id: 2, step_key: 'drop_tax_checks', label: 'Drop FIT/GRT checks (Treasurer of Guam)', position: 2, proof_required: true, due_on: '2026-12-07',
-        prerequisite: { step_key: 'prep_tax_checks', label: 'Prepare FIT/GRT checks', satisfied: true }, calendar_warning: 'Guam holidays for 2028 are not loaded yet.' }),
-      step({ id: 3, step_key: 'prep_payroll_checks', label: 'Prepare payroll checks', position: 3, status: 'done', reopen_blocked_by: 'Deliver payroll checks to client' }),
-      step({ id: 4, step_key: 'deliver_payroll_checks', label: 'Deliver payroll checks to client', position: 4, status: 'in_progress', proof_required: true,
+      step({ id: 1, step_key: 'prep_tax_checks', label: 'Prepare tax checks', position: 1, status: 'done', completed_at: '2026-12-04T02:00:00Z', completed_by: { id: 3, name: 'Sample Preparer' }, reopen_blocked_by: null }),
+      step({ id: 2, step_key: 'drop_tax_checks', label: 'Drop off tax checks', position: 2, proof_required: true, due_on: '2026-12-07',
+        prerequisite: { step_key: 'prep_tax_checks', label: 'Prepare tax checks', satisfied: true }, calendar_warning: 'Guam holidays for 2028 are not loaded yet.' }),
+      step({ id: 3, step_key: 'prep_payroll_checks', label: 'Prepare payroll checks', position: 3, status: 'done', reopen_blocked_by: 'Deliver payroll checks' }),
+      step({ id: 4, step_key: 'deliver_payroll_checks', label: 'Deliver payroll checks', position: 4, status: 'in_progress', proof_required: true,
         prerequisite: { step_key: 'prep_payroll_checks', label: 'Prepare payroll checks', satisfied: true }, assigned_to: { id: 9, name: null } }),
     ],
     custom_items: [

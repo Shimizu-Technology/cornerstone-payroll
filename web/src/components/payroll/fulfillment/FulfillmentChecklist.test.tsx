@@ -49,21 +49,21 @@ it('shows combined progress, owners, calendar warnings and live Payroll status f
 it('holds a dependent step until its prerequisite is done and blocks reopening a prerequisite in use', async () => {
   mocks.get.mockResolvedValue(fulfillmentView({
     steps: [
-      step({ id: 1, step_key: 'prep_tax_checks', label: 'Prepare FIT/GRT checks', position: 1, status: 'in_progress' }),
-      step({ id: 2, step_key: 'drop_tax_checks', label: 'Drop FIT/GRT checks (Treasurer of Guam)', position: 2,
-        prerequisite: { step_key: 'prep_tax_checks', label: 'Prepare FIT/GRT checks', satisfied: false } }),
-      step({ id: 3, step_key: 'prep_payroll_checks', label: 'Prepare payroll checks', position: 3, status: 'done', reopen_blocked_by: 'Deliver payroll checks to client' }),
+      step({ id: 1, step_key: 'prep_tax_checks', label: 'Prepare tax checks', position: 1, status: 'in_progress' }),
+      step({ id: 2, step_key: 'drop_tax_checks', label: 'Drop off tax checks', position: 2,
+        prerequisite: { step_key: 'prep_tax_checks', label: 'Prepare tax checks', satisfied: false } }),
+      step({ id: 3, step_key: 'prep_payroll_checks', label: 'Prepare payroll checks', position: 3, status: 'done', reopen_blocked_by: 'Deliver payroll checks' }),
     ],
   }));
   renderChecklist();
 
   const drop = await card('drop_tax_checks');
-  expect(within(drop).getByText('Waits for “Prepare FIT/GRT checks” to be done.')).toBeTruthy();
+  expect(within(drop).getByText('Waits for “Prepare tax checks” to be done.')).toBeTruthy();
   expect((within(drop).getByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(true);
   expect((within(drop).getByRole('button', { name: /Mark done/ }) as HTMLButtonElement).disabled).toBe(true);
   const prepPayroll = await card('prep_payroll_checks');
   expect((within(prepPayroll).getByRole('button', { name: 'Reopen' }) as HTMLButtonElement).disabled).toBe(true);
-  expect(within(prepPayroll).getByText('Reopen “Deliver payroll checks to client” first.')).toBeTruthy();
+  expect(within(prepPayroll).getByText('Reopen “Deliver payroll checks” first.')).toBeTruthy();
 });
 
 it('requires proof or a receipt reference before a proof-required step can be marked done', async () => {
@@ -162,7 +162,7 @@ it('keeps history and proof downloads readable when the switch is off, with no e
   expect(screen.queryByRole('button', { name: 'Mark complete anyway' })).toBeNull();
   expect(screen.getAllByText(/History \(1\)/).length).toBe(4);
 
-  fireEvent.click(screen.getByRole('button', { name: 'Download proof for Drop FIT/GRT checks (Treasurer of Guam)' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Download proof for Drop off tax checks' }));
   await waitFor(() => expect(mocks.downloadProof).toHaveBeenCalledWith(7, proof));
 });
 

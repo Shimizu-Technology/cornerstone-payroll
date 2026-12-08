@@ -17,11 +17,12 @@ class PayPeriodFulfillmentStep < ApplicationRecord
   # step is in progress or done.
   PREREQUISITES = { "drop_tax_checks" => "prep_tax_checks", "deliver_payroll_checks" => "prep_payroll_checks" }.freeze
   DEPENDENTS = PREREQUISITES.invert.freeze
+  # Shared with Firm checklists (CORE_STEP_LABELS) and Client Close-out checklist.
   LABELS = {
-    "prep_tax_checks" => "Prepare FIT/GRT checks",
-    "drop_tax_checks" => "Drop FIT/GRT checks (Treasurer of Guam)",
+    "prep_tax_checks" => "Prepare tax checks",
+    "drop_tax_checks" => "Drop off tax checks",
     "prep_payroll_checks" => "Prepare payroll checks",
-    "deliver_payroll_checks" => "Deliver payroll checks to client"
+    "deliver_payroll_checks" => "Deliver payroll checks"
   }.freeze
   TEXT_MAX_LENGTH = 2_000
 
