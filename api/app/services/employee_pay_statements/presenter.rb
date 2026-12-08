@@ -40,11 +40,13 @@ class EmployeePayStatements
       )
       return json unless employee_app
 
-      json.merge(
+      extra = {
         # Paid on top of pay, as the PDF prints them (L7).
         employer_contributions: statement.fetch(:employer_contributions).map { |row| amount_row(row) },
         ytd_note: (PayrollBridgeOverlap::EMPLOYEE_NOTE if ytd_under_review?)
-      )
+      }
+      extra[:loan_notes] = statement[:loan_notes] if statement.key?(:loan_notes)
+      json.merge(extra)
     end
 
     private

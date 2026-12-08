@@ -18,6 +18,7 @@ class QuickbooksPayrollReportData
     :bucket,
     :reporting_group,
     :source,
+    :employee_loan_id,
     keyword_init: true
   )
   RetirementRow = Struct.new(:group, :employee_name, :employee_amount, :company_amount, keyword_init: true)
@@ -277,6 +278,11 @@ class QuickbooksPayrollReportData
   # Calculators retain both source snapshots and materialized earning rows.
   # Consume one exact mirror per source row; equal amounts on distinct sources
   # must remain separate, and non-taxable rows must never appear in gross.
+  def field_entry_employee_loan_id(entry)
+    loan_id = Integer(entry.metadata.to_h["employee_loan_id"], exception: false)
+    loan_id if loan_id&.positive?
+  end
+
   def remove_mirrored_earnings!(earnings, lines, category:)
     lines.each do |line|
       index = earnings.index do |earning|
@@ -333,7 +339,8 @@ class QuickbooksPayrollReportData
         company_amount: deduction.employer_contribution? ? deduction.amount.to_f : 0.0,
         bucket: deduction.category,
         reporting_group: group,
-        source: "deduction"
+        source: "deduction",
+        employee_loan_id: deduction.employee_loan_id
       )
     end
 
@@ -355,7 +362,8 @@ class QuickbooksPayrollReportData
         company_amount: company_amount,
         bucket: entry.employer_contribution? ? "employer_contribution" : (entry.pre_tax_deduction? ? "pre_tax" : "post_tax"),
         reporting_group: group,
-        source: "payroll_field"
+        source: "payroll_field",
+        employee_loan_id: field_entry_employee_loan_id(entry)
       )
     end
 

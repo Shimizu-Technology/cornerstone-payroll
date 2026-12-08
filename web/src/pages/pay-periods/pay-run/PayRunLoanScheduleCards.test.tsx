@@ -1,0 +1,219 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PayPeriod, PayPeriodLoanScheduleSummary } from '@/types';
+import { PayRunLoanScheduleCards } from './PayRunLoanScheduleCards';
+
+const apiMocks = vi.hoisted(() => ({
+  createPayPeriod: vi.fn(),
+  createLoanScheduleDecision: vi.fn(),
+  revokeLoanScheduleDecision: vi.fn(),
+}));
+
+vi.mock('@/services/api', () => ({
+  payPeriodsApi: {
+    create: apiMocks.createPayPeriod,
+    createLoanScheduleDecision: apiMocks.createLoanScheduleDecision,
+    revokeLoanScheduleDecision: apiMocks.revokeLoanScheduleDecision,
+  },
+}));
+
+function makePayPeriod(loanSchedule: PayPeriodLoanScheduleSummary | null): PayPeriod {
+  return {
+    id: 42,
+    company_id: 7,
+    start_date: '2027-12-01',
+    end_date: '2027-12-15',
+    pay_date: '2027-12-15',
+    status: 'calculated',
+    run_purpose: 'regular',
+    includes_base_salary: true,
+    includes_recurring_items: true,
+    loan_schedule: loanSchedule,
+  } as unknown as PayPeriod;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+afterEach(cleanup);
+
+describe('PayRunLoanScheduleCards', () => {
+  it('renders nothing when the company switch is off', () => {
+    const { container } = render(
+      <PayRunLoanScheduleCards payPeriod={makePayPeriod({ enabled: false, slot_status: 'needs_review' })} />
+    );
+    expect(container.firstChild).toBeNull();
+  });
+
+  it('renders the Dec 31 holiday year-end card with one-click draft creation and yes/no fallback', async () => {
+    const onChanged = vi.fn();
+    apiMocks.createPayPeriod.mockResolvedValue({ pay_period: { id: 99 } });
+    apiMocks.createLoanScheduleDecision.mockResolvedValue({ decision: { id: 1 } });
+
+    render(
+      <PayRunLoanScheduleCards
+        payPeriod={makePayPeriod({
+          enabled: true,
+          slot_status: 'needs_review',
+          slot_month: '2027-12-01',
+          can_manage_exceptions: true,
+          year_end_draft_prompt: {
+            period_start: '2027-12-16',
+            period_end: '2027-12-31',
+            scheduled_on: '2027-12-31',
+            proposed_on: '2028-01-03',
+            day_reason: 'bank_holiday',
+          },
+        })}
+        onChanged={onChanged}
+      />
+    );
+
+    expect(screen.getByText(/Dec 31, 2027 is a bank holiday\. Will the Dec 16–31 payroll be paid on/)).toBeTruthy();
+    expect(screen.getByLabelText('Fri Dec 31, 2027 (2027 W-2)')).toBeTruthy();
+    expect(screen.getByLabelText('Mon Jan 3, 2028 (2028 W-2)')).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText('Mon Jan 3, 2028 (2028 W-2)'));
+    fireEvent.click(screen.getByRole('button', { name: 'Create the Dec 16–31 draft payroll with this pay date' }));
+
+    await waitFor(() => expect(apiMocks.createPayPeriod).toHaveBeenCalledWith(
+      {
+        start_date: '2027-12-16',
+        end_date: '2027-12-31',
+        pay_date: '2028-01-03',
+        run_purpose: 'regular',
+      },
+      true
+    ));
+    expect(onChanged).toHaveBeenCalled();
+
+    // Yes/No fallback still works
+    fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
+    fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: 'Client confirmed Dec 15 is the only 2027 December payday' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Yes (scheduled payday)' }));
+
+    await waitFor(() => expect(apiMocks.createLoanScheduleDecision).toHaveBeenCalledWith(
+      42,
+      { decision: 'scheduled_payday', reason: 'Client confirmed Dec 15 is the only 2027 December payday' },
+      7
+    ));
+  });
+
+  it('lists only affected loans on the missed-month card and submits their exact covers pairs', async () => {
+    apiMocks.createLoanScheduleDecision.mockResolvedValue({ decision: { id: 8 } });
+
+    render(
+      <PayRunLoanScheduleCards
+        payPeriod={makePayPeriod({
+          enabled: true,
+          slot_status: 'blocked',
+          can_manage_exceptions: true,
+          blockers: [{
+            reason: 'missed_month',
+            message: 'Missed November installment',
+            missed_months: [{
+              month: '2026-11-01',
+              slot_pay_date: '2026-11-15',
+              moved_to_month: '2026-12-01',
+              loans: [{
+                employee_id: 1,
+                employee_name: 'Employee A',
+                employee_loan_id: 101,
+                loan_name: 'Truck loan',
+                amount: 100,
+              }],
+            }],
+          }],
+        })}
+      />
+    );
+
+    expect(screen.getByText(/November's scheduled payday was Nov 15/)).toBeTruthy();
+    expect(screen.getByText(/Employee A/)).toBeTruthy();
+    expect(screen.getByText(/Truck loan \$100\.00/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: "Take November's installment on this payroll" }));
+    fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: 'short' } });
+    fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: 'Take missed November installment on Dec 1' } });
+    fireEvent.click(screen.getAllByRole('button', { name: "Take November's installment on this payroll" })[0]);
+
+    await waitFor(() => expect(apiMocks.createLoanScheduleDecision).toHaveBeenCalledWith(
+      42,
+      {
+        decision: 'take_missed_month',
+        reason: 'Take missed November installment on Dec 1',
+        covers: [{ employee_loan_id: 101, month: '2026-11-01' }],
+      },
+      7
+    ));
+  });
+
+  it('renders already_recorded, later_month_recorded, duplicate_period, off-cycle collect, correction notice, and revoke', async () => {
+    apiMocks.createLoanScheduleDecision.mockResolvedValue({ decision: { id: 12 } });
+    apiMocks.revokeLoanScheduleDecision.mockResolvedValue({ decision: { id: 5 } });
+
+    render(
+      <PayRunLoanScheduleCards
+        payPeriod={makePayPeriod({
+          enabled: true,
+          slot_status: 'blocked',
+          can_manage_exceptions: true,
+          correction_source_took_scheduled_loans: true,
+          next_scheduled_payday: '2026-12-31',
+          can_collect_carried: true,
+          carried_loan_count: 1,
+          carried_total: 30,
+          blockers: [
+            {
+              reason: 'already_recorded',
+              message: "November's scheduled loan deduction was already recorded on the Nov 15 payroll.",
+            },
+            {
+              reason: 'later_month_recorded',
+              message: "December's scheduled loan deduction was already recorded on the Dec 15 payroll.",
+            },
+            {
+              reason: 'duplicate_period',
+              message: 'Two regular payrolls cover the period ending Nov 30 (#812 and #815). Delete or void one.',
+            },
+          ],
+          decisions: [{
+            id: 5,
+            decision: 'scheduled_payday',
+            covers: [],
+            reason: 'Confirmed by payroll admin',
+            decided_by_name: 'Payroll Admin',
+            created_at: '2026-12-01T10:00:00Z',
+          }],
+        })}
+      />
+    );
+
+    expect(screen.getByText(/The payroll this corrects took scheduled loan deductions\. They will carry to Dec 31 unless you collect them on this run\./)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'This payroll takes no scheduled installment' })).toBeTruthy();
+    expect(screen.getByText(/Two regular payrolls cover the period ending Nov 30/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collect carried loan amounts on this run' }));
+    fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: 'Collect carried loan on bonus run' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Collect carried loan amounts' }));
+
+    await waitFor(() => expect(apiMocks.createLoanScheduleDecision).toHaveBeenCalledWith(
+      42,
+      { decision: 'collect_carried_on_run', reason: 'Collect carried loan on bonus run' },
+      7
+    ));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+    fireEvent.change(screen.getByLabelText(/Reason to revoke/), { target: { value: 'Dec 31 run created instead' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm revoke' }));
+
+    await waitFor(() => expect(apiMocks.revokeLoanScheduleDecision).toHaveBeenCalledWith(
+      42,
+      5,
+      'Dec 31 run created instead',
+      7
+    ));
+  });
+});

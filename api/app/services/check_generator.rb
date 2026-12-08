@@ -111,6 +111,7 @@ class CheckGenerator
   # Keep font subsets and transparency resources in one document. Merging
   # independently rendered previews can discard later pages' VOID glyphs.
   def self.generate_rehearsal_batch(items, company:)
+    preload_loan_schedule_lines(items)
     PdfUnicodeFont.document(page_size: [ PAGE_WIDTH, PAGE_HEIGHT ], page_layout: :portrait, margin: MARGIN) do |pdf|
       items.each_with_index do |item, index|
         pdf.start_new_page unless index.zero?
@@ -120,6 +121,7 @@ class CheckGenerator
   end
 
   def self.generate_preview_batch(items, company:)
+    preload_loan_schedule_lines(items)
     PdfUnicodeFont.document(page_size: [ PAGE_WIDTH, PAGE_HEIGHT ], page_layout: :portrait, margin: MARGIN) do |pdf|
       items.each_with_index do |item, index|
         pdf.start_new_page unless index.zero?
@@ -127,6 +129,13 @@ class CheckGenerator
       end
       PdfPreviewWatermark.apply(pdf)
     end.render
+  end
+
+  def self.preload_loan_schedule_lines(items)
+    records = Array(items).compact.select { |item| item.is_a?(PayrollItem) && !item.association(:loan_schedule_lines).loaded? }
+    return if records.empty?
+
+    ActiveRecord::Associations::Preloader.new(records: records, associations: { loan_schedule_lines: :employee_loan }).call
   end
 
   def alignment_test
@@ -382,6 +391,7 @@ class CheckGenerator
       columns: %w[Current YTD],
       col_ratios: [ 0.46, 0.27, 0.27 ],
       rows: deduction_rows,
+      fallback_rows: (base_deduction_rows if has_loan_schedule_notes?),
       table_height: stub_cfg["table_height"].to_f,
       padding_y: stub_cfg["table_padding_y"].to_f,
       padding_x: stub_cfg["table_padding_x"].to_f,
@@ -427,7 +437,7 @@ class CheckGenerator
   # -----------------------------------------------------------------------
   # Section table helper
   # -----------------------------------------------------------------------
-  def draw_section_table(pdf, x:, y:, w:, title:, columns:, col_ratios:, rows:, table_height:, padding_y:, padding_x:, max_height: nil, min_scale: nil)
+  def draw_section_table(pdf, x:, y:, w:, title:, columns:, col_ratios:, rows:, table_height:, padding_y:, padding_x:, max_height: nil, min_scale: nil, fallback_rows: nil)
     header = [ { content: title, font_style: :bold } ] +
       columns.map { |c| { content: c, font_style: :bold, align: :right } }
 
@@ -449,6 +459,15 @@ class CheckGenerator
         row(last_idx).borders = [ :top ]
         row(last_idx).border_color = "999999"
       end
+    end
+    # Paper check stubs include loan carry notes only when they fit inside
+    # max_height; otherwise fall back to today's rows without notes so a note
+    # never triggers a print refusal (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §7).
+    if fallback_rows && max_height && table.height > max_height
+      return draw_section_table(pdf,
+        x: x, y: y, w: w, title: title, columns: columns, col_ratios: col_ratios,
+        rows: fallback_rows, table_height: table_height, padding_y: padding_y,
+        padding_x: padding_x, max_height: max_height, min_scale: min_scale)
     end
     scale = max_height ? [ 1.0, max_height / table.height ].min : 1.0
     raise Prawn::Errors::CannotFit if min_scale && scale < min_scale
@@ -605,6 +624,33 @@ class CheckGenerator
 
   def deduction_rows
     return [] if payroll_item.contractor?
+    return base_deduction_rows unless has_loan_schedule_notes?
+
+    rows = []
+    statement_deduction_rows.each do |row|
+      rows << [ stub_label(PayrollLabels.deduction(row)), fn(row.current), fn(row.ytd) ]
+      loan_schedule_notes.compact_notes_for_row(row).each do |note|
+        rows << [ "  #{note}", "", "" ]
+      end
+    end
+
+    loan_schedule_notes.compact_statement_notes.each do |note|
+      rows << [ "  #{note}", "", "" ]
+    end
+
+    if statement_deduction_rows.any?
+      rows << [
+        { content: "TOTAL", font_style: :bold },
+        { content: fn(cur_deds), font_style: :bold },
+        { content: fn(ytd_visible_deds), font_style: :bold }
+      ]
+    end
+    rows
+  end
+
+  def base_deduction_rows
+    return [] if payroll_item.contractor?
+
     rows = statement_deduction_rows.map do |row|
       [ stub_label(PayrollLabels.deduction(row)), fn(row.current), fn(row.ytd) ]
     end
@@ -617,6 +663,18 @@ class CheckGenerator
       ]
     end
     rows
+  end
+
+  def loan_schedule_notes
+    return @loan_schedule_notes if defined?(@loan_schedule_notes)
+
+    @loan_schedule_notes = LoanSchedules::StatementText.for_payroll_item(payroll_item, breakdown: statement_ytd_breakdown)
+  end
+
+  def has_loan_schedule_notes?
+    return false unless loan_schedule_notes
+
+    loan_schedule_notes.compact_row_notes.any? || loan_schedule_notes.compact_statement_notes.any?
   end
 
   def ytd_visible_deds

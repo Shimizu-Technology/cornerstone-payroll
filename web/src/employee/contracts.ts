@@ -321,6 +321,14 @@ export interface EarlierVersion {
   ytdChanged: boolean;
 }
 
+export interface LoanNote {
+  employeeLoanId: number | null;
+  loanName: string;
+  deductionLabel: string | null;
+  kind: 'deduction' | 'statement';
+  lines: string[];
+}
+
 export interface StatementDetail extends StatementSummary {
   ytdChanged: boolean;
   earnings: EarningLine[];
@@ -329,6 +337,8 @@ export interface StatementDetail extends StatementSummary {
   otherPay: AmountLine[];
   /** Paid by the employer on top of pay, as the PDF prints them; never part of take-home pay. */
   employerContributions: AmountLine[];
+  /** Scheduled loan carry/short/skipped notes from frozen calculation lines. */
+  loanNotes: LoanNote[];
   ytdGross: Money | null;
   ytdNet: Money | null;
   /** Set while an earlier paycheck's place in the year-to-date is being reviewed. */
@@ -375,6 +385,26 @@ function amountLines(value: unknown): AmountLine[] {
   });
 }
 
+function loanNotes(value: unknown): LoanNote[] {
+  return (Array.isArray(value) ? value : []).flatMap((item) => {
+    const entry = record(item);
+    const loanName = text(entry?.loan_name);
+    const kind = oneOf(entry?.kind, ['deduction', 'statement'] as const);
+    const lines = (Array.isArray(entry?.lines) ? entry.lines : [])
+      .map((line) => text(line))
+      .filter((line): line is string => Boolean(line));
+    if (!entry || !loanName || !kind || lines.length === 0) return [];
+    const rawLoanId = Number(entry.employee_loan_id);
+    return [{
+      employeeLoanId: Number.isInteger(rawLoanId) && rawLoanId > 0 ? rawLoanId : null,
+      loanName,
+      deductionLabel: text(entry.deduction_label),
+      kind,
+      lines,
+    }];
+  });
+}
+
 export function parseStatementDetail(data: unknown): StatementDetail | null {
   const body = record(data);
   const summary = parseStatementSummary(body);
@@ -392,6 +422,7 @@ export function parseStatementDetail(data: unknown): StatementDetail | null {
     deductions: amountLines(body.deductions),
     otherPay: amountLines(body.other_pay),
     employerContributions: amountLines(body.employer_contributions),
+    loanNotes: loanNotes(body.loan_notes),
     ytdGross: money(ytd.gross),
     ytdNet: money(ytd.net),
     ytdNote: text(body.ytd_note),

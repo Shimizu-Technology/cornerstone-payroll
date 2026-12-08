@@ -53,3 +53,109 @@ it('allows clearing a saved override after the loan schedule becomes unavailable
   fireEvent.change(screen.getByLabelText('Employee Loan repayment amount'), { target: { value: '200' } });
   expect(onChange).toHaveBeenCalledWith(2, { mode: 'override', amount: 0 });
 });
+
+const scheduledBase: NamedLoanOption = {
+  employee_id: 1,
+  loan_id: 9,
+  name: 'Truck loan',
+  tracking_mode: 'balance_tracked',
+  current_balance: 1000,
+  scheduled_amount: 100,
+  current_amount: 0,
+  eligible: true,
+  mode: 'default',
+  deduction_schedule: 'second_payday_of_month',
+  slot_status: 'scheduled',
+  carried_amount: 0,
+  carried_from: [],
+  missed: [],
+  missed_amount: 0,
+  target: 100,
+  taken: null,
+  short: null,
+  next_scheduled_payday: '2026-12-31',
+};
+
+it('shows normal, carried, and short states for a scheduled loan on the worksheet', () => {
+  const { rerender } = render(
+    <NamedLoanInputs options={[scheduledBase]} drafts={{}} includesRecurring onChange={vi.fn()} />
+  );
+  expect(screen.getByText('Truck loan · second payday')).toBeTruthy();
+  expect(screen.getByText('Balance $1,000.00 · $100.00')).toBeTruthy();
+  expect(screen.queryByText(/Not deducted this payday/)).toBeNull();
+
+  rerender(
+    <NamedLoanInputs
+      options={[{
+        ...scheduledBase,
+        carried_amount: 50,
+        carried_from: [{ pay_date: '2026-11-25', amount: 50 }],
+        target: 150,
+        taken: 90,
+        short: 60,
+      }]}
+      drafts={{}}
+      includesRecurring
+      onChange={vi.fn()}
+    />
+  );
+  expect(screen.getByText('Balance $1,000.00 · $100.00 + carried $50.00 (Nov 25) = up to $150.00')).toBeTruthy();
+  expect(screen.getByText('Taken $90.00 · Short $60.00 → carries to Dec 31, 2026')).toBeTruthy();
+});
+
+it('shows Not deducted this payday only when target is 0, and shows covered missed months even on a not_scheduled payday', () => {
+  const { rerender } = render(
+    <NamedLoanInputs
+      options={[{
+        ...scheduledBase,
+        slot_status: 'not_scheduled',
+        scheduled_amount: 0,
+        target: 0,
+      }]}
+      drafts={{}}
+      includesRecurring
+      onChange={vi.fn()}
+    />
+  );
+  expect(screen.getByText('Not deducted this payday · Next: Dec 31, 2026')).toBeTruthy();
+  expect(screen.queryByLabelText('Truck loan repayment choice')).toBeNull();
+
+  // R3-S4: not_scheduled payday with a covered missed month has target > 0 and must show the amount
+  rerender(
+    <NamedLoanInputs
+      options={[{
+        ...scheduledBase,
+        slot_status: 'not_scheduled',
+        scheduled_amount: 0,
+        missed_amount: 100,
+        missed: [{ month: '2026-11-01', slot_pay_date: '2026-11-15', amount: 100, covered: true, decision_id: 5 }],
+        target: 100,
+      }]}
+      drafts={{}}
+      includesRecurring
+      onChange={vi.fn()}
+    />
+  );
+  expect(screen.queryByText(/Not deducted this payday/)).toBeNull();
+  expect(screen.getByText('Balance $1,000.00 · November $100.00 (not taken Nov 15) = up to $100.00')).toBeTruthy();
+});
+
+it('shows Collect carried amount as the default on an off-cycle collect run', () => {
+  render(
+    <NamedLoanInputs
+      options={[{
+        ...scheduledBase,
+        slot_status: 'collect_only',
+        scheduled_amount: 0,
+        carried_amount: 30,
+        carried_from: [{ pay_date: '2027-02-28', amount: 30 }],
+        target: 30,
+      }]}
+      drafts={{}}
+      includesRecurring={false}
+      onChange={vi.fn()}
+    />
+  );
+  expect(screen.getByRole('option', { name: 'Collect carried amount ($30.00)' })).toBeTruthy();
+  expect(screen.queryByRole('option', { name: 'No repayment — recurring setup excluded' })).toBeNull();
+});

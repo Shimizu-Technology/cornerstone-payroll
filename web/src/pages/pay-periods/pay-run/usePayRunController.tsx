@@ -15,7 +15,7 @@ import { useParams, useLocation, useSearchParams } from 'react-router';
 
 import { Button } from '@/components/ui/button';
 
-import { formatDate, payPeriodStatusConfig } from '@/lib/utils';
+import { formatCurrency, formatDate, payPeriodStatusConfig } from '@/lib/utils';
 import { intakeAdaptersForPayPeriod } from '@/lib/importSources';
 import { payrollTaxSummary } from '@/lib/payroll-tax-summary';
 import { capturedSourceHoursLocked, worksheetHoursInvalid, worksheetPayBasisHold } from '@/lib/captured-source-worksheet';
@@ -208,7 +208,10 @@ export function usePayRunController({
     setNamedLoanOptions(worksheet.named_loan_options || []);
     setNamedLoanDrafts((worksheet.named_loan_options || []).reduce<Record<string, Record<string, NamedLoanDraft>>>((drafts, option) => {
       drafts[String(option.employee_id)] ||= {};
-      drafts[String(option.employee_id)][String(option.loan_id)] = { mode: option.mode, amount: option.requested_amount ?? option.scheduled_amount };
+      const defaultAmount = option.deduction_schedule === 'second_payday_of_month'
+        ? (option.target ?? option.scheduled_amount)
+        : option.scheduled_amount;
+      drafts[String(option.employee_id)][String(option.loan_id)] = { mode: option.mode, amount: option.requested_amount ?? defaultAmount };
       return drafts;
     }, {}));
     setPayrollFields(worksheet.fields);
@@ -299,7 +302,11 @@ export function usePayRunController({
       setPayPeriod(ppResponse.pay_period);
       setPayrollItems(ppResponse.pay_period.payroll_items || []);
       setEmployees(empResponse);
-      if (!retainInputs) syncPayrollFieldInputs(payrollFieldResponse.payroll_field_inputs);
+      if (!retainInputs) {
+        syncPayrollFieldInputs(payrollFieldResponse.payroll_field_inputs);
+      } else if ('named_loan_options' in payrollFieldResponse.payroll_field_inputs) {
+        setNamedLoanOptions(payrollFieldResponse.payroll_field_inputs.named_loan_options || []);
+      }
       setLiabilityReconciliation(liabilityResponse?.payroll_liability_reconciliation || null);
       if (retainInputs) {
         // Keep drafts, but give newly listed employees (such as one just added
@@ -720,6 +727,15 @@ export function usePayRunController({
           const option = namedLoanOptions.find(candidate => String(candidate.employee_id) === employeeId && String(candidate.loan_id) === loanId);
           if (draft.mode === 'override' && !option?.eligible && toNumber(draft.amount) > 0) {
             throw new Error(`The saved repayment for ${option?.name || 'this loan'} is no longer available. Choose no repayment or enter zero, then recalculate.`);
+          }
+          if (draft.mode === 'override' && option?.deduction_schedule === 'second_payday_of_month') {
+            const maxTarget = Number(option.target ?? 0);
+            if (maxTarget <= 0 && toNumber(draft.amount) > 0) {
+              throw new Error(`${option.name} deducts on the second payday of each month; this payroll isn't one.`);
+            }
+            if (toNumber(draft.amount) > maxTarget + 0.0001) {
+              throw new Error(`${option.name}: at most ${formatCurrency(maxTarget)} can be taken this payday.`);
+            }
           }
           if (draft.mode === 'override' && draft.amount == null) throw new Error('Enter the linked loan repayment amount, or choose the scheduled default.');
           named_loan_payments[employeeId][loanId] = draft.mode === 'override' ? { mode: 'override', amount: draft.amount ?? 0 } : { mode: 'default' };
@@ -1706,7 +1722,7 @@ export function usePayRunController({
     processing: { onPreviewDownloaded: (revision: number) => setPayPeriod(current => current?.id === payRunId && current.company_id === companyId
       ? { ...current, last_preview_download: { revision, downloaded_at: new Date().toISOString() } } : current), hasManualHours: Object.values(hoursMap).some(entry => toNumber(entry.regular) + toNumber(entry.overtime) > 0), calculationFailures, canEditPayPeriod, canImportMosa, canImportSpikeIntake, canImportTimeTracking, canLinkAireRecord, companyId, correctionCalculationHeld, enabledIntakeAdapters, financialActionsHeld, handleApprove, handleRunPayroll, handleUnapprove, hasLinkedAireRecord, hasPendingCalculationChanges, hasStagedWorksheetChanges, isApproved, isCalculated, isCommitted, isDraft, isVoided, openIntakeAdapter, openPayDateCorrection, payPeriod, payRunId, payrollItems, processing, processingAction, returnTo, savedImportReloadRequired, setAireRecordsOpen, setCommitPeriodId, setImportModalOpen, setPayrollIntakeImportOpen, setRefreshBaseSalary, setRefreshRecurring, setRefreshSetupOpen, setTimeTrackingAutoPreview, setTimeTrackingImportOpen, standaloneLoanConflicts },
     feedback: { calculationFailures, calculationNotice, calendarRefreshError, companyId, currentPath, documentBlockedEmployees, employees, error, errorFeedbackAttempt, payPeriod, payrollItems, processing, reloadSavedSourceImport, savedImportReloadRequired, timeTrackingImportOpen, worksheetRefreshWarning },
-    blockers: { adoptingConfirmedWorkweek, canEditPayPeriod, canImportMosa, canImportSpikeIntake, clientApprovalLoading, companyId, enabledIntakeAdapters, financialActionsHeld, handleAdoptConfirmedWorkweek, handleRunPayroll, hasPendingCalculationChanges, openClientApproval, openIntakeAdapter, processing, reloadClientReview, payPeriod, setImportModalOpen, setPayrollIntakeImportOpen },
+    blockers: { adoptingConfirmedWorkweek, canEditPayPeriod, canImportMosa, canImportSpikeIntake, clientApprovalLoading, companyId, enabledIntakeAdapters, financialActionsHeld, handleAdoptConfirmedWorkweek, handleRunPayroll, hasPendingCalculationChanges, onLoanScheduleChanged: () => loadPayPeriod(payPeriod.id, true, true), openClientApproval, openIntakeAdapter, processing, reloadClientReview, payPeriod, setImportModalOpen, setPayrollIntakeImportOpen },
     source: { sourceCoverageProcessing: processing, onReviewSourceCoverage: isDraft || isCalculated ? () => { if (!processing) void handleRunPayroll(); } : undefined, aireSourceRefreshToken, companyId, currentAireRecord, hoursMap, invalidateAireSource, loadPayPeriod, payPeriod, setTimeTrackingAutoPreview, setTimeTrackingImportOpen },
     metadata: { formatCorrectionPayDate, isApproved, isCalculated, isCommitted, isCorrection, isVoided, payDateCorrections, payPeriod, processedBy, statusConfig },
     refreshDialog: { error, handleRefreshSetup, processing, refreshBaseSalary, refreshRecurring, refreshSetupOpen, setRefreshBaseSalary, setRefreshRecurring, setRefreshSetupOpen, sourceCoverageOpen },

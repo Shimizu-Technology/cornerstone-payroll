@@ -10,6 +10,7 @@ import type { PayPeriod } from '@/types';
 import { formatGuam } from '@/lib/payrollSubmissionFormat';
 import { nextPayrollRateText } from '@/lib/pay-change';
 import { ClientApprovalOverride } from './ClientApprovalOverride';
+import { PayRunLoanScheduleCards } from './PayRunLoanScheduleCards';
 import type { PayRunSectionProps } from './usePayRunController';
 
 const CLIENT_FILE_STATUS: Record<string, string> = { waiting: 'Waiting for review', imported: 'Imported', 'set aside': 'Set aside' };
@@ -41,6 +42,7 @@ export function PayRunBlockers({
   openIntakeAdapter,
   processing,
   reloadClientReview,
+  onLoanScheduleChanged,
   payPeriod,
   setImportModalOpen,
   setPayrollIntakeImportOpen
@@ -54,6 +56,14 @@ export function PayRunBlockers({
   const showHours = part === 'all' || part === 'hours';
   const showApproval = part === 'all' || part === 'approval';
   return (<>
+{showLifecycle && payPeriod.loan_schedule?.enabled && (
+  <PayRunLoanScheduleCards
+    payPeriod={payPeriod}
+    companyId={effectiveCompanyId}
+    disabled={processing || financialActionsHeld || !canEditPayPeriod}
+    onChanged={onLoanScheduleChanged}
+  />
+)}
 {showLifecycle && laterPayChanges.length > 0 && (
   <Alert tone="warning">
     <p className="font-semibold">{laterPayChanges.length === 1 ? '1 employee has a pay change' : `${laterPayChanges.length} employees have pay changes`} starting after this period</p>
