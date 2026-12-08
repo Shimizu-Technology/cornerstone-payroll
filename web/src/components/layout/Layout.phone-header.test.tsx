@@ -1,0 +1,135 @@
+// @vitest-environment jsdom
+import { cleanup, render, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Layout } from './Layout';
+
+const scope = vi.hoisted(() => ({
+  role: 'admin' as string,
+  demo: true,
+  companyName: 'Harbor Bakery LLC',
+  organizationName: 'Cornerstone Accounting',
+}));
+
+vi.mock('@/contexts/CompanyContext', () => ({
+  useCompany: () => ({
+    activeCompany: {
+      id: 7,
+      name: scope.companyName,
+      active: true,
+      demo: scope.demo,
+      workspace_can_write: true,
+    },
+    activeCompanyId: 7,
+    activeOrganizationId: 1,
+    activeOrganizationName: scope.organizationName,
+  }),
+}));
+
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({
+    user: { role: scope.role },
+    isAdmin: scope.role === 'admin' || scope.role === 'org_admin' || scope.role === 'super_admin',
+    isClientViewer: false,
+    hasCapability: () => false,
+  }),
+}));
+
+vi.mock('./Sidebar', () => ({ Sidebar: () => <nav /> }));
+vi.mock('./CommandPalette', () => ({ CommandPalette: () => null }));
+
+beforeEach(() => {
+  scope.role = 'admin';
+  scope.demo = true;
+  scope.companyName = 'Harbor Bakery LLC';
+  scope.organizationName = 'Cornerstone Accounting';
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function renderAt(path: string) {
+  const { container } = render(
+    <MemoryRouter initialEntries={[path]}>
+      <Routes>
+        <Route element={<Layout />}>
+          <Route path="*" element={<div>Page content</div>} />
+        </Route>
+      </Routes>
+    </MemoryRouter>,
+  );
+  const topBar = container.querySelector('[data-app-top-bar]') as HTMLElement;
+  expect(topBar).toBeTruthy();
+  return topBar;
+}
+
+describe('Behavior fix 2: Phone header shows active client name only on client-scoped pages', () => {
+  it.each([
+    '/app/client-inbox',
+    '/year-end',
+    '/app/agency-notices',
+    '/reports/client-profitability',
+    '/settings/organization-package',
+    '/settings/organization-package?tab=firm-defaults',
+    '/settings/organization-package?tab=checklists',
+    '/settings/activity',
+    '/settings/clients',
+    '/settings/organizations',
+    '/settings/tax-config',
+    '/settings/users',
+    '/settings/demo-access',
+    '/settings/audit-logs',
+    '/tools/finance',
+    '/tools/finance/agent-access',
+    '/tools/invoices',
+    '/tools/invoices/assistant',
+    '/tools/expenses',
+    '/app/notifications',
+    '/app/account-security',
+  ])('hides the active client name on non-client route %s', (path) => {
+    const topBar = renderAt(path);
+    expect(within(topBar).queryByText(scope.companyName)).toBeNull();
+    expect(within(topBar).queryByText('Demo')).toBeNull();
+  });
+
+  it.each([
+    '/app',
+    '/companies/7/employees',
+    '/companies/7/pay-runs',
+    '/reports',
+    '/checks-payments',
+    '/settings/client-messages',
+    '/settings/client-documents',
+    '/settings/payroll-submissions',
+    '/settings/client-change-requests',
+    '/settings/audit-logs?company_id=7',
+  ])('shows the active client name on client-scoped route %s', (path) => {
+    const topBar = renderAt(path);
+    expect(within(topBar).getByText(scope.companyName)).toBeTruthy();
+    expect(within(topBar).getByText('Demo')).toBeTruthy();
+  });
+
+  it('shows the active client name on /settings/audit-logs for accountants', () => {
+    scope.role = 'accountant';
+    const topBar = renderAt('/settings/audit-logs');
+    expect(within(topBar).getByText(scope.companyName)).toBeTruthy();
+  });
+
+  it.each([
+    '/companies/7/pay-runs/42/work',
+    '/companies/7/year-end',
+    '/some-unregistered-route',
+  ])('falls back to showing the active client name for route without a menu entry: %s', (path) => {
+    const topBar = renderAt(path);
+    expect(within(topBar).getByText(scope.companyName)).toBeTruthy();
+  });
+
+  it('shows the organization name instead of the client name on firm books pages', () => {
+    const topBar = renderAt('/tools/finance');
+    expect(within(topBar).getByText(scope.organizationName)).toBeTruthy();
+    expect(within(topBar).queryByText(scope.companyName)).toBeNull();
+    expect(within(topBar).queryByText('Demo')).toBeNull();
+  });
+});
