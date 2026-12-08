@@ -6106,6 +6106,48 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_200200) do
     t.check_constraint "read_at IS NOT NULL OR dismissed_at IS NOT NULL", name: "release_note_reads_state_present_check"
   end
 
+  create_table "release_note_screenshot_cleanups", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "storage_key", limit: 500, null: false
+    t.integer "attempts", default: 0, null: false
+    t.string "last_error_class", limit: 255
+    t.datetime "completed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["completed_at"], name: "idx_rn_screenshot_cleanups_completed_at"
+    t.index ["organization_id", "completed_at"], name: "idx_rn_screenshot_cleanups_org_completed"
+    t.index ["storage_key"], name: "idx_rn_screenshot_cleanups_storage_key", unique: true
+    t.check_constraint "attempts >= 0", name: "release_note_screenshot_cleanups_attempts_check"
+    t.check_constraint "char_length(btrim(storage_key::text)) >= 1", name: "release_note_screenshot_cleanups_storage_key_check"
+  end
+
+  create_table "release_note_screenshots", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "release_note_id", null: false
+    t.bigint "uploaded_by_id"
+    t.string "caption", limit: 300, null: false
+    t.integer "position", default: 0, null: false
+    t.string "storage_key", limit: 500, null: false
+    t.string "content_type", limit: 100, null: false
+    t.integer "byte_size", null: false
+    t.string "sha256", limit: 64, null: false
+    t.string "original_filename", limit: 255, null: false
+    t.integer "width"
+    t.integer "height"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["organization_id", "release_note_id"], name: "idx_release_note_screenshots_org_note"
+    t.index ["release_note_id", "position", "id"], name: "idx_release_note_screenshots_note_order"
+    t.index ["storage_key"], name: "idx_release_note_screenshots_storage_key", unique: true
+    t.check_constraint "\"position\" >= 0", name: "release_note_screenshots_position_check"
+    t.check_constraint "byte_size > 0 AND byte_size <= 5242880", name: "release_note_screenshots_byte_size_check"
+    t.check_constraint "char_length(btrim(caption::text)) >= 1 AND char_length(btrim(caption::text)) <= 300", name: "release_note_screenshots_caption_check"
+    t.check_constraint "char_length(btrim(original_filename::text)) >= 1 AND char_length(btrim(original_filename::text)) <= 255", name: "release_note_screenshots_filename_check"
+    t.check_constraint "char_length(btrim(storage_key::text)) >= 1", name: "release_note_screenshots_storage_key_check"
+    t.check_constraint "content_type::text = ANY (ARRAY['image/png'::character varying, 'image/jpeg'::character varying, 'image/webp'::character varying]::text[])", name: "release_note_screenshots_content_type_check"
+    t.check_constraint "sha256::text ~ '^[0-9a-f]{64}$'::text", name: "release_note_screenshots_sha256_check"
+  end
+
   create_table "release_notes", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.string "title", limit: 200, null: false
@@ -6131,17 +6173,25 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_200200) do
     t.jsonb "screenshots", default: [], null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "external_key", limit: 120
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "archived_at"
     t.index ["approved_by_id"], name: "idx_release_notes_approved_by", where: "(approved_by_id IS NOT NULL)"
     t.index ["created_by_id"], name: "idx_release_notes_created_by", where: "(created_by_id IS NOT NULL)"
+    t.index ["organization_id", "archived_at"], name: "idx_release_notes_org_active", where: "(archived_at IS NULL)"
     t.index ["organization_id", "audience", "status", "released_on", "published_at"], name: "idx_release_notes_org_audience_feed"
+    t.index ["organization_id", "external_key"], name: "idx_release_notes_org_external_key", unique: true, where: "(external_key IS NOT NULL)"
+    t.index ["organization_id", "id"], name: "idx_release_notes_org_id_id", unique: true
     t.check_constraint "NOT (audience::text = 'client_portal'::text AND status::text = 'published'::text) OR approved_at IS NOT NULL AND approved_by_id IS NOT NULL", name: "release_notes_client_portal_approval_check"
     t.check_constraint "approved_at IS NULL AND approved_by_id IS NULL OR approved_at IS NOT NULL AND approved_by_id IS NOT NULL", name: "release_notes_approval_pair_check"
+    t.check_constraint "archived_at IS NULL OR status::text = 'draft'::text AND published_at IS NULL AND approved_at IS NULL AND approved_by_id IS NULL", name: "release_notes_archived_draft_check"
     t.check_constraint "audience::text = ANY (ARRAY['firm_staff'::character varying, 'client_portal'::character varying, 'employee'::character varying]::text[])", name: "release_notes_audience_check"
     t.check_constraint "category::text <> 'summary'::text OR major = false", name: "release_notes_summary_not_major_check"
     t.check_constraint "category::text = ANY (ARRAY['new'::character varying, 'changed'::character varying, 'fixed'::character varying, 'moved'::character varying, 'summary'::character varying]::text[])", name: "release_notes_category_check"
     t.check_constraint "char_length(btrim(title::text)) >= 1 AND char_length(btrim(title::text)) <= 200", name: "release_notes_title_check"
     t.check_constraint "char_length(btrim(what_changed)) >= 1", name: "release_notes_what_changed_check"
     t.check_constraint "char_length(btrim(why)) >= 1", name: "release_notes_why_check"
+    t.check_constraint "external_key IS NULL OR char_length(btrim(external_key::text)) >= 1 AND char_length(btrim(external_key::text)) <= 120 AND external_key::text ~ '^[A-Za-z0-9._:/-]+$'::text", name: "release_notes_external_key_check"
     t.check_constraint "jsonb_typeof(screenshots) = 'array'::text", name: "release_notes_screenshots_array_check"
     t.check_constraint "status::text <> 'approved'::text OR approved_at IS NOT NULL AND approved_by_id IS NOT NULL", name: "release_notes_approved_status_check"
     t.check_constraint "status::text <> 'published'::text OR published_at IS NOT NULL", name: "release_notes_published_at_check"
@@ -9047,6 +9097,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_200200) do
   add_foreign_key "release_note_reads", "organizations", on_delete: :restrict
   add_foreign_key "release_note_reads", "release_notes", on_delete: :cascade
   add_foreign_key "release_note_reads", "users", on_delete: :cascade
+  add_foreign_key "release_note_screenshot_cleanups", "organizations", on_delete: :restrict
+  add_foreign_key "release_note_screenshots", "organizations", on_delete: :restrict
+  add_foreign_key "release_note_screenshots", "release_notes", column: ["organization_id", "release_note_id"], primary_key: ["organization_id", "id"], name: "fk_release_note_screenshots_org_note", on_delete: :cascade
+  add_foreign_key "release_note_screenshots", "users", column: "uploaded_by_id", on_delete: :nullify
   add_foreign_key "release_notes", "organizations", on_delete: :restrict
   add_foreign_key "release_notes", "users", column: "approved_by_id", on_delete: :restrict
   add_foreign_key "release_notes", "users", column: "created_by_id", on_delete: :nullify
