@@ -243,4 +243,64 @@ RSpec.describe "Scheduled loan pay stubs and check stubs" do
     expect(check_pdf).to include("$60.00 short, carries")
     expect(check_pdf).to include("final payment")
   end
+  describe "a worksheet amount on a loan linked to a differently named payroll field" do
+    def advance_setup!(schedule:)
+      ensure_verified_test_tax_years(2026)
+      co, admin = loan_schedule_company!
+      emp = sample_employee!(co, "Riley", pay_rate: 25)
+      field_def = create(:payroll_field_definition, company: co, name: "Company Advance", kind: "deduction",
+        category: "loan", tax_treatment: "post_tax_deduction", amount_type: "fixed", default_amount: 100)
+      loan = EmployeeLoan.create!(employee: emp, company: co, name: "Truck loan", payment_amount: 100,
+        original_amount: 1_000, opening_balance: 1_000, current_balance: 1_000, balance_as_of: Date.new(2026, 1, 1),
+        first_deduction_date: Date.new(2026, 1, 1), status: "active", created_by: admin, deduction_schedule: schedule)
+      EmployeePayrollField.create!(employee: emp, payroll_field_definition: field_def, employee_loan: loan, amount: 100, active: true)
+      [ co, admin, emp, loan ]
+    end
+
+    def expect_reported_once!(run, item, loan, amount)
+      report = QuickbooksPayrollReportData.new(run)
+      loan_entries = report.deduction_contribution_entries_for_item(item).select { |entry| entry.employee_loan_id == loan.id }
+      expect(loan_entries.map { |entry| [ entry.description, entry.employee_amount ] }).to eq([ [ "Truck loan", amount ] ])
+
+      statement = PayStubGenerator.new(PayrollItem.find(item.id)).statement
+      loan_rows = statement[:deductions].select { |row| row[:label].in?([ "Truck loan", "Company Advance" ]) }
+      expect(loan_rows).to eq([ { label: "Truck loan", amount: amount.to_d, ytd: amount.to_d } ])
+      expect(statement[:deductions].sum { |row| row[:amount] }).to eq(item.reload.total_deductions.to_d -
+        (item.withholding_tax.to_d + item.social_security_tax.to_d + item.medicare_tax.to_d))
+      statement
+    end
+
+    it "reports the scheduled loan once and writes its note once (switch on, second payday)" do
+      co, admin, emp, loan = advance_setup!(schedule: LoanSchedules::SECOND_PAYDAY_OF_MONTH)
+      turn_on_loan_schedules!(co, admin)
+      commit_run!(calculate_run!(regular_run!(co, "2026-11-01", "2026-11-15", "2026-11-15"), [ emp ]), admin)
+      run = commit_run!(calculate_run!(regular_run!(co, "2026-11-16", "2026-11-30", "2026-11-30"), [ emp ],
+        named: { emp => { loan => 60 } }), admin)
+      item = run.payroll_items.first
+
+      expect(loan_row(run, emp, loan)).to eq(60)
+      statement = expect_reported_once!(run, item, loan, 60.0)
+      expect(statement[:loan_notes]).to eq([
+        {
+          employee_loan_id: loan.id,
+          loan_name: "Truck loan",
+          deduction_label: "Truck loan",
+          kind: "deduction",
+          lines: [ "$60.00 of $100.00 taken; $40.00 carries to your next scheduled payday" ]
+        }
+      ])
+    end
+
+    it "reports an every-payday loan once with the switch off" do
+      _co, admin, emp, loan = advance_setup!(schedule: LoanSchedules::EVERY_PAYDAY)
+      run = commit_run!(calculate_run!(regular_run!(emp.company, "2026-11-16", "2026-11-30", "2026-11-30"), [ emp ],
+        named: { emp => { loan => 60 } }), admin)
+      item = run.payroll_items.first
+
+      expect(loan_row(run, emp, loan)).to eq(60)
+      expect(loan.reload.current_balance.to_d).to eq(940)
+      statement = expect_reported_once!(run, item, loan, 60.0)
+      expect(statement).not_to have_key(:loan_notes)
+    end
+  end
 end

@@ -43,7 +43,9 @@ module LoanSchedules
           loan_ids = breakdown.deduction_loan_ids(row)
           next if loan_ids.empty?
 
+          # A loan's notes go under the first row that reports it, once.
           row_lines = loan_ids.filter_map { |loan_id| lines_by_loan_id[loan_id] }
+            .reject { |line| matched_loan_ids.include?(line.employee_loan_id) }
           next if row_lines.empty?
 
           prefix = loan_ids.size > 1
