@@ -15,6 +15,7 @@ module Api
 
         rescue_from ModuleSwitch::Off, with: :render_module_switched_off
         rescue_from ExternalWorkforceHistory::Error, with: :render_history_error
+        rescue_from ActiveRecord::StaleObjectError, with: :render_stale_conversion
 
         before_action :require_module_enabled!
         before_action :forbid_impersonated_sessions!
@@ -93,6 +94,11 @@ module Api
 
         def render_module_switched_off
           render json: { code: "module_switched_off", error: "Phone clock is switched off for this company." }, status: :not_found
+        end
+
+        # Another request changed the run (or an item) while this one worked; nothing from this request is kept half-done.
+        def render_stale_conversion(_error)
+          render json: { code: "conversion_changed", error: "Another request changed this conversion while it was running. Reload and run it again." }, status: :conflict
         end
 
         def render_history_error(error)

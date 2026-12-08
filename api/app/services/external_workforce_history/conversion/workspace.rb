@@ -106,7 +106,7 @@ module ExternalWorkforceHistory
           evidence: { source_record_id: evidence.id, snapshot_id: evidence.snapshot_id, payload_sha256: evidence.payload_sha256,
                       checksum_verified: evidence.checksum_verified? },
           decision_history: events.map { |event| event_payload(event) },
-          source_audit_entries: source_events.map { |log| { source_id: log.source_id }.merge(log.facts.slice("action", "occurred_at", "actor_role", "outcome", "event_version", "event_type").symbolize_keys) },
+          source_audit_entries: source_events.map { |log| { source_id: log.source_id }.merge(log.facts.slice("action", "occurred_at", "actor_role", "outcome", "event_version", "event_type", "reason", "target_status").symbolize_keys) },
           schedule_links: links.map { |link| schedule_link(link) },
           conflicts: schedule_conflicts(item)
         }
@@ -161,10 +161,13 @@ module ExternalWorkforceHistory
           actor_role: event.actor_role, reason: event.reason, at: event.created_at.iso8601 }
       end
 
+      # The link was made when the run last finished; the schedule's outcome is read live so a schedule
+      # that converted on a later attempt shows its scheduled shift.
       def schedule_link(link)
         schedule = link.to_item
+        shift_id = schedule.target_type == "TimekeepingScheduledShift" ? schedule.target_id : link.details["scheduled_shift_id"]
         { schedule_source_id: schedule.source_id, work_date: link.details["work_date"], schedule_disposition: schedule.disposition,
-          reason_code: schedule.reason_code, scheduled_shift_id: link.details["scheduled_shift_id"] }
+          reason_code: schedule.reason_code, scheduled_shift_id: shift_id }
       end
 
       # Schedules that could not convert because they collide with this

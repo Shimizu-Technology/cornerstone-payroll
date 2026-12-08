@@ -207,4 +207,12 @@ RSpec.describe "Admin external workforce conversion (p3.13 / #886)", type: :requ
     post "#{base}/snapshots/0/convert", params: {}.to_json, headers: headers_for(org_admin)
     expect(response).to have_http_status(:not_found)
   end
+
+  it "answers 409 when another request changed the run while this one converted" do
+    allow_any_instance_of(ExternalWorkforceHistory::Conversion::Runner).to receive(:convert!).and_raise(ActiveRecord::StaleObjectError.new(ExternalWorkforceConversionRun.new, "update"))
+    convert!(firm_admin)
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "conversion_changed")
+    expect(response.headers["Cache-Control"]).to include("no-store")
+  end
 end

@@ -63,6 +63,13 @@ module ExternalWorkforceHistory
             history = "synthesized_no_distinct_reviewer"
           end
           review_note = Parsing.text(row["review_note"], 500)
+          if status != "approved" && steps.any? { |step| step.to == "approved" } && scheduled_shift_overlap?(worker, row, start_date, end_date)
+            # The history passes through an approval that was later undone. Replaying it would trip the
+            # database's guard against approved leave over a scheduled shift, and that guard is about
+            # approvals that stand, so the request keeps the history its row proves.
+            steps = synthesized_steps(row, status)
+            history = "synthesized_scheduled_shift_overlap"
+          end
           decided_at = Parsing.instant(row["reviewed_at"])
           cancelled_at = Parsing.instant(row["cancelled_at"])
           if status.in?(%w[approved declined]) && decided_at.nil?
@@ -128,14 +135,29 @@ module ExternalWorkforceHistory
           valid &&= state == final || (state == "pending" && final != "pending")
           if valid && state != final
             chain << Step.new(event_type: transition("pending", final), from: "pending", to: final, at: final_time(row, final), reason: nil, log: nil)
-            return [ chain, "audit_logs" ] if chain.last.event_type
+            return [ chain, history_source(chain) ] if chain.last.event_type
           elsif valid
-            return [ chain, "audit_logs" ]
+            return [ chain, history_source(chain) ]
           end
 
-          fallback = [ submitted ]
-          fallback << Step.new(event_type: transition("pending", final), from: "pending", to: final, at: final_time(row, final), reason: nil, log: nil) unless final == "pending"
-          [ fallback, "synthesized" ]
+          [ synthesized_steps(row, final, submitted), "synthesized" ]
+        end
+
+        # The audit trail is the history only when at least one of its entries is a step in it.
+        def history_source(chain)
+          chain.any?(&:log) ? "audit_logs" : "synthesized"
+        end
+
+        def synthesized_steps(row, final, submitted = nil)
+          submitted ||= Step.new(event_type: "submitted", from: nil, to: "pending", at: Parsing.instant(row["created_at"]) || ctx.now, reason: nil, log: nil)
+          steps = [ submitted ]
+          steps << Step.new(event_type: transition("pending", final), from: "pending", to: final, at: final_time(row, final), reason: nil, log: nil) unless final == "pending"
+          steps
+        end
+
+        def scheduled_shift_overlap?(worker, _row, start_date, end_date)
+          TimekeepingScheduledShift.where(company_id: ctx.company.id, clock_subject_id: worker.subject.id, status: "scheduled")
+            .where("starts_at < ? AND ends_at > ?", Parsing.local_time(end_date + 1.day, 0), Parsing.local_time(start_date, 0)).exists?
         end
 
         def final_time(row, final)
@@ -160,8 +182,9 @@ module ExternalWorkforceHistory
 
         def log_note(log)
           row = data(log)
+          # A changed value is [old, new]; the note that stands after the change is the new one.
           [ row.dig("changes_made", "review_note"), row.dig("metadata", "review_note"), row.dig("metadata", "reason") ]
-            .flatten.compact.map { |value| value.is_a?(Array) ? value.last : value }.find(&:present?)
+            .compact.map { |value| value.is_a?(Array) ? value.last : value }.find(&:present?)
         end
 
         def transition(from, to)
@@ -251,7 +274,9 @@ module ExternalWorkforceHistory
           facts = {
             "action" => row["action"], "occurred_at" => row["occurred_at"], "source_actor_id" => row["user_id"], "actor_role" => row["actor_role"],
             "outcome" => row["outcome"], "event_version" => index, "event_type" => index && steps[index].event_type,
-            "event_id" => index && events[index].id
+            "event_id" => index && events[index].id,
+            # Kept so the reviewer's reason and the status change survive even when no distinct reviewer could author the event.
+            "reason" => Parsing.text(log_note(log), 500), "target_status" => target_status(log)
           }
           child_ok(log, request, facts)
         end

@@ -271,4 +271,163 @@ RSpec.describe ExternalWorkforceHistory::Conversion::Runner do
     expect(conversion_items(company, snapshot).find { |row| row.record_type == "schedule_time_preset" }).to have_attributes(disposition: "converted")
     expect(in_company.call { TimekeepingSchedulePreset.count }).to eq(1)
   end
+
+  describe "retrying children of a record that already converted" do
+    it "converts the category and then the worker's category assignment without creating the worker again" do
+      in_company.call { TimekeepingWorkCategory.create!(company: company, name: "Front desk", created_by_user: admin) }
+      snapshot, = convert_ready!
+      first = conversion_items(company, snapshot)
+      worker = first.find { |row| row.record_type == "worker" && row.source_id == "11" }
+      expect(worker).to have_attributes(disposition: "converted")
+      expect(first.find { |row| row.record_type == "worker_time_category" }).to have_attributes(disposition: "unmatched", reason_code: "category_unmatched")
+      expect(first.find { |row| row.record_type == "time_category" && row.source_id == "1" }).to have_attributes(disposition: "unmatched", reason_code: "native_name_conflict")
+      subject_id = worker.target_id
+      before = counts
+
+      # The operator archives the native category that was in the way.
+      in_company.call { TimekeepingWorkCategory.find_by!(name: "Front desk").update!(status: "archived", archived_at: Time.current, archived_by_user: admin) }
+      retried = convert_snapshot!(company, admin, snapshot)
+
+      expect(retried).to include(status: "completed", attempt_count: 2)
+      items = conversion_items(company, snapshot)
+      expect(items.map(&:disposition).uniq).to eq(%w[converted])
+      expect(items.find { |row| row.record_type == "worker" && row.source_id == "11" }).to have_attributes(target_id: subject_id, attempt_count: 1)
+      in_company.call do
+        category = TimekeepingWorkCategory.where(name: "Front desk", status: "active").sole
+        assignment = TimekeepingWorkerAssignment.active.sole
+        expect(assignment.work_categories).to contain_exactly(category)
+        expect(ExternalWorkforceConversionItem.find_by!(record_type: "worker_time_category", source_id: "21").target).to eq(assignment.assignment_categories.sole)
+        expect(TimekeepingClockSubject.where(employee_id: ana.id).count).to eq(1)
+      end
+      expect(counts).to include(assignments: before[:assignments], groups: before[:groups], categories: before[:categories] + 1)
+      expect(retried[:summary]).to include("remaining_units" => 0)
+    end
+
+    it "does not attempt a converted record again once its children have all converted" do
+      snapshot, = convert_ready!
+      before = counts
+      expect_any_instance_of(ExternalWorkforceHistory::Conversion::ItemWriter).not_to receive(:process)
+      convert_snapshot!(company, admin, snapshot)
+      expect(counts).to eq(before)
+    end
+  end
+
+  describe "chunked conversion" do
+    it "keeps advancing past records that stay unmatched until the run finishes" do
+      in_company.call { %w[Alpha Beta Gamma].each { |name| TimekeepingWorkCategory.create!(company: company, name: name, created_by_user: admin) } }
+      records = worker_rows + %w[Alpha Beta Gamma Delta Echo Foxtrot].each_with_index.map do |name, index|
+        rec.call("time_category", aire_category(index + 1, name: name))
+      end
+      snapshot = import_history!(company, admin, records)
+      match_worker!(company, admin, 11, ana)
+      match_worker!(company, admin, 12, ben)
+
+      seen = []
+      statuses = []
+      10.times do
+        result = convert_snapshot!(company, admin, snapshot, limit: 2)
+        statuses << result[:status]
+        seen << conversion_items(company, snapshot).size
+        break unless result[:status] == "in_progress"
+      end
+
+      # 8 records, 2 per call: every call reaches two records it has never attempted.
+      expect(seen).to eq([ 2, 4, 6, 8 ])
+      expect(statuses.last).to eq("completed_with_exceptions")
+      items = conversion_items(company, snapshot)
+      expect(items.select { |row| row.disposition == "unmatched" }.map(&:source_id)).to contain_exactly("1", "2", "3")
+      expect(items.select { |row| row.record_type == "time_category" && row.disposition == "converted" }.map(&:source_id)).to contain_exactly("4", "5", "6")
+      expect(in_company.call { TimekeepingWorkCategory.where(name: %w[Delta Echo Foxtrot]).count }).to eq(3)
+    end
+
+    it "re-attempts earlier unmatched records only after every record has been attempted, and a later call retries them all" do
+      in_company.call { TimekeepingWorkCategory.create!(company: company, name: "Alpha", created_by_user: admin) }
+      records = [ rec.call("time_category", aire_category(1, name: "Alpha")), rec.call("time_category", aire_category(2, name: "Beta")),
+                  rec.call("time_category", aire_category(3, name: "Gamma")) ]
+      snapshot = import_history!(company, admin, records)
+      convert_snapshot!(company, admin, snapshot, limit: 1)
+      convert_snapshot!(company, admin, snapshot, limit: 1)
+      third = convert_snapshot!(company, admin, snapshot, limit: 1)
+      expect(third[:status]).to eq("completed_with_exceptions")
+      alpha = conversion_items(company, snapshot).find { |row| row.source_id == "1" }
+      expect(alpha).to have_attributes(disposition: "unmatched", attempt_count: 1)
+
+      in_company.call { TimekeepingWorkCategory.find_by!(name: "Alpha").update!(status: "archived", archived_at: Time.current, archived_by_user: admin) }
+      fourth = convert_snapshot!(company, admin, snapshot, limit: 1)
+      expect(fourth).to include(status: "completed", processed: 1)
+      expect(conversion_items(company, snapshot).find { |row| row.source_id == "1" }).to have_attributes(disposition: "converted", attempt_count: 2)
+    end
+  end
+
+  describe "location settings" do
+    def settings(*rows) = rows.map { |id, key, value| rec.call("setting", aire_setting(id, key, value)) }
+
+    it "converts a valid site and location rules even when the first location setting is unrecognized" do
+      records = worker_rows + settings([ 80, "location_foo", "x" ], [ 81, "site_name", "Harbor Finch Cafe" ], [ 82, "location_latitude", "13.4443" ],
+        [ 83, "location_longitude", "144.7937" ], [ 84, "location_radius_meters", "120" ], [ 85, "location_enforcement", "flag" ])
+      snapshot, result = convert_ready!(records)
+      expect(result[:status]).to eq("completed_with_exceptions")
+      items = conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.index_by(&:source_id)
+      expect(items["80"]).to have_attributes(disposition: "unmatched", reason_code: "unrecognized_location_setting", owner: "operator")
+      expect(items.slice("81", "82", "83", "84").values.map(&:disposition).uniq).to eq(%w[converted])
+      expect(items["85"]).to have_attributes(disposition: "converted", target_type: "TimekeepingLocationPolicy")
+      in_company.call do
+        expect(TimekeepingSite.sole).to have_attributes(name: "Harbor Finch Cafe", geofence_radius_meters: 120)
+        expect(TimekeepingLocationPolicy.sole.enforcement).to eq("flag")
+      end
+
+      # A retry reuses the site and rules the first attempt made.
+      convert_snapshot!(company, admin, snapshot)
+      expect(in_company.call { [ TimekeepingSite.count, TimekeepingLocationPolicy.count ] }).to eq([ 1, 1 ])
+      expect(conversion_items(company, snapshot).find { |row| row.record_type == "setting" && row.source_id == "80" }).to have_attributes(disposition: "unmatched", attempt_count: 2)
+    end
+
+    it "converts the location rules when the site conflicts with a native site, and the site's settings stay unmatched" do
+      in_company.call { TimekeepingSite.create!(company: company, name: "Harbor Finch Cafe", timezone: "Pacific/Guam", status: "active", created_by_user: admin) }
+      records = worker_rows + settings([ 81, "site_name", "Harbor Finch Cafe" ], [ 82, "location_enforcement", "flag" ])
+      snapshot, = convert_ready!(records)
+      items = conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.index_by(&:source_id)
+      expect(items["81"]).to have_attributes(disposition: "unmatched", reason_code: "native_name_conflict")
+      expect(items["82"]).to have_attributes(disposition: "converted", target_type: "TimekeepingLocationPolicy")
+      expect(in_company.call { TimekeepingLocationPolicy.sole.enforcement }).to eq("flag")
+    end
+
+    it "keeps the whole unit unmatched when nothing in it can convert" do
+      records = worker_rows + settings([ 80, "location_foo", "x" ])
+      snapshot, = convert_ready!(records)
+      expect(conversion_items(company, snapshot).find { |row| row.record_type == "setting" }).to have_attributes(disposition: "unmatched", reason_code: "location_settings_incomplete")
+      expect(in_company.call { [ TimekeepingSite.count, TimekeepingLocationPolicy.count ] }).to eq([ 0, 0 ])
+    end
+
+    it "names an unavailable action that is not block or flag instead of failing the record" do
+      records = worker_rows + settings([ 81, "site_name", "Harbor Finch Cafe" ], [ 82, "location_enforcement", "flag" ], [ 83, "location_unavailable_action", "ignore" ])
+      snapshot, = convert_ready!(records)
+      items = conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.index_by(&:source_id)
+      expect(items["81"]).to have_attributes(disposition: "converted")
+      expect(items["82"]).to have_attributes(disposition: "unmatched", reason_code: "location_unavailable_action_invalid", owner: "source_data")
+      expect(items["83"]).to have_attributes(disposition: "unmatched", reason_code: "location_unavailable_action_invalid")
+      expect(items.values.map(&:disposition)).not_to include("failed")
+      expect(in_company.call { TimekeepingLocationPolicy.count }).to eq(0)
+    end
+  end
+
+  describe "native keys" do
+    let(:converter) { ExternalWorkforceHistory::Conversion::Converters::Base.new(nil) }
+
+    it "keeps the suffix of a key whose source id is near the 128 character limit" do
+      long = ExternalWorkforceSnapshotRecord.new(source_id: "7" * 126)
+      keys = [ "in", "out", 1, 2 ].map { |suffix| converter.send(:native_key, "te", long, suffix) }
+      expect(keys.map(&:length)).to all(be <= 128)
+      expect(keys.uniq.size).to eq(4)
+      expect(keys.first).to end_with("-in")
+      expect(keys.last).to end_with("-2")
+    end
+
+    it "leaves a short key readable and distinguishes two long ids that share a prefix" do
+      expect(converter.send(:native_key, "te", ExternalWorkforceSnapshotRecord.new(source_id: "501"), "in")).to eq("ext-aire-te-501-in")
+      a = converter.send(:native_key, "te", ExternalWorkforceSnapshotRecord.new(source_id: "a" * 120 + "1"), "in")
+      b = converter.send(:native_key, "te", ExternalWorkforceSnapshotRecord.new(source_id: "a" * 120 + "2"), "in")
+      expect(a).not_to eq(b)
+    end
+  end
 end

@@ -10,7 +10,13 @@ module ExternalWorkforceHistory
     #   belong with it) commits atomically and records an item: converted,
     #   skipped_existing, unmatched or failed. A retry resumes the same run and
     #   attempts only what has not converted, so partial progress is never
-    #   repeated and never duplicated.
+    #   repeated and never duplicated. A record that converted but whose child
+    #   records did not (a worker whose category was in conflict) is retried
+    #   child-only: the record itself is never created again.
+    # - A "pass" is one sweep over every record that is not converted. Chunked
+    #   calls (`limit`) continue the same pass: records never attempted come
+    #   first, then records not yet re-attempted in this pass, so the calls
+    #   always advance and the run finishes.
     # - A snapshot older than one already converted is refused, so an older
     #   export cannot overwrite a newer snapshot's converted state.
     #
@@ -29,6 +35,7 @@ module ExternalWorkforceHistory
       TOP_LEVEL_TYPES = PLAN_RANK.keys.freeze
       CHILD_TYPES = Context::CHILD_RELATIONS.keys.freeze
       IN_SCOPE_TYPES = (TOP_LEVEL_TYPES + CHILD_TYPES).freeze
+      UnitRef = Struct.new(:id, :record_type, :source_id)
       CONVERTERS = {
         "time_category" => "Categories", "setting" => "Settings", "worker" => "Workers", "schedule_time_preset" => "Presets",
         "review_batch" => "ReviewBatches", "leave_request" => "LeaveRequests", "schedule" => "Schedules", "time_entry" => "TimeEntries"
@@ -79,12 +86,13 @@ module ExternalWorkforceHistory
         run = begin_run!(company, actor, snapshot, locked, first: first)
         activation = CompanyModuleSwitch.open.where(company_id: company.id, key: Gate::SWITCH_KEY).lock("FOR SHARE").first!
         ctx = Context.new(company: company, actor: actor, activation: activation, run: run, snapshot: snapshot, shared: @shared)
-        plan = plan_for(ctx)
-        pending = plan.reject { |id, _type, _source| attempted.include?(id) || ctx.items[id]&.done? }
-        batch = pending.first([ budget, BATCH_SIZE ].min)
+        writer = ItemWriter.new(ctx)
+        batch_size = [ budget, BATCH_SIZE ].min
+        pending = pending_units(ctx, writer, plan_for(ctx), attempted, pass_started_at(run), batch_size)
+        batch = pending.first(batch_size)
         batch.each do |id, _type, _source|
           attempted << id
-          ItemWriter.new(ctx).process(ExternalWorkforceSnapshotRecord.find(id))
+          writer.process(ExternalWorkforceSnapshotRecord.find(id))
         end
         remaining = pending.size - batch.size
         finished = remaining.zero?
@@ -96,20 +104,53 @@ module ExternalWorkforceHistory
         { stale: false, processed: batch.size, finished: finished }
       end
 
+      # Units still to attempt in this pass, in dependency order. When more are
+      # waiting than one batch holds, records never attempted go first so chunked
+      # calls advance past records that keep coming back unmatched.
+      def pending_units(ctx, writer, plan, attempted, pass_started_at, batch_size)
+        fresh = {}
+        pending = plan.select do |id, type, source|
+          next false if attempted.include?(id)
+
+          item = ctx.items[id]
+          if item.nil?
+            fresh[id] = true
+          elsif !item.done?
+            item.last_attempt_at < pass_started_at
+          else
+            ref = UnitRef.new(id, type, source)
+            writer.retriable?(ref) && writer.child_attempt_stamp(ref) < pass_started_at
+          end
+        end
+        return pending if pending.size <= batch_size
+
+        pending.partition { |id, _type, _source| fresh[id] }.flatten(1)
+      end
+
+      def pass_started_at(run)
+        Time.iso8601(run.summary["pass_started_at"].to_s)
+      rescue ArgumentError
+        Time.current
+      end
+
       def begin_run!(company, actor, snapshot, locked, first:)
         now = Time.current
         run = ExternalWorkforceConversionRun.lock.find_by(company_id: company.id, source_system: snapshot.source_system, snapshot_id: snapshot.id)
         if run.nil?
           run = ExternalWorkforceConversionRun.create!(
             company_id: company.id, source_system: snapshot.source_system, snapshot_id: snapshot.id, status: "in_progress",
-            started_by_user_id: actor.id, last_attempt_by_user_id: actor.id, started_at: now, last_attempt_at: now
+            started_by_user_id: actor.id, last_attempt_by_user_id: actor.id, started_at: now, last_attempt_at: now,
+            summary: { "pass_started_at" => now.iso8601(6) }
           )
           older = locked.select { |row| (order_key(row) <=> order_key(snapshot)) < 0 }.map(&:id)
           ExternalWorkforceConversionRun.where(company_id: company.id, snapshot_id: older).where.not(status: "superseded")
             .find_each { |row| row.update!(status: "superseded", completed_at: row.completed_at) }
         elsif first
+          # An unfinished run keeps its pass going; a finished one starts a new pass over what did not convert.
+          continuing = run.status.in?(%w[in_progress failed]) && run.summary["pass_started_at"].present?
+          summary = run.summary.merge("pass_started_at" => continuing ? run.summary["pass_started_at"] : now.iso8601(6))
           run.update!(status: "in_progress", attempt_count: run.attempt_count + 1, last_attempt_by_user_id: actor.id, last_attempt_at: now,
-            completed_at: nil, failure_code: nil, failure_detail: nil)
+            completed_at: nil, failure_code: nil, failure_detail: nil, summary: summary)
         end
         run
       end
@@ -164,7 +205,7 @@ module ExternalWorkforceHistory
       def finish_run!(ctx, remaining:)
         run = ctx.run
         counts = ExternalWorkforceConversionItem.where(company_id: ctx.company.id, run_id: run.id).group(:disposition).count
-        summary = { "by_disposition" => counts.sort.to_h, "remaining_units" => remaining, "updated_at" => ctx.now.iso8601 }
+        summary = run.summary.merge("by_disposition" => counts.sort.to_h, "remaining_units" => remaining, "updated_at" => ctx.now.iso8601)
         status = if remaining.positive? then "in_progress"
         elsif counts.slice("unmatched", "failed").values.sum.positive? then "completed_with_exceptions"
         else "completed"

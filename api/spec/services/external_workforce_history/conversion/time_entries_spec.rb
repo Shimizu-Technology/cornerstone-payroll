@@ -188,4 +188,171 @@ RSpec.describe "Converting historical time entries (p3.13 / #886)" do
     snapshot = convert!([ rec.call("time_entry", aire_entry(530, user_id: 11, hours: "7.50")) ])
     expect(item(snapshot, "time_entry", 530).facts).to include("hours_difference_seconds" => 1800, "source_hours_seconds" => 27_000, "effective_worked_seconds" => 28_800)
   end
+
+  describe "breaks on a revised entry" do
+    it "converts the shift and its revisions and leaves a break that only fits the revised hours unmatched, outside the shift's break time" do
+      original = aire_entry(540, user_id: 11, clock_in_at: "2026-11-02T22:00:00.000Z", clock_out_at: "2026-11-03T02:00:00.000Z", break_minutes: 0, hours: "4.00")
+      current = aire_entry(540, user_id: 11, clock_in_at: "2026-11-02T22:00:00.000Z", clock_out_at: "2026-11-03T06:30:00.000Z", break_minutes: 30, hours: "8.00")
+      snapshot = convert!([
+        rec.call("time_entry", current),
+        rec.call("time_entry_revision", aire_revision(910, source_time_entry_id: 540, source_version: 1, snapshot: original)),
+        rec.call("time_entry_break", aire_break(612, time_entry_id: 540, start_time: "2026-11-03T02:30:00.000Z", end_time: "2026-11-03T03:00:00.000Z"))
+      ])
+      entry = item(snapshot, "time_entry", 540)
+      expect(entry).to have_attributes(disposition: "converted")
+      expect(item(snapshot, "time_entry_break", 612)).to have_attributes(disposition: "unmatched", reason_code: "break_outside_shift", owner: "source_data")
+      expect(item(snapshot, "time_entry_revision", 910)).to have_attributes(disposition: "converted")
+      in_company.call do
+        shift = TimekeepingShift.find(entry.target_id)
+        expect(shift.clocked_out_at).to eq(Time.utc(2026, 11, 3, 2, 0))
+        expect(shift.breaks.count).to eq(0)
+        expect(shift.unpaid_break_seconds).to eq(0)
+        expect(TimekeepingShiftCorrection.where(shift_id: shift.id).sole).to have_attributes(corrected_clocked_out_at: Time.utc(2026, 11, 3, 6, 30), corrected_worked_seconds: 30_600)
+      end
+      expect(entry.facts).to include("break_seconds" => 0, "effective_worked_seconds" => 30_600, "hours_difference_seconds" => 1800)
+    end
+
+    it "does not count a break that overlaps another in the shift's break time" do
+      snapshot = convert!([
+        rec.call("time_entry", aire_entry(541, user_id: 11, break_minutes: 60)),
+        rec.call("time_entry_break", aire_break(613, time_entry_id: 541, start_time: "2026-11-03T02:00:00.000Z", end_time: "2026-11-03T02:30:00.000Z")),
+        rec.call("time_entry_break", aire_break(614, time_entry_id: 541, start_time: "2026-11-03T02:15:00.000Z", end_time: "2026-11-03T02:45:00.000Z"))
+      ])
+      expect(item(snapshot, "time_entry_break", 614)).to have_attributes(disposition: "unmatched", reason_code: "overlapping_break")
+      expect(item(snapshot, "time_entry_break", 613)).to have_attributes(disposition: "converted")
+      expect(in_company.call { TimekeepingShift.sole.unpaid_break_seconds }).to eq(1800)
+    end
+  end
+
+  describe "the native meal rule" do
+    it "shows a break under 30 minutes as paid time instead of hiding it" do
+      entry = aire_entry(542, user_id: 11, break_minutes: 20, hours: "8.1667")
+      snapshot = convert!([ rec.call("time_entry", entry),
+                            rec.call("time_entry_break", aire_break(615, time_entry_id: 542, start_time: "2026-11-03T02:00:00.000Z", end_time: "2026-11-03T02:20:00.000Z", duration_minutes: 20)) ])
+      expect(item(snapshot, "time_entry_break", 615).facts).to include("paid" => true, "qualifying_unpaid_meal" => false, "duration_seconds" => 1200, "meal_rule_paid_seconds" => 1200)
+      expect(item(snapshot, "time_entry", 542).facts).to include("meal_rule_paid_break_seconds" => 1200, "hours_difference_seconds" => 0)
+
+      report = reconcile(company, snapshot)
+      expect(report[:hours]).to include(meal_rule_paid_break_seconds: 1200, meal_rule_paid_break_hours: "0.33", unexplained_hours_difference_seconds: 0)
+      row = report[:differences][:listed].find { |entry_row| entry_row[:reason_code] == "short_break_paid_under_meal_rule" }
+      expect(row).to include(kind: "meal_rule_paid_break", record_type: "time_entry_break", source_id: "615", difference_seconds: 1200, owner: "operator")
+      expect(report[:differences][:total]).to eq(1)
+      expect(report[:unexplained_difference_total]).to eq(0)
+    end
+
+    it "does not list a 30 minute break, which is unpaid under the rule" do
+      snapshot = convert!([ rec.call("time_entry", aire_entry(543, user_id: 11)), rec.call("time_entry_break", aire_break(616, time_entry_id: 543)) ])
+      report = reconcile(company, snapshot)
+      expect(report[:hours]).to include(meal_rule_paid_break_seconds: 0, meal_rule_paid_break_hours: "0.00")
+      expect(report[:differences]).to include(total: 0)
+    end
+  end
+
+  describe "overtime on an entry that is not decided" do
+    it "refuses to drop an overtime status that has no approval to hang on" do
+      snapshot = convert!([ rec.call("time_entry", aire_entry(544, user_id: 11, approval_status: "pending", overtime_status: "approved")) ])
+      expect(item(snapshot, "time_entry", 544)).to have_attributes(disposition: "unmatched", reason_code: "overtime_without_approval", owner: "source_data")
+      expect(in_company.call { TimekeepingShift.count }).to eq(0)
+    end
+
+    it "still converts a pending entry with no overtime" do
+      snapshot = convert!([ rec.call("time_entry", aire_entry(545, user_id: 11, approval_status: "pending", overtime_status: "none")) ])
+      expect(item(snapshot, "time_entry", 545)).to have_attributes(disposition: "converted")
+    end
+
+    it "reports an overtime decision that changed after conversion as an unexplained approval difference" do
+      snapshot = convert!([ rec.call("time_entry", aire_entry(546, user_id: 11, approval_status: "approved", approved_by_id: 3, approved_at: "2026-11-04T01:00:00.000Z", overtime_status: "approved")) ])
+      expect(reconcile(company, snapshot)[:approvals]).to include(unexplained_difference: 0)
+      in_company.call do
+        ActiveRecord::Base.transaction do
+          ActiveRecord::Base.connection.execute("SET LOCAL session_replication_role = replica")
+          TimekeepingShiftReviewDecision.update_all(overtime_authorization_status: "denied_unauthorized")
+        end
+      end
+      expect(reconcile(company, snapshot)[:approvals]).to include(unexplained_difference: 1)
+    end
+  end
+
+  describe "time-only entries" do
+    def timed(id, start_time:, end_time:, work_date: "2026-11-03", hours: "8.00")
+      aire_entry(id, user_id: 11, work_date: work_date, hours: hours, break_minutes: 0).merge("clock_in_at" => nil, "clock_out_at" => nil, "start_time" => start_time, "end_time" => end_time)
+    end
+
+    it "does not invent a 24 hour shift from an identical start and end" do
+      snapshot = convert!([ rec.call("time_entry", timed(550, start_time: "08:00:00", end_time: "08:00:00")) ])
+      expect(item(snapshot, "time_entry", 550)).to have_attributes(disposition: "unmatched", reason_code: "invalid_interval", owner: "source_data")
+      expect(in_company.call { TimekeepingShift.count }).to eq(0)
+    end
+
+    it "still rolls an end before the start over midnight" do
+      snapshot = convert!([ rec.call("time_entry", timed(551, start_time: "22:00:00", end_time: "06:00:00")) ])
+      expect(item(snapshot, "time_entry", 551)).to have_attributes(disposition: "converted")
+      shift = in_company.call { TimekeepingShift.sole }
+      expect(shift.clocked_out_at - shift.clocked_in_at).to eq(8.hours)
+    end
+  end
+
+  describe "overlapping shifts" do
+    it "leaves the later of two overlapping entries unmatched for an operator instead of failing it" do
+      snapshot = convert!([
+        rec.call("time_entry", aire_entry(560, user_id: 11)),
+        rec.call("time_entry", aire_entry(561, user_id: 11, clock_in_at: "2026-11-03T02:00:00.000Z", clock_out_at: "2026-11-03T10:00:00.000Z", break_minutes: 0))
+      ])
+      expect(item(snapshot, "time_entry", 560)).to have_attributes(disposition: "converted")
+      expect(item(snapshot, "time_entry", 561)).to have_attributes(disposition: "unmatched", reason_code: "overlapping_shift", owner: "operator")
+      expect(in_company.call { TimekeepingShift.count }).to eq(1)
+    end
+  end
+
+  describe "review batches" do
+    def batch_snapshot(records) = convert!(records)
+
+    it "records an overtime-only batch as approved and reads each batch's items from one shared index" do
+      index_reads = 0
+      allow(ExternalWorkforceSnapshotRecord).to receive(:where).and_wrap_original do |original, *args|
+        index_reads += 1 if args.first.is_a?(Hash) && args.first[:record_type] == "review_batch_item" && caller.any? { |line| line.include?("review_batch_items") }
+        original.call(*args)
+      end
+      snapshot = batch_snapshot([
+        rec.call("time_entry", aire_entry(570, user_id: 11, overtime_status: "none")),
+        rec.call("time_entry", aire_entry(571, user_id: 11, clock_in_at: "2026-11-04T22:00:00.000Z", clock_out_at: "2026-11-05T06:30:00.000Z")),
+        rec.call("review_batch", aire_batch(3)), rec.call("review_batch", aire_batch(4)), rec.call("review_batch", aire_batch(5)),
+        rec.call("review_batch_item", aire_batch_item(31, review_batch_id: 3, time_entry_id: 570, approved_time: false, approved_overtime: true)),
+        rec.call("review_batch_item", aire_batch_item(41, review_batch_id: 4, time_entry_id: 571, approved_time: false, approved_overtime: false))
+      ])
+      expect(index_reads).to eq(1) # three batches, one read of their items
+      expect(item(snapshot, "review_batch", 3)).to have_attributes(disposition: "converted")
+      expect(in_company.call { TimekeepingReviewBatch.sole }).to have_attributes(review_status: "approved")
+      # No batch ever becomes "needs correction" because it had nothing to approve.
+      expect(item(snapshot, "review_batch", 4)).to have_attributes(disposition: "unmatched", reason_code: "review_batch_not_an_approval", owner: "source_data")
+      expect(item(snapshot, "review_batch", 5)).to have_attributes(disposition: "unmatched", reason_code: "review_batch_not_an_approval")
+    end
+
+    it "retries a batch item on its own once its batch has converted, keeping the shift and its approval" do
+      entry = aire_entry(572, user_id: 11, approval_status: "approved", approved_by_id: 3, approved_at: "2026-11-06T01:00:00.000Z")
+      records = [ rec.call("time_entry", entry), rec.call("review_batch", aire_batch(6)),
+                  rec.call("review_batch_item", aire_batch_item(61, review_batch_id: 6, time_entry_id: 572)) ]
+      invalid = TimekeepingReviewBatch.new.tap(&:valid?)
+      allow(TimekeepingReviewBatch).to receive(:create!).and_raise(ActiveRecord::RecordInvalid.new(invalid))
+      snapshot = convert!(records)
+      expect(item(snapshot, "review_batch", 6)).to have_attributes(disposition: "failed", reason_code: "record_invalid")
+      entry_item = item(snapshot, "time_entry", 572)
+      expect(entry_item).to have_attributes(disposition: "converted")
+      expect(item(snapshot, "review_batch_item", 61)).to have_attributes(disposition: "unmatched", reason_code: "review_batch_unmatched")
+      expect(in_company.call { TimekeepingShiftReviewDecision.pluck(:decision_source) }).to eq(%w[manual])
+
+      allow(TimekeepingReviewBatch).to receive(:create!).and_call_original
+      convert_snapshot!(company, admin, snapshot)
+      expect(item(snapshot, "review_batch", 6)).to have_attributes(disposition: "converted")
+      expect(item(snapshot, "time_entry", 572)).to have_attributes(disposition: "converted", target_id: entry_item.target_id, attempt_count: 1)
+      batch_item = item(snapshot, "review_batch_item", 61)
+      expect(batch_item).to have_attributes(disposition: "converted", target_type: "TimekeepingShiftReviewDecision")
+      in_company.call do
+        expect(TimekeepingShift.count).to eq(1)
+        decisions = TimekeepingShiftReviewDecision.order(:decision_number)
+        expect(decisions.map { |row| [ row.decision_source, row.review_status ] }).to eq([ %w[manual approved], %w[bulk_batch approved] ])
+        expect(decisions.last).to have_attributes(id: batch_item.target_id, review_batch_id: TimekeepingReviewBatch.sole.id, supersedes_decision_id: decisions.first.id)
+      end
+    end
+  end
 end

@@ -117,4 +117,66 @@ RSpec.describe ExternalWorkforceHistory::Conversion::Reconciliation do
     expect(entity(report, "time_entries")).to include(source_count: 5, converted: 0, not_attempted: 5)
     expect(report[:reconciled]).to be(false)
   end
+
+  describe "edge cases" do
+    def converted_snapshot(records)
+      snapshot = import_history!(company, admin, [ rec.call("worker", ana_row) ] + records)
+      match_worker!(company, admin, 11, ana)
+      convert_snapshot!(company, admin, snapshot)
+      snapshot
+    end
+
+    it "lists an entry whose source recorded no hours instead of leaving an unexplained difference with nothing listed" do
+      snapshot = converted_snapshot([ rec.call("time_entry", aire_entry(601, user_id: 11, hours: nil)) ])
+      report = reconcile(company, snapshot)
+      expect(report[:hours]).to include(unexplained_hours_difference_seconds: 0, explained_source_disagreement_seconds: 28_800, converted_native_hours: "8.00")
+      expect(report[:differences][:listed]).to include(a_hash_including(kind: "hours_missing_in_source", source_id: "601", reason_code: "source_hours_missing", difference_seconds: 28_800))
+      expect(report[:unexplained_difference_total]).to eq(0)
+    end
+
+    it "reads the overtime hours and leave of a snapshot that has not been converted" do
+      batch_item = aire_batch_item(11, review_batch_id: 1, time_entry_id: 501).merge("overtime_hours" => "1.50")
+      snapshot = import_history!(company, admin, [ rec.call("worker", ana_row), rec.call("time_entry", aire_entry(501, user_id: 11)),
+                                                    rec.call("review_batch", aire_batch(1)), rec.call("review_batch_item", batch_item),
+                                                    rec.call("leave_request", aire_leave_request(71, user_id: 11)) ])
+      report = reconcile(company, snapshot)
+      expect(report[:run]).to be_nil
+      expect(report[:hours][:overtime]).to eq(review_batch_item_overtime_hours: "1.50")
+      expect(report[:leave]).to include(open_other_source: 1, schedule_links: 0)
+    end
+
+    it "counts evidence whose stored bytes no longer match as an unexplained difference" do
+      snapshot = converted_snapshot([ rec.call("time_category", aire_category(1, name: "Front desk")) ])
+      expect(reconcile(company, snapshot)[:unexplained_difference_total]).to eq(0)
+      allow_any_instance_of(ExternalWorkforceSnapshotRecord).to receive(:checksum_verified?).and_return(false)
+      report = reconcile(company, snapshot)
+      expect(entity(report, "categories")).to include(converted: 1, unexplained_difference: 1)
+      expect(report[:reconciled]).to be(false)
+    end
+
+    it "counts a record with no outcome as unexplained once the run has finished" do
+      snapshot = converted_snapshot([ rec.call("time_category", aire_category(1, name: "Front desk")), rec.call("time_category", aire_category(2, name: "Kitchen")) ])
+      in_company.call do
+        ActiveRecord::Base.transaction do
+          ActiveRecord::Base.connection.execute("SET LOCAL session_replication_role = replica")
+          ExternalWorkforceConversionItem.where(record_type: "time_category", source_id: "2").delete_all
+        end
+      end
+      report = reconcile(company, snapshot)
+      expect(report[:run]).to include(status: "completed")
+      expect(entity(report, "categories")).to include(source_count: 2, converted: 1, not_attempted: 1, unexplained_difference: 1)
+      expect(report[:reconciled]).to be(false)
+    end
+
+    it "loads each item's source record once instead of once per item" do
+      records = (1..5).map { |id| rec.call("time_category", aire_category(id, name: "Category #{id}")) }
+      snapshot = converted_snapshot(records)
+      single_reads = 0
+      callback = lambda do |*, payload|
+        single_reads += 1 if payload[:sql].match?(/FROM "external_workforce_snapshot_records" WHERE "external_workforce_snapshot_records"."id" = \$1/)
+      end
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { reconcile(company, snapshot) }
+      expect(single_reads).to eq(0)
+    end
+  end
 end

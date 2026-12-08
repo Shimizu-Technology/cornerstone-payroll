@@ -7,9 +7,19 @@ module ExternalWorkforceHistory
       # into native records and returns a Result, or raises Unmatched when a
       # native record could only be made by guessing.
       class Base
+        # A converter that can re-attempt only some children of an already
+        # converted record names their record types here and overrides #retry_children.
+        def self.retryable_child_types = []
+
+        def self.retries_children? = retryable_child_types.any?
+
         def initialize(ctx)
           @ctx = ctx
         end
+
+        # Re-attempts `children` (this record's children that did not convert) against the
+        # record's existing native target; returns one Child outcome per child it handled.
+        def retry_children(_record, _parent_item, _children, _children_by_type) = []
 
         private
 
@@ -43,8 +53,16 @@ module ExternalWorkforceHistory
             "payload_sha256" => record.payload_sha256, "snapshot_id" => ctx.snapshot.id }.merge(extra)
         end
 
+        NATIVE_KEY_MAX = 128
+
+        # Always ends with the suffix (in/out/revision/decision number) so two keys
+        # for one record never collide. A long source id is shortened with a digest
+        # of the whole id, never by cutting the suffix off.
         def native_key(prefix, record, suffix = nil)
-          [ "ext-aire", prefix, record.source_id, suffix ].compact.join("-").first(128)
+          tail = suffix.nil? ? "" : "-#{suffix}"
+          head = "ext-aire-#{prefix}-#{record.source_id}"
+          head = "#{head.first(NATIVE_KEY_MAX - tail.length - 17)}-#{Digest::SHA256.hexdigest(head).first(16)}" if head.length + tail.length > NATIVE_KEY_MAX
+          "#{head}#{tail}"
         end
       end
     end

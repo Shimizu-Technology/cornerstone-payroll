@@ -17,6 +17,10 @@ module ExternalWorkforceHistory
           "employee" => nil, "manager" => "time_supervisor", "admin" => "firm_admin_review", "owner" => "firm_admin_review"
         }.freeze
 
+        # Category assignments and approval groups that waited (on a category in
+        # conflict, say) are added to the worker's existing records on a retry.
+        def self.retryable_child_types = %w[worker_time_category worker_approval_group]
+
         def call(record, children_by_type)
           row = data(record)
           worker = ctx.worker!(record.source_id)
@@ -51,7 +55,55 @@ module ExternalWorkforceHistory
           result(worker.subject, facts, children)
         end
 
+        # The worker already converted: only the children that did not convert are
+        # attempted again, against the assignment the first attempt made (or a new
+        # one when it made none). The worker's subject and assignment are never recreated.
+        def retry_children(record, parent_item, todo, children_by_type)
+          worker = ctx.worker!(record.source_id)
+          role = data(record)["role"].to_s
+          assignment = parent_item.facts["assignment_id"] &&
+            TimekeepingWorkerAssignment.find_by(id: parent_item.facts["assignment_id"], company_id: ctx.company.id)
+          seen = converted_category_ids(children_by_type["worker_time_category"] || [], assignment)
+          todo.map do |child|
+            if child.record_type == "worker_approval_group"
+              group_outcome(child, role)
+            else
+              outcome = category_outcome(child, seen)
+              next outcome if outcome.is_a?(Child)
+
+              _record, category = outcome
+              assignment ||= create_retry_assignment(worker, parent_item)
+              unless assignment
+                next child_unmatched(child, "native_assignment_exists", "#{worker.employee.full_name} already has an active schedule and work-choice assignment. Add the AIRE category by hand, then run the conversion again.")
+              end
+
+              join = TimekeepingWorkerAssignmentCategory.create!(company_id: ctx.company.id, worker_assignment: assignment, work_category: category)
+              child_ok(child, join, { "work_category_id" => category.id, "assignment_id" => assignment.id })
+            end
+          end
+        end
+
         private
+
+        def converted_category_ids(category_children, assignment)
+          ids = assignment ? assignment.assignment_categories.pluck(:work_category_id) : []
+          category_children.each do |child|
+            target = ctx.items[child.id]&.then { |item| item.done? ? item.target : nil }
+            ids << (target.is_a?(TimekeepingWorkerAssignmentCategory) ? target.work_category_id : target&.id)
+          end
+          ids.compact.uniq.index_with(true)
+        end
+
+        # A worker whose categories all waited has no assignment yet; make it now unless
+        # the worker has since been given one natively (never overwritten).
+        def create_retry_assignment(worker, parent_item)
+          return if TimekeepingWorkerAssignment.active.exists?(company_id: ctx.company.id, clock_subject_id: worker.subject.id)
+
+          group = TimekeepingReviewGroup.find_by(id: parent_item.facts["review_group_id"], company_id: ctx.company.id)
+          assignment = create_assignment!(worker, group, [])
+          parent_item.update!(facts: parent_item.facts.merge("assignment_id" => assignment.id))
+          assignment
+        end
 
         def find_or_create_group(name)
           existing = TimekeepingReviewGroup.where(company_id: ctx.company.id, status: "active").where("lower(btrim(name)) = ?", name.downcase).first

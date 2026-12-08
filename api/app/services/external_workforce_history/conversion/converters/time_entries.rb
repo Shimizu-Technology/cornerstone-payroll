@@ -28,6 +28,10 @@ module ExternalWorkforceHistory
           def signature = [ clock_in.to_f, clock_out.to_f, break_seconds ]
         end
 
+        # A review batch item can wait on its review batch; it is re-attempted on
+        # its own once the batch has converted.
+        def self.retryable_child_types = %w[review_batch_item]
+
         def call(record, children_by_type)
           row = data(record)
           worker = ctx.worker!(row["user_id"])
@@ -36,11 +40,12 @@ module ExternalWorkforceHistory
           assert_unlocked!(interval)
           approval = status_for(APPROVAL_FOR, row["approval_status"], "approval_status_unsupported", "approval status")
           overtime = status_for(OVERTIME_FOR, row["overtime_status"], "overtime_status_unsupported", "overtime status")
+          assert_overtime_has_approval!(record, approval, overtime)
 
           breaks = children_by_type["time_entry_break"] || []
           revisions = (children_by_type["time_entry_revision"] || []).sort_by { |rev| [ data(rev)["source_version"].to_i, rev.id ] }
           batch_items = (children_by_type["review_batch_item"] || []).sort_by { |item| item.source_id.to_i }
-          timeline, revision_states = build_timeline(row, record, interval, breaks, revisions)
+          timeline, revision_states, placement = build_timeline(row, record, interval, breaks, revisions)
 
           needs_group = approval || overtime != "not_applicable" || batch_items.any? || timeline.size > 1
           group = needs_group ? ctx.review_group_for(worker, row["user_id"]) : nil
@@ -52,18 +57,22 @@ module ExternalWorkforceHistory
 
           break_children = []
           shift = create_shift!(record, worker, timeline.first, row)
-          break_children = create_breaks!(shift, worker, breaks, interval)
+          break_children = create_breaks!(shift, worker, breaks, placement)
           corrections = create_corrections!(shift, worker, group, record, timeline)
           revision_children = revision_outcomes(revisions, revision_states, timeline, corrections, shift)
           decisions, decision_children = create_decisions!(record, shift, worker, group, corrections, batch_items, row, approval, overtime)
 
           effective = corrections.last ? corrections.last.corrected_worked_seconds : shift.worked_seconds
           source_seconds = Parsing.decimal(row["hours"])&.then { |hours| Parsing.seconds(hours) }
+          meal_rule_paid = break_children.sum { |child| child.facts["meal_rule_paid_seconds"].to_i }
           facts = {
             "worker_id" => row["user_id"], "work_date" => row["work_date"], "category_id" => category&.id,
             "source_category_id" => row["time_category_id"], "source_schedule_id" => row["schedule_id"],
             "source_hours" => row["hours"], "source_hours_seconds" => source_seconds, "effective_worked_seconds" => effective,
-            "hours_difference_seconds" => source_seconds ? effective - source_seconds : nil,
+            "source_hours_missing" => source_seconds.nil?,
+            # Hours AIRE did not record count as zero, so the difference is the whole worked time and is listed.
+            "hours_difference_seconds" => source_seconds ? effective - source_seconds : effective,
+            "meal_rule_paid_break_seconds" => meal_rule_paid,
             "entry_method" => row["entry_method"], "clock_source" => row["clock_source"], "attendance_status" => row["attendance_status"],
             "admin_override" => row["admin_override"], "source_status" => row["status"], "approval_status" => row["approval_status"],
             "overtime_status" => row["overtime_status"], "approval" => approval || "pending", "overtime_authorization" => overtime,
@@ -71,6 +80,28 @@ module ExternalWorkforceHistory
             "source_lock_version" => row["lock_version"]
           }
           result(shift, facts, break_children + revision_children + decision_children)
+        end
+
+        # Review batch items that waited on their batch: written as decisions after
+        # the ones the entry already has, then the entry's own approval is re-asserted.
+        def retry_children(record, parent_item, todo, _children_by_type)
+          shift = parent_item.target
+          raise Unmatched.new("native_target_missing", "The converted shift for AIRE time entry #{record.source_id} no longer exists.", owner: "engineering") unless shift
+
+          row = data(record)
+          worker = ctx.worker!(row["user_id"])
+          approval = status_for(APPROVAL_FOR, row["approval_status"], "approval_status_unsupported", "approval status")
+          overtime = status_for(OVERTIME_FOR, row["overtime_status"], "overtime_status_unsupported", "overtime status")
+          group = ctx.review_group_for(worker, row["user_id"])
+          raise Unmatched.new("no_review_group", "#{worker.employee.full_name} has no review group in Payroll.", owner: "worker_mapping") unless group
+
+          decisions = TimekeepingShiftReviewDecision.where(company_id: ctx.company.id, shift_id: shift.id).order(:decision_number).to_a
+          latest_correction = TimekeepingShiftCorrection.where(company_id: ctx.company.id, shift_id: shift.id).order(:revision_number).last
+          write = decision_writer(record, shift, worker, group, latest_correction, decisions)
+          outcomes = todo.select { |child| child.record_type == "review_batch_item" }.sort_by { |item| item.source_id.to_i }
+            .map { |item| batch_item_decision(item, write) }
+          settle_current_approval!(record, row, approval, overtime, decisions, write)
+          outcomes.compact
         end
 
         private
@@ -86,9 +117,13 @@ module ExternalWorkforceHistory
           elsif clock_in && !clock_out && end_time.nil?
             raise Unmatched.new("open_time_entry", "AIRE time entry #{record.source_id} is still open (clocked in, never clocked out). Close it in AIRE and export a new snapshot.", owner: "source_data")
           elsif date && start_time && end_time
+            if start_time == end_time
+              raise Unmatched.new("invalid_interval", "AIRE time entry #{record.source_id} starts and ends at the same time of day, so its length is unknown (it could be nothing or a full day).", owner: "source_data")
+            end
+
             clock_in = Parsing.local_time(date, start_time)
             clock_out = Parsing.local_time(date, end_time)
-            clock_out += 1.day if end_time <= start_time
+            clock_out += 1.day if end_time < start_time
           else
             raise Unmatched.new("no_worked_interval", "AIRE time entry #{record.source_id} records #{row['hours'].inspect} hours but no clock-in and clock-out (or start and end) times, so no exact worked interval can be built.", owner: "source_data")
           end
@@ -126,9 +161,6 @@ module ExternalWorkforceHistory
         # revisions, then the entry as it stands now. The first becomes the
         # shift; each later, different one becomes a correction.
         def build_timeline(row, record, interval, breaks, revisions)
-          current_break = break_seconds_for(row, breaks)
-          current = State.new(clock_in: interval.first, clock_out: interval.last, break_seconds: current_break,
-            source_version: nil, recorded_at: Parsing.instant(row["updated_at"]) || ctx.now, record: nil)
           states = {}
           revisions.each do |revision|
             snapshot = data(revision)["snapshot"]
@@ -142,19 +174,45 @@ module ExternalWorkforceHistory
             states[revision.id] = State.new(clock_in: window.first, clock_out: window.last, break_seconds: snapshot["break_minutes"].to_i * 60,
               source_version: data(revision)["source_version"], recorded_at: Parsing.instant(data(revision)["recorded_at"]) || ctx.now, record: revision)
           end
+          # The shift is created with its earliest recorded times and breaks may only sit inside
+          # both those times and the entry's current times.
+          first_state = states.values.first
+          initial = first_state ? [ first_state.clock_in, first_state.clock_out ] : interval
+          placement = place_breaks(breaks, [ [ initial.first, interval.first ].max, [ initial.last, interval.last ].min ])
+          current = State.new(clock_in: interval.first, clock_out: interval.last, break_seconds: break_seconds_for(row, breaks, placement),
+            source_version: nil, recorded_at: Parsing.instant(row["updated_at"]) || ctx.now, record: nil)
           timeline = []
           (states.values + [ current ]).each { |state| timeline << state unless timeline.last&.signature == state.signature }
           if timeline.any? { |state| state.worked_seconds.negative? }
             raise Unmatched.new("breaks_exceed_shift", "The recorded breaks are longer than the shift.", owner: "source_data")
           end
 
-          [ timeline, states ]
+          [ timeline, states, placement ]
         end
 
-        def break_seconds_for(row, breaks)
+        # Where each AIRE break can go: :ok, :no_times (no start and end, so it only counts as
+        # deducted time), :outside (not inside the shift's bounds) or :overlap (another break
+        # already holds that time). A break the shift cannot hold is never counted in its break time.
+        def place_breaks(breaks, bounds, placed = [])
+          breaks.to_h do |child|
+            row = data(child)
+            started = Parsing.instant(row["start_time"])
+            ended = Parsing.instant(row["end_time"])
+            status = if !(started && ended && ended >= started) then :no_times
+            elsif started < bounds.first || ended > bounds.last then :outside
+            elsif placed.any? { |range| started < range.last && ended > range.first } then :overlap
+            else
+              placed << [ started, ended ]
+              :ok
+            end
+            [ child.id, status ]
+          end
+        end
+
+        def break_seconds_for(row, breaks, placement)
           return row["break_minutes"].to_i * 60 if breaks.empty?
 
-          breaks.sum { |child| break_duration(data(child)) }
+          breaks.sum { |child| placement[child.id].in?(%i[ok no_times]) ? break_duration(data(child)) : 0 }
         end
 
         def break_duration(break_row)
@@ -166,6 +224,14 @@ module ExternalWorkforceHistory
         end
 
         def create_shift!(record, worker, state, row)
+          create_shift_rows!(record, worker, state, row)
+        rescue ActiveRecord::StatementInvalid => error
+          raise error unless error.cause.is_a?(PG::ExclusionViolation)
+
+          raise Unmatched.new("overlapping_shift", "#{worker.employee.full_name} already has a shift that overlaps this time entry. Resolve the overlap, then run the conversion again.", owner: "operator")
+        end
+
+        def create_shift_rows!(record, worker, state, row)
           dates = [ PayrollBusinessClock.date_for(state.clock_in), PayrollBusinessClock.date_for(state.clock_out) ]
           workweek = Parsing.workweek_start(ctx.company.id, dates.first)
           shift = TimekeepingShift.create!(
@@ -188,39 +254,43 @@ module ExternalWorkforceHistory
           shift
         end
 
-        def create_breaks!(shift, worker, breaks, interval)
-          placed = []
+        def create_breaks!(shift, worker, breaks, placement)
           breaks.map do |child|
             row = data(child)
-            started = Parsing.instant(row["start_time"])
-            ended = Parsing.instant(row["end_time"])
-            unless started && ended && ended >= started
-              next child_unmatched(child, "break_times_missing", "AIRE break #{child.source_id} has no start and end time, so it cannot be placed in the shift. Its #{row['duration_minutes'].to_i} minutes are still counted in the shift's unpaid break time.", owner: "source_data")
+            case placement.fetch(child.id)
+            when :no_times
+              child_unmatched(child, "break_times_missing", "AIRE break #{child.source_id} has no start and end time, so it cannot be placed in the shift. Its #{row['duration_minutes'].to_i} minutes are still counted in the shift's unpaid break time.", owner: "source_data")
+            when :outside
+              child_unmatched(child, "break_outside_shift", "AIRE break #{child.source_id} falls outside the hours its shift was first recorded and is now recorded for, so it was not placed or counted in the shift's break time.", owner: "source_data")
+            when :overlap
+              child_unmatched(child, "overlapping_break", "AIRE break #{child.source_id} overlaps another break on the same shift, so it was not placed or counted in the shift's break time.", owner: "source_data")
+            else
+              place_break!(shift, worker, child, row)
             end
-            unless started >= interval.first && ended <= interval.last
-              next child_unmatched(child, "break_outside_shift", "AIRE break #{child.source_id} falls outside its shift.", owner: "source_data")
-            end
-            if placed.any? { |range| started < range.last && ended > range.first }
-              next child_unmatched(child, "overlapping_break", "AIRE break #{child.source_id} overlaps another break on the same shift.", owner: "source_data")
-            end
-
-            placed << [ started, ended ]
-            dates = [ PayrollBusinessClock.date_for(started), PayrollBusinessClock.date_for(ended) ]
-            # AIRE deducted this time, so it is recorded as a fully relieved meal; the native rule
-            # decides whether it qualifies as unpaid (30 minutes or more).
-            compensation = TimekeepingBreak.evaluate_compensation(break_type: "unpaid_meal", started_at: started, ended_at: ended, fully_relieved: true)
-            native = TimekeepingBreak.create!(
-              company_id: ctx.company.id, clock_subject: worker.subject, employee: worker.employee, shift: shift, module_switch: ctx.activation,
-              actor_user_id: ctx.actor.id, break_type: "unpaid_meal", capture_channel: "manual_recovery", end_capture_channel: "manual_recovery",
-              status: "completed", started_at: started, ended_at: ended, start_work_date: dates.first, end_work_date: dates.last,
-              workweek_started_on: Parsing.workweek_start(ctx.company.id, dates.first), timezone: Parsing::ZONE_NAME,
-              duration_seconds: compensation[:duration_seconds], fully_relieved: compensation[:fully_relieved],
-              paid: compensation[:paid], qualifying_unpaid_meal: compensation[:qualifying_unpaid_meal],
-              start_action_key: native_key("brk", child, "start"), end_action_key: native_key("brk", child, "end"),
-              metadata: { "external_origin" => origin(child) }
-            )
-            child_ok(child, native, { "duration_minutes" => row["duration_minutes"], "time_entry_id" => row["time_entry_id"] })
           end
+        end
+
+        def place_break!(shift, worker, child, row)
+          started = Parsing.instant(row["start_time"])
+          ended = Parsing.instant(row["end_time"])
+          dates = [ PayrollBusinessClock.date_for(started), PayrollBusinessClock.date_for(ended) ]
+          # AIRE deducted this time, so it is recorded as a fully relieved meal; the native rule
+          # decides whether it qualifies as unpaid (30 minutes or more).
+          compensation = TimekeepingBreak.evaluate_compensation(break_type: "unpaid_meal", started_at: started, ended_at: ended, fully_relieved: true)
+          native = TimekeepingBreak.create!(
+            company_id: ctx.company.id, clock_subject: worker.subject, employee: worker.employee, shift: shift, module_switch: ctx.activation,
+            actor_user_id: ctx.actor.id, break_type: "unpaid_meal", capture_channel: "manual_recovery", end_capture_channel: "manual_recovery",
+            status: "completed", started_at: started, ended_at: ended, start_work_date: dates.first, end_work_date: dates.last,
+            workweek_started_on: Parsing.workweek_start(ctx.company.id, dates.first), timezone: Parsing::ZONE_NAME,
+            duration_seconds: compensation[:duration_seconds], fully_relieved: compensation[:fully_relieved],
+            paid: compensation[:paid], qualifying_unpaid_meal: compensation[:qualifying_unpaid_meal],
+            start_action_key: native_key("brk", child, "start"), end_action_key: native_key("brk", child, "end"),
+            metadata: { "external_origin" => origin(child) }
+          )
+          # A break under 30 minutes is paid time under the native meal rule although AIRE deducted it.
+          child_ok(child, native, { "duration_minutes" => row["duration_minutes"], "time_entry_id" => row["time_entry_id"],
+                                    "paid" => native.paid, "qualifying_unpaid_meal" => native.qualifying_unpaid_meal,
+                                    "duration_seconds" => native.duration_seconds, "meal_rule_paid_seconds" => native.paid ? native.duration_seconds : 0 })
         end
 
         def create_corrections!(shift, worker, group, record, timeline)
@@ -259,9 +329,14 @@ module ExternalWorkforceHistory
         # approval the entry carries now when it is not already the latest.
         def create_decisions!(record, shift, worker, group, corrections, batch_items, row, approval, overtime)
           decisions = []
-          children = []
-          latest_correction = corrections.last
-          write = lambda do |source, review_status:, overtime_status:, decided_at:, reason:, batch: nil, source_kind: "manual", metadata: {}|
+          write = decision_writer(record, shift, worker, group, corrections.last, decisions)
+          children = batch_items.map { |item| batch_item_decision(item, write) }
+          settle_current_approval!(record, row, approval, overtime, decisions, write)
+          [ decisions, children.compact ]
+        end
+
+        def decision_writer(record, shift, worker, group, latest_correction, decisions)
+          lambda do |source, review_status:, overtime_status:, decided_at:, reason:, batch: nil, source_kind: "manual", metadata: {}|
             number = decisions.size + 1
             decisions << TimekeepingShiftReviewDecision.create!(
               company_id: ctx.company.id, clock_subject: worker.subject, employee: worker.employee, shift: shift, module_switch: ctx.activation,
@@ -275,23 +350,29 @@ module ExternalWorkforceHistory
             )
             decisions.last
           end
+        end
 
-          batch_items.each do |item|
-            children << batch_item_decision(item, write)
-          end
-
+        # After the batch decisions the entry must stand at the approval it has now.
+        def settle_current_approval!(record, row, approval, overtime, decisions, write)
           desired = [ approval, overtime ]
           last = decisions.last
           current = [ last && last.review_status != "pending" ? last.review_status : nil, last&.overtime_authorization_status || "not_applicable" ]
           if approval.nil? && current.first
             raise Unmatched.new("approval_state_inconsistent", "AIRE shows the entry as pending but its review batch history ends approved. Review it by hand.", owner: "source_data")
           end
-          if approval && desired != current
-            write.call(record, review_status: approval, overtime_status: overtime, decided_at: Parsing.instant(row["approved_at"]) || ctx.now,
-              reason: Parsing.text(row["approval_note"]) || "Converted from the AIRE approval on this time entry",
-              metadata: current_metadata(row))
-          end
-          [ decisions, children.compact ]
+          return unless approval && desired != current
+
+          write.call(record, review_status: approval, overtime_status: overtime, decided_at: Parsing.instant(row["approved_at"]) || ctx.now,
+            reason: Parsing.text(row["approval_note"]) || "Converted from the AIRE approval on this time entry", metadata: current_metadata(row))
+        end
+
+        # AIRE's overtime decision lives on the review decision. A pending entry has none to
+        # hang it on, so an overtime status without an approval would be silently dropped.
+        def assert_overtime_has_approval!(record, approval, overtime)
+          return unless approval.nil? && overtime != "not_applicable"
+
+          raise Unmatched.new("overtime_without_approval", "AIRE time entry #{record.source_id} is not approved or denied yet but carries an overtime status (#{overtime.tr('_', ' ')}). It cannot be kept without guessing; settle the entry in AIRE and import a new snapshot.",
+            owner: "source_data")
         end
 
         def current_metadata(row)

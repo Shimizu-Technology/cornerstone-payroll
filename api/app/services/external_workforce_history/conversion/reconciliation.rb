@@ -25,12 +25,14 @@ module ExternalWorkforceHistory
 
         run = ExternalWorkforceConversionRun.find_by(company_id: company.id, snapshot_id: snapshot.id)
         source_counts = ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: snapshot.id).group(:record_type).count
-        items = run ? ExternalWorkforceConversionItem.where(company_id: company.id, run_id: run.id).to_a : []
-        entities = ENTITIES.map { |name, types| entity_row(company, snapshot, name, types, source_counts, items) }
-        hours = hours_report(company, snapshot, items)
-        leave = leave_report(company, snapshot, items)
+        items = run ? ExternalWorkforceConversionItem.where(company_id: company.id, run_id: run.id).includes(:source_record).to_a : []
+        finished = run&.finished? == true
+        entities = ENTITIES.map { |name, types| entity_row(company, snapshot, name, types, source_counts, items, finished: finished) }
+        meal_rule = meal_rule_breaks(company, items)
+        hours = hours_report(company, snapshot, items, meal_rule)
+        leave = leave_report(company, snapshot, run)
         approvals = approvals_report(company, snapshot, items)
-        differences = differences_list(items, hours)
+        differences = differences_list(items, meal_rule)
         unexplained = entities.sum { |row| row[:unexplained_difference] } + hours[:unexplained_hours_difference_seconds].abs +
           approvals[:unexplained_difference]
         {
@@ -45,19 +47,23 @@ module ExternalWorkforceHistory
 
       private
 
-      def entity_row(company, snapshot, name, types, source_counts, items)
+      def entity_row(company, snapshot, name, types, source_counts, items, finished:)
         scoped = items.select { |item| types.include?(item.record_type) }
         source = scoped_source_count(company, snapshot, types, source_counts)
         by = scoped.group_by(&:disposition).transform_values(&:size)
         done = scoped.select(&:done?)
         present = target_presence(company, done)
         missing = done.size - present
-        stale = done.count { |item| item.disposition == "converted" && item.source_record.payload_sha256 != item.payload_sha256 }
+        stale = done.count do |item|
+          item.disposition == "converted" && (item.source_record.payload_sha256 != item.payload_sha256 || !item.source_record.checksum_verified?)
+        end
         pending = source - scoped.size
+        # Once a run has finished, every source record has an outcome: a record with none (or an outcome with no record) is a gap.
+        gap = finished ? pending.abs : 0
         {
           entity: name, record_types: types, source_count: source, converted: by.fetch("converted", 0),
           skipped_existing: by.fetch("skipped_existing", 0), unmatched: by.fetch("unmatched", 0), failed: by.fetch("failed", 0),
-          not_attempted: pending, native_targets_present: present, unexplained_difference: missing + stale
+          not_attempted: pending, native_targets_present: present, unexplained_difference: missing + stale + gap
         }
       end
 
@@ -83,7 +89,7 @@ module ExternalWorkforceHistory
         end
       end
 
-      def hours_report(company, snapshot, items)
+      def hours_report(company, snapshot, items, meal_rule)
         entries = ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: snapshot.id, record_type: "time_entry").map { |record| [ record, record.payload ] }
         source_seconds = entries.sum { |_record, row| seconds(row["hours"]) }
         by_source_id = items.select { |item| item.record_type == "time_entry" }.index_by(&:source_id)
@@ -99,13 +105,29 @@ module ExternalWorkforceHistory
           source_total_seconds: source_seconds, source_total_hours: hours(source_seconds), unmatched_source_seconds: unmatched_seconds,
           unmatched_source_hours: hours(unmatched_seconds), converted_native_seconds: native, converted_native_hours: hours(native),
           explained_source_disagreement_seconds: differences, unexplained_hours_difference_seconds: (native - expected) - differences,
-          overtime: overtime_hours(items)
+          # Native meal rule: a break under 30 minutes is paid time even though AIRE deducted it.
+          meal_rule_paid_break_seconds: meal_rule.sum { |row| row[:seconds] }, meal_rule_paid_break_hours: hours(meal_rule.sum { |row| row[:seconds] }),
+          overtime: overtime_hours(company, snapshot)
         }
       end
 
-      def overtime_hours(items)
-        sources = ExternalWorkforceSnapshotRecord.where(company_id: items.first&.company_id, record_type: "review_batch_item", snapshot_id: items.first&.snapshot_id)
+      def overtime_hours(company, snapshot)
+        sources = ExternalWorkforceSnapshotRecord.where(company_id: company.id, record_type: "review_batch_item", snapshot_id: snapshot.id)
         { review_batch_item_overtime_hours: hours(sources.sum { |record| seconds(record.payload["overtime_hours"]) }) }
+      end
+
+      # The native breaks on converted shifts that are paid, so AIRE's deducted time is paid under the meal rule.
+      def meal_rule_breaks(company, items)
+        done = items.select(&:done?)
+        shift_ids = done.select { |item| item.record_type == "time_entry" && item.target_type == "TimekeepingShift" }.map(&:target_id)
+        return [] if shift_ids.empty?
+
+        by_break = done.select { |item| item.record_type == "time_entry_break" && item.target_type == "TimekeepingBreak" }.index_by(&:target_id)
+        by_shift = done.select { |item| item.record_type == "time_entry" }.index_by(&:target_id)
+        TimekeepingBreak.where(company_id: company.id, shift_id: shift_ids, paid: true).order(:id).pluck(:id, :shift_id, :duration_seconds).map do |id, shift_id, duration|
+          source = by_break[id] || by_shift[shift_id]
+          { record_type: source&.record_type, source_id: source&.source_id, shift_id: shift_id, break_id: id, seconds: duration.to_i }
+        end
       end
 
       # Effective worked seconds of each converted shift: its latest correction
@@ -140,7 +162,9 @@ module ExternalWorkforceHistory
           native[status] += 1
           overtime[decision&.overtime_authorization_status || "not_applicable"] += 1
           expected = item.facts["approval"].to_s
-          mismatch += 1 if expected.present? && expected != status
+          expected_overtime = item.facts["overtime_authorization"].to_s
+          native_overtime = decision&.overtime_authorization_status || "not_applicable"
+          mismatch += 1 if (expected.present? && expected != status) || (expected_overtime.present? && expected_overtime != native_overtime)
         end
         unmatched_source = Hash.new(0)
         entries.each do |source_id, row|
@@ -151,29 +175,38 @@ module ExternalWorkforceHistory
           converted_native_overtime: overtime.sort.to_h, unexplained_difference: mismatch }
       end
 
-      def leave_report(company, snapshot, items)
+      def leave_report(company, snapshot, run)
+        items = run ? ExternalWorkforceConversionItem.where(company_id: company.id, run_id: run.id, record_type: "leave_request").to_a : []
         sources = ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: snapshot.id, record_type: "leave_request").map(&:payload)
-        by_id = items.select { |item| item.record_type == "leave_request" }.index_by(&:source_id)
+        by_id = items.index_by(&:source_id)
         open_other = sources.select { |row| row["leave_type"] == "other" && row["status"].to_s.downcase == "pending" }
         converted_open_other = open_other.count { |row| by_id[row["id"].to_s]&.done? }
         { source_by_status: sources.group_by { |row| row["status"].to_s }.transform_values(&:size).sort.to_h,
           converted_by_status: by_id.values.select(&:done?).group_by { |item| item.facts["status"].to_s }.transform_values(&:size).sort.to_h,
           open_other_source: open_other.size, open_other_converted: converted_open_other,
           open_other_unmatched: open_other.size - converted_open_other,
-          schedule_links: ExternalWorkforceConversionLink.where(company_id: company.id, link_type: "leave_schedule_cover", run_id: items.first&.run_id).count }
+          schedule_links: ExternalWorkforceConversionLink.where(company_id: company.id, link_type: "leave_schedule_cover", run_id: run&.id).count }
       end
 
-      def differences_list(items, hours)
+      def differences_list(items, meal_rule)
         open_rows = items.select { |item| ExternalWorkforceConversionItem::OPEN_DISPOSITIONS.include?(item.disposition) }.map do |item|
           { kind: item.disposition, record_type: item.record_type, source_id: item.source_id, reason_code: item.reason_code, owner: item.owner,
             reason: item.reason }
         end
         disagreements = items.select { |item| item.done? && item.facts["hours_difference_seconds"].to_i != 0 }.map do |item|
-          { kind: "hours_disagree_with_times", record_type: item.record_type, source_id: item.source_id, reason_code: "source_hours_disagree_with_times",
-            owner: "source_data", reason: "AIRE recorded #{item.facts['source_hours']} hours, but its clock times and breaks give #{hours(item.facts['effective_worked_seconds'].to_i)} hours.",
+          missing = item.facts["source_hours_missing"] == true
+          recorded = missing ? "no hours" : "#{item.facts['source_hours']} hours"
+          { kind: missing ? "hours_missing_in_source" : "hours_disagree_with_times", record_type: item.record_type, source_id: item.source_id,
+            reason_code: missing ? "source_hours_missing" : "source_hours_disagree_with_times", owner: "source_data",
+            reason: "AIRE recorded #{recorded}, but its clock times and breaks give #{hours(item.facts['effective_worked_seconds'].to_i)} hours.",
             difference_seconds: item.facts["hours_difference_seconds"] }
         end
-        open_rows + disagreements
+        meal_rule_rows = meal_rule.map do |row|
+          { kind: "meal_rule_paid_break", record_type: row[:record_type], source_id: row[:source_id], reason_code: "short_break_paid_under_meal_rule", owner: "operator",
+            reason: "AIRE deducted a #{(row[:seconds] / 60.0).round(1)} minute break, but the native meal rule pays a break under 30 minutes, so those #{hours(row[:seconds])} hours are paid time in Payroll.",
+            difference_seconds: row[:seconds] }
+        end
+        open_rows + disagreements + meal_rule_rows
       end
 
       # Source record types this conversion does not touch, with their counts.

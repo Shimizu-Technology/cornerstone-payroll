@@ -11,8 +11,15 @@ module ExternalWorkforceHistory
           row = data(record)
           created_at = Parsing.instant(row["created_at"]) || ctx.now
           undone_at = Parsing.instant(row["undone_at"])
-          items = batch_items(record)
-          review_status = items.any? { |item| Parsing.bool(data(item)["approved_time"]) } ? "approved" : "needs_correction"
+          items = ctx.review_batch_items(record.source_id)
+          # A bulk review batch only ever approves time and/or overtime; one with no such item has no
+          # status to record, and one is never made up for it.
+          unless items.any? { |item| Parsing.bool(data(item)["approved_time"]) || Parsing.bool(data(item)["approved_overtime"]) }
+            raise Unmatched.new("review_batch_not_an_approval",
+              "AIRE review batch #{row['public_id'] || record.source_id} has no item that approved time or overtime in this snapshot, so there is no review status to record for it.",
+              owner: "source_data")
+          end
+          review_status = "approved"
           reason = "Converted from AIRE review batch #{row['public_id'] || record.source_id}".first(1000)
 
           attributes = {
@@ -30,13 +37,6 @@ module ExternalWorkforceHistory
           result(batch, { "public_id" => row["public_id"], "entry_count" => row["entry_count"], "overtime_count" => row["overtime_count"],
                           "hours" => row["hours"], "source_actor_id" => row["actor_id"], "source_undone_by_id" => row["undone_by_id"],
                           "idempotency_key" => row["idempotency_key"] })
-        end
-
-        private
-
-        def batch_items(record)
-          @batch_items ||= ExternalWorkforceSnapshotRecord.where(snapshot_id: ctx.snapshot.id, company_id: ctx.company.id, record_type: "review_batch_item").to_a
-          @batch_items.select { |item| data(item)["review_batch_id"].to_s == record.source_id }
         end
       end
     end

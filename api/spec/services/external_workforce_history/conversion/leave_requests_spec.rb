@@ -214,4 +214,112 @@ RSpec.describe "Converting historical leave and schedules (p3.13 / #886)" do
     expect(item(snapshot, "schedule", 62)).to have_attributes(disposition: "unmatched", reason_code: "schedule_window_invalid", owner: "source_data")
     expect(item(snapshot, "schedule_time_preset", 82)).to have_attributes(disposition: "unmatched", reason_code: "preset_window_invalid")
   end
+
+  def trace(snapshot, source_id)
+    in_company.call do
+      run = ExternalWorkforceConversionRun.find_by!(snapshot_id: snapshot.id)
+      ExternalWorkforceHistory::Conversion::Workspace.new.leave_trace(company: company, run_id: run.id, source_id: source_id.to_s)
+    end
+  end
+
+  def native_scheduled_shift!(date, starts_at:, ends_at:)
+    in_company.call do
+      subject = TimekeepingClockSubject.find_or_create_by!(company: company, subject_kind: "employee", employee: ana)
+      TimekeepingScheduledShift.create!(company: company, clock_subject: subject, employee: ana, work_date: date, timezone: "Pacific/Guam",
+        starts_at: starts_at, ends_at: ends_at, created_by_user: admin)
+    end
+  end
+
+  describe "the reviewer's reason and status change" do
+    let(:approved_leave) do
+      leave(73, status: "approved", leave_type: "vacation", "reviewed_by_id" => 3, "reviewed_at" => "2026-12-02T01:00:00.000Z", "review_note" => "Enjoy")
+    end
+
+    it "uses the new review note when the audit entry records a changed note as [old, new]" do
+      changed = aire_leave_audit(2001, 73, action: "leave_request.approved", occurred_at: "2026-12-02T01:00:00.000Z")
+        .merge("changes_made" => { "status" => %w[pending approved], "review_note" => [ "old note", "new note" ] })
+      snapshot = convert!([ rec.call("leave_request", approved_leave), rec.call("audit_log", changed) ], login: true)
+      expect(item(snapshot, "leave_request", 73).facts).to include("history_source" => "audit_logs")
+      expect(trace(snapshot, 73)[:decision_history].map { |event| event[:reason] }).to eq([ nil, "new note" ])
+      expect(in_company.call { TimekeepingLeaveRequest.find(item(snapshot, "leave_request", 73).target_id).decision_reason }).to eq("new note")
+    end
+
+    it "keeps each audit entry's reason and status change in the trace when no distinct reviewer could author the events" do
+      records = [
+        rec.call("leave_request", leave(71, leave_type: "other", status: "pending", "reason" => "Family funeral overseas", "created_at" => "2026-12-01T01:00:00.000Z")),
+        rec.call("audit_log", aire_leave_audit(1001, 71, action: "leave_request.created", occurred_at: "2026-12-01T01:00:00.000Z", user_id: 11)),
+        rec.call("audit_log", aire_leave_audit(1002, 71, action: "leave_request.approved", occurred_at: "2026-12-02T01:00:00.000Z", note: "Looks fine")),
+        rec.call("audit_log", aire_leave_audit(1003, 71, action: "leave_request.decision_undone", occurred_at: "2026-12-03T01:00:00.000Z", note: "Roster changed"))
+      ]
+      snapshot = convert!(records)
+      expect(item(snapshot, "leave_request", 71).facts).to include("history_source" => "synthesized_no_distinct_reviewer")
+      entries = trace(snapshot, 71)[:source_audit_entries]
+      expect(entries.map { |entry| entry[:reason] }).to eq([ nil, "Looks fine", "Roster changed" ])
+      expect(entries.map { |entry| entry[:target_status] }).to eq([ nil, "approved", "pending" ])
+    end
+  end
+
+  describe "history source" do
+    it "is synthesized, not audit_logs, when no audit entry contributed to the history" do
+      snapshot = convert!([ rec.call("leave_request", leave(78, leave_type: "vacation", status: "pending")) ])
+      expect(item(snapshot, "leave_request", 78).facts).to include("history_source" => "synthesized", "event_count" => 1)
+    end
+
+    it "is audit_logs when at least one entry is a step in the history" do
+      records = [ rec.call("leave_request", leave(79, leave_type: "vacation", status: "cancelled", "cancelled_by_id" => 11, "cancelled_at" => "2026-12-03T01:00:00.000Z")),
+                  rec.call("audit_log", aire_leave_audit(2002, 79, action: "leave_request.cancelled", occurred_at: "2026-12-03T01:00:00.000Z", user_id: 11)) ]
+      snapshot = convert!(records)
+      expect(item(snapshot, "leave_request", 79).facts).to include("history_source" => "audit_logs", "event_count" => 2)
+    end
+  end
+
+  describe "a pending request whose history passed through an approval that was undone" do
+    let(:records) do
+      [
+        rec.call("leave_request", leave(71, leave_type: "vacation", status: "pending", "created_at" => "2026-12-01T01:00:00.000Z")),
+        rec.call("audit_log", aire_leave_audit(1002, 71, action: "leave_request.approved", occurred_at: "2026-12-02T01:00:00.000Z", note: "Looks fine")),
+        rec.call("audit_log", aire_leave_audit(1003, 71, action: "leave_request.decision_undone", occurred_at: "2026-12-03T01:00:00.000Z", note: "Roster changed"))
+      ]
+    end
+
+    it "converts as pending instead of being refused for a native scheduled shift the undone approval would have overlapped" do
+      native_scheduled_shift!(Date.new(2026, 12, 22), starts_at: Time.utc(2026, 12, 21, 22), ends_at: Time.utc(2026, 12, 22, 6))
+      snapshot = convert!(records, login: true)
+      row = item(snapshot, "leave_request", 71)
+      expect(row).to have_attributes(disposition: "converted")
+      expect(row.facts).to include("history_source" => "synthesized_scheduled_shift_overlap", "status" => "pending")
+      expect(in_company.call { TimekeepingLeaveRequest.sole }).to have_attributes(status: "pending")
+      expect(in_company.call { TimekeepingLeaveRequestEvent.pluck(:event_type) }).to eq(%w[submitted])
+      expect(item(snapshot, "audit_log", 1002)).to have_attributes(disposition: "converted")
+    end
+
+    it "replays the approval and its undo as written when no scheduled shift is in the way" do
+      snapshot = convert!(records, login: true)
+      expect(item(snapshot, "leave_request", 71).facts).to include("history_source" => "audit_logs", "event_count" => 3)
+    end
+
+    it "still refuses a request that ends approved over a scheduled shift" do
+      native_scheduled_shift!(Date.new(2026, 12, 22), starts_at: Time.utc(2026, 12, 21, 22), ends_at: Time.utc(2026, 12, 22, 6))
+      snapshot = convert!([ rec.call("leave_request", leave(73, status: "approved", leave_type: "vacation", "reviewed_by_id" => 3, "reviewed_at" => "2026-12-02T01:00:00.000Z")) ], login: true)
+      expect(item(snapshot, "leave_request", 73)).to have_attributes(disposition: "unmatched", reason_code: "leave_conflicts_with_scheduled_shift")
+    end
+  end
+
+  describe "the schedules that cover a leave request" do
+    it "shows the scheduled shift of a covering schedule that converted on a later attempt" do
+      shift = native_scheduled_shift!(Date.new(2026, 12, 22), starts_at: Time.utc(2026, 12, 21, 22), ends_at: Time.utc(2026, 12, 22, 6))
+      records = [ rec.call("leave_request", leave(71, leave_type: "vacation", status: "pending")), rec.call("schedule", aire_schedule(51, user_id: 11, work_date: "2026-12-22")) ]
+      snapshot = convert!(records)
+      expect(item(snapshot, "schedule", 51)).to have_attributes(disposition: "unmatched", reason_code: "overlapping_scheduled_shift")
+      first = trace(snapshot, 71)[:schedule_links].sole
+      expect(first).to include(schedule_source_id: "51", schedule_disposition: "unmatched", scheduled_shift_id: nil)
+
+      in_company.call { shift.update_columns(status: "cleared", cleared_at: Time.current, cleared_by_user_id: admin.id, clear_reason: "Operator cleared it") }
+      convert_snapshot!(company, admin, snapshot)
+      converted = item(snapshot, "schedule", 51)
+      expect(converted).to have_attributes(disposition: "converted", target_type: "TimekeepingScheduledShift")
+      link = trace(snapshot, 71)[:schedule_links].sole
+      expect(link).to include(schedule_disposition: "converted", scheduled_shift_id: converted.target_id)
+    end
+  end
 end

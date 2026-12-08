@@ -23,6 +23,9 @@ module ExternalWorkforceHistory
 
       def process(record)
         children = child_records(record)
+        item = ctx.items[record.id]
+        return retry_children(record, children, item) if item&.done?
+
         attempt(record, children)
       rescue ExternalWorkforceHistory::Error, ModuleSwitch::Off
         raise
@@ -30,6 +33,20 @@ module ExternalWorkforceHistory
         # The unit's savepoint rolled back, and so did any item it had written.
         ctx.forget_items(([ record ] + children.to_a).map(&:id))
         write_all_unmatched(record, children.to_a, *refusal_for(error, record))
+      end
+
+      # True when this converted record still has child records that did not
+      # convert and its converter can re-attempt them on their own.
+      def retriable?(record)
+        item = ctx.items[record.id]
+        return false unless item&.disposition == "converted" && converter_class(record).retries_children?
+
+        retryable_children(record).any?
+      end
+
+      # When the retryable children of a converted record were last attempted (never = the epoch).
+      def child_attempt_stamp(record)
+        retryable_children(record).map { |child| ctx.items[child.id]&.last_attempt_at || Time.at(0).utc }.min
       end
 
       def write_orphan(record)
@@ -73,8 +90,41 @@ module ExternalWorkforceHistory
         end
       end
 
-      def converter(record)
-        "ExternalWorkforceHistory::Conversion::Converters::#{Runner::CONVERTERS.fetch(record.record_type)}".constantize.new(ctx)
+      def converter(record) = converter_class(record).new(ctx)
+
+      def converter_class(record)
+        "ExternalWorkforceHistory::Conversion::Converters::#{Runner::CONVERTERS.fetch(record.record_type)}".constantize
+      end
+
+      def retryable_children(record)
+        types = converter_class(record).retryable_child_types
+        child_records(record).select { |child| types.include?(child.record_type) && !ctx.items[child.id]&.done? }
+      end
+
+      # The parent already converted: re-attempt only its children that did not
+      # convert. The parent's native record and item are never touched.
+      def retry_children(record, children, parent_item)
+        return unless parent_item.disposition == "converted" && converter_class(record).retries_children?
+
+        types = converter_class(record).retryable_child_types
+        todo = children.select { |child| types.include?(child.record_type) && !ctx.items[child.id]&.done? }
+        bad, todo = todo.partition { |child| !child.checksum_verified? }
+        bad.each do |child|
+          write_item(child, "failed", unmatched: Unmatched.new("evidence_checksum_mismatch",
+            "#{child.record_type} #{child.source_id} no longer matches its stored checksum. Verify the snapshot before converting.", owner: "engineering"))
+        end
+        return if todo.empty?
+
+        ActiveRecord::Base.transaction(requires_new: true) do
+          outcomes = converter(record).retry_children(record, parent_item, todo, children.group_by(&:record_type))
+          write_outcomes(todo, outcomes.index_by { |outcome| outcome.record.id }, record, missing: :skip)
+        end
+      rescue ExternalWorkforceHistory::Error, ModuleSwitch::Off
+        raise
+      rescue StandardError => error
+        ctx.forget_items(todo.map(&:id)) if todo
+        failure, disposition = refusal_for(error, record)
+        todo&.each { |child| write_item(child, disposition, unmatched: failure) }
       end
 
       def child_records(record)
@@ -86,11 +136,22 @@ module ExternalWorkforceHistory
       end
 
       def write_converted(record, children, result)
-        write_item(record, "converted", target: result.target, facts: result.facts)
-        by_id = result.children.index_by { |child| child.record.id }
+        if result.unmatched
+          write_item(record, "unmatched", unmatched: result.unmatched)
+        else
+          write_item(record, "converted", target: result.target, facts: result.facts)
+        end
+        write_outcomes(children, result.children.index_by { |child| child.record.id }, record, missing: :fail)
+      end
+
+      # `missing` is what a child with no outcome gets: :fail records it as not
+      # processed; :skip leaves it alone. A child that already converted is never rewritten.
+      def write_outcomes(children, by_id, record, missing:)
         children.each do |child|
           outcome = by_id[child.id]
           if outcome.nil?
+            next if missing == :skip || ctx.items[child.id]&.done?
+
             write_item(child, "failed", unmatched: Unmatched.new("child_not_processed", "This record was not processed with its #{record.record_type}.", owner: "engineering"))
           elsif outcome.unmatched
             write_item(child, "unmatched", unmatched: outcome.unmatched)

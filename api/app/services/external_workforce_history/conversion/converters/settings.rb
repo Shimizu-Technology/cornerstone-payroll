@@ -13,45 +13,85 @@ module ExternalWorkforceHistory
         POLICY_KEYS = %w[location_enforcement location_unavailable_action].freeze
         KNOWN_KEYS = (SITE_KEYS + PIN_KEYS + POLICY_KEYS).freeze
 
+        # One unit: the planned lead setting plus every other location setting.
+        # The site and the location rules are built independently, so one that
+        # cannot be made (a name conflict, an unrecognized or incomplete key)
+        # leaves its own settings unmatched without undoing the part that can.
+        # On a retry the site and rules this unit already made are reused.
         def call(record, children_by_type)
           records = [ record ] + (children_by_type["setting"] || [])
-          values = {}
-          by_key = {}
-          records.each do |row|
-            key = data(row)["key"].to_s
-            values[key] = data(row)["value"]
-            by_key[key] = row
-          end
+          values = records.to_h { |row| [ data(row)["key"].to_s, data(row)["value"] ] }
+          earlier = records.filter_map { |row| ctx.items[row.id] if ctx.items[row.id]&.done? }
 
-          site = build_site(values)
-          policy = build_policy(values)
+          site_error = policy_error = nil
+          site = earlier_target(earlier, "TimekeepingSite") || attempt(-> { build_site(values) }) { |error| site_error = error }
+          policy = earlier_target(earlier, "TimekeepingLocationPolicy") || attempt(-> { build_policy(values) }) { |error| policy_error = error }
           unless site || policy
-            raise Unmatched.new("location_settings_incomplete", "The AIRE location settings name no site and no location rule to convert.", owner: "source_data")
+            raise site_error || policy_error ||
+              Unmatched.new("location_settings_incomplete", "The AIRE location settings name no site and no location rule to convert.", owner: "source_data")
           end
 
           pin_ok = site&.location_set_at.present?
-          children = records.map do |row|
-            key = data(row)["key"].to_s
-            outcome = if KNOWN_KEYS.exclude?(key)
-              child_unmatched(row, "unrecognized_location_setting", "AIRE setting #{key.inspect} is not a location setting this conversion understands.", owner: "operator")
-            elsif PIN_KEYS.include?(key) && !pin_ok
-              child_unmatched(row, "incomplete_site_location", "The site's location pin needs a latitude, longitude and radius together; #{key} was not used.", owner: "source_data")
-            elsif POLICY_KEYS.include?(key)
-              policy ? child_ok(row, policy, { "key" => key }) : child_unmatched(row, "location_policy_not_converted", "The company already has location rules, so #{key} was not applied.", owner: "operator")
-            elsif site
-              child_ok(row, site, { "key" => key })
-            else
-              child_unmatched(row, "site_not_converted", "No site was converted for #{key}.", owner: "operator")
-            end
-            outcome
+          outcomes = records.reject { |row| ctx.items[row.id]&.done? }.map do |row|
+            outcome_for(row, site: site, policy: policy, pin_ok: pin_ok, site_error: site_error, policy_error: policy_error, values: values)
           end
-          lead = children.find { |child| child.record.id == record.id }
-          raise Unmatched.new(lead.unmatched.code, lead.unmatched.message, owner: lead.unmatched.owner) if lead.unmatched
+          lead = outcomes.find { |outcome| outcome.record.id == record.id }
+          others = outcomes.reject { |outcome| outcome.record.id == record.id }
+          return result(lead.target, lead.facts, others) unless lead.unmatched
 
-          result(lead.target, lead.facts, children.reject { |child| child.record.id == record.id })
+          # The lead itself cannot convert. If something else in the unit did (or already had),
+          # the unit still commits and the lead is recorded unmatched with its own reason.
+          unless others.any? { |outcome| outcome.unmatched.nil? } || earlier.any?
+            raise Unmatched.new(lead.unmatched.code, lead.unmatched.message, owner: lead.unmatched.owner)
+          end
+
+          Result.new(target: nil, facts: {}, children: others, unmatched: lead.unmatched)
         end
 
         private
+
+        def attempt(builder, &on_error)
+          builder.call
+        rescue Unmatched => error
+          on_error.call(error)
+          nil
+        end
+
+        def earlier_target(items, target_type)
+          items.find { |item| item.target_type == target_type }&.target
+        end
+
+        def outcome_for(row, site:, policy:, pin_ok:, site_error:, policy_error:, values:)
+          key = data(row)["key"].to_s
+          if KNOWN_KEYS.exclude?(key)
+            child_unmatched(row, "unrecognized_location_setting", "AIRE setting #{key.inspect} is not a location setting this conversion understands.", owner: "operator")
+          elsif POLICY_KEYS.include?(key)
+            return child_ok(row, policy, { "key" => key }) if policy
+            return refused(row, policy_error) if policy_error
+
+            child_unmatched(row, "location_policy_not_converted", policy_missing_message(key, values), owner: "operator")
+          elsif site_error
+            refused(row, site_error)
+          elsif PIN_KEYS.include?(key) && !pin_ok
+            child_unmatched(row, "incomplete_site_location", "The site's location pin needs a latitude, longitude and radius together; #{key} was not used.", owner: "source_data")
+          elsif site
+            child_ok(row, site, { "key" => key })
+          else
+            child_unmatched(row, "site_not_converted", "No site was converted for #{key}.", owner: "operator")
+          end
+        end
+
+        def refused(row, error)
+          child_unmatched(row, error.code, error.message, owner: error.owner)
+        end
+
+        def policy_missing_message(key, values)
+          if Parsing.text(values["location_enforcement"]).nil?
+            "AIRE has no location_enforcement value, so no location rules were created and #{key} was not applied."
+          else
+            "The company already has location rules, so #{key} was not applied."
+          end
+        end
 
         def build_site(values)
           name = Parsing.text(values["site_name"], 120)
@@ -93,6 +133,9 @@ module ExternalWorkforceHistory
           return if TimekeepingLocationPolicy.exists?(company_id: ctx.company.id)
 
           unavailable = Parsing.text(values["location_unavailable_action"]) || "block"
+          unless TimekeepingLocationPolicy::UNAVAILABLE_ACTIONS.include?(unavailable)
+            raise Unmatched.new("location_unavailable_action_invalid", "AIRE location_unavailable_action #{unavailable.inspect} is not block or flag.", owner: "source_data")
+          end
           TimekeepingLocationPolicy.create!(company_id: ctx.company.id, enforcement: enforcement, unavailable_action: unavailable,
             updated_by_user_id: ctx.actor.id)
         end

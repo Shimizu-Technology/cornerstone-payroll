@@ -103,6 +103,13 @@ module ExternalWorkforceHistory
         end
       end
 
+      # The review batch items of one AIRE review batch (indexed once per snapshot).
+      def review_batch_items(review_batch_id)
+        @shared[:review_batch_items] ||= ExternalWorkforceSnapshotRecord.where(snapshot_id: snapshot.id, company_id: company.id, record_type: "review_batch_item")
+          .order(:id).group_by { |item| payload(item)["review_batch_id"].to_s }
+        @shared[:review_batch_items].fetch(review_batch_id.to_s, [])
+      end
+
       def location_settings
         @shared[:location_settings] ||= ExternalWorkforceSnapshotRecord.where(snapshot_id: snapshot.id, company_id: company.id, record_type: "setting")
           .order(:id).select { |record| payload(record)["key"].to_s.match?(LOCATION_SETTING_KEY) }
