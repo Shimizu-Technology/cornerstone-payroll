@@ -444,8 +444,11 @@ class PayrollCalculator
 
   def record_payroll_field_employee_deductions
     payroll_item.payroll_field_entries_for_calculation.each do |entry|
-      next unless entry.active? && entry.kind == "deduction" && entry.amount.to_f.positive?
-      next if payroll_item.named_loan_payments.key?(entry.metadata.to_h["employee_loan_id"].to_s)
+      next unless entry.active? && entry.kind == "deduction"
+      unless entry.amount.to_f.positive? && !payroll_item.named_loan_payments.key?(entry.metadata.to_h["employee_loan_id"].to_s)
+        forget_unmirrored_field_identity!(entry)
+        next
+      end
       next unless entry.tax_treatment.in?(%w[pre_tax_deduction post_tax_deduction])
 
       category = entry.tax_treatment == "pre_tax_deduction" ? "pre_tax" : "post_tax"
@@ -462,6 +465,18 @@ class PayrollCalculator
       )
       PayrollComponentMirrors.record!(entry, deduction)
     end
+  end
+
+  # A field entry left unmirrored by this calculation (a named loan override
+  # withholds its loan instead, or its amount is zero) must not keep the mirror
+  # identity from an earlier pass: the deduction it names no longer exists, and
+  # mirror resolution would treat the paycheck as ambiguous history. Historical
+  # recalculations keep the saved identity, which they read to rebuild mirrors.
+  def forget_unmirrored_field_identity!(entry)
+    return if historical_calculation?
+    return unless entry.metadata.to_h.key?(PayrollComponentMirrors::IDENTITY_KEY)
+
+    entry.metadata = entry.metadata.except(PayrollComponentMirrors::IDENTITY_KEY)
   end
 
   def payroll_field_mirror_type(entry, category)
