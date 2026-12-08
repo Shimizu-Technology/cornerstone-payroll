@@ -21,10 +21,15 @@ vi.mock('@/components/layout/Header', () => ({
   ),
 }));
 
+const companyState = vi.hoisted(() => ({
+  activeCompanyId: 7 as number | null,
+  activeOrganizationId: 1 as number | null,
+}));
+
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({
-    activeCompanyId: 7,
-    activeOrganizationId: 1,
+    activeCompanyId: companyState.activeCompanyId,
+    activeOrganizationId: companyState.activeOrganizationId,
     companies: [],
     activeCompany: null,
   }),
@@ -103,6 +108,8 @@ function makeNote(overrides: Partial<AdminReleaseNoteItem> = {}): AdminReleaseNo
 
 beforeEach(() => {
   vi.clearAllMocks();
+  companyState.activeCompanyId = 7;
+  companyState.activeOrganizationId = 1;
   vi.mocked(releaseNotesApi.fetchScreenshotBlob).mockResolvedValue(new Blob(['png'], { type: 'image/png' }));
   vi.stubGlobal('URL', {
     ...URL,
@@ -152,11 +159,18 @@ describe('ReleaseNotesAdmin', () => {
     expect(screen.getByText('Approved client update')).toBeTruthy();
     expect(screen.getByText('Live staff update')).toBeTruthy();
 
-    await user.click(screen.getByRole('tab', { name: /Approved \(1\)/i }));
+    const filterGroup = screen.getByRole('group', { name: 'Filter by status' });
+    const approvedButton = within(filterGroup).getByRole('button', { name: /Approved \(1\)/i });
+    const allButton = within(filterGroup).getByRole('button', { name: /All \(3\)/i });
+    expect(allButton.getAttribute('aria-pressed')).toBe('true');
+    expect(approvedButton.getAttribute('aria-pressed')).toBe('false');
+
+    await user.click(approvedButton);
+    expect(approvedButton.getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByText('Approved client update')).toBeTruthy();
     expect(screen.queryByText('Staff draft update')).toBeNull();
 
-    await user.click(screen.getByRole('tab', { name: /All \(3\)/i }));
+    await user.click(allButton);
     await user.selectOptions(screen.getByLabelText('Audience'), 'client_portal');
     expect(screen.getByText('Approved client update')).toBeTruthy();
     expect(screen.queryByText('Live staff update')).toBeNull();
@@ -287,10 +301,10 @@ describe('ReleaseNotesAdmin', () => {
     await waitFor(() => expect(adminReleaseNotesApi.approve).toHaveBeenCalledWith(21, 0));
 
     await user.click(within(screen.getByTestId('admin-release-note-21')).getByRole('button', { name: 'Publish' }));
-    await waitFor(() => expect(adminReleaseNotesApi.publish).toHaveBeenCalledWith(21));
+    await waitFor(() => expect(adminReleaseNotesApi.publish).toHaveBeenCalledWith(21, 0));
 
     await user.click(within(screen.getByTestId('admin-release-note-21')).getByRole('button', { name: 'Unpublish' }));
-    await waitFor(() => expect(adminReleaseNotesApi.unpublish).toHaveBeenCalledWith(21));
+    await waitFor(() => expect(adminReleaseNotesApi.unpublish).toHaveBeenCalledWith(21, 0));
   });
 
   it('shows stale-version conflict message and refreshes the note when approve returns 409', async () => {
@@ -388,6 +402,7 @@ describe('ReleaseNotesAdmin', () => {
         30,
         pngFile,
         'Demo pay period checklist screen',
+        0,
       );
     });
 
@@ -395,6 +410,349 @@ describe('ReleaseNotesAdmin', () => {
     expect(await within(preview).findByAltText('Demo pay period checklist screen')).toBeTruthy();
 
     await user.click(screen.getByRole('button', { name: /Remove/i }));
-    await waitFor(() => expect(adminReleaseNotesApi.deleteScreenshot).toHaveBeenCalledWith(30, 99));
+    await waitFor(() => expect(adminReleaseNotesApi.deleteScreenshot).toHaveBeenCalledWith(30, 99, 0));
+  });
+
+  it('ignores late save, create, and screenshot responses for a different or closed editor session', async () => {
+    const user = userEvent.setup();
+    const noteA = makeNote({ id: 101, title: 'Note A original', lock_version: 1 });
+    const noteB = makeNote({ id: 102, title: 'Note B original', lock_version: 2 });
+
+    vi.mocked(adminReleaseNotesApi.list).mockResolvedValue({
+      release_notes: [noteA, noteB],
+      gate_options: GATE_OPTIONS,
+      permissions: { can_approve: true },
+    });
+
+    let resolveSaveA!: (value: { release_note: AdminReleaseNoteItem }) => void;
+    vi.mocked(adminReleaseNotesApi.update).mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSaveA = resolve; }),
+    );
+
+    render(
+      <MemoryRouter>
+        <ReleaseNotesAdmin />
+      </MemoryRouter>,
+    );
+
+    // 1) Save note A, switch to note B before A resolves -> B's form must stay on B
+    await user.click(within(await screen.findByTestId('admin-release-note-101')).getByRole('button', { name: 'Edit' }));
+    const titleInput = screen.getByLabelText('Title') as HTMLInputElement;
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Note A saved');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await user.click(within(screen.getByTestId('admin-release-note-102')).getByRole('button', { name: 'Edit' }));
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Note B original');
+
+    resolveSaveA({ release_note: { ...noteA, title: 'Note A saved', lock_version: 2 } });
+
+    await waitFor(() => {
+      expect(within(screen.getByTestId('admin-release-note-101')).getByText('Note A saved')).toBeTruthy();
+    });
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Note B original');
+
+    // 2) Start screenshot upload on note B, switch to note A and select a file/caption before B resolves
+    let resolveUploadB!: (value: { release_note: AdminReleaseNoteItem; screenshot_id: number }) => void;
+    vi.mocked(adminReleaseNotesApi.uploadScreenshot).mockImplementationOnce(
+      () => new Promise((resolve) => { resolveUploadB = resolve; }),
+    );
+
+    const fileB = new File(['b'], 'b.png', { type: 'image/png' });
+    fireEvent.change(screen.getByLabelText(/Screenshot image/i), { target: { files: [fileB] } });
+    await user.type(screen.getByLabelText(/Caption \/ alt text/i), 'Caption B');
+    await user.click(screen.getByRole('button', { name: /Upload screenshot/i }));
+
+    await user.click(within(screen.getByTestId('admin-release-note-101')).getByRole('button', { name: 'Edit' }));
+    const fileA = new File(['a'], 'a.png', { type: 'image/png' });
+    fireEvent.change(screen.getByLabelText(/Screenshot image/i), { target: { files: [fileA] } });
+    await user.type(screen.getByLabelText(/Caption \/ alt text/i), 'Caption A pending');
+
+    resolveUploadB({
+      release_note: {
+        ...noteB,
+        lock_version: 3,
+        screenshots: [{ id: 500, caption: 'Caption B', url: '/api/v1/admin/release_notes/102/screenshots/500' }],
+      },
+      screenshot_id: 500,
+    });
+
+    await waitFor(() => {
+      expect(within(screen.getByTestId('admin-release-note-102')).getByText(/1 screenshot/i)).toBeTruthy();
+    });
+    // Note A's editor and screenshot selection must remain untouched
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Note A saved');
+    expect((screen.getByLabelText(/Caption \/ alt text/i) as HTMLInputElement).value).toBe('Caption A pending');
+
+    // 3) Create draft, close editor before create resolves -> editor must stay closed
+    let resolveCreate!: (value: { release_note: AdminReleaseNoteItem }) => void;
+    vi.mocked(adminReleaseNotesApi.create).mockImplementationOnce(
+      () => new Promise((resolve) => { resolveCreate = resolve; }),
+    );
+
+    await user.click(screen.getByRole('button', { name: /New release note/i }));
+    await user.type(screen.getByLabelText('Title'), 'Late created draft');
+    await user.type(screen.getByLabelText('What changed'), 'Changed');
+    await user.type(screen.getByLabelText('Why'), 'Why');
+    await user.click(screen.getByRole('button', { name: 'Create draft' }));
+    await user.click(screen.getByRole('button', { name: 'Close editor' }));
+
+    resolveCreate({ release_note: makeNote({ id: 103, title: 'Late created draft' }) });
+    await waitFor(() => expect(screen.getByTestId('admin-release-note-103')).toBeTruthy());
+    expect(screen.queryByRole('region', { name: 'Release note editor and preview' })).toBeNull();
+  });
+
+  it('refreshes both editingNote and form text after screenshot responses and stale 409 save conflicts', async () => {
+    const user = userEvent.setup();
+    const clientDraft = makeNote({
+      id: 201,
+      title: 'Original client text',
+      audience: 'client_portal',
+      status: 'draft',
+      lock_version: 1,
+    });
+    const serverAfterShot = makeNote({
+      ...clientDraft,
+      title: 'Server updated client text',
+      lock_version: 4,
+      screenshots: [{ id: 88, caption: 'Updated shot', url: '/api/v1/admin/release_notes/201/screenshots/88' }],
+    });
+
+    vi.mocked(adminReleaseNotesApi.list).mockResolvedValue({
+      release_notes: [clientDraft],
+      gate_options: GATE_OPTIONS,
+      permissions: { can_approve: true },
+    });
+    vi.mocked(adminReleaseNotesApi.uploadScreenshot).mockResolvedValueOnce({
+      release_note: serverAfterShot,
+      screenshot_id: 88,
+    });
+    vi.mocked(adminReleaseNotesApi.approve).mockResolvedValueOnce({
+      release_note: { ...serverAfterShot, status: 'approved', approved_at: '2026-12-08T06:00:00Z', lock_version: 5 },
+    });
+
+    render(
+      <MemoryRouter>
+        <ReleaseNotesAdmin />
+      </MemoryRouter>,
+    );
+
+    await user.click(within(await screen.findByTestId('admin-release-note-201')).getByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByLabelText(/Screenshot image/i), {
+      target: { files: [new File(['png'], 'shot.png', { type: 'image/png' })] },
+    });
+    await user.type(screen.getByLabelText(/Caption \/ alt text/i), 'Updated shot');
+    await user.click(screen.getByRole('button', { name: /Upload screenshot/i }));
+
+    // Both form text and editingNote lock_version must reflect serverAfterShot
+    await waitFor(() => {
+      expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Server updated client text');
+    });
+
+    await user.click(screen.getByRole('button', { name: /Approve for clients/i }));
+    await waitFor(() => expect(adminReleaseNotesApi.approve).toHaveBeenCalledWith(201, 4));
+
+    // Stale save 409 also refreshes both editingNote and form text
+    const newerServerNote = makeNote({
+      ...serverAfterShot,
+      title: 'Edited by someone else',
+      lock_version: 7,
+    });
+    vi.mocked(adminReleaseNotesApi.update).mockRejectedValueOnce(
+      new ApiError('This note changed since you opened it, review it again', 409, undefined, {
+        code: 'stale_release_note',
+        release_note: newerServerNote,
+      }),
+    );
+
+    await user.clear(screen.getByLabelText('Title'));
+    await user.type(screen.getByLabelText('Title'), 'My stale edit');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    expect(await screen.findByText('This note changed since you opened it, review it again')).toBeTruthy();
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Edited by someone else');
+  });
+
+  it('disables Approve and Publish in editor and list while dirty or saving and shows Save or discard your changes first', async () => {
+    const user = userEvent.setup();
+    const clientDraft = makeNote({
+      id: 301,
+      title: 'Clean client draft',
+      audience: 'client_portal',
+      status: 'draft',
+      lock_version: 2,
+    });
+    const staffDraft = makeNote({
+      id: 302,
+      title: 'Clean staff draft',
+      audience: 'firm_staff',
+      status: 'draft',
+      lock_version: 1,
+    });
+
+    vi.mocked(adminReleaseNotesApi.list).mockResolvedValue({
+      release_notes: [clientDraft, staffDraft],
+      gate_options: GATE_OPTIONS,
+      permissions: { can_approve: true },
+    });
+
+    let resolveSave!: (value: { release_note: AdminReleaseNoteItem }) => void;
+    vi.mocked(adminReleaseNotesApi.update).mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSave = resolve; }),
+    );
+
+    render(
+      <MemoryRouter>
+        <ReleaseNotesAdmin />
+      </MemoryRouter>,
+    );
+
+    // Open client draft, dirty the title
+    const clientRow = await screen.findByTestId('admin-release-note-301');
+    await user.click(within(clientRow).getByRole('button', { name: 'Edit' }));
+
+    const editorApprove = screen.getByRole('button', { name: /Approve for clients/i }) as HTMLButtonElement;
+    const listApprove = within(clientRow).getByRole('button', { name: 'Approve' }) as HTMLButtonElement;
+    expect(editorApprove.disabled).toBe(false);
+    expect(listApprove.disabled).toBe(false);
+
+    await user.type(screen.getByLabelText('Title'), ' edited');
+    expect(editorApprove.disabled).toBe(true);
+    expect(listApprove.disabled).toBe(true);
+    expect(screen.getAllByText('Save or discard your changes first').length).toBeGreaterThanOrEqual(1);
+
+    // Discard restores clean state and re-enables
+    await user.click(screen.getByRole('button', { name: 'Discard changes' }));
+    expect(editorApprove.disabled).toBe(false);
+    expect(listApprove.disabled).toBe(false);
+
+    // Dirty and save (in-flight): Approve stays disabled until save resolves
+    await user.type(screen.getByLabelText('Title'), ' v2');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(editorApprove.disabled).toBe(true);
+    expect(listApprove.disabled).toBe(true);
+
+    resolveSave({ release_note: { ...clientDraft, title: 'Clean client draft v2', lock_version: 3 } });
+    await waitFor(() => expect(editorApprove.disabled).toBe(false));
+    expect(listApprove.disabled).toBe(false);
+
+    // Same guard applies to Publish on a firm_staff draft (both editor and list)
+    const staffRow = screen.getByTestId('admin-release-note-302');
+    await user.click(within(staffRow).getByRole('button', { name: 'Edit' }));
+    const editorPublish = screen.getAllByRole('button', { name: 'Publish' })[0] as HTMLButtonElement;
+    const listPublish = within(staffRow).getByRole('button', { name: 'Publish' }) as HTMLButtonElement;
+    expect(editorPublish.disabled).toBe(false);
+    expect(listPublish.disabled).toBe(false);
+
+    await user.type(screen.getByLabelText('Title'), ' unsaved');
+    expect(editorPublish.disabled).toBe(true);
+    expect(listPublish.disabled).toBe(true);
+    expect(screen.getAllByText('Save or discard your changes first').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('tracks pending lifecycle actions per note and refreshes row on unpublish conflict', async () => {
+    const user = userEvent.setup();
+    const noteA = makeNote({ id: 401, title: 'Published A', status: 'published', lock_version: 1 });
+    const noteB = makeNote({ id: 402, title: 'Published B', status: 'published', lock_version: 1 });
+
+    vi.mocked(adminReleaseNotesApi.list).mockResolvedValue({
+      release_notes: [noteA, noteB],
+      gate_options: GATE_OPTIONS,
+      permissions: { can_approve: true },
+    });
+
+    let resolveA!: (value: { release_note: AdminReleaseNoteItem }) => void;
+    let rejectB!: (error: Error) => void;
+    vi.mocked(adminReleaseNotesApi.unpublish)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveA = resolve; }))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectB = reject; }));
+
+    render(
+      <MemoryRouter>
+        <ReleaseNotesAdmin />
+      </MemoryRouter>,
+    );
+
+    const rowA = await screen.findByTestId('admin-release-note-401');
+    const rowB = screen.getByTestId('admin-release-note-402');
+
+    await user.click(within(rowA).getByRole('button', { name: 'Unpublish' }));
+    await user.click(within(rowB).getByRole('button', { name: 'Unpublish' }));
+
+    // Both rows must stay busy independently
+    expect((within(rowA).getByRole('button', { name: 'Unpublish' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(rowB).getByRole('button', { name: 'Unpublish' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Settling A must NOT clear B's busy state
+    resolveA({ release_note: { ...noteA, status: 'draft', published_at: null, lock_version: 2 } });
+    await waitFor(() => expect(within(rowA).getByRole('button', { name: 'Publish' })).toBeTruthy());
+    expect((within(rowB).getByRole('button', { name: 'Unpublish' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Already-unpublished conflict on B refreshes B to draft
+    rejectB(
+      new ApiError('Release note is not published', 409, undefined, {
+        code: 'not_published',
+        release_note: { ...noteB, status: 'draft', published_at: null, lock_version: 2 },
+      }),
+    );
+    await waitFor(() => expect(within(rowB).getByRole('button', { name: 'Publish' })).toBeTruthy());
+  });
+
+  it('hides unresolved :companyId preview destination when no company is selected, resets file input on note switch, and hides empty state on load error', async () => {
+    const user = userEvent.setup();
+    companyState.activeCompanyId = null;
+
+    // 1) Initial load failure must NOT render empty state
+    vi.mocked(adminReleaseNotesApi.list).mockRejectedValueOnce(new Error('Network down'));
+
+    render(
+      <MemoryRouter>
+        <ReleaseNotesAdmin />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Network down')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(screen.queryByText('No release notes match the current filter.')).toBeNull();
+
+    // 2) Retry succeeds; test preview destination availability & file input reset
+    const noteA = makeNote({
+      id: 501,
+      title: 'Company scoped destination',
+      where_label: 'Open Policies',
+      where_path: '/companies/:companyId/policies',
+    });
+    const noteB = makeNote({
+      id: 502,
+      title: 'Firm wide destination',
+      where_label: 'Open Pay Periods',
+      where_path: '/pay-periods',
+    });
+    vi.mocked(adminReleaseNotesApi.list).mockResolvedValueOnce({
+      release_notes: [noteA, noteB],
+      gate_options: GATE_OPTIONS,
+      permissions: { can_approve: true },
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await user.click(within(await screen.findByTestId('admin-release-note-501')).getByRole('button', { name: 'Edit' }));
+
+    // /companies/:companyId/policies cannot resolve when activeCompanyId is null -> hidden in preview
+    const preview = screen.getByTestId('release-note-preview-card');
+    expect(within(preview).queryByText('Take me there')).toBeNull();
+
+    // Select a file on note A, then switch directly to note B -> native file input resets
+    const fileInputA = screen.getByLabelText(/Screenshot image/i) as HTMLInputElement;
+    fireEvent.change(fileInputA, { target: { files: [new File(['a'], 'a.png', { type: 'image/png' })] } });
+
+    await user.click(within(screen.getByTestId('admin-release-note-502')).getByRole('button', { name: 'Edit' }));
+    const fileInputB = screen.getByLabelText(/Screenshot image/i) as HTMLInputElement;
+    expect(fileInputB).not.toBe(fileInputA);
+    expect(fileInputB.value).toBe('');
+
+    // Firm-wide destination /pay-periods IS shown in preview (non-clickable)
+    const previewB = screen.getByTestId('release-note-preview-card');
+    expect(within(previewB).getByText('Take me there')).toBeTruthy();
+    expect(within(previewB).queryByRole('link', { name: /Take me there/i })).toBeNull();
   });
 });

@@ -18,8 +18,8 @@ RSpec.describe "Release notes RLS isolation", :rls, type: :model do
     allow(RlsContextGuard).to receive(:mode).and_return("raise")
   end
 
-  it "dual-registers release_notes, release_note_reads, and release_note_screenshots in RLS_PROTECTED_TABLES and RLS_ORG_PROTECTED_TABLES" do
-    tables = %w[release_notes release_note_reads release_note_screenshots]
+  it "dual-registers release_notes, release_note_reads, release_note_screenshots, and release_note_screenshot_cleanups in RLS_PROTECTED_TABLES and RLS_ORG_PROTECTED_TABLES" do
+    tables = %w[release_notes release_note_reads release_note_screenshots release_note_screenshot_cleanups]
     tables.each do |table|
       expect(RlsTables::RLS_PROTECTED_TABLES).to include(table)
       expect(RlsTables::RLS_ORG_PROTECTED_TABLES).to include(table)
@@ -83,6 +83,18 @@ RSpec.describe "Release notes RLS isolation", :rls, type: :model do
         original_filename: "b.png"
       )
     end
+    cleanup_a = TenantScope.with_company(company_a1.id) do
+      ReleaseNoteScreenshotCleanup.create!(
+        organization: org_a,
+        storage_key: "release-notes/org-#{org_a.id}/cleanup-a.png"
+      )
+    end
+    cleanup_b = TenantScope.with_company(company_b.id) do
+      ReleaseNoteScreenshotCleanup.create!(
+        organization: org_b,
+        storage_key: "release-notes/org-#{org_b.id}/cleanup-b.png"
+      )
+    end
 
     # Any company in org_a sees org_a's notes, reads, and screenshots, never org_b's.
     [ company_a1, company_a2 ].each do |company|
@@ -98,6 +110,10 @@ RSpec.describe "Release notes RLS isolation", :rls, type: :model do
         expect(ReleaseNoteScreenshot.where(id: shot_a.id).count).to eq(1)
         expect(ReleaseNoteScreenshot.where(id: shot_b.id).count).to eq(0)
         expect(ReleaseNoteScreenshot.where(id: shot_b.id).update_all(caption: "Tampered")).to eq(0)
+
+        expect(ReleaseNoteScreenshotCleanup.where(id: cleanup_a.id).count).to eq(1)
+        expect(ReleaseNoteScreenshotCleanup.where(id: cleanup_b.id).count).to eq(0)
+        expect(ReleaseNoteScreenshotCleanup.where(id: cleanup_b.id).update_all(attempts: 99)).to eq(0)
 
         expect do
           ActiveRecord::Base.transaction(requires_new: true) do
@@ -139,6 +155,41 @@ RSpec.describe "Release notes RLS isolation", :rls, type: :model do
             ])
           end
         end.to raise_error(ActiveRecord::StatementInvalid, /row-level security policy/)
+
+        # Composite foreign key rejects a screenshot in org_a referencing a release note in org_b
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            ReleaseNoteScreenshot.insert_all!([
+              {
+                organization_id: org_a.id,
+                release_note_id: note_b.id,
+                caption: "Mismatched parent org screenshot",
+                position: 1,
+                storage_key: "release-notes/org-#{org_a.id}/note-#{note_b.id}/mismatch.png",
+                content_type: "image/png",
+                byte_size: 128,
+                sha256: "d" * 64,
+                original_filename: "mismatch.png",
+                created_at: Time.current,
+                updated_at: Time.current
+              }
+            ])
+          end
+        end.to raise_error(ActiveRecord::InvalidForeignKey, /fk_release_note_screenshots_org_note/)
+
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            ReleaseNoteScreenshotCleanup.insert_all!([
+              {
+                organization_id: org_b.id,
+                storage_key: "release-notes/org-#{org_b.id}/evil-cleanup.png",
+                attempts: 0,
+                created_at: Time.current,
+                updated_at: Time.current
+              }
+            ])
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /row-level security policy/)
       end
     end
 
@@ -146,12 +197,14 @@ RSpec.describe "Release notes RLS isolation", :rls, type: :model do
     expect { ReleaseNote.limit(1).load }.to raise_error(TenantScope::MissingContextError, /release_notes/)
     expect { ReleaseNoteRead.limit(1).load }.to raise_error(TenantScope::MissingContextError, /release_note_reads/)
     expect { ReleaseNoteScreenshot.limit(1).load }.to raise_error(TenantScope::MissingContextError, /release_note_screenshots/)
+    expect { ReleaseNoteScreenshotCleanup.limit(1).load }.to raise_error(TenantScope::MissingContextError, /release_note_screenshot_cleanups/)
 
     # System scope sees across organizations.
     TenantScope.as_system(reason: "Verify release notes across organizations") do
       expect(ReleaseNote.where(id: [ note_a.id, note_b.id ]).count).to eq(2)
       expect(ReleaseNoteRead.where(id: [ read_a.id, read_b.id ]).count).to eq(2)
       expect(ReleaseNoteScreenshot.where(id: [ shot_a.id, shot_b.id ]).count).to eq(2)
+      expect(ReleaseNoteScreenshotCleanup.where(id: [ cleanup_a.id, cleanup_b.id ]).count).to eq(2)
     end
   end
 end

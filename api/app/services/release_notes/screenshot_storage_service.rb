@@ -23,39 +23,70 @@ module ReleaseNotes
     end
 
     def attach!(note:, file:, caption:, uploaded_by: nil)
+      staged = upload_staged!(
+        organization_id: note.organization_id,
+        note_id: note.id,
+        file: file,
+        caption: caption
+      )
+
+      begin
+        record_attachment!(note: note, staged: staged, uploaded_by: uploaded_by)
+      rescue StandardError
+        delete_object(staged[:storage_key])
+        raise
+      end
+    end
+
+    def upload_staged!(organization_id:, note_id:, file:, caption:)
       cleaned_caption = caption.to_s.strip
       raise InvalidImage, "Caption (alt text) is required for screenshots" if cleaned_caption.blank?
       raise InvalidImage, "Caption must be 300 characters or fewer" if cleaned_caption.length > 300
 
       validated = validate_file!(file)
+      if ENV["R2_PUBLIC_URL"].present?
+        raise R2StorageService::ConfigurationError,
+          "Release note screenshots require a private R2 bucket (R2_PUBLIC_URL must not be set)"
+      end
+
       ext = ReleaseNoteScreenshot::EXTENSIONS.fetch(validated[:content_type])
       key = StagingStoragePolicy.new_key(
-        "release-notes/organization-#{note.organization_id}/note-#{note.id}/#{SecureRandom.uuid}.#{ext}"
+        "release-notes/organization-#{organization_id}/note-#{note_id}/#{SecureRandom.uuid}.#{ext}"
       )
 
-      uploaded = false
-      begin
-        @storage.upload(key, StringIO.new(validated[:bytes]), content_type: validated[:content_type])
-        uploaded = true
+      @storage.upload_immutable_private(
+        key,
+        StringIO.new(validated[:bytes]),
+        content_type: validated[:content_type]
+      )
 
-        next_position = (note.release_note_screenshots.maximum(:position) || -1) + 1
-        note.release_note_screenshots.create!(
-          organization_id: note.organization_id,
-          uploaded_by: uploaded_by,
-          caption: cleaned_caption,
-          position: next_position,
-          storage_key: key,
-          content_type: validated[:content_type],
-          byte_size: validated[:bytes].bytesize,
-          sha256: validated[:sha256],
-          original_filename: validated[:original_filename],
-          width: validated[:width],
-          height: validated[:height]
-        )
-      rescue StandardError
-        delete_object(key) if uploaded
-        raise
-      end
+      {
+        storage_key: key,
+        caption: cleaned_caption,
+        content_type: validated[:content_type],
+        byte_size: validated[:bytes].bytesize,
+        sha256: validated[:sha256],
+        original_filename: validated[:original_filename],
+        width: validated[:width],
+        height: validated[:height]
+      }
+    end
+
+    def record_attachment!(note:, staged:, uploaded_by: nil)
+      next_position = (note.release_note_screenshots.maximum(:position) || -1) + 1
+      note.release_note_screenshots.create!(
+        organization_id: note.organization_id,
+        uploaded_by: uploaded_by,
+        caption: staged.fetch(:caption),
+        position: next_position,
+        storage_key: staged.fetch(:storage_key),
+        content_type: staged.fetch(:content_type),
+        byte_size: staged.fetch(:byte_size),
+        sha256: staged.fetch(:sha256),
+        original_filename: staged.fetch(:original_filename),
+        width: staged[:width],
+        height: staged[:height]
+      )
     end
 
     def download(screenshot)
@@ -68,10 +99,38 @@ module ReleaseNotes
       bytes
     end
 
-    def delete_object(key)
+    def delete_object!(key)
       @storage.delete(key) if key.present?
+    end
+
+    def delete_object(key)
+      delete_object!(key)
     rescue StandardError => e
       Rails.logger.warn("[ReleaseNotes::ScreenshotStorage] Failed to delete #{key}: #{e.class}: #{e.message}")
+    end
+
+    # Deletes an uncommitted upload after a failed or rejected attach. If the
+    # immediate R2 delete fails, persists a retryable cleanup row. Never deletes
+    # a key referenced by a committed ReleaseNoteScreenshot.
+    def reconcile_uncommitted!(organization_id:, storage_key:)
+      return if storage_key.blank?
+      return if ReleaseNoteScreenshot.exists?(storage_key: storage_key)
+
+      delete_object!(storage_key)
+    rescue StandardError => e
+      begin
+        ReleaseNoteScreenshotCleanup.find_or_create_by!(
+          organization_id: organization_id,
+          storage_key: storage_key
+        )
+      rescue StandardError => persistence_error
+        Rails.logger.error(
+          "[ReleaseNotes::ScreenshotStorage] Failed to persist cleanup for #{storage_key}: #{persistence_error.class.name}"
+        )
+      end
+      Rails.logger.warn(
+        "[ReleaseNotes::ScreenshotStorage] Deferred uncommitted screenshot cleanup for #{storage_key}: #{e.class}: #{e.message}"
+      )
     end
 
     def validate_file!(file)
@@ -94,6 +153,8 @@ module ReleaseNotes
 
       width, height = extract_dimensions!(bytes, detected)
       validate_dimensions!(width, height)
+      width, height = decode_image!(bytes, detected)
+      validate_dimensions!(width, height)
 
       original_name = if file.respond_to?(:original_filename) && file.original_filename.present?
         File.basename(file.original_filename.to_s).strip.first(255)
@@ -112,6 +173,31 @@ module ReleaseNotes
     end
 
     private
+
+    def decode_image!(bytes, content_type)
+      require "vips"
+
+      image = case content_type
+      when "image/png"
+        Vips::Image.pngload_buffer(bytes, access: :sequential, fail_on: :truncated)
+      when "image/jpeg"
+        Vips::Image.jpegload_buffer(bytes, access: :sequential, fail_on: :truncated)
+      when "image/webp"
+        Vips::Image.webpload_buffer(bytes, access: :sequential, fail_on: :truncated)
+      else
+        raise InvalidImage, "Upload a PNG, JPEG, or WebP image"
+      end
+
+      if content_type == "image/webp" && image.get_typeof("n-pages") != 0 && image.get("n-pages").to_i > 1
+        raise InvalidImage, "Animated WebP images are not supported. Upload a still PNG, JPEG, or WebP screenshot."
+      end
+
+      validate_dimensions!(image.width, image.height)
+      image.copy_memory
+      [ image.width, image.height ]
+    rescue ::Vips::Error
+      raise InvalidImage, "That image could not be read. Export it as PNG, JPEG, or WebP and try again."
+    end
 
     def validate_dimensions!(width, height)
       unless width&.positive? && height&.positive?

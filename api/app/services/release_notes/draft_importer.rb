@@ -58,6 +58,16 @@ module ReleaseNotes
             end
 
             raise ConflictError, "Concurrent import conflicted on external_key '#{external_key}'. Retry the import."
+          rescue ActiveRecord::RecordInvalid => e
+            raise unless external_key_taken_only?(e)
+
+            existing = ReleaseNote.find_by(organization_id: @organization.id, external_key: external_key)
+            if existing
+              skipped << existing
+              next
+            end
+
+            raise ConflictError, "Concurrent import conflicted on external_key '#{external_key}'. Retry the import."
           end
 
           created << note
@@ -137,6 +147,13 @@ module ReleaseNotes
       Date.iso8601(raw_value.to_s)
     rescue Date::Error
       raise InvalidInput, "Item #{index + 1} has an invalid released_on date (use YYYY-MM-DD)"
+    end
+
+    def external_key_taken_only?(error)
+      record = error.record
+      return false unless record.is_a?(ReleaseNote)
+
+      record.errors.size == 1 && record.errors.of_kind?(:external_key, :taken)
     end
 
     def create_note!(attrs, item_publish:)

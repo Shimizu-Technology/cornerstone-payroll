@@ -63,8 +63,13 @@ end
 
 def resolve_release_notes_organizations
   if ENV["ORG_ID"].present?
-    org = Organization.find_by(id: ENV["ORG_ID"].to_i)
-    abort("Organization #{ENV['ORG_ID']} not found") unless org
+    raw = ENV["ORG_ID"].to_s.strip
+    unless raw.match?(/\A[1-9]\d{0,18}\z/) && raw.to_i <= (2**63 - 1)
+      abort("Invalid ORG_ID '#{ENV['ORG_ID']}': must be a positive integer")
+    end
+
+    org = Organization.find_by(id: raw.to_i)
+    abort("Organization #{raw} not found") unless org
     [ org ]
   else
     orgs = Organization.active.order(:id).to_a

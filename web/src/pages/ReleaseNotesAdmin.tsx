@@ -19,6 +19,7 @@ import {
   adminReleaseNotesApi,
   formatReleaseDate,
   notifyReleaseNotesChanged,
+  resolveReleaseNotePath,
   resolveReleaseNoteWhoItAffects,
   type AdminReleaseNoteItem,
   type AdminReleaseNoteWritePayload,
@@ -119,6 +120,24 @@ function formFromNote(note: AdminReleaseNoteItem): EditorFormState {
   };
 }
 
+function formsEqual(a: EditorFormState, b: EditorFormState): boolean {
+  return (
+    a.title === b.title &&
+    a.what_changed === b.what_changed &&
+    a.why === b.why &&
+    a.where_label === b.where_label &&
+    a.where_path === b.where_path &&
+    a.who_it_affects === b.who_it_affects &&
+    a.audience === b.audience &&
+    a.category === b.category &&
+    a.released_on === b.released_on &&
+    a.module_switch_key === b.module_switch_key &&
+    a.platform_module_key === b.platform_module_key &&
+    a.required_capability === b.required_capability &&
+    a.major === b.major
+  );
+}
+
 function extractReleaseNoteFromError(error: ApiError): AdminReleaseNoteItem | null {
   if (!error.data || typeof error.data !== 'object') return null;
   const candidate = (error.data as { release_note?: unknown }).release_note;
@@ -127,51 +146,111 @@ function extractReleaseNoteFromError(error: ApiError): AdminReleaseNoteItem | nu
   return candidate as AdminReleaseNoteItem;
 }
 
+function extractErrorCode(error: ApiError): string | null {
+  if (!error.data || typeof error.data !== 'object') return null;
+  const code = (error.data as { code?: unknown }).code;
+  return typeof code === 'string' ? code : null;
+}
+
+const STALE_NOTE_MESSAGE = 'This note changed since you opened it, review it again';
+const UNSAVED_CHANGES_MESSAGE = 'Save or discard your changes first';
+
 export function ReleaseNotesAdmin(): ReactElement {
-  const { activeCompanyId } = useCompany();
+  const { activeCompanyId, activeOrganizationId } = useCompany();
 
   const [notes, setNotes] = useState<AdminReleaseNoteItem[]>([]);
   const [gateOptions, setGateOptions] = useState<ReleaseNoteGateOptions>(EMPTY_GATES);
   const [canApprove, setCanApprove] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [hasLoadedSuccessfully, setHasLoadedSuccessfully] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [audienceFilter, setAudienceFilter] = useState<AudienceFilter>('all');
 
   const [editingNoteId, setEditingNoteId] = useState<number | 'new' | null>(null);
+  const [editorBaseNote, setEditorBaseNote] = useState<AdminReleaseNoteItem | null>(null);
+  const [editorSessionId, setEditorSessionId] = useState(0);
   const [form, setForm] = useState<EditorFormState>(emptyForm);
-  const [saving, setSaving] = useState(false);
-  const [busyNoteId, setBusyNoteId] = useState<number | null>(null);
+  const [savingSessions, setSavingSessions] = useState<Set<number>>(() => new Set());
+  const [uploadingSessions, setUploadingSessions] = useState<Set<number>>(() => new Set());
+  const [busyNoteIds, setBusyNoteIds] = useState<Set<number>>(() => new Set());
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
 
   const [screenshotFile, setScreenshotFile] = useState<File | null>(null);
   const [screenshotCaption, setScreenshotCaption] = useState('');
-  const [uploadingScreenshot, setUploadingScreenshot] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const editorSessionRef = useRef(0);
+  const editingNoteIdRef = useRef<number | 'new' | null>(null);
+  const newFormBaselineRef = useRef<EditorFormState>(emptyForm());
+  const loadRequestRef = useRef(0);
+  const previousOrgIdRef = useRef<number | null | undefined>(undefined);
+
+  editingNoteIdRef.current = editingNoteId;
+
+  const advanceEditorSession = useCallback((): number => {
+    editorSessionRef.current += 1;
+    setEditorSessionId(editorSessionRef.current);
+    return editorSessionRef.current;
+  }, []);
+
   const loadNotes = useCallback(async () => {
+    const requestId = ++loadRequestRef.current;
     setLoading(true);
     setLoadError(null);
     try {
       const response = await adminReleaseNotesApi.list();
+      if (loadRequestRef.current !== requestId) return;
       setNotes(response.release_notes);
       setGateOptions(response.gate_options);
       setCanApprove(response.permissions.can_approve);
+      setHasLoadedSuccessfully(true);
     } catch (caught) {
+      if (loadRequestRef.current !== requestId) return;
       setLoadError(caught instanceof Error ? caught.message : 'Could not load release notes.');
     } finally {
-      setLoading(false);
+      if (loadRequestRef.current === requestId) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
+    if (previousOrgIdRef.current !== undefined && previousOrgIdRef.current !== activeOrganizationId) {
+      advanceEditorSession();
+      setEditingNoteId(null);
+      setEditorBaseNote(null);
+      setScreenshotFile(null);
+      setScreenshotCaption('');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setFeedback(null);
+      setNotes([]);
+      setHasLoadedSuccessfully(false);
+    }
+    previousOrgIdRef.current = activeOrganizationId;
     void loadNotes();
-  }, [loadNotes]);
+  }, [activeOrganizationId, advanceEditorSession, loadNotes]);
 
-  const editingNote = useMemo(
-    () => (typeof editingNoteId === 'number' ? notes.find((item) => item.id === editingNoteId) ?? null : null),
-    [editingNoteId, notes],
+  const editingNote = typeof editingNoteId === 'number' ? editorBaseNote : null;
+  const isSavingCurrentSession = savingSessions.has(editorSessionId);
+  const isUploadingCurrentSession = uploadingSessions.has(editorSessionId);
+
+  const hasUnsavedChanges = useMemo(() => {
+    if (editingNoteId === 'new') {
+      return !formsEqual(form, newFormBaselineRef.current);
+    }
+    if (editingNote) {
+      return !formsEqual(form, formFromNote(editingNote));
+    }
+    return false;
+  }, [editingNoteId, editingNote, form]);
+
+  const isEditorNoteDirtyOrSaving = Boolean(editingNote && (hasUnsavedChanges || isSavingCurrentSession));
+
+  const isNoteBlockedByUnsavedEdits = useCallback(
+    (noteId: number): boolean => Boolean(editingNote && editingNote.id === noteId && (hasUnsavedChanges || isSavingCurrentSession)),
+    [editingNote, hasUnsavedChanges, isSavingCurrentSession],
   );
 
   const filteredNotes = useMemo(
@@ -192,39 +271,155 @@ export function ReleaseNotesAdmin(): ReactElement {
     return counts;
   }, [notes]);
 
-  const upsertNote = (updated: AdminReleaseNoteItem) => {
+  const upsertNote = useCallback((updated: AdminReleaseNoteItem) => {
     setNotes((prev) => {
       const exists = prev.some((item) => item.id === updated.id);
       if (!exists) return [updated, ...prev];
       return prev.map((item) => (item.id === updated.id ? updated : item));
     });
-  };
+  }, []);
+
+  const syncServerNote = useCallback(
+    (updated: AdminReleaseNoteItem, expectedSessionId: number) => {
+      upsertNote(updated);
+      if (editorSessionRef.current === expectedSessionId) {
+        setEditingNoteId(updated.id);
+        setEditorBaseNote(updated);
+        setForm(formFromNote(updated));
+      }
+    },
+    [upsertNote],
+  );
+
+  const syncServerNoteForListAction = useCallback(
+    (updated: AdminReleaseNoteItem, sessionAtStart: number) => {
+      upsertNote(updated);
+      if (editingNoteIdRef.current === updated.id && editorSessionRef.current === sessionAtStart) {
+        setEditorBaseNote(updated);
+        setForm(formFromNote(updated));
+      }
+    },
+    [upsertNote],
+  );
+
+  const addBusyNote = useCallback((noteId: number) => {
+    setBusyNoteIds((prev) => {
+      const next = new Set(prev);
+      next.add(noteId);
+      return next;
+    });
+  }, []);
+
+  const removeBusyNote = useCallback((noteId: number) => {
+    setBusyNoteIds((prev) => {
+      if (!prev.has(noteId)) return prev;
+      const next = new Set(prev);
+      next.delete(noteId);
+      return next;
+    });
+  }, []);
 
   const startNewNote = () => {
+    advanceEditorSession();
+    const blank = emptyForm();
+    newFormBaselineRef.current = blank;
     setEditingNoteId('new');
-    setForm(emptyForm());
+    setEditorBaseNote(null);
+    setForm(blank);
     setScreenshotFile(null);
     setScreenshotCaption('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
     setFeedback(null);
   };
 
   const startEditing = (note: AdminReleaseNoteItem) => {
+    advanceEditorSession();
     setEditingNoteId(note.id);
+    setEditorBaseNote(note);
     setForm(formFromNote(note));
     setScreenshotFile(null);
     setScreenshotCaption('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
     setFeedback(null);
   };
 
   const closeEditor = () => {
+    advanceEditorSession();
     setEditingNoteId(null);
+    setEditorBaseNote(null);
     setScreenshotFile(null);
     setScreenshotCaption('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const discardChanges = () => {
+    if (editingNote) {
+      setForm(formFromNote(editingNote));
+      setFeedback(null);
+    } else if (editingNoteId === 'new') {
+      setForm(newFormBaselineRef.current);
+      setFeedback(null);
+    }
+  };
+
+  const handleConflictError = (
+    caught: unknown,
+    fallbackMessage: string,
+    options: { sessionId?: number; listSessionAtStart?: number; defaultMessageOnStale?: boolean } = {},
+  ) => {
+    const isActiveSession =
+      options.sessionId === undefined || editorSessionRef.current === options.sessionId;
+
+    if (caught instanceof ApiError) {
+      const code = extractErrorCode(caught);
+      const isConflict = caught.status === 409 || code === 'not_published';
+      if (isConflict) {
+        const freshNote = extractReleaseNoteFromError(caught);
+        if (freshNote) {
+          if (options.sessionId !== undefined) {
+            syncServerNote(freshNote, options.sessionId);
+          } else if (options.listSessionAtStart !== undefined) {
+            syncServerNoteForListAction(freshNote, options.listSessionAtStart);
+          } else {
+            upsertNote(freshNote);
+          }
+        } else {
+          void loadNotes();
+        }
+        if (isActiveSession) {
+          setFeedback({
+            tone: 'error',
+            message:
+              code === 'stale_release_note' || (options.defaultMessageOnStale && caught.status === 409)
+                ? STALE_NOTE_MESSAGE
+                : caught.message,
+          });
+        }
+        return;
+      }
+    }
+
+    if (isActiveSession) {
+      setFeedback({
+        tone: 'error',
+        message: caught instanceof Error ? caught.message : fallbackMessage,
+      });
+    }
   };
 
   const handleSave = async (event: FormEvent) => {
     event.preventDefault();
-    setSaving(true);
+    const requestSessionId = editorSessionRef.current;
+    const targetMode = editingNoteId;
+    const baseNote = editorBaseNote;
+
+    if (targetMode !== 'new' && (typeof targetMode !== 'number' || !baseNote)) return;
+
+    setSavingSessions((prev) => {
+      const next = new Set(prev);
+      next.add(requestSessionId);
+      return next;
+    });
     setFeedback(null);
 
     const payload: AdminReleaseNoteWritePayload = {
@@ -244,121 +439,140 @@ export function ReleaseNotesAdmin(): ReactElement {
     };
 
     try {
-      if (editingNoteId === 'new') {
+      if (targetMode === 'new') {
         const response = await adminReleaseNotesApi.create(payload);
-        upsertNote(response.release_note);
-        setEditingNoteId(response.release_note.id);
-        setForm(formFromNote(response.release_note));
-        setFeedback({ tone: 'success', message: 'Draft saved. You can now attach screenshots, approve, or publish.' });
-      } else if (typeof editingNoteId === 'number') {
-        const response = await adminReleaseNotesApi.update(editingNoteId, payload);
-        upsertNote(response.release_note);
-        setForm(formFromNote(response.release_note));
+        syncServerNote(response.release_note, requestSessionId);
+        if (editorSessionRef.current === requestSessionId) {
+          setFeedback({ tone: 'success', message: 'Draft saved. You can now attach screenshots, approve, or publish.' });
+        }
+      } else if (typeof targetMode === 'number' && baseNote) {
+        const response = await adminReleaseNotesApi.update(targetMode, payload, baseNote.lock_version);
+        syncServerNote(response.release_note, requestSessionId);
         notifyReleaseNotesChanged();
-        setFeedback({ tone: 'success', message: 'Release note saved.' });
+        if (editorSessionRef.current === requestSessionId) {
+          setFeedback({ tone: 'success', message: 'Release note saved.' });
+        }
       }
     } catch (caught) {
-      setFeedback({
-        tone: 'error',
-        message: caught instanceof Error ? caught.message : 'Could not save release note.',
-      });
+      handleConflictError(caught, 'Could not save release note.', { sessionId: requestSessionId });
     } finally {
-      setSaving(false);
+      setSavingSessions((prev) => {
+        if (!prev.has(requestSessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(requestSessionId);
+        return next;
+      });
     }
   };
 
-  const handleApprove = async (note: AdminReleaseNoteItem) => {
-    setBusyNoteId(note.id);
+  const handleApprove = async (note: AdminReleaseNoteItem, fromEditor = false) => {
+    if (isNoteBlockedByUnsavedEdits(note.id)) {
+      setFeedback({ tone: 'error', message: UNSAVED_CHANGES_MESSAGE });
+      return;
+    }
+    if (busyNoteIds.has(note.id)) return;
+
+    const sessionAtStart = editorSessionRef.current;
+    addBusyNote(note.id);
     setFeedback(null);
     try {
       const response = await adminReleaseNotesApi.approve(note.id, note.lock_version);
-      upsertNote(response.release_note);
-      if (editingNoteId === note.id) setForm(formFromNote(response.release_note));
-      setFeedback({ tone: 'success', message: `Approved "${response.release_note.title}" for client portal publishing.` });
-    } catch (caught) {
-      if (caught instanceof ApiError && caught.status === 409) {
-        const freshNote = extractReleaseNoteFromError(caught);
-        if (freshNote) {
-          upsertNote(freshNote);
-          if (editingNoteId === note.id) setForm(formFromNote(freshNote));
-        } else {
-          void loadNotes();
-        }
-        setFeedback({
-          tone: 'error',
-          message: 'This note changed since you opened it, review it again',
-        });
+      if (fromEditor) {
+        syncServerNote(response.release_note, sessionAtStart);
       } else {
-        setFeedback({
-          tone: 'error',
-          message: caught instanceof Error ? caught.message : 'Could not approve release note.',
-        });
+        syncServerNoteForListAction(response.release_note, sessionAtStart);
       }
+      if (!fromEditor || editorSessionRef.current === sessionAtStart) {
+        setFeedback({ tone: 'success', message: `Approved "${response.release_note.title}" for client portal publishing.` });
+      }
+    } catch (caught) {
+      handleConflictError(caught, 'Could not approve release note.', {
+        sessionId: fromEditor ? sessionAtStart : undefined,
+        listSessionAtStart: fromEditor ? undefined : sessionAtStart,
+        defaultMessageOnStale: true,
+      });
     } finally {
-      setBusyNoteId(null);
+      removeBusyNote(note.id);
     }
   };
 
-  const handlePublish = async (note: AdminReleaseNoteItem) => {
-    setBusyNoteId(note.id);
+  const handlePublish = async (note: AdminReleaseNoteItem, fromEditor = false) => {
+    if (isNoteBlockedByUnsavedEdits(note.id)) {
+      setFeedback({ tone: 'error', message: UNSAVED_CHANGES_MESSAGE });
+      return;
+    }
+    if (busyNoteIds.has(note.id)) return;
+
+    const sessionAtStart = editorSessionRef.current;
+    addBusyNote(note.id);
     setFeedback(null);
     try {
-      const response = await adminReleaseNotesApi.publish(note.id);
-      upsertNote(response.release_note);
-      if (editingNoteId === note.id) setForm(formFromNote(response.release_note));
-      notifyReleaseNotesChanged();
-      setFeedback({ tone: 'success', message: `Published "${response.release_note.title}".` });
-    } catch (caught) {
-      if (caught instanceof ApiError && caught.status === 409) {
-        const freshNote = extractReleaseNoteFromError(caught);
-        if (freshNote) {
-          upsertNote(freshNote);
-          if (editingNoteId === note.id) setForm(formFromNote(freshNote));
-        }
+      const response = await adminReleaseNotesApi.publish(note.id, note.lock_version);
+      if (fromEditor) {
+        syncServerNote(response.release_note, sessionAtStart);
+      } else {
+        syncServerNoteForListAction(response.release_note, sessionAtStart);
       }
-      setFeedback({
-        tone: 'error',
-        message: caught instanceof Error ? caught.message : 'Could not publish release note.',
+      notifyReleaseNotesChanged();
+      if (!fromEditor || editorSessionRef.current === sessionAtStart) {
+        setFeedback({ tone: 'success', message: `Published "${response.release_note.title}".` });
+      }
+    } catch (caught) {
+      handleConflictError(caught, 'Could not publish release note.', {
+        sessionId: fromEditor ? sessionAtStart : undefined,
+        listSessionAtStart: fromEditor ? undefined : sessionAtStart,
       });
     } finally {
-      setBusyNoteId(null);
+      removeBusyNote(note.id);
     }
   };
 
-  const handleUnpublish = async (note: AdminReleaseNoteItem) => {
-    setBusyNoteId(note.id);
+  const handleUnpublish = async (note: AdminReleaseNoteItem, fromEditor = false) => {
+    if (busyNoteIds.has(note.id)) return;
+
+    const sessionAtStart = editorSessionRef.current;
+    addBusyNote(note.id);
     setFeedback(null);
     try {
-      const response = await adminReleaseNotesApi.unpublish(note.id);
-      upsertNote(response.release_note);
-      if (editingNoteId === note.id) setForm(formFromNote(response.release_note));
+      const response = await adminReleaseNotesApi.unpublish(note.id, note.lock_version);
+      if (fromEditor) {
+        syncServerNote(response.release_note, sessionAtStart);
+      } else {
+        syncServerNoteForListAction(response.release_note, sessionAtStart);
+      }
       notifyReleaseNotesChanged();
-      setFeedback({ tone: 'success', message: `Unpublished "${response.release_note.title}" and returned it to draft.` });
+      if (!fromEditor || editorSessionRef.current === sessionAtStart) {
+        setFeedback({ tone: 'success', message: `Unpublished "${response.release_note.title}" and returned it to draft.` });
+      }
     } catch (caught) {
-      setFeedback({
-        tone: 'error',
-        message: caught instanceof Error ? caught.message : 'Could not unpublish release note.',
+      handleConflictError(caught, 'Could not unpublish release note.', {
+        sessionId: fromEditor ? sessionAtStart : undefined,
+        listSessionAtStart: fromEditor ? undefined : sessionAtStart,
       });
     } finally {
-      setBusyNoteId(null);
+      removeBusyNote(note.id);
     }
   };
 
   const handleDeleteDraft = async (note: AdminReleaseNoteItem) => {
-    setBusyNoteId(note.id);
+    if (busyNoteIds.has(note.id)) return;
+
+    const sessionAtStart = editorSessionRef.current;
+    addBusyNote(note.id);
     setFeedback(null);
     try {
-      await adminReleaseNotesApi.destroy(note.id);
+      await adminReleaseNotesApi.destroy(note.id, note.lock_version);
       setNotes((prev) => prev.filter((item) => item.id !== note.id));
-      if (editingNoteId === note.id) closeEditor();
+      if (editingNoteIdRef.current === note.id && editorSessionRef.current === sessionAtStart) {
+        closeEditor();
+      }
       setFeedback({ tone: 'success', message: `Deleted draft "${note.title}".` });
     } catch (caught) {
-      setFeedback({
-        tone: 'error',
-        message: caught instanceof Error ? caught.message : 'Could not delete draft.',
+      handleConflictError(caught, 'Could not delete draft.', {
+        listSessionAtStart: sessionAtStart,
       });
     } finally {
-      setBusyNoteId(null);
+      removeBusyNote(note.id);
     }
   };
 
@@ -369,44 +583,74 @@ export function ReleaseNotesAdmin(): ReactElement {
       return;
     }
 
-    setUploadingScreenshot(true);
+    const requestSessionId = editorSessionRef.current;
+    const targetNote = editingNote;
+    const fileToUpload = screenshotFile;
+    const captionToUpload = screenshotCaption.trim();
+
+    setUploadingSessions((prev) => {
+      const next = new Set(prev);
+      next.add(requestSessionId);
+      return next;
+    });
     setFeedback(null);
     try {
       const response = await adminReleaseNotesApi.uploadScreenshot(
-        editingNote.id,
-        screenshotFile,
-        screenshotCaption.trim(),
+        targetNote.id,
+        fileToUpload,
+        captionToUpload,
+        targetNote.lock_version,
       );
-      upsertNote(response.release_note);
-      setScreenshotFile(null);
-      setScreenshotCaption('');
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      setFeedback({ tone: 'success', message: 'Private screenshot uploaded.' });
+      syncServerNote(response.release_note, requestSessionId);
+      if (editorSessionRef.current === requestSessionId) {
+        setScreenshotFile(null);
+        setScreenshotCaption('');
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        setFeedback({ tone: 'success', message: 'Private screenshot uploaded.' });
+      }
     } catch (caught) {
-      setFeedback({
-        tone: 'error',
-        message: caught instanceof Error ? caught.message : 'Could not upload screenshot.',
-      });
+      handleConflictError(caught, 'Could not upload screenshot.', { sessionId: requestSessionId });
     } finally {
-      setUploadingScreenshot(false);
+      setUploadingSessions((prev) => {
+        if (!prev.has(requestSessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(requestSessionId);
+        return next;
+      });
     }
   };
 
   const handleDeleteScreenshot = async (screenshotId: number) => {
     if (!editingNote) return;
-    setUploadingScreenshot(true);
+
+    const requestSessionId = editorSessionRef.current;
+    const targetNote = editingNote;
+
+    setUploadingSessions((prev) => {
+      const next = new Set(prev);
+      next.add(requestSessionId);
+      return next;
+    });
     setFeedback(null);
     try {
-      const response = await adminReleaseNotesApi.deleteScreenshot(editingNote.id, screenshotId);
-      upsertNote(response.release_note);
-      setFeedback({ tone: 'success', message: 'Screenshot removed.' });
+      const response = await adminReleaseNotesApi.deleteScreenshot(
+        targetNote.id,
+        screenshotId,
+        targetNote.lock_version,
+      );
+      syncServerNote(response.release_note, requestSessionId);
+      if (editorSessionRef.current === requestSessionId) {
+        setFeedback({ tone: 'success', message: 'Screenshot removed.' });
+      }
     } catch (caught) {
-      setFeedback({
-        tone: 'error',
-        message: caught instanceof Error ? caught.message : 'Could not remove screenshot.',
-      });
+      handleConflictError(caught, 'Could not remove screenshot.', { sessionId: requestSessionId });
     } finally {
-      setUploadingScreenshot(false);
+      setUploadingSessions((prev) => {
+        if (!prev.has(requestSessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(requestSessionId);
+        return next;
+      });
     }
   };
 
@@ -417,7 +661,7 @@ export function ReleaseNotesAdmin(): ReactElement {
       what_changed: form.what_changed.trim(),
       why: form.why.trim(),
       where_label: form.where_label.trim() || null,
-      where_path: form.where_path.trim() || null,
+      where_path: resolveReleaseNotePath(form.where_path.trim() || null, activeCompanyId),
       who_it_affects: resolveReleaseNoteWhoItAffects(form, gateOptions),
       audience: form.audience,
       category: form.category,
@@ -427,7 +671,7 @@ export function ReleaseNotesAdmin(): ReactElement {
       unread: false,
       screenshots: editingNote?.screenshots ?? [],
     }),
-    [editingNote, form, gateOptions],
+    [activeCompanyId, editingNote, form, gateOptions],
   );
 
   const isEditingPublishedClientAsOrgAdmin =
@@ -754,56 +998,84 @@ export function ReleaseNotesAdmin(): ReactElement {
                 </span>
               </label>
 
-              <div className="flex flex-wrap items-center gap-3 pt-2">
-                <Button
-                  type="submit"
-                  disabled={saving || isEditingPublishedClientAsOrgAdmin}
-                  className="min-h-11 px-5 text-[15px]"
-                >
-                  {saving ? 'Saving…' : editingNoteId === 'new' ? 'Create draft' : 'Save changes'}
-                </Button>
-
-                {editingNote && editingNote.audience === 'client_portal' && !editingNote.approved_at && canApprove && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={busyNoteId === editingNote.id}
-                    onClick={() => void handleApprove(editingNote)}
-                    className="min-h-11 gap-2 px-4 text-[15px]"
-                  >
-                    <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                    Approve for clients
-                  </Button>
+              <div className="space-y-3 pt-2">
+                {isEditorNoteDirtyOrSaving && (
+                  <p role="status" className="text-[15px] font-medium text-amber-900">
+                    {UNSAVED_CHANGES_MESSAGE}
+                  </p>
                 )}
-
-                {editingNote && editingNote.status !== 'published' && (
+                <div className="flex flex-wrap items-center gap-3">
                   <Button
-                    type="button"
-                    variant="outline"
-                    disabled={
-                      busyNoteId === editingNote.id ||
-                      (editingNote.audience === 'client_portal' && !editingNote.approved_at)
-                    }
-                    onClick={() => void handlePublish(editingNote)}
-                    className="min-h-11 gap-2 px-4 text-[15px]"
+                    type="submit"
+                    disabled={isSavingCurrentSession || isEditingPublishedClientAsOrgAdmin}
+                    className="min-h-11 px-5 text-[15px]"
                   >
-                    <Send className="h-4 w-4" aria-hidden="true" />
-                    Publish
+                    {isSavingCurrentSession ? 'Saving…' : editingNoteId === 'new' ? 'Create draft' : 'Save changes'}
                   </Button>
-                )}
 
-                {editingNote && editingNote.status === 'published' && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={busyNoteId === editingNote.id}
-                    onClick={() => void handleUnpublish(editingNote)}
-                    className="min-h-11 gap-2 px-4 text-[15px]"
-                  >
-                    <EyeOff className="h-4 w-4" aria-hidden="true" />
-                    Unpublish
-                  </Button>
-                )}
+                  {hasUnsavedChanges && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={isSavingCurrentSession}
+                      onClick={discardChanges}
+                      className="min-h-11 px-4 text-[15px]"
+                    >
+                      Discard changes
+                    </Button>
+                  )}
+
+                  {editingNote && editingNote.audience === 'client_portal' && !editingNote.approved_at && canApprove && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={busyNoteIds.has(editingNote.id) || isEditorNoteDirtyOrSaving}
+                      title={isEditorNoteDirtyOrSaving ? UNSAVED_CHANGES_MESSAGE : undefined}
+                      onClick={() => void handleApprove(editingNote, true)}
+                      className="min-h-11 gap-2 px-4 text-[15px]"
+                    >
+                      <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                      Approve for clients
+                    </Button>
+                  )}
+
+                  {editingNote && editingNote.status !== 'published' && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={
+                        busyNoteIds.has(editingNote.id) ||
+                        isEditorNoteDirtyOrSaving ||
+                        (editingNote.audience === 'client_portal' && !editingNote.approved_at)
+                      }
+                      title={
+                        isEditorNoteDirtyOrSaving
+                          ? UNSAVED_CHANGES_MESSAGE
+                          : editingNote.audience === 'client_portal' && !editingNote.approved_at
+                            ? 'Super admin approval is required before publishing a client portal note.'
+                            : undefined
+                      }
+                      onClick={() => void handlePublish(editingNote, true)}
+                      className="min-h-11 gap-2 px-4 text-[15px]"
+                    >
+                      <Send className="h-4 w-4" aria-hidden="true" />
+                      Publish
+                    </Button>
+                  )}
+
+                  {editingNote && editingNote.status === 'published' && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={busyNoteIds.has(editingNote.id)}
+                      onClick={() => void handleUnpublish(editingNote, true)}
+                      className="min-h-11 gap-2 px-4 text-[15px]"
+                    >
+                      <EyeOff className="h-4 w-4" aria-hidden="true" />
+                      Unpublish
+                    </Button>
+                  )}
+                </div>
               </div>
 
               {editingNote && (
@@ -832,7 +1104,7 @@ export function ReleaseNotesAdmin(): ReactElement {
                           <Button
                             type="button"
                             variant="outline"
-                            disabled={uploadingScreenshot || isEditingPublishedClientAsOrgAdmin}
+                            disabled={isUploadingCurrentSession || isEditingPublishedClientAsOrgAdmin}
                             onClick={() => void handleDeleteScreenshot(shot.id)}
                             className="min-h-10 gap-1.5 px-3 text-[15px]"
                           >
@@ -850,11 +1122,12 @@ export function ReleaseNotesAdmin(): ReactElement {
                         Screenshot image (PNG, JPEG, or WebP, up to 5 MB)
                       </label>
                       <input
+                        key={`screenshot-file-${editorSessionId}`}
                         ref={fileInputRef}
                         id="rn-screenshot-file"
                         type="file"
                         accept="image/png,image/jpeg,image/webp"
-                        disabled={uploadingScreenshot || isEditingPublishedClientAsOrgAdmin}
+                        disabled={isUploadingCurrentSession || isEditingPublishedClientAsOrgAdmin}
                         onChange={(e) => setScreenshotFile(e.target.files?.[0] ?? null)}
                         className="mt-1.5 block w-full text-[15px] text-neutral-700 file:mr-3 file:rounded-lg file:border-0 file:bg-neutral-100 file:px-3 file:py-2 file:text-[15px] file:font-semibold file:text-neutral-900"
                       />
@@ -868,7 +1141,7 @@ export function ReleaseNotesAdmin(): ReactElement {
                         id="rn-screenshot-caption"
                         type="text"
                         maxLength={300}
-                        disabled={uploadingScreenshot || isEditingPublishedClientAsOrgAdmin}
+                        disabled={isUploadingCurrentSession || isEditingPublishedClientAsOrgAdmin}
                         value={screenshotCaption}
                         onChange={(e) => setScreenshotCaption(e.target.value)}
                         placeholder="Describe what the screenshot shows for screen readers"
@@ -880,7 +1153,7 @@ export function ReleaseNotesAdmin(): ReactElement {
                       type="button"
                       variant="outline"
                       disabled={
-                        uploadingScreenshot ||
+                        isUploadingCurrentSession ||
                         !screenshotFile ||
                         !screenshotCaption.trim() ||
                         isEditingPublishedClientAsOrgAdmin
@@ -889,7 +1162,7 @@ export function ReleaseNotesAdmin(): ReactElement {
                       className="min-h-11 gap-2 px-4 text-[15px]"
                     >
                       <ImagePlus className="h-4 w-4" aria-hidden="true" />
-                      {uploadingScreenshot ? 'Uploading…' : 'Upload screenshot'}
+                      {isUploadingCurrentSession ? 'Uploading…' : 'Upload screenshot'}
                     </Button>
                   </div>
                 </div>
@@ -916,13 +1189,12 @@ export function ReleaseNotesAdmin(): ReactElement {
 
         <section aria-label="Release notes list" className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter by status">
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by status">
               {(['all', 'draft', 'approved', 'published'] as StatusFilter[]).map((status) => (
                 <button
                   key={status}
                   type="button"
-                  role="tab"
-                  aria-selected={statusFilter === status}
+                  aria-pressed={statusFilter === status}
                   onClick={() => setStatusFilter(status)}
                   className={`min-h-11 rounded-xl border px-4 py-2 text-[15px] font-semibold transition ${
                     statusFilter === status
@@ -956,7 +1228,7 @@ export function ReleaseNotesAdmin(): ReactElement {
             <div className="rounded-2xl border border-neutral-200 bg-white p-8 text-center">
               <p className="text-base text-neutral-700">Loading release notes…</p>
             </div>
-          ) : filteredNotes.length === 0 ? (
+          ) : loadError && !hasLoadedSuccessfully ? null : filteredNotes.length === 0 ? (
             <div className="rounded-2xl border border-neutral-200 bg-white p-8 text-center">
               <p className="text-base text-neutral-700">No release notes match the current filter.</p>
             </div>
@@ -964,8 +1236,9 @@ export function ReleaseNotesAdmin(): ReactElement {
             <div className="space-y-4">
               {filteredNotes.map((note) => {
                 const statusBadge = STATUS_BADGE_STYLES[note.status];
-                const isBusy = busyNoteId === note.id;
+                const isBusy = busyNoteIds.has(note.id);
                 const needsClientApproval = note.audience === 'client_portal' && !note.approved_at;
+                const blockedByUnsavedEdits = isNoteBlockedByUnsavedEdits(note.id);
 
                 return (
                   <article
@@ -1008,6 +1281,12 @@ export function ReleaseNotesAdmin(): ReactElement {
                           {note.approved_by_name && ` · Approved by ${note.approved_by_name}`}
                           {note.external_key && ` · Key: ${note.external_key}`}
                         </p>
+
+                        {blockedByUnsavedEdits && (
+                          <p className="text-[15px] font-medium text-amber-900">
+                            {UNSAVED_CHANGES_MESSAGE}
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
@@ -1025,7 +1304,8 @@ export function ReleaseNotesAdmin(): ReactElement {
                           <Button
                             type="button"
                             variant="outline"
-                            disabled={isBusy}
+                            disabled={isBusy || blockedByUnsavedEdits}
+                            title={blockedByUnsavedEdits ? UNSAVED_CHANGES_MESSAGE : undefined}
                             onClick={() => void handleApprove(note)}
                             className="min-h-11 gap-1.5 px-3.5 text-[15px]"
                           >
@@ -1037,8 +1317,14 @@ export function ReleaseNotesAdmin(): ReactElement {
                         {note.status !== 'published' && (
                           <Button
                             type="button"
-                            disabled={isBusy || needsClientApproval}
-                            title={needsClientApproval ? 'Super admin approval is required before publishing a client portal note.' : undefined}
+                            disabled={isBusy || needsClientApproval || blockedByUnsavedEdits}
+                            title={
+                              blockedByUnsavedEdits
+                                ? UNSAVED_CHANGES_MESSAGE
+                                : needsClientApproval
+                                  ? 'Super admin approval is required before publishing a client portal note.'
+                                  : undefined
+                            }
                             onClick={() => void handlePublish(note)}
                             className="min-h-11 gap-1.5 px-3.5 text-[15px]"
                           >

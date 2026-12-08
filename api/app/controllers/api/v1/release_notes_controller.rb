@@ -93,7 +93,7 @@ module Api
         screenshot_id = parse_positive_int(params[:screenshot_id], default: nil)
         return render json: { error: "Screenshot not found" }, status: :not_found unless note_id && screenshot_id
 
-        note = ReleaseNote.for_organization(policy.organization).find_by(id: note_id)
+        note = ReleaseNote.active.for_organization(policy.organization).find_by(id: note_id)
         return render json: { error: "Screenshot not found" }, status: :not_found unless policy.can_view_screenshot?(note)
 
         attachment = note.release_note_screenshots.find_by(id: screenshot_id)

@@ -969,7 +969,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     group: 'administration',
     scope: 'firm',
     href: () => '/settings/release-notes',
-    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin && ctx.hasCapability('manage_release_notes'),
+    visible: (ctx) => ctx.isAdmin && ctx.hasCapability('manage_release_notes'),
     icon: Sparkles,
     keywords: ["what's new", 'whats new', 'release notes', 'changelog', 'drafts', 'approve', 'publish', 'updates'],
   },

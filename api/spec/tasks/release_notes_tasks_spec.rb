@@ -66,4 +66,30 @@ RSpec.describe "release_notes rake tasks", type: :model do
     task.reenable
     expect { task.invoke }.to output(/organizations=.*created=0 skipped=4/).to_stdout
   end
+
+  it "rejects malformed ORG_ID values instead of partially parsing with to_i" do
+    draft_task = Rake::Task["release_notes:draft"]
+    backfill_task = Rake::Task["release_notes:backfill_earlier_changes"]
+    ENV["JSON"] = [
+      {
+        external_key: "pr-malformed-org",
+        title: "Should never be created",
+        what: "Invalid ORG_ID guard.",
+        why: "Prevents writing to unintended org.",
+        audience: "firm_staff"
+      }
+    ].to_json
+
+    [ "#{organization.id},999", "#{organization.id}oops", "0", "-1", "abc" ].each do |bad_org_id|
+      ENV["ORG_ID"] = bad_org_id
+
+      draft_task.reenable
+      expect { draft_task.invoke }.to raise_error(SystemExit)
+      expect(ReleaseNote.where(organization: organization, external_key: "pr-malformed-org")).to be_empty
+
+      backfill_task.reenable
+      expect { backfill_task.invoke }.to raise_error(SystemExit)
+      expect(ReleaseNote.for_organization(organization).summaries).to be_empty
+    end
+  end
 end

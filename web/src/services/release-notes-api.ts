@@ -280,15 +280,22 @@ export const adminReleaseNotesApi = {
       { companyId: null },
     ),
 
-  update: (id: number, payload: AdminReleaseNoteWritePayload): Promise<{ release_note: AdminReleaseNoteItem }> =>
+  update: (
+    id: number,
+    payload: AdminReleaseNoteWritePayload,
+    lockVersion: number,
+  ): Promise<{ release_note: AdminReleaseNoteItem }> =>
     apiClient.patch<{ release_note: AdminReleaseNoteItem }>(
       `/admin/release_notes/${id}`,
-      { release_note: payload },
+      { release_note: payload, lock_version: lockVersion },
       { companyId: null },
     ),
 
-  destroy: (id: number): Promise<void> =>
-    apiClient.delete<void>(`/admin/release_notes/${id}`, { companyId: null }),
+  destroy: (id: number, lockVersion: number): Promise<void> =>
+    apiClient.delete<void>(`/admin/release_notes/${id}`, {
+      companyId: null,
+      data: { lock_version: lockVersion },
+    }),
 
   approve: (id: number, lockVersion: number): Promise<{ release_note: AdminReleaseNoteItem }> =>
     apiClient.post<{ release_note: AdminReleaseNoteItem }>(
@@ -297,17 +304,17 @@ export const adminReleaseNotesApi = {
       { companyId: null },
     ),
 
-  publish: (id: number): Promise<{ release_note: AdminReleaseNoteItem }> =>
+  publish: (id: number, lockVersion: number): Promise<{ release_note: AdminReleaseNoteItem }> =>
     apiClient.post<{ release_note: AdminReleaseNoteItem }>(
       `/admin/release_notes/${id}/publish`,
-      {},
+      { lock_version: lockVersion },
       { companyId: null },
     ),
 
-  unpublish: (id: number): Promise<{ release_note: AdminReleaseNoteItem }> =>
+  unpublish: (id: number, lockVersion: number): Promise<{ release_note: AdminReleaseNoteItem }> =>
     apiClient.post<{ release_note: AdminReleaseNoteItem }>(
       `/admin/release_notes/${id}/unpublish`,
-      {},
+      { lock_version: lockVersion },
       { companyId: null },
     ),
 
@@ -315,10 +322,12 @@ export const adminReleaseNotesApi = {
     id: number,
     file: File,
     caption: string,
+    lockVersion: number,
   ): Promise<{ release_note: AdminReleaseNoteItem; screenshot_id: number }> => {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('caption', caption);
+    formData.append('lock_version', String(lockVersion));
     return apiClient.postForm<{ release_note: AdminReleaseNoteItem; screenshot_id: number }>(
       `/admin/release_notes/${id}/screenshots`,
       formData,
@@ -326,9 +335,13 @@ export const adminReleaseNotesApi = {
     );
   },
 
-  deleteScreenshot: (id: number, screenshotId: number): Promise<{ release_note: AdminReleaseNoteItem }> =>
+  deleteScreenshot: (
+    id: number,
+    screenshotId: number,
+    lockVersion: number,
+  ): Promise<{ release_note: AdminReleaseNoteItem }> =>
     apiClient.delete<{ release_note: AdminReleaseNoteItem }>(
       `/admin/release_notes/${id}/screenshots/${screenshotId}`,
-      { companyId: null },
+      { companyId: null, data: { lock_version: lockVersion } },
     ),
 };

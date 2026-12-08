@@ -23,7 +23,7 @@ module Api
         # GET /api/v1/admin/release_notes
         def index
           skip_default_audit_log!
-          scope = ReleaseNote.for_organization(@target_organization)
+          scope = ReleaseNote.active.for_organization(@target_organization)
             .includes(:release_note_screenshots, :approved_by, :created_by, :updated_by, :published_by)
             .order(released_on: :desc, updated_at: :desc, id: :desc)
 
@@ -65,17 +65,23 @@ module Api
             )
           )
 
-          unless note.save
+          saved = false
+          ReleaseNote.transaction do
+            next unless note.save
+
+            record_audit!(note, "release_notes#create", metadata: {
+              audience: note.audience,
+              category: note.category,
+              status: note.status,
+              external_key: note.external_key
+            }.compact)
+            saved = true
+          end
+
+          unless saved
             return render json: { error: note.errors.full_messages.to_sentence, details: note.errors.messages },
               status: :unprocessable_content
           end
-
-          record_audit!(note, "release_notes#create", metadata: {
-            audience: note.audience,
-            category: note.category,
-            status: note.status,
-            external_key: note.external_key
-          }.compact)
 
           render json: { release_note: ReleaseNotes::Presenter.admin_json(note.reload) }, status: :created
         end
@@ -83,10 +89,21 @@ module Api
         # PATCH /api/v1/admin/release_notes/:id
         def update
           skip_default_audit_log!
+          expected_lock_version = parse_expected_lock_version
+          if expected_lock_version == :invalid
+            return render json: { error: "lock_version must be a non-negative integer" },
+              status: :unprocessable_content
+          end
+
           attrs = release_note_params.to_h
           error_response = nil
 
           @release_note.with_lock do
+            if expected_lock_version && @release_note.lock_version != expected_lock_version
+              error_response = stale_lock_response
+              next
+            end
+
             previous_status = @release_note.status
             previous_audience = @release_note.audience
 
@@ -160,10 +177,21 @@ module Api
         # DELETE /api/v1/admin/release_notes/:id
         def destroy
           skip_default_audit_log!
-          storage_keys = []
+          expected_lock_version = parse_expected_lock_version
+          if expected_lock_version == :invalid
+            return render json: { error: "lock_version must be a non-negative integer" },
+              status: :unprocessable_content
+          end
+
+          cleanups = []
           error_response = nil
 
           @release_note.with_lock do
+            if expected_lock_version && @release_note.lock_version != expected_lock_version
+              error_response = stale_lock_response
+              next
+            end
+
             unless @release_note.draft?
               error_response = {
                 json: { error: "Unpublish or return this release note to draft before deleting it" },
@@ -173,30 +201,26 @@ module Api
             end
 
             storage_keys = @release_note.release_note_screenshots.pluck(:storage_key)
-            note_id = @release_note.id
-            note_title = @release_note.title
-            org_id = @release_note.organization_id
-            audience = @release_note.audience
+            @release_note.release_note_screenshots.destroy_all
+            storage_keys.each do |key|
+              cleanups << ReleaseNoteScreenshotCleanup.create!(
+                organization_id: @release_note.organization_id,
+                storage_key: key
+              )
+            end
 
-            @release_note.destroy!
+            @release_note.archive!(by: current_user)
 
-            AuditLog.record!(
-              user: current_user,
-              organization_id: org_id,
-              company_id: nil,
-              action: "release_notes#destroy",
-              record_type: "ReleaseNote",
-              record_id: note_id,
-              subject_name: note_title,
-              event_category: "activity",
-              metadata: { audience: audience, deleted_screenshots: storage_keys.size }
-            )
+            record_audit!(@release_note, "release_notes#destroy", metadata: {
+              audience: @release_note.audience,
+              deleted_screenshots: storage_keys.size,
+              archived: true
+            })
           end
 
           return render(**error_response) if error_response
 
-          storage = ReleaseNotes::ScreenshotStorageService.new
-          storage_keys.each { |key| storage.delete_object(key) }
+          cleanups.each(&:process_now!) if cleanups.any?
 
           head :no_content
         end
@@ -254,9 +278,20 @@ module Api
         # POST /api/v1/admin/release_notes/:id/publish
         def publish
           skip_default_audit_log!
+          expected_lock_version = parse_expected_lock_version
+          if expected_lock_version == :invalid
+            return render json: { error: "lock_version must be a non-negative integer" },
+              status: :unprocessable_content
+          end
+
           error_response = nil
 
           @release_note.with_lock do
+            if expected_lock_version && @release_note.lock_version != expected_lock_version
+              error_response = stale_lock_response
+              next
+            end
+
             if @release_note.published?
               error_response = {
                 json: {
@@ -290,13 +325,28 @@ module Api
         # POST /api/v1/admin/release_notes/:id/unpublish
         def unpublish
           skip_default_audit_log!
+          expected_lock_version = parse_expected_lock_version
+          if expected_lock_version == :invalid
+            return render json: { error: "lock_version must be a non-negative integer" },
+              status: :unprocessable_content
+          end
+
           error_response = nil
 
           @release_note.with_lock do
+            if expected_lock_version && @release_note.lock_version != expected_lock_version
+              error_response = stale_lock_response
+              next
+            end
+
             unless @release_note.published?
               error_response = {
-                json: { error: "Release note is not published" },
-                status: :unprocessable_content
+                json: {
+                  error: "Release note is not published",
+                  code: "not_published",
+                  release_note: ReleaseNotes::Presenter.admin_json(@release_note)
+                },
+                status: :conflict
               }
               next
             end
@@ -353,12 +403,37 @@ module Api
         # POST /api/v1/admin/release_notes/:id/screenshots
         def create_screenshot
           skip_default_audit_log!
+          expected_lock_version = parse_expected_lock_version
+          if expected_lock_version == :invalid
+            return render json: { error: "lock_version must be a non-negative integer" },
+              status: :unprocessable_content
+          end
+
+          if @release_note.client_portal? && @release_note.published? && !can_approve_notes?
+            return render json: {
+              error: "Only super admins can modify screenshots on a published client-facing note. Unpublish it first."
+            }, status: :forbidden
+          end
+
           storage = ReleaseNotes::ScreenshotStorageService.new
+          staged = storage.upload_staged!(
+            organization_id: @release_note.organization_id,
+            note_id: @release_note.id,
+            file: params[:file],
+            caption: params[:caption]
+          )
+
           screenshot = nil
           error_response = nil
+          attached = false
 
           begin
             @release_note.with_lock do
+              if expected_lock_version && @release_note.lock_version != expected_lock_version
+                error_response = stale_lock_response
+                next
+              end
+
               if @release_note.client_portal? && @release_note.published? && !can_approve_notes?
                 error_response = {
                   json: {
@@ -369,14 +444,13 @@ module Api
                 next
               end
 
-              screenshot = storage.attach!(
+              screenshot = storage.record_attachment!(
                 note: @release_note,
-                file: params[:file],
-                caption: params[:caption],
+                staged: staged,
                 uploaded_by: current_user
               )
 
-              if @release_note.client_portal? && @release_note.approved? && !can_approve_notes?
+              if @release_note.client_portal? && @release_note.approved?
                 @release_note.revoke_approval!(by: current_user)
               else
                 @release_note.touch_for_media_change!(by: current_user)
@@ -388,9 +462,15 @@ module Api
                 byte_size: screenshot.byte_size
               })
             end
-          rescue StandardError
-            storage.delete_object(screenshot.storage_key) if screenshot&.storage_key.present?
-            raise
+
+            attached = error_response.nil?
+          ensure
+            unless attached
+              storage.reconcile_uncommitted!(
+                organization_id: @release_note.organization_id,
+                storage_key: staged[:storage_key]
+              )
+            end
           end
 
           return render(**error_response) if error_response
@@ -432,10 +512,21 @@ module Api
         # DELETE /api/v1/admin/release_notes/:id/screenshots/:screenshot_id
         def destroy_screenshot
           skip_default_audit_log!
-          storage_key = nil
+          expected_lock_version = parse_expected_lock_version
+          if expected_lock_version == :invalid
+            return render json: { error: "lock_version must be a non-negative integer" },
+              status: :unprocessable_content
+          end
+
+          cleanup = nil
           error_response = nil
 
           @release_note.with_lock do
+            if expected_lock_version && @release_note.lock_version != expected_lock_version
+              error_response = stale_lock_response
+              next
+            end
+
             if @release_note.client_portal? && @release_note.published? && !can_approve_notes?
               error_response = {
                 json: {
@@ -460,7 +551,12 @@ module Api
             deleted_id = attachment.id
             attachment.destroy!
 
-            if @release_note.client_portal? && @release_note.approved? && !can_approve_notes?
+            cleanup = ReleaseNoteScreenshotCleanup.create!(
+              organization_id: @release_note.organization_id,
+              storage_key: storage_key
+            )
+
+            if @release_note.client_portal? && @release_note.approved?
               @release_note.revoke_approval!(by: current_user)
             else
               @release_note.touch_for_media_change!(by: current_user)
@@ -473,7 +569,7 @@ module Api
 
           return render(**error_response) if error_response
 
-          ReleaseNotes::ScreenshotStorageService.new.delete_object(storage_key) if storage_key.present?
+          cleanup&.process_now!
 
           render json: { release_note: ReleaseNotes::Presenter.admin_json(@release_note.reload) }
         end
@@ -522,13 +618,24 @@ module Api
         def set_release_note
           note_id = parse_positive_id(params[:id])
           @release_note = if note_id
-            ReleaseNote.for_organization(@target_organization)
+            ReleaseNote.active.for_organization(@target_organization)
               .includes(:release_note_screenshots, :approved_by, :created_by, :updated_by, :published_by)
               .find_by(id: note_id)
           end
           return if @release_note
 
           render json: { error: "Release note not found" }, status: :not_found
+        end
+
+        def stale_lock_response
+          {
+            json: {
+              error: STALE_NOTE_MESSAGE,
+              code: "stale_release_note",
+              release_note: ReleaseNotes::Presenter.admin_json(@release_note)
+            },
+            status: :conflict
+          }
         end
 
         def can_approve_notes?

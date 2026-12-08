@@ -184,7 +184,7 @@ export function ReleaseNoteCard({
         </div>
       )}
 
-      {note.where_label && (destinationPath || (previewOnly && note.where_path)) && (
+      {note.where_label && destinationPath && (
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-5">
           <p className="text-[15px] text-neutral-700">
             <span className="font-semibold text-neutral-900">Where:</span> {note.where_label}

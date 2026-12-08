@@ -9,17 +9,27 @@ class AddAuthoringAndScreenshotsToReleaseNotes < ActiveRecord::Migration[8.1]
 
     add_column :release_notes, :external_key, :string, limit: 120
     add_column :release_notes, :lock_version, :integer, null: false, default: 0
+    add_column :release_notes, :archived_at, :datetime
     add_check_constraint :release_notes,
       "external_key IS NULL OR (char_length(btrim(external_key)) BETWEEN 1 AND 120 AND external_key ~ '^[A-Za-z0-9._:/-]+$')",
       name: "release_notes_external_key_check"
+    add_check_constraint :release_notes,
+      "archived_at IS NULL OR (status = 'draft' AND published_at IS NULL AND approved_at IS NULL AND approved_by_id IS NULL)",
+      name: "release_notes_archived_draft_check"
     add_index :release_notes, %i[organization_id external_key],
       unique: true,
       where: "external_key IS NOT NULL",
       name: "idx_release_notes_org_external_key"
+    add_index :release_notes, %i[organization_id id],
+      unique: true,
+      name: "idx_release_notes_org_id_id"
+    add_index :release_notes, %i[organization_id archived_at],
+      where: "archived_at IS NULL",
+      name: "idx_release_notes_org_active"
 
     create_table :release_note_screenshots do |t|
       t.references :organization, null: false, index: false, foreign_key: { on_delete: :restrict }
-      t.references :release_note, null: false, index: false, foreign_key: { on_delete: :cascade }
+      t.references :release_note, null: false, index: false
       t.references :uploaded_by, foreign_key: { to_table: :users, on_delete: :nullify }, index: false
       t.string :caption, limit: 300, null: false
       t.integer :position, null: false, default: 0
@@ -48,6 +58,12 @@ class AddAuthoringAndScreenshotsToReleaseNotes < ActiveRecord::Migration[8.1]
         name: "release_note_screenshots_filename_check"
     end
 
+    add_foreign_key :release_note_screenshots, :release_notes,
+      column: %i[organization_id release_note_id],
+      primary_key: %i[organization_id id],
+      on_delete: :cascade,
+      name: "fk_release_note_screenshots_org_note"
+
     add_index :release_note_screenshots, %i[release_note_id position id],
       name: "idx_release_note_screenshots_note_order"
     add_index :release_note_screenshots, %i[organization_id release_note_id],
@@ -56,15 +72,43 @@ class AddAuthoringAndScreenshotsToReleaseNotes < ActiveRecord::Migration[8.1]
       unique: true,
       name: "idx_release_note_screenshots_storage_key"
 
+    create_table :release_note_screenshot_cleanups do |t|
+      t.references :organization, null: false, index: false, foreign_key: { on_delete: :restrict }
+      t.string :storage_key, limit: 500, null: false
+      t.integer :attempts, null: false, default: 0
+      t.string :last_error_class, limit: 255
+      t.datetime :completed_at
+      t.timestamps null: false
+
+      t.check_constraint "char_length(btrim(storage_key)) >= 1",
+        name: "release_note_screenshot_cleanups_storage_key_check"
+      t.check_constraint "attempts >= 0",
+        name: "release_note_screenshot_cleanups_attempts_check"
+    end
+
+    add_index :release_note_screenshot_cleanups, :storage_key,
+      unique: true,
+      name: "idx_rn_screenshot_cleanups_storage_key"
+    add_index :release_note_screenshot_cleanups, :completed_at,
+      name: "idx_rn_screenshot_cleanups_completed_at"
+    add_index :release_note_screenshot_cleanups, %i[organization_id completed_at],
+      name: "idx_rn_screenshot_cleanups_org_completed"
+
     install_rls_policy("release_note_screenshots")
+    install_rls_policy("release_note_screenshot_cleanups")
   end
 
   def down
     execute "SET LOCAL lock_timeout = '5s'"
 
+    drop_table :release_note_screenshot_cleanups
     drop_table :release_note_screenshots
+    remove_index :release_notes, name: "idx_release_notes_org_active"
+    remove_index :release_notes, name: "idx_release_notes_org_id_id"
     remove_index :release_notes, name: "idx_release_notes_org_external_key"
+    remove_check_constraint :release_notes, name: "release_notes_archived_draft_check"
     remove_check_constraint :release_notes, name: "release_notes_external_key_check"
+    remove_column :release_notes, :archived_at
     remove_column :release_notes, :lock_version
     remove_column :release_notes, :external_key
   end

@@ -52,10 +52,12 @@ class ReleaseNote < ApplicationRecord
 
   validate :where_fields_valid
   validate :approval_requirements_valid
+  validate :archived_must_be_draft
   validate :summary_cannot_be_major
   validate :screenshots_must_be_array_of_objects
 
-  scope :published, ->(as_of = Time.current) { where(status: "published").where("published_at IS NOT NULL AND published_at <= ?", as_of) }
+  scope :active, -> { where(archived_at: nil) }
+  scope :published, ->(as_of = Time.current) { active.where(status: "published").where("published_at IS NOT NULL AND published_at <= ?", as_of) }
   scope :for_organization, ->(organization_or_id) do
     where(organization_id: organization_or_id.is_a?(Organization) ? organization_or_id.id : organization_or_id)
   end
@@ -74,6 +76,10 @@ class ReleaseNote < ApplicationRecord
 
   def published?
     status == "published"
+  end
+
+  def archived?
+    archived_at.present?
   end
 
   def summary?
@@ -135,10 +141,17 @@ class ReleaseNote < ApplicationRecord
     )
   end
 
+  def archive!(by: nil, at: Time.current)
+    update!(
+      archived_at: at,
+      updated_by: by || updated_by
+    )
+  end
+
   # Always advances updated_at and lock_version when attached media changes so
   # any reviewer holding an older version gets a conflict before approving.
   def touch_for_media_change!(by: nil)
-    next_updated_at = updated_at ? [ updated_at + 0.000001, Time.current ].max : Time.current
+    next_updated_at = updated_at ? [ updated_at + Rational(1, 1_000_000), Time.current ].max : Time.current
     update!(
       updated_by: by || updated_by,
       updated_at: next_updated_at
@@ -212,6 +225,14 @@ class ReleaseNote < ApplicationRecord
     return unless summary? && major?
 
     errors.add(:major, "cannot be set on Earlier changes summary notes")
+  end
+
+  def archived_must_be_draft
+    return unless archived?
+
+    unless draft? && published_at.nil? && approved_at.nil? && approved_by_id.nil?
+      errors.add(:archived_at, "can only be set on unapproved draft release notes")
+    end
   end
 
   def screenshots_must_be_array_of_objects

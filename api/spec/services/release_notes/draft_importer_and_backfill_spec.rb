@@ -19,11 +19,10 @@ RSpec.describe "ReleaseNotes services (DraftImporter, EarlierChangesBackfill, Sc
     Base64.decode64("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=").b
   end
 
-  # Minimal valid 1x1 JPEG
+  # Minimal valid 1x1 JPEG (complete, decodable by libvips)
   let(:jpeg_bytes) do
     Base64.decode64(
-      "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////" \
-      "wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA="
+      "/9j/4QC8RXhpZgAASUkqAAgAAAAGABIBAwABAAAAAQAAABoBBQABAAAAVgAAABsBBQABAAAAXgAAACgBAwABAAAAAgAAABMCAwABAAAAAQAAAGmHBAABAAAAZgAAAAAAAAA4YwAA6AMAADhjAADoAwAABgAAkAcABAAAADAyMTABkQcABAAAAAECAwAAoAcABAAAADAxMDABoAMAAQAAAP//AAACoAQAAQAAAAEAAAADoAQAAQAAAAEAAAAAAAAA/9sAQwAIBgYHBgUIBwcHCQkICgwUDQwLCwwZEhMPFB0aHx4dGhwcICQuJyAiLCMcHCg3KSwwMTQ0NB8nOT04MjwuMzQy/9sAQwEJCQkMCwwYDQ0YMiEcITIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy/8AAEQgAAQABAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/aAAwDAQACEQMRAD8A+f6KKKAP/9k="
     ).b
   end
 
@@ -228,6 +227,72 @@ RSpec.describe "ReleaseNotes services (DraftImporter, EarlierChangesBackfill, Sc
       end.to raise_error(described_class::ConflictError, /pr-race-missing/)
     end
 
+    it "recovers external_key uniqueness RecordInvalid raised by model validation after the savepoint" do
+      importer = described_class.new(organization: organization, user: super_admin, publish_staff: false)
+      existing = create(:release_note, organization: organization, external_key: "pr-val-race", title: "Validation race winner")
+
+      # Initial find_by misses, so model uniqueness validation fires on save! and raises RecordInvalid
+      find_calls = 0
+      allow(ReleaseNote).to receive(:find_by).and_wrap_original do |orig, **kwargs|
+        if kwargs[:external_key] == "pr-val-race"
+          find_calls += 1
+          find_calls == 1 ? nil : orig.call(**kwargs)
+        else
+          orig.call(**kwargs)
+        end
+      end
+
+      result = importer.import!([
+        {
+          external_key: "pr-val-race",
+          title: "Loser",
+          what: "Should recover from model uniqueness RecordInvalid.",
+          why: "Concurrent idempotency.",
+          audience: "firm_staff"
+        }
+      ])
+      expect(result.created).to be_empty
+      expect(result.skipped).to eq([ existing ])
+
+      # If the winning row disappeared before refetch, raises ConflictError
+      allow(ReleaseNote).to receive(:find_by).and_return(nil)
+      allow_any_instance_of(ReleaseNote).to receive(:save!).and_wrap_original do |orig, *args, **kwargs|
+        record = orig.receiver
+        if record.external_key == "pr-val-race-missing"
+          record.errors.add(:external_key, :taken, value: record.external_key)
+          raise ActiveRecord::RecordInvalid, record
+        end
+        orig.call(*args, **kwargs)
+      end
+
+      expect do
+        importer.import!([
+          {
+            external_key: "pr-val-race-missing",
+            title: "Missing winner",
+            what: "Should raise ConflictError.",
+            why: "Conflict path.",
+            audience: "firm_staff"
+          }
+        ])
+      end.to raise_error(described_class::ConflictError, /pr-val-race-missing/)
+
+      # Non-uniqueness validation errors still raise RecordInvalid (even alongside duplicate external_key)
+      allow(ReleaseNote).to receive(:find_by).and_call_original
+      allow_any_instance_of(ReleaseNote).to receive(:save!).and_call_original
+      expect do
+        importer.import!([
+          {
+            external_key: "pr-other-error",
+            title: "",
+            what: "Invalid title.",
+            why: "Must not be swallowed.",
+            audience: "firm_staff"
+          }
+        ])
+      end.to raise_error(ActiveRecord::RecordInvalid)
+    end
+
     it "ignores status and approved_by_id inputs and never publishes client_portal notes even with publish: true" do
       importer = described_class.new(organization: organization, user: super_admin, publish_staff: false)
       result = importer.import!([
@@ -319,6 +384,35 @@ RSpec.describe "ReleaseNotes services (DraftImporter, EarlierChangesBackfill, Sc
       expect do
         service.attach!(note: note, file: oversized, caption: "Too big", uploaded_by: super_admin)
       end.to raise_error(described_class::InvalidImage, /5 MB/)
+    end
+
+    it "rejects truncated PNG, JPEG, and WebP files during full image decoding" do
+      truncated_png = [ "89504e470d0a1a0a0000000d494844520000000100000001" ].pack("H*").b
+      truncated_jpeg = jpeg_bytes.byteslice(0, jpeg_bytes.bytesize - 12)
+      truncated_webp = webp_bytes.byteslice(0, webp_bytes.bytesize - 6)
+
+      [
+        [ truncated_png, "truncated.png", "image/png" ],
+        [ truncated_jpeg, "truncated.jpg", "image/jpeg" ],
+        [ truncated_webp, "truncated.webp", "image/webp" ]
+      ].each do |bytes, filename, content_type|
+        upload = uploaded_io(bytes, filename: filename, content_type: content_type)
+        expect do
+          service.attach!(note: note, file: upload, caption: "Truncated #{filename}", uploaded_by: super_admin)
+        end.to raise_error(described_class::InvalidImage, /could not be read/)
+      end
+    end
+
+    it "refuses screenshot uploads when R2_PUBLIC_URL is configured" do
+      saved = ENV["R2_PUBLIC_URL"]
+      ENV["R2_PUBLIC_URL"] = "https://public.example.test"
+
+      upload = uploaded_io(png_bytes, filename: "private-only.png", content_type: "image/png")
+      expect do
+        service.attach!(note: note, file: upload, caption: "Should refuse public bucket", uploaded_by: super_admin)
+      end.to raise_error(R2StorageService::ConfigurationError, /R2_PUBLIC_URL/)
+    ensure
+      ENV["R2_PUBLIC_URL"] = saved
     end
   end
 end

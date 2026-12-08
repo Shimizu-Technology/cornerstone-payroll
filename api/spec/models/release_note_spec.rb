@@ -338,5 +338,78 @@ RSpec.describe ReleaseNote, type: :model do
       expect(ReleaseNoteScreenshot.new(valid.attributes.merge("byte_size" => ReleaseNoteScreenshot::MAX_BYTES + 1))).not_to be_valid
       expect(ReleaseNoteScreenshot.new(valid.attributes.merge("organization_id" => other_org.id))).not_to be_valid
     end
+
+    it "advances updated_at and lock_version in touch_for_media_change! even at the same clock instant and uploader" do
+      note = create(:release_note, organization: organization, updated_by: admin)
+      frozen_time = note.updated_at
+      initial_version = note.lock_version
+
+      allow(Time).to receive(:current).and_return(frozen_time)
+      note.touch_for_media_change!(by: admin)
+
+      note.reload
+      expect(note.lock_version).to eq(initial_version + 1)
+      expect(note.updated_at).to be > frozen_time
+    end
+
+    it "archives drafts, excludes them from active/published scopes, and rejects archiving published notes" do
+      draft = create(:release_note, organization: organization, status: "draft")
+      draft.archive!(by: admin)
+      expect(draft.reload).to be_archived
+      expect(described_class.active).not_to include(draft)
+      expect(described_class.published).not_to include(draft)
+
+      published = create(:release_note, :published, organization: organization)
+      published.archived_at = Time.current
+      expect(published).not_to be_valid
+      expect(published.errors[:archived_at]).to be_present
+    end
+  end
+
+  describe ReleaseNoteScreenshotCleanup do
+    it "deletes unreferenced keys, skips committed keys, and retries after R2 failure" do
+      storage = R2StorageService.new
+      note = create(:release_note, organization: organization)
+      orphan_key = "release-notes/organization-#{organization.id}/note-#{note.id}/orphan-#{SecureRandom.uuid}.png"
+      committed_key = "release-notes/organization-#{organization.id}/note-#{note.id}/committed-#{SecureRandom.uuid}.png"
+
+      storage.upload_immutable_private(orphan_key, StringIO.new("orphan"), content_type: "image/png")
+      storage.upload_immutable_private(committed_key, StringIO.new("committed"), content_type: "image/png")
+      ReleaseNoteScreenshot.create!(
+        organization: organization,
+        release_note: note,
+        caption: "Committed screenshot",
+        storage_key: committed_key,
+        content_type: "image/png",
+        byte_size: 9,
+        sha256: Digest::SHA256.hexdigest("committed"),
+        original_filename: "committed.png"
+      )
+
+      # First attempt fails; cleanup stays pending for retry
+      cleanup = described_class.create!(organization: organization, storage_key: orphan_key)
+      allow_any_instance_of(R2StorageService).to receive(:delete).with(orphan_key).and_raise(R2StorageService::UploadError, "R2 timeout")
+      expect(cleanup.process_now!).to be(false)
+      expect(cleanup.reload.completed_at).to be_nil
+      expect(cleanup.attempts).to eq(1)
+      expect(cleanup.last_error_class).to eq("R2StorageService::UploadError")
+      expect(storage.exists?(orphan_key)).to be(true)
+
+      # Retry via background job succeeds
+      allow_any_instance_of(R2StorageService).to receive(:delete).and_call_original
+      ReleaseNoteScreenshotCleanupJob.perform_now(cleanup.id)
+      expect(cleanup.reload.completed_at).to be_present
+      expect(cleanup.last_error_class).to be_nil
+      expect(storage.exists?(orphan_key)).to be(false)
+
+      # Committed screenshot key is never deleted even if a cleanup row exists
+      protected_cleanup = described_class.create!(organization: organization, storage_key: committed_key)
+      ReleaseNoteScreenshotCleanupJob.perform_now(protected_cleanup.id)
+      expect(protected_cleanup.reload.completed_at).to be_present
+      expect(storage.exists?(committed_key)).to be(true)
+    ensure
+      storage&.delete(committed_key) if defined?(committed_key) && committed_key
+      storage&.delete(orphan_key) if defined?(orphan_key) && orphan_key
+    end
   end
 end
