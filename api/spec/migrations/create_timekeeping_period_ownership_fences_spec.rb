@@ -2,6 +2,7 @@
 
 require "rails_helper"
 require Rails.root.join("db/migrate/20261208100010_create_timekeeping_period_ownership_fences")
+require Rails.root.join("db/migrate/20261208140000_create_timekeeping_handoff_rehearsals")
 
 # p3.16 (#889): the fence tables reverse cleanly while empty, refuse to roll
 # back once evidence exists (even with RLS forced and no company scope), and
@@ -25,11 +26,14 @@ RSpec.describe CreateTimekeepingPeriodOwnershipFences do
           connection.execute("ALTER TABLE non_employee_checks FORCE ROW LEVEL SECURITY")
         end
 
+        rehearsals = CreateTimekeepingHandoffRehearsals.new
+        rehearsals.suppress_messages { rehearsals.down }
         migrate(:down)
         tables.each { |table| expect(connection.table_exists?(table)).to be(false) }
         functions.each { |name| expect(connection.select_value("SELECT to_regprocedure('#{name}()')::text")).to be_nil }
 
         migrate(:up)
+        rehearsals.suppress_messages { rehearsals.up }
         tables.each { |table| expect(connection.table_exists?(table)).to be(true) }
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         status = RlsDatabase.table_status(connection).index_by { |row| row.fetch("table") }

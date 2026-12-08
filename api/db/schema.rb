@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_140000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1020,7 +1020,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.index ["turned_off_by_id"], name: "index_company_module_switches_on_turned_off_by_id"
     t.index ["turned_on_by_id"], name: "index_company_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "company_module_switches_checks_array"
-    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying, 'hr.w9_digital'::character varying, 'hr.w4_assisted_signing'::character varying, 'payroll.filing_corrections_and_notices'::character varying, 'timekeeping.phone_clock'::character varying, 'payroll.firm_ops'::character varying, 'timekeeping.cutoff_controls'::character varying]::text[])", name: "company_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying::text, 'hr.checklists.client_view'::character varying::text, 'hr.i9_dates'::character varying::text, 'hr.new_hire_report'::character varying::text, 'hr.policies'::character varying::text, 'hr.credentials'::character varying::text, 'hr.final_pay_proof'::character varying::text, 'hr.w4_summary'::character varying::text, 'hr.w4_digital'::character varying::text, 'hr.pto_handoff'::character varying::text, 'payroll.remittance_estimates'::character varying::text, 'payroll.remittance_recording'::character varying::text, 'payroll.remittance_tax_dates'::character varying::text, 'payroll.remittance_client_view'::character varying::text, 'payroll.remittance_queue'::character varying::text, 'hr.signed_form_uploads'::character varying::text, 'hr.w9_digital'::character varying::text, 'hr.w4_assisted_signing'::character varying::text, 'payroll.filing_corrections_and_notices'::character varying::text, 'timekeeping.phone_clock'::character varying::text, 'payroll.firm_ops'::character varying::text, 'timekeeping.cutoff_controls'::character varying::text])", name: "company_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND turned_off_by_id IS NOT NULL AND off_reason IS NOT NULL AND btrim(off_reason) <> ''::text", name: "company_module_switches_close_fields"
   end
 
@@ -2939,14 +2939,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.index ["pay_period_id", "company_id"], name: "idx_ext_cutoff_carry_records_period", where: "(pay_period_id IS NOT NULL)"
     t.index ["snapshot_id", "company_id", "source_system"], name: "idx_ext_cutoff_carry_records_snapshot"
     t.index ["snapshot_record_id", "company_id"], name: "idx_ext_cutoff_carry_records_snapshot_record"
-    t.check_constraint "(disposition::text = 'carried'::text) = (native_type IS NOT NULL AND native_id IS NOT NULL) AND (native_type IS NULL OR (native_type::text = ANY (ARRAY['TimekeepingCutoffEvent'::character varying, 'TimekeepingCutoffAcknowledgement'::character varying]::text[])))", name: "ext_cutoff_carry_records_native_check"
+    t.check_constraint "(disposition::text = 'carried'::text) = (native_type IS NOT NULL AND native_id IS NOT NULL) AND (native_type IS NULL OR (native_type::text = ANY (ARRAY['TimekeepingCutoffEvent'::character varying::text, 'TimekeepingCutoffAcknowledgement'::character varying::text])))", name: "ext_cutoff_carry_records_native_check"
     t.check_constraint "attempts >= 1", name: "ext_cutoff_carry_records_attempts_check"
-    t.check_constraint "disposition::text = ANY (ARRAY['carried'::character varying, 'unresolved'::character varying, 'skipped'::character varying]::text[])", name: "ext_cutoff_carry_records_disposition_check"
+    t.check_constraint "disposition::text = ANY (ARRAY['carried'::character varying::text, 'unresolved'::character varying::text, 'skipped'::character varying::text])", name: "ext_cutoff_carry_records_disposition_check"
     t.check_constraint "length(btrim(reason_code::text)) >= 1 AND length(btrim(reason_code::text)) <= 80", name: "ext_cutoff_carry_records_reason_check"
     t.check_constraint "notice_digest IS NULL OR notice_digest::text ~ '^[0-9a-f]{64}$'::text", name: "ext_cutoff_carry_records_digest_check"
     t.check_constraint "notice_version IS NULL OR notice_version >= 0", name: "ext_cutoff_carry_records_notice_version_check"
     t.check_constraint "payload_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "ext_cutoff_carry_records_sha_check"
-    t.check_constraint "record_type::text = ANY (ARRAY['payroll_calendar_period_revision'::character varying, 'payroll_cutoff_acknowledgement'::character varying]::text[])", name: "ext_cutoff_carry_records_type_check"
+    t.check_constraint "record_type::text = ANY (ARRAY['payroll_calendar_period_revision'::character varying::text, 'payroll_cutoff_acknowledgement'::character varying::text])", name: "ext_cutoff_carry_records_type_check"
     t.check_constraint "source_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_cutoff_carry_records_source_id_check"
     t.check_constraint "source_system::text = 'aire'::text", name: "ext_cutoff_carry_records_source_check"
   end
@@ -3007,18 +3007,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.check_constraint "(disposition::text = 'proposed'::text) = (proposed_employee_id IS NOT NULL AND proposal_basis IS NOT NULL) OR disposition_source::text = 'operator'::text", name: "ext_workforce_mappings_proposed_check"
     t.check_constraint "(login_link_status::text = 'unverified'::text) = (login_link_verified_by_user_id IS NULL AND login_link_verified_at IS NULL)", name: "ext_workforce_mappings_login_verifier_check"
     t.check_constraint "disposition::text <> 'former_worker_archive_only'::text OR worker_status::text = 'former'::text", name: "ext_workforce_mappings_archive_only_check"
-    t.check_constraint "disposition::text = ANY (ARRAY['proposed'::character varying, 'matched'::character varying, 'ambiguous'::character varying, 'unmatched'::character varying, 'former_worker_archive_only'::character varying, 'deferred_for_resolution'::character varying]::text[])", name: "ext_workforce_mappings_disposition_check"
+    t.check_constraint "disposition::text = ANY (ARRAY['proposed'::character varying::text, 'matched'::character varying::text, 'ambiguous'::character varying::text, 'unmatched'::character varying::text, 'former_worker_archive_only'::character varying::text, 'deferred_for_resolution'::character varying::text])", name: "ext_workforce_mappings_disposition_check"
     t.check_constraint "disposition_source::text <> 'operator'::text OR disposition::text <> 'proposed'::text AND decided_by_user_id IS NOT NULL AND decided_at IS NOT NULL AND length(btrim(COALESCE(decision_reason, ''::text))) >= 3", name: "ext_workforce_mappings_operator_check"
-    t.check_constraint "disposition_source::text <> 'system'::text OR (disposition::text = ANY (ARRAY['proposed'::character varying, 'ambiguous'::character varying, 'unmatched'::character varying]::text[])) AND employee_id IS NULL AND decided_by_user_id IS NULL AND decided_at IS NULL AND decision_reason IS NULL", name: "ext_workforce_mappings_system_check"
-    t.check_constraint "disposition_source::text = ANY (ARRAY['system'::character varying, 'operator'::character varying]::text[])", name: "ext_workforce_mappings_disposition_source_check"
+    t.check_constraint "disposition_source::text <> 'system'::text OR (disposition::text = ANY (ARRAY['proposed'::character varying::text, 'ambiguous'::character varying::text, 'unmatched'::character varying::text])) AND employee_id IS NULL AND decided_by_user_id IS NULL AND decided_at IS NULL AND decision_reason IS NULL", name: "ext_workforce_mappings_system_check"
+    t.check_constraint "disposition_source::text = ANY (ARRAY['system'::character varying::text, 'operator'::character varying::text])", name: "ext_workforce_mappings_disposition_source_check"
     t.check_constraint "login_link_status::text <> 'mismatch_flagged'::text OR length(btrim(COALESCE(login_link_note, ''::text))) >= 3", name: "ext_workforce_mappings_login_mismatch_check"
     t.check_constraint "login_link_status::text <> 'not_applicable_former'::text OR worker_status::text = 'former'::text", name: "ext_workforce_mappings_login_former_check"
     t.check_constraint "login_link_status::text <> 'verified'::text OR disposition::text = 'matched'::text AND worker_status::text = 'current'::text", name: "ext_workforce_mappings_login_verified_check"
-    t.check_constraint "login_link_status::text = ANY (ARRAY['unverified'::character varying, 'verified'::character varying, 'not_applicable_former'::character varying, 'mismatch_flagged'::character varying]::text[])", name: "ext_workforce_mappings_login_status_check"
-    t.check_constraint "proposal_basis IS NULL OR (proposal_basis::text = ANY (ARRAY['existing_time_tracking_mapping'::character varying, 'email_and_name'::character varying]::text[]))", name: "ext_workforce_mappings_proposal_basis_check"
+    t.check_constraint "login_link_status::text = ANY (ARRAY['unverified'::character varying::text, 'verified'::character varying::text, 'not_applicable_former'::character varying::text, 'mismatch_flagged'::character varying::text])", name: "ext_workforce_mappings_login_status_check"
+    t.check_constraint "proposal_basis IS NULL OR (proposal_basis::text = ANY (ARRAY['existing_time_tracking_mapping'::character varying::text, 'email_and_name'::character varying::text]))", name: "ext_workforce_mappings_proposal_basis_check"
     t.check_constraint "source_system::text = 'aire'::text", name: "ext_workforce_mappings_source_check"
     t.check_constraint "source_worker_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_workforce_mappings_worker_id_check"
-    t.check_constraint "worker_status::text = ANY (ARRAY['current'::character varying, 'former'::character varying]::text[])", name: "ext_workforce_mappings_worker_status_check"
+    t.check_constraint "worker_status::text = ANY (ARRAY['current'::character varying::text, 'former'::character varying::text])", name: "ext_workforce_mappings_worker_status_check"
   end
 
   create_table "external_workforce_payroll_obligations", force: :cascade do |t|
@@ -3064,20 +3064,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.index ["company_id", "source_system", "source_record_id"], name: "idx_ext_wf_obligations_idempotency", unique: true
     t.index ["snapshot_record_id", "company_id"], name: "idx_ext_wf_obligations_snapshot_record"
     t.check_constraint "(checksum_status::text = 'mismatch'::text) = (disposition::text = 'checksum_mismatch'::text AND reconciliation_status::text = 'checksum_mismatch'::text)", name: "ext_wf_obligations_mismatch_consistency_check"
-    t.check_constraint "checksum_status::text = ANY (ARRAY['verified'::character varying, 'mismatch'::character varying]::text[])", name: "ext_wf_obligations_checksum_status_check"
-    t.check_constraint "destination_kind IS NULL OR (destination_kind::text = ANY (ARRAY['unassigned'::character varying, 'regular'::character varying, 'supplemental'::character varying, 'not_payable'::character varying]::text[]))", name: "ext_wf_obligations_destination_check"
+    t.check_constraint "checksum_status::text = ANY (ARRAY['verified'::character varying::text, 'mismatch'::character varying::text])", name: "ext_wf_obligations_checksum_status_check"
+    t.check_constraint "destination_kind IS NULL OR (destination_kind::text = ANY (ARRAY['unassigned'::character varying::text, 'regular'::character varying::text, 'supplemental'::character varying::text, 'not_payable'::character varying::text]))", name: "ext_wf_obligations_destination_check"
     t.check_constraint "disposition::text <> 'unresolved_employee'::text OR employee_id IS NULL", name: "ext_wf_obligations_unresolved_employee_check"
-    t.check_constraint "disposition::text = ANY (ARRAY['converted'::character varying, 'unresolved_employee'::character varying, 'excluded'::character varying, 'pending_review'::character varying, 'checksum_mismatch'::character varying]::text[])", name: "ext_wf_obligations_disposition_check"
+    t.check_constraint "disposition::text = ANY (ARRAY['converted'::character varying::text, 'unresolved_employee'::character varying::text, 'excluded'::character varying::text, 'pending_review'::character varying::text, 'checksum_mismatch'::character varying::text])", name: "ext_wf_obligations_disposition_check"
     t.check_constraint "hours IS NULL OR hours >= 0::numeric", name: "ext_wf_obligations_hours_check"
     t.check_constraint "jsonb_typeof(evidence_summary) = 'object'::text", name: "ext_wf_obligations_summary_json_check"
-    t.check_constraint "obligation_kind::text = ANY (ARRAY['open_settlement_case'::character varying, 'pending_payment_attestation'::character varying, 'unissued_manual_allocation'::character varying, 'excluded_hours_obligation'::character varying, 'open_statement_request'::character varying]::text[])", name: "ext_wf_obligations_kind_check"
-    t.check_constraint "obligation_status::text = ANY (ARRAY['open'::character varying, 'routed_to_next_period'::character varying, 'pending_evidence'::character varying, 'committed_unissued'::character varying, 'pending_review'::character varying, 'settled'::character varying, 'not_payable'::character varying, 'superseded'::character varying]::text[])", name: "ext_wf_obligations_status_check"
+    t.check_constraint "obligation_kind::text = ANY (ARRAY['open_settlement_case'::character varying::text, 'pending_payment_attestation'::character varying::text, 'unissued_manual_allocation'::character varying::text, 'excluded_hours_obligation'::character varying::text, 'open_statement_request'::character varying::text])", name: "ext_wf_obligations_kind_check"
+    t.check_constraint "obligation_status::text = ANY (ARRAY['open'::character varying::text, 'routed_to_next_period'::character varying::text, 'pending_evidence'::character varying::text, 'committed_unissued'::character varying::text, 'pending_review'::character varying::text, 'settled'::character varying::text, 'not_payable'::character varying::text, 'superseded'::character varying::text])", name: "ext_wf_obligations_status_check"
     t.check_constraint "original_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_obligations_orig_sha_check"
     t.check_constraint "payment_authority = false", name: "ext_wf_obligations_no_pay_authority_check"
     t.check_constraint "raw_source_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_wf_obligations_raw_id_check"
     t.check_constraint "read_only_evidence = true", name: "ext_wf_obligations_read_only_check"
     t.check_constraint "recomputed_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_obligations_recomp_sha_check"
-    t.check_constraint "reconciliation_status::text = ANY (ARRAY['reconciled'::character varying, 'pending_review'::character varying, 'checksum_mismatch'::character varying]::text[])", name: "ext_wf_obligations_reconciliation_check"
+    t.check_constraint "reconciliation_status::text = ANY (ARRAY['reconciled'::character varying::text, 'pending_review'::character varying::text, 'checksum_mismatch'::character varying::text])", name: "ext_wf_obligations_reconciliation_check"
     t.check_constraint "source_embedded_checksum IS NULL OR source_embedded_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_obligations_embedded_sha_check"
     t.check_constraint "source_record_id::text ~ '^[a-z][a-z0-9_]{1,63}:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_wf_obligations_source_id_check"
     t.check_constraint "source_record_type::text ~ '^[a-z][a-z0-9_]{1,63}$'::text", name: "ext_wf_obligations_type_check"
@@ -3136,7 +3136,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.index ["id", "company_id", "source_system"], name: "idx_ext_workforce_snapshots_identity", unique: true
     t.index ["started_by_user_id"], name: "idx_ext_workforce_snapshots_started_by"
     t.index ["verified_by_user_id"], name: "idx_ext_workforce_snapshots_verified_by", where: "(verified_by_user_id IS NOT NULL)"
-    t.check_constraint "(status::text <> ALL (ARRAY['completed'::character varying, 'verified'::character varying]::text[])) OR completed_at IS NOT NULL", name: "ext_workforce_snapshots_completed_check"
+    t.check_constraint "(status::text <> ALL (ARRAY['completed'::character varying::text, 'verified'::character varying::text])) OR completed_at IS NOT NULL", name: "ext_workforce_snapshots_completed_check"
     t.check_constraint "attempt_count >= 1", name: "ext_workforce_snapshots_attempt_check"
     t.check_constraint "bundle_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "ext_workforce_snapshots_bundle_sha_check"
     t.check_constraint "contract_version = 1", name: "ext_workforce_snapshots_contract_check"
@@ -3148,7 +3148,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.check_constraint "source_system::text = 'aire'::text", name: "ext_workforce_snapshots_source_check"
     t.check_constraint "status::text <> 'failed'::text OR failed_at IS NOT NULL AND failure_code IS NOT NULL", name: "ext_workforce_snapshots_failed_check"
     t.check_constraint "status::text <> 'verified'::text OR verified_at IS NOT NULL AND verified_by_user_id IS NOT NULL", name: "ext_workforce_snapshots_verified_check"
-    t.check_constraint "status::text = ANY (ARRAY['in_progress'::character varying, 'completed'::character varying, 'failed'::character varying, 'verified'::character varying]::text[])", name: "ext_workforce_snapshots_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['in_progress'::character varying::text, 'completed'::character varying::text, 'failed'::character varying::text, 'verified'::character varying::text])", name: "ext_workforce_snapshots_status_check"
   end
 
   create_table "external_workforce_statement_imports", force: :cascade do |t|
@@ -3177,7 +3177,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.check_constraint "jsonb_typeof(record_counts) = 'object'::text", name: "ext_wf_stmt_imports_record_counts_json_check"
     t.check_constraint "payment_authority = false", name: "ext_wf_stmt_imports_no_pay_authority_check"
     t.check_constraint "source_system::text = 'aire'::text", name: "ext_wf_stmt_imports_source_check"
-    t.check_constraint "status::text = ANY (ARRAY['completed'::character varying, 'completed_with_mismatches'::character varying, 'failed'::character varying]::text[])", name: "ext_wf_stmt_imports_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['completed'::character varying::text, 'completed_with_mismatches'::character varying::text, 'failed'::character varying::text])", name: "ext_wf_stmt_imports_status_check"
   end
 
   create_table "external_workforce_statement_records", force: :cascade do |t|
@@ -3219,17 +3219,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.index ["company_id", "source_system", "record_kind", "source_record_id"], name: "idx_ext_wf_stmt_records_idempotency", unique: true
     t.index ["snapshot_record_id", "company_id"], name: "idx_ext_wf_stmt_records_snapshot_record"
     t.check_constraint "(checksum_status::text = 'mismatch'::text) = (disposition::text = 'checksum_mismatch'::text AND reconciliation_status::text = 'checksum_mismatch'::text)", name: "ext_wf_stmt_records_mismatch_consistency_check"
-    t.check_constraint "checksum_status::text = ANY (ARRAY['verified'::character varying, 'mismatch'::character varying]::text[])", name: "ext_wf_stmt_records_checksum_status_check"
+    t.check_constraint "checksum_status::text = ANY (ARRAY['verified'::character varying::text, 'mismatch'::character varying::text])", name: "ext_wf_stmt_records_checksum_status_check"
     t.check_constraint "disposition::text <> 'unresolved_employee'::text OR employee_id IS NULL", name: "ext_wf_stmt_records_unresolved_employee_check"
-    t.check_constraint "disposition::text = ANY (ARRAY['converted'::character varying, 'unresolved_employee'::character varying, 'excluded'::character varying, 'pending_review'::character varying, 'checksum_mismatch'::character varying]::text[])", name: "ext_wf_stmt_records_disposition_check"
+    t.check_constraint "disposition::text = ANY (ARRAY['converted'::character varying::text, 'unresolved_employee'::character varying::text, 'excluded'::character varying::text, 'pending_review'::character varying::text, 'checksum_mismatch'::character varying::text])", name: "ext_wf_stmt_records_disposition_check"
     t.check_constraint "jsonb_typeof(summary_evidence) = 'object'::text", name: "ext_wf_stmt_records_summary_json_check"
     t.check_constraint "original_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_stmt_records_orig_sha_check"
     t.check_constraint "payment_authority = false", name: "ext_wf_stmt_records_no_pay_authority_check"
     t.check_constraint "raw_source_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_wf_stmt_records_raw_id_check"
     t.check_constraint "read_only_evidence = true", name: "ext_wf_stmt_records_read_only_check"
     t.check_constraint "recomputed_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_stmt_records_recomp_sha_check"
-    t.check_constraint "reconciliation_status::text = ANY (ARRAY['reconciled'::character varying, 'pending_review'::character varying, 'checksum_mismatch'::character varying]::text[])", name: "ext_wf_stmt_records_reconciliation_check"
-    t.check_constraint "record_kind::text = ANY (ARRAY['original_statement'::character varying, 'payroll_batch'::character varying, 'payroll_receipt'::character varying, 'batch_exclusion'::character varying, 'late_correction'::character varying]::text[])", name: "ext_wf_stmt_records_kind_check"
+    t.check_constraint "reconciliation_status::text = ANY (ARRAY['reconciled'::character varying::text, 'pending_review'::character varying::text, 'checksum_mismatch'::character varying::text])", name: "ext_wf_stmt_records_reconciliation_check"
+    t.check_constraint "record_kind::text = ANY (ARRAY['original_statement'::character varying::text, 'payroll_batch'::character varying::text, 'payroll_receipt'::character varying::text, 'batch_exclusion'::character varying::text, 'late_correction'::character varying::text])", name: "ext_wf_stmt_records_kind_check"
     t.check_constraint "source_embedded_checksum IS NULL OR source_embedded_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_stmt_records_embedded_sha_check"
     t.check_constraint "source_record_id::text ~ '^[a-z][a-z0-9_]{1,63}:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_wf_stmt_records_source_id_check"
     t.check_constraint "source_record_type::text ~ '^[a-z][a-z0-9_]{1,63}$'::text", name: "ext_wf_stmt_records_type_check"
@@ -5618,7 +5618,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.check_constraint "payment_delivery_method IS NULL OR (payment_delivery_method::text = ANY (ARRAY['paper_check'::character varying::text, 'direct_deposit'::character varying::text]))", name: "payroll_items_payment_delivery_method_check"
     t.check_constraint "payment_delivery_method::text IS DISTINCT FROM 'direct_deposit'::text OR check_number IS NULL", name: "payroll_items_direct_deposit_no_check_number"
     t.check_constraint "payroll_reversed_at IS NULL AND payroll_reversed_by_id IS NULL AND payroll_reversal_reason IS NULL OR payroll_reversed_at IS NOT NULL AND payroll_reversed_by_id IS NOT NULL AND payroll_reversal_reason IS NOT NULL", name: "check_payroll_item_reversal_fields"
-    t.check_constraint "timekeeping_source IS NULL OR (timekeeping_source::text = ANY (ARRAY['schedule'::character varying, 'import'::character varying, 'manual'::character varying, 'correction_reference'::character varying, 'production_backfill'::character varying, 'native_time'::character varying]::text[]))", name: "payroll_items_timekeeping_source_check"
+    t.check_constraint "timekeeping_source IS NULL OR (timekeeping_source::text = ANY (ARRAY['schedule'::character varying::text, 'import'::character varying::text, 'manual'::character varying::text, 'correction_reference'::character varying::text, 'production_backfill'::character varying::text, 'native_time'::character varying::text]))", name: "payroll_items_timekeeping_source_check"
   end
 
   create_table "payroll_late_correction_deliveries", force: :cascade do |t|
@@ -5658,7 +5658,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.check_constraint "base_source_digest::text ~ '^[0-9a-f]{64}$'::text AND observed_source_digest::text ~ '^[0-9a-f]{64}$'::text AND base_source_digest::text <> observed_source_digest::text", name: "payroll_late_corrections_digest_check"
     t.check_constraint "char_length(btrim(reason::text)) >= 10 AND char_length(btrim(reason::text)) <= 1000", name: "payroll_late_corrections_reason_check"
     t.check_constraint "jsonb_typeof(changes_summary) = 'array'::text", name: "payroll_late_corrections_summary_check"
-    t.check_constraint "paying_path::text = ANY (ARRAY['next_regular_payroll'::character varying, 'corrective_paycheck'::character varying]::text[])", name: "payroll_late_corrections_paying_path_check"
+    t.check_constraint "paying_path::text = ANY (ARRAY['next_regular_payroll'::character varying::text, 'corrective_paycheck'::character varying::text])", name: "payroll_late_corrections_paying_path_check"
     t.check_constraint "target_pay_period_id IS NULL OR target_pay_period_id <> pay_period_id", name: "payroll_late_corrections_target_check"
   end
 
@@ -5895,7 +5895,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.check_constraint "jsonb_typeof(evidence) = 'object'::text", name: "payroll_source_seals_evidence_check"
     t.check_constraint "payable_revision_digest::text ~ '^[0-9a-f]{64}$'::text AND source_digest::text ~ '^[0-9a-f]{64}$'::text AND (native_manifest_digest IS NULL OR native_manifest_digest::text ~ '^[0-9a-f]{64}$'::text)", name: "payroll_source_seals_digest_check"
     t.check_constraint "spanning_started_on <= material_ended_on AND material_ended_on <= spanning_ended_on", name: "payroll_source_seals_range_check"
-    t.check_constraint "stage::text = ANY (ARRAY['staff_approval'::character varying, 'client_approval'::character varying, 'commit'::character varying]::text[])", name: "payroll_source_seals_stage_check"
+    t.check_constraint "stage::text = ANY (ARRAY['staff_approval'::character varying::text, 'client_approval'::character varying::text, 'commit'::character varying::text])", name: "payroll_source_seals_stage_check"
   end
 
   create_table "payroll_standing_changes", force: :cascade do |t|
@@ -6100,9 +6100,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.index ["payroll_item_id", "daily_time_record_id"], name: "idx_payroll_time_allocations_unique", unique: true
     t.index ["payroll_item_id"], name: "index_payroll_time_allocations_on_payroll_item_id"
     t.check_constraint "(ledger_key::text = 'native_clock'::text) = (source::text = 'native_clock'::text)", name: "payroll_time_allocations_native_clock_pair_check"
-    t.check_constraint "ledger_key::text = ANY (ARRAY['authoritative'::character varying, 'parallel'::character varying, 'test'::character varying, 'historical'::character varying, 'native_clock'::character varying]::text[])", name: "payroll_time_allocations_ledger_check"
+    t.check_constraint "ledger_key::text = ANY (ARRAY['authoritative'::character varying::text, 'parallel'::character varying::text, 'test'::character varying::text, 'historical'::character varying::text, 'native_clock'::character varying::text])", name: "payroll_time_allocations_ledger_check"
     t.check_constraint "scheduled_hours >= 0::numeric AND regular_hours >= 0::numeric AND overtime_hours >= 0::numeric AND pto_hours >= 0::numeric AND holiday_hours >= 0::numeric", name: "payroll_time_allocations_hours_check"
-    t.check_constraint "source::text = ANY (ARRAY['schedule'::character varying, 'import'::character varying, 'manual'::character varying, 'correction_reference'::character varying, 'production_backfill'::character varying, 'native_clock'::character varying]::text[])", name: "payroll_time_allocations_source_check"
+    t.check_constraint "source::text = ANY (ARRAY['schedule'::character varying::text, 'import'::character varying::text, 'manual'::character varying::text, 'correction_reference'::character varying::text, 'production_backfill'::character varying::text, 'native_clock'::character varying::text])", name: "payroll_time_allocations_source_check"
   end
 
   create_table "policy_acknowledgments", force: :cascade do |t|
@@ -7334,9 +7334,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.index ["employee_id"], name: "idx_tk_cutoff_acks_employee", where: "(employee_id IS NOT NULL)"
     t.index ["user_id"], name: "idx_tk_cutoff_acks_user", where: "(user_id IS NOT NULL)"
     t.check_constraint "notice_version >= 0", name: "tk_cutoff_acks_notice_version_check"
-    t.check_constraint "stage::text = ANY (ARRAY['24h'::character varying, '4h'::character varying, 'locked'::character varying]::text[])", name: "tk_cutoff_acks_stage_check"
-    t.check_constraint "surface::text = ANY (ARRAY['staff'::character varying, 'supervisor'::character varying, 'kiosk'::character varying, 'phone'::character varying]::text[])", name: "tk_cutoff_acks_surface_check"
-    t.check_constraint "user_id IS NOT NULL AND employee_id IS NULL AND (surface::text = ANY (ARRAY['staff'::character varying, 'supervisor'::character varying]::text[])) OR employee_id IS NOT NULL AND user_id IS NULL AND (surface::text = ANY (ARRAY['kiosk'::character varying, 'phone'::character varying]::text[]))", name: "tk_cutoff_acks_actor_check"
+    t.check_constraint "stage::text = ANY (ARRAY['24h'::character varying::text, '4h'::character varying::text, 'locked'::character varying::text])", name: "tk_cutoff_acks_stage_check"
+    t.check_constraint "surface::text = ANY (ARRAY['staff'::character varying::text, 'supervisor'::character varying::text, 'kiosk'::character varying::text, 'phone'::character varying::text])", name: "tk_cutoff_acks_surface_check"
+    t.check_constraint "user_id IS NOT NULL AND employee_id IS NULL AND (surface::text = ANY (ARRAY['staff'::character varying::text, 'supervisor'::character varying::text])) OR employee_id IS NOT NULL AND user_id IS NULL AND (surface::text = ANY (ARRAY['kiosk'::character varying::text, 'phone'::character varying::text]))", name: "tk_cutoff_acks_actor_check"
   end
 
   create_table "timekeeping_cutoff_events", force: :cascade do |t|
@@ -7358,7 +7358,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.index ["company_id", "request_id"], name: "idx_tk_cutoff_events_request", unique: true
     t.index ["external_carry_record_id"], name: "idx_tk_cutoff_events_carry_record", unique: true, where: "(external_carry_record_id IS NOT NULL)"
     t.index ["timekeeping_cutoff_id", "created_at"], name: "idx_tk_cutoff_events_cutoff_time"
-    t.check_constraint "action::text = ANY (ARRAY['lock_now'::character varying, 'change'::character varying, 'reset'::character varying]::text[])", name: "tk_cutoff_events_action_check"
+    t.check_constraint "action::text = ANY (ARRAY['lock_now'::character varying::text, 'change'::character varying::text, 'reset'::character varying::text])", name: "tk_cutoff_events_action_check"
     t.check_constraint "actor_user_id IS NOT NULL OR external_carry_record_id IS NOT NULL AND length(btrim(COALESCE(external_actor_label, ''::character varying)::text)) >= 1 AND length(btrim(COALESCE(external_actor_label, ''::character varying)::text)) <= 200", name: "tk_cutoff_events_actor_check"
     t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_cutoff_events_reason_check"
     t.check_constraint "notice_version >= 1", name: "tk_cutoff_events_notice_version_check"
@@ -7382,12 +7382,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.index ["company_id", "pay_period_id", "cutoff_at", "days_before", "recipient_user_id"], name: "idx_tk_cutoff_reminders_once", unique: true
     t.index ["recipient_user_id"], name: "idx_tk_cutoff_reminders_recipient"
     t.index ["status", "created_at"], name: "idx_tk_cutoff_reminders_status"
-    t.check_constraint "(status::text = ANY (ARRAY['sent'::character varying, 'captured'::character varying]::text[])) = (sent_at IS NOT NULL)", name: "tk_cutoff_reminders_sent_check"
+    t.check_constraint "(status::text = ANY (ARRAY['sent'::character varying::text, 'captured'::character varying::text])) = (sent_at IS NOT NULL)", name: "tk_cutoff_reminders_sent_check"
     t.check_constraint "attempts >= 0", name: "tk_cutoff_reminders_attempts_check"
     t.check_constraint "days_before = ANY (ARRAY[1, 2])", name: "tk_cutoff_reminders_days_check"
     t.check_constraint "notice_version >= 0", name: "tk_cutoff_reminders_notice_version_check"
     t.check_constraint "pending_shift_count > 0", name: "tk_cutoff_reminders_count_check"
-    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'sent'::character varying, 'captured'::character varying, 'refused'::character varying, 'skipped'::character varying, 'failed'::character varying]::text[])", name: "tk_cutoff_reminders_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'sent'::character varying::text, 'captured'::character varying::text, 'refused'::character varying::text, 'skipped'::character varying::text, 'failed'::character varying::text])", name: "tk_cutoff_reminders_status_check"
   end
 
   create_table "timekeeping_cutoffs", force: :cascade do |t|
@@ -7402,8 +7402,86 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.index ["id", "company_id"], name: "idx_tk_cutoffs_tenant_key", unique: true
     t.index ["pay_period_id"], name: "idx_tk_cutoffs_pay_period", unique: true
     t.check_constraint "(cutoff_source::text = 'override'::text) = (override_cutoff_at IS NOT NULL)", name: "tk_cutoffs_override_check"
-    t.check_constraint "cutoff_source::text = ANY (ARRAY['policy'::character varying, 'override'::character varying]::text[])", name: "tk_cutoffs_source_check"
+    t.check_constraint "cutoff_source::text = ANY (ARRAY['policy'::character varying::text, 'override'::character varying::text])", name: "tk_cutoffs_source_check"
     t.check_constraint "notice_version >= 0", name: "tk_cutoffs_notice_version_check"
+  end
+
+  create_table "timekeeping_handoff_rehearsal_items", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "rehearsal_id", null: false
+    t.string "check_code", null: false
+    t.string "item_key", null: false
+    t.string "source_record_type", null: false
+    t.string "source_record_id", null: false
+    t.string "status", null: false
+    t.boolean "blocking", default: false, null: false
+    t.string "blocking_code"
+    t.string "disposition", null: false
+    t.bigint "owner_user_id"
+    t.string "owner_label"
+    t.date "deadline_on"
+    t.string "paying_path", default: "none", null: false
+    t.integer "paying_path_count", default: 0, null: false
+    t.string "evidence_checksum"
+    t.jsonb "details", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "check_code", "blocking"], name: "idx_tk_hri_company_check_blocking"
+    t.index ["company_id", "rehearsal_id"], name: "idx_tk_hri_company_rehearsal"
+    t.index ["owner_user_id"], name: "idx_tk_hri_owner", where: "(owner_user_id IS NOT NULL)"
+    t.index ["rehearsal_id", "check_code", "item_key"], name: "idx_tk_hri_rehearsal_key", unique: true
+    t.check_constraint "(status::text = 'blocking'::text) = blocking", name: "tk_hri_blocking_status_check"
+    t.check_constraint "blocking = (blocking_code IS NOT NULL)", name: "tk_hri_blocking_code_check"
+    t.check_constraint "char_length(btrim(disposition::text)) >= 1 AND char_length(btrim(disposition::text)) <= 200", name: "tk_hri_disposition_check"
+    t.check_constraint "char_length(btrim(item_key::text)) >= 1 AND char_length(btrim(item_key::text)) <= 200", name: "tk_hri_item_key_check"
+    t.check_constraint "char_length(btrim(source_record_id::text)) >= 1 AND char_length(btrim(source_record_id::text)) <= 160", name: "tk_hri_source_id_check"
+    t.check_constraint "char_length(btrim(source_record_type::text)) >= 1 AND char_length(btrim(source_record_type::text)) <= 120", name: "tk_hri_source_type_check"
+    t.check_constraint "check_code::text = ANY (ARRAY['unexplained_difference'::character varying, 'undelivered_payment'::character varying, 'delayed_receipt'::character varying, 'precreated_draft'::character varying, 'published_calendar'::character varying, 'legacy_item_routed_forward'::character varying]::text[])", name: "tk_hri_check_code_check"
+    t.check_constraint "evidence_checksum IS NULL OR evidence_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "tk_hri_checksum_check"
+    t.check_constraint "jsonb_typeof(details) = 'object'::text", name: "tk_hri_details_json_check"
+    t.check_constraint "paying_path::text = ANY (ARRAY['none'::character varying, 'legacy_settlement'::character varying, 'native_next_regular'::character varying, 'native_corrective_paycheck'::character varying, 'not_payable'::character varying, 'conflict_multiple_paths'::character varying]::text[])", name: "tk_hri_paying_path_check"
+    t.check_constraint "paying_path_count >= 0", name: "tk_hri_paying_path_count_check"
+    t.check_constraint "status::text = ANY (ARRAY['blocking'::character varying, 'cleared'::character varying, 'accounted'::character varying, 'pinned'::character varying, 'fenced'::character varying, 'verified'::character varying]::text[])", name: "tk_hri_status_check"
+  end
+
+  create_table "timekeeping_handoff_rehearsals", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "fence_id"
+    t.bigint "actor_user_id", null: false
+    t.string "request_id", null: false
+    t.string "mode", default: "readiness_check", null: false
+    t.boolean "rehearsal_only", default: true, null: false
+    t.boolean "disburses_money", default: false, null: false
+    t.date "native_effective_on", null: false
+    t.integer "fence_generation", default: 0, null: false
+    t.string "outcome", null: false
+    t.integer "blocking_count", default: 0, null: false
+    t.jsonb "blocking_codes", default: [], null: false
+    t.string "inventory_checksum", null: false
+    t.string "clearance_digest"
+    t.jsonb "check_results", default: {}, null: false
+    t.jsonb "summary", default: {}, null: false
+    t.text "reason", null: false
+    t.datetime "created_at", null: false
+    t.index ["actor_user_id"], name: "idx_tk_hr_actor"
+    t.index ["company_id", "clearance_digest"], name: "idx_tk_hr_clearance", where: "(clearance_digest IS NOT NULL)"
+    t.index ["company_id", "native_effective_on", "created_at"], name: "idx_tk_hr_company_effective"
+    t.index ["company_id", "request_id"], name: "idx_tk_hr_company_request", unique: true
+    t.index ["fence_id", "company_id"], name: "idx_tk_hr_fence", where: "(fence_id IS NOT NULL)"
+    t.index ["id", "company_id"], name: "idx_tk_hr_tenant_key", unique: true
+    t.check_constraint "(outcome::text = 'blocked'::text) = (blocking_count > 0)", name: "tk_hr_outcome_blocking_check"
+    t.check_constraint "(outcome::text = 'cleared'::text) = (clearance_digest IS NOT NULL)", name: "tk_hr_clearance_presence_check"
+    t.check_constraint "blocking_count >= 0", name: "tk_hr_blocking_count_check"
+    t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_hr_reason_check"
+    t.check_constraint "clearance_digest IS NULL OR clearance_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tk_hr_clearance_digest_check"
+    t.check_constraint "disburses_money = false", name: "tk_hr_no_disbursement_check"
+    t.check_constraint "fence_generation >= 0", name: "tk_hr_generation_check"
+    t.check_constraint "inventory_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "tk_hr_inventory_checksum_check"
+    t.check_constraint "jsonb_typeof(blocking_codes) = 'array'::text", name: "tk_hr_blocking_codes_json_check"
+    t.check_constraint "jsonb_typeof(check_results) = 'object'::text", name: "tk_hr_check_results_json_check"
+    t.check_constraint "jsonb_typeof(summary) = 'object'::text", name: "tk_hr_summary_json_check"
+    t.check_constraint "mode::text = ANY (ARRAY['readiness_check'::character varying, 'rehearsal_dry_run'::character varying, 'rehearsal_e2e'::character varying]::text[])", name: "tk_hr_mode_check"
+    t.check_constraint "outcome::text = ANY (ARRAY['blocked'::character varying, 'cleared'::character varying]::text[])", name: "tk_hr_outcome_check"
+    t.check_constraint "request_id::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text", name: "tk_hr_request_id_check"
   end
 
   create_table "timekeeping_kiosk_action_intent_reviews", force: :cascade do |t|
@@ -8671,12 +8749,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.index ["request_id"], name: "idx_worker_statement_links_request", where: "(request_id IS NOT NULL)"
     t.index ["sent_by_user_id"], name: "idx_worker_statement_links_sent_by"
     t.index ["token_digest"], name: "idx_worker_statement_links_token", unique: true
-    t.check_constraint "(email_status::text = ANY (ARRAY['sent'::character varying, 'captured'::character varying]::text[])) = (emailed_at IS NOT NULL)", name: "worker_statement_links_emailed_check"
-    t.check_constraint "email_status::text = ANY (ARRAY['pending'::character varying, 'sent'::character varying, 'captured'::character varying, 'failed'::character varying, 'suppressed'::character varying]::text[])", name: "worker_statement_links_email_status_check"
+    t.check_constraint "(email_status::text = ANY (ARRAY['sent'::character varying::text, 'captured'::character varying::text])) = (emailed_at IS NOT NULL)", name: "worker_statement_links_emailed_check"
+    t.check_constraint "email_status::text = ANY (ARRAY['pending'::character varying::text, 'sent'::character varying::text, 'captured'::character varying::text, 'failed'::character varying::text, 'suppressed'::character varying::text])", name: "worker_statement_links_email_status_check"
     t.check_constraint "expires_at > created_at", name: "worker_statement_links_expiry_check"
     t.check_constraint "max_uses > 0 AND use_count >= 0 AND use_count <= max_uses", name: "worker_statement_links_uses_check"
     t.check_constraint "origin::text <> 'self'::text OR request_id IS NULL", name: "worker_statement_links_self_request_check"
-    t.check_constraint "origin::text = ANY (ARRAY['self'::character varying, 'staff'::character varying, 'supervisor'::character varying]::text[])", name: "worker_statement_links_origin_check"
+    t.check_constraint "origin::text = ANY (ARRAY['self'::character varying::text, 'staff'::character varying::text, 'supervisor'::character varying::text])", name: "worker_statement_links_origin_check"
     t.check_constraint "recipient_digest::text ~ '^[0-9a-f]{64}$'::text", name: "worker_statement_links_recipient_digest_check"
     t.check_constraint "statement_ref::text ~ '^(qb-)?[1-9][0-9]{0,18}$'::text", name: "worker_statement_links_statement_ref_check"
     t.check_constraint "token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "worker_statement_links_token_digest_check"
@@ -8701,7 +8779,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
     t.check_constraint "scope::text = 'latest'::text", name: "worker_statement_requests_scope_check"
     t.check_constraint "source::text = 'kiosk'::text", name: "worker_statement_requests_source_check"
     t.check_constraint "status::text = 'open'::text AND resolved_by_user_id IS NULL AND resolved_at IS NULL AND resolution_reason IS NULL OR status::text = 'fulfilled'::text AND resolved_by_user_id IS NOT NULL AND resolved_at IS NOT NULL OR status::text = 'dismissed'::text AND resolved_by_user_id IS NOT NULL AND resolved_at IS NOT NULL AND length(btrim(resolution_reason::text)) > 0", name: "worker_statement_requests_resolution_check"
-    t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'fulfilled'::character varying, 'dismissed'::character varying]::text[])", name: "worker_statement_requests_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['open'::character varying::text, 'fulfilled'::character varying::text, 'dismissed'::character varying::text])", name: "worker_statement_requests_status_check"
   end
 
   create_table "year_end_acknowledgements", force: :cascade do |t|
@@ -9774,6 +9852,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_100010) do
   add_foreign_key "timekeeping_cutoff_reminder_deliveries", "users", column: "recipient_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_cutoffs", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_cutoffs", "pay_periods", on_delete: :restrict
+  add_foreign_key "timekeeping_handoff_rehearsal_items", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_handoff_rehearsal_items", "timekeeping_handoff_rehearsals", column: ["rehearsal_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_hri_rehearsal", on_delete: :restrict
+  add_foreign_key "timekeeping_handoff_rehearsal_items", "users", column: "owner_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_handoff_rehearsals", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_handoff_rehearsals", "timekeeping_period_ownership_fences", column: ["fence_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_hr_fence", on_delete: :restrict
+  add_foreign_key "timekeeping_handoff_rehearsals", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_action_intents", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_action_intents", "timekeeping_clock_actions", column: ["clock_action_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_intents_clock_action", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_action_intents", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_kiosk_intents_subject", on_delete: :restrict

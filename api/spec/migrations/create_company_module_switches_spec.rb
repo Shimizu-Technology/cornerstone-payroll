@@ -49,6 +49,7 @@ require Rails.root.join("db/migrate/20261208020000_create_timekeeping_cutoff_tab
 require Rails.root.join("db/migrate/20261208020100_add_timekeeping_cutoff_controls_module_switch_key")
 require Rails.root.join("db/migrate/20261208080000_create_external_workforce_cutoff_carry")
 require Rails.root.join("db/migrate/20261208100010_create_timekeeping_period_ownership_fences")
+require Rails.root.join("db/migrate/20261208140000_create_timekeeping_handoff_rehearsals")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
@@ -99,6 +100,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         cutoff_key = AddTimekeepingCutoffControlsModuleSwitchKey.new
         cutoff_carry = CreateExternalWorkforceCutoffCarry.new
         cutoff_carry.suppress_messages { cutoff_carry.down }
+        rehearsal_tables = CreateTimekeepingHandoffRehearsals.new
+        rehearsal_tables.suppress_messages { rehearsal_tables.down }
         fence_tables = CreateTimekeepingPeriodOwnershipFences.new
         fence_tables.suppress_messages { fence_tables.down }
         cutoff_key.suppress_messages { cutoff_key.down }
@@ -202,6 +205,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         cutoff_key.suppress_messages { cutoff_key.up }
         cutoff_carry.suppress_messages { cutoff_carry.up }
         fence_tables.suppress_messages { fence_tables.up }
+        rehearsal_tables.suppress_messages { rehearsal_tables.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         cutoff_status = RlsDatabase.table_status(connection).select { |row| CreateTimekeepingCutoffTables::TABLES.map(&:to_s).include?(row.fetch("table")) }

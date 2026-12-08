@@ -34,7 +34,8 @@ module Api
           respond_with_result transitions.begin_activation(
             request_id: input["request_id"], native_effective_on: input["native_effective_on"],
             expected_generation: input["expected_generation"], reason: input["reason"],
-            time_tracking_source_id: input["time_tracking_source_id"]
+            time_tracking_source_id: input["time_tracking_source_id"],
+            clearance_digest: input["clearance_digest"]
           ), created: true
         end
 
@@ -42,7 +43,8 @@ module Api
           input = body
           respond_with_result transitions.complete_activation(
             request_id: input["request_id"], expected_generation: input["expected_generation"],
-            external_fence_verification: input["external_fence_verification"], reason: input["reason"]
+            external_fence_verification: input["external_fence_verification"], reason: input["reason"],
+            clearance_digest: input["clearance_digest"]
           )
         end
 

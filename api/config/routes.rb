@@ -884,6 +884,12 @@ Rails.application.routes.draw do
         post "timekeeping_period_ownership_fence/complete_activation", to: "timekeeping_period_ownership_fences#complete_activation", format: false
         post "timekeeping_period_ownership_fence/begin_rollback", to: "timekeeping_period_ownership_fences#begin_rollback", format: false
         post "timekeeping_period_ownership_fence/complete_rollback", to: "timekeeping_period_ownership_fences#complete_rollback", format: false
+        get  "timekeeping_handoff_rehearsals", to: "timekeeping_handoff_rehearsals#index", format: false
+        get  "timekeeping_handoff_rehearsals/readiness", to: "timekeeping_handoff_rehearsals#readiness", format: false
+        get  "timekeeping_handoff_rehearsals/:id", to: "timekeeping_handoff_rehearsals#show", format: false
+        post "timekeeping_handoff_rehearsals/evaluate", to: "timekeeping_handoff_rehearsals#evaluate", format: false
+        post "timekeeping_handoff_rehearsals/rehearse", to: "timekeeping_handoff_rehearsals#rehearse", format: false
+        post "timekeeping_handoff_rehearsals/pin_drafts", to: "timekeeping_handoff_rehearsals#pin_drafts", format: false
         get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"
         post "timekeeping_cutoff/changes", to: "timekeeping_cutoffs#change", format: false
         post "timekeeping_cutoff/acknowledge", to: "timekeeping_cutoffs#acknowledge", format: false
