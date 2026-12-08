@@ -500,10 +500,12 @@ class PayrollCalculator
       reporting_group: entry.reporting_group, entry: entry)
   end
 
-  def apply_named_loan_repayments!
-    NamedPayrollLoanInput.validate!(payroll_item, schedule_line_for: method(:schedule_line_for))
+  # only_scheduled: scheduled loans only (contractor paychecks, below).
+  def apply_named_loan_repayments!(only_scheduled: false)
+    NamedPayrollLoanInput.validate!(payroll_item, schedule_line_for: method(:schedule_line_for), only_scheduled: only_scheduled)
     payroll_item.named_loan_payments.each do |id, requested|
-      loan = employee.employee_loans.find(id)
+      loan = only_scheduled ? scheduled_loans.find { |candidate| candidate.id.to_s == id.to_s } : employee.employee_loans.find(id)
+      next unless loan
       amount = if LoanSchedules.applies?(loan)
         loan.scheduled_payment_for(pay_date: pay_period.pay_date, requested_amount: requested, pay_period: pay_period,
           schedule_line: schedule_line_for(loan))
@@ -520,6 +522,18 @@ class PayrollCalculator
         amount: amount, category: "post_tax", label: loan.name,
         loan_schedule_snapshot: loan_schedule_snapshot(loan, default: false))
     end
+  end
+
+  # Contractor paychecks run only path 2 (§4.3). A worksheet amount for a
+  # scheduled loan suppresses its field's mirror
+  # (record_payroll_field_employee_deductions), so it posts as the loan's own
+  # row, as on a W-2 paycheck: one row at the validated amount; an explicit 0
+  # skips it, and without one the field posts the target. Every-payday loans
+  # keep today's contractor behavior.
+  def apply_scheduled_named_loan_repayments!
+    return if historical_calculation? || scheduled_loans.empty?
+
+    apply_named_loan_repayments!(only_scheduled: true)
   end
 
   # §5.3 step 3 (B1): on a run with "collect carried loan amounts", each
@@ -908,8 +922,24 @@ class PayrollCalculator
     entry.tax_treatment == "pre_tax_deduction" || entry.category.in?(%w[garnishment child_support])
   end
 
+  # A field's mirror row is protected by its source field: a child-support
+  # field can mirror into a same-name type whose sub_category is "other".
+  # A standalone row goes by its deduction type.
   def protected_deduction_row?(row)
-    row.pre_tax? || row.deduction_type&.garnishment? == true
+    return true if row.pre_tax?
+
+    source = mirror_source_entry(row)
+    source ? protected_field_entry?(source) : row.deduction_type&.garnishment? == true
+  end
+
+  # The active field entry this calculation mirrored into row
+  # (record_payroll_field_employee_deductions records the identity).
+  def mirror_source_entry(row)
+    treatment = row.category == "pre_tax" ? "pre_tax_deduction" : "post_tax_deduction"
+    payroll_item.payroll_field_entries_for_calculation.find do |entry|
+      entry.active? && entry.tax_treatment == treatment &&
+        entry.metadata.to_h.dig(PayrollComponentMirrors::IDENTITY_KEY, "deduction_type_id").to_i == row.deduction_type_id
+    end
   end
 
   # §5.3 step 6: one line per eligible scheduled loan, whatever its status;
@@ -926,13 +956,7 @@ class PayrollCalculator
   end
 
   def requested_schedule_amount(loan)
-    explicit = payroll_item.named_loan_payments.to_h
-    return explicit[loan.id.to_s].to_d if explicit.key?(loan.id.to_s)
-
-    entry = payroll_item.payroll_field_entries_for_calculation.find do |candidate|
-      candidate.active? && candidate.source != "employee_default" && candidate.metadata.to_h["employee_loan_id"].to_i == loan.id
-    end
-    entry && (entry.metadata.to_h["loan_requested_amount"] || entry.amount).to_d
+    LoanSchedules.explicit_request(payroll_item, loan)
   end
 
   def loan_for_deduction_type(type_id)

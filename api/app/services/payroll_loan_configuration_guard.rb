@@ -56,8 +56,9 @@ class PayrollLoanConfigurationGuard
       return rows.sum(0.to_d) { |row| row.amount.to_d } == line.taken.to_d
     end
 
-    explicit = payroll_item.named_loan_payments.to_h
-    return true if explicit.key?(loan.id.to_s) && explicit[loan.id.to_s].to_d.zero?
+    # An explicit $0 (worksheet or the active linked field's manual amount)
+    # skips the loan, as the calculator reads it.
+    return true if LoanSchedules.explicit_request(payroll_item, loan)&.zero?
 
     line = if schedule_line_for
       schedule_line_for.call(loan)

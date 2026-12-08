@@ -71,71 +71,22 @@ class EmployeeLoan < ApplicationRecord
   def record_payment!(amount:, pay_period: nil, payroll_item: nil, date: nil, notes: nil, recorded_by: nil, schedule_snapshot: {},
     schedule_line: nil, apply_to_carried: nil)
     raise ArgumentError, "Payment amount must be positive" unless amount.positive?
-    return record_manual_payment_with_carry!(amount:, date:, notes:, recorded_by:, apply_to_carried:) if payroll_item.nil? && schedule_entries.exists?
+    if payroll_item.nil?
+      # A manual payment takes the schedule locks first, then checks for
+      # ledger entries under the loan lock: a commit that writes this loan's
+      # first due in between must route it to the carry-aware path (§6.4),
+      # in the Organization -> Company -> activation -> loan order (§6.2).
+      return LoanSchedules.with_schedule_locks(company) do |locked|
+        with_lock do
+          next record_manual_payment_with_carry!(amount:, date:, notes:, recorded_by:, apply_to_carried:, locked:) if schedule_entries.exists?
+
+          record_locked_payment!(amount:, pay_period:, payroll_item: nil, date:, notes:, recorded_by:)
+        end
+      end
+    end
 
     with_lock do
-      if payroll_item
-        existing = loan_transactions.payments.find_by(payroll_item_id: payroll_item.id)
-        if existing && !existing.reversal
-          raise ArgumentError, "Payroll loan payment differs from its recorded amount" unless existing.amount == amount
-          return existing.amount
-        end
-        unless payroll_item.employee_id == employee_id && payroll_item.company_id == company_id
-          raise ArgumentError, "Payroll loan payment belongs to another employee or client"
-        end
-        raise ArgumentError, "Reversed payroll payments cannot be reapplied; create a correction payroll" if existing
-        lock_repayment_configuration!
-        snapshot = schedule_snapshot.to_h.stringify_keys
-        if snapshot["tracking_mode"].present? && snapshot["tracking_mode"] != tracking_mode
-          raise ArgumentError, "#{name}: deduction type changed. Unapprove and recalculate this payroll before committing"
-        end
-        default_request_changed = snapshot["default"] && (
-          snapshot.key?("scheduled_request") ?
-            snapshot["scheduled_request"].to_d != NamedPayrollLoanInput.scheduled_request(self, transaction_pay_date(pay_period, date)).to_d :
-            payment_amount.nil?
-        )
-        if snapshot["default"] && (snapshot["payment_amount"].to_s != payment_amount.to_s || snapshot["first_deduction_date"].to_s != first_deduction_date.to_s || default_request_changed)
-          raise ArgumentError, "#{name}: repayment schedule changed. Unapprove and recalculate this payroll before committing"
-        end
-        if LoanSchedules.applies?(self)
-          validate_schedule_line_payment!(schedule_line, payroll_item, amount)
-          unless active? && repayment_schedule_active_on?(transaction_pay_date(pay_period, date))
-            raise ArgumentError, "#{name}: loan balance or schedule changed. Unapprove and recalculate this payroll before committing"
-          end
-        elsif !(active? && repayment_schedule_active_on?(transaction_pay_date(pay_period, date)) && scheduled_payment_for(pay_date: transaction_pay_date(pay_period, date), requested_amount: amount) == amount)
-          raise ArgumentError, "#{name}: loan balance or schedule changed. Unapprove and recalculate this payroll before committing"
-        end
-      end
-      raise ArgumentError, "Loan is not active" unless active?
-
-      owed_before = payroll_item && (LoanSchedules.applies?(self) || schedule_entries.exists?) ? LoanSchedules::Ledger.owed(self) : nil
-      actual_payment = balance_tracked? ? [ amount, current_balance ].min : amount
-      balance_before = balance_tracked? ? current_balance : nil
-      transaction_date = date || PayrollBusinessClock.today
-
-      transaction = loan_transactions.create!(
-        pay_period: pay_period,
-        payroll_item: payroll_item,
-        transaction_type: "payment",
-        amount: actual_payment,
-        balance_before: balance_before,
-        balance_after: balance_tracked? ? balance_before - actual_payment : nil,
-        transaction_date: transaction_date,
-        notes: notes,
-        source: payroll_item.present? ? "payroll" : "manual",
-        recorded_by: recorded_by
-      )
-
-      if balance_tracked?
-        new_balance = (balance_before - actual_payment).round(2)
-        attrs = { current_balance: new_balance }
-        attrs[:status] = "paid_off" if new_balance.zero?
-        attrs[:paid_off_date] = transaction_date if new_balance.zero?
-        update!(attrs)
-      end
-      record_payroll_schedule_payment!(transaction, owed_before, pay_period, payroll_item) if owed_before
-
-      actual_payment
+      record_locked_payment!(amount:, pay_period:, payroll_item:, date:, notes:, recorded_by:, schedule_snapshot:, schedule_line:)
     end
   end
 
@@ -309,6 +260,73 @@ class EmployeeLoan < ApplicationRecord
 
   private
 
+  # The payment itself, under the loan lock (and, for a manual payment on a
+  # loan without ledger entries, the schedule locks record_payment! took).
+  def record_locked_payment!(amount:, pay_period:, payroll_item:, date:, notes:, recorded_by:, schedule_snapshot: {}, schedule_line: nil)
+    if payroll_item
+      existing = loan_transactions.payments.find_by(payroll_item_id: payroll_item.id)
+      if existing && !existing.reversal
+        raise ArgumentError, "Payroll loan payment differs from its recorded amount" unless existing.amount == amount
+        return existing.amount
+      end
+      unless payroll_item.employee_id == employee_id && payroll_item.company_id == company_id
+        raise ArgumentError, "Payroll loan payment belongs to another employee or client"
+      end
+      raise ArgumentError, "Reversed payroll payments cannot be reapplied; create a correction payroll" if existing
+      lock_repayment_configuration!
+      snapshot = schedule_snapshot.to_h.stringify_keys
+      if snapshot["tracking_mode"].present? && snapshot["tracking_mode"] != tracking_mode
+        raise ArgumentError, "#{name}: deduction type changed. Unapprove and recalculate this payroll before committing"
+      end
+      default_request_changed = snapshot["default"] && (
+        snapshot.key?("scheduled_request") ?
+          snapshot["scheduled_request"].to_d != NamedPayrollLoanInput.scheduled_request(self, transaction_pay_date(pay_period, date)).to_d :
+          payment_amount.nil?
+      )
+      if snapshot["default"] && (snapshot["payment_amount"].to_s != payment_amount.to_s || snapshot["first_deduction_date"].to_s != first_deduction_date.to_s || default_request_changed)
+        raise ArgumentError, "#{name}: repayment schedule changed. Unapprove and recalculate this payroll before committing"
+      end
+      if LoanSchedules.applies?(self)
+        validate_schedule_line_payment!(schedule_line, payroll_item, amount)
+        unless active? && repayment_schedule_active_on?(transaction_pay_date(pay_period, date))
+          raise ArgumentError, "#{name}: loan balance or schedule changed. Unapprove and recalculate this payroll before committing"
+        end
+      elsif !(active? && repayment_schedule_active_on?(transaction_pay_date(pay_period, date)) && scheduled_payment_for(pay_date: transaction_pay_date(pay_period, date), requested_amount: amount) == amount)
+        raise ArgumentError, "#{name}: loan balance or schedule changed. Unapprove and recalculate this payroll before committing"
+      end
+    end
+    raise ArgumentError, "Loan is not active" unless active?
+
+    owed_before = payroll_item && (LoanSchedules.applies?(self) || schedule_entries.exists?) ? LoanSchedules::Ledger.owed(self) : nil
+    actual_payment = balance_tracked? ? [ amount, current_balance ].min : amount
+    balance_before = balance_tracked? ? current_balance : nil
+    transaction_date = date || PayrollBusinessClock.today
+
+    transaction = loan_transactions.create!(
+      pay_period: pay_period,
+      payroll_item: payroll_item,
+      transaction_type: "payment",
+      amount: actual_payment,
+      balance_before: balance_before,
+      balance_after: balance_tracked? ? balance_before - actual_payment : nil,
+      transaction_date: transaction_date,
+      notes: notes,
+      source: payroll_item.present? ? "payroll" : "manual",
+      recorded_by: recorded_by
+    )
+
+    if balance_tracked?
+      new_balance = (balance_before - actual_payment).round(2)
+      attrs = { current_balance: new_balance }
+      attrs[:status] = "paid_off" if new_balance.zero?
+      attrs[:paid_off_date] = transaction_date if new_balance.zero?
+      update!(attrs)
+    end
+    record_payroll_schedule_payment!(transaction, owed_before, pay_period, payroll_item) if owed_before
+
+    actual_payment
+  end
+
   # §5.5 step 4: the paycheck row matches the line commit step 1 checked.
   def validate_schedule_line_payment!(line, payroll_item, amount)
     raise ArgumentError, "#{name}: scheduled loan line is missing. Unapprove and recalculate this payroll before committing" unless line
@@ -339,40 +357,40 @@ class EmployeeLoan < ApplicationRecord
   # §6.4: a manual payment on a loan with a carried amount. Checked, it pays
   # min(actual payment, owed) of the carry and needs the switch on. Unchecked,
   # a balance-tracked loan still applies max(0, owed − new balance).
-  def record_manual_payment_with_carry!(amount:, date:, notes:, recorded_by:, apply_to_carried:)
+  #
+  # Runs inside record_payment!'s lock chain (locked: what
+  # LoanSchedules.with_schedule_locks yielded) and the loan lock, so the
+  # ledger read here is the one the payment is applied against.
+  def record_manual_payment_with_carry!(amount:, date:, notes:, recorded_by:, apply_to_carried:, locked:)
     apply = apply_to_carried.nil? ? ModuleSwitch.on?(company, LoanSchedules::SCHEDULE_KEY) : apply_to_carried
-    # Choosing the lock: a payment applied to a carry needs the switch; one
-    # on a loan with nothing carried, or not applied, never does.
-    apply &&= LoanSchedules::Ledger.owed(self).positive?
-    locks = apply ? LoanSchedules.method(:with_open_switch!) : LoanSchedules.method(:with_schedule_locks)
-    locks.call(company) do
-      with_lock do
-        raise ArgumentError, "Loan is not active" unless active?
+    owed = LoanSchedules::Ledger.owed(self)
+    # A payment applied to a carry needs the switch; one on a loan with
+    # nothing carried, or not applied, never does.
+    apply &&= owed.positive?
+    raise ModuleSwitch::Off, LoanSchedules::OFF_MESSAGE if apply && !locked.fetch(:activation)
+    raise ArgumentError, "Loan is not active" unless active?
 
-        owed = LoanSchedules::Ledger.owed(self)
-        actual_payment = balance_tracked? ? [ amount, current_balance ].min : amount
-        balance_before = balance_tracked? ? current_balance : nil
-        transaction_date = date || PayrollBusinessClock.today
-        transaction = loan_transactions.create!(
-          transaction_type: "payment", amount: actual_payment, balance_before: balance_before,
-          balance_after: balance_tracked? ? balance_before - actual_payment : nil, transaction_date: transaction_date,
-          notes: notes, source: "manual", recorded_by: recorded_by
-        )
-        if balance_tracked?
-          new_balance = (balance_before - actual_payment).round(2)
-          attrs = { current_balance: new_balance }
-          attrs[:status] = "paid_off" if new_balance.zero?
-          attrs[:paid_off_date] = transaction_date if new_balance.zero?
-          update!(attrs)
-        end
-        applied = apply ? [ actual_payment, owed ].min : 0.to_d
-        applied = [ applied, owed - current_balance.to_d ].max if balance_tracked?
-        if applied.positive?
-          LoanSchedules::Ledger.append!(self, entry_type: "payment", amount: applied.round(2), loan_transaction: transaction)
-        end
-        actual_payment
-      end
+    actual_payment = balance_tracked? ? [ amount, current_balance ].min : amount
+    balance_before = balance_tracked? ? current_balance : nil
+    transaction_date = date || PayrollBusinessClock.today
+    transaction = loan_transactions.create!(
+      transaction_type: "payment", amount: actual_payment, balance_before: balance_before,
+      balance_after: balance_tracked? ? balance_before - actual_payment : nil, transaction_date: transaction_date,
+      notes: notes, source: "manual", recorded_by: recorded_by
+    )
+    if balance_tracked?
+      new_balance = (balance_before - actual_payment).round(2)
+      attrs = { current_balance: new_balance }
+      attrs[:status] = "paid_off" if new_balance.zero?
+      attrs[:paid_off_date] = transaction_date if new_balance.zero?
+      update!(attrs)
     end
+    applied = apply ? [ actual_payment, owed ].min : 0.to_d
+    applied = [ applied, owed - current_balance.to_d ].max if balance_tracked?
+    if applied.positive?
+      LoanSchedules::Ledger.append!(self, entry_type: "payment", amount: applied.round(2), loan_transaction: transaction)
+    end
+    actual_payment
   end
 
   def carry_locks_needed?

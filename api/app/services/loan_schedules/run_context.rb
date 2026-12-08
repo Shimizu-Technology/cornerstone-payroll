@@ -88,12 +88,15 @@ module LoanSchedules
       end
     end
 
-    # Any scheduled loan on this run already has this month's due from
-    # another non-voided run: "This payroll takes no scheduled installment"
-    # is then a valid answer (§4.3 already_recorded). Only loans that get a
-    # line here count: a financially reportable paycheck and a loan eligible
-    # on it, so a paid-off or not-yet-started loan's due never lets another
-    # loan's month be skipped.
+    # "This payroll takes no scheduled installment" is a valid answer (§4.3
+    # already_recorded) only when it skips no loan's installment: some loan
+    # on this run has this month's due from another non-voided run, and every
+    # loan here already has a due for the month (a due from a voided run is
+    # already owed and carries). Only loans that get a line here count: a
+    # financially reportable paycheck and a loan eligible on it, so a paid-off
+    # or not-yet-started loan's due never lets another loan's month be
+    # skipped. Decisions checks this before offering the answer, and the slot
+    # before applying it.
     def already_recorded_on_run?
       return @already_recorded_on_run if defined?(@already_recorded_on_run)
 
@@ -105,9 +108,10 @@ module LoanSchedules
           LoanSchedules.eligible?(loan, pay_date: pay_period.pay_date, payroll_item: item)
         end.map(&:id)
       end.uniq
-      @already_recorded_on_run = eligible_ids.any? &&
-        dues_from_other_runs.where(employee_loan_id: eligible_ids, due_month: month)
-          .where.not(pay_period_id: PayPeriod.where(correction_status: "voided").select(:id)).exists?
+      month_dues = dues_from_other_runs.where(employee_loan_id: eligible_ids, due_month: month)
+      recorded = month_dues.where.not(pay_period_id: PayPeriod.where(correction_status: "voided").select(:id))
+      @already_recorded_on_run = eligible_ids.any? && recorded.exists? &&
+        month_dues.distinct.pluck(:employee_loan_id).to_set.superset?(eligible_ids.to_set)
     end
 
     private

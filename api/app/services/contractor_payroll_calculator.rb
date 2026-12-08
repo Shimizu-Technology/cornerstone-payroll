@@ -26,6 +26,7 @@ class ContractorPayrollCalculator < PayrollCalculator
     clear_deduction_state
     zero_out_taxes
     record_payroll_field_employee_deductions
+    apply_scheduled_named_loan_repayments!
     record_payroll_field_employer_contributions
     calculate_totals
     calculate_net_pay

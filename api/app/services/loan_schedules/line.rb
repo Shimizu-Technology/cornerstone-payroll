@@ -29,7 +29,27 @@ module LoanSchedules
     def blocked? = slot_status == "blocked"
     def needs_review? = slot_status == "needs_review"
 
+    # The schedule setting §5.5 step 1 compares: the payday-defining columns
+    # (§2) of the schedule row the calendar used, not the row id, so an
+    # offset change makes the line stale and a deadline-only edit (a new row
+    # with the same paydays) doesn't.
+    def payday_setting
+      return if company_pay_schedule_id.nil?
+
+      CompanyPaySchedule.where(id: company_pay_schedule_id).pick(*MonthPaydays::PAYDAY_COLUMNS)&.map(&:to_s)
+    end
+
     def comparable
+      compared_fields.merge(payday_setting: payday_setting)
+    end
+
+    def record_attributes
+      to_h
+    end
+
+    private
+
+    def compared_fields
       COMPARED.index_with do |field|
         value = public_send(field)
         case field
@@ -47,10 +67,6 @@ module LoanSchedules
         else value
         end
       end
-    end
-
-    def record_attributes
-      to_h
     end
   end
 end
