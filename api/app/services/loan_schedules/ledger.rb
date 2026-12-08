@@ -108,8 +108,8 @@ module LoanSchedules
         return scope unless excluding_pay_period_id
 
         excluded = EmployeeLoanScheduleEntry.where(employee_loan_id: loan.id, pay_period_id: excluding_pay_period_id)
-        scope.where("pay_period_id IS NULL OR pay_period_id <> ?", excluding_pay_period_id)
-          .where("reverses_entry_id IS NULL OR reverses_entry_id NOT IN (#{excluded.select(:id).to_sql})")
+        kept = scope.where("pay_period_id IS NULL OR pay_period_id <> ?", excluding_pay_period_id)
+        kept.where(reverses_entry_id: nil).or(kept.where.not(reverses_entry_id: excluded.select(:id)))
       end
     end
   end

@@ -222,6 +222,41 @@ RSpec.describe "Loan deduction schedule schema" do
           .to raise_error(ActiveRecord::RecordInvalid)
         expect(loan.schedule_entries.where(entry_type: "payment")).to be_empty
       end
+
+      it "rejects a payment reversal whose loan transaction doesn't reverse the payment's transaction in the model" do
+        own_transaction, own_payment = payment_on(loan)
+        other_transaction, = payment_on(loan, amount: 20)
+        wrong_reversal = reversal_transaction(loan, other_transaction)
+        reversal = ->(transaction) do
+          EmployeeLoanScheduleEntry.new(employee_loan: loan, entry_type: "payment_reversal", amount: 10,
+            loan_transaction: transaction, reverses_entry: own_payment)
+        end
+
+        expect(errors_for(reversal.call(wrong_reversal), :loan_transaction))
+          .to include("must reverse the payment's loan transaction")
+        expect(errors_for(reversal.call(other_transaction), :loan_transaction))
+          .to include("must reverse the payment's loan transaction")
+        expect(reversal.call(reversal_transaction(loan, own_transaction))).to be_valid
+      end
+
+      it "rejects a paycheck for another employee or another run in the model" do
+        own_transaction, = payment_on(loan)
+        coworker_item = create(:payroll_item, company: company, employee: create(:employee, company: company), pay_period: period)
+        other_period = create(:pay_period, company: company, start_date: period.end_date + 1, end_date: period.end_date + 14,
+          pay_date: period.pay_date + 14)
+        later_item = create(:payroll_item, company: company, employee: employee, pay_period: other_period)
+        payment = ->(**attributes) do
+          EmployeeLoanScheduleEntry.new({ employee_loan: loan, entry_type: "payment", amount: 10,
+            loan_transaction: own_transaction, pay_period: period, payroll_item: item }.merge(attributes))
+        end
+
+        expect(errors_for(payment.call(payroll_item: coworker_item), :payroll_item))
+          .to include("must be the loan employee's paycheck")
+        expect(errors_for(payment.call(payroll_item: later_item), :payroll_item)).to include("must be on the entry's run")
+        expect(errors_for(payment.call(pay_period: nil), :payroll_item)).to include("must be on the entry's run")
+        expect(errors_for(payment.call, :payroll_item)).to be_empty
+        expect(errors_for(payment.call(payroll_item: nil), :payroll_item)).to be_empty
+      end
     end
   end
 

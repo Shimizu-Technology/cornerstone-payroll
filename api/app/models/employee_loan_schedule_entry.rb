@@ -34,6 +34,8 @@ class EmployeeLoanScheduleEntry < ApplicationRecord
   validate :due_month_shape, if: :due?
   validate :reverses_matching_entry, if: -> { reversal? && reverses_entry }
   validate :loan_transaction_on_same_loan, if: :loan_transaction
+  validate :payroll_item_on_same_employee_and_run, if: :payroll_item
+  validate :reversal_transaction_matches, if: -> { entry_type == "payment_reversal" && reverses_entry && loan_transaction }
 
   def due?
     entry_type == "due"
@@ -69,6 +71,18 @@ class EmployeeLoanScheduleEntry < ApplicationRecord
 
   def loan_transaction_on_same_loan
     errors.add(:loan_transaction, "must be on the same loan") unless same_loan?(loan_transaction)
+  end
+
+  def payroll_item_on_same_employee_and_run
+    errors.add(:payroll_item, "must be the loan employee's paycheck") unless payroll_item.employee_id == employee_loan&.employee_id
+    errors.add(:payroll_item, "must be on the entry's run") unless payroll_item.pay_period_id == pay_period_id
+  end
+
+  # A payment reversal's loan transaction reverses the payment's transaction.
+  def reversal_transaction_matches
+    return if loan_transaction.reverses_transaction_id == reverses_entry.loan_transaction_id
+
+    errors.add(:loan_transaction, "must reverse the payment's loan transaction")
   end
 
   def same_loan?(record)

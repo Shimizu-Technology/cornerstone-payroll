@@ -168,6 +168,8 @@ class PayPeriodLifecycleService
         create_fit_tax_deposit_check!(committed_items) if pay_period.company.auto_create_fit_check?
         record_correction_commit! if pay_period.correction_run?
         CloseoutChecklists::RunGenerator.generate!(pay_period: pay_period, company: @locked_company, actor: actor)
+        FulfillmentSteps::Generator.generate!(pay_period: pay_period, company: @locked_company,
+          activations: @open_module_switches, actor: actor)
         recorded_acknowledgements = record_aire_processing_acknowledgements
         acknowledgement_ids[:batch].concat(recorded_acknowledgements[:batch])
         acknowledgement_ids[:entries].concat(recorded_acknowledgements[:entries])
