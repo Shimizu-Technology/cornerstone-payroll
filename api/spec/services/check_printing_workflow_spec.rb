@@ -290,4 +290,37 @@ RSpec.describe "Unified check printing workflow" do
     )
     expect(Rails.logger).to have_received(:error).with(include("ArgumentError: private xref parser detail"))
   end
+
+  context "on single-check stock" do
+    let(:company) { create(:company, check_stock_type: "top_check") }
+
+    # Once when rendering and once when rechecking the locked selection.
+    it "loads scheduled loan stub lines for every check once per pass" do
+      second_employee = create(:employee, company: company)
+      second_check = create(:payroll_item, :with_check, company: company, pay_period: pay_period, employee: second_employee,
+        check_number: "1003", net_pay: 940)
+      loan_line_queries = 0
+      counter = lambda do |*, payload|
+        next if payload[:cached] || payload[:name] == "SCHEMA"
+
+        loan_line_queries += 1 if payload[:sql].match?(/FROM "payroll_item_loan_schedule_lines"/)
+      end
+
+      run = ActiveSupport::Notifications.subscribed(counter, "sql.active_record") do
+        CheckPrintRunGenerationService.new(
+          pay_period: pay_period,
+          actor: actor,
+          payroll_item_ids: [ employee_check.id, second_check.id ],
+          non_employee_check_ids: [],
+          starting_slot: 1,
+          printer_profile_id: printer_profile.id,
+          printer_profile_lock_version: printer_profile.lock_version,
+          storage: storage
+        ).call
+      end
+
+      expect(run.manifest.size).to eq(2)
+      expect(loan_line_queries).to eq(2)
+    end
+  end
 end
