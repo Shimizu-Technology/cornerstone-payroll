@@ -148,6 +148,30 @@ Rails.application.routes.draw do
         resources :audit_logs, only: :index do
           collection { get :export }
         end
+        # Non-payroll Operations Boards and the Daily Task Board (#977).
+        resources :operation_templates, only: %i[index show create update] do
+          resources :tasks, controller: "operation_template_tasks", only: %i[create update destroy] do
+            collection { post :reorder }
+          end
+        end
+        resources :operation_assignments, only: %i[index create update destroy]
+        resources :operation_cycles, only: %i[index show create]
+        resources :operation_tasks, only: %i[index update] do
+          member do
+            post :complete
+            post :reopen
+          end
+        end
+        resources :daily_tasks, only: %i[index show create update destroy] do
+          collection do
+            post :reorder
+            post :bulk_create
+            post :copy_to_date
+          end
+        end
+        resources :daily_task_imports, only: :create do
+          collection { post :preview }
+        end
       end if payroll_routes
 
       resources :form_500s, only: [] do

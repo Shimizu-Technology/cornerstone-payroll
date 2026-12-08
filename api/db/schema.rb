@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_08_080000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_090000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -5754,6 +5754,227 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_080000) do
     t.index ["file_key"], name: "index_portal_upload_cleanups_on_file_key", unique: true
   end
 
+  create_table "practice_client_operation_assignments", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "tax_client_id", null: false
+    t.bigint "practice_operation_template_id", null: false
+    t.string "cadence_type"
+    t.integer "cadence_interval"
+    t.date "cadence_anchor"
+    t.bigint "excluded_template_task_ids", default: [], null: false, array: true
+    t.date "active_from"
+    t.date "active_until"
+    t.boolean "is_active", default: true, null: false
+    t.boolean "auto_generate", default: true, null: false
+    t.bigint "created_by_id"
+    t.boolean "legacy_readonly", default: false, null: false
+    t.string "legacy_source_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "id", "organization_id" ], name: "idx_practice_client_operation_assignments_tenant_key", unique: true
+    t.index [ "organization_id", "is_active", "auto_generate" ], name: "idx_practice_client_operation_assignments_auto"
+    t.index [ "organization_id", "legacy_source_id" ], name: "idx_practice_client_operation_assignments_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index [ "organization_id", "tax_client_id", "practice_operation_template_id" ], name: "idx_practice_client_operation_assignments_unique", unique: true
+    t.index [ "practice_operation_template_id", "organization_id" ], name: "idx_practice_client_operation_assignments_template"
+    t.index [ "tax_client_id", "organization_id" ], name: "idx_practice_client_operation_assignments_client"
+    t.check_constraint "NOT legacy_readonly OR NOT is_active AND NOT auto_generate", name: "practice_client_operation_assignments_legacy_inactive"
+    t.check_constraint "active_from IS NULL OR active_until IS NULL OR active_until >= active_from", name: "practice_client_operation_assignments_window_check"
+    t.check_constraint "cadence_interval IS NULL OR cadence_interval >= 1 AND cadence_interval <= 366", name: "practice_client_operation_assignments_interval_check"
+    t.check_constraint "cadence_type IS NULL OR (cadence_type::text = ANY (ARRAY['weekly'::character varying, 'biweekly'::character varying, 'monthly'::character varying, 'quarterly'::character varying, 'annually'::character varying, 'custom'::character varying]::text[]))", name: "practice_client_operation_assignments_cadence_check"
+    t.check_constraint "cadence_type::text IS DISTINCT FROM 'custom'::text OR cadence_interval IS NOT NULL", name: "practice_client_operation_assignments_custom_interval"
+    t.check_constraint "cardinality(excluded_template_task_ids) <= 200", name: "practice_client_operation_assignments_excluded_check"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "practice_client_operation_assignments_legacy_source_id_check"
+  end
+
+  create_table "practice_daily_tasks", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.date "task_date", null: false
+    t.string "title", null: false
+    t.text "description"
+    t.string "priority", default: "normal", null: false
+    t.string "status", default: "not_started", null: false
+    t.integer "position", default: 0, null: false
+    t.date "due_on"
+    t.bigint "assigned_to_id"
+    t.bigint "created_by_id"
+    t.timestamptz "completed_at"
+    t.bigint "completed_by_id"
+    t.bigint "tax_client_id"
+    t.bigint "practice_service_type_id"
+    t.bigint "tax_return_id"
+    t.bigint "copied_from_id"
+    t.string "legacy_source_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "completed_by_id", "organization_id" ], name: "idx_practice_daily_tasks_completed_by", where: "(completed_by_id IS NOT NULL)"
+    t.index [ "created_by_id", "organization_id" ], name: "idx_practice_daily_tasks_creator", where: "(created_by_id IS NOT NULL)"
+    t.index [ "id", "organization_id" ], name: "idx_practice_daily_tasks_tenant_key", unique: true
+    t.index [ "organization_id", "assigned_to_id", "task_date" ], name: "idx_practice_daily_tasks_assignee"
+    t.index [ "organization_id", "copied_from_id", "task_date" ], name: "idx_practice_daily_tasks_copy_once", unique: true, where: "(copied_from_id IS NOT NULL)"
+    t.index [ "organization_id", "legacy_source_id" ], name: "idx_practice_daily_tasks_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index [ "organization_id", "status", "due_on" ], name: "idx_practice_daily_tasks_status_due"
+    t.index [ "organization_id", "task_date", "position" ], name: "idx_practice_daily_tasks_board"
+    t.index [ "practice_service_type_id", "organization_id" ], name: "idx_practice_daily_tasks_service_type", where: "(practice_service_type_id IS NOT NULL)"
+    t.index [ "tax_client_id", "organization_id" ], name: "idx_practice_daily_tasks_client", where: "(tax_client_id IS NOT NULL)"
+    t.index [ "tax_return_id", "organization_id" ], name: "idx_practice_daily_tasks_return", where: "(tax_return_id IS NOT NULL)"
+    t.check_constraint "(status::text = ANY (ARRAY['completed'::character varying, 'filed_with_drt'::character varying, 'filed_with_irs'::character varying]::text[])) = (completed_at IS NOT NULL)", name: "practice_daily_tasks_completed_check"
+    t.check_constraint "\"position\" >= 0 AND \"position\" <= 100000", name: "practice_daily_tasks_position_check"
+    t.check_constraint "char_length(btrim(title::text)) >= 1 AND char_length(btrim(title::text)) <= 300", name: "practice_daily_tasks_title_check"
+    t.check_constraint "completed_by_id IS NULL OR completed_at IS NOT NULL", name: "practice_daily_tasks_completed_by_check"
+    t.check_constraint "copied_from_id IS NULL OR copied_from_id <> id", name: "practice_daily_tasks_copied_not_self"
+    t.check_constraint "description IS NULL OR char_length(description) <= 5000", name: "practice_daily_tasks_description_check"
+    t.check_constraint "due_on IS NULL OR due_on >= '2000-01-01'::date AND due_on <= '2100-12-31'::date", name: "practice_daily_tasks_due_on_check"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "practice_daily_tasks_legacy_source_id_check"
+    t.check_constraint "priority::text = ANY (ARRAY['low'::character varying, 'normal'::character varying, 'high'::character varying, 'urgent'::character varying]::text[])", name: "practice_daily_tasks_priority_check"
+    t.check_constraint "status::text = ANY (ARRAY['not_started'::character varying, 'in_progress'::character varying, 'in_review'::character varying, 'pending_info'::character varying, 'ready_to_file'::character varying, 'ready_for_signature'::character varying, 'filed_with_drt'::character varying, 'filed_with_irs'::character varying, 'completed'::character varying, 'other'::character varying]::text[])", name: "practice_daily_tasks_status_check"
+    t.check_constraint "task_date >= '2000-01-01'::date AND task_date <= '2100-12-31'::date", name: "practice_daily_tasks_task_date_check"
+  end
+
+  create_table "practice_operation_cycles", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "tax_client_id", null: false
+    t.bigint "practice_operation_template_id", null: false
+    t.bigint "practice_client_operation_assignment_id"
+    t.string "category", null: false
+    t.string "cycle_label", null: false
+    t.date "period_start", null: false
+    t.date "period_end", null: false
+    t.string "period_key", null: false
+    t.date "due_on"
+    t.string "status", default: "active", null: false
+    t.string "generation_mode", default: "manual", null: false
+    t.timestamptz "generated_at"
+    t.bigint "generated_by_id"
+    t.boolean "legacy_readonly", default: false, null: false
+    t.string "legacy_source_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "id", "organization_id" ], name: "idx_practice_operation_cycles_tenant_key", unique: true
+    t.index [ "organization_id", "legacy_source_id" ], name: "idx_practice_operation_cycles_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index [ "organization_id", "status", "category", "due_on" ], name: "idx_practice_operation_cycles_board"
+    t.index [ "organization_id", "tax_client_id", "practice_operation_template_id", "period_key" ], name: "idx_practice_operation_cycles_unique_period", unique: true
+    t.index [ "practice_client_operation_assignment_id", "organization_id" ], name: "idx_practice_operation_cycles_assignment", where: "(practice_client_operation_assignment_id IS NOT NULL)"
+    t.index [ "practice_operation_template_id", "organization_id" ], name: "idx_practice_operation_cycles_template"
+    t.index [ "tax_client_id", "organization_id", "period_start" ], name: "idx_practice_operation_cycles_client"
+    t.check_constraint "category::text <> 'payroll'::text OR legacy_readonly", name: "practice_operation_cycles_payroll_legacy_only"
+    t.check_constraint "category::text = ANY (ARRAY['payroll'::character varying, 'bookkeeping'::character varying, 'compliance'::character varying, 'general'::character varying, 'custom'::character varying]::text[])", name: "practice_operation_cycles_category_check"
+    t.check_constraint "char_length(btrim(cycle_label::text)) >= 1 AND char_length(btrim(cycle_label::text)) <= 300", name: "practice_operation_cycles_label_check"
+    t.check_constraint "generation_mode::text <> 'legacy_import'::text OR legacy_readonly OR legacy_source_id IS NOT NULL", name: "practice_operation_cycles_legacy_mode"
+    t.check_constraint "generation_mode::text = ANY (ARRAY['auto'::character varying, 'manual'::character varying, 'legacy_import'::character varying]::text[])", name: "practice_operation_cycles_mode_check"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "practice_operation_cycles_legacy_source_id_check"
+    t.check_constraint "period_end >= period_start", name: "practice_operation_cycles_period_check"
+    t.check_constraint "period_key::text ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[.][.][0-9]{4}-[0-9]{2}-[0-9]{2}$'::text", name: "practice_operation_cycles_period_key_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'completed'::character varying, 'cancelled'::character varying]::text[])", name: "practice_operation_cycles_status_check"
+  end
+
+  create_table "practice_operation_tasks", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "practice_operation_cycle_id", null: false
+    t.bigint "practice_operation_template_task_id"
+    t.string "title", null: false
+    t.text "description"
+    t.integer "position", default: 0, null: false
+    t.bigint "dependency_task_ids", default: [], null: false, array: true
+    t.date "due_on"
+    t.bigint "assigned_to_id"
+    t.string "status", default: "not_started", null: false
+    t.timestamptz "started_at"
+    t.timestamptz "completed_at"
+    t.bigint "completed_by_id"
+    t.boolean "evidence_required", default: false, null: false
+    t.text "evidence_note"
+    t.string "proof_url"
+    t.text "notes"
+    t.bigint "linked_time_entry_id"
+    t.bigint "legacy_time_entry_id"
+    t.boolean "legacy_readonly", default: false, null: false
+    t.string "legacy_source_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "completed_by_id", "organization_id" ], name: "idx_practice_operation_tasks_completed_by", where: "(completed_by_id IS NOT NULL)"
+    t.index [ "id", "organization_id" ], name: "idx_practice_operation_tasks_tenant_key", unique: true
+    t.index [ "organization_id", "assigned_to_id", "status" ], name: "idx_practice_operation_tasks_assignee"
+    t.index [ "organization_id", "legacy_source_id" ], name: "idx_practice_operation_tasks_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index [ "organization_id", "legacy_time_entry_id" ], name: "idx_practice_operation_tasks_legacy_time_entry", where: "(legacy_time_entry_id IS NOT NULL)"
+    t.index [ "organization_id", "linked_time_entry_id" ], name: "idx_practice_operation_tasks_time_entry", unique: true, where: "(linked_time_entry_id IS NOT NULL)"
+    t.index [ "practice_operation_cycle_id", "organization_id", "position" ], name: "idx_practice_operation_tasks_cycle_order"
+    t.index [ "practice_operation_template_task_id", "organization_id" ], name: "idx_practice_operation_tasks_template_task", where: "(practice_operation_template_task_id IS NOT NULL)"
+    t.check_constraint "(status::text = 'done'::text) = (completed_at IS NOT NULL)", name: "practice_operation_tasks_completed_check"
+    t.check_constraint "\"position\" >= 0 AND \"position\" <= 10000", name: "practice_operation_tasks_position_check"
+    t.check_constraint "char_length(btrim(title::text)) >= 1 AND char_length(btrim(title::text)) <= 200", name: "practice_operation_tasks_title_check"
+    t.check_constraint "completed_by_id IS NULL OR status::text = 'done'::text", name: "practice_operation_tasks_completed_by_check"
+    t.check_constraint "description IS NULL OR char_length(description) <= 2000", name: "practice_operation_tasks_description_check"
+    t.check_constraint "evidence_note IS NULL OR char_length(evidence_note) <= 5000", name: "practice_operation_tasks_evidence_note_check"
+    t.check_constraint "legacy_readonly OR NOT evidence_required OR status::text <> 'done'::text OR COALESCE(char_length(btrim(evidence_note)), 0) >= 1 OR proof_url IS NOT NULL", name: "practice_operation_tasks_evidence_required"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "practice_operation_tasks_legacy_source_id_check"
+    t.check_constraint "legacy_time_entry_id IS NULL OR legacy_time_entry_id > 0", name: "practice_operation_tasks_legacy_time_entry_check"
+    t.check_constraint "linked_time_entry_id IS NULL OR linked_time_entry_id > 0", name: "practice_operation_tasks_time_entry_check"
+    t.check_constraint "notes IS NULL OR char_length(notes) <= 10000", name: "practice_operation_tasks_notes_check"
+    t.check_constraint "proof_url IS NULL OR char_length(proof_url::text) <= 2000 AND proof_url::text ~ '^https://[^[:space:]]+$'::text", name: "practice_operation_tasks_proof_url_check"
+    t.check_constraint "status::text = ANY (ARRAY['not_started'::character varying, 'in_progress'::character varying, 'blocked'::character varying, 'done'::character varying]::text[])", name: "practice_operation_tasks_status_check"
+  end
+
+  create_table "practice_operation_template_tasks", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "practice_operation_template_id", null: false
+    t.string "title", null: false
+    t.text "description"
+    t.integer "position", default: 0, null: false
+    t.bigint "dependency_template_task_ids", default: [], null: false, array: true
+    t.integer "due_offset_value"
+    t.string "due_offset_unit"
+    t.string "due_offset_from"
+    t.bigint "default_assignee_id"
+    t.boolean "evidence_required", default: false, null: false
+    t.boolean "is_active", default: true, null: false
+    t.boolean "legacy_readonly", default: false, null: false
+    t.string "legacy_source_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "practice_operation_template_id, organization_id, lower((title)::text)", name: "idx_practice_operation_template_tasks_template_title", unique: true
+    t.index [ "default_assignee_id", "organization_id" ], name: "idx_practice_operation_template_tasks_assignee", where: "(default_assignee_id IS NOT NULL)"
+    t.index [ "id", "organization_id" ], name: "idx_practice_operation_template_tasks_tenant_key", unique: true
+    t.index [ "organization_id", "legacy_source_id" ], name: "idx_practice_operation_template_tasks_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.index [ "organization_id", "practice_operation_template_id", "position" ], name: "idx_practice_operation_template_tasks_order"
+    t.check_constraint "\"position\" >= 0 AND \"position\" <= 10000", name: "practice_operation_template_tasks_position_check"
+    t.check_constraint "char_length(btrim(title::text)) >= 1 AND char_length(btrim(title::text)) <= 200", name: "practice_operation_template_tasks_title_check"
+    t.check_constraint "description IS NULL OR char_length(description) <= 2000", name: "practice_operation_template_tasks_description_check"
+    t.check_constraint "due_offset_from IS NULL OR (due_offset_from::text = ANY (ARRAY['period_start'::character varying, 'period_end'::character varying]::text[]))", name: "practice_operation_template_tasks_offset_from_check"
+    t.check_constraint "due_offset_unit IS NULL OR (due_offset_unit::text = ANY (ARRAY['days'::character varying, 'business_days'::character varying]::text[]))", name: "practice_operation_template_tasks_offset_unit_check"
+    t.check_constraint "due_offset_value IS NULL AND due_offset_unit IS NULL AND due_offset_from IS NULL OR due_offset_value IS NOT NULL AND due_offset_unit IS NOT NULL AND due_offset_from IS NOT NULL", name: "practice_operation_template_tasks_offset_together"
+    t.check_constraint "due_offset_value IS NULL OR due_offset_value >= '-366'::integer AND due_offset_value <= 366", name: "practice_operation_template_tasks_offset_value_check"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "practice_operation_template_tasks_legacy_source_id_check"
+  end
+
+  create_table "practice_operation_templates", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "name", null: false
+    t.text "description"
+    t.string "category", default: "general", null: false
+    t.string "recurrence_type", default: "monthly", null: false
+    t.integer "recurrence_interval"
+    t.boolean "auto_generate", default: true, null: false
+    t.boolean "is_active", default: true, null: false
+    t.bigint "created_by_id"
+    t.boolean "legacy_readonly", default: false, null: false
+    t.string "legacy_source_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "organization_id, lower((name)::text)", name: "idx_practice_operation_templates_org_name", unique: true
+    t.index [ "id", "organization_id" ], name: "idx_practice_operation_templates_tenant_key", unique: true
+    t.index [ "organization_id", "category", "is_active" ], name: "idx_practice_operation_templates_org_category"
+    t.index [ "organization_id", "legacy_source_id" ], name: "idx_practice_operation_templates_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
+    t.check_constraint "NOT legacy_readonly OR NOT is_active AND NOT auto_generate", name: "practice_operation_templates_legacy_inactive"
+    t.check_constraint "category::text <> 'payroll'::text OR legacy_readonly", name: "practice_operation_templates_payroll_legacy_only"
+    t.check_constraint "category::text = ANY (ARRAY['payroll'::character varying, 'bookkeeping'::character varying, 'compliance'::character varying, 'general'::character varying, 'custom'::character varying]::text[])", name: "practice_operation_templates_category_check"
+    t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 120", name: "practice_operation_templates_name_check"
+    t.check_constraint "description IS NULL OR char_length(description) <= 2000", name: "practice_operation_templates_description_check"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "practice_operation_templates_legacy_source_id_check"
+    t.check_constraint "recurrence_interval IS NULL OR recurrence_interval >= 1 AND recurrence_interval <= 366", name: "practice_operation_templates_interval_check"
+    t.check_constraint "recurrence_type::text <> 'custom'::text OR recurrence_interval IS NOT NULL", name: "practice_operation_templates_custom_interval"
+    t.check_constraint "recurrence_type::text = ANY (ARRAY['weekly'::character varying, 'biweekly'::character varying, 'monthly'::character varying, 'quarterly'::character varying, 'annually'::character varying, 'custom'::character varying]::text[])", name: "practice_operation_templates_recurrence_check"
+  end
+
   create_table "practice_service_tasks", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.bigint "practice_service_type_id", null: false
@@ -8983,6 +9204,33 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_080000) do
   add_foreign_key "portal_notification_recipients", "users", on_delete: :cascade
   add_foreign_key "portal_thread_read_receipts", "client_portal_threads"
   add_foreign_key "portal_thread_read_receipts", "users"
+  add_foreign_key "practice_client_operation_assignments", "organizations", on_delete: :restrict
+  add_foreign_key "practice_client_operation_assignments", "practice_operation_templates", column: [ "practice_operation_template_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_client_op_assignments_template_tenant", on_delete: :restrict
+  add_foreign_key "practice_client_operation_assignments", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_client_op_assignments_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "practice_client_operation_assignments", "users", column: [ "created_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_client_op_assignments_created_by_tenant", on_delete: :restrict
+  add_foreign_key "practice_daily_tasks", "organizations", on_delete: :restrict
+  add_foreign_key "practice_daily_tasks", "practice_daily_tasks", column: [ "copied_from_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_daily_tasks_copied_from_tenant", on_delete: :restrict
+  add_foreign_key "practice_daily_tasks", "practice_service_types", column: [ "practice_service_type_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_daily_tasks_practice_service_type_tenant", on_delete: :restrict
+  add_foreign_key "practice_daily_tasks", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_daily_tasks_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "practice_daily_tasks", "tax_returns", column: [ "tax_return_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_daily_tasks_tax_return_tenant", on_delete: :restrict
+  add_foreign_key "practice_daily_tasks", "users", column: [ "assigned_to_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_daily_tasks_assigned_to_tenant", on_delete: :restrict
+  add_foreign_key "practice_daily_tasks", "users", column: [ "completed_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_daily_tasks_completed_by_tenant", on_delete: :restrict
+  add_foreign_key "practice_daily_tasks", "users", column: [ "created_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_daily_tasks_created_by_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_cycles", "organizations", on_delete: :restrict
+  add_foreign_key "practice_operation_cycles", "practice_client_operation_assignments", column: [ "practice_client_operation_assignment_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_cycles_assignment_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_cycles", "practice_operation_templates", column: [ "practice_operation_template_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_cycles_template_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_cycles", "tax_clients", column: [ "tax_client_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_cycles_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_cycles", "users", column: [ "generated_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_cycles_generated_by_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_tasks", "organizations", on_delete: :restrict
+  add_foreign_key "practice_operation_tasks", "practice_operation_cycles", column: [ "practice_operation_cycle_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_tasks_cycle_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_tasks", "practice_operation_template_tasks", column: [ "practice_operation_template_task_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_tasks_template_task_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_tasks", "users", column: [ "assigned_to_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_tasks_assigned_to_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_tasks", "users", column: [ "completed_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_tasks_completed_by_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_template_tasks", "organizations", on_delete: :restrict
+  add_foreign_key "practice_operation_template_tasks", "practice_operation_templates", column: [ "practice_operation_template_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_template_tasks_template_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_template_tasks", "users", column: [ "default_assignee_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_template_tasks_default_assignee_tenant", on_delete: :restrict
+  add_foreign_key "practice_operation_templates", "organizations", on_delete: :restrict
+  add_foreign_key "practice_operation_templates", "users", column: [ "created_by_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_op_templates_created_by_tenant", on_delete: :restrict
   add_foreign_key "practice_service_tasks", "organizations", on_delete: :restrict
   add_foreign_key "practice_service_tasks", "practice_service_types", column: [ "practice_service_type_id", "organization_id" ], primary_key: [ "id", "organization_id" ], name: "fk_practice_service_tasks_practice_service_type_tenant", on_delete: :restrict
   add_foreign_key "practice_service_types", "organizations", on_delete: :restrict
