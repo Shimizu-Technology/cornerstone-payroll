@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { ClipboardCheck } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { Select } from '@/components/ui/select';
 import { Table } from '@/components/ui/table';
+import { FulfillmentDrawer, type FulfillmentDrawerTarget } from '@/components/payroll/fulfillment/FulfillmentDrawer';
 import { formatDate } from '@/lib/display-date';
 import { cn, formatGuamDateTime } from '@/lib/utils';
 import {
@@ -21,7 +23,14 @@ const STAGE_LABELS: Record<RunBoardStage, string> = {
   draft: 'Draft',
   awaiting_approval: 'Awaiting approval',
   ready_to_commit: 'Ready to commit',
+  tax_checks_pending: 'Tax checks',
+  payroll_checks_pending: 'Payroll checks',
+  delivery_pending: 'Check delivery',
+  checklist_pending: 'Close-out checklist',
 };
+
+/** Stage filter value covering every committed run still in fulfillment. */
+const FULFILLMENT_FILTER = 'fulfillment';
 
 const OWNER_LABELS: Record<RunBoardOwner, string> = {
   client: 'Client',
@@ -39,6 +48,8 @@ const BLOCKER_LABELS: Record<string, string> = {
   employee_readiness: 'Employees not ready to pay',
   tax_deposit_overdue: 'Tax deposit overdue',
   overdue_agency_notices: 'Overdue agency notice',
+  overdue_fulfillment_step: 'Fulfillment step overdue',
+  blocked_fulfillment_step: 'Fulfillment step blocked',
 };
 
 const STAGE_VARIANTS: Record<RunBoardStage, 'default' | 'warning' | 'info' | 'success' | 'danger'> = {
@@ -47,6 +58,10 @@ const STAGE_VARIANTS: Record<RunBoardStage, 'default' | 'warning' | 'info' | 'su
   draft: 'default',
   awaiting_approval: 'info',
   ready_to_commit: 'success',
+  tax_checks_pending: 'info',
+  payroll_checks_pending: 'info',
+  delivery_pending: 'info',
+  checklist_pending: 'info',
 };
 
 const FIRM_DATES_NOTE = 'Firm schedule dates are Cornerstone’s working deadlines. Statutory tax deposit status comes from tax deposit dates and is shown separately.';
@@ -68,7 +83,9 @@ interface FirmPayrollRunBoardPanelProps {
 
 function matches(row: RunBoardRow, filters: Filters): boolean {
   if (filters.client && String(row.company_id) !== filters.client) return false;
-  if (filters.stage && row.stage !== filters.stage) return false;
+  if (filters.stage === FULFILLMENT_FILTER) {
+    if (!row.fulfillment) return false;
+  } else if (filters.stage && row.stage !== filters.stage) return false;
   if (filters.owner && row.next_owner !== filters.owner) return false;
   if (filters.blocker === 'overdue') return row.overdue;
   if (filters.blocker === 'any') return row.blockers.length > 0;
@@ -82,6 +99,11 @@ function blockerLabel(kind: string, fallback?: string): string {
 }
 
 function contactLabel(row: RunBoardRow): string {
+  if (row.fulfillment) {
+    const owner = row.fulfillment.active_step?.assigned_to;
+    if (!owner) return row.fulfillment.active_step ? 'Step unassigned' : 'Checklist items open';
+    return `${owner.name ?? 'Former staff member'} · Step owner`;
+  }
   if (!row.staff_contact) return 'Unassigned';
   return `${row.staff_contact.name} · ${row.staff_contact.team_role === 'lead' ? 'Lead' : 'Backup'}`;
 }
@@ -123,9 +145,22 @@ function BlockerList({ row, onOpenLink }: { row: RunBoardRow; onOpenLink: (row: 
 function PeriodCell({ row }: { row: RunBoardRow }): ReactElement {
   return <span className="block min-w-0">
     <span className="block font-medium text-neutral-950">{row.period_label}</span>
+    {row.fulfillment && <span className="block text-xs text-neutral-600">Committed run</span>}
     {row.correction_run && <span className="block text-xs text-neutral-600">Correction run</span>}
     {!row.files_open && <span className="block text-xs text-neutral-600">Period still open</span>}
     {row.warnings.map(warning => <span key={warning} className="mt-1 block text-xs text-warning-800">{warning}</span>)}
+  </span>;
+}
+
+function FulfillmentProgress({ row }: { row: RunBoardRow }): ReactElement | null {
+  const fulfillment = row.fulfillment;
+  if (!fulfillment) return null;
+  const active = fulfillment.active_step;
+  return <span className="flex flex-col items-start gap-1">
+    <Badge variant={fulfillment.progress.complete ? 'success' : 'outline'}>
+      <span data-testid="run-board-progress">{fulfillment.progress.label}</span>&nbsp;done
+    </Badge>
+    {active && <span className="text-xs text-neutral-700 [overflow-wrap:anywhere]">Now: {active.label}{active.due_on ? ` · due ${formatDate(active.due_on)}` : ''}</span>}
   </span>;
 }
 
@@ -149,6 +184,7 @@ export function FirmPayrollRunBoardPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadedAt, setLoadedAt] = useState<string | null>(null);
+  const [drawer, setDrawer] = useState<{ target: FulfillmentDrawerTarget; row: RunBoardRow } | null>(null);
   const version = useRef(0);
   const invalidateRequests = useCallback(() => { ++version.current; }, []);
 
@@ -211,6 +247,10 @@ export function FirmPayrollRunBoardPanel({
   const hasFilters = Boolean(selectedClientId || selectedStage || selectedOwner || selectedBlocker);
   const summary = board?.summary;
   const demoRuns = board?.meta.demo_run_count ?? 0;
+  const openDrawer = (row: RunBoardRow): void => {
+    if (!row.pay_period_id) return;
+    setDrawer({ row, target: { companyId: row.company_id, companyName: row.company_name, payPeriodId: row.pay_period_id, periodLabel: row.period_label, isDemo: row.is_demo } });
+  };
 
   const toggle = (changes: Partial<Filters>): void => {
     const next: Record<string, string> = { stage: '', owner: '', blocker: '' };
@@ -226,6 +266,7 @@ export function FirmPayrollRunBoardPanel({
     { key: 'files', label: 'Awaiting files', value: summary?.awaiting_files_count, pressed: selectedStage === 'awaiting_files' && !selectedOwner && !selectedBlocker, onClick: () => toggle({ stage: 'awaiting_files' }), tone: 'text-warning-800' },
     { key: 'approval', label: 'Awaiting approval', value: summary?.awaiting_approval_count, pressed: selectedStage === 'awaiting_approval' && !selectedOwner && !selectedBlocker, onClick: () => toggle({ stage: 'awaiting_approval' }), tone: 'text-primary-800' },
     { key: 'ready', label: 'Ready to commit', value: summary?.ready_to_commit_count, pressed: selectedStage === 'ready_to_commit' && !selectedOwner && !selectedBlocker, onClick: () => toggle({ stage: 'ready_to_commit' }), tone: 'text-success-800' },
+    { key: 'fulfillment', label: 'In fulfillment', value: summary?.fulfillment_count, pressed: selectedStage === FULFILLMENT_FILTER && !selectedOwner && !selectedBlocker, onClick: () => toggle({ stage: FULFILLMENT_FILTER }), tone: 'text-primary-800' },
   ];
 
   if (board && !board.enabled) {
@@ -236,7 +277,7 @@ export function FirmPayrollRunBoardPanel({
 
   return (
     <div className="space-y-5">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" aria-label="Payroll run counts">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6" aria-label="Payroll run counts">
         {counters.map(counter => (
           <button
             key={counter.key}
@@ -270,6 +311,7 @@ export function FirmPayrollRunBoardPanel({
           <Select value={selectedStage} onChange={e => onFilterChange({ stage: e.target.value })} className="min-h-11">
             <option value="">All stages</option>
             {(Object.keys(STAGE_LABELS) as RunBoardStage[]).map(stage => <option key={stage} value={stage}>{STAGE_LABELS[stage]}</option>)}
+            <option value={FULFILLMENT_FILTER}>Any fulfillment stage</option>
           </Select>
         </label>
         <label className="text-sm font-medium">
@@ -308,7 +350,7 @@ export function FirmPayrollRunBoardPanel({
 
       {board && !visible.length && !error && (
         <p className="rounded-lg border border-neutral-200 bg-white p-6 text-neutral-600">
-          {hasFilters ? 'No payroll runs match these filters.' : 'No uncommitted payroll runs right now.'}
+          {hasFilters ? 'No payroll runs match these filters.' : 'No active payroll runs right now.'}
         </p>
       )}
 
@@ -316,7 +358,7 @@ export function FirmPayrollRunBoardPanel({
         <>
           {/* Sticky header and Client column (UI-03); every sticky cell is opaque. */}
           <Table containerClassName="hidden max-h-[70vh] rounded-xl border border-neutral-200 bg-white md:block" className="min-w-[64rem] text-left">
-              <caption className="sr-only">Uncommitted payroll runs across clients</caption>
+              <caption className="sr-only">Active payroll runs across clients</caption>
               <thead className="sticky top-0 z-30 border-b border-neutral-200 bg-neutral-50 text-xs uppercase tracking-wide text-neutral-600 [&_th]:bg-neutral-50">
                 <tr>
                   <th scope="col" rowSpan={2} className="sticky left-0 z-40 border-r border-neutral-200 px-3 py-2 align-bottom font-semibold">Client</th>
@@ -346,13 +388,21 @@ export function FirmPayrollRunBoardPanel({
                       <span className="flex flex-col items-start gap-1">
                         <Badge variant={STAGE_VARIANTS[row.stage]}>{STAGE_LABELS[row.stage]}</Badge>
                         <span className="text-xs text-neutral-700">Next: {OWNER_LABELS[row.next_owner]}</span>
+                        <FulfillmentProgress row={row} />
                       </span>
                     </td>
-                    <td className={cn('px-3 py-3', !row.staff_contact && 'text-neutral-500')}>{contactLabel(row)}</td>
+                    <td className={cn('px-3 py-3 [overflow-wrap:anywhere]', (row.fulfillment ? !row.fulfillment.active_step?.assigned_to : !row.staff_contact) && 'text-neutral-500')}>{contactLabel(row)}</td>
                     <td className="px-3 py-3"><BlockerList row={row} onOpenLink={onOpenLink} /></td>
                     <td className="px-3 py-3"><TaxDepositStatus row={row} /></td>
                     <td className="px-3 py-3 text-right">
-                      <Button variant="outline" size="sm" onClick={() => onOpenLink(row, row.links.primary)} aria-label={`Open ${row.company_name} ${row.period_label}`}>Open</Button>
+                      <span className="flex flex-col items-end gap-2">
+                        {row.fulfillment && (
+                          <Button size="sm" className="min-h-11 sm:min-h-11" onClick={() => openDrawer(row)} aria-label={`Fulfillment for ${row.company_name} ${row.period_label}`}>
+                            <ClipboardCheck className="mr-1 h-4 w-4" aria-hidden="true" />Steps
+                          </Button>
+                        )}
+                        <Button variant="outline" size="sm" onClick={() => onOpenLink(row, row.links.primary)} aria-label={`Open ${row.company_name} ${row.period_label}`}>Open</Button>
+                      </span>
                     </td>
                   </tr>
                 ))}
@@ -367,7 +417,8 @@ export function FirmPayrollRunBoardPanel({
                   <Badge variant={STAGE_VARIANTS[row.stage]}>{STAGE_LABELS[row.stage]}</Badge>
                 </div>
                 <div className="mt-1 text-sm text-neutral-700"><PeriodCell row={row} /></div>
-                <p className="mt-1 text-sm text-neutral-700">Next: {OWNER_LABELS[row.next_owner]} · {contactLabel(row)}</p>
+                <p className="mt-1 text-sm text-neutral-700 [overflow-wrap:anywhere]">Next: {OWNER_LABELS[row.next_owner]} · {contactLabel(row)}</p>
+                {row.fulfillment && <div className="mt-2"><FulfillmentProgress row={row} /></div>}
                 <section aria-label="Firm schedule" className="mt-3">
                   <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Firm schedule</h3>
                   <dl className="mt-1 grid grid-cols-3 gap-2 text-sm">
@@ -387,11 +438,16 @@ export function FirmPayrollRunBoardPanel({
                   </section>
                 )}
                 <div className="mt-4 flex flex-col gap-2">
-                  <Button className="min-h-11 w-full" onClick={() => onOpenLink(row, row.links.primary)}>
+                  {row.fulfillment && (
+                    <Button className="min-h-11 w-full" onClick={() => openDrawer(row)}>
+                      <ClipboardCheck className="mr-1 h-4 w-4" aria-hidden="true" />Fulfillment steps
+                    </Button>
+                  )}
+                  <Button variant={row.fulfillment ? 'outline' : 'primary'} className="min-h-11 w-full" onClick={() => onOpenLink(row, row.links.primary)}>
                     {row.pay_period_id ? 'Open pay run' : 'Open pay period files'}
                   </Button>
-                  {row.pay_period_id && (
-                    <Button variant="outline" className="min-h-11 w-full" onClick={() => onOpenLink(row, row.links.submission_period)}>
+                  {row.pay_period_id && row.links.submission_period && (
+                    <Button variant="outline" className="min-h-11 w-full" onClick={() => onOpenLink(row, row.links.submission_period!)}>
                       Pay period files
                     </Button>
                   )}
@@ -404,6 +460,12 @@ export function FirmPayrollRunBoardPanel({
 
       <p className="text-xs leading-5 text-neutral-600">{FIRM_DATES_NOTE}</p>
       {!board && busy && <p className="text-sm text-neutral-600">Loading payroll runs…</p>}
+      <FulfillmentDrawer
+        target={drawer?.target ?? null}
+        onClose={() => setDrawer(null)}
+        onChanged={() => void load()}
+        onOpenLink={path => { const row = drawer?.row; setDrawer(null); if (row) onOpenLink(row, path); }}
+      />
     </div>
   );
 }
