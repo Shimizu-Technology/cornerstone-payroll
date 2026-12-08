@@ -280,6 +280,19 @@ class OrganizationCompanyTransfer
     # completed_by_name keeps a completed item readable.
     items.where.not(completed_by_id: nil).where.not(completed_by_id: destination_users).update_all(completed_by_id: nil)
     clear_demo_access_users!(destination_users)
+
+    step_defaults = CompanyFulfillmentStepDefault.where(company_id: company.id)
+    step_defaults.where.not(default_assignee_id: nil).where.not(default_assignee_id: destination_users).update_all(default_assignee_id: nil)
+    step_defaults.where.not(updated_by_id: nil).where.not(updated_by_id: destination_users).update_all(updated_by_id: nil)
+
+    # Step events keep their actor as append-only history; the live step
+    # rows keep no user from another organization. lock_version moves so a
+    # form opened before the transfer can't write the old user back.
+    steps = PayPeriodFulfillmentStep.where(company_id: company.id)
+    steps.where.not(assigned_to_id: nil).where.not(assigned_to_id: destination_users)
+      .update_all("assigned_to_id = NULL, lock_version = lock_version + 1")
+    steps.where.not(completed_by_id: nil).where.not(completed_by_id: destination_users)
+      .update_all("completed_by_id = NULL, lock_version = lock_version + 1")
     removed
   end
 
