@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_08_020100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_08_080000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2860,6 +2860,64 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_020100) do
     t.check_constraint "total_amount > 0::numeric", name: "check_expense_total_positive"
   end
 
+  create_table "external_workforce_cutoff_carry_records", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_system", null: false
+    t.string "record_type", null: false
+    t.string "source_id", null: false
+    t.string "payload_sha256", null: false
+    t.bigint "snapshot_id", null: false
+    t.bigint "snapshot_record_id", null: false
+    t.bigint "first_run_id", null: false
+    t.bigint "last_run_id", null: false
+    t.integer "attempts", default: 1, null: false
+    t.string "disposition", null: false
+    t.string "reason_code", null: false
+    t.text "reason_detail"
+    t.bigint "pay_period_id"
+    t.string "native_type"
+    t.bigint "native_id"
+    t.integer "notice_version"
+    t.string "notice_digest"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "disposition"], name: "idx_ext_cutoff_carry_records_disposition"
+    t.index ["company_id", "source_system", "record_type", "source_id"], name: "idx_ext_cutoff_carry_records_source", unique: true
+    t.index ["first_run_id", "company_id"], name: "idx_ext_cutoff_carry_records_first_run"
+    t.index ["id", "company_id"], name: "idx_ext_cutoff_carry_records_identity", unique: true
+    t.index ["last_run_id", "company_id"], name: "idx_ext_cutoff_carry_records_last_run"
+    t.index ["native_type", "native_id"], name: "idx_ext_cutoff_carry_records_native", where: "(native_id IS NOT NULL)"
+    t.index ["pay_period_id"], name: "idx_ext_cutoff_carry_records_period", where: "(pay_period_id IS NOT NULL)"
+    t.index ["snapshot_id", "company_id", "source_system"], name: "idx_ext_cutoff_carry_records_snapshot"
+    t.index ["snapshot_record_id", "company_id"], name: "idx_ext_cutoff_carry_records_snapshot_record"
+    t.check_constraint "(disposition::text = 'carried'::text) = (native_type IS NOT NULL AND native_id IS NOT NULL) AND (native_type IS NULL OR (native_type::text = ANY (ARRAY['TimekeepingCutoffEvent'::character varying, 'TimekeepingCutoffAcknowledgement'::character varying]::text[])))", name: "ext_cutoff_carry_records_native_check"
+    t.check_constraint "attempts >= 1", name: "ext_cutoff_carry_records_attempts_check"
+    t.check_constraint "disposition::text = ANY (ARRAY['carried'::character varying, 'unresolved'::character varying, 'skipped'::character varying]::text[])", name: "ext_cutoff_carry_records_disposition_check"
+    t.check_constraint "length(btrim(reason_code::text)) >= 1 AND length(btrim(reason_code::text)) <= 80", name: "ext_cutoff_carry_records_reason_check"
+    t.check_constraint "notice_digest IS NULL OR notice_digest::text ~ '^[0-9a-f]{64}$'::text", name: "ext_cutoff_carry_records_digest_check"
+    t.check_constraint "notice_version IS NULL OR notice_version >= 0", name: "ext_cutoff_carry_records_notice_version_check"
+    t.check_constraint "payload_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "ext_cutoff_carry_records_sha_check"
+    t.check_constraint "record_type::text = ANY (ARRAY['payroll_calendar_period_revision'::character varying, 'payroll_cutoff_acknowledgement'::character varying]::text[])", name: "ext_cutoff_carry_records_type_check"
+    t.check_constraint "source_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_cutoff_carry_records_source_id_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_cutoff_carry_records_source_check"
+  end
+  create_table "external_workforce_cutoff_carry_runs", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_system", null: false
+    t.bigint "snapshot_id", null: false
+    t.bigint "actor_user_id", null: false
+    t.string "input_sha256", null: false
+    t.jsonb "counts", default: {}, null: false
+    t.jsonb "manifest", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.index ["actor_user_id"], name: "idx_ext_cutoff_carry_runs_actor"
+    t.index ["company_id", "created_at"], name: "idx_ext_cutoff_carry_runs_company_time"
+    t.index ["id", "company_id"], name: "idx_ext_cutoff_carry_runs_identity", unique: true
+    t.index ["snapshot_id", "company_id", "source_system"], name: "idx_ext_cutoff_carry_runs_snapshot"
+    t.check_constraint "input_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "ext_cutoff_carry_runs_sha_check"
+    t.check_constraint "jsonb_typeof(counts) = 'object'::text AND jsonb_typeof(manifest) = 'object'::text", name: "ext_cutoff_carry_runs_json_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_cutoff_carry_runs_source_check"
+  end
   create_table "external_workforce_identity_mappings", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.string "source_system", null: false
@@ -6838,7 +6896,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_020100) do
     t.bigint "company_id", null: false
     t.bigint "timekeeping_cutoff_id", null: false
     t.bigint "pay_period_id", null: false
-    t.bigint "actor_user_id", null: false
+    t.bigint "actor_user_id"
     t.string "action", null: false
     t.datetime "previous_cutoff_at", null: false
     t.datetime "cutoff_at", null: false
@@ -6847,10 +6905,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_020100) do
     t.string "request_id", null: false
     t.integer "notice_version", null: false
     t.datetime "created_at", null: false
+    t.string "external_actor_label", limit: 200
+    t.bigint "external_carry_record_id"
     t.index [ "actor_user_id" ], name: "idx_tk_cutoff_events_actor"
     t.index [ "company_id", "request_id" ], name: "idx_tk_cutoff_events_request", unique: true
+    t.index [ "external_carry_record_id" ], name: "idx_tk_cutoff_events_carry_record", unique: true, where: "(external_carry_record_id IS NOT NULL)"
     t.index [ "timekeeping_cutoff_id", "created_at" ], name: "idx_tk_cutoff_events_cutoff_time"
     t.check_constraint "action::text = ANY (ARRAY['lock_now'::character varying, 'change'::character varying, 'reset'::character varying]::text[])", name: "tk_cutoff_events_action_check"
+    t.check_constraint "actor_user_id IS NOT NULL OR external_carry_record_id IS NOT NULL AND length(btrim(COALESCE(external_actor_label, ''::character varying)::text)) >= 1 AND length(btrim(COALESCE(external_actor_label, ''::character varying)::text)) <= 200", name: "tk_cutoff_events_actor_check"
     t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_cutoff_events_reason_check"
     t.check_constraint "notice_version >= 1", name: "tk_cutoff_events_notice_version_check"
     t.check_constraint "request_id::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text", name: "tk_cutoff_events_request_check"
@@ -8352,6 +8414,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_020100) do
   add_foreign_key "expenses", "organizations"
   add_foreign_key "expenses", "users", column: "created_by_id"
   add_foreign_key "expenses", "users", column: "updated_by_id"
+  add_foreign_key "external_workforce_cutoff_carry_records", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_cutoff_carry_records", "external_workforce_cutoff_carry_runs", column: ["first_run_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_cutoff_carry_records_first_run", on_delete: :restrict, deferrable: :deferred
+  add_foreign_key "external_workforce_cutoff_carry_records", "external_workforce_cutoff_carry_runs", column: ["last_run_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_cutoff_carry_records_last_run", on_delete: :restrict, deferrable: :deferred
+  add_foreign_key "external_workforce_cutoff_carry_records", "external_workforce_snapshot_records", column: ["snapshot_record_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_cutoff_carry_records_snapshot_record", on_delete: :restrict
+  add_foreign_key "external_workforce_cutoff_carry_records", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_cutoff_carry_records_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_cutoff_carry_records", "pay_periods", on_delete: :restrict
+  add_foreign_key "external_workforce_cutoff_carry_runs", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_cutoff_carry_runs", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_cutoff_carry_runs_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_cutoff_carry_runs", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "companies", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_workforce_mappings_employee", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "employees", column: ["proposed_employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_workforce_mappings_proposed_employee", on_delete: :restrict
@@ -8924,6 +8995,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_08_020100) do
   add_foreign_key "timekeeping_cutoff_acknowledgements", "pay_periods", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_acknowledgements", "users", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_events", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_events", "external_workforce_cutoff_carry_records", column: ["external_carry_record_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_cutoff_events_carry_record", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_events", "pay_periods", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_events", "timekeeping_cutoffs", column: [ "timekeeping_cutoff_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_cutoff_events_cutoff", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_events", "users", column: "actor_user_id", on_delete: :restrict
