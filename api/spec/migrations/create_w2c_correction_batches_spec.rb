@@ -5,6 +5,7 @@ require Rails.root.join("db/migrate/20261206030000_create_w2c_correction_batches
 require Rails.root.join("db/migrate/20261206030100_protect_w2c_retained_documents")
 require Rails.root.join("db/migrate/20261206120000_add_amendment_links_to_agency_notices")
 require Rails.root.join("db/migrate/20261206180000_add_form_941x_w2c_composite_fk")
+require Rails.root.join("db/migrate/20261207060100_protect_fulfillment_step_proof_documents")
 
 RSpec.describe "W-2c correction batch migrations", :ddl do
   self.use_transactional_tests = false
@@ -13,6 +14,7 @@ RSpec.describe "W-2c correction batch migrations", :ddl do
   let(:protect_migration) { ProtectW2cRetainedDocuments.new }
   let(:amendment_links_migration) { AddAmendmentLinksToAgencyNotices.new }
   let(:form_941x_w2c_fk_migration) { AddForm941xW2cCompositeFk.new }
+  let(:fulfillment_protect_migration) { ProtectFulfillmentStepProofDocuments.new }
   let(:connection) { ApplicationRecord.connection }
 
   # Records each migration's version like the migrator does, so the
@@ -24,6 +26,7 @@ RSpec.describe "W-2c correction batch migrations", :ddl do
       when ProtectW2cRetainedDocuments then "20261206030100"
       when AddAmendmentLinksToAgencyNotices then "20261206120000"
       when AddForm941xW2cCompositeFk then "20261206180000"
+      when ProtectFulfillmentStepProofDocuments then "20261207060100"
       else "20261206030000"
       end
       if direction == :down
@@ -41,6 +44,7 @@ RSpec.describe "W-2c correction batch migrations", :ddl do
   after do
     run_transactional(create_migration, :up) unless connection.table_exists?(:w2c_correction_batches)
     run_transactional(protect_migration, :up)
+    run_transactional(fulfillment_protect_migration, :up) if connection.table_exists?(:pay_period_fulfillment_steps)
     if connection.table_exists?(:agency_notices) && !connection.column_exists?(:agency_notices, :linked_w2c_batch_id)
       run_transactional(amendment_links_migration, :up)
     end
@@ -91,6 +95,7 @@ RSpec.describe "W-2c correction batch migrations", :ddl do
 
     run_transactional(create_migration, :up)
     run_transactional(protect_migration, :up)
+    run_transactional(fulfillment_protect_migration, :up) if connection.table_exists?(:pay_period_fulfillment_steps)
     run_transactional(amendment_links_migration, :up) unless connection.column_exists?(:agency_notices, :linked_w2c_batch_id)
     unless connection.foreign_key_exists?(:form_941x_corrections, name: AddForm941xW2cCompositeFk::FK_NAME)
       run_transactional(form_941x_w2c_fk_migration, :up)
