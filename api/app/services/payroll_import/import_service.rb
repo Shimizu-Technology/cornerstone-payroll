@@ -539,6 +539,7 @@ module PayrollImport
       loan_reconciliation = LoanReconciliation.new(
         employee: employee,
         pay_date: pay_period.pay_date,
+        pay_period: pay_period,
         source_row: excel_data || {}
       ).call
       source_bonus = excel_data&.dig(:bonus)
@@ -652,7 +653,8 @@ module PayrollImport
       loans = employee.employee_loans.to_a
       return true if loans.any? do |loan|
         loan.active? && loan.repayment_schedule_active_on?(pay_period.pay_date) &&
-          loan.scheduled_payment_for(pay_date: pay_period.pay_date, requested_amount: loan.payment_amount || 0).positive?
+          loan.scheduled_payment_for(pay_date: pay_period.pay_date, requested_amount: LoanSchedules.import_request(loan),
+            pay_period: pay_period).positive?
       end
       return true if employee.employee_deductions.active.includes(:deduction_type).any? do |deduction|
         deduction.deduction_type.active? && deduction.deduction_type.loan? && deduction.amount.positive? &&

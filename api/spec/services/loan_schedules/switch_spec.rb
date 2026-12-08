@@ -83,7 +83,9 @@ RSpec.describe "Scheduled loan deductions switch" do
       loan = scheduled_loan!(employee, actor: actor)
       period = create(:pay_period, company: company)
       due_entry!(loan, pay_period: period)
-      loan.update!(deduction_schedule: LoanSchedules::EVERY_PAYDAY)
+      # A void after the loan moved to every payday leaves this state; the
+      # model refuses the switch itself while an amount is carried (PR 2).
+      loan.update_columns(deduction_schedule: LoanSchedules::EVERY_PAYDAY)
       expect { turn_off! }.to raise_error(ModuleSwitch::Invalid, /1 has a carried amount/)
     end
 

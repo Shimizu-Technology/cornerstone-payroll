@@ -129,6 +129,7 @@ class StaffRolePolicy
     "api/v1/admin/organizations/checklist_defaults" => :manage_organization_modules,
     "api/v1/admin/companies/checklist_items" => :manage_client_configuration,
     "api/v1/admin/pay_periods/custom_checklist_items" => :payroll_operations,
+    "api/v1/admin/pay_periods/loan_schedules" => :payroll_operations,
     "api/v1/admin/platform/catalog" => :staff_workspace,
     "api/v1/admin/employee_app_switches" => :manage_employee_app_switch,
     "api/v1/admin/users" => :manage_organization,
@@ -221,6 +222,10 @@ class StaffRolePolicy
     "api/v1/admin/company_module_switches#show" => :payroll_operations,
     "api/v1/admin/company_module_switches#update" => :manage_organization,
     "api/v1/admin/pay_periods#retry_stuck_job" => :break_glass,
+    # Scheduled loan deductions (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §6.1).
+    "api/v1/admin/pay_periods/loan_schedules#create_decision" => :manage_loan_schedule_exceptions,
+    "api/v1/admin/pay_periods/loan_schedules#revoke_decision" => :manage_loan_schedule_exceptions,
+    "api/v1/admin/employee_loans#waive_scheduled_carry" => :manage_loan_schedule_exceptions,
     "api/v1/admin/pay_periods#complete_rollback_review" => :payroll_operations,
     "api/v1/admin/pay_periods#review_wage_warning" => :payroll_operations,
     "api/v1/admin/pay_periods#supplemental_withholding_method" => :payroll_operations,

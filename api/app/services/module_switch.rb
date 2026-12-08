@@ -35,7 +35,8 @@ module ModuleSwitch
   # Switch keys acquired in canonical sorted order at payroll commit, corrective
   # paycheck, rollback, and demo-seed transaction entry before PayPeriod locks.
   PAYROLL_LIFECYCLE_LOCK_KEYS = [
-    FILING_CORRECTIONS_AND_NOTICES_KEY
+    FILING_CORRECTIONS_AND_NOTICES_KEY,
+    LOAN_DEDUCTION_SCHEDULES_KEY
   ].freeze
 
   PARENTS = {
