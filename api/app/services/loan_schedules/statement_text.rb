@@ -212,6 +212,8 @@ module LoanSchedules
             ActiveRecord::Associations::Preloader.new(records: lines, associations: :employee_loan).call
           end
           lines
+        elsif !payroll_item.persisted?
+          []
         else
           payroll_item.loan_schedule_lines.includes(:employee_loan).to_a
         end

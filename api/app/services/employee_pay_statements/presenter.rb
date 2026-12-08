@@ -26,7 +26,7 @@ class EmployeePayStatements
     # employee_app: the employee app's extra fields and pinned legacy wage labels
     # matching the frozen employee PDF. AIRE's response stays as it is.
     def detail(employee_app: false)
-      statement = PayStubGenerator.new(item, employee_copy: employee_app).statement
+      statement = PayStubGenerator.new(item, employee_copy: employee_app).statement(include_loan_notes: employee_app)
       json = summary.merge(
         earnings: statement.fetch(:earnings).map do |row|
           { label: row[:label], hours: hours(row[:hours]), rate: money(row[:rate]), pay_basis: row[:pay_basis],

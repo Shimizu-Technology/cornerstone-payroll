@@ -80,7 +80,7 @@ class PayStubGenerator
   # copy (the employee and AIRE worker apps). Every row comes from the same
   # builders the PDF renders, so labels and amounts match, including the
   # employer contributions it prints (they never change take-home pay).
-  def statement
+  def statement(include_loan_notes: true)
     payload = {
       earnings: statement_earnings,
       taxes: tax_lines.map { |label, amount, ytd| { label: label, amount: amount.to_d, ytd: ytd } },
@@ -89,7 +89,7 @@ class PayStubGenerator
       employer_contributions: statement_ytd_breakdown.employer_contributions.map { |row| { label: row.label, amount: row.current.to_d, ytd: row.ytd.to_d } },
       ytd: { gross: pay_ytd_total, net: statement_ytd_totals[:net] }
     }
-    payload[:loan_notes] = loan_schedule_notes.statement_notes if loan_schedule_notes
+    payload[:loan_notes] = loan_schedule_notes.statement_notes if include_loan_notes && loan_schedule_notes
     payload
   end
 
