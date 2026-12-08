@@ -35,6 +35,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/payroll-files/:ref' },
   { path: '/app/notifications' },
   { path: '/app/account-security' },
+  { path: '/app/whats-new' },
   { path: '/app/aire-account-connection' },
   { path: '/app/time-account-connection' },
   { path: '/app/aire-history-approval' },
