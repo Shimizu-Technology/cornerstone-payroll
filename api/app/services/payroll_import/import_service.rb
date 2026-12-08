@@ -374,7 +374,9 @@ module PayrollImport
                   reason: HoursSources::Write::KEPT_SAVED_HOURS }
                 next false
               end
-              # Inside this row's savepoint, so a row that fails keeps the approval.
+              # Inside this row's savepoint, so a failing row rolls back its own
+              # release. A direct #apply! with row errors still invalidates the
+              # run below; apply_reviewed_import! rolls the whole apply back.
               release_frozen_lines!
               apply_employment!(payroll_item, employee)
               apply_period_pay!(payroll_item, employee, row)

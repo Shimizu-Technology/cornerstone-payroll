@@ -227,6 +227,25 @@ RSpec.describe "Releasing an approved run's frozen loan lines", type: :request d
       expect(result.dig(:results, :errors)).to be_empty
       expect_still_approved
     end
+
+    # Review round 3: the service's copy of the run passed the first check,
+    # then the run was committed before the apply took its lock.
+    it "refuses a reviewed import onto a run committed after the service loaded it" do
+      session = session_for("mosa_revel")
+      import_record = PayrollImportRecord.create!(pay_period: run, status: "previewed")
+      plan = instance_double(PayrollIntake::DispositionPlan, decisions: [])
+      service = described_class.new(session: session, actor: actor)
+      commit_run!(PayPeriod.find(run.id), actor)
+
+      expect {
+        service.apply_reviewed_import!(import_record: import_record, disposition_plan: plan,
+          tips_paid_out_from_tips: false, matched_data: [])
+      }.to raise_error(ArgumentError, /non-editable pay period/)
+      expect(run.reload).to have_attributes(status: "committed")
+      expect(run.committed_at).to be_present
+      expect(import_record.reload.status).to eq("previewed")
+      expect(session.reload.status).to eq("previewed")
+    end
   end
 
   describe "TimecardsController#apply_to_payroll" do

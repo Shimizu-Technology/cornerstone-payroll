@@ -253,6 +253,9 @@ module PayrollIntake
         # ImportService#apply! take. The caller usually holds both already.
         Company.lock.find(company.id)
         pay_period.lock!
+        # Re-check after the reload: a commit can land between the guard
+        # above and this lock.
+        raise ArgumentError, "Cannot apply to a non-editable pay period" unless pay_period.can_edit?
         if universal_workbook?
           session.lock!
           raise ArgumentError, "Only previewed payroll intake sessions can be applied" unless session.applyable?
