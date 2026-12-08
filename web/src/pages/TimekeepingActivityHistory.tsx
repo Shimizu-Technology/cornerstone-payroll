@@ -256,7 +256,7 @@ function ActivityHistoryPage({
             {events.length === 0 ? (
               <p className="px-6 py-6 text-sm text-neutral-600">No activity matches these filters.</p>
             ) : (
-              <Table stickyHeader containerClassName="max-h-[40rem]">
+              <Table stickyHeader containerClassName="max-h-[40rem]" className="[&_th]:px-4 [&_td]:px-4 [&_td]:whitespace-normal [&_td:first-child]:whitespace-nowrap">
                 <TableHeader>
                   <TableRow>
                     <TableHead stickyLeft>When</TableHead>
@@ -280,7 +280,7 @@ function ActivityHistoryPage({
                       <TableCell>{event.actor.name}</TableCell>
                       <TableCell>{event.worker?.name ?? '—'}</TableCell>
                       <TableCell>{event.review_group?.name ?? '—'}</TableCell>
-                      <TableCell className="max-w-[28rem] whitespace-normal break-words text-neutral-700">{event.detail ?? ''}</TableCell>
+                      <TableCell className="min-w-[14rem] max-w-[28rem] break-words text-neutral-700">{event.detail ?? ''}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

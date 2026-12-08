@@ -70,6 +70,9 @@ class PayPeriod < ApplicationRecord
   # Source rows reference payroll items; remove them first, newest revision first.
   has_many :payroll_intake_sessions, -> { order(package_revision: :desc) }, dependent: :destroy
   has_many :payroll_items, dependent: :destroy
+  # After payroll_items, so the items' schedule lines (which reference these
+  # decisions) are deleted first (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md R2-N2).
+  has_many :loan_schedule_decisions, class_name: "PayPeriodLoanScheduleDecision", dependent: :delete_all
   has_many :pay_period_excluded_employees, dependent: :destroy
   has_many :excluded_employees, through: :pay_period_excluded_employees, source: :employee
   has_many :pay_period_verification_acknowledgements, dependent: :restrict_with_error

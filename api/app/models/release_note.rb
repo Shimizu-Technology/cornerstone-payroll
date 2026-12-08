@@ -20,6 +20,7 @@ class ReleaseNote < ApplicationRecord
   ALLOWED_CAPABILITIES = StaffRolePolicy::CAPABILITY_ROLES.keys.map(&:to_s).freeze
 
   RELATIVE_PATH_REGEX = %r{\A/(?!/)[A-Za-z0-9/_\-.?=&:%~+]+\z}
+  EXTERNAL_KEY_REGEX = %r{\A[A-Za-z0-9._:/-]+\z}
 
   belongs_to :organization
   belongs_to :approved_by, class_name: "User", optional: true
@@ -27,6 +28,7 @@ class ReleaseNote < ApplicationRecord
   belongs_to :updated_by, class_name: "User", optional: true
   belongs_to :published_by, class_name: "User", optional: true
   has_many :release_note_reads, dependent: :delete_all
+  has_many :release_note_screenshots, -> { order(position: :asc, id: :asc) }, dependent: :destroy
 
   before_validation :normalize_fields
   before_validation :default_published_at
@@ -45,13 +47,17 @@ class ReleaseNote < ApplicationRecord
   validates :module_switch_key, inclusion: { in: ALLOWED_MODULE_SWITCH_KEYS }, allow_nil: true
   validates :platform_module_key, inclusion: { in: ALLOWED_PLATFORM_MODULE_KEYS }, allow_nil: true
   validates :required_capability, inclusion: { in: ALLOWED_CAPABILITIES }, allow_nil: true
+  validates :external_key, length: { maximum: 120 }, format: { with: EXTERNAL_KEY_REGEX },
+    uniqueness: { scope: :organization_id }, allow_nil: true
 
   validate :where_fields_valid
   validate :approval_requirements_valid
+  validate :archived_must_be_draft
   validate :summary_cannot_be_major
   validate :screenshots_must_be_array_of_objects
 
-  scope :published, ->(as_of = Time.current) { where(status: "published").where("published_at IS NOT NULL AND published_at <= ?", as_of) }
+  scope :active, -> { where(archived_at: nil) }
+  scope :published, ->(as_of = Time.current) { active.where(status: "published").where("published_at IS NOT NULL AND published_at <= ?", as_of) }
   scope :for_organization, ->(organization_or_id) do
     where(organization_id: organization_or_id.is_a?(Organization) ? organization_or_id.id : organization_or_id)
   end
@@ -70,6 +76,10 @@ class ReleaseNote < ApplicationRecord
 
   def published?
     status == "published"
+  end
+
+  def archived?
+    archived_at.present?
   end
 
   def summary?
@@ -98,23 +108,61 @@ class ReleaseNote < ApplicationRecord
     )
   end
 
-  # Helper for PR B publishing workflow.
+  # Helper for PR B publishing workflow. Preserves original published_at and
+  # published_by if already published.
   def publish!(by: nil, at: Time.current)
     update!(
       status: "published",
-      published_at: at,
-      published_by: by,
+      published_at: published_at || at,
+      published_by: published_by || by,
       updated_by: by || updated_by
     )
   end
 
-  private
+  # Helper for PR B unpublishing workflow. Clears approval so client-facing
+  # notes must be explicitly re-approved before going live again.
+  def unpublish!(by: nil)
+    update!(
+      status: "draft",
+      published_at: nil,
+      published_by: nil,
+      approved_by: nil,
+      approved_at: nil,
+      updated_by: by || updated_by
+    )
+  end
+
+  def revoke_approval!(by: nil)
+    update!(
+      status: "draft",
+      approved_by: nil,
+      approved_at: nil,
+      updated_by: by || updated_by
+    )
+  end
+
+  def archive!(by: nil, at: Time.current)
+    update!(
+      archived_at: at,
+      updated_by: by || updated_by
+    )
+  end
+
+  # Always advances updated_at and lock_version when attached media changes so
+  # any reviewer holding an older version gets a conflict before approving.
+  def touch_for_media_change!(by: nil)
+    next_updated_at = updated_at ? [ updated_at + Rational(1, 1_000_000), Time.current ].max : Time.current
+    update!(
+      updated_by: by || updated_by,
+      updated_at: next_updated_at
+    )
+  end
 
   def normalize_fields
     self.title = title.strip if title.is_a?(String)
     self.what_changed = what_changed.strip if what_changed.is_a?(String)
     self.why = why.strip if why.is_a?(String)
-    %i[where_label where_path who_it_affects module_switch_key platform_module_key required_capability].each do |attr|
+    %i[where_label where_path who_it_affects module_switch_key platform_module_key required_capability external_key].each do |attr|
       value = public_send(attr)
       next unless value.is_a?(String)
 
@@ -122,6 +170,8 @@ class ReleaseNote < ApplicationRecord
       public_send(:"#{attr}=", trimmed.presence)
     end
   end
+
+  private
 
   def default_published_at
     self.published_at ||= Time.current if published?
@@ -175,6 +225,14 @@ class ReleaseNote < ApplicationRecord
     return unless summary? && major?
 
     errors.add(:major, "cannot be set on Earlier changes summary notes")
+  end
+
+  def archived_must_be_draft
+    return unless archived?
+
+    unless draft? && published_at.nil? && approved_at.nil? && approved_by_id.nil?
+      errors.add(:archived_at, "can only be set on unapproved draft release notes")
+    end
   end
 
   def screenshots_must_be_array_of_objects

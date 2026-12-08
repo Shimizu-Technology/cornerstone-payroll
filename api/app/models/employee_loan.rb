@@ -10,6 +10,10 @@ class EmployeeLoan < ApplicationRecord
   belongs_to :deduction_type, optional: true
   belongs_to :created_by, class_name: "User", optional: true
   belongs_to :stopped_by, class_name: "User", optional: true
+  # Declared before loan_transactions so a delete is refused before any
+  # transaction is destroyed (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md R2-S5).
+  has_many :schedule_entries, class_name: "EmployeeLoanScheduleEntry", dependent: :restrict_with_error
+  has_many :loan_schedule_lines, class_name: "PayrollItemLoanScheduleLine", dependent: :restrict_with_error
   has_many :loan_transactions, dependent: :destroy
   has_many :employee_payroll_fields, dependent: :nullify
 
@@ -24,6 +28,8 @@ class EmployeeLoan < ApplicationRecord
   validates :balance_source, presence: true, inclusion: { in: BALANCE_SOURCES }, if: :balance_tracked?
   validates :payment_amount, numericality: { greater_than: 0 }, allow_nil: true
   validates :status, presence: true, inclusion: { in: STATUSES }
+  validates :deduction_schedule, inclusion: { in: LoanSchedules::SCHEDULES }
+  validates :payment_amount, presence: { message: "is required to deduct on a schedule" }, if: -> { LoanSchedules.applies?(self) }
 
   validate :repayment_scope_is_valid
   validate :tracking_mode_is_immutable, on: :update

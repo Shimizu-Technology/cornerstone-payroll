@@ -23,6 +23,9 @@ class StaffRolePolicy
     view_record_activity: %w[super_admin org_admin admin manager accountant],
     review_payroll_history: %w[super_admin org_admin admin],
     manage_filing_review: %w[super_admin org_admin admin manager accountant],
+    # Waive a carried scheduled loan amount and make run decisions for
+    # scheduled loan deductions (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §6.1).
+    manage_loan_schedule_exceptions: %w[super_admin org_admin admin accountant],
     view_audit_history: %w[super_admin org_admin admin accountant],
     manage_client_configuration: %w[super_admin org_admin admin manager],
     # Lock now or move an AIRE pay period's lock time. Deliberately narrower
@@ -64,6 +67,10 @@ class StaffRolePolicy
     # Create, invite, update or revoke a Tax staff access grant (#970). Never
     # a plain Payroll admin; callers also require a fresh second factor.
     manage_tax_staff_access: %w[super_admin org_admin],
+    # Author, edit, publish, and unpublish organization "What's new" release notes.
+    manage_release_notes: %w[super_admin org_admin],
+    # Approve client-facing "What's new" release notes before they can be published.
+    approve_release_notes: %w[super_admin],
     manage_platform: %w[super_admin]
   }.freeze
 
@@ -83,6 +90,7 @@ class StaffRolePolicy
     view_record_activity: "Record activity access required",
     review_payroll_history: "Payroll history review access required",
     manage_filing_review: "Filing review access required",
+    manage_loan_schedule_exceptions: "Admin, organization admin or accountant access required for scheduled loan exceptions",
     view_audit_history: "Admin or accountant access required",
     manage_client_configuration: "Manager, admin, or Client management access required",
     manage_time_tracking_lock: "Only organization admins can change the time tracking lock time",
@@ -103,6 +111,8 @@ class StaffRolePolicy
     manage_organization_modules: "Only organization admins can manage organization module switches",
     manage_tax_staff_shared_login: "Only organization admins can change Tax staff shared login settings",
     manage_tax_staff_access: "Only organization admins can manage Tax staff access",
+    manage_release_notes: "Only organization or platform admins can manage release notes",
+    approve_release_notes: "Only super admins can approve client-facing release notes",
     manage_platform: "Super admin access required"
   }.freeze
 
@@ -197,7 +207,8 @@ class StaffRolePolicy
     "api/v1/admin/client_profitability" => :view_client_profitability,
     "api/v1/admin/activity" => :view_system_activity,
     "api/v1/admin/client_operating_profiles" => :payroll_operations,
-    "api/v1/admin/employee_contact_hygiene" => :manage_client_configuration
+    "api/v1/admin/employee_contact_hygiene" => :manage_client_configuration,
+    "api/v1/admin/release_notes" => :manage_release_notes
   }.freeze
 
   ACTION_CAPABILITIES = {
@@ -461,7 +472,8 @@ class StaffRolePolicy
     "api/v1/admin/tax_staff_access_grants#revoke" => :manage_tax_staff_access,
     "api/v1/admin/organizations/entitlements#update" => :manage_platform,
     "api/v1/admin/companies/entitlements#update" => :manage_platform,
-    "api/v1/admin/activity#deploy_readiness" => :view_deploy_readiness
+    "api/v1/admin/activity#deploy_readiness" => :view_deploy_readiness,
+    "api/v1/admin/release_notes#approve" => :approve_release_notes
   }.freeze
 
   def self.capability_for(controller_path:, action_name:)

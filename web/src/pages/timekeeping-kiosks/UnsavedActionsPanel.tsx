@@ -195,14 +195,14 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
         </p>
       ) : (
         <div className="mt-4 max-h-[70dvh] overflow-auto rounded-lg border border-neutral-200" data-testid="unsaved-table-scroll">
-          <table className="w-full min-w-[1080px] border-separate border-spacing-0 text-sm">
+          <table className="w-full min-w-[820px] border-separate border-spacing-0 text-sm">
             <caption className="sr-only">{filter === 'open' ? 'Open Didn’t save entries' : 'Handled Didn’t save entries'}</caption>
             <thead>
               <tr>
                 {/* Sticky header and first column (UI-03). */}
                 <th scope="col" className="sticky left-0 top-0 z-20 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Worker</th>
-                {['Action', 'Countdown time', 'Site', 'Tablet', 'What happened', 'Worker told', 'Leaving report', filter === 'open' ? 'Follow-up' : 'Handled'].map((label) => (
-                  <th key={label} scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">{label}</th>
+                {['Action', 'Countdown time', 'Site', 'Tablet', 'What happened', 'Worker told', 'Leaving report', filter === 'open' ? 'Follow-up' : 'Handled'].map((label, index, labels) => (
+                  <th key={label} scope="col" className={`sticky top-0 ${index === labels.length - 1 ? 'right-0 z-20 border-l border-neutral-200' : 'z-10'} border-b border-neutral-200 bg-neutral-50 px-2.5 py-2 text-left font-medium text-neutral-700`}>{label}</th>
                 ))}
               </tr>
             </thead>
@@ -213,14 +213,14 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
                 return (
                   <tr key={entry.id} data-testid={`unsaved-row-${entry.id}`} className="align-top">
                     <th scope="row" className="sticky left-0 z-10 border-b border-neutral-100 bg-white px-3 py-3 text-left font-medium text-neutral-900">{entry.worker.display_name}</th>
-                    <td className="border-b border-neutral-100 px-3 py-3">{ACTION_KIND_LABELS[entry.action_kind] ?? entry.action_kind}</td>
-                    <td className="border-b border-neutral-100 px-3 py-3 whitespace-nowrap">{formatDayTime(entry.at, timeZone)}</td>
-                    <td className="border-b border-neutral-100 px-3 py-3">{entry.site?.name ?? '—'}</td>
-                    <td className="border-b border-neutral-100 px-3 py-3">{entry.tablet?.name ?? '—'}</td>
-                    <td className="max-w-xs border-b border-neutral-100 px-3 py-3">{unsavedOutcomeText(entry)}</td>
-                    <td className={`border-b border-neutral-100 px-3 py-3 ${entry.worker_told_at ? 'text-neutral-700' : 'font-medium text-amber-800'}`}>{workerToldText(entry, timeZone)}</td>
-                    <td className="border-b border-neutral-100 px-3 py-3">{leaving ?? '—'}</td>
-                    <td className="border-b border-neutral-100 px-3 py-3">
+                    <td className="border-b border-neutral-100 px-2.5 py-3">{ACTION_KIND_LABELS[entry.action_kind] ?? entry.action_kind}</td>
+                    <td className="border-b border-neutral-100 px-2.5 py-3 whitespace-nowrap">{formatDayTime(entry.at, timeZone)}</td>
+                    <td className="border-b border-neutral-100 px-2.5 py-3">{entry.site?.name ?? '—'}</td>
+                    <td className="border-b border-neutral-100 px-2.5 py-3">{entry.tablet?.name ?? '—'}</td>
+                    <td className="max-w-xs border-b border-neutral-100 px-2.5 py-3">{unsavedOutcomeText(entry)}</td>
+                    <td className={`border-b border-neutral-100 px-2.5 py-3 ${entry.worker_told_at ? 'text-neutral-700' : 'font-medium text-amber-800'}`}>{workerToldText(entry, timeZone)}</td>
+                    <td className="border-b border-neutral-100 px-2.5 py-3">{leaving ?? '—'}</td>
+                    <td className="sticky right-0 z-10 border-b border-l border-neutral-100 bg-white px-2.5 py-3">
                       {entry.handled ? (
                         <div className="max-w-xs">
                           <p>Handled by {handledByName(entry.handled)}, {formatDayTime(entry.handled.at, timeZone)}</p>

@@ -77,6 +77,7 @@ module PlatformModuleCatalog
     "payroll.filing_corrections_and_notices" => { registry: :module_switch, owning_module: "org.firm_ops" },
     "timekeeping.phone_clock" => { registry: :module_switch, owning_module: "company.timekeeping" },
     "payroll.firm_ops" => { registry: :module_switch, owning_module: "org.firm_ops" },
+    "payroll.loan_deduction_schedules" => { registry: :module_switch, owning_module: "core.payroll" },
     "payroll.register_import" => {
       registry: :module_switch, owning_module: "company.register_import", also_entitled_by: %w[org.firm_ops], forthcoming: true
     },

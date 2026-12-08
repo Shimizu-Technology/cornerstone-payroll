@@ -82,7 +82,8 @@ module Api
         # DELETE /api/v1/admin/employee_loans/:id
         def destroy
           @loan.with_lock do
-            if @loan.loan_transactions.payments.any? || PayrollItemDeduction.exists?(employee_loan_id: @loan.id)
+            if @loan.loan_transactions.payments.any? || PayrollItemDeduction.exists?(employee_loan_id: @loan.id) ||
+                @loan.schedule_entries.exists? || @loan.loan_schedule_lines.exists?
               return render json: { error: "Cannot delete a loan used by payroll or with payment history; suspend it instead" }, status: :unprocessable_entity
             end
 

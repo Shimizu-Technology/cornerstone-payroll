@@ -94,6 +94,9 @@ Rails.application.routes.draw do
           get :unread_count
           post :mark_read
         end
+        member do
+          get "screenshots/:screenshot_id", action: :screenshot
+        end
       end if payroll_routes
       get "companies", to: "companies#index" if payroll_routes
       # Tax Practice staff APIs (#970): isolated, grant-gated, never a Payroll company scope.
@@ -451,6 +454,19 @@ Rails.application.routes.draw do
 
       namespace :admin do
         resource :filing_submitter, only: [ :show, :update ]
+        resources :release_notes, only: %i[index show create update destroy], format: false do
+          collection do
+            post :import_drafts
+          end
+          member do
+            post :approve
+            post :publish
+            post :unpublish
+            post :screenshots, action: :create_screenshot
+            get "screenshots/:screenshot_id", action: :screenshot
+            delete "screenshots/:screenshot_id", action: :destroy_screenshot
+          end
+        end
         get "client_inbox", to: "client_inbox#index"
         get "client_inbox/counts", to: "client_inbox#counts"
         get "client_inbox/hr_tasks", to: "client_inbox#hr_tasks"

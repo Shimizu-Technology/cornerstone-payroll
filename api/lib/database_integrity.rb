@@ -14,6 +14,7 @@ require_relative "../db/migrate/support/timekeeping_policy_settings_guards"
 require_relative "../db/migrate/support/timekeeping_shift_review_guards"
 require_relative "../db/migrate/support/audit_log_append_only_guards"
 require_relative "../db/migrate/support/company_organization_move_guard"
+require_relative "../db/migrate/support/loan_schedule_guards"
 require_relative "../db/migrate/support/isolated_tax_rls_runtime_functions"
 require_relative "../db/migrate/support/tax_audit_log_guards"
 require_relative "../db/migrate/support/tax_practice_access_guards"
@@ -128,6 +129,7 @@ module DatabaseIntegrity
       TimekeepingShiftReviewGuards.schema_sql +
       AuditLogAppendOnlyGuards.schema_sql(schema) +
       CompanyOrganizationMoveGuard.schema_sql(schema) +
+      LoanScheduleGuards.schema_sql +
       IsolatedTaxRlsRuntimeFunctions.schema_sql(schema) +
       TaxAuditLogGuards.schema_sql(schema) +
       TaxPracticeAccessGuards.schema_sql(schema) +

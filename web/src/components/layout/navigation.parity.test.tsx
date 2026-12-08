@@ -38,6 +38,7 @@ const ROLE_CAPABILITIES: Record<TestRole, string[]> = {
     'start_view_as',
     'manage_employee_app_switch',
     'manage_organization_modules',
+    'manage_release_notes',
   ],
   org_admin: [
     'payroll_operations',
@@ -47,6 +48,7 @@ const ROLE_CAPABILITIES: Record<TestRole, string[]> = {
     'view_client_profitability',
     'manage_employee_app_switch',
     'manage_organization_modules',
+    'manage_release_notes',
   ],
   manager: [
     'payroll_operations',
@@ -81,6 +83,7 @@ const state = vi.hoisted(() => ({
   company: null as TestCompany | null,
   companies: [] as TestCompany[],
   canSwitchCompany: false,
+  canViewClientManagementOverride: null as boolean | null,
   w2cAvailable: false,
   counts: null as { unread_count?: number; waiting_count?: number } | null,
   taxStaff: false,
@@ -141,7 +144,7 @@ vi.mock('@/contexts/CompanyContext', () => ({
     activeOrganizationId: 1,
     companies: state.companies,
     activeCompany: state.company,
-    canViewClientManagement: state.role !== 'client',
+    canViewClientManagement: state.canViewClientManagementOverride ?? state.role !== 'client',
     canSwitchCompany: state.canSwitchCompany,
     switchCompany: vi.fn(),
   }),
@@ -199,6 +202,7 @@ interface ScenarioOptions {
   clientManagedLifecycle?: boolean;
   extraCompanies?: TestCompany[];
   canSwitchCompany?: boolean;
+  canViewClientManagement?: boolean;
   counts?: { unread_count?: number; waiting_count?: number } | null;
   taxStaff?: boolean;
   taxWorkspaceActive?: boolean;
@@ -211,6 +215,7 @@ function configureScenario(role: TestRole, clientKind: ClientKind, options: Scen
   state.capabilitiesOverride = options.capabilities ?? null;
   state.w2cAvailable = options.w2cAvailable ?? false;
   state.canSwitchCompany = options.canSwitchCompany ?? false;
+  state.canViewClientManagementOverride = options.canViewClientManagement ?? null;
   state.counts = options.counts ?? null;
   state.taxStaff = options.taxStaff ?? false;
   state.taxWorkspaceActive = options.taxWorkspaceActive ?? false;
@@ -493,6 +498,7 @@ function expectedAdminItems(opts: { superAdmin: boolean; demo: boolean }): Rende
     { label: 'Tax Configuration', href: '/settings/tax-config', icon: 'lucide-sliders-horizontal' },
     { label: 'User Management', href: '/settings/users', icon: 'lucide-user-cog' },
     ...(opts.demo ? [{ label: 'Demo access', href: '/settings/demo-access', icon: 'lucide-mail-check' }] : []),
+    { label: 'Release Notes', href: '/settings/release-notes', icon: 'lucide-sparkles' },
     { label: 'Activity History', href: '/settings/audit-logs', icon: 'lucide-clipboard-list' },
   ];
 }
@@ -1042,6 +1048,7 @@ describe('Extended sidebar parity matrix (optional flags, viewer vs manager, Fir
         'view_client_profitability',
         'manage_employee_app_switch',
         'manage_organization_modules',
+        'manage_release_notes',
       ],
       form941xAvailable: true,
       w2cAvailable: true,
@@ -1517,6 +1524,31 @@ describe('Behavior fix 3: Every visible sidebar entry is findable in ⌘K for ea
       }
     },
   );
+
+  it('keeps Release Notes visible for org admins even when client list loading fails (canViewClientManagement=false), and hides it without manage_release_notes', () => {
+    configureScenario('org_admin', 'normal', { canViewClientManagement: false, noActiveCompany: true });
+    const { unmount } = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const items = readSidebarSections().flatMap((section) => section.items);
+    expect(items).toContainEqual({ label: 'Release Notes', href: '/settings/release-notes', icon: 'lucide-sparkles' });
+    unmount();
+
+    configureScenario('org_admin', 'normal', {
+      canViewClientManagement: false,
+      noActiveCompany: true,
+      capabilities: ['payroll_operations'],
+    });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const itemsWithoutCap = readSidebarSections().flatMap((section) => section.items);
+    expect(itemsWithoutCap.some((item) => item.href === '/settings/release-notes')).toBe(false);
+  });
 });
 
 describe('Tax Practice navigation stays merge-dark per role (shared navigation.ts entries)', () => {
