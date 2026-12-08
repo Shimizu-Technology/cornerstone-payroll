@@ -8,6 +8,6 @@
 // Tests marked `@vitest-environment node` have no DOM and never use these queries, so
 // they skip loading Testing Library.
 if (typeof document !== 'undefined') {
-  const { configure } = await import('@testing-library/dom');
+  const { configure } = await import('@testing-library/react');
   configure({ asyncUtilTimeout: 5_000 });
 }
