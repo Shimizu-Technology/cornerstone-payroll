@@ -98,7 +98,7 @@ RSpec.describe StaffRolePolicy do
       {
         "timekeeping_workforce_exports" => %w[show download],
         "timekeeping_activity_history" => %w[index export],
-        "timekeeping_today" => %w[show]
+        "timekeeping_today" => %w[show whos_working]
       }.each do |controller, actions|
         actions.each do |action|
           expect(described_class.capability_for(controller_path: "api/v1/admin/#{controller}", action_name: action))

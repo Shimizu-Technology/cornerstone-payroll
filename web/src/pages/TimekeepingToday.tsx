@@ -18,6 +18,7 @@ import {
 } from '@/services/timekeeping-today';
 
 export const TODAY_REFRESH_MS = 15_000;
+export const TODAY_ATTENTION_REFRESH_MIN_MS = 60_000;
 
 const SEVERITY_BADGE: Record<TodayAttentionSeverity, { label: string; variant: 'danger' | 'warning' | 'info' }> = {
   critical: { label: 'Urgent', variant: 'danger' },
@@ -29,6 +30,10 @@ function errorCode(err: unknown): string | null {
   if (!(err instanceof ApiError) || !err.data || typeof err.data !== 'object') return null;
   const code = (err.data as Record<string, unknown>).code;
   return typeof code === 'string' ? code : null;
+}
+
+function isModuleSwitchedOff(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 404 && errorCode(err) === 'module_switched_off';
 }
 
 function accessMessage(err: unknown): string {
@@ -43,22 +48,27 @@ interface TimekeepingTodayProps {
   audience?: 'staff' | 'supervisor';
   todayApi?: TimekeepingTodayApi;
   pollIntervalMs?: number;
+  attentionRefreshMinIntervalMs?: number;
 }
 
 export default function TimekeepingToday({
   audience = 'staff',
   todayApi = audience === 'supervisor' ? supervisorTimekeepingTodayApi : staffTimekeepingTodayApi,
   pollIntervalMs = TODAY_REFRESH_MS,
+  attentionRefreshMinIntervalMs = TODAY_ATTENTION_REFRESH_MIN_MS,
 }: TimekeepingTodayProps = {}) {
   const [data, setData] = useState<TimekeepingTodayPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [whosWorkingRefreshing, setWhosWorkingRefreshing] = useState(false);
   const [switchedOff, setSwitchedOff] = useState(false);
   const [error, setError] = useState('');
-  const seqRef = useRef(0);
+  const todaySeqRef = useRef(0);
+  const whosWorkingSeqRef = useRef(0);
+  const lastFullRefreshAtRef = useRef(0);
 
   const load = useCallback(async (quiet = false) => {
-    const seq = ++seqRef.current;
+    const seq = ++todaySeqRef.current;
     if (quiet) {
       setRefreshing(true);
     } else {
@@ -66,22 +76,27 @@ export default function TimekeepingToday({
     }
     try {
       const next = await todayApi.getToday();
-      if (seq !== seqRef.current) return;
+      if (seq !== todaySeqRef.current) return;
+      whosWorkingSeqRef.current += 1;
+      lastFullRefreshAtRef.current = Date.now();
       setData(next);
       setSwitchedOff(false);
       setError('');
     } catch (err) {
-      if (seq !== seqRef.current) return;
-      if (err instanceof ApiError && err.status === 404) {
+      if (seq !== todaySeqRef.current) return;
+      if (isModuleSwitchedOff(err)) {
         setSwitchedOff(true);
         setData(null);
+        setError('');
       } else {
         setSwitchedOff(false);
-        setData(null);
+        if (!quiet) {
+          setData(null);
+        }
         setError(accessMessage(err));
       }
     } finally {
-      if (seq === seqRef.current) {
+      if (seq === todaySeqRef.current) {
         setLoading(false);
         setRefreshing(false);
       }
@@ -89,26 +104,27 @@ export default function TimekeepingToday({
   }, [todayApi]);
 
   const refreshWhosWorking = useCallback(async () => {
-    const seq = ++seqRef.current;
-    setRefreshing(true);
+    const seq = ++whosWorkingSeqRef.current;
+    setWhosWorkingRefreshing(true);
     try {
-      const next = await todayApi.getToday();
-      if (seq !== seqRef.current) return;
-      setData(next);
+      const nextWhosWorking = await todayApi.getWhosWorking();
+      if (seq !== whosWorkingSeqRef.current) return;
+      setData((prev) => (prev ? { ...prev, whos_working: nextWhosWorking } : prev));
+      setSwitchedOff(false);
       setError('');
     } catch (err) {
-      if (seq !== seqRef.current) return;
-      if (err instanceof ApiError && err.status === 404) {
+      if (seq !== whosWorkingSeqRef.current) return;
+      if (isModuleSwitchedOff(err)) {
         setSwitchedOff(true);
         setData(null);
+        setError('');
       } else {
         setSwitchedOff(false);
-        setData(null);
         setError(accessMessage(err));
       }
     } finally {
-      if (seq === seqRef.current) {
-        setRefreshing(false);
+      if (seq === whosWorkingSeqRef.current) {
+        setWhosWorkingRefreshing(false);
       }
     }
   }, [todayApi]);
@@ -118,18 +134,22 @@ export default function TimekeepingToday({
 
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void load(true);
+        void refreshWhosWorking();
       }
     }, pollIntervalMs);
 
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        void load(true);
+        if (Date.now() - lastFullRefreshAtRef.current >= attentionRefreshMinIntervalMs) {
+          void load(true);
+        } else {
+          void refreshWhosWorking();
+        }
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     const unsubscribeLive = subscribeTimekeepingLiveChange(() => {
-      void load(true);
+      void refreshWhosWorking();
     });
 
     return () => {
@@ -137,7 +157,7 @@ export default function TimekeepingToday({
       document.removeEventListener('visibilitychange', onVisibilityChange);
       unsubscribeLive();
     };
-  }, [load, pollIntervalMs]);
+  }, [attentionRefreshMinIntervalMs, load, pollIntervalMs, refreshWhosWorking]);
 
   if (loading && !data) {
     return (
@@ -178,7 +198,7 @@ export default function TimekeepingToday({
           size="sm"
           className="min-h-11 sm:min-h-9"
           disabled={refreshing}
-          onClick={() => void refreshWhosWorking()}
+          onClick={() => void load(true)}
         >
           <RefreshCw className={`mr-1.5 h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
           {refreshing ? 'Refreshing…' : 'Refresh'}
@@ -268,7 +288,7 @@ export default function TimekeepingToday({
 
       <WhosWorkingBoard
         data={data.whos_working}
-        refreshing={refreshing}
+        refreshing={whosWorkingRefreshing || refreshing}
         onRefresh={() => void refreshWhosWorking()}
       />
     </div>

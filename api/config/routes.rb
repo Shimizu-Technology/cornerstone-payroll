@@ -861,6 +861,7 @@ Rails.application.routes.draw do
         post "timekeeping_leave_requests/:id/change_decision", to: "timekeeping_leave_requests#change_decision"
         get  "timekeeping_team/whos_working", to: "timekeeping_team_views#whos_working"
         get  "timekeeping_today", to: "timekeeping_today#show"
+        get  "timekeeping_today/whos_working", to: "timekeeping_today#whos_working"
         get  "timekeeping_team/activity", to: "timekeeping_team_views#activity_summary"
         post "timekeeping_team/staff_assisted_entries", to: "timekeeping_team_views#create_staff_assisted_entry"
         post "timekeeping_team/staff_assisted_clock_ins", to: "timekeeping_team_views#create_staff_assisted_clock_in"

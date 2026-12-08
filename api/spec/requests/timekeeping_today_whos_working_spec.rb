@@ -109,7 +109,7 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
 
   around do |example|
     saved = ENV[DemoOutbound::ENV_KEY]
-    ENV[DemoOutbound::ENV_KEY] = %w[gina rosa carl pat clara sam uma ana ben].map { |n| "#{n}.today@demo-clock.example" }.join(",")
+    ENV[DemoOutbound::ENV_KEY] = %w[gina rosa carl pat clara sam uma ana ben elena].map { |n| "#{n}.today@demo-clock.example" }.join(",")
     travel_to(setup_time)
     example.run
   ensure
@@ -205,6 +205,47 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
 
   def ensure_subject(employee)
     TimekeepingClockSubject.find_or_create_by!(company_id: employee.company_id, subject_kind: "employee", employee_id: employee.id)
+  end
+
+  def decide_shift!(shift, actor:, review_status:, overtime_authorization_status: nil, reason: "Reviewed in spec")
+    prefix = actor.time_supervisor? ? "/api/v1/supervisor/timekeeping_reviews" : "/api/v1/admin/timekeeping_reviews"
+    get "#{prefix}/shifts/#{shift.id}", headers: staff_headers(actor)
+    expect(response).to have_http_status(:ok), response.body
+    rev = response.parsed_body.dig("shift", "source_revision")
+    payload = {
+      action_key: "decide-#{shift.id}-#{SecureRandom.hex(6)}",
+      review_status: review_status,
+      reason: reason,
+      expected_correction_revision: rev["correction_revision"],
+      expected_decision_number: rev["decision_number"],
+      expected_revision_token: rev["revision_token"]
+    }
+    payload[:overtime_authorization_status] = overtime_authorization_status if overtime_authorization_status
+    post "#{prefix}/shifts/#{shift.id}/decisions", params: payload.to_json, headers: staff_headers(actor)
+    expect(response).to have_http_status(:created), response.body
+    response.parsed_body
+  end
+
+  def correct_shift!(shift, actor:, clocked_in_at:, clocked_out_at:, reason: "Corrected in spec")
+    prefix = actor.time_supervisor? ? "/api/v1/supervisor/timekeeping_reviews" : "/api/v1/admin/timekeeping_reviews"
+    get "#{prefix}/shifts/#{shift.id}", headers: staff_headers(actor)
+    expect(response).to have_http_status(:ok), response.body
+    rev = response.parsed_body.dig("shift", "source_revision")
+    post "#{prefix}/shifts/#{shift.id}/corrections",
+      params: {
+        action_key: "correct-#{shift.id}-#{SecureRandom.hex(6)}",
+        corrected_clocked_in_at: clocked_in_at.iso8601,
+        corrected_clocked_out_at: clocked_out_at.iso8601,
+        corrected_paid_break_seconds: 0,
+        corrected_unpaid_break_seconds: 0,
+        reason: reason,
+        expected_correction_revision: rev["correction_revision"],
+        expected_decision_number: rev["decision_number"],
+        expected_revision_token: rev["revision_token"]
+      }.to_json,
+      headers: staff_headers(actor)
+    expect(response).to have_http_status(:created), response.body
+    response.parsed_body
   end
 
   def create_completed_shift(employee:, clocked_in_at:, clocked_out_at:, with_category: true)
@@ -322,8 +363,11 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       travel_to(now_guam)
 
       TenantScope.with_company(company.id) do
+        # Enable 8h daily OT threshold so 9.5h shifts genuinely flag overtime under company policy.
+        CompanyWorkweek.where(company_id: company.id).update_all(daily_overtime_threshold_hours: 8.0)
+
         # 2. Pending time & overtime (Ana: 9.5h completed shift on Dec 14, inside pay period Dec 1..15)
-        create_completed_shift(
+        @ana_ot_shift = create_completed_shift(
           employee: ana,
           clocked_in_at: guam.local(2026, 12, 14, 8, 0, 0),
           clocked_out_at: guam.local(2026, 12, 14, 17, 30, 0),
@@ -331,7 +375,7 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
         )
 
         # 3. Missing work category (Ana: manual recovery shift with no work_choice_record)
-        create_completed_shift(
+        @ana_missing_cat_shift = create_completed_shift(
           employee: ana,
           clocked_in_at: guam.local(2026, 12, 13, 9, 0, 0),
           clocked_out_at: guam.local(2026, 12, 13, 13, 0, 0),
@@ -339,7 +383,7 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
         )
 
         # Self-review test: Sam Supervisor's OWN pending shift, leave request, locked PIN, and statement request!
-        create_completed_shift(
+        @sam_self_shift = create_completed_shift(
           employee: sam_emp,
           clocked_in_at: guam.local(2026, 12, 12, 9, 0, 0),
           clocked_out_at: guam.local(2026, 12, 12, 18, 30, 0),
@@ -407,7 +451,8 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
 
       # Missing work categories: Ana's manual shift + Sam's manual shift
       expect(by_cat["missing_work_categories"]["count"]).to eq(2)
-      expect(by_cat["missing_work_categories"]["review_path"]).to eq("/companies/#{company.id}/timekeeping-review?status=pending")
+      expect(by_cat["missing_work_categories"]["review_path"])
+        .to eq("/companies/#{company.id}/timekeeping-review?status=needs_review&flag=missing_category")
 
       # Cutoff problems (p3.06): 4h stage with pending approvals & unacknowledged notice
       expect(by_cat["cutoff_problems"]["severity"]).to eq("critical")
@@ -481,7 +526,7 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
 
       # Missing work categories: ONLY Ana's 1 shift (Sam's own shift excluded!)
       expect(by_cat["missing_work_categories"]["count"]).to eq(1)
-      expect(by_cat["missing_work_categories"]["review_path"]).to eq("/supervisor?status=pending")
+      expect(by_cat["missing_work_categories"]["review_path"]).to eq("/supervisor?status=needs_review&flag=missing_category")
 
       # Leave: ONLY Ana (Ben is in South; Sam is self!)
       expect(by_cat["leave"]["count"]).to eq(1)
@@ -512,6 +557,30 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       expect(cutoff_item["severity"]).to eq("critical")
       expect(cutoff_item["summary"]).to include("Cutoff passed")
       expect(cutoff_item["details"]).to include("state" => "locked", "stage" => "locked")
+
+      # Approve all pending completed shifts (authorizing OT where applicable) and acknowledge the cutoff notice
+      decide_shift!(@ana_ot_shift, actor: org_admin, review_status: "approved", overtime_authorization_status: "approved")
+      decide_shift!(@ana_missing_cat_shift, actor: org_admin, review_status: "approved", overtime_authorization_status: "approved")
+      decide_shift!(@sam_self_shift, actor: org_admin, review_status: "approved", overtime_authorization_status: "approved")
+
+      get "/api/v1/admin/timekeeping_cutoff", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      notice = response.parsed_body["notice"]
+      if notice.present?
+        post "/api/v1/admin/timekeeping_cutoff/acknowledge",
+          params: { notice_id: notice["notice_id"], stage: notice["stage"] }.to_json,
+          headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:ok), response.body
+      end
+
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      by_cat = response.parsed_body["categories"].index_by { |row| row["category"] }
+      expect(by_cat["pending_time_and_overtime"]["count"]).to eq(0)
+      expect(by_cat["missing_work_categories"]["count"]).to eq(0)
+      expect(by_cat["cutoff_problems"]["count"]).to eq(0)
+      active_cats = response.parsed_body["attention_items"].map { |row| row["category"] }
+      expect(active_cats).not_to include("pending_time_and_overtime", "missing_work_categories", "cutoff_problems")
     end
 
     it "returns graceful empty state for a supervisor with no assigned review groups" do
@@ -595,6 +664,278 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body["working"]).to be_empty
       expect(response.parsed_body["summary"]).to include("total_clocked_in" => 0, "working_count" => 0, "on_break_count" => 0)
+
+      # Staff cheap whos_working endpoint mirrors supervisor live feed + handles ungrouped staff gracefully
+      post "/api/v1/employee/clock/in",
+        params: { action_key: "live-in-staff-check", site_id: @site, work_category_id: @category }.to_json,
+        headers: phone_headers_for(worker_ana, link_ana)
+      expect(response).to have_http_status(:created), response.body
+
+      get "/api/v1/admin/timekeeping_today/whos_working", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
+      expect(response.parsed_body["working"].map { |r| r["full_name"] }).to eq([ ana.full_name ])
+
+      ungrouped_admin = create(:user, role: :org_admin, organization: organization, company: company,
+        name: "Ursa Admin", email: "ursa.today@demo-clock.example", clerk_id: "user_today_ungrouped_admin")
+      get "/api/v1/admin/timekeeping_today/whos_working", headers: staff_headers(ungrouped_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["review_groups_assigned"]).to be(false)
+      expect(response.parsed_body["working"]).to be_empty
+    end
+  end
+
+  describe "review finding regressions (B1, SF1, SF2, SF3)" do
+    it "B1: counts only completed pending/needs_correction missing-category shifts for workers with assigned categories, matches review_path 1:1, and clears on approval" do
+      travel_to(now_guam)
+
+      # Create an optional-category worker (assigned to North Kitchen with NO work categories)
+      optional_emp = create(:employee, company: company, department: nil, first_name: "Nora", last_name: "NoCat",
+        email: "nora.nocat@demo-clock.example", pay_rate: 20.00)
+      TenantScope.with_company(company.id) do
+        Timekeeping::Assignments.new.assign_worker!(
+          company: company, employee_id: optional_emp.id,
+          params: { site_ids: [ @site ], work_category_ids: [], review_group_id: @north },
+          authorize: ->(_locked) { org_admin }
+        )
+
+        # Counted: Ana (has assigned category) pending shift missing category
+        @pending_missing = create_completed_shift(
+          employee: ana, clocked_in_at: guam.local(2026, 12, 14, 9, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 14, 13, 0, 0), with_category: false
+        )
+        # Counted: Ana needs_correction shift missing category
+        @needs_corr_missing = create_completed_shift(
+          employee: ana, clocked_in_at: guam.local(2026, 12, 13, 9, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 13, 13, 0, 0), with_category: false
+        )
+        # NOT counted: Ana approved shift missing category
+        @approved_missing = create_completed_shift(
+          employee: ana, clocked_in_at: guam.local(2026, 12, 12, 9, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 12, 13, 0, 0), with_category: false
+        )
+        # NOT counted: Ana denied shift missing category
+        @denied_missing = create_completed_shift(
+          employee: ana, clocked_in_at: guam.local(2026, 12, 11, 9, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 11, 13, 0, 0), with_category: false
+        )
+        # NOT counted: Ana OPEN active shift without category
+        TimekeepingShift.create!(
+          company_id: company.id, clock_subject: ensure_subject(ana), module_switch: @phone_switch,
+          status: "working", entry_source: "manual_recovery",
+          clocked_in_at: now_guam - 1.hour, clock_in_work_date: PayrollBusinessClock.date_for(now_guam),
+          workweek_started_on: PayrollBusinessClock.date_for(now_guam) - PayrollBusinessClock.date_for(now_guam).wday,
+          timezone: PayrollBusinessClock::TIME_ZONE, paid_break_seconds: 0, unpaid_break_seconds: 0
+        )
+        # NOT counted: Nora (no assigned categories) pending shift missing category
+        create_completed_shift(
+          employee: optional_emp, clocked_in_at: guam.local(2026, 12, 14, 14, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 14, 18, 0, 0), with_category: false
+        )
+      end
+
+      decide_shift!(@needs_corr_missing, actor: org_admin, review_status: "needs_correction", reason: "Fix category")
+      decide_shift!(@approved_missing, actor: org_admin, review_status: "approved", reason: "Approved anyway")
+      decide_shift!(@denied_missing, actor: org_admin, review_status: "denied", reason: "Duplicate entry")
+
+      # Check Today attention for supervisor (North Kitchen)
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      missing_cat = response.parsed_body["attention_items"].find { |row| row["category"] == "missing_work_categories" }
+      expect(missing_cat["count"]).to eq(2)
+      expect(missing_cat["review_path"]).to eq("/supervisor?status=needs_review&flag=missing_category")
+
+      # Following the emitted filter query returns the EXACT 2 missing-category shifts (pending + needs_correction)
+      query = URI.parse(missing_cat["review_path"]).query
+      get "/api/v1/supervisor/timekeeping_reviews?#{query}", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      returned_ids = response.parsed_body["shifts"].map { |row| row["id"].to_i }
+      expect(returned_ids).to contain_exactly(@pending_missing.id, @needs_corr_missing.id)
+
+      # Same 1:1 parity on staff endpoint
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      staff_missing = response.parsed_body["attention_items"].find { |row| row["category"] == "missing_work_categories" }
+      expect(staff_missing["count"]).to eq(2)
+      expect(staff_missing["review_path"]).to eq("/companies/#{company.id}/timekeeping-review?status=needs_review&flag=missing_category")
+
+      staff_query = URI.parse(staff_missing["review_path"]).query
+      get "/api/v1/admin/timekeeping_reviews?#{staff_query}", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["shifts"].map { |row| row["id"].to_i }).to contain_exactly(@pending_missing.id, @needs_corr_missing.id)
+
+      # Approving both clears missing_work_categories count to 0
+      decide_shift!(@pending_missing, actor: org_admin, review_status: "approved", reason: "Confirmed")
+      decide_shift!(@needs_corr_missing, actor: org_admin, review_status: "approved", reason: "Confirmed")
+
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      cleared_cat = response.parsed_body["categories"].find { |row| row["category"] == "missing_work_categories" }
+      expect(cleared_cat["count"]).to eq(0)
+    end
+
+    it "SF1: routes needs_correction shifts visibly via review_path, tracks superseded approvals, and excludes denied shifts" do
+      travel_to(now_guam)
+
+      TenantScope.with_company(company.id) do
+        @shift_nc = create_completed_shift(
+          employee: ana, clocked_in_at: guam.local(2026, 12, 14, 9, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 14, 13, 0, 0), with_category: true
+        )
+        # Put @shift_superseded in the prior workweek (Dec 11) so correcting it does not
+        # invalidate @shift_nc's Dec 13-19 workweek material fingerprint.
+        @shift_superseded = create_completed_shift(
+          employee: ana, clocked_in_at: guam.local(2026, 12, 11, 9, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 11, 13, 0, 0), with_category: true
+        )
+        @shift_denied = create_completed_shift(
+          employee: ana, clocked_in_at: guam.local(2026, 12, 16, 9, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 16, 19, 0, 0), with_category: false
+        )
+      end
+
+      decide_shift!(@shift_nc, actor: org_admin, review_status: "needs_correction", reason: "Verify punch")
+      decide_shift!(@shift_superseded, actor: org_admin, review_status: "approved", reason: "Initial approval")
+      decide_shift!(@shift_denied, actor: org_admin, review_status: "denied", reason: "Not worked")
+
+      # Only needs_correction shift is actionable -> emits ?status=needs_correction and review queue shows it!
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      pending_cat = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(pending_cat["count"]).to eq(1)
+      expect(pending_cat["review_path"]).to eq("/supervisor?status=needs_correction")
+
+      get "/api/v1/supervisor/timekeeping_reviews?#{URI.parse(pending_cat['review_path']).query}", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["shifts"].map { |row| row["id"].to_i }).to eq([ @shift_nc.id ])
+
+      # Record a correction on @shift_superseded -> supersedes the earlier approval so it re-enters as pending!
+      correct_shift!(
+        @shift_superseded,
+        actor: org_admin,
+        clocked_in_at: guam.local(2026, 12, 11, 9, 0, 0),
+        clocked_out_at: guam.local(2026, 12, 11, 14, 0, 0),
+        reason: "Added missed 1h"
+      )
+
+      # Now BOTH pending (superseded) and needs_correction are actionable -> emits ?status=needs_review!
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      pending_cat = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(pending_cat["count"]).to eq(2)
+      expect(pending_cat["details"]).to include("pending_approval_count" => 2, "needs_correction_count" => 1)
+      expect(pending_cat["review_path"]).to eq("/supervisor?status=needs_review")
+
+      # Clicking review_path shows BOTH shifts (and excludes the denied shift!)
+      get "/api/v1/supervisor/timekeeping_reviews?#{URI.parse(pending_cat['review_path']).query}", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["shifts"].map { |row| row["id"].to_i }).to contain_exactly(@shift_nc.id, @shift_superseded.id)
+    end
+
+    it "SF2: uses real ShiftReview overtime policy and never flags a confirmed exempt worker's 10h shift as overtime" do
+      travel_to(now_guam)
+
+      salaried_emp = create(:employee, company: company, department: nil, employment_type: "salary",
+        first_name: "Elena", last_name: "Exempt", email: "elena.exempt@demo-clock.example", pay_rate: 75_000)
+      salaried_user = create(:user, role: :portal_employee, organization: organization, company: company,
+        name: "Elena Exempt", email: "elena.today@demo-clock.example", clerk_id: "user_today_elena")
+      EmployeeAccountLink.create!(user: salaried_user, company: company, employee: salaried_emp, status: "active")
+
+      TenantScope.with_company(company.id) do
+        Timekeeping::Assignments.new.assign_worker!(
+          company: company, employee_id: salaried_emp.id,
+          params: { site_ids: [ @site ], work_category_ids: [ @category ], review_group_id: @south },
+          authorize: ->(_locked) { org_admin }
+        )
+        CompanyWorkweek.where(company_id: company.id).update_all(daily_overtime_threshold_hours: 8.0)
+
+        EmployeeWorkProfile.create!(
+          company: company, employee: ana, effective_on: Date.new(2026, 1, 1),
+          pay_basis: "hourly", overtime_status: "nonexempt", confirmation_status: "confirmed",
+          confirmed_by: org_admin, confirmed_at: Time.current, source: "operator_confirmed"
+        )
+        EmployeeWorkProfile.create!(
+          company: company, employee: salaried_emp, effective_on: Date.new(2026, 1, 1),
+          pay_basis: "salary", overtime_status: "exempt", standard_weekly_hours: 40,
+          exemption_reason: "Executive kitchen manager salaried exemption",
+          confirmation_status: "confirmed", confirmed_by: org_admin, confirmed_at: Time.current,
+          source: "operator_confirmed"
+        )
+
+        # Non-exempt Ana: 10h shift -> MUST be flagged as overtime
+        @ana_10h = create_completed_shift(
+          employee: ana, clocked_in_at: guam.local(2026, 12, 14, 8, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 14, 18, 0, 0), with_category: true
+        )
+        # Confirmed exempt Elena: 10h shift -> MUST NOT be flagged as overtime!
+        @elena_exempt_10h = create_completed_shift(
+          employee: salaried_emp, clocked_in_at: guam.local(2026, 12, 14, 8, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 14, 18, 0, 0), with_category: true
+        )
+      end
+
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      pending_cat = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(pending_cat["count"]).to eq(2)
+      expect(pending_cat["details"]).to include("pending_approval_count" => 2, "overtime_pending_count" => 1)
+
+      # Matches ?flag=overtime 1:1 (ONLY Ana, NOT exempt Elena!)
+      get "/api/v1/admin/timekeeping_reviews?flag=overtime", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["shifts"].map { |row| row["id"].to_i }).to eq([ @ana_10h.id ])
+
+      # Approve Elena's shift, and approve Ana's shift leaving OT authorization pending -> routes to ?flag=overtime!
+      decide_shift!(@elena_exempt_10h, actor: org_admin, review_status: "approved", reason: "Approved exempt shift")
+      decide_shift!(@ana_10h, actor: org_admin, review_status: "approved", overtime_authorization_status: "pending", reason: "Hours ok, OT pending")
+
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      pending_cat = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(pending_cat["count"]).to eq(1)
+      expect(pending_cat["details"]).to include("pending_approval_count" => 0, "overtime_pending_count" => 1)
+      expect(pending_cat["review_path"]).to eq("/companies/#{company.id}/timekeeping-review?flag=overtime")
+    end
+
+    it "SF3: scopes by authorized review groups and candidate status in SQL before applying SHIFT_SCAN_LIMIT" do
+      travel_to(now_guam)
+      stub_const("Timekeeping::TodayAttention::SHIFT_SCAN_LIMIT", 2)
+
+      TenantScope.with_company(company.id) do
+        # 1 older pending shift in North Kitchen (Ana)
+        @older_pending_north = create_completed_shift(
+          employee: ana, clocked_in_at: guam.local(2026, 12, 11, 9, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 11, 13, 0, 0), with_category: true
+        )
+
+        # 3 newer completed shifts in South Kitchen (Ben — outside North supervisor's group!)
+        3.times do |i|
+          create_completed_shift(
+            employee: ben, clocked_in_at: guam.local(2026, 12, 14 + i, 9, 0, 0),
+            clocked_out_at: guam.local(2026, 12, 14 + i, 13, 0, 0), with_category: true
+          )
+        end
+
+        # 3 newer shifts in North Kitchen (Ana) that are cleanly APPROVED
+        @newer_approved_north = 3.times.map do |i|
+          create_completed_shift(
+            employee: ana, clocked_in_at: guam.local(2026, 12, 14 + i, 14, 0, 0),
+            clocked_out_at: guam.local(2026, 12, 14 + i, 17, 0, 0), with_category: true
+          )
+        end
+      end
+
+      @newer_approved_north.each do |shift|
+        decide_shift!(shift, actor: org_admin, review_status: "approved", reason: "Cleanly approved")
+      end
+
+      # With SHIFT_SCAN_LIMIT=2, the 3 newer South shifts and 3 newer approved North shifts MUST NOT hide Ana's Dec 11 pending shift!
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      pending_cat = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(pending_cat).to be_present
+      expect(pending_cat["count"]).to eq(1)
+      expect(pending_cat["details"]["pending_approval_count"]).to eq(1)
     end
   end
 
@@ -602,6 +943,8 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
     it "denies employees, clients, unauthorized accountants, cross-company supervisors, and View As sessions" do
       # Employee denied everywhere
       get "/api/v1/admin/timekeeping_today", headers: staff_headers(worker_ana)
+      expect(response).to have_http_status(:forbidden)
+      get "/api/v1/admin/timekeeping_today/whos_working", headers: staff_headers(worker_ana)
       expect(response).to have_http_status(:forbidden)
       get "/api/v1/supervisor/today", headers: staff_headers(worker_ana)
       expect(response).to have_http_status(:forbidden)
@@ -611,15 +954,21 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       # Client denied everywhere (never 200)
       get "/api/v1/admin/timekeeping_today", headers: staff_headers(client_user)
       expect(response.status).to be_in([ 401, 403 ])
+      get "/api/v1/admin/timekeeping_today/whos_working", headers: staff_headers(client_user)
+      expect(response.status).to be_in([ 401, 403 ])
       get "/api/v1/supervisor/today", headers: staff_headers(client_user)
       expect(response.status).to be_in([ 401, 403 ])
 
       # Plain accountant without manage_client_configuration denied on admin today
       get "/api/v1/admin/timekeeping_today", headers: staff_headers(plain_accountant)
       expect(response).to have_http_status(:forbidden)
+      get "/api/v1/admin/timekeeping_today/whos_working", headers: staff_headers(plain_accountant)
+      expect(response).to have_http_status(:forbidden)
 
       # Time supervisor denied on admin today
       get "/api/v1/admin/timekeeping_today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:forbidden)
+      get "/api/v1/admin/timekeeping_today/whos_working", headers: staff_headers(supervisor)
       expect(response).to have_http_status(:forbidden)
 
       # Org admin denied on supervisor namespace
@@ -639,6 +988,10 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
 
     it "stays dark (404 module_switched_off) for real companies with phone clock switched off" do
       get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin, target: real_company)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+
+      get "/api/v1/admin/timekeeping_today/whos_working", headers: staff_headers(org_admin, target: real_company)
       expect(response).to have_http_status(:not_found)
       expect(response.parsed_body["code"]).to eq("module_switched_off")
     end

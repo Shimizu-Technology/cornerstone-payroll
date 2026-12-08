@@ -127,7 +127,8 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     });
     expect(payload.action_key).toMatch(/^staff-/);
     expect(await screen.findByText(/Recorded 1.5 h for Ana Cruz\. It goes to shift review\. It is flagged as unscheduled work for review\./)).toBeTruthy();
-    expect(getActivity.mock.calls.length).toBeGreaterThanOrEqual(2);
+    // Initial load + single post-save refresh (never a duplicate reload from its own live broadcast).
+    expect(getActivity).toHaveBeenCalledTimes(2);
   });
 
   it('clocks a working worker out at a corrected time with a reason, and refuses a shift the system already closed', async () => {

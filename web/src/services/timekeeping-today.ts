@@ -95,7 +95,7 @@ export interface TimekeepingTodayApi {
 
 export const staffTimekeepingTodayApi: TimekeepingTodayApi = {
   getToday: () => api.get<TimekeepingTodayPayload>('/admin/timekeeping_today'),
-  getWhosWorking: () => api.get<WhosWorkingBoardData>('/admin/timekeeping_team/whos_working'),
+  getWhosWorking: () => api.get<WhosWorkingBoardData>('/admin/timekeeping_today/whos_working'),
 };
 
 export const supervisorTimekeepingTodayApi: TimekeepingTodayApi = {

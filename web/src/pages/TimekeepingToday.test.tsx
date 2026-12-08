@@ -233,33 +233,35 @@ describe('TimekeepingToday', () => {
 
   it('updates Who’s Working immediately after a live punch/break event and manual refresh', async () => {
     const first = makePayload({ scope: 'supervisor' });
-    const afterBreak = makePayload({
-      scope: 'supervisor',
+    const afterBreakWhosWorking = {
+      ...first.whos_working,
       as_of: '2026-12-17T10:12:00+10:00',
-      whos_working: {
-        ...first.whos_working,
-        as_of: '2026-12-17T10:12:00+10:00',
-        working: [
-          {
-            ...first.whos_working.working[0],
-            status: 'on_break',
-            on_break_since: '2026-12-17T10:05:00+10:00',
-            break_elapsed_seconds: 420,
-            break_type: 'paid_rest',
-          },
-        ],
-        summary: {
-          ...first.whos_working.summary,
-          total_clocked_in: 1,
-          working_count: 0,
-          on_break_count: 1,
-          stale_count: 0,
+      working: [
+        {
+          ...first.whos_working.working[0],
+          status: 'on_break' as const,
+          on_break_since: '2026-12-17T10:05:00+10:00',
+          break_elapsed_seconds: 420,
+          break_type: 'paid_rest',
         },
+      ],
+      summary: {
+        ...first.whos_working.summary,
+        total_clocked_in: 1,
+        working_count: 0,
+        on_break_count: 1,
+        stale_count: 0,
       },
+    };
+    const afterFullRefresh = makePayload({
+      scope: 'supervisor',
+      as_of: '2026-12-17T10:13:00+10:00',
+      whos_working: afterBreakWhosWorking,
     });
 
-    const getToday = vi.fn().mockResolvedValueOnce(first).mockResolvedValue(afterBreak);
-    const apiMock: TimekeepingTodayApi = { getToday, getWhosWorking: vi.fn() };
+    const getToday = vi.fn().mockResolvedValueOnce(first).mockResolvedValue(afterFullRefresh);
+    const getWhosWorking = vi.fn().mockResolvedValue(afterBreakWhosWorking);
+    const apiMock: TimekeepingTodayApi = { getToday, getWhosWorking };
     render(
       <MemoryRouter>
         <TimekeepingToday audience="supervisor" todayApi={apiMock} />
@@ -270,28 +272,41 @@ describe('TimekeepingToday', () => {
     expect(within(workingList).getByText('Ana Cruz')).toBeTruthy();
     expect(within(workingList).getByText('Working')).toBeTruthy();
 
+    // Live punch/break event polls ONLY the cheap whos_working endpoint (not full getToday)
     act(() => {
       notifyTimekeepingLiveChange('break_start');
     });
 
-    await waitFor(() => expect(getToday).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getWhosWorking).toHaveBeenCalledTimes(1));
+    expect(getToday).toHaveBeenCalledTimes(1);
     expect(await within(screen.getByRole('list', { name: 'Staff currently clocked in' })).findByText('7m')).toBeTruthy();
     expect(screen.queryByText('Ben Santos')).toBeNull();
 
-    // Manual refresh triggers an immediate reload
+    // Who's Working board Refresh button calls ONLY getWhosWorking; top-level Refresh calls full getToday
     const refreshButtons = screen.getAllByRole('button', { name: /Refresh/ });
+    fireEvent.click(refreshButtons[1]);
+    await waitFor(() => expect(getWhosWorking).toHaveBeenCalledTimes(2));
+    expect(getToday).toHaveBeenCalledTimes(1);
+
     fireEvent.click(refreshButtons[0]);
-    await waitFor(() => expect(getToday).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(getToday).toHaveBeenCalledTimes(2));
   });
 
-  it('pauses automatic polling while hidden, refreshes on visibility return, and cleans up timers on unmount', async () => {
+  it('polls cheap whos_working while visible, pauses while hidden, refreshes full attention on throttled visibility return, and cleans up on unmount', async () => {
     vi.useFakeTimers();
-    const getToday = vi.fn().mockResolvedValue(makePayload({ scope: 'staff' }));
-    const apiMock: TimekeepingTodayApi = { getToday, getWhosWorking: vi.fn() };
+    const initial = makePayload({ scope: 'staff' });
+    const getToday = vi.fn().mockResolvedValue(initial);
+    const getWhosWorking = vi.fn().mockResolvedValue(initial.whos_working);
+    const apiMock: TimekeepingTodayApi = { getToday, getWhosWorking };
 
     const view = render(
       <MemoryRouter>
-        <TimekeepingToday audience="staff" todayApi={apiMock} pollIntervalMs={5000} />
+        <TimekeepingToday
+          audience="staff"
+          todayApi={apiMock}
+          pollIntervalMs={5000}
+          attentionRefreshMinIntervalMs={60_000}
+        />
       </MemoryRouter>,
     );
 
@@ -299,39 +314,115 @@ describe('TimekeepingToday', () => {
       await Promise.resolve();
     });
     expect(getToday).toHaveBeenCalledTimes(1);
+    expect(getWhosWorking).toHaveBeenCalledTimes(0);
 
-    // Polls while visible
+    // Periodic poll while visible hits ONLY getWhosWorking
     await act(async () => {
       vi.advanceTimersByTime(5000);
       await Promise.resolve();
     });
-    expect(getToday).toHaveBeenCalledTimes(2);
+    expect(getToday).toHaveBeenCalledTimes(1);
+    expect(getWhosWorking).toHaveBeenCalledTimes(1);
 
     // Pauses while tab is hidden
     setVisibility('hidden');
     await act(async () => {
-      vi.advanceTimersByTime(15000);
+      vi.advanceTimersByTime(15_000);
       await Promise.resolve();
     });
-    expect(getToday).toHaveBeenCalledTimes(2);
+    expect(getToday).toHaveBeenCalledTimes(1);
+    expect(getWhosWorking).toHaveBeenCalledTimes(1);
 
-    // Refreshes immediately upon becoming visible again
+    // Quick visibility return (< 60s) refreshes cheap whos_working without rebuilding full Today payload
     setVisibility('visible');
     await act(async () => {
       document.dispatchEvent(new Event('visibilitychange'));
       await Promise.resolve();
     });
-    expect(getToday).toHaveBeenCalledTimes(3);
+    expect(getToday).toHaveBeenCalledTimes(1);
+    expect(getWhosWorking).toHaveBeenCalledTimes(2);
+
+    // Visibility return after >= 60s refreshes full Today attention payload
+    setVisibility('hidden');
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+      await Promise.resolve();
+    });
+    setVisibility('visible');
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(getToday).toHaveBeenCalledTimes(2);
+    expect(getWhosWorking).toHaveBeenCalledTimes(2);
 
     // Cleans up timers and listeners on unmount
     view.unmount();
     await act(async () => {
-      vi.advanceTimersByTime(20000);
+      vi.advanceTimersByTime(20_000);
       document.dispatchEvent(new Event('visibilitychange'));
       notifyTimekeepingLiveChange('clock_out');
       await Promise.resolve();
     });
-    expect(getToday).toHaveBeenCalledTimes(3);
+    expect(getToday).toHaveBeenCalledTimes(2);
+    expect(getWhosWorking).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the existing dashboard data intact and shows an inline alert when a quiet refresh fails', async () => {
+    const initial = makePayload({ scope: 'staff' });
+    const getToday = vi.fn()
+      .mockResolvedValueOnce(initial)
+      .mockRejectedValueOnce(new ApiError('Temporary upstream timeout', 503))
+      .mockResolvedValueOnce(initial);
+    const getWhosWorking = vi.fn()
+      .mockRejectedValueOnce(new ApiError('Live feed temporarily unavailable', 503))
+      .mockResolvedValueOnce(initial.whos_working);
+    const apiMock: TimekeepingTodayApi = { getToday, getWhosWorking };
+
+    render(
+      <MemoryRouter>
+        <TimekeepingToday audience="staff" todayApi={apiMock} />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('list', { name: 'Today attention items' })).toBeTruthy();
+    expect(screen.getByText('Ana Cruz')).toBeTruthy();
+
+    // Background whos_working refresh fails -> dashboard stays rendered with inline alert
+    act(() => {
+      notifyTimekeepingLiveChange('clock_in');
+    });
+    expect(await screen.findByText('Live feed temporarily unavailable')).toBeTruthy();
+    expect(screen.getByRole('list', { name: 'Today attention items' })).toBeTruthy();
+    expect(screen.getByText('Ana Cruz')).toBeTruthy();
+
+    // Quiet full refresh failure also preserves existing dashboard data + renders inline alert
+    const refreshButtons = screen.getAllByRole('button', { name: /Refresh/ });
+    fireEvent.click(refreshButtons[0]);
+    expect(await screen.findByText('Temporary upstream timeout')).toBeTruthy();
+    expect(screen.getByRole('list', { name: 'Today attention items' })).toBeTruthy();
+    expect(screen.getByText('Ana Cruz')).toBeTruthy();
+
+    // Subsequent successful refresh clears the inline alert
+    fireEvent.click(refreshButtons[0]);
+    await waitFor(() => expect(screen.queryByText('Temporary upstream timeout')).toBeNull());
+    expect(screen.getByRole('list', { name: 'Today attention items' })).toBeTruthy();
+  });
+
+  it('only shows Phone clock switched off for 404 module_switched_off, not a generic 404', async () => {
+    render(
+      <MemoryRouter>
+        <TimekeepingToday
+          todayApi={{
+            getToday: vi.fn().mockRejectedValue(new ApiError('Company not found', 404, undefined, { code: 'not_found' })),
+            getWhosWorking: vi.fn(),
+          }}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Company not found')).toBeTruthy();
+    expect(screen.queryByText(/Phone clock is switched off/)).toBeNull();
   });
 
   it('renders clean all-clear, dark-gated (404), and unauthorized (403) states', async () => {

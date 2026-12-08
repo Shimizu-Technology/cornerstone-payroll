@@ -14,10 +14,12 @@ module Timekeeping
     SUPERVISOR_HIDDEN_DECISION_METADATA_KEYS = %w[work_profile_pay_basis work_profile_overtime_status].freeze
     CURSOR_VERSION = 1
     MAX_CURSOR_LENGTH = 256
-    # Queue flags (p2.09). auto_closed, stuck, unscheduled and staff_assisted
-    # filter in SQL before the page limit; exceptions and overtime need the
-    # computed policy facts, so they filter the page like the status filter.
-    FLAG_FILTERS = %w[all auto_closed stuck unscheduled staff_assisted exceptions overtime hours_alert].freeze
+    # Queue flags (p2.09). auto_closed, stuck, unscheduled, staff_assisted, and
+    # missing_category filter in SQL before the page limit; exceptions, overtime,
+    # and hours_alert need the computed policy facts, so they filter the page
+    # like the status filter.
+    FLAG_FILTERS = %w[all auto_closed stuck unscheduled staff_assisted exceptions overtime hours_alert missing_category].freeze
+    STATUS_FILTERS = %w[all pending needs_review approved denied needs_correction].freeze
     SORT_ORDERS = %w[newest oldest].freeze
     BULK_STATUSES = %w[approved needs_correction].freeze
     BULK_LIMIT = 50
@@ -338,8 +340,8 @@ module Timekeeping
 
       requested_employee_id = parse_optional_positive_id(filters[:employee_id], code: "invalid_employee", message: "Invalid employee ID.")
       requested_status = filters[:status].to_s.strip.presence
-      if requested_status && !%w[all pending approved denied needs_correction].include?(requested_status)
-        raise ValidationError.new("invalid_status_filter", "Status filter must be all, pending, approved, denied, or needs_correction.")
+      if requested_status && !STATUS_FILTERS.include?(requested_status)
+        raise ValidationError.new("invalid_status_filter", "Status filter must be all, pending, needs_review, approved, denied, or needs_correction.")
       end
       exceptions_only = ActiveModel::Type::Boolean.new.cast(filters[:exceptions_only])
       flag = filters[:flag].to_s.strip.presence || "all"
@@ -435,7 +437,9 @@ module Timekeeping
 
       attach_kiosk_unsaved_actions!(company.id, page_candidates, serialized)
 
-      if requested_status && requested_status != "all"
+      if requested_status == "needs_review"
+        serialized.select! { |row| %w[pending needs_correction].include?(row["current_review_status"]) }
+      elsif requested_status && requested_status != "all"
         serialized.select! { |row| row["current_review_status"] == requested_status }
       end
       if exceptions_only || flag == "exceptions"
@@ -1325,7 +1329,8 @@ module Timekeeping
         states[shift.id] = {
           review_status: current ? latest_decision.review_status : "pending",
           decision: current ? latest_decision : nil,
-          latest_correction: latest_correction
+          latest_correction: latest_correction,
+          overtime_flagged: snapshot.dig(:policy_facts, :overtime_flagged) == true
         }
       end
     rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
@@ -1342,6 +1347,20 @@ module Timekeeping
     def with_shift_review_locks(company:, actor:, shift_id:, request_method:, action_name:, &)
       with_locked_review_context(company: company, actor: actor, shift_id: shift_id, request_method: request_method,
         action_name: action_name, &)
+    end
+
+    # Public SQL authorization scope shared by the review queue and Today attention (#881),
+    # filtering by immutable work_choice_record or historical worker assignment BEFORE limits.
+    def authorized_shifts_scope(company_id:, target_group_ids:, employee_id: nil, from_date: nil, to_date: nil, cursor: nil, sort: "newest")
+      build_authorized_shifts_scope(
+        company_id: company_id,
+        target_group_ids: target_group_ids,
+        employee_id: employee_id,
+        from_date: from_date,
+        to_date: to_date,
+        cursor: cursor,
+        sort: sort
+      )
     end
 
     private
@@ -1487,6 +1506,24 @@ module Timekeeping
           "EXISTS (SELECT 1 FROM timekeeping_punches sp WHERE sp.company_id = timekeeping_shifts.company_id " \
           "AND sp.shift_id = timekeeping_shifts.id AND sp.capture_channel = 'manual_recovery' AND sp.metadata ->> 'staff_assisted' = 'true')"
         )
+      when "missing_category"
+        scope.where(status: "completed")
+          .where("wcr.work_category_id IS NULL")
+          .where(
+            "NOT EXISTS (SELECT 1 FROM timekeeping_work_category_switches swcs " \
+            "WHERE swcs.company_id = timekeeping_shifts.company_id AND swcs.shift_id = timekeeping_shifts.id)"
+          )
+          .where(
+            "EXISTS (SELECT 1 FROM timekeeping_worker_assignments twa " \
+            "INNER JOIN timekeeping_worker_assignment_categories twac " \
+            "  ON twac.worker_assignment_id = twa.id AND twac.company_id = twa.company_id " \
+            "INNER JOIN timekeeping_work_categories twc " \
+            "  ON twc.id = twac.work_category_id AND twc.company_id = twa.company_id " \
+            "WHERE twa.company_id = timekeeping_shifts.company_id " \
+            "  AND twa.clock_subject_id = timekeeping_shifts.clock_subject_id " \
+            "  AND twa.status = 'active' " \
+            "  AND twc.status = 'active')"
+          )
       else
         scope
       end

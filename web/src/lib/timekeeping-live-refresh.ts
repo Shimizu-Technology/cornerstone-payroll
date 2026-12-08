@@ -10,14 +10,25 @@ const WINDOW_EVENT = 'cornerstone:timekeeping-live-change';
 const CHANNEL_NAME = 'cornerstone-timekeeping-live';
 const TAB_ID = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
+export interface TimekeepingLiveChangePayload {
+  reason: TimekeepingLiveChangeReason;
+  at: number;
+  tabId: string;
+  sourceId?: string;
+}
+
+export interface TimekeepingLiveSubscribeOptions {
+  ignoreSourceId?: string;
+}
+
 /**
  * Broadcasts a punch or break transition so open Who's Working / Today views
  * refresh immediately (same tab via CustomEvent, other tabs via BroadcastChannel).
  */
-export function notifyTimekeepingLiveChange(reason: TimekeepingLiveChangeReason): void {
-  const payload = { reason, at: Date.now(), tabId: TAB_ID };
+export function notifyTimekeepingLiveChange(reason: TimekeepingLiveChangeReason, sourceId?: string): void {
+  const payload: TimekeepingLiveChangePayload = { reason, at: Date.now(), tabId: TAB_ID, sourceId };
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(WINDOW_EVENT, { detail: payload }));
+    window.dispatchEvent(new CustomEvent<TimekeepingLiveChangePayload>(WINDOW_EVENT, { detail: payload }));
   }
   if (typeof BroadcastChannel !== 'undefined') {
     try {
@@ -33,8 +44,16 @@ export function notifyTimekeepingLiveChange(reason: TimekeepingLiveChangeReason)
 /**
  * Subscribes to live punch/break notifications and returns a cleanup callback.
  */
-export function subscribeTimekeepingLiveChange(onChange: () => void): () => void {
-  const handleWindowEvent = () => onChange();
+export function subscribeTimekeepingLiveChange(
+  onChange: () => void,
+  options?: TimekeepingLiveSubscribeOptions,
+): () => void {
+  const ignoreSourceId = options?.ignoreSourceId;
+  const handleWindowEvent = (event: Event) => {
+    const detail = (event as CustomEvent<TimekeepingLiveChangePayload | undefined>).detail;
+    if (ignoreSourceId && detail?.sourceId === ignoreSourceId) return;
+    onChange();
+  };
   if (typeof window !== 'undefined') {
     window.addEventListener(WINDOW_EVENT, handleWindowEvent);
   }
@@ -43,8 +62,9 @@ export function subscribeTimekeepingLiveChange(onChange: () => void): () => void
   if (typeof BroadcastChannel !== 'undefined') {
     try {
       channel = new BroadcastChannel(CHANNEL_NAME);
-      channel.onmessage = (event: MessageEvent<{ tabId?: string }>) => {
+      channel.onmessage = (event: MessageEvent<TimekeepingLiveChangePayload>) => {
         if (event.data?.tabId === TAB_ID) return;
+        if (ignoreSourceId && event.data?.sourceId === ignoreSourceId) return;
         onChange();
       };
     } catch {

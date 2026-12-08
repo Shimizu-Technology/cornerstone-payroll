@@ -241,7 +241,16 @@ export interface TimekeepingShiftHistoryEvent {
   locked_period_override?: boolean;
 }
 
-export type ReviewQueueFlag = 'all' | 'auto_closed' | 'stuck' | 'unscheduled' | 'staff_assisted' | 'exceptions' | 'overtime' | 'hours_alert';
+export type ReviewQueueFlag =
+  | 'all'
+  | 'auto_closed'
+  | 'stuck'
+  | 'unscheduled'
+  | 'staff_assisted'
+  | 'exceptions'
+  | 'overtime'
+  | 'hours_alert'
+  | 'missing_category';
 export type ReviewQueueSort = 'newest' | 'oldest';
 
 export interface TimekeepingShiftReviewItem {

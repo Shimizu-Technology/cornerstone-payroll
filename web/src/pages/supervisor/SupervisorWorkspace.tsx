@@ -59,6 +59,7 @@ function singleView(url: string | null | undefined): EmployeeViewLink[] {
 const navLinkClass = ({ isActive }: { isActive: boolean }): string =>
   `inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold ${isActive ? 'bg-primary-50 text-primary-800' : 'text-neutral-700 hover:bg-neutral-100'}`;
 
+const TODAY_PATH = '/supervisor/today';
 const KIOSK_PINS_PATH = '/supervisor/kiosk-pins';
 
 function SupervisorKioskPins(): ReactElement {
@@ -202,10 +203,10 @@ export default function SupervisorWorkspace(): ReactElement {
         {context && context.companies.length === 0 && (
           <Alert tone="info">No company has team time review switched on for you yet. Your firm administrator turns it on.</Alert>
         )}
-        {context && companyId !== null && pathname !== KIOSK_PINS_PATH && (
+        {context && companyId !== null && pathname !== KIOSK_PINS_PATH && pathname !== TODAY_PATH && (
           <KioskLockedBanner key={companyId} helpApi={supervisorKioskPinHelpApi} to={KIOSK_PINS_PATH} />
         )}
-        {context && companyId !== null && pathname !== PAY_STUBS_PATH && (
+        {context && companyId !== null && pathname !== PAY_STUBS_PATH && pathname !== TODAY_PATH && (
           <StatementRequestsBanner key={`stubs-${companyId}`} statementsApi={supervisorStatementsApi} to={PAY_STUBS_PATH} />
         )}
         {context && companyId !== null && (

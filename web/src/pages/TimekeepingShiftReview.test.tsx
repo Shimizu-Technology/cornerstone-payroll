@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
@@ -1509,6 +1510,24 @@ describe('TimekeepingShiftReview', () => {
       expect(await screen.findByLabelText(/authorized change to locked time/)).toBeTruthy();
       expect((screen.getByLabelText('Decision reason') as HTMLInputElement).value).toBe('Fine');
       expect(screen.queryByText(/Preserved stale decision draft/)).toBeNull();
+    });
+
+    it('hydrates status=needs_review and flag=missing_category from Today review links', async () => {
+      const shift = buildShift({ id: '202', current_review_status: 'needs_correction' });
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+
+      render(
+        <MemoryRouter initialEntries={['/companies/14/timekeeping-review?status=needs_review&flag=missing_category']}>
+          <TimekeepingShiftReview />
+        </MemoryRouter>,
+      );
+
+      expect(await screen.findByText(/Ana Cruz — Shift #202/)).toBeTruthy();
+      expect((screen.getByLabelText('Filter by review status') as HTMLSelectElement).value).toBe('needs_review');
+      expect((screen.getByLabelText('Filter by flag') as HTMLSelectElement).value).toBe('missing_category');
+      expect(timekeepingReviewsApi.getWorkspace).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'needs_review', flag: 'missing_category' }),
+      );
     });
   });
 });

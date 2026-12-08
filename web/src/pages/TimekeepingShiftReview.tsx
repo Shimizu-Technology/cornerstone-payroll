@@ -59,6 +59,7 @@ const FLAG_OPTIONS: { value: ReviewQueueFlag; label: string }[] = [
   { value: 'exceptions', label: 'Exceptions' },
   { value: 'overtime', label: 'Overtime' },
   { value: 'hours_alert', label: 'Hours alert' },
+  { value: 'missing_category', label: 'Missing work category' },
 ];
 
 const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -317,8 +318,18 @@ interface TimekeepingShiftReviewProps {
   cutoffApi?: TimekeepingCutoffApi;
 }
 
-const VALID_STATUS_FILTERS = new Set(['all', 'pending', 'approved', 'denied', 'needs_correction']);
-const VALID_FLAG_FILTERS = new Set<ReviewQueueFlag>(['all', 'stuck', 'auto_closed', 'unscheduled', 'staff_assisted', 'exceptions', 'overtime', 'hours_alert']);
+const VALID_STATUS_FILTERS = new Set(['all', 'pending', 'needs_review', 'approved', 'denied', 'needs_correction']);
+const VALID_FLAG_FILTERS = new Set<ReviewQueueFlag>([
+  'all',
+  'stuck',
+  'auto_closed',
+  'unscheduled',
+  'staff_assisted',
+  'exceptions',
+  'overtime',
+  'hours_alert',
+  'missing_category',
+]);
 
 function TimekeepingShiftReviewWithRouter(props: TimekeepingShiftReviewProps) {
   const { search } = useLocation();
@@ -363,6 +374,18 @@ function TimekeepingShiftReviewInner({
   const [sortOrder, setSortOrder] = useState<ReviewQueueSort>('newest');
   const [pageCursors, setPageCursors] = useState<(string | undefined)[]>([undefined]);
   const pageCursor = pageCursors[pageCursors.length - 1];
+  const lastAppliedSearchRef = useRef(initialSearch);
+
+  useEffect(() => {
+    if (initialSearch === lastAppliedSearchRef.current) return;
+    lastAppliedSearchRef.current = initialSearch;
+    const params = new URLSearchParams(initialSearch);
+    const nextStatus = params.get('status') ?? '';
+    const nextFlag = (params.get('flag') ?? '') as ReviewQueueFlag;
+    setStatusFilter(VALID_STATUS_FILTERS.has(nextStatus) ? nextStatus : 'all');
+    setFlagFilter(VALID_FLAG_FILTERS.has(nextFlag) ? nextFlag : 'all');
+    setPageCursors([undefined]);
+  }, [initialSearch]);
 
   // Decision form state
   const [decisionStatus, setDecisionStatus] = useState<ShiftDecisionStatus>('approved');
@@ -1041,6 +1064,7 @@ function TimekeepingShiftReviewInner({
                   }}
                 >
                   <option value="all">All statuses</option>
+                  <option value="needs_review">Pending &amp; needs correction</option>
                   <option value="pending">Pending</option>
                   <option value="approved">Approved</option>
                   <option value="denied">Denied</option>

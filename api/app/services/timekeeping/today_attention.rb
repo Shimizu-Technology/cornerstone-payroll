@@ -33,7 +33,43 @@ module Timekeeping
     PENDING_LOOKBACK_DAYS = 90
     MISSING_CATEGORY_LOOKBACK_DAYS = 30
     SHIFT_SCAN_LIMIT = 500
-    WEEKLY_OVERTIME_THRESHOLD_SECONDS = 40 * 3600
+    EPOCH_FALLBACK = Time.utc(1970, 1, 1).freeze
+    CANDIDATE_ACTIONABLE_SQL = <<~SQL.squish.freeze
+      (
+        ta_latest_dec.id IS NULL
+        OR ta_latest_dec.review_status = 'needs_correction'
+        OR (ta_latest_dec.review_status = 'approved' AND ta_latest_dec.overtime_authorization_status = 'pending')
+        OR ta_latest_dec.target_source_revision != COALESCE(ta_latest_corr.revision_number, 0)
+        OR ta_latest_dec.shift_correction_id IS DISTINCT FROM ta_latest_corr.id
+        OR timekeeping_shifts.updated_at > ta_latest_dec.decided_at
+        OR EXISTS (
+          SELECT 1 FROM timekeeping_shift_exceptions ex
+          WHERE ex.company_id = timekeeping_shifts.company_id
+            AND ex.clock_subject_id = timekeeping_shifts.clock_subject_id
+            AND ex.recorded_at > ta_latest_dec.decided_at
+        )
+        OR EXISTS (
+          SELECT 1 FROM timekeeping_shifts ns
+          WHERE ns.company_id = timekeeping_shifts.company_id
+            AND ns.clock_subject_id = timekeeping_shifts.clock_subject_id
+            AND ns.id != timekeeping_shifts.id
+            AND ns.updated_at > ta_latest_dec.decided_at
+        )
+        OR EXISTS (
+          SELECT 1 FROM timekeeping_shift_corrections nc
+          WHERE nc.company_id = timekeeping_shifts.company_id
+            AND nc.clock_subject_id = timekeeping_shifts.clock_subject_id
+            AND nc.recorded_at > ta_latest_dec.decided_at
+        )
+        OR EXISTS (
+          SELECT 1 FROM employee_work_profiles ewp
+          WHERE ewp.company_id = timekeeping_shifts.company_id
+            AND ewp.employee_id = timekeeping_clock_subjects.employee_id
+            AND ewp.updated_at > ta_latest_dec.decided_at
+        )
+        OR ta_latest_dec.decided_at < ?
+      )
+    SQL
     SEVERITY_RANK = { "critical" => 0, "warning" => 1, "info" => 2 }.freeze
     CATEGORY_ORDER = %w[
       cutoff_problems
@@ -50,7 +86,7 @@ module Timekeeping
 
     def payload(company:, actor:, scope:, now: Time.current.floor(6))
       assert_scope!(scope)
-      authorize_viewer!(company: company, actor: actor, scope: scope)
+      authorize_viewer!(company: company, actor: actor, scope: scope, action_name: "show")
 
       ActiveRecord::Base.uncached do
         assigned_group_ids = Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: actor)
@@ -95,7 +131,7 @@ module Timekeeping
 
     def whos_working_payload(company:, actor:, scope:, now: Time.current.floor(6))
       assert_scope!(scope)
-      authorize_viewer!(company: company, actor: actor, scope: scope)
+      authorize_viewer!(company: company, actor: actor, scope: scope, action_name: "whos_working")
 
       assigned_group_ids = Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: actor)
       Timekeeping::TeamActivity.new.whos_working_for_groups(
@@ -115,7 +151,7 @@ module Timekeeping
       scope == STAFF_SCOPE
     end
 
-    def authorize_viewer!(company:, actor:, scope:)
+    def authorize_viewer!(company:, actor:, scope:, action_name: "show")
       raise ModuleSwitch::Off, SWITCH_KEY unless company && ModuleSwitch.on?(company, SWITCH_KEY)
 
       if staff?(scope)
@@ -123,7 +159,7 @@ module Timekeeping
           user: actor,
           company: company,
           request_method: "GET",
-          action_name: "show",
+          action_name: action_name,
           controller_path: STAFF_CONTROLLER_PATH
         )
           raise ForbiddenError.new("today_unauthorized", "You are not authorized to view Today attention for this company.")
@@ -256,8 +292,28 @@ module Timekeeping
       today = PayrollBusinessClock.date_for(now)
       since_date = today - PENDING_LOOKBACK_DAYS
       missing_since_date = today - MISSING_CATEGORY_LOOKBACK_DAYS
+      shift_review = Timekeeping::ShiftReview.new
+      latest_workweek_updated_at = CompanyWorkweek.where(company_id: company.id).maximum(:updated_at)
 
-      completed_shifts = TimekeepingShift.where(company_id: company.id, status: "completed", clock_in_work_date: since_date..today)
+      # Scope by authorized review groups, exclude self-review shifts, and filter to
+      # candidate actionable / potentially stale shifts in SQL BEFORE applying any limit.
+      scope_rel = shift_review.authorized_shifts_scope(
+        company_id: company.id,
+        target_group_ids: assigned_group_ids,
+        from_date: since_date,
+        to_date: today
+      ).where(status: "completed")
+        .joins(:clock_subject)
+        .where.not(timekeeping_clock_subjects: { employee_id: nil })
+
+      if self_employee_ids.any?
+        scope_rel = scope_rel.where.not(timekeeping_clock_subjects: { employee_id: self_employee_ids.to_a })
+      end
+
+      scoped_shifts = filter_candidate_actionable_shifts(
+        scope_rel,
+        latest_workweek_updated_at: latest_workweek_updated_at
+      )
         .includes(
           :breaks,
           :punches,
@@ -274,70 +330,65 @@ module Timekeeping
         .limit(SHIFT_SCAN_LIMIT)
         .to_a
 
-      subject_ids = completed_shifts.map(&:clock_subject_id).uniq
-      historical_assignments = subject_ids.empty? ? {} : TimekeepingWorkerAssignment
-        .where(company_id: company.id, clock_subject_id: subject_ids)
-        .to_a.group_by(&:clock_subject_id)
-
-      scoped_shifts = completed_shifts.select do |shift|
-        employee_id = shift.clock_subject&.employee_id
-        next false if employee_id.nil? || self_employee_ids.include?(employee_id)
-
-        Timekeeping::ShiftReview.shift_accessible_to_reviewer?(
-          shift: shift,
-          assigned_group_ids: assigned_group_ids,
-          historical_assignments_by_subject: historical_assignments
-        )
-      end
+      review_states = scoped_shifts.empty? ? {} : shift_review.current_review_states_for(
+        company: company,
+        shifts: scoped_shifts,
+        now: now
+      )
 
       pending_entry = build_pending_time_category(
         company: company,
         scope: scope,
         scoped_shifts: scoped_shifts,
-        assigned_group_ids: assigned_group_ids,
-        historical_assignments: historical_assignments,
-        now: now
+        review_states: review_states
       )
+
+      missing_window_shifts = scoped_shifts.select do |shift|
+        effective_date = review_states.dig(shift.id, :latest_correction)&.corrected_clock_in_work_date || shift.clock_in_work_date
+        effective_date >= missing_since_date
+      end
 
       missing_entry = build_missing_work_categories_category(
         company: company,
         actor: actor,
         scope: scope,
-        scoped_completed_shifts: scoped_shifts.select { |s| s.clock_in_work_date >= missing_since_date },
-        assigned_group_ids: assigned_group_ids,
-        self_employee_ids: self_employee_ids
+        scoped_completed_shifts: missing_window_shifts,
+        review_states: review_states
       )
 
       [ pending_entry, missing_entry ]
     end
 
-    def build_pending_time_category(company:, scope:, scoped_shifts:, assigned_group_ids:, historical_assignments:, now:)
-      review_states = scoped_shifts.empty? ? {} : Timekeeping::ShiftReview.new.current_review_states_for(
-        company: company,
-        shifts: scoped_shifts,
-        now: now
-      )
+    def filter_candidate_actionable_shifts(scope_rel, latest_workweek_updated_at:)
+      scope_rel
+        .joins(
+          "LEFT JOIN LATERAL (" \
+          "  SELECT c.id, c.revision_number " \
+          "  FROM timekeeping_shift_corrections c " \
+          "  WHERE c.company_id = timekeeping_shifts.company_id " \
+          "    AND c.shift_id = timekeeping_shifts.id " \
+          "  ORDER BY c.revision_number DESC, c.id DESC " \
+          "  LIMIT 1" \
+          ") ta_latest_corr ON TRUE"
+        )
+        .joins(
+          "LEFT JOIN LATERAL (" \
+          "  SELECT d.id, d.review_status, d.overtime_authorization_status, " \
+          "         d.target_source_revision, d.shift_correction_id, d.decided_at " \
+          "  FROM timekeeping_shift_review_decisions d " \
+          "  WHERE d.company_id = timekeeping_shifts.company_id " \
+          "    AND d.shift_id = timekeeping_shifts.id " \
+          "  ORDER BY d.decision_number DESC, d.id DESC " \
+          "  LIMIT 1" \
+          ") ta_latest_dec ON TRUE"
+        )
+        .where(CANDIDATE_ACTIONABLE_SQL, latest_workweek_updated_at || EPOCH_FALLBACK)
+    end
 
-      # Precompute weekly worked seconds per (clock_subject_id, workweek_started_on)
-      # across scoped shifts so weekly >40h overtime flags are detected accurately.
-      weekly_worked_by_key = Hash.new(0)
-      effective_worked_by_shift = {}
-      scoped_shifts.each do |shift|
-        state = review_states[shift.id]
-        effective = Timekeeping::ShiftReview.effective_shift_proxy_for(shift, state&.dig(:latest_correction))
-        worked = Timekeeping::PolicyEvaluator.effective_worked_seconds(effective, now: now, breaks: shift.breaks.to_a)
-        effective_worked_by_shift[shift.id] = worked
-        weekly_worked_by_key[[ shift.clock_subject_id, effective.workweek_started_on ]] += worked
-      end
-
-      hours_alerts = scoped_shifts.empty? ? {} : Timekeeping::HoursAlerts.for_shifts(
-        company: company,
-        shifts: scoped_shifts,
-        now: now,
-        assigned_group_ids: assigned_group_ids,
-        historical_assignments_by_subject: historical_assignments
-      )
-
+    def build_pending_time_category(company:, scope:, scoped_shifts:, review_states:)
+      pending_only_ids = Set.new
+      needs_correction_ids = Set.new
+      approved_ot_pending_ids = Set.new
       pending_approval_ids = Set.new
       overtime_pending_ids = Set.new
       auto_closed_ids = Set.new
@@ -348,20 +399,18 @@ module Timekeeping
         next unless state
 
         review_status = state[:review_status]
+        next if review_status == "denied"
+
         decision = state[:decision]
+        overtime_flagged = state[:overtime_flagged] == true
         needs_approval = review_status == "pending" || review_status == "needs_correction"
-        ot_explicit_pending = decision&.overtime_authorization_status == "pending"
-
-        worked = effective_worked_by_shift[shift.id].to_i
-        effective = Timekeeping::ShiftReview.effective_shift_proxy_for(shift, state[:latest_correction])
-        weekly_worked = weekly_worked_by_key[[ shift.clock_subject_id, effective.workweek_started_on ]]
-        ot_hours_triggered = worked > Timekeeping::ShiftReview::DAILY_ALERT_THRESHOLD_SECONDS ||
-          weekly_worked > WEEKLY_OVERTIME_THRESHOLD_SECONDS ||
-          hours_alerts[shift.id]&.dig("triggered") == true
-
-        ot_pending = ot_explicit_pending || (needs_approval && ot_hours_triggered)
+        ot_explicit_pending = review_status == "approved" && overtime_flagged && decision&.overtime_authorization_status == "pending"
+        ot_pending = ot_explicit_pending || (needs_approval && overtime_flagged)
         next unless needs_approval || ot_pending
 
+        pending_only_ids << shift.id if review_status == "pending"
+        needs_correction_ids << shift.id if review_status == "needs_correction"
+        approved_ot_pending_ids << shift.id if ot_explicit_pending
         pending_approval_ids << shift.id if needs_approval
         overtime_pending_ids << shift.id if ot_pending
         auto_closed_ids << shift.id if shift.auto_closure.present?
@@ -379,12 +428,19 @@ module Timekeeping
         "info"
       end
 
-      only_overtime = pending_approval_ids.empty? && overtime_pending_ids.any?
-      review_path = if staff?(scope)
-        only_overtime ? "/companies/#{company.id}/timekeeping-review?flag=overtime" : "/companies/#{company.id}/timekeeping-review?status=pending"
+      base_review_path = staff?(scope) ? "/companies/#{company.id}/timekeeping-review" : "/supervisor"
+      query = if pending_approval_ids.empty? && overtime_pending_ids.any?
+        "flag=overtime"
+      elsif pending_approval_ids.any? && approved_ot_pending_ids.any?
+        "status=all"
+      elsif needs_correction_ids.any? && pending_only_ids.empty?
+        "status=needs_correction"
+      elsif needs_correction_ids.any?
+        "status=needs_review"
       else
-        only_overtime ? "/supervisor?flag=overtime" : "/supervisor?status=pending"
+        "status=pending"
       end
+      review_path = "#{base_review_path}?#{query}"
 
       parts = []
       parts << "#{pluralize(pending_approval_ids.size, 'shift')} awaiting approval" if pending_approval_ids.any?
@@ -403,6 +459,7 @@ module Timekeeping
         "review_label" => "Review shifts",
         "details" => {
           "pending_approval_count" => pending_approval_ids.size,
+          "needs_correction_count" => needs_correction_ids.size,
           "overtime_pending_count" => overtime_pending_ids.size,
           "auto_closed_count" => auto_closed_ids.size,
           "exception_count" => exception_ids.size
@@ -410,7 +467,7 @@ module Timekeeping
       }
     end
 
-    def build_missing_work_categories_category(company:, actor:, scope:, scoped_completed_shifts:, assigned_group_ids:, self_employee_ids:)
+    def build_missing_work_categories_category(company:, actor:, scope:, scoped_completed_shifts:, review_states:)
       work_lines_count = 0
       work_lines_shift_ids = Set.new
 
@@ -426,34 +483,28 @@ module Timekeeping
         end
       end
 
+      candidate_missing = scoped_completed_shifts.select do |shift|
+        state = review_states[shift.id]
+        next false unless state && %w[pending needs_correction].include?(state[:review_status])
+        next false if work_lines_shift_ids.include?(shift.id)
+        next false if shift.work_choice_record&.work_category_id.present?
+        next false if shift.work_category_switches.any?
+
+        true
+      end
+
       shift_missing_count = 0
-      if TimekeepingWorkCategory.active.where(company_id: company.id).exists?
-        active_shifts = TimekeepingShift.active.where(company_id: company.id)
-          .includes(:work_choice_record, :work_category_switches, clock_subject: :employee)
-          .to_a
-        active_subject_ids = active_shifts.map(&:clock_subject_id).uniq
-        active_history = active_subject_ids.empty? ? {} : TimekeepingWorkerAssignment
-          .where(company_id: company.id, clock_subject_id: active_subject_ids)
-          .to_a.group_by(&:clock_subject_id)
+      if candidate_missing.any?
+        subject_ids = candidate_missing.map(&:clock_subject_id).uniq
+        subjects_with_active_categories = TimekeepingWorkerAssignment.active
+          .where(company_id: company.id, clock_subject_id: subject_ids)
+          .joins(:work_categories)
+          .where(timekeeping_work_categories: { company_id: company.id, status: "active" })
+          .distinct
+          .pluck(:clock_subject_id)
+          .to_set
 
-        scoped_active = active_shifts.select do |shift|
-          employee_id = shift.clock_subject&.employee_id
-          next false if employee_id.nil? || self_employee_ids.include?(employee_id)
-
-          Timekeeping::ShiftReview.shift_accessible_to_reviewer?(
-            shift: shift,
-            assigned_group_ids: assigned_group_ids,
-            historical_assignments_by_subject: active_history
-          )
-        end
-
-        (scoped_active + scoped_completed_shifts).uniq(&:id).each do |shift|
-          next if work_lines_shift_ids.include?(shift.id)
-          next if shift.work_choice_record&.work_category_id.present?
-          next if shift.work_category_switches.any?
-
-          shift_missing_count += 1
-        end
+        shift_missing_count = candidate_missing.count { |shift| subjects_with_active_categories.include?(shift.clock_subject_id) }
       end
 
       total_count = work_lines_count + shift_missing_count
@@ -461,9 +512,9 @@ module Timekeeping
       review_path, review_label = if staff?(scope) && work_lines_count.positive?
         [ "/companies/#{company.id}/timekeeping-work-details", "Review work details" ]
       elsif staff?(scope)
-        [ "/companies/#{company.id}/timekeeping-review?status=pending", "Review shifts" ]
+        [ "/companies/#{company.id}/timekeeping-review?status=needs_review&flag=missing_category", "Review shifts" ]
       else
-        [ "/supervisor?status=pending", "Review shifts" ]
+        [ "/supervisor?status=needs_review&flag=missing_category", "Review shifts" ]
       end
 
       summary = if total_count.zero?

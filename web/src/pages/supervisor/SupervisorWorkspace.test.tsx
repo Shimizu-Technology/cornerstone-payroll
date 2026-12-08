@@ -249,4 +249,30 @@ describe('SupervisorWorkspace', () => {
     expect(screen.queryByText('1 worker asked for a pay stub at the time clock.')).toBeNull();
     expect(screen.getByText(/you never see the stub or the pay on it/)).toBeTruthy();
   });
+
+  it('does not duplicate locked-PIN or pay-stub banners on the supervisor Today page', async () => {
+    vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
+      user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
+      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true }],
+      employee_app_url: null,
+    });
+    vi.mocked(supervisorKioskPinHelpApi.getHelp).mockResolvedValue({
+      scope: 'review_groups', review_groups_assigned: true, module_open: true, can_reset: true,
+      identification_mode: 'worker_code_and_pin',
+      kiosk_pauses: { company_paused: false, paused_device_count: 0, requires_manager: false },
+      locked_count: 1,
+      workers: [{ employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: '2026-12-07T23:15:00Z' }],
+    });
+    vi.mocked(supervisorStatementsApi.getHelp).mockResolvedValue({
+      ...NO_STUB_REQUESTS,
+      open_request_count: 1,
+      requests: [{ id: '31', employee_id: '7', full_name: 'Kai Reyes', source: 'kiosk', status: 'open', requested_at: '2026-12-07T23:15:00Z', resolved_at: null }],
+      workers: [{ employee_id: '7', full_name: 'Kai Reyes', email_on_file: true, open_request_id: '31' }],
+    });
+
+    renderAt('/supervisor/today');
+    expect(await screen.findByText('Today page for supervisor via supervisor API')).toBeTruthy();
+    expect(screen.queryByText('Kai Reyes is locked out of the time clock.')).toBeNull();
+    expect(screen.queryByText('1 worker asked for a pay stub at the time clock.')).toBeNull();
+  });
 });

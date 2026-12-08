@@ -123,6 +123,9 @@ export default function TimekeepingTeam() {
   const [switchSaving, setSwitchSaving] = useState(false);
   const actionKeyRef = useRef('');
   const seqRef = useRef(0);
+  const liveSourceIdRef = useRef(
+    `timekeeping-team-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`,
+  );
   // Where focus goes when the Record work dialog closes: the opener, or the
   // status banner after a save removes the opener.
   const returnFocusRef = useRef<HTMLElement | null>(null);
@@ -143,7 +146,7 @@ export default function TimekeepingTeam() {
       setError('');
     } catch (err) {
       if (seq !== seqRef.current) return;
-      if (err instanceof ApiError && err.status === 404) {
+      if (err instanceof ApiError && err.status === 404 && errorCode(err) === 'module_switched_off') {
         setSwitchedOff(true);
       } else {
         setError(accessMessage(err, 'Failed to load team activity.'));
@@ -163,9 +166,12 @@ export default function TimekeepingTeam() {
       if (document.visibilityState === 'visible') void load(weekStart, true);
     };
     document.addEventListener('visibilitychange', onVisible);
-    const unsubscribeLive = subscribeTimekeepingLiveChange(() => {
-      void load(weekStart, true);
-    });
+    const unsubscribeLive = subscribeTimekeepingLiveChange(
+      () => {
+        void load(weekStart, true);
+      },
+      { ignoreSourceId: liveSourceIdRef.current },
+    );
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
@@ -209,7 +215,7 @@ export default function TimekeepingTeam() {
       setFeedback(`Recorded ${formatHours(result.shift.worked_seconds)} for ${recordTarget.name}. It goes to shift review.${review}`);
       returnFocusRef.current = statusRef.current;
       setRecordTarget(null);
-      notifyTimekeepingLiveChange('staff_punch');
+      notifyTimekeepingLiveChange('staff_punch', liveSourceIdRef.current);
       await load(weekStart, true);
     } catch (err) {
       // A refusal saved nothing, so the next attempt gets a fresh key (edited
@@ -256,7 +262,7 @@ export default function TimekeepingTeam() {
         : `Clocked ${punchTarget.name} out at ${formatGuamTime(result.shift.clocked_out_at ?? at)}${result.corrected ? ' (corrected time)' : ''}. The shift goes to shift review.`);
       returnFocusRef.current = statusRef.current;
       setPunchTarget(null);
-      notifyTimekeepingLiveChange(punchTarget.kind === 'in' ? 'clock_in' : 'clock_out');
+      notifyTimekeepingLiveChange(punchTarget.kind === 'in' ? 'clock_in' : 'clock_out', liveSourceIdRef.current);
       await load(weekStart, true);
     } catch (err) {
       if (err instanceof ApiError && err.status >= 400 && err.status < 500) actionKeyRef.current = newActionKey();
@@ -293,7 +299,7 @@ export default function TimekeepingTeam() {
       setFeedback(`Recorded ${switchTarget.name}'s switch to ${result.switch.to_work_category_name} at ${formatGuamTime(result.switch.switched_at)}. The shift goes to shift review.`);
       returnFocusRef.current = statusRef.current;
       setSwitchTarget(null);
-      notifyTimekeepingLiveChange('category_switch');
+      notifyTimekeepingLiveChange('category_switch', liveSourceIdRef.current);
       await load(weekStart, true);
     } catch (err) {
       if (err instanceof ApiError && err.status >= 400 && err.status < 500) actionKeyRef.current = newActionKey();

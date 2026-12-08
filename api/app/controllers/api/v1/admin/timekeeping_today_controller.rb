@@ -12,7 +12,15 @@ module Api
         before_action :require_module_enabled!
 
         def show
-          render json: Timekeeping::TodayAttention.new.payload(
+          render json: service.payload(
+            company: current_company,
+            actor: current_user,
+            scope: Timekeeping::TodayAttention::STAFF_SCOPE
+          )
+        end
+
+        def whos_working
+          render json: service.whos_working_payload(
             company: current_company,
             actor: current_user,
             scope: Timekeeping::TodayAttention::STAFF_SCOPE
@@ -20,6 +28,10 @@ module Api
         end
 
         private
+
+        def service
+          @service ||= Timekeeping::TodayAttention.new
+        end
 
         def mark_private_no_store
           response.headers["Cache-Control"] = "private, no-store"
