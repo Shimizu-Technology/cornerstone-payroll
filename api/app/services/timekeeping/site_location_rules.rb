@@ -162,7 +162,7 @@ module Timekeeping
     end
 
     def update_site_pin!(company:, site_id:, params:, authorize:)
-      id = Timekeeping::Assignments.parse_positive_id(site_id, code: "invalid_site", message: "Choose a valid site.")
+      id = parse_site_id!(site_id)
       latitude = decimal_in_range!(params[:latitude], -90, 90, code: "invalid_latitude", message: "Latitude must be a number from -90 to 90.")
       longitude = decimal_in_range!(params[:longitude], -180, 180, code: "invalid_longitude", message: "Longitude must be a number from -180 to 180.")
       radius = radius_meters!(params[:radius_meters])
@@ -180,7 +180,7 @@ module Timekeeping
     end
 
     def clear_site_pin!(company:, site_id:, authorize:)
-      id = Timekeeping::Assignments.parse_positive_id(site_id, code: "invalid_site", message: "Choose a valid site.")
+      id = parse_site_id!(site_id)
 
       with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
         site = find_active_site!(locked_company, id)
@@ -203,6 +203,12 @@ module Timekeeping
 
     def require_module_on!(company)
       raise ModuleSwitch::Off, "This module is off" unless ModuleSwitch.on?(company, SWITCH_KEY)
+    end
+
+    def parse_site_id!(site_id)
+      Timekeeping::Assignments.parse_positive_id(site_id, code: "invalid_site", message: "Choose a valid site.")
+    rescue Timekeeping::Assignments::ValidationError => error
+      raise ValidationError.new(error.code, error.message)
     end
 
     def serialize_policy(policy)

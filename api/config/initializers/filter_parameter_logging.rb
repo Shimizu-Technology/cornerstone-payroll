@@ -96,6 +96,7 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   statute_extension_recoverable_cap
   irs_disposition_reference disposition_reference
   mef_submission_id reject_codes mef_rejection
+  location latitude longitude accuracy_meters
 ].freeze
 
 # A separated SSN needs only non-digit boundaries (`ref123-45-6789`). For a

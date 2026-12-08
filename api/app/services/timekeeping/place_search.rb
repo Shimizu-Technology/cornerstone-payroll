@@ -32,6 +32,8 @@ module Timekeeping
     READ_TIMEOUT = 6
     MAX_BODY_BYTES = 200_000
     CACHE_TTL = 12.hours
+    SPACING_INTERVAL = 1.second
+    SPACING_CACHE_KEY = "timekeeping:place_search:spacing"
     RATE_LIMIT_PER_MINUTE = 20
     USER_AGENT = "CornerstonePayroll/1.0 (site location setup; https://shimizu-technology.com)"
 
@@ -92,9 +94,15 @@ module Timekeeping
       raise Error.new("place_search_failed", "Place search returned an unexpected answer.")
     end
 
-    # One shared budget per minute across every administrator. A cache store
-    # without counters (tests) leaves the request alone.
+    # One shared per-second spacing gate and per-minute budget across every
+    # administrator so outbound requests stay inside Nominatim's public usage
+    # policy. A cache store without state (NullStore in unit tests) leaves
+    # requests alone.
     def reserve_request!
+      if Rails.cache.write(SPACING_CACHE_KEY, 1, expires_in: SPACING_INTERVAL, unless_exist: true) == false
+        raise Error.new("place_search_rate_limited", "Place search is busy. Wait a moment, or enter the latitude and longitude.")
+      end
+
       window = Time.current.to_i / 60
       key = "timekeeping:place_search:rate:#{window}"
       count = Rails.cache.increment(key, 1, expires_in: 2.minutes)

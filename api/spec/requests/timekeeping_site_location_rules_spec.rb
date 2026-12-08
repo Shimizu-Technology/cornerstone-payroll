@@ -227,6 +227,14 @@ RSpec.describe "Timekeeping site location rules", type: :request do
         expect(response.parsed_body["code"]).to eq(code)
       end
 
+      put rules_path("/sites/not-an-id/pin"), params: PIN.merge(radius_meters: 150).to_json, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("invalid_site")
+
+      delete rules_path("/sites/not-an-id/pin"), headers: headers_for(org_admin)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("invalid_site")
+
       put rules_path("/sites/#{ids[:site]}/pin"), params: PIN.merge(radius_meters: 150, label: "  Harbor Yard  ").to_json, headers: headers_for(org_admin)
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.dig("site", "pin")).to include(
@@ -328,6 +336,8 @@ RSpec.describe "Timekeeping site location rules", type: :request do
     end
 
     it "searches places through the server with no provider key in the response, and falls back cleanly" do
+      saved = ENV[Timekeeping::PlaceSearch::PROVIDER_ENV]
+      ENV[Timekeeping::PlaceSearch::PROVIDER_ENV] = "nominatim"
       stub = stub_request(:get, %r{\Ahttps://nominatim\.openstreetmap\.org/search\?}).to_return(
         status: 200,
         headers: { "Content-Type" => "application/json" },
@@ -339,10 +349,12 @@ RSpec.describe "Timekeeping site location rules", type: :request do
       expect(response.parsed_body["results"]).to eq([ { "label" => "Hagåtña, Guam", "latitude" => 13.4757, "longitude" => 144.7489 } ])
       expect(stub).to have_been_requested.once
 
+      get rules_path("/place_search.json"), params: { q: "Hagatna" }, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:not_found)
+
       get rules_path("/place_search"), params: { q: "ab" }, headers: headers_for(org_admin)
       expect(response).to have_http_status(:unprocessable_content)
 
-      saved = ENV[Timekeeping::PlaceSearch::PROVIDER_ENV]
       ENV[Timekeeping::PlaceSearch::PROVIDER_ENV] = "off"
       get rules_path("/place_search"), params: { q: "Hagatna" }, headers: headers_for(org_admin)
       expect(response).to have_http_status(:service_unavailable)
@@ -597,6 +609,36 @@ RSpec.describe "Timekeeping site location rules", type: :request do
       expect(attempt["location_check"]).to include("result" => "outside", "radius_meters" => 150)
       expect(response.body).not_to include("13.4845")
       expect(response.body).not_to match(/pay_rate|hourly_rate|gross|net_pay/i)
+    end
+
+    it "includes location-flagged shifts in exceptions_only review filtering while excluding ordinary shifts" do
+      ids = setup_site!
+      set_policy!("flag")
+
+      # Short on-site shift with no exceptions.
+      clock_in(ids, "loc-clean-in", location: INSIDE)
+      expect(response).to have_http_status(:created), response.body
+      clean_shift_id = response.parsed_body.dig("shift", "id")
+      travel 30.minutes
+      post "/api/v1/employee/clock/out", params: { action_key: "loc-clean-out" }.to_json, headers: worker_headers
+      expect(response).to have_http_status(:ok), response.body
+
+      travel 15.minutes
+
+      # Short off-site shift allowed in flag mode: location_flagged is the only exception.
+      clock_in(ids, "loc-flagged-in", location: OUTSIDE)
+      expect(response).to have_http_status(:created), response.body
+      flagged_shift_id = response.parsed_body.dig("shift", "id")
+      travel 30.minutes
+      post "/api/v1/employee/clock/out", params: { action_key: "loc-flagged-out" }.to_json, headers: worker_headers
+      expect(response).to have_http_status(:ok), response.body
+
+      get "/api/v1/supervisor/timekeeping_reviews", params: { exceptions_only: "true" }, headers: headers_for(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      shifts = response.parsed_body["shifts"]
+      expect(shifts.map { |s| s["id"] }).to eq([ flagged_shift_id ])
+      expect(shifts.sole).to include("location_flagged" => true, "has_exceptions" => true)
+      expect(shifts.map { |s| s["id"] }).not_to include(clean_shift_id)
     end
 
     it "offers the location-blocked source only for a whole shift while the rules are on" do

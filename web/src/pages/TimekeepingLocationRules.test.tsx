@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import TimekeepingLocationRules from '@/pages/TimekeepingLocationRules';
-import { timekeepingLocationRulesApi, validatePinDraft, type LocationRules } from '@/services/timekeeping-location-rules';
+import { timekeepingLocationRulesApi, validatePinDraft, type LocationRules, type LocationRulesSite } from '@/services/timekeeping-location-rules';
 
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 14 }) }));
 vi.mock('@/services/timekeeping-location-rules', async () => {
@@ -178,6 +178,106 @@ describe('TimekeepingLocationRules', () => {
 
     expect((screen.getByLabelText('Latitude') as HTMLInputElement).value).toBe('13.5');
     expect((screen.getByLabelText('Longitude') as HTMLInputElement).value).toBe('');
+    expect((screen.getByRole('button', { name: /Use my current location/ }) as HTMLButtonElement).disabled).toBe(false);
     Reflect.deleteProperty(navigator, 'geolocation');
+  });
+
+  it('shows OpenStreetMap attribution with place results and clears stale results when the query changes', async () => {
+    vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules());
+    let finishFirst: (value: { results: Array<{ label: string; latitude: number; longitude: number }> }) => void = () => {};
+    vi.mocked(timekeepingLocationRulesApi.searchPlaces).mockReturnValueOnce(new Promise((resolve) => { finishFirst = resolve; }));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add pin' }));
+    const queryInput = screen.getByLabelText('Find the place');
+    fireEvent.change(queryInput, { target: { value: 'Hagatna' } });
+    fireEvent.submit(screen.getByRole('search'));
+
+    // Changing the query invalidates the in-flight search before it answers.
+    fireEvent.change(queryInput, { target: { value: 'Tamuning' } });
+    await act(async () => {
+      finishFirst({ results: [{ label: 'Hagåtña, Guam', latitude: 13.4757, longitude: 144.7489 }] });
+    });
+    expect(screen.queryByRole('button', { name: 'Hagåtña, Guam' })).toBeNull();
+
+    vi.mocked(timekeepingLocationRulesApi.searchPlaces).mockResolvedValueOnce({
+      results: [{ label: 'Tamuning, Guam', latitude: 13.4888, longitude: 144.7708 }],
+    });
+    fireEvent.submit(screen.getByRole('search'));
+    expect(await screen.findByRole('button', { name: 'Tamuning, Guam' })).toBeTruthy();
+    const attribution = screen.getByRole('link', { name: 'OpenStreetMap contributors' });
+    expect(attribution.getAttribute('href')).toBe('https://www.openstreetmap.org/copyright');
+
+    // Editing the query again clears the previous results list.
+    fireEvent.change(queryInput, { target: { value: 'Dededo' } });
+    expect(screen.queryByRole('button', { name: 'Tamuning, Guam' })).toBeNull();
+  });
+
+  it('disables policy inputs while saving and pin draft inputs while a pin save is pending', async () => {
+    const harbor = { id: 31, name: 'Harbor Yard', code: null, status: 'active' as const, pin: pinned };
+    vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules({ sites: [harbor] }));
+    let finishPolicy: (value: Awaited<ReturnType<typeof timekeepingLocationRulesApi.updatePolicy>>) => void = () => {};
+    let finishPin: (value: Awaited<ReturnType<typeof timekeepingLocationRulesApi.updatePin>>) => void = () => {};
+    vi.mocked(timekeepingLocationRulesApi.updatePolicy).mockReturnValue(new Promise((resolve) => { finishPolicy = resolve; }));
+    vi.mocked(timekeepingLocationRulesApi.updatePin).mockReturnValue(new Promise((resolve) => { finishPin = resolve; }));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('radio', { name: /Flag for review/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save policy' }));
+    expect((screen.getByRole('radio', { name: /Require on site/ }) as HTMLInputElement).disabled).toBe(true);
+    await act(async () => {
+      finishPolicy({ policy: { enforcement: 'flag', unavailable_action: 'block', description: 'Flag.', updated_at: '2026-12-06T07:00:00Z', updated_by_name: 'Rosa Admin' } });
+    });
+    expect(await screen.findByText('Policy saved.')).toBeTruthy();
+    expect((screen.getByRole('radio', { name: /Require on site/ }) as HTMLInputElement).disabled).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change pin' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save pin' }));
+    expect((screen.getByLabelText('Latitude') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Longitude') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Find the place') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: /Use my current location/ }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { finishPin({ site: harbor }); });
+    expect(await screen.findByRole('button', { name: 'Change pin' })).toBeTruthy();
+  });
+
+  it('disables overlapping actions only on the site being removed and keeps another editor session open when an earlier save finishes', async () => {
+    const harbor: LocationRulesSite = { id: 31, name: 'Harbor Yard', code: null, status: 'active', pin: pinned };
+    const annex: LocationRulesSite = { id: 32, name: 'Annex', code: null, status: 'active', pin: pinned };
+    vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules({ sites: [harbor, annex] }));
+    let finishRemove: (value: { site: LocationRulesSite }) => void = () => {};
+    let finishSaveHarbor: (value: { site: LocationRulesSite }) => void = () => {};
+    vi.mocked(timekeepingLocationRulesApi.clearPin).mockReturnValue(new Promise((resolve) => { finishRemove = resolve; }));
+    vi.mocked(timekeepingLocationRulesApi.updatePin).mockReturnValue(new Promise((resolve) => { finishSaveHarbor = resolve; }));
+    renderPage();
+
+    const harborRow = (await screen.findByText('Harbor Yard')).closest('li')!;
+    const annexRow = screen.getByText('Annex').closest('li')!;
+
+    // Removing Harbor's pin disables Harbor's Change & Remove buttons without blocking Annex.
+    fireEvent.click(within(harborRow).getByRole('button', { name: 'Remove pin' }));
+    expect((within(harborRow).getByRole('button', { name: 'Change pin' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(harborRow).getByRole('button', { name: /Removing/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(annexRow).getByRole('button', { name: 'Change pin' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((within(annexRow).getByRole('button', { name: 'Remove pin' }) as HTMLButtonElement).disabled).toBe(false);
+
+    await act(async () => { finishRemove({ site: { ...harbor, pin: null } }); });
+    expect(await within(harborRow).findByText('No pin, not checked')).toBeTruthy();
+
+    // Start saving Harbor, then switch to editing Annex while Harbor's save is still in-flight.
+    fireEvent.click(within(harborRow).getByRole('button', { name: 'Add pin' }));
+    fireEvent.change(within(harborRow).getByLabelText('Latitude'), { target: { value: '13.4757' } });
+    fireEvent.change(within(harborRow).getByLabelText('Longitude'), { target: { value: '144.7489' } });
+    fireEvent.click(within(harborRow).getByRole('button', { name: 'Save pin' }));
+
+    fireEvent.click(within(annexRow).getByRole('button', { name: 'Change pin' }));
+    expect(within(annexRow).getByRole('button', { name: 'Save pin' })).toBeTruthy();
+    // Harbor's button remains disabled while its save is still pending in the background.
+    expect((within(harborRow).getByRole('button', { name: /Saving/ }) as HTMLButtonElement).disabled).toBe(true);
+
+    // When Harbor's save finishes, Harbor updates to Pinned and Annex's open editor stays open!
+    await act(async () => { finishSaveHarbor({ site: harbor }); });
+    expect(await within(harborRow).findByText('Pinned')).toBeTruthy();
+    expect(within(annexRow).getByRole('button', { name: 'Save pin' })).toBeTruthy();
   });
 });

@@ -831,7 +831,7 @@ Rails.application.routes.draw do
         get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
         get "timekeeping_location_rules", to: "timekeeping_location_rules#show"
         put "timekeeping_location_rules/policy", to: "timekeeping_location_rules#update_policy"
-        get "timekeeping_location_rules/place_search", to: "timekeeping_location_rules#place_search"
+        get "timekeeping_location_rules/place_search", to: "timekeeping_location_rules#place_search", format: false
         put "timekeeping_location_rules/sites/:id/pin", to: "timekeeping_location_rules#update_site"
         delete "timekeeping_location_rules/sites/:id/pin", to: "timekeeping_location_rules#clear_site"
         get  "timekeeping_reviews", to: "timekeeping_reviews#index"

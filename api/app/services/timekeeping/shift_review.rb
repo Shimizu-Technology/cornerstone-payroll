@@ -1907,8 +1907,10 @@ module Timekeeping
         end
       end
 
+      location_flagged = location_flagged?(punches, recovery_events)
       has_exceptions = visible_exceptions.any? ||
         recovery_events.any? ||
+        location_flagged ||
         policy_summary["meal_waiver_pending_employer_attestation"] ||
         policy_summary["split_shift_exceeds_14_hours"] ||
         (policy_summary["meal_required"] && !policy_summary["qualifying_unpaid_meal_taken"] && !policy_summary["meal_waiver_effective"]) ||
@@ -1998,7 +2000,7 @@ module Timekeeping
             "location_check" => punch.metadata&.dig("location_check")
           }
         end,
-        "location_flagged" => location_flagged?(punches, recovery_events),
+        "location_flagged" => location_flagged,
         "location_block_attempts" => location_block_attempts(shift, recovery_events, preloaded: location_attempts_by_shift),
         "breaks" => breaks.map do |brk|
           {

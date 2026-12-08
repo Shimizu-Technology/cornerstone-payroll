@@ -657,8 +657,18 @@ function usePhoneClock(refreshOnEntry = false) {
   }, [linkId]);
 
   const resubmitClockIn = useCallback(async (attempt: PendingClockAttempt) => {
-    if (attempt.action !== 'clock_in' || !needsLocation(locationRules, attempt.siteId ?? null)
-      || locationIsFresh(attempt, Date.now())) {
+    if (attempt.action !== 'clock_in') {
+      void submitAttempt(attempt);
+      return;
+    }
+    if (!needsLocation(locationRules, attempt.siteId ?? null)) {
+      const sanitized: PendingClockAttempt = attempt.location || attempt.locationCapturedAt != null
+        ? { ...attempt, location: null, locationCapturedAt: null }
+        : attempt;
+      void submitAttempt(sanitized);
+      return;
+    }
+    if (locationIsFresh(attempt, Date.now())) {
       void submitAttempt(attempt);
       return;
     }
@@ -1505,6 +1515,7 @@ function ManualRecoveryCard({
   const { state, isViewOnly, recoverTime } = clock;
   const locationRulesOn = state.status === 'ready' && state.data.locationRules != null;
   const presetLocation = presetLocationBlocked && locationRulesOn;
+  const [presetChecked, setPresetChecked] = useState(state.status === 'ready');
   const [open, setOpen] = useState(presetLocation);
   const [recoveryKind, setRecoveryKind] = useState<ClockRecoveryKind>('outage_shift');
   const [recoverySource, setRecoverySource] = useState<ClockRecoverySource>(presetLocation ? 'location_blocked' : 'outage');
@@ -1520,6 +1531,17 @@ function ManualRecoveryCard({
   const [breaks, setBreaks] = useState<RecoveryBreakDraft[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (state.status !== 'ready' || presetChecked) return;
+    setPresetChecked(true);
+    if (presetLocationBlocked && state.data.locationRules != null && !open) {
+      setOpen(true);
+      setRecoverySource('location_blocked');
+      setStartDate((prev) => prev || state.data.localDate);
+      setEndDate((prev) => prev || state.data.localDate);
+    }
+  }, [open, presetChecked, presetLocationBlocked, state]);
 
   if (state.status !== 'ready') return null;
   const data = state.data;
@@ -1961,7 +1983,7 @@ export function ClockScreen(): ReactElement {
       )}
 
       <ManualRecoveryCard
-        key={`${clock.linkId}:${clock.savedRecordKey}:${recoveryOpenCount}:${clock.state.status === 'ready'}`}
+        key={`${clock.linkId}:${clock.savedRecordKey}:${recoveryOpenCount}`}
         clock={clock}
         presetLocationBlocked={locationRecovery}
       />

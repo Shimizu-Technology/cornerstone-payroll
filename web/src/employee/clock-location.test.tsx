@@ -294,6 +294,61 @@ describe('phone clock site location rules', () => {
       expect(sent[0].action_key).toBe('old-key');
       expect(sent[0].location).not.toEqual({ status: 'captured', latitude: 13.4746, longitude: 144.7506, accuracy_meters: 12 });
     });
+
+    it('drops saved coordinates when retrying after location rules are turned off, while keeping action_key', async () => {
+      const getCurrentPosition = stubGeolocation('inside');
+      const sent: Record<string, unknown>[] = [];
+      sessionStorage.setItem('emp-clock-pending:11', JSON.stringify({
+        action: 'clock_in',
+        actionKey: 'saved-when-on',
+        location: { status: 'captured', latitude: 13.4746, longitude: 144.7506, accuracyMeters: 12 },
+        locationCapturedAt: Date.now(),
+      }));
+      vi.stubGlobal('fetch', respond(clockRoutes(null, ({ body }) => {
+        sent.push(body ?? {});
+        return Response.json({ action: 'clock_in', action_key: body?.action_key, saved: true, status: 'working', timezone: 'Pacific/Guam', punch: shift.punches[0], shift }, { status: 201 });
+      })));
+
+      render(<EmployeeApp />);
+      const card = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+      await userEvent.click(await within(card).findByRole('button', { name: /Retry clock in/i }));
+      expect(await within(card).findByText(/Clocked in — saved at/)).toBeTruthy();
+
+      expect(getCurrentPosition).not.toHaveBeenCalled();
+      expect(sent[0].action_key).toBe('saved-when-on');
+      expect(sent[0]).not.toHaveProperty('location');
+    });
+  });
+
+  it('keeps an open recovery draft intact across a transient clock status reload', async () => {
+    stubGeolocation('denied');
+    let statusCalls = 0;
+    const base = clockRoutes(RULES, () => Response.json({ code: 'location_refused', error: 'Location needed' }, { status: 409 }));
+    vi.stubGlobal('fetch', respond({
+      ...base,
+      'GET /employee/clock': () => {
+        statusCalls += 1;
+        // Second call (from refreshClock after a rejected punch) fails transiently so reload() transitions through loading -> ready.
+        if (statusCalls === 2) return Response.json({ error: 'Temporary hiccup' }, { status: 500 });
+        return base['GET /employee/clock']({ body: null });
+      },
+    }));
+    window.history.pushState({}, '', '/clock');
+
+    render(<EmployeeApp />);
+    const status = (await screen.findByRole('heading', { name: 'Current status' })).closest('section')!;
+    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
+    await userEvent.type(await screen.findByLabelText(/Reason for recovery/i), 'Draft reason that must survive reload');
+    fireEvent.change(screen.getByLabelText(/Clock-in time/i), { target: { value: '06:15' } });
+    fireEvent.change(screen.getByLabelText(/Clock-out time/i), { target: { value: '14:45' } });
+
+    // Trigger a clock-in conflict whose refreshClock hits the transient 500 -> reload().
+    await userEvent.click(within(status).getByRole('button', { name: 'Clock in' }));
+    expect(await within(status).findByText(/Your employer needs your location to clock in/)).toBeTruthy();
+
+    expect((await screen.findByLabelText(/Reason for recovery/i) as HTMLTextAreaElement).value).toBe('Draft reason that must survive reload');
+    expect((screen.getByLabelText(/Clock-in time/i) as HTMLInputElement).value).toBe('06:15');
+    expect((screen.getByLabelText(/Clock-out time/i) as HTMLInputElement).value).toBe('14:45');
   });
 
   it('does not reopen the location recovery form after the recovered time saves', async () => {

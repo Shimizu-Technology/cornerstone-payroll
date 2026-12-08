@@ -64,16 +64,22 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
   const hasPin = rules.sites.some((site) => site.status === 'active' && site.pin);
   const changed = enforcement !== rules.policy.enforcement || unavailable !== rules.policy.unavailable_action;
   const needsPin = enforcement !== 'off' && !hasPin;
+  const selectionRef = useRef({ enforcement, unavailable });
+  selectionRef.current = { enforcement, unavailable };
 
   const save = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
+    if (saving) return;
     setSaving(true);
     setError(null);
     setSaved(false);
     try {
       const { policy } = await timekeepingLocationRulesApi.updatePolicy({ enforcement, unavailable_action: unavailable });
       onApply(rules.company_id, (current) => ({ ...current, policy }));
-      setSaved(true);
+      const latest = selectionRef.current;
+      if (policy.enforcement === latest.enforcement && policy.unavailable_action === latest.unavailable) {
+        setSaved(true);
+      }
     } catch (err) {
       setError(errorMessage(err, 'The policy was not saved. Try again.'));
     } finally {
@@ -91,15 +97,16 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
       </CardHeader>
       <CardContent>
         <form className="space-y-5" onSubmit={(event) => { void save(event); }}>
-          <fieldset className="space-y-2">
+          <fieldset className="space-y-2" disabled={saving}>
             <legend className="mb-1 text-sm font-semibold text-neutral-900">Location check</legend>
             {(['off', 'flag', 'require'] as const).map((value) => (
-              <label key={value} className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-neutral-200 p-3 has-[:checked]:border-primary-400 has-[:checked]:bg-primary-50/40">
+              <label key={value} className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-neutral-200 p-3 has-[:checked]:border-primary-400 has-[:checked]:bg-primary-50/40 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
                 <input
                   type="radio"
                   name="enforcement"
                   value={value}
                   className="mt-1"
+                  disabled={saving}
                   checked={enforcement === value}
                   onChange={() => { setEnforcement(value); setSaved(false); }}
                 />
@@ -112,19 +119,20 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
           </fieldset>
 
           {enforcement === 'require' && (
-            <fieldset className="space-y-2">
+            <fieldset className="space-y-2" disabled={saving}>
               <legend className="mb-1 text-sm font-semibold text-neutral-900">When a phone can&apos;t share a location</legend>
               <p className="text-sm text-neutral-600">The worker turned location off, or the phone couldn&apos;t find it in time.</p>
               {([
                 ['block', 'Don\'t save the clock-in', 'The worker sees how to turn location on, or records the time they worked for review.'],
                 ['flag', 'Save it and flag it for review', 'The clock-in saves, and team review shows it had no location.'],
               ] as const).map(([value, label, help]) => (
-                <label key={value} className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-neutral-200 p-3 has-[:checked]:border-primary-400 has-[:checked]:bg-primary-50/40">
+                <label key={value} className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-neutral-200 p-3 has-[:checked]:border-primary-400 has-[:checked]:bg-primary-50/40 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
                   <input
                     type="radio"
                     name="unavailable_action"
                     value={value}
                     className="mt-1"
+                    disabled={saving}
                     checked={unavailable === value}
                     onChange={() => { setUnavailable(value); setSaved(false); }}
                   />
@@ -146,7 +154,7 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
 
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" size="md" loading={saving} loadingLabel="Saving…" disabled={!changed || needsPin}>Save policy</Button>
-            <p role="status" className="min-h-5 text-sm text-success-700">{saved ? 'Policy saved.' : ''}</p>
+            <p role="status" className="min-h-5 text-sm text-success-700">{saved && !changed ? 'Policy saved.' : ''}</p>
           </div>
           {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
           {rules.policy.updated_by_name && rules.policy.updated_at && (
@@ -179,11 +187,13 @@ function SitePinEditor({
   rules,
   onSaved,
   onCancel,
+  onSavingChange,
 }: {
   site: LocationRulesSite;
   rules: LocationRules;
   onSaved: (site: LocationRulesSite) => void;
   onCancel: () => void;
+  onSavingChange?: (saving: boolean) => void;
 }): ReactElement {
   const [draft, setDraft] = useState<PinDraft>(() => draftFor(site));
   const [touched, setTouched] = useState(false);
@@ -202,19 +212,23 @@ function SitePinEditor({
   // location read can't land on top of what the admin has done since.
   const editGeneration = useRef(0);
   const searchSeq = useRef(0);
+  const locatingSeq = useRef(0);
 
   useEffect(() => () => {
     editGeneration.current += 1;
     searchSeq.current += 1;
+    locatingSeq.current += 1;
   }, []);
 
   const update = (patch: Partial<PinDraft>): void => {
+    if (saving) return;
     editGeneration.current += 1;
     setDraft((current) => ({ ...current, ...patch }));
   };
 
   const search = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
+    if (saving) return;
     if (query.trim().length < 3) {
       setSearchError('Type at least 3 characters of a place or address.');
       return;
@@ -236,6 +250,7 @@ function SitePinEditor({
   };
 
   const choose = (place: PlaceResult): void => {
+    if (saving) return;
     searchSeq.current += 1;
     setSearching(false);
     update({ latitude: String(place.latitude), longitude: String(place.longitude), label: place.label.slice(0, 255) });
@@ -244,31 +259,32 @@ function SitePinEditor({
   };
 
   const useMyLocation = (): void => {
+    if (saving) return;
     if (!navigator.geolocation) {
       setSearchError('This browser cannot share its location. Search for the place or type the coordinates.');
       return;
     }
+    const requestSeq = ++locatingSeq.current;
     setLocating(true);
     setSearchError(null);
     const generation = editGeneration.current;
     navigator.geolocation.getCurrentPosition(
       (position) => {
+        if (requestSeq === locatingSeq.current) setLocating(false);
         // The admin typed, picked a place or cancelled while the phone was thinking.
         if (generation !== editGeneration.current) return;
         const { latitude, longitude } = position.coords;
         if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
           setSearchError('Your location could not be read. Search for the place or type the coordinates.');
-          setLocating(false);
           return;
         }
         update({ latitude: latitude.toFixed(6), longitude: longitude.toFixed(6) });
         setTouched(true);
-        setLocating(false);
       },
       () => {
+        if (requestSeq === locatingSeq.current) setLocating(false);
         if (generation !== editGeneration.current) return;
         setSearchError('Your location was not shared. Search for the place or type the coordinates.');
-        setLocating(false);
       },
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
     );
@@ -276,9 +292,14 @@ function SitePinEditor({
 
   const save = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
+    if (saving) return;
     setTouched(true);
     if (!valid || validation.radiusMeters === null) return;
+    editGeneration.current += 1;
+    searchSeq.current += 1;
+    setSearching(false);
     setSaving(true);
+    onSavingChange?.(true);
     setError(null);
     try {
       const response = await timekeepingLocationRulesApi.updatePin(site.id, {
@@ -291,6 +312,7 @@ function SitePinEditor({
     } catch (err) {
       setError(errorMessage(err, 'The pin was not saved. Try again.'));
     } finally {
+      onSavingChange?.(false);
       setSaving(false);
     }
   };
@@ -309,10 +331,17 @@ function SitePinEditor({
                 placeholder="Business name or street address"
                 value={query}
                 maxLength={200}
-                onChange={(event) => setQuery(event.target.value)}
+                disabled={saving}
+                onChange={(event) => {
+                  searchSeq.current += 1;
+                  setQuery(event.target.value);
+                  setResults(null);
+                  setSearching(false);
+                  setSearchError(null);
+                }}
               />
             </div>
-            <Button type="submit" variant="secondary" size="md" loading={searching} loadingLabel="Searching…">
+            <Button type="submit" variant="secondary" size="md" loading={searching} loadingLabel="Searching…" disabled={saving}>
               <span className="inline-flex items-center gap-2">
                 <Search aria-hidden="true" className="size-4" />
                 Search
@@ -322,7 +351,7 @@ function SitePinEditor({
         </form>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" size="md" loading={locating} loadingLabel="Finding you…" onClick={useMyLocation}>
+        <Button type="button" variant="outline" size="md" loading={locating} loadingLabel="Finding you…" disabled={saving} onClick={useMyLocation}>
           <span className="inline-flex items-center gap-2">
             <Crosshair aria-hidden="true" className="size-4" />
             Use my current location
@@ -334,20 +363,35 @@ function SitePinEditor({
         results.length === 0 ? (
           <p className="text-sm text-neutral-600">No places matched. Try the street address, or type the coordinates below.</p>
         ) : (
-          <ul className="space-y-2" aria-label="Places found">
-            {results.map((place) => (
-              <li key={`${place.latitude},${place.longitude},${place.label}`}>
-                <button
-                  type="button"
-                  className="flex min-h-11 w-full items-start gap-2 rounded-lg border border-neutral-200 bg-white p-3 text-left text-sm hover:border-primary-300 focus-visible:outline-2 focus-visible:outline-primary-500"
-                  onClick={() => choose(place)}
-                >
-                  <MapPin aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary-700" />
-                  <span className="min-w-0 break-words">{place.label}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <div className="space-y-2">
+            <ul className="space-y-2" aria-label="Places found">
+              {results.map((place) => (
+                <li key={`${place.latitude},${place.longitude},${place.label}`}>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    className="flex min-h-11 w-full items-start gap-2 rounded-lg border border-neutral-200 bg-white p-3 text-left text-sm hover:border-primary-300 focus-visible:outline-2 focus-visible:outline-primary-500 disabled:cursor-not-allowed disabled:opacity-60"
+                    onClick={() => choose(place)}
+                  >
+                    <MapPin aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary-700" />
+                    <span className="min-w-0 break-words">{place.label}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-neutral-500">
+              Place results ©{' '}
+              <a
+                href="https://www.openstreetmap.org/copyright"
+                target="_blank"
+                rel="noreferrer noopener"
+                className="underline underline-offset-2 hover:text-neutral-700"
+              >
+                OpenStreetMap contributors
+              </a>
+              .
+            </p>
+          </div>
         )
       )}
 
@@ -359,6 +403,7 @@ function SitePinEditor({
             inputMode="decimal"
             placeholder="13.474500"
             value={draft.latitude}
+            disabled={saving}
             onChange={(event) => update({ latitude: event.target.value })}
             onBlur={() => setTouched(true)}
             error={showErrors ? validation.latitude : undefined}
@@ -369,6 +414,7 @@ function SitePinEditor({
             inputMode="decimal"
             placeholder="144.750500"
             value={draft.longitude}
+            disabled={saving}
             onChange={(event) => update({ longitude: event.target.value })}
             onBlur={() => setTouched(true)}
             error={showErrors ? validation.longitude : undefined}
@@ -380,22 +426,24 @@ function SitePinEditor({
             label="Allowed distance from the pin"
             inputMode="numeric"
             value={draft.radius}
+            disabled={saving}
             onChange={(event) => update({ radius: event.target.value })}
             error={validation.radius}
             helperText={draft.unit === 'm'
               ? `${rules.radius_bounds.min_meters} to ${rules.radius_bounds.max_meters.toLocaleString()} meters. Phones are often off by 10 to 50 m, so 100 to 200 m suits most sites.`
               : `${minFeet} to ${maxFeet.toLocaleString()} feet. Phones are often off by 30 to 150 ft, so 330 to 660 ft suits most sites.`}
           />
-          <fieldset className="sm:pt-7">
+          <fieldset className="sm:pt-7" disabled={saving}>
             <legend className="sr-only">Distance unit</legend>
             <div className="inline-flex rounded-lg border border-neutral-300 bg-white p-0.5">
               {(['m', 'ft'] as const).map((unit) => (
-                <label key={unit} className="inline-flex min-h-11 min-w-12 cursor-pointer items-center justify-center rounded-md px-3 text-sm font-semibold text-neutral-700 has-[:checked]:bg-primary-600 has-[:checked]:text-white has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-primary-500">
+                <label key={unit} className="inline-flex min-h-11 min-w-12 cursor-pointer items-center justify-center rounded-md px-3 text-sm font-semibold text-neutral-700 has-[:checked]:bg-primary-600 has-[:checked]:text-white has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-primary-500">
                   <input
                     type="radio"
                     name={`${prefix}-unit`}
                     value={unit}
                     className="sr-only"
+                    disabled={saving}
                     checked={draft.unit === unit}
                     onChange={() => {
                       if (draft.unit === unit) return;
@@ -417,6 +465,7 @@ function SitePinEditor({
           label="Place name (optional)"
           maxLength={255}
           value={draft.label}
+          disabled={saving}
           onChange={(event) => update({ label: event.target.value })}
           helperText="Shown to reviewers. Workers see the site name."
         />
@@ -456,9 +505,12 @@ function SitePinEditor({
 }
 
 function SitePinsCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRules }): ReactElement {
-  const [editing, setEditing] = useState<number | null>(null);
-  const [removing, setRemoving] = useState<number | null>(null);
+  const [editing, setEditing] = useState<{ siteId: number; token: number } | null>(null);
+  const [removingIds, setRemovingIds] = useState<Set<number>>(() => new Set());
+  const [savingIds, setSavingIds] = useState<Set<number>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
+  const editTokenRef = useRef(0);
+  const mutatingIdsRef = useRef<Set<number>>(new Set());
   const activeSites = rules.sites.filter((site) => site.status === 'active');
   const archivedCount = rules.sites.length - activeSites.length;
 
@@ -469,8 +521,27 @@ function SitePinsCard({ rules, onApply }: { rules: LocationRules; onApply: Apply
     }));
   };
 
+  const setSiteSaving = (siteId: number, active: boolean): void => {
+    if (active) mutatingIdsRef.current.add(siteId);
+    else mutatingIdsRef.current.delete(siteId);
+    setSavingIds((current) => {
+      const next = new Set(current);
+      if (active) next.add(siteId);
+      else next.delete(siteId);
+      return next;
+    });
+  };
+
+  const startEditing = (siteId: number): void => {
+    if (mutatingIdsRef.current.has(siteId)) return;
+    const token = ++editTokenRef.current;
+    setEditing({ siteId, token });
+  };
+
   const remove = async (site: LocationRulesSite): Promise<void> => {
-    setRemoving(site.id);
+    if (mutatingIdsRef.current.has(site.id)) return;
+    mutatingIdsRef.current.add(site.id);
+    setRemovingIds((current) => new Set(current).add(site.id));
     setError(null);
     try {
       const response = await timekeepingLocationRulesApi.clearPin(site.id);
@@ -478,7 +549,12 @@ function SitePinsCard({ rules, onApply }: { rules: LocationRules; onApply: Apply
     } catch (err) {
       setError(errorMessage(err, 'The pin was not removed. Try again.'));
     } finally {
-      setRemoving(null);
+      mutatingIdsRef.current.delete(site.id);
+      setRemovingIds((current) => {
+        const next = new Set(current);
+        next.delete(site.id);
+        return next;
+      });
     }
   };
 
@@ -498,47 +574,68 @@ function SitePinsCard({ rules, onApply }: { rules: LocationRules; onApply: Apply
           </p>
         ) : (
           <ul className="divide-y divide-neutral-100">
-            {activeSites.map((site) => (
-              <li key={site.id} className="py-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="font-semibold text-neutral-900">{site.name}</p>
-                      {site.code && <span className="text-sm text-neutral-500">{site.code}</span>}
-                      {site.pin ? <Badge variant="success">Pinned</Badge> : <Badge>No pin, not checked</Badge>}
+            {activeSites.map((site) => {
+              const isEditing = editing?.siteId === site.id;
+              const isRemoving = removingIds.has(site.id);
+              const isSaving = savingIds.has(site.id);
+              const isBusy = isRemoving || isSaving;
+              const sessionToken = isEditing ? editing.token : null;
+              return (
+                <li key={site.id} className="py-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-semibold text-neutral-900">{site.name}</p>
+                        {site.code && <span className="text-sm text-neutral-500">{site.code}</span>}
+                        {site.pin ? <Badge variant="success">Pinned</Badge> : <Badge>No pin, not checked</Badge>}
+                      </div>
+                      {site.pin && <PinSummary pin={site.pin} />}
                     </div>
-                    {site.pin && <PinSummary pin={site.pin} />}
-                  </div>
-                  {editing !== site.id && (
-                    <div className="flex flex-wrap gap-2">
-                      <Button type="button" variant="secondary" size="md" onClick={() => setEditing(site.id)}>
-                        {site.pin ? 'Change pin' : 'Add pin'}
-                      </Button>
-                      {site.pin && (
+                    {!isEditing && (
+                      <div className="flex flex-wrap gap-2">
                         <Button
                           type="button"
-                          variant="outline"
+                          variant="secondary"
                           size="md"
-                          loading={removing === site.id}
-                          loadingLabel="Removing…"
-                          onClick={() => { void remove(site); }}
+                          loading={isSaving}
+                          loadingLabel="Saving…"
+                          disabled={isBusy}
+                          onClick={() => startEditing(site.id)}
                         >
-                          Remove pin
+                          {site.pin ? 'Change pin' : 'Add pin'}
                         </Button>
-                      )}
-                    </div>
+                        {site.pin && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="md"
+                            loading={isRemoving}
+                            loadingLabel="Removing…"
+                            disabled={isBusy}
+                            onClick={() => { void remove(site); }}
+                          >
+                            Remove pin
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  {isEditing && sessionToken !== null && (
+                    <SitePinEditor
+                      key={sessionToken}
+                      site={site}
+                      rules={rules}
+                      onSavingChange={(active) => setSiteSaving(site.id, active)}
+                      onCancel={() => setEditing((current) => (current?.token === sessionToken ? null : current))}
+                      onSaved={(saved) => {
+                        replace(saved);
+                        setEditing((current) => (current?.token === sessionToken ? null : current));
+                      }}
+                    />
                   )}
-                </div>
-                {editing === site.id && (
-                  <SitePinEditor
-                    site={site}
-                    rules={rules}
-                    onCancel={() => setEditing(null)}
-                    onSaved={(saved) => { replace(saved); setEditing(null); }}
-                  />
-                )}
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         )}
         {archivedCount > 0 && (
