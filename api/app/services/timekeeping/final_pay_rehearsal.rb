@@ -483,12 +483,16 @@ module Timekeeping
       }
     end
 
-    # The pay schedule that pays this worker: the one on their most recent
-    # paycheck's pay period. Unknown (nil) means no schedule filter.
+    # The pay schedule that pays this worker: the one on their most recent live
+    # paycheck's pay period. A reversed paycheck and a voided, parallel
+    # (rehearsal) or retired run pay nobody, so they do not name the schedule.
+    # Unknown (nil) means no schedule filter.
     def worker_pay_schedule_id(employee)
       PayPeriod.joins(:payroll_items)
-        .where(company_id: @company.id, payroll_items: { employee_id: employee.id })
-        .where.not(company_pay_schedule_id: nil).order(pay_date: :desc, id: :desc).pick(:company_pay_schedule_id)
+        .where(company_id: @company.id, parallel_run: false, payroll_items: { employee_id: employee.id, payroll_reversed_at: nil })
+        .where.not(company_pay_schedule_id: nil)
+        .where("pay_periods.correction_status IS DISTINCT FROM 'voided' AND pay_periods.status IS DISTINCT FROM 'retired_history'")
+        .order(pay_date: :desc, id: :desc).pick(:company_pay_schedule_id)
     end
 
     def preview_deadline(kind, date, employee)
@@ -537,16 +541,48 @@ module Timekeeping
     end
 
     # Native days already carried by a live paycheck. A reversed paycheck, a
-    # voided run, a parallel (rehearsal) run and retired history pay nobody, so
-    # the days they hold are still unpaid.
+    # parallel (rehearsal) run and retired history pay nobody, so the days they
+    # hold are still unpaid. A voided run pays nobody either, unless a live
+    # correction run replacing it (void and redo) still holds a paycheck for the
+    # worker: a correction run copies the paychecks but never the time
+    # allocations, so the days stay on the voided run and are still paid.
+    # Mirrors NativePayApply#live_correction_holder.
     def paid_record_ids(employee)
-      PayrollTimeAllocation.native_clock.where(company_id: @company.id, employee_id: employee.id)
+      rows = PayrollTimeAllocation.native_clock.where(company_id: @company.id, employee_id: employee.id)
         .joins(payroll_item: :pay_period)
         .where(payroll_items: { payroll_reversed_at: nil }, pay_periods: { parallel_run: false })
-        .where("pay_periods.correction_status IS DISTINCT FROM 'voided' AND pay_periods.status <> 'retired_history'")
-        .select(:daily_time_record_id)
+        .where("pay_periods.status IS DISTINCT FROM 'retired_history'")
+        .pluck(:daily_time_record_id, "pay_periods.id", "pay_periods.correction_status")
+      holders = {}
+      rows.filter_map do |record_id, period_id, correction_status|
+        next record_id unless correction_status == "voided"
+
+        holders.fetch(period_id) { holders[period_id] = live_correction_holder(period_id, employee.id) } && record_id
+      end.uniq
     end
 
+    # The id of the live correction run that replaces a voided payroll (directly
+    # or through earlier voided corrections) and still holds a paycheck for the
+    # worker, or nil when the voided payroll's days are free.
+    def live_correction_holder(voided_period_id, employee_id)
+      seen = Set[voided_period_id]
+      frontier = [ voided_period_id ]
+      while frontier.any?
+        superseding = PayPeriod.where(id: frontier).where.not(superseded_by_id: nil).select(:superseded_by_id)
+        children = PayPeriod.where(company_id: @company.id)
+          .where("source_pay_period_id IN (:ids) OR id IN (:superseding)", ids: frontier, superseding: superseding)
+          .where.not(id: seen.to_a).order(:id).to_a
+        live = children.select { |child| child.correction_status == "correction" && !child.parallel_run? && !child.retired_history? }
+        holder = live.find do |child|
+          PayrollItem.where(pay_period_id: child.id, employee_id: employee_id, payroll_reversed_at: nil).exists?
+        end
+        return holder.id if holder
+
+        seen.merge(children.map(&:id))
+        frontier = children.select(&:voided?).map(&:id)
+      end
+      nil
+    end
 
     # Completed shifts, on their effective (corrected) work date, whose latest
     # review does not stand: never reviewed, sent back for correction, or

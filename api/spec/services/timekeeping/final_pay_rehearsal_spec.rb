@@ -607,6 +607,83 @@ RSpec.describe Timekeeping::FinalPayRehearsal do
       expect(preview["earned_time"]["unpaid_day_count"]).to eq(5)
     end
 
+    describe "a voided final payroll replaced by void and redo" do
+      let(:run) do
+        approved_native_shifts!(company: company, employee: ana, admin: admin, setup: setup, dates: weekdays)
+        separate!(ana)
+        calculated_final_run!(ana)
+      end
+
+      # PayPeriodCorrectionService copies the paychecks to the correction run but
+      # never the time allocations, so the days stay on the voided source run.
+      def void_and_redo!(source, **period)
+        source.update_columns(correction_status: "voided")
+        in_company do
+          correction = create(:pay_period, company: company, start_date: source.start_date, end_date: source.end_date,
+            pay_date: source.pay_date, status: "draft", run_purpose: "correction", **period)
+          correction.update_columns(correction_status: "correction", source_pay_period_id: source.id)
+          source.update_columns(superseded_by_id: correction.id)
+          item = correction.payroll_items.create!(company: company, employee: ana, employment_type: "hourly", pay_rate: 20,
+            payment_delivery_method: "paper_check")
+          [ correction, item ]
+        end
+      end
+
+      it "keeps the days paid while a live correction run holds a paycheck for the worker" do
+        void_and_redo!(run)
+
+        expect(preview["earned_time"]).to include("day_count" => 5, "unpaid_day_count" => 0)
+      end
+
+      it "follows the correction chain through an earlier voided correction" do
+        first, = void_and_redo!(run)
+        first.update_columns(correction_status: "voided")
+        in_company do
+          second = create(:pay_period, company: company, start_date: run.start_date, end_date: run.end_date, pay_date: run.pay_date,
+            status: "draft", run_purpose: "correction")
+          second.update_columns(correction_status: "correction", source_pay_period_id: first.id)
+          first.update_columns(superseded_by_id: second.id)
+          second.payroll_items.create!(company: company, employee: ana, employment_type: "hourly", pay_rate: 20,
+            payment_delivery_method: "paper_check")
+        end
+
+        expect(preview["earned_time"]).to include("unpaid_day_count" => 0)
+      end
+
+      it "counts the days unpaid when no correction run replaces the voided payroll" do
+        run.update_columns(correction_status: "voided")
+
+        expect(preview["earned_time"]).to include("day_count" => 5, "unpaid_day_count" => 5)
+      end
+
+      it "counts the days unpaid when the correction run's paycheck is reversed" do
+        _correction, item = void_and_redo!(run)
+        item.update_columns(payroll_reversed_at: Time.current, payroll_reversed_by_id: admin.id, payroll_reversal_reason: "Wrong account")
+
+        expect(preview["earned_time"]).to include("unpaid_day_count" => 5)
+      end
+
+      it "counts the days unpaid when the correction run is parallel or retired history" do
+        correction, = void_and_redo!(run)
+        batch = create(:historical_import_batch, company: company)
+        correction.update_columns(status: "retired_history", retired_to_historical_import_batch_id: batch.id)
+        expect(preview["earned_time"]).to include("unpaid_day_count" => 5)
+
+        correction.update_columns(status: "draft", retired_to_historical_import_batch_id: nil)
+        expect(preview["earned_time"]).to include("unpaid_day_count" => 0)
+        correction.update_columns(parallel_run: true)
+        expect(preview["earned_time"]).to include("unpaid_day_count" => 5)
+      end
+
+      it "counts the days unpaid when the correction run holds a paycheck only for another worker" do
+        correction, item = void_and_redo!(run)
+        item.update_columns(employee_id: create(:employee, company: company).id)
+
+        expect(correction.payroll_items.pluck(:employee_id)).not_to include(ana.id)
+        expect(preview["earned_time"]).to include("unpaid_day_count" => 5)
+      end
+    end
+
     it "surfaces an unapproved shift after the separation date and an overnight shift that runs past it" do
       native_pay_shift!(company: company, employee: ana, activation: setup[:activation], work_date: Date.new(2026, 12, 14))
       in_company do
@@ -819,6 +896,45 @@ RSpec.describe Timekeeping::FinalPayRehearsal do
 
       preview = in_company { service.preview(employee_id: ana.id, effective_date: separated_on.iso8601, separation_kind: "resignation") }
       expect(preview["final_pay_deadline"]["deadline_on"]).to eq("2027-01-05") # not the weekly schedule's Dec 17
+    end
+
+    it "ignores a reversed or voided paycheck when it picks the worker's pay schedule" do
+      approved_native_shifts!(company: company, employee: ana, admin: admin, setup: setup, dates: weekdays)
+      separate!(ana)
+      weekly = create(:company_pay_schedule, company: company, frequency: "weekly", period_rule: "weekly", period_start_weekday: 0,
+        pay_date_rule: "days_after_period_end", pay_date_offset_days: 5, effective_on: Date.new(2024, 1, 1), ends_on: Date.new(2026, 12, 31))
+      monthly = create(:company_pay_schedule, company: company, frequency: "monthly", period_rule: "manual", pay_date_rule: "manual",
+        pay_date_offset_days: nil, effective_on: Date.new(2027, 1, 1))
+      week = regular(Date.new(2026, 12, 6), Date.new(2026, 12, 12), Date.new(2026, 12, 17))
+      month = regular(Date.new(2026, 12, 1), Date.new(2026, 12, 31), Date.new(2027, 1, 5))
+      week.update_columns(company_pay_schedule_id: weekly.id)
+      month.update_columns(company_pay_schedule_id: monthly.id)
+      in_company do
+        week.payroll_items.create!(company: company, employee: ana, employment_type: "hourly", pay_rate: 20, payment_delivery_method: "paper_check")
+        # The later monthly paycheck is reversed, so it does not name the schedule.
+        month.payroll_items.create!(company: company, employee: ana, employment_type: "hourly", pay_rate: 20,
+          payment_delivery_method: "paper_check", payroll_reversed_at: Time.current, payroll_reversed_by_id: admin.id,
+          payroll_reversal_reason: "Wrong account")
+      end
+
+      preview = in_company { service.preview(employee_id: ana.id, effective_date: separated_on.iso8601, separation_kind: "resignation") }
+      expect(preview["final_pay_deadline"]["deadline_on"]).to eq("2026-12-17")
+    end
+
+    it "falls back to the company's regular periods when the worker's schedule has none left" do
+      weekly = create(:company_pay_schedule, company: company, frequency: "weekly", period_rule: "weekly", period_start_weekday: 0,
+        pay_date_rule: "days_after_period_end", pay_date_offset_days: 5, effective_on: Date.new(2024, 1, 1), ends_on: Date.new(2026, 12, 5))
+      monthly = create(:company_pay_schedule, company: company, frequency: "monthly", period_rule: "manual", pay_date_rule: "manual",
+        pay_date_offset_days: nil, effective_on: Date.new(2026, 12, 6))
+      old = regular(Date.new(2026, 11, 29), Date.new(2026, 12, 5), Date.new(2026, 12, 10))
+      month = regular(Date.new(2026, 12, 6), Date.new(2026, 12, 31), Date.new(2027, 1, 5))
+      old.update_columns(company_pay_schedule_id: weekly.id)
+      month.update_columns(company_pay_schedule_id: monthly.id)
+
+      in_company do
+        expect(Timekeeping::FinalPayRules.regular_payday(company.id, separated_on, company_pay_schedule_id: weekly.id)).to eq(month.pay_date)
+        expect(Timekeeping::FinalPayRules.regular_payday(company.id, separated_on, company_pay_schedule_id: monthly.id)).to eq(month.pay_date)
+      end
     end
   end
 

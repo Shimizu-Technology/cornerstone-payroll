@@ -74,11 +74,17 @@ module Timekeeping
     # follows the separation date. When no such period exists yet, the first
     # payday strictly after the separation date. A prior period whose payday
     # falls on the separation date (end_date before it) is not the next payday.
-    # When the worker's pay schedule is known only its periods count.
+    # When the worker's pay schedule is known its periods count first; a schedule
+    # with no period on or after the separation date (it transitioned away via
+    # ends_on) falls back to the company's regular periods.
     def regular_payday(company_id, separated_on, company_pay_schedule_id: nil)
       periods = PayPeriod.where(company_id: company_id, cycle: "regular", run_purpose: "regular", parallel_run: false,
         correction_status: nil, test_workspace_role: nil).where.not(status: "retired_history")
-      periods = periods.where(company_pay_schedule_id: company_pay_schedule_id) if company_pay_schedule_id
+      scoped = company_pay_schedule_id ? periods.where(company_pay_schedule_id: company_pay_schedule_id) : nil
+      (scoped && next_payday_in(scoped, separated_on)) || next_payday_in(periods, separated_on)
+    end
+
+    def next_payday_in(periods, separated_on)
       periods.where("end_date >= ? AND pay_date >= ?", separated_on, separated_on).minimum(:pay_date) ||
         periods.where("pay_date > ?", separated_on).minimum(:pay_date)
     end
