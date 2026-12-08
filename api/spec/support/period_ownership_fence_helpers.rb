@@ -13,14 +13,19 @@ module PeriodOwnershipFenceHelpers
   end
 
   # A demo company cannot hold a time source (that is the dark gate's point),
-  # so the fixture lifts that one database guard for the example's transaction
-  # to exercise the source-bound half of the handshake that graduated
-  # companies will use.
+  # so the fixture lifts that one database guard just long enough to save the
+  # source, and always puts it back, to exercise the source-bound half of the
+  # handshake that graduated companies will use.
   def fence_source!(company, source_type: "aire_services")
-    ApplicationRecord.connection.execute("ALTER TABLE time_tracking_sources DISABLE TRIGGER time_tracking_sources_refuse_demo_company")
-    TimeTrackingSource.new(company: company, name: "Fence Source #{SecureRandom.hex(3)}", source_type: source_type,
-      base_url: "https://time.example.com", shared_secret: "fence-shared-secret", active: true,
-      cutoff_enforcement_starts_on: Date.new(2026, 10, 1)).tap { |source| source.save!(validate: false) }
+    connection = ApplicationRecord.connection
+    connection.execute("ALTER TABLE time_tracking_sources DISABLE TRIGGER time_tracking_sources_refuse_demo_company")
+    begin
+      TimeTrackingSource.new(company: company, name: "Fence Source #{SecureRandom.hex(3)}", source_type: source_type,
+        base_url: "https://time.example.com", shared_secret: "fence-shared-secret", active: true,
+        cutoff_enforcement_starts_on: Date.new(2026, 10, 1)).tap { |source| source.save!(validate: false) }
+    ensure
+      connection.execute("ALTER TABLE time_tracking_sources ENABLE TRIGGER time_tracking_sources_refuse_demo_company")
+    end
   end
 
   def enable_fence_switches!(company, actor)

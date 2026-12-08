@@ -179,9 +179,13 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
       expect(fence).to have_attributes(state: "activating_native", activation_generation: 1)
     end
 
-    it "refuses a second begin while a handoff is already under way" do
+    it "refuses a second begin while a handoff is already under way, whatever date or source it names" do
       begin_activation!
       expect { begin_activation!(expected_generation: 1) }.to raise_error(error_class) { |e| expect(e.code).to eq("transition_not_allowed") }
+      expect { begin_activation!(expected_generation: 1, native_effective_on: "not-a-date") }
+        .to raise_error(error_class) { |e| expect(e).to have_attributes(code: "transition_not_allowed", status: :conflict) }
+      expect { begin_activation!(expected_generation: 1, native_effective_on: "2026-12-01", time_tracking_source_id: 0) }
+        .to raise_error(error_class) { |e| expect(e.code).to eq("transition_not_allowed") }
     end
 
     it "refuses a past date, a malformed date and a date inside an existing pay period" do
@@ -412,7 +416,7 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
       release = finished.release
       expect(release).to include("contract_version" => 1, "direction" => "release_external", "source_key" => "aire_services",
         "source_connection_uuid" => source.connection_uuid, "native_effective_on" => "2026-12-16", "activation_generation" => 2,
-        "native_writer_fenced" => true, "native_in_flight" => { "open_shifts" => 0, "unclosed_native_periods" => 0 })
+        "native_writer_fenced" => true, "native_in_flight" => { "open_shifts" => 0, "unclosed_native_periods" => 0, "uncovered_native_shifts" => 0 })
       expect(release["checksum"]).to eq(described_class::ExternalProof.checksum(release))
       expect(release["signature"]).to eq(OpenSSL::HMAC.hexdigest("SHA256", source.shared_secret, release["checksum"]))
       expect(events.map(&:event_type)).to eq(%w[activation_begun activation_completed rollback_begun rollback_completed])
@@ -441,6 +445,61 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
       end
       with_tenant { native_period.update_columns(status: "committed") }
       expect(complete_rollback!.fence.state).to eq("legacy_only")
+    end
+
+    it "refuses to hand the external writer back while an uncommitted correction run holds native time" do
+      activate!
+      begin_rollback!
+      correction = create(:pay_period, company: company, start_date: effective_on, end_date: Date.new(2026, 12, 31), pay_date: Date.new(2027, 1, 5))
+      with_tenant { correction.update_columns(correction_status: "correction") }
+      native_shift!(status: "completed", work_date: effective_on)
+      expect { complete_rollback! }.to raise_error(error_class) do |error|
+        expect(error.details.dig(:native_in_flight, "unclosed_native_period_ids")).to eq([ correction.id ])
+      end
+    end
+
+    it "refuses to hand the external writer back over completed native shifts that no pay period has picked up yet" do
+      activate!
+      begin_rollback!
+      native_shift!(status: "completed", work_date: effective_on + 1)
+      expect(with_tenant { PayPeriod.where(company_id: company.id).count }).to eq(0)
+      expect { complete_rollback! }.to raise_error(error_class) do |error|
+        expect(error).to have_attributes(code: "native_in_flight_unaccounted", status: :conflict)
+        expect(error.details.dig(:native_in_flight, "uncovered_native_shifts")).to eq(1)
+      end
+      expect(fence.state).to eq("rolling_back_to_legacy")
+      expect(events.last.native_inventory).to include("uncovered_native_shifts" => 1, "unhandled" => 1)
+
+      # A committed pay period covering the shift accounts for it.
+      committed = create(:pay_period, company: company, start_date: effective_on, end_date: Date.new(2026, 12, 31), pay_date: Date.new(2027, 1, 5))
+      with_tenant { committed.update_columns(status: "committed") }
+      expect(complete_rollback!.fence.state).to eq("legacy_only")
+    end
+
+    it "does not mint a release for a newer generation when an old complete_rollback request id is replayed" do
+      activate!
+      begin_rollback!
+      request_id = SecureRandom.uuid
+      first = complete_rollback!(request_id: request_id)
+      expect(first.release).to include("activation_generation" => 2)
+
+      # Replay while the fence is still legacy_only at generation 2 re-derives the same release.
+      same = complete_rollback!(request_id: request_id)
+      expect(same.replayed).to be(true)
+      expect(same.release).to include("direction" => "release_external", "activation_generation" => 2)
+
+      begin_activation!(expected_generation: 2)
+      expect(fence).to have_attributes(state: "activating_native", activation_generation: 3)
+      [ "activating_native", "native_active", "rolling_back_to_legacy" ].each do |state|
+        case state
+        when "native_active" then complete_activation!(verification: external_fence_verification(fence, source))
+        when "rolling_back_to_legacy" then begin_rollback!
+        end
+        replay = complete_rollback!(request_id: request_id, expected_generation: fence.activation_generation)
+        expect(replay).to have_attributes(replayed: true, release: nil)
+        expect(replay.event.activation_generation).to eq(2)
+        expect(fence.state).to eq(state)
+      end
     end
 
     it "can roll back an interrupted activation that saw no punches" do
@@ -480,11 +539,19 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
       with_tenant { described_class.native_block(company: company, work_dates: [ date ], kind: kind) }
     end
 
-    it "closes native dates on or after the boundary in legacy_only and activating_native, but not before it" do
-      force_fence!(company, admin, state: "activating_native")
-      expect(block_for(dates[:native])).to have_attributes(code: "period_ownership_fence_blocked", state: "activating_native", activation_generation: 1)
-      expect(block_for(dates[:native], kind: :close)).to be_present
-      expect(block_for(dates[:legacy])).to be_nil
+    it "closes every date to the native writer in legacy_only and activating_native: legacy dates stay with the external writer" do
+      %w[legacy_only activating_native].each do |state|
+        other = fence_demo_company(name: "Native blocks #{state}", organization: organization)
+        force_fence!(other, admin, state: state, generation: state == "legacy_only" ? 0 : 1)
+        TenantScope.with_company(other.id) do
+          %i[open close].each do |kind|
+            expect(described_class.native_block(company: other, work_dates: [ dates[:native] ], kind: kind))
+              .to have_attributes(code: "period_ownership_fence_blocked", state: state)
+            expect(described_class.native_block(company: other, work_dates: [ dates[:legacy] ], kind: kind))
+              .to have_attributes(code: "period_ownership_fence_blocked", state: state)
+          end
+        end
+      end
     end
 
     it "opens native dates only in native_active and closes legacy dates then" do
@@ -495,11 +562,12 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
       expect(block_for(dates[:legacy], kind: :close)).to be_present
     end
 
-    it "closes new native writes while rolling back but lets open shifts drain" do
+    it "closes new native writes while rolling back but lets open shifts on native dates drain, never legacy dates" do
       force_fence!(company, admin, state: "rolling_back_to_legacy", generation: 2)
       expect(block_for(dates[:native])).to be_present
       expect(block_for(dates[:native], kind: :close)).to be_nil
-      expect(block_for(dates[:legacy])).to be_nil
+      expect(block_for(dates[:legacy])).to be_present
+      expect(block_for(dates[:legacy], kind: :close)).to be_present
     end
 
     it "blocks a write that touches any closed date" do
@@ -523,20 +591,28 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
       expect(block_for(native_period)).to be_nil
     end
 
-    it "lets native write only legacy periods until the handoff is verified, and only native periods afterwards" do
+    it "gives native no period until the handoff is verified, then only native periods" do
       force_fence!(company, admin, state: "activating_native")
-      expect(block_for(legacy_period)).to be_nil
+      expect(block_for(legacy_period)).to be_present
       expect(block_for(native_period)).to be_present
       TenantScope.with_company(company.id) { fence.update_columns(state: "native_active", external_fenced_at: Time.current, external_fence_checksum: "b" * 64, external_in_flight_accounted_at: Time.current, native_in_flight_accounted_at: Time.current, activated_at: Time.current) }
       expect(block_for(native_period)).to be_nil
       expect(block_for(legacy_period)).to be_present
+      straddling = create(:pay_period, company: company, start_date: Date.new(2026, 12, 10), end_date: Date.new(2026, 12, 24), pay_date: Date.new(2026, 12, 30))
+      expect(block_for(straddling)).to be_present
     end
 
-    it "lets native periods drain while rolling back" do
+    it "closes legacy periods in legacy_only too" do
+      force_fence!(company, admin, state: "legacy_only", generation: 0)
+      expect(block_for(legacy_period)).to be_present
+      expect(block_for(native_period)).to be_present
+    end
+
+    it "lets only native periods drain while rolling back" do
       force_fence!(company, admin, state: "rolling_back_to_legacy", generation: 2)
       expect(block_for(native_period, kind: :close)).to be_nil
       expect(block_for(native_period, kind: :open)).to be_present
-      expect(block_for(legacy_period)).to be_nil
+      expect(block_for(legacy_period, kind: :close)).to be_present
     end
   end
 end

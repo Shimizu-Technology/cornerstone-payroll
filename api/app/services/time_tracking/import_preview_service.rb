@@ -86,6 +86,9 @@ module TimeTracking
 
     def save_preview_import!(lookup_attrs:, import_attrs:)
       source.with_lock do
+        # The fence row is taken FOR SHARE in the write's own transaction, so a
+        # handoff cannot close this period between the check in #call and the save.
+        Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: pay_period)
         begin
           import = TimeTrackingImport.find_or_initialize_by(lookup_attrs)
           TimeTrackingImport.transaction(requires_new: true) { persist_preview_import!(import, import_attrs) }

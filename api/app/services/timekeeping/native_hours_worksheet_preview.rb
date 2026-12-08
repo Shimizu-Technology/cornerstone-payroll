@@ -59,11 +59,6 @@ module Timekeeping
           )
         end
 
-        if persist
-          block = Timekeeping::PeriodOwnershipFence.native_period_block(pay_period: pay_period)
-          raise Timekeeping::ShiftReview::ConflictError.new(block.code, block.message, details: block.details) if block
-        end
-
         expanded_start = workweek_start_for(locked_company.id, pay_period.start_date)
         expanded_end = workweek_start_for(locked_company.id, pay_period.end_date) + 6.days
         window_start, = Timekeeping::PolicyEvaluator.guam_day_bounds(expanded_start - 2.days)
@@ -120,6 +115,14 @@ module Timekeeping
           request_method: request_method,
           action_name: action_name
         )
+
+        # After authorization, so an unauthorized caller never learns the
+        # fence state, and so the fence row (FOR SHARE) is taken after the
+        # User lock: the same User -> Fence order the handshake transitions use.
+        if persist
+          block = Timekeeping::PeriodOwnershipFence.native_period_block(pay_period: pay_period)
+          raise Timekeeping::ShiftReview::ConflictError.new(block.code, block.message, details: block.details) if block
+        end
 
         locked_subjects = if probed_subject_ids.any?
           TimekeepingClockSubject.where(company_id: locked_company.id, id: probed_subject_ids)

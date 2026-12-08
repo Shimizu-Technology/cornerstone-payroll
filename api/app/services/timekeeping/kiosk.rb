@@ -1202,7 +1202,7 @@ module Timekeeping
           .active
           .lock("FOR UPDATE")
           .first
-        occurred_at = recheck.call(capture_punch_at!(employee, kind: :close))
+        occurred_at = recheck.call(capture_punch_at!(employee, kind: :close, shift: shift))
 
         unless shift
           next record_rejected_outcome!(
@@ -1624,7 +1624,7 @@ module Timekeeping
       true
     end
 
-    def capture_punch_at!(employee, kind: :open)
+    def capture_punch_at!(employee, kind: :open, shift: nil)
       occurred_at = Time.current.floor(6)
       unless employee_eligible_for_kiosk?(employee, occurred_at)
         raise ForbiddenError.new("worker_ineligible", "You are not authorized to clock in or out.")
@@ -1633,7 +1633,8 @@ module Timekeeping
       # The dated period ownership fence (p3.16, #889): native writes for a
       # date open only once the handoff is verified.
       block = Timekeeping::PeriodOwnershipFence.native_block(
-        company: employee.company_id, work_dates: [ PayrollBusinessClock.date_for(occurred_at) ], kind: kind
+        company: employee.company_id,
+        work_dates: [ PayrollBusinessClock.date_for(occurred_at), shift&.clock_in_work_date ].compact.uniq, kind: kind
       )
       raise ConflictError.new(block.code, block.message, details: block.details) if block
 

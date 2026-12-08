@@ -23,13 +23,15 @@ module TimeTracking
     end
 
     def create!(command_id:, cases:, pay_date:, expected_version:)
-      Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: origin)
       authorize!
       request = normalize_request(cases, pay_date, expected_version)
       raise Error, "Use a valid request ID" unless command_id.to_s.match?(/\A[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/i)
 
       run = source.with_lock do
         authorize!
+        # After authorize! (User -> Fence lock order, and an unauthorized caller
+        # never sees fence state), in the transaction that records the claim.
+        Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: origin)
         existing = source.time_tracking_late_hours_runs.find_by(command_id: command_id)
         if existing
           raise Error, "This request ID already names a different late-hours selection" unless existing.origin_pay_period_id == origin.id && existing.request_payload == request
@@ -298,7 +300,12 @@ module TimeTracking
         begin
           run.adjustment_pay_period.with_financial_lock(lock: "FOR NO KEY UPDATE") do
             validate_unapplied!(run)
-            claim!(run) if run.batch_payload.blank?
+            if run.batch_payload.blank?
+              # Never send a claim to the source for a period native timekeeping
+              # now owns: a retry or resume can outlive the handoff (p3.16, #889).
+              Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: origin)
+              claim!(run)
+            end
             next if run.closed?
             # Save the remote snapshot in the outer transaction even when
             # validation/import fails. Never orphan an accepted reservation.

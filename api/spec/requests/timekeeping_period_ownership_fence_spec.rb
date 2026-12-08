@@ -277,18 +277,23 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
       expect(response.parsed_body).to include("state" => "activating_native", "activation_generation" => 1, "native_effective_on" => effective_on)
       expect(TenantScope.with_company(company.id) { TimekeepingShift.count }).to eq(0)
 
-      # Before the boundary the native clock is untouched.
+      # Dates before the boundary stay with the external writer, so the native
+      # clock stays closed there too (never two writers on one date).
       at(14)
       clock_in("pof-activating-legacy-in")
-      expect(response).to have_http_status(:created), response.body
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body).to include("code" => "period_ownership_fence_blocked")
+      expect(TenantScope.with_company(company.id) { TimekeepingShift.count }).to eq(0)
     end
 
-    it "keeps the boundary closed while a fence exists but the handoff has not started (legacy_only)" do
+    it "keeps every date closed to the native clock while a fence exists but the handoff has not started (legacy_only)" do
       force_fence!(company, org_admin, state: "legacy_only", generation: 0)
-      at(16)
-      clock_in("pof-legacy-only-in")
-      expect(response).to have_http_status(:conflict)
-      expect(response.parsed_body["code"]).to eq("period_ownership_fence_blocked")
+      [ 16, 14 ].each do |day|
+        at(day)
+        clock_in("pof-legacy-only-in-#{day}")
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("period_ownership_fence_blocked")
+      end
     end
 
     it "opens native punches from the boundary once active, and closes legacy dates" do
@@ -316,6 +321,100 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
       expect(response).to have_http_status(:ok), response.body
       clock_in("pof-drain-again")
       expect(response).to have_http_status(:conflict)
+    end
+
+    describe "a shift that crosses the boundary" do
+      def post_clock(path, params)
+        post "/api/v1/employee/clock/#{path}", params: params.to_json, headers: phone_headers
+      end
+
+      def shift_id_from_response
+        response.parsed_body.dig("shift", "id")
+      end
+
+      def expect_fence_block!
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq("period_ownership_fence_blocked")
+      end
+
+      # An overnight shift clocked in on a legacy date, before any fence existed.
+      def open_legacy_shift!
+        at(15, 22)
+        clock_in("pof-legacy-shift-in")
+        expect(response).to have_http_status(:created), response.body
+        shift_id_from_response
+      end
+
+      it "refuses to close, or touch the breaks of, a shift that started on a date native does not own, even on a native date" do
+        shift_id = open_legacy_shift!
+        post_clock("breaks/start", { action_key: "pof-legacy-break", break_type: "paid_rest", shift_id: shift_id })
+        expect(response).to have_http_status(:created), response.body
+        force_fence!(company, org_admin, state: "native_active")
+
+        at(16, 1)
+        post_clock("breaks/end", { action_key: "pof-legacy-break-end", shift_id: shift_id })
+        expect_fence_block!
+        post_clock("out", { action_key: "pof-legacy-out", shift_id: shift_id })
+        expect_fence_block!
+        expect(TenantScope.with_company(company.id) { TimekeepingShift.find(shift_id).status }).to eq("on_break")
+      end
+
+      it "refuses to start a break on a shift that started on a legacy date" do
+        shift_id = open_legacy_shift!
+        force_fence!(company, org_admin, state: "native_active")
+        at(16, 1)
+        post_clock("breaks/start", { action_key: "pof-legacy-break-start", break_type: "paid_rest", shift_id: shift_id })
+        expect_fence_block!
+      end
+
+      it "refuses to record an exception on a completed shift from a legacy date" do
+        at(15, 8)
+        clock_in("pof-exc-in")
+        shift_id = shift_id_from_response
+        at(15, 13)
+        clock_out("pof-exc-out")
+        expect(response).to have_http_status(:ok), response.body
+        force_fence!(company, org_admin, state: "native_active")
+
+        at(16, 10)
+        post_clock("exceptions", { action_key: "pof-exc", shift_id: shift_id, exception_type: "meal_waiver", worker_consented: true,
+          employer_consented: true, reason: "Short workday", evidence_summary: "Waiver ref 1" })
+        expect_fence_block!
+        expect(TenantScope.with_company(company.id) { TimekeepingShiftException.count }).to eq(0)
+      end
+
+      it "refuses a missed-clock-out recovery for a shift that started on a legacy date" do
+        shift_id = open_legacy_shift!
+        force_fence!(company, org_admin, state: "native_active")
+        at(16, 9)
+        post_clock("recoveries", { action_key: "pof-legacy-recover", recovery_kind: "missed_clock_out", recovery_source: "missed_punch",
+          shift_id: shift_id, clocked_out_at: guam.local(2026, 12, 16, 2, 0).iso8601, reason: "Phone battery died at shift end" })
+        expect_fence_block!
+        expect(TenantScope.with_company(company.id) { TimekeepingShift.find(shift_id).status }).to eq("working")
+      end
+
+      it "lets a rollback drain a native shift with a missed-clock-out recovery (a close, not an open)" do
+        force_fence!(company, org_admin, state: "native_active")
+        at(16, 8)
+        clock_in("pof-drain-recover-in")
+        shift_id = shift_id_from_response
+        TenantScope.with_company(company.id) { fence_row.update_columns(state: "rolling_back_to_legacy", activation_generation: 2) }
+
+        at(17, 9)
+        post_clock("recoveries", { action_key: "pof-drain-recover", recovery_kind: "missed_clock_out", recovery_source: "missed_punch",
+          shift_id: shift_id, clocked_out_at: guam.local(2026, 12, 16, 17, 0).iso8601, reason: "Phone battery died at shift end" })
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.dig("shift", "status")).to eq("completed")
+      end
+
+      it "still refuses an outage-shift recovery (an open) while rolling back" do
+        force_fence!(company, org_admin, state: "rolling_back_to_legacy", generation: 2)
+        at(17, 9)
+        post_clock("recoveries", { action_key: "pof-outage", recovery_kind: "outage_shift", recovery_source: "outage",
+          clocked_in_at: guam.local(2026, 12, 16, 8, 0).iso8601, clocked_out_at: guam.local(2026, 12, 16, 16, 0).iso8601,
+          reason: "Network outage at the site" })
+        expect_fence_block!
+      end
     end
 
     it "refuses an activation while a native shift is open, and records the refusal" do
@@ -364,6 +463,21 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
         [ device_token, response.parsed_body.fetch("session_token") ]
       end
 
+      it "refuses to clock out a kiosk shift that started on a legacy date once native is active" do
+        travel_to(guam.local(2026, 12, 15, 23, 59))
+        device_token, session_token = kiosk_session!
+        kiosk_post("/api/v1/kiosk/clock/in", device_token, { action_key: "pof-kiosk-overnight-in" }, session_token: session_token)
+        expect(response).to have_http_status(:created), response.body
+        shift_id = response.parsed_body.dig("shift", "id")
+
+        force_fence!(company, org_admin, state: "native_active")
+        travel_to(guam.local(2026, 12, 16, 0, 0, 30))
+        kiosk_post("/api/v1/kiosk/clock/out", device_token, { action_key: "pof-kiosk-overnight-out" }, session_token: session_token)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq("period_ownership_fence_blocked")
+        expect(TenantScope.with_company(company.id) { TimekeepingShift.find(shift_id).status }).to eq("working")
+      end
+
       it "follows the same fence as the phone: closed from the boundary until verified, open once active" do
         at(16)
         device_token, session_token = kiosk_session!
@@ -389,6 +503,15 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
     end
 
     describe "native hours projection" do
+      # The fence is checked after the caller is authorized, which needs a review group.
+      before do
+        TenantScope.with_company(company.id) do
+          group = TimekeepingReviewGroup.create!(company: company, name: "Fence Group", code: "FENCE", status: "active", created_by_user: org_admin)
+          TimekeepingReviewGroupReviewer.create!(company: company, review_group: group, user: org_admin, assigned_by_user: org_admin,
+            assigned_at: Time.current, status: "active")
+        end
+      end
+
       it "refuses to project native hours into a legacy-owned period once native timekeeping is active" do
         force_fence!(company, org_admin, state: "native_active")
         post "/api/v1/admin/pay_periods/#{legacy_period.id}/native_hours_preview", params: {}.to_json, headers: staff_headers(org_admin)
@@ -405,6 +528,15 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
         get "/api/v1/admin/pay_periods/#{native_period.id}/native_hours_preview", headers: staff_headers(org_admin)
         expect(response).not_to have_http_status(:conflict)
       end
+
+      it "answers an unauthorized caller 403, never a 409 that discloses the fence state" do
+        force_fence!(company, org_admin, state: "activating_native")
+        [ supervisor, manager, accountant ].each do |user|
+          post "/api/v1/admin/pay_periods/#{native_period.id}/native_hours_preview", params: {}.to_json, headers: staff_headers(user)
+          expect(response).to have_http_status(:forbidden), "#{user.role}: #{response.body}"
+          expect(response.body).not_to include("period_ownership_fence_blocked", "activating_native", "native_effective_on")
+        end
+      end
     end
 
     describe "cutoff control" do
@@ -420,14 +552,14 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
         expect(response).to have_http_status(:created), response.body
       end
 
-      it "lets native change only legacy-owned cutoffs until the handoff is verified, and only native ones after" do
+      it "lets native change no cutoff until the handoff is verified: legacy periods belong to the external writer" do
         force_fence!(company, org_admin, state: "activating_native")
         at(17, 1)
-        change!(native_period)
-        expect(response).to have_http_status(:conflict), response.body
-        expect(response.parsed_body["code"]).to eq("period_ownership_fence_blocked")
-        change!(legacy_period)
-        expect(response).to have_http_status(:created), response.body
+        [ native_period, legacy_period ].each do |period|
+          change!(period)
+          expect(response).to have_http_status(:conflict), response.body
+          expect(response.parsed_body["code"]).to eq("period_ownership_fence_blocked")
+        end
       end
 
       it "refuses a legacy-owned cutoff change once native timekeeping is active" do

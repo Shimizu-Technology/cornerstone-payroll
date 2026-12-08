@@ -61,7 +61,7 @@ module Timekeeping
           "fence_nonce" => fence.fence_nonce,
           "native_writer_fenced" => true,
           "native_fenced_at" => fence.native_fenced_at&.iso8601,
-          "native_in_flight" => native_inventory.slice("open_shifts", "unclosed_native_periods"),
+          "native_in_flight" => native_inventory.slice("open_shifts", "unclosed_native_periods", "uncovered_native_shifts"),
           "released_at" => now.iso8601
         }
         payload["checksum"] = checksum(payload)

@@ -24,12 +24,17 @@ module AirePayrollEvents
       TenantScope.with_company(calendar_period.company_id) do
         Current.with_isolated_actor(AuditActor.source_system(source: source)) do
           publication = find_publication!(calendar_period)
-          # A delayed finalizer cannot claim a period native timekeeping owns (p3.16, #889).
-          Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: calendar_period.pay_period)
-          validate_contract!(calendar_period, publication)
           checksum = TimeTracking::CanonicalPayload.checksum(@payload)
 
-          result = persist!(calendar_period, publication, checksum)
+          # A delayed finalizer cannot claim a period native timekeeping owns
+          # (p3.16, #889). The check takes the fence row FOR SHARE, so it must
+          # share a transaction with the write it guards: a handoff transition
+          # then waits for this event to commit and every later event sees it.
+          result = AirePayrollEvent.transaction do
+            Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: calendar_period.pay_period)
+            validate_contract!(calendar_period, publication)
+            persist!(calendar_period, publication, checksum)
+          end
           reconcile_source_state(source)
           queue_verification(result.event.id) if result.created
           result
@@ -145,20 +150,25 @@ module AirePayrollEvents
         raise ConflictError, "This AIRE payroll batch was already finalized by another event"
       end
 
-      created = AirePayrollEvent.create!(
-        aire_payroll_calendar_period: calendar_period,
-        aire_payroll_calendar_publication: publication,
-        time_tracking_source: calendar_period.time_tracking_source,
-        event_id: @idempotency_key,
-        event_type: @payload.fetch("event_type"),
-        occurred_at: @occurred_at,
-        payload: @payload,
-        payload_checksum: checksum,
-        payroll_batch_id: @payload.dig("payroll_batch", "id"),
-        payroll_batch_checksum: @payload.dig("payroll_batch", "checksum"),
-        next_verification_attempt_at: @now
-      )
-      record_audit!(calendar_period, created)
+      # A savepoint, so a unique violation rolls back only this insert and the
+      # replay lookup below still runs inside the caller's transaction.
+      created = AirePayrollEvent.transaction(requires_new: true) do
+        event = AirePayrollEvent.create!(
+          aire_payroll_calendar_period: calendar_period,
+          aire_payroll_calendar_publication: publication,
+          time_tracking_source: calendar_period.time_tracking_source,
+          event_id: @idempotency_key,
+          event_type: @payload.fetch("event_type"),
+          occurred_at: @occurred_at,
+          payload: @payload,
+          payload_checksum: checksum,
+          payroll_batch_id: @payload.dig("payroll_batch", "id"),
+          payroll_batch_checksum: @payload.dig("payroll_batch", "checksum"),
+          next_verification_attempt_at: @now
+        )
+        record_audit!(calendar_period, event)
+        event
+      end
       Result.new(event: created, created: true)
     rescue ActiveRecord::RecordNotUnique
       event = AirePayrollEvent.find_by(event_id: @idempotency_key)

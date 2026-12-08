@@ -13,10 +13,12 @@ module Timekeeping
   # State machine (see docs/TIMEKEEPING_PERIOD_OWNERSHIP_FENCE.md):
   #   legacy_only -> activating_native -> native_active
   #   activating_native / native_active -> rolling_back_to_legacy -> legacy_only
-  # Native writes for dated periods open only in native_active, and external
-  # writes for dated periods stay closed in every state but legacy_only, so a
-  # handshake that stops halfway (even with no native punches observed) never
-  # leaves both writers open.
+  # Native writes open only for native dates and only in native_active (a
+  # rollback lets native shifts close). External writes for native and
+  # boundary periods stay closed in every state but legacy_only, and legacy
+  # dates belong to the external writer in every state, so a handshake that
+  # stops halfway (even with no native punches observed) never leaves both
+  # writers open on the same date.
   #
   # Writers take the fence row FOR SHARE inside their own transaction and the
   # transitions take it FOR UPDATE, so a transition waits for in-flight writes
@@ -116,9 +118,10 @@ module Timekeeping
 
     # The block a native write against a whole pay period meets (a cutoff
     # change, or projecting native hours into the period), or nil. The same
-    # rules as native_block, decided by the period's ownership: native_active
-    # allows only native periods, every other state only legacy periods, and a
-    # rollback also lets native periods drain (kind: :close).
+    # rules as native_block, decided by the period's ownership: once a fence
+    # row exists a legacy (or boundary) period belongs to the external writer
+    # in every state, native periods open only in native_active, and a
+    # rollback lets native periods drain (kind: :close) and nothing else.
     def native_period_block(pay_period:, kind: :close)
       fence = fence_for(pay_period.company_id, lock: "FOR SHARE")
       return unless fence
@@ -126,8 +129,8 @@ module Timekeeping
       ownership = ownership_for(company: pay_period.company_id, period: pay_period, fence: fence)
       allowed = case fence.state
       when "native_active" then ownership == :native
-      when "rolling_back_to_legacy" then ownership == :legacy || (ownership == :native && kind == :close)
-      else ownership == :legacy
+      when "rolling_back_to_legacy" then ownership == :native && kind == :close
+      else false
       end
       return if allowed
 
@@ -167,15 +170,23 @@ module Timekeeping
     end
     private_class_method :block_message
 
+    # Dates before native_effective_on stay with the external writer in every
+    # state once a fence row exists, so the native writer is refused them even
+    # while it owns nothing yet. Native dates open only in native_active; a
+    # rollback lets open shifts on them close.
     def native_block_reason(fence, work_date, kind)
-      effective_on = fence.native_effective_on
+      native_date = work_date >= fence.native_effective_on
       case fence.state
       when "legacy_only", "activating_native"
-        "The external time source still owns this date." if work_date >= effective_on
+        native_date ? "The external time source still owns this date." : "This date belongs to the external time source."
       when "rolling_back_to_legacy"
-        "Native timekeeping is being handed back to the external time source." if work_date >= effective_on && kind != :close
+        if !native_date
+          "This date belongs to the external time source."
+        elsif kind != :close
+          "Native timekeeping is being handed back to the external time source."
+        end
       when "native_active"
-        "This date belongs to the external time source." if work_date < effective_on
+        "This date belongs to the external time source." unless native_date
       end
     end
     private_class_method :native_block_reason

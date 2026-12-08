@@ -206,5 +206,86 @@ RSpec.describe "AIRE payroll calendar and finalizer intake under the period owne
     it "accepts both with no fence" do
       expect(receive_for(native_calendar).created).to be(true)
     end
+
+    it "takes the fence inside the transaction that persists the event, so a handoff waits for the write" do
+      baseline = AirePayrollEvent.connection.open_transactions
+      depths = []
+      allow(Timekeeping::PeriodOwnershipFence).to receive(:require_external_writable!).and_wrap_original do |original, **kwargs|
+        depths << AirePayrollEvent.connection.open_transactions
+        original.call(**kwargs)
+      end
+      fence!(state: "legacy_only")
+
+      expect(receive_for(legacy_calendar).created).to be(true)
+      expect(depths).to eq([ baseline + 1 ])
+    end
+
+    it "still replays a repeated delivery of the same event from inside the transaction" do
+      fence!(state: "legacy_only")
+      publication = create(:aire_payroll_calendar_publication, aire_payroll_calendar_period: legacy_calendar, delivery_status: "delivered")
+      payload = build_aire_finalized_event(calendar_period: legacy_calendar, publication: publication, batch_payload: batch_payload)
+      receive = -> { described_class.new(payload: payload, shared_secret: "integration-secret", idempotency_key: payload.fetch("event_id")).call }
+
+      expect(receive.call.created).to be(true)
+      expect(receive.call.created).to be(false)
+      expect(AirePayrollEvent.count).to eq(1)
+    end
+  end
+
+  describe AirePayrollEvents::Verifier do
+    let(:batch_payload) { build_aire_batch_payload }
+    let(:client) { instance_double(TimeTracking::Client, payroll_batch: batch_payload) }
+
+    def event_for(calendar, batch_payload: self.batch_payload)
+      publication = create(:aire_payroll_calendar_publication, aire_payroll_calendar_period: calendar, delivery_status: "delivered")
+      payload = build_aire_finalized_event(calendar_period: calendar, publication: publication, batch_payload: batch_payload)
+      AirePayrollEvent.create!(
+        aire_payroll_calendar_period: calendar, aire_payroll_calendar_publication: publication, time_tracking_source: source,
+        event_id: payload.fetch("event_id"), event_type: payload.fetch("event_type"), occurred_at: Time.iso8601(payload.fetch("occurred_at")),
+        payload: payload, payload_checksum: TimeTracking::CanonicalPayload.checksum(payload),
+        payroll_batch_id: payload.dig("payroll_batch", "id"), payroll_batch_checksum: payload.dig("payroll_batch", "checksum"),
+        next_verification_attempt_at: now
+      )
+    end
+
+    def verify(event, factory: ->(*) { client })
+      described_class.new(event_id: event.id, now: now, client_factory: factory).call
+    end
+
+    let(:legacy_calendar) { create(:aire_payroll_calendar_period, company: company, time_tracking_source: source, pay_period: legacy_period) }
+    let(:native_calendar) { create(:aire_payroll_calendar_period, company: company, time_tracking_source: source, pay_period: native_period) }
+
+    it "stops an event for a native-owned period for good before it asks the source for anything" do
+      event = event_for(native_calendar)
+      fence!
+
+      expect(verify(event)).to include(status: "fenced")
+      expect(client).not_to have_received(:payroll_batch)
+      expect(event.reload).to have_attributes(verification_status: "rejected", next_verification_attempt_at: nil, verification_attempts: 0)
+      expect(event.last_error).to start_with("period_owned_by_native_timekeeping")
+      expect(verify(event)).to include(status: "rejected")
+    end
+
+    it "stops an event whose period was fenced while its batch was being fetched, without marking it verified" do
+      # The handoff starts on October 1, so the period the event finalizes is
+      # native-owned from the moment the fence appears.
+      event = event_for(legacy_calendar)
+      factory = lambda do |*|
+        fence!(on: Date.new(2026, 10, 1))
+        client
+      end
+
+      expect(verify(event, factory: factory)).to include(status: "fenced")
+      expect(event.reload).to have_attributes(verification_status: "rejected", verified_at: nil, verified_batch_summary: {})
+      expect(source.reload.last_synced_at).to be_nil
+    end
+
+    it "still verifies an event for a legacy period" do
+      event = event_for(legacy_calendar)
+      fence!
+
+      expect(verify(event)).to include(status: "verified")
+      expect(event.reload).to be_verified
+    end
   end
 end

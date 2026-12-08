@@ -48,6 +48,9 @@ module Api
 
           @pay_period.company.with_lock do
             revalidate_current_company_write_access!(company: @pay_period.company, capability: :manage_client_configuration)
+            # A fenced publication was stopped for good; re-queueing it must fail
+            # fast with 409 instead of answering 200 for a delivery that never runs.
+            Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: @pay_period)
             publication.update!(next_delivery_attempt_at: Time.current, delivery_enqueued_until: nil)
           end
           AirePayrollCalendarPublication.dispatch_one!(publication.id)

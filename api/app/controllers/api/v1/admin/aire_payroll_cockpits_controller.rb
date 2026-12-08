@@ -330,7 +330,7 @@ module Api
           end
 
           target_period = if destination_kind == "regular"
-            routing_options_payload.find do |option|
+            routing_options_payload(include_fenced: true).find do |option|
               option.fetch(:external_pay_period_id) == route_params[:target_external_pay_period_id]
             end
           end
@@ -339,8 +339,18 @@ module Api
               error: "Choose an available future regular payroll"
             }, status: :unprocessable_entity
           end
+          client = cockpit_client(with_delegation: true)
+          # Routing owed hours into a period native timekeeping owns would hand
+          # that period to the external writer (p3.16, #889). Checked after the
+          # caller is authorized, so fence state is never shown to a caller who
+          # may not command.
+          if target_period
+            Timekeeping::PeriodOwnershipFence.require_external_writable!(
+              pay_period: PayPeriod.where(company_id: @pay_period.company_id).find(target_period.fetch(:pay_period_id))
+            )
+          end
 
-          result = cockpit_client(with_delegation: true).route_payroll_settlement_case(
+          result = client.route_payroll_settlement_case(
             case_id: params[:settlement_case_id],
             command_id: route_params.fetch(:command_id),
             expected_version: route_params.fetch(:expected_version),
@@ -365,7 +375,12 @@ module Api
         end
 
         def finalize
-          result = cockpit_client(with_delegation: true).finalize_payroll_cockpit_period(
+          client = cockpit_client(with_delegation: true)
+          # The external source finalizing a period claims it; refuse for a
+          # period native timekeeping owns or that spans the boundary (p3.16,
+          # #889), after the caller is authorized.
+          Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: @pay_period)
+          result = client.finalize_payroll_cockpit_period(
             external_pay_period_id: external_pay_period_id,
             command_id: command_params.fetch(:command_id),
             expected_version: command_params.fetch(:expected_version),
@@ -668,7 +683,9 @@ module Api
           params.permit(:source_user_id, :source_user_uuid, :employee_id)
         end
 
-        def routing_options_payload
+        # include_fenced: true keeps periods native timekeeping owns, so a
+        # refused route can say why instead of "not available".
+        def routing_options_payload(include_fenced: false)
           @source.aire_payroll_calendar_periods
             .includes(:publications, :payroll_events, :pay_period)
             .joins(:pay_period)
@@ -682,6 +699,8 @@ module Api
               next if calendar_period.payroll_events.any?(&:verified?)
 
               pay_period = calendar_period.pay_period
+              next if !include_fenced && Timekeeping::PeriodOwnershipFence.external_block(pay_period: pay_period)
+
               {
                 external_pay_period_id: calendar_period.external_pay_period_id,
                 pay_period_id: pay_period.id,

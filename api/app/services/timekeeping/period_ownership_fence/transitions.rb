@@ -37,14 +37,14 @@ module Timekeeping
 
       def begin_activation(request_id:, native_effective_on:, expected_generation:, reason:, time_tracking_source_id: nil)
         step("begin_activation", request_id, expected_generation, reason) do |ctx|
-          effective_on = parse_effective_on!(native_effective_on)
-          source = bind_source!(ctx.company, time_tracking_source_id)
-          validate_effective_date!(ctx.company, effective_on, source)
           fence = ctx.fence
           if fence && fence.state != "legacy_only"
             raise Error.new("transition_not_allowed", "A handoff is already #{fence.state.humanize.downcase}. Complete or roll it back first.",
               status: :conflict, details: { state: fence.state, activation_generation: fence.activation_generation })
           end
+          effective_on = parse_effective_on!(native_effective_on)
+          source = bind_source!(ctx.company, time_tracking_source_id)
+          validate_effective_date!(ctx.company, effective_on, source)
 
           attributes = {
             native_effective_on: effective_on, state: "activating_native",
@@ -108,8 +108,8 @@ module Timekeeping
           inventory = native_inventory(ctx.company, fence.native_effective_on)
           if inventory.fetch("unhandled").positive?
             error = Error.new("native_in_flight_unaccounted",
-              "Native Payroll still has open shifts or uncommitted native periods. Close them before the external writer resumes.",
-              status: :conflict, details: { native_in_flight: inventory.slice("open_shifts", "unclosed_native_periods", "unclosed_native_period_ids") })
+              "Native Payroll still has open shifts, uncommitted native periods or native shifts no pay period has picked up. Close or commit them before the external writer resumes.",
+              status: :conflict, details: { native_in_flight: inventory.slice("open_shifts", "unclosed_native_periods", "unclosed_native_period_ids", "uncovered_native_shifts") })
             next refused(ctx, fence, "rollback_refused", error, inventory, nil)
           end
 
@@ -194,7 +194,11 @@ module Timekeeping
             status: :conflict, details: { request_id: request_id, replayed: true })
         end
 
-        release = if event.event_type == "rollback_completed" && fence
+        # A release is only ever signed for the generation the fence is still
+        # at: once a later activation has started, an old request id replays the
+        # recorded event without minting a release for the new generation.
+        release = if event.event_type == "rollback_completed" && fence &&
+            fence.state == "legacy_only" && fence.activation_generation == event.activation_generation
           ExternalProof.release_payload(fence: fence, source: fence.time_tracking_source,
             native_inventory: event.native_inventory, now: event.created_at)
         end

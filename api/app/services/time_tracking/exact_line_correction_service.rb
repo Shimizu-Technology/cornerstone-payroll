@@ -55,6 +55,10 @@ module TimeTracking
         @source.lock!
         @actor.lock!
         validate_actor!
+        # Re-checked here, after the User lock, so the fence row is taken
+        # FOR SHARE in this write's transaction in the User -> Fence order the
+        # handshake transitions use.
+        require_legacy_owned_period!
         @import.lock!
         # The exact line is a stable idempotency key. A crash after commit can
         # replay the same signed preview without creating another supplemental.
