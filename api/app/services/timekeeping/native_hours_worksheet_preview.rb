@@ -208,6 +208,10 @@ module Timekeeping
           "pay_period_start_date" => pay_period.start_date.iso8601,
           "pay_period_end_date" => pay_period.end_date.iso8601,
           "timezone" => PayrollBusinessClock::TIME_ZONE,
+          # Presentation only (p1.08 B5, memo 4.3): how the worksheet labels
+          # paid meals. break_summary always keeps on_duty_meal_seconds and
+          # paid_meal_seconds apart, and it never changes pay or the manifest.
+          "meal_pay_reporting_mode" => Timekeeping::PolicySettings.for(locked_company).meal_pay_reporting_mode,
           "manifest" => {
             "manifest_version" => MANIFEST_VERSION,
             "manifest_digest" => manifest_digest,

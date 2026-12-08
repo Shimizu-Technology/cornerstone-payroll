@@ -483,6 +483,7 @@ module ModuleSwitch
 
     def validate_turn_on_prerequisites!(company, key)
       raise Invalid, DEMO_ONLY_KEY_BLOCKER if demo_only_key?(key) && !company.demo?
+      raise Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER unless kiosk_wording_ready?(company, key)
 
       parent = PARENTS[key]
       if parent && switches_for(company, parent).open.lock("FOR SHARE").first.nil?
@@ -510,6 +511,15 @@ module ModuleSwitch
       parts << "#{scheduled} #{scheduled == 1 ? 'loan is' : 'loans are'} still on second payday" if scheduled.positive?
       parts << "#{carried} #{carried == 1 ? 'has' : 'have'} a carried amount" if carried.positive?
       raise Invalid, "#{parts.join(', and ')}. Switch them to every payday (collect or waive carried amounts first)."
+    end
+
+    # The kiosk and the phone clock share the phone clock switch. A real
+    # company needs the client's recorded approval of the defaults and worker
+    # wording first (p1.08 B5, defaults-policy-research-memo 5.2); demo
+    # companies don't. It stays in force once the Phase 1 demo-only gate lifts.
+    def kiosk_wording_ready?(company, key)
+      key != Timekeeping::PhoneClock::SWITCH_KEY || company.demo? ||
+        Timekeeping::PolicySettings.kiosk_wording_approved_for_switch_on?(company)
     end
 
     # A Clerk impersonation token ("act") carries the impersonator's session,

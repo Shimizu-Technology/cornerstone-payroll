@@ -89,6 +89,12 @@ Rails.application.routes.draw do
       post "cable_ticket", to: "cable_tickets#create" if payroll_routes
       post "activity/heartbeat", to: "activity_heartbeats#create" if payroll_routes
       resource :notification_settings, only: [ :show, :update ] if payroll_routes
+      resources :release_notes, only: [ :index ], format: false do
+        collection do
+          get :unread_count
+          post :mark_read
+        end
+      end if payroll_routes
       get "companies", to: "companies#index" if payroll_routes
 
       resources :form_500s, only: [] do
@@ -174,6 +180,7 @@ Rails.application.routes.draw do
       namespace :supervisor, format: false do
         get :context, to: "context#show"
         get :roles_access, to: "roles_access#show"
+        get :location_rules, to: "location_rules#show"
         get "timekeeping_reviews", to: "timekeeping_reviews#index"
         get "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
@@ -806,6 +813,9 @@ Rails.application.routes.draw do
         post "timekeeping_assignments/work_categories/:id/archive", to: "timekeeping_assignments#archive_work_category"
         post "timekeeping_assignments/schedules", to: "timekeeping_assignments#create_schedule"
         post "timekeeping_assignments/schedules/:id/archive", to: "timekeeping_assignments#archive_schedule"
+        get "timekeeping_policy_settings", to: "timekeeping_policy_settings#show"
+        put "timekeeping_policy_settings", to: "timekeeping_policy_settings#update"
+        post "timekeeping_policy_settings/wording_approval", to: "timekeeping_policy_settings#wording_approval"
         get "timekeeping_kiosks", to: "timekeeping_kiosks#index"
         post "timekeeping_kiosks", to: "timekeeping_kiosks#create"
         post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"
@@ -825,6 +835,11 @@ Rails.application.routes.draw do
         post "timekeeping_kiosk_pins/workers/:employee_id/reset", to: "timekeeping_kiosk_pins#reset"
 
         get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
+        get "timekeeping_location_rules", to: "timekeeping_location_rules#show"
+        put "timekeeping_location_rules/policy", to: "timekeeping_location_rules#update_policy"
+        get "timekeeping_location_rules/place_search", to: "timekeeping_location_rules#place_search", format: false
+        put "timekeeping_location_rules/sites/:id/pin", to: "timekeeping_location_rules#update_site"
+        delete "timekeeping_location_rules/sites/:id/pin", to: "timekeeping_location_rules#clear_site"
         get  "timekeeping_reviews", to: "timekeeping_reviews#index"
         get  "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"

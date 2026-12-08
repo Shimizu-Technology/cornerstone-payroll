@@ -19,6 +19,7 @@ import {
   type OvertimeAuthorizationStatus,
   type MealReliefBasis,
   type ShiftDecisionStatus,
+  type TimekeepingLocationCheck,
   type TimekeepingReviewWorkspace,
   type TimekeepingShiftExceptionItem,
   type TimekeepingShiftReviewItem,
@@ -146,6 +147,18 @@ interface StaleCorrectionDraft {
   reason: string;
 }
 
+function locationCheckText(check: TimekeepingLocationCheck): string {
+  const site = check.site_name ?? 'the site';
+  const accuracy = check.accuracy_meters !== null ? `, phone accurate to ${check.accuracy_meters} m` : '';
+  switch (check.result) {
+    case 'inside': return `Location: at ${site} (${check.distance_meters ?? 0} m from the pin${accuracy})`;
+    case 'outside': return `Location: about ${check.distance_meters ?? '?'} m from ${site}, radius ${check.radius_meters ?? '?'} m${accuracy}`;
+    case 'refused': return 'Location: the worker did not share it';
+    case 'unavailable': return `Location: unavailable${check.reason ? ` (${check.reason.replaceAll('_', ' ')})` : ''}`;
+    default: return 'Location: not checked (site has no pin)';
+  }
+}
+
 function OriginalShiftEvidence({ shift }: { shift: TimekeepingShiftReviewItem }) {
   return (
     <details className="rounded-md border p-3">
@@ -160,11 +173,30 @@ function OriginalShiftEvidence({ shift }: { shift: TimekeepingShiftReviewItem })
                   <span className="capitalize">{punch.punch_type.replaceAll('_', ' ')} ({punch.capture_channel.replaceAll('_', ' ')})</span>
                   <time dateTime={punch.occurred_at} className="ml-2 text-muted-foreground">{punch.occurred_at}</time>
                   {punch.notes && <p>{punch.notes}</p>}
+                  {punch.location_check && (
+                    <p className={punch.location_check.decision === 'allowed_flagged' ? 'text-warning-800' : 'text-muted-foreground'}>
+                      {locationCheckText(punch.location_check)}
+                      {punch.location_check.decision === 'allowed_flagged' && ' · flagged for review'}
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>
           )}
         </section>
+        {(shift.location_block_attempts?.length ?? 0) > 0 && (
+          <section aria-label="Refused clock-ins">
+            <h3 className="font-medium">Clock-ins the location rules refused</h3>
+            <ul className="divide-y">
+              {shift.location_block_attempts!.map((attempt, index) => (
+                <li key={`${attempt.attempted_at}:${attempt.code}:${index}`} className="py-1.5">
+                  <time dateTime={attempt.attempted_at}>{attempt.attempted_at}</time>
+                  {attempt.location_check && <p className="text-muted-foreground">{locationCheckText(attempt.location_check)}</p>}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         <section aria-label="Original breaks">
           <h3 className="font-medium">Breaks</h3>
           {shift.breaks.length === 0 ? <p className="text-muted-foreground">No breaks recorded.</p> : (
@@ -893,6 +925,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                               )}
                               {shift.effective.corrected && <Badge variant="default">Corrected r{shift.source_revision.correction_revision}</Badge>}
                               {shift.has_exceptions && <Badge variant="warning">Exception</Badge>}
+                              {shift.location_flagged && <Badge variant="warning">Location</Badge>}
                               {shift.compensable_time.overtime_flagged && <Badge variant="warning">OT</Badge>}
                             </div>
                           </button>

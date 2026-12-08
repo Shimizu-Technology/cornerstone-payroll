@@ -8,25 +8,27 @@ module Timekeeping
   # assignment, and a schedule edited after the clock-in falls back to the 14
   # hours, so a mid-shift change can't move the deadline. A date change alone
   # never makes a shift stale. Server times only.
+  #
+  # The 14, 3 and 12 hours are the company's timekeeping policy (p1.08 B5):
+  # stale_shift_hours, stale_shift_post_schedule_hours and
+  # unscheduled_long_shift_hours. The caller passes PolicySettings.for(company)
+  # and the check carries the values it used, so the review records them.
   module StaleShiftCheck
-    STALE_ELAPSED_HOURS = 14
-    SCHEDULE_GRACE_HOURS = 3
     # A clock-in belongs to an occurrence from its start minus the early
-    # clock-in window minus this, up to the occurrence's midpoint.
+    # clock-in window minus this, up to the occurrence's midpoint. Not policy.
     MATCH_LEAD_MINUTES = 60
-    # A clock-out of a shift with no matching occurrence, open this long,
-    # goes to the manager without a question (spec 8.12, revision 5).
-    LONG_UNSCHEDULED_REVIEW_HOURS = 12
 
     module_function
 
     # => { state: "stale" | "ok", reason: "elapsed" | "schedule" | nil,
-    #      open_seconds:, occurrence: { start_at:, end_at: } | nil }
-    def call(shift:, at:)
+    #      open_seconds:, occurrence: { start_at:, end_at: } | nil,
+    #      thresholds: { "stale_shift_hours" =>, "stale_shift_post_schedule_hours" =>,
+    #                    "unscheduled_long_shift_hours" => } }
+    def call(shift:, at:, policy:)
       open = at.to_r - shift.clocked_in_at.to_r
       occurrence = matching_occurrence(shift)
-      deadlines = { "elapsed" => shift.clocked_in_at + STALE_ELAPSED_HOURS.hours }
-      deadlines["schedule"] = occurrence[:end_at] + SCHEDULE_GRACE_HOURS.hours if occurrence
+      deadlines = { "elapsed" => shift.clocked_in_at + policy.stale_shift_hours.hours }
+      deadlines["schedule"] = occurrence[:end_at] + policy.stale_shift_post_schedule_hours.hours if occurrence
       passed = deadlines.select { |_reason, deadline| at.to_r >= deadline.to_r }
       reason = passed.min_by { |_reason, deadline| deadline }&.first
 
@@ -34,7 +36,12 @@ module Timekeeping
         state: reason ? "stale" : "ok",
         reason: reason,
         open_seconds: open.floor,
-        occurrence: occurrence
+        occurrence: occurrence,
+        thresholds: {
+          "stale_shift_hours" => policy.stale_shift_hours,
+          "stale_shift_post_schedule_hours" => policy.stale_shift_post_schedule_hours,
+          "unscheduled_long_shift_hours" => policy.unscheduled_long_shift_hours
+        }
       }
     end
 
@@ -42,14 +49,26 @@ module Timekeeping
       check[:state] == "stale"
     end
 
-    # No matching occurrence and open 12 hours or more at the recorded time.
+    # No matching occurrence and open unscheduled_long_shift_hours (12 by
+    # default) or more at the recorded time.
     def long_unscheduled?(check)
-      check[:occurrence].nil? && check[:open_seconds] >= LONG_UNSCHEDULED_REVIEW_HOURS.hours.to_i
+      check[:occurrence].nil? && check[:open_seconds] >= check[:thresholds].fetch("unscheduled_long_shift_hours").hours.to_i
+    end
+
+    # The threshold that made the check fire, in seconds: the elapsed or
+    # schedule rule for a stale shift, the unscheduled rule otherwise.
+    def threshold_seconds(check, check_reason)
+      thresholds = check[:thresholds]
+      case check_reason
+      when "elapsed" then thresholds.fetch("stale_shift_hours").hours.to_i
+      when "schedule" then thresholds.fetch("stale_shift_post_schedule_hours").hours.to_i
+      when "long_unscheduled" then thresholds.fetch("unscheduled_long_shift_hours").hours.to_i
+      end
     end
 
     # The session payload's active_shift.open_check (spec 8.3).
-    def open_check(shift, at:)
-      check = call(shift: shift, at: at)
+    def open_check(shift, at:, policy:)
+      check = call(shift: shift, at: at, policy: policy)
       return { "state" => "ok" } unless stale?(check)
 
       {

@@ -1,9 +1,9 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261208100000_create_loan_deduction_schedules")
-require Rails.root.join("db/migrate/20261208100100_add_loan_deduction_schedules_module_switch_key")
-require Rails.root.join("db/migrate/20261208100200_validate_loan_deduction_schedules_module_switch_key")
+require Rails.root.join("db/migrate/20261208200000_create_loan_deduction_schedules")
+require Rails.root.join("db/migrate/20261208200100_add_loan_deduction_schedules_module_switch_key")
+require Rails.root.join("db/migrate/20261208200200_validate_loan_deduction_schedules_module_switch_key")
 
 # Each example runs inside one transaction that is rolled back: PostgreSQL DDL
 # is transactional, so the schema is untouched afterwards.

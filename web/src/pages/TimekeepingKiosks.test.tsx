@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router';
 import {
   timekeepingKiosksApi,
   type AdminKioskCredential,
@@ -47,6 +48,14 @@ const baseWorkspace: TimekeepingKiosksWorkspace = {
     },
   ],
 };
+
+function renderPage(path = '/timekeeping-kiosks') {
+  return render(<MemoryRouter initialEntries={[path]}><TimekeepingKiosks /></MemoryRouter>);
+}
+
+function openTab(name: RegExp) {
+  fireEvent.click(screen.getByRole('tab', { name }));
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -99,7 +108,7 @@ describe('TimekeepingKiosks', () => {
       },
     });
 
-    render(<TimekeepingKiosks />);
+    renderPage();
 
     await waitFor(() => {
       expect(screen.getByText('Site Kiosks')).toBeTruthy();
@@ -121,6 +130,7 @@ describe('TimekeepingKiosks', () => {
     });
 
     // Set worker PIN
+    openTab(/Workers/);
     fireEvent.click(screen.getByRole('button', { name: 'Set PIN' }));
     fireEvent.change(screen.getByLabelText('Worker code'), { target: { value: 'W101' } });
     fireEvent.change(screen.getByLabelText('PIN (4–8 digits)'), { target: { value: '2468' } });
@@ -156,14 +166,14 @@ describe('TimekeepingKiosks', () => {
       device: { ...stale, status: 'revoked', re_pair_required: false },
     });
 
-    render(<TimekeepingKiosks />);
+    renderPage();
 
     await waitFor(() => {
       expect(screen.getByText('Old Lobby Tablet')).toBeTruthy();
     });
-    expect(screen.getAllByText(/Status: Re-pair required/)).toHaveLength(2);
-    expect(screen.getByText(/Status: Paired/)).toBeTruthy();
-    expect(screen.queryByText(/Status: Pending pairing/)).toBeNull();
+    expect(screen.getAllByText('Re-pair required')).toHaveLength(2);
+    expect(screen.getByText('Paired')).toBeTruthy();
+    expect(screen.queryByText('Pending pairing')).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Remove old pairing' })).toHaveLength(2);
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Remove old pairing' })[0]);
@@ -197,25 +207,27 @@ describe('TimekeepingKiosks', () => {
       device: { ...baseWorkspace.devices[0], status: 'revoked' },
     });
 
-    render(<TimekeepingKiosks />);
+    renderPage();
 
     await waitFor(() => {
       expect(screen.getByText(/Phone clock is paused/)).toBeTruthy();
     });
     expect(screen.queryByRole('button', { name: 'Create pairing code' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Update PIN' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Disable' })).toBeTruthy();
-
     fireEvent.click(screen.getByRole('button', { name: 'Revoke kiosk' }));
     await waitFor(() => {
       expect(revokeSpy).toHaveBeenCalledWith('10', 'Revoked by site operator');
     });
+
+    openTab(/Workers/);
+    expect(screen.queryByRole('button', { name: 'Update PIN' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Disable' })).toBeTruthy();
   });
+
   it('shows loading, then the load error', async () => {
     const pending = deferred<TimekeepingKiosksWorkspace>();
     vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockReturnValue(pending.promise);
 
-    render(<TimekeepingKiosks />);
+    renderPage();
     expect(screen.getByRole('status').textContent).toContain('Loading site kiosks');
 
     pending.reject(new Error('Phone clock is switched off for this company.'));
@@ -232,13 +244,14 @@ describe('TimekeepingKiosks', () => {
       workers: [],
     });
 
-    render(<TimekeepingKiosks />);
+    renderPage();
 
     await waitFor(() => {
       expect(screen.getByText(/Create an active site/)).toBeTruthy();
     });
     expect(screen.queryByRole('button', { name: 'Create pairing code' })).toBeNull();
     expect(screen.getByText('No kiosks paired yet.')).toBeTruthy();
+    openTab(/Workers/);
     expect(screen.getByText('No workers found in this company.')).toBeTruthy();
   });
 
@@ -259,7 +272,7 @@ describe('TimekeepingKiosks', () => {
     };
     vi.spyOn(timekeepingKiosksApi, 'createDevice').mockResolvedValue(newPairing);
 
-    render(<TimekeepingKiosks />);
+    renderPage();
     await waitFor(() => {
       expect(screen.getByText('Lobby Tablet')).toBeTruthy();
     });
@@ -281,12 +294,12 @@ describe('TimekeepingKiosks', () => {
     // The post-revoke load lands first; the older post-create load must not replace it.
     third.resolve({ ...baseWorkspace, devices: [revoked, newPairing.device] });
     await waitFor(() => {
-      expect(screen.getByText(/Status: Revoked/)).toBeTruthy();
+      expect(screen.getByTestId('device-status-10').textContent).toBe('Revoked');
     });
     second.resolve(baseWorkspace);
     await Promise.resolve();
     await waitFor(() => {
-      expect(screen.getByText(/Status: Revoked/)).toBeTruthy();
+      expect(screen.getByTestId('device-status-10').textContent).toBe('Revoked');
     });
   });
 
@@ -301,7 +314,7 @@ describe('TimekeepingKiosks', () => {
     const save = deferred<{ credential: AdminKioskCredential }>();
     vi.spyOn(timekeepingKiosksApi, 'configureWorkerCredential').mockReturnValue(save.promise);
 
-    render(<TimekeepingKiosks />);
+    renderPage('/timekeeping-kiosks?tab=workers');
     await waitFor(() => {
       expect(screen.getByText('Ben Santos')).toBeTruthy();
     });
@@ -329,10 +342,11 @@ describe('TimekeepingKiosks', () => {
     vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(baseWorkspace);
     vi.spyOn(timekeepingKiosksApi, 'configureWorkerCredential').mockResolvedValue({ credential: savedCredential });
     const helpSpy = vi.spyOn(staffKioskPinHelpApi, 'getHelp');
-    render(<TimekeepingKiosks />);
+    renderPage();
     await screen.findByRole('heading', { name: 'Time clock PINs' });
     await waitFor(() => expect(helpSpy).toHaveBeenCalledTimes(1));
 
+    openTab(/Workers/);
     fireEvent.click(screen.getByRole('button', { name: 'Set PIN' }));
     fireEvent.change(screen.getByLabelText('Worker code'), { target: { value: 'W101' } });
     fireEvent.change(screen.getByLabelText('PIN (4–8 digits)'), { target: { value: '2468' } });
@@ -347,7 +361,7 @@ describe('TimekeepingKiosks', () => {
       scope: 'company', review_groups_assigned: true, module_open: true, can_reset: true, identification_mode: 'worker_code_and_pin', kiosk_pauses: { company_paused: false, paused_device_count: 0, requires_manager: false }, locked_count: 1,
       workers: [{ employee_id: '21', full_name: 'Ana Cruz', worker_code: 'W101', locked_until: '2026-12-07T23:15:00Z' }],
     });
-    render(<TimekeepingKiosks />);
+    renderPage();
     expect(await screen.findByRole('heading', { name: 'Time clock PINs' })).toBeTruthy();
     expect((await screen.findByRole('alert')).textContent).toContain('1 worker is locked out of the time clock');
     expect(screen.getByRole('button', { name: "Unlock Ana Cruz's number" })).toBeTruthy();

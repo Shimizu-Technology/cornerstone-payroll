@@ -12,6 +12,8 @@ class Organization < ApplicationRecord
   has_many :organization_entitlements, dependent: :restrict_with_error
   has_many :organization_module_switches, dependent: :restrict_with_error
   has_many :organization_config_defaults, dependent: :restrict_with_error
+  has_many :release_notes, dependent: :restrict_with_error
+  has_many :release_note_reads, dependent: :restrict_with_error
   has_many :company_entitlements, dependent: :restrict_with_error
   has_many :printer_profiles, dependent: :destroy
   has_many :user_printer_profile_selections, dependent: :destroy
