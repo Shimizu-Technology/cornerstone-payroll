@@ -21,6 +21,20 @@ module TaxPracticeRecord
     end
   end
 
+  # The byte length of value as PostgreSQL prints a jsonb (", " and ": "
+  # between entries, multibyte characters as UTF-8), so a model can refuse a
+  # value before an octet_length(column::text) check would.
+  def self.jsonb_text_bytesize(value)
+    separators = ->(count) { [ count - 1, 0 ].max * 2 }
+    case value
+    when Hash
+      2 + separators.call(value.size) +
+        value.sum { |key, item| JSON.generate(key.to_s).bytesize + 2 + jsonb_text_bytesize(item) }
+    when Array then 2 + separators.call(value.size) + value.sum { |item| jsonb_text_bytesize(item) }
+    else JSON.generate(value).bytesize
+    end
+  end
+
   private
 
   # For a child row: the parent must be in the same organization. The

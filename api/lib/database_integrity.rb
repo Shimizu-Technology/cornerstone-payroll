@@ -21,6 +21,7 @@ require_relative "../db/migrate/support/tax_return_document_guards"
 require_relative "../db/migrate/support/tax_return_consent_guards"
 require_relative "../db/migrate/support/invoice_tax_practice_origin_guards"
 require_relative "../db/migrate/support/practice_operations_guards"
+require_relative "../db/migrate/support/tax_transmittal_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -44,7 +45,8 @@ module DatabaseIntegrity
     **TaxReturnDocumentGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxReturnDocumentGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     **TaxReturnConsentGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxReturnConsentGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     **InvoiceTaxPracticeOriginGuards::FUNCTION_NAMES.to_h { |name| [ name, InvoiceTaxPracticeOriginGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
-    **PracticeOperationsGuards::FUNCTION_NAMES.to_h { |name| [ name, PracticeOperationsGuards::TRIGGER_FUNCTION_ATTRIBUTES ] }
+    **PracticeOperationsGuards::FUNCTION_NAMES.to_h { |name| [ name, PracticeOperationsGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    **TaxTransmittalGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxTransmittalGuards::TRIGGER_FUNCTION_ATTRIBUTES ] }
   }.freeze
 
   def self.install!(connection = ActiveRecord::Base.connection)
@@ -130,7 +132,8 @@ module DatabaseIntegrity
       TaxReturnDocumentGuards.schema_sql(schema) +
       TaxReturnConsentGuards.schema_sql(schema) +
       InvoiceTaxPracticeOriginGuards.schema_sql(schema) +
-      PracticeOperationsGuards.schema_sql(schema)
+      PracticeOperationsGuards.schema_sql(schema) +
+      TaxTransmittalGuards.schema_sql(schema)
   end
 
   def self.normalize_trigger(definition, namespace)
