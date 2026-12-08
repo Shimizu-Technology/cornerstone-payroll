@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react';
+import { useCallback, useState, type ReactElement, type ReactNode } from 'react';
 import { KIOSK_DEVICE_TOKEN_STORAGE_KEY } from './kiosk-api';
 import { BreakTypeScreen } from './kiosk/BreakTypeScreen';
 import { CheckScreen } from './kiosk/CheckScreen';
@@ -24,6 +24,8 @@ import { UnconfirmedScreen } from './kiosk/UnconfirmedScreen';
 import { breakTypesFor, leavingOffered, sessionServerNow, useKioskController, type KioskController } from './kiosk/useKioskController';
 import { successContent } from './kiosk/view';
 import { WorkerScreen } from './kiosk/WorkerScreen';
+import { KioskCutoffNotice } from './kiosk/CutoffNotice';
+import { cutoffNoticeKey, rememberCutoffNotice, type CutoffNoticeMemory, type CutoffNoticeOutcome } from './kiosk/cutoffNoticeMemory';
 import './kiosk/tokens.css';
 
 // The device token is the only value this tablet keeps in browser storage.
@@ -127,6 +129,17 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
   // Never fall back to the tablet's wall clock (7.1): if no server time is
   // known yet, StopScreen omits the untrusted clock time.
   const serverNow = controller.serverNow();
+  // What the worker did with the cutoff notice (#879) outlives any one screen: the break and meal
+  // questions replace the worker screen, and coming back must not ask again. Keys carry the session
+  // token, so the next worker starts clean.
+  const [cutoffMemory, setCutoffMemory] = useState<CutoffNoticeMemory>({});
+  const sessionToken = state.kind === 'worker' ? state.session.token : null;
+  const rememberCutoff = useCallback(
+    (key: string, outcome: CutoffNoticeOutcome) => {
+      if (sessionToken) setCutoffMemory((current) => rememberCutoffNotice(current, sessionToken, key, outcome));
+    },
+    [sessionToken],
+  );
 
   switch (state.kind) {
     case 'booting':
@@ -223,7 +236,7 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
       );
 
     case 'worker':
-      return <WorkerViews state={state} controller={controller} now={now} />;
+      return <WorkerViews state={state} controller={controller} now={now} cutoffMemory={cutoffMemory} onCutoffOutcome={rememberCutoff} />;
 
     case 'countdown':
       return (
@@ -316,12 +329,35 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
 }
 
 /** Every worker view, with This isn't me in the header and Still here over it (4.1, 4.13). */
-function WorkerViews({ state, controller, now }: { state: WorkerState; controller: KioskController; now: number }): ReactElement {
+function WorkerViews({
+  state,
+  controller,
+  now,
+  cutoffMemory,
+  onCutoffOutcome,
+}: {
+  state: WorkerState;
+  controller: KioskController;
+  now: number;
+  cutoffMemory: CutoffNoticeMemory;
+  onCutoffOutcome: (key: string, outcome: CutoffNoticeOutcome) => void;
+}): ReactElement {
   const { model } = controller;
   const { config } = model;
   const device = config.device;
   const serverNow = sessionServerNow(state.session, config.serverClock, now);
   const focusSeq = model.screenSeq;
+  const cutoff = state.session.data.cutoff_notice;
+  const cutoffNotice = cutoff && controller.deviceToken ? (
+    <KioskCutoffNotice
+      key={`${cutoff.notice_id}:${cutoff.stage}`}
+      notice={cutoff}
+      deviceToken={controller.deviceToken}
+      sessionToken={state.session.token}
+      outcome={cutoffMemory[cutoffNoticeKey(state.session.token, cutoff)]}
+      onOutcome={onCutoffOutcome}
+    />
+  ) : null;
   let view: ReactElement;
   switch (state.view) {
     case 'shiftCheck':
@@ -388,6 +424,9 @@ function WorkerViews({ state, controller, now }: { state: WorkerState; controlle
           onLeaving={controller.reportLeaving}
           onPage={controller.page}
           onExit={controller.exit}
+          cutoffNotice={cutoffNotice}
+          onPayStub={state.session.data.worker.pay_stub_requests ? controller.requestPayStub : undefined}
+          payStubBusy={controller.payStubBusy}
         />
       );
   }

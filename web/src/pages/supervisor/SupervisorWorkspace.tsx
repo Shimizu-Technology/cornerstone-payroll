@@ -2,15 +2,21 @@ import { useEffect, useState, type ReactElement } from 'react';
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router';
 import { KioskLockedBanner, KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
 import { RolesAccessGuidePanel } from '@/components/timekeeping/RolesAccessGuidePanel';
+import { StatementRequestsBanner, WorkerStatementsPanel } from '@/components/timekeeping/WorkerStatementsPanel';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
 import TimekeepingActivityHistory from '@/pages/TimekeepingActivityHistory';
+import TimekeepingLeave from '@/pages/TimekeepingLeave';
 import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
+import TimekeepingToday from '@/pages/TimekeepingToday';
 import TimekeepingWorkforceExports from '@/pages/TimekeepingWorkforceExports';
 import api from '@/services/api';
 import { supervisorActivityHistoryApi } from '@/services/timekeeping-activity-history';
 import { supervisorKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
+import { supervisorTimekeepingLeaveApi } from '@/services/timekeeping-leave';
+import { supervisorStatementsApi } from '@/services/timekeeping-statements';
+import { supervisorTimekeepingTodayApi } from '@/services/timekeeping-today';
 import {
   supervisorTimekeepingReviewsApi,
   timekeepingRolesAccessApi,
@@ -67,10 +73,25 @@ function SupervisorKioskPins(): ReactElement {
   );
 }
 
+const PAY_STUBS_PATH = '/supervisor/pay-stubs';
+
+function SupervisorPayStubs(): ReactElement {
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold">Pay stubs</h1>
+        <p className="text-sm text-muted-foreground">Send a team member a link to their own pay stub, at the email on their record.</p>
+      </div>
+      <WorkerStatementsPanel statementsApi={supervisorStatementsApi} audience="supervisor" />
+    </div>
+  );
+}
+
 /**
  * The company-scoped time supervisor workspace (#874): team time review,
  * team hours exports and activity history (#883), time clock PIN help for
- * their review groups (#877), and the Roles & access
+ * their review groups (#877), team leave requests (#878), pay stub links to the
+ * worker's own email (#880), and the Roles & access
  * guide, nothing else. The API decides every company,
  * review group and self-review question; this shell only chooses a company.
  */
@@ -150,10 +171,13 @@ export default function SupervisorWorkspace(): ReactElement {
         {hasCompanies && (
           <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 pb-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
             <nav aria-label="Supervisor" data-scroll-row className="-mx-1 flex min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap px-1">
+              <NavLink to="/supervisor/today" className={navLinkClass}>Today</NavLink>
               <NavLink to="/supervisor" end className={navLinkClass}>Review shifts</NavLink>
               <NavLink to="/supervisor/hours" className={navLinkClass}>Team hours</NavLink>
               <NavLink to="/supervisor/activity" className={navLinkClass}>Activity</NavLink>
               <NavLink to={KIOSK_PINS_PATH} className={navLinkClass}>Time clock PINs</NavLink>
+              <NavLink to="/supervisor/leave" className={navLinkClass}>Leave requests</NavLink>
+              <NavLink to={PAY_STUBS_PATH} className={navLinkClass}>Pay stubs</NavLink>
               <NavLink to="/supervisor/roles-access" className={navLinkClass}>Roles &amp; access</NavLink>
             </nav>
             {context.companies.length > 1 && (
@@ -181,8 +205,15 @@ export default function SupervisorWorkspace(): ReactElement {
         {context && companyId !== null && pathname !== KIOSK_PINS_PATH && (
           <KioskLockedBanner key={companyId} helpApi={supervisorKioskPinHelpApi} to={KIOSK_PINS_PATH} />
         )}
+        {context && companyId !== null && pathname !== PAY_STUBS_PATH && (
+          <StatementRequestsBanner key={`stubs-${companyId}`} statementsApi={supervisorStatementsApi} to={PAY_STUBS_PATH} />
+        )}
         {context && companyId !== null && (
           <Routes>
+            <Route
+              path="/supervisor/today"
+              element={<TimekeepingToday key={companyId} audience="supervisor" todayApi={supervisorTimekeepingTodayApi} />}
+            />
             <Route
               path="/supervisor"
               element={<TimekeepingShiftReview key={companyId} audience="supervisor" reviewsApi={supervisorTimekeepingReviewsApi} />}
@@ -196,6 +227,11 @@ export default function SupervisorWorkspace(): ReactElement {
               element={<TimekeepingActivityHistory key={companyId} audience="supervisor" historyApi={supervisorActivityHistoryApi} />}
             />
             <Route path={KIOSK_PINS_PATH} element={<SupervisorKioskPins key={companyId} />} />
+            <Route
+              path="/supervisor/leave"
+              element={<TimekeepingLeave key={companyId} audience="supervisor" leaveApi={supervisorTimekeepingLeaveApi} />}
+            />
+            <Route path={PAY_STUBS_PATH} element={<SupervisorPayStubs key={companyId} />} />
             <Route path="/supervisor/roles-access" element={<SupervisorRolesAccess key={companyId} />} />
             <Route path="*" element={<Navigate to="/supervisor" replace />} />
           </Routes>

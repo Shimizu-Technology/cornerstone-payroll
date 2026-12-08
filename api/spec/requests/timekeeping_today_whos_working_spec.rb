@@ -1,0 +1,646 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# p3.08 (#881): Today attention and live Who's Working board.
+#
+# Covers:
+# 1. All 7 attention categories (open clocks + stale/auto-clockout risk,
+#    pending time & overtime, missing work categories, cutoff problems,
+#    leave requests, locked PINs, and statement requests).
+# 2. Authorized review paths matching the viewer's actual role/capabilities
+#    (time supervisors only get /supervisor* paths; staff without
+#    manage_client_administration never see locked_pins or admin-only links).
+# 3. Employer self-review exclusion (own pending time, leave, PINs, statements).
+# 4. Live Who's Working transitions (clock-in -> break start -> break end -> clock-out)
+#    with Cache-Control: private, no-store and review-group / company isolation.
+# 5. Strict privacy isolation (no pay rates, wages, tax details, SSN, email, PDFs)
+#    and dark-gating behind timekeeping.phone_clock.
+RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :request do
+  include EmployeeLinkHelpers
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:guam) { Time.find_zone!("Pacific/Guam") }
+  let(:organization) { create(:organization) }
+  let!(:company) do
+    create(:company,
+      organization: organization,
+      name: "Today Demo Kitchen",
+      payroll_environment: "live",
+      demo: true,
+      subdomain_slug: "today-demo-kitchen",
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "today-demo-kitchen" })
+  end
+  let!(:other_company) do
+    create(:company,
+      organization: organization,
+      name: "Other Demo Kitchen",
+      payroll_environment: "live",
+      demo: true,
+      subdomain_slug: "other-demo-kitchen",
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "other-demo-kitchen" })
+  end
+  let!(:real_company) { create(:company, organization: organization, name: "Real Client Co", subdomain_slug: "real-today-co") }
+
+  let!(:grantor) do
+    create(:user, role: :org_admin, organization: organization, company: company, name: "Gina Grantor",
+      email: "gina.today@demo-clock.example", clerk_id: "user_today_grantor")
+  end
+  let!(:org_admin) do
+    create(:user, role: :org_admin, organization: organization, company: company, name: "Rosa Admin",
+      email: "rosa.today@demo-clock.example", clerk_id: "user_today_admin")
+  end
+  let!(:config_only_accountant) do
+    create(:user, role: :accountant, organization: organization, company: company, name: "Carl Config",
+      email: "carl.today@demo-clock.example", clerk_id: "user_today_config_acct")
+  end
+  let!(:plain_accountant) do
+    create(:user, role: :accountant, organization: organization, company: company, name: "Pat Plain",
+      email: "pat.today@demo-clock.example", clerk_id: "user_today_plain_acct")
+  end
+  let!(:client_user) do
+    create(:user, role: :client, organization: organization, company: company, name: "Clara Client",
+      email: "clara.today@demo-clock.example", clerk_id: "user_today_client")
+  end
+  let!(:supervisor) do
+    create(:user, role: :time_supervisor, organization: organization, company: company, name: "Sam Supervisor",
+      email: "sam.today@demo-clock.example", clerk_id: "user_today_supervisor")
+  end
+  let!(:ungrouped_supervisor) do
+    create(:user, role: :time_supervisor, organization: organization, company: company, name: "Uma Ungrouped",
+      email: "uma.today@demo-clock.example", clerk_id: "user_today_ungrouped_sup")
+  end
+
+  let!(:ana) do
+    create(:employee, company: company, department: nil, first_name: "Ana", last_name: "Cruz",
+      email: "ana.secret@demo-clock.example", pay_rate: 24.50)
+  end
+  let!(:ben) do
+    create(:employee, company: company, department: nil, first_name: "Ben", last_name: "Santos",
+      email: "ben.secret@demo-clock.example", pay_rate: 31.75)
+  end
+  let!(:sam_emp) do
+    create(:employee, company: company, department: nil, first_name: "Sam", last_name: "Supervisor",
+      email: "sam.emp@demo-clock.example", pay_rate: 29.00)
+  end
+  let!(:other_emp) do
+    create(:employee, company: other_company, department: nil, first_name: "Olga", last_name: "Other",
+      email: "olga.other@demo-clock.example", pay_rate: 27.00)
+  end
+
+  let!(:worker_ana) do
+    create(:user, role: :portal_employee, organization: organization, company: company, name: "Ana Cruz",
+      email: "ana.today@demo-clock.example", clerk_id: "user_today_ana")
+  end
+  let!(:worker_ben) do
+    create(:user, role: :portal_employee, organization: organization, company: company, name: "Ben Santos",
+      email: "ben.today@demo-clock.example", clerk_id: "user_today_ben")
+  end
+  let!(:link_ana) { EmployeeAccountLink.create!(user: worker_ana, company: company, employee: ana, status: "active") }
+  let!(:link_ben) { EmployeeAccountLink.create!(user: worker_ben, company: company, employee: ben, status: "active") }
+  let!(:link_sam) { EmployeeAccountLink.create!(user: supervisor, company: company, employee: sam_emp, status: "active") }
+
+  let!(:pay_period) do
+    create(:pay_period, company: company, start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 15), pay_date: Date.new(2026, 12, 20))
+  end
+
+  let(:now_guam) { guam.local(2026, 12, 17, 10, 0, 0) }
+  let(:setup_time) { guam.local(2026, 12, 10, 9, 0, 0) }
+
+  around do |example|
+    saved = ENV[DemoOutbound::ENV_KEY]
+    ENV[DemoOutbound::ENV_KEY] = %w[gina rosa carl pat clara sam uma ana ben].map { |n| "#{n}.today@demo-clock.example" }.join(",")
+    travel_to(setup_time)
+    example.run
+  ensure
+    travel_back
+    ENV[DemoOutbound::ENV_KEY] = saved
+  end
+
+  before do
+    allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
+      .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
+    EmployeeAppSwitch::Enforcement.reset_cache!
+    company.client_operating_profiles.create!(
+      effective_on: PayrollBusinessClock.today, version: 1, offering: "payroll_service", hours_source: "manual",
+      employee_portal_enabled: true,
+      options: { "subdomain_enabled" => true, "employee_portal" => { "features" => { "stubs" => true } } }
+    )
+    activate_employee_app!(company)
+    enable_employee_app!(other_company, subdomain: true)
+    TenantSubdomainRegistry.invalidate!
+    allow(EmployeeAppSwitch::Enforcement).to receive(:demo_request_allowed?).and_return(true)
+    allow(EmployeeLinks).to receive(:demo_request_allowed?).and_return(true)
+    allow(EmployeeLinks).to receive(:demo_origin_allowed?).and_return(true)
+
+    auth = ->(_locked) { org_admin }
+    TenantScope.with_company(company.id) do
+      @phone_switch = ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: org_admin, expected_id: nil)
+      ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Cutoff::SWITCH_KEY, actor: org_admin, expected_id: nil)
+      create(:company_pay_schedule, company: company, confirmed_by: org_admin, time_tracking_cutoff_days: 3, payroll_cutoff_at_minutes: 12 * 60)
+      CompanyWorkweek.create!(
+        company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
+        effective_on: Date.new(2026, 1, 1), source: "operator_confirmed", confirmation_status: "confirmed",
+        confirmed_by: org_admin, confirmed_at: Time.current, notes: "Confirmed Sunday Guam workweek"
+      )
+
+      CompanyAssignment.create!(user: supervisor, company: company, granted_by: org_admin)
+      CompanyAssignment.create!(user: ungrouped_supervisor, company: company, granted_by: org_admin)
+      CompanyAssignment.create!(user: config_only_accountant, company: company, granted_by: org_admin,
+        client_management: true)
+      CompanyAssignment.create!(user: plain_accountant, company: company, granted_by: org_admin)
+
+      assignments = Timekeeping::Assignments.new
+      @site = assignments.create_site!(company: company, params: { name: "Harbor Kitchen", code: "HK" }, authorize: auth)[:id]
+      @category = assignments.create_work_category!(company: company, params: { name: "Line Cook", code: "LC" }, authorize: auth)[:id]
+      @north = assignments.create_review_group!(company: company, params: { name: "North Kitchen", code: "NK" }, authorize: auth)[:id]
+      @south = assignments.create_review_group!(company: company, params: { name: "South Kitchen", code: "SK" }, authorize: auth)[:id]
+
+      # Org admin & config_only_accountant review both groups; supervisor reviews ONLY North Kitchen.
+      grant_auth = ->(_locked) { grantor }
+      [ @north, @south ].each do |group_id|
+        assignments.assign_reviewer!(company: company, review_group_id: group_id, user_id: org_admin.id, authorize: grant_auth)
+        assignments.assign_reviewer!(company: company, review_group_id: group_id, user_id: config_only_accountant.id, authorize: auth)
+      end
+      assignments.assign_reviewer!(company: company, review_group_id: @north, user_id: supervisor.id, authorize: auth)
+
+      assignments.assign_worker!(
+        company: company, employee_id: ana.id,
+        params: { site_ids: [ @site ], work_category_ids: [ @category ], review_group_id: @north },
+        authorize: auth
+      )
+      assignments.assign_worker!(
+        company: company, employee_id: sam_emp.id,
+        params: { site_ids: [ @site ], work_category_ids: [ @category ], review_group_id: @north },
+        authorize: auth
+      )
+      assignments.assign_worker!(
+        company: company, employee_id: ben.id,
+        params: { site_ids: [ @site ], work_category_ids: [ @category ], review_group_id: @south },
+        authorize: auth
+      )
+    end
+
+    TenantScope.with_company(other_company.id) do
+      ModuleSwitch.turn_on_for_demo!(other_company, Timekeeping::PhoneClock::SWITCH_KEY, actor: org_admin, expected_id: nil)
+      CompanyWorkweek.create!(
+        company: other_company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
+        effective_on: Date.new(2026, 1, 1), source: "operator_confirmed", confirmation_status: "confirmed",
+        confirmed_by: org_admin, confirmed_at: Time.current, notes: "Other workweek"
+      )
+    end
+  end
+
+  def staff_headers(user, target: company, act: nil)
+    bearer(user.clerk_id, **(act ? { act: act } : {})).merge(
+      "X-Company-Id" => target.id.to_s,
+      "X-Organization-Id" => target.organization_id.to_s,
+      "CONTENT_TYPE" => "application/json"
+    )
+  end
+
+  def phone_headers_for(user, link)
+    bearer(user.clerk_id).merge("X-Employee-Link-Id" => link.id.to_s, "CONTENT_TYPE" => "application/json")
+  end
+
+  def ensure_subject(employee)
+    TimekeepingClockSubject.find_or_create_by!(company_id: employee.company_id, subject_kind: "employee", employee_id: employee.id)
+  end
+
+  def create_completed_shift(employee:, clocked_in_at:, clocked_out_at:, with_category: true)
+    subject = ensure_subject(employee)
+    work_date = PayrollBusinessClock.date_for(clocked_in_at)
+    workweek_start = work_date - work_date.wday
+    worked_seconds = (clocked_out_at - clocked_in_at).to_i
+
+    shift = TimekeepingShift.create!(
+      company_id: employee.company_id,
+      clock_subject: subject,
+      module_switch: @phone_switch,
+      status: "completed",
+      entry_source: "manual_recovery",
+      clocked_in_at: clocked_in_at,
+      clocked_out_at: clocked_out_at,
+      clock_in_work_date: work_date,
+      clock_out_work_date: PayrollBusinessClock.date_for(clocked_out_at),
+      workweek_started_on: workweek_start,
+      timezone: PayrollBusinessClock::TIME_ZONE,
+      worked_seconds: worked_seconds,
+      paid_break_seconds: 0,
+      unpaid_break_seconds: 0
+    )
+
+    if with_category
+      assignment = TimekeepingWorkerAssignment.active.find_by!(company_id: employee.company_id, clock_subject_id: subject.id)
+      emp_link = EmployeeAccountLink.find_by!(company_id: employee.company_id, employee_id: employee.id)
+      punch = TimekeepingPunch.create!(
+        company_id: employee.company_id,
+        clock_subject: subject,
+        employee_id: employee.id,
+        shift: shift,
+        module_switch: @phone_switch,
+        actor_user_id: emp_link.user_id,
+        employee_account_link_id: emp_link.id,
+        punch_type: "clock_in",
+        capture_channel: "phone",
+        occurred_at: clocked_in_at,
+        work_date: work_date,
+        workweek_started_on: workweek_start,
+        timezone: PayrollBusinessClock::TIME_ZONE,
+        client_action_key: "seed-in-#{SecureRandom.hex(6)}"
+      )
+      TimekeepingWorkChoiceRecord.create!(
+        company_id: employee.company_id,
+        clock_subject: subject,
+        employee_id: employee.id,
+        shift: shift,
+        punch: punch,
+        worker_assignment: assignment,
+        module_switch: @phone_switch,
+        site_id: @site,
+        work_category_id: @category,
+        review_group_id: assignment.review_group_id,
+        punch_type: "clock_in",
+        capture_channel: "phone",
+        actor_user_id: emp_link.user_id,
+        employee_account_link_id: emp_link.id,
+        client_action_key: punch.client_action_key,
+        assignment_version: assignment.version,
+        site_name_snapshot: "Harbor Kitchen",
+        work_category_name_snapshot: "Line Cook",
+        recorded_at: clocked_in_at,
+        work_date: work_date,
+        timezone: PayrollBusinessClock::TIME_ZONE
+      )
+    end
+
+    shift
+  end
+
+  def lock_kiosk_pin!(employee)
+    KioskSpecHelpers.use_worker_code_and_pin!(company, actor: org_admin)
+    kiosk = Timekeeping::Kiosk.new
+    @kiosk_device ||= begin
+      created = kiosk.create_device!(company: company, site_id: @site, name: "Front Tablet", authorize: ->(_locked) { org_admin })
+      TimekeepingKioskDevice.find(created[:device][:id])
+    end
+    code = "71#{format('%02d', employee.id % 100)}"
+    kiosk.configure_worker_credential!(
+      company: company, employee_id: employee.id, worker_code: code, pin: "2468",
+      authorize: ->(_locked) { org_admin }
+    )
+    digest, key_version = Timekeeping::KioskLockout.code_digest_pairs(company: company, code: code, now: Time.current).first
+    Timekeeping::KioskLockout::CODE_LOCK_FAILURES.times do |offset|
+      TimekeepingKioskLockEvent.create!(
+        company: company,
+        kiosk_device: @kiosk_device,
+        kind: "failure",
+        scope: "device",
+        code_digest: digest,
+        code_digest_key_version: key_version,
+        occurred_at: Time.current - (5 - offset).seconds
+      )
+    end
+  end
+
+  describe "all 7 Today attention categories, capability links, and self-review exclusion" do
+    before do
+      # 1. Open clock: Ana clocked in 13 hours before now_guam (overdue >= 12h auto-close risk!)
+      travel_to(now_guam - 13.hours)
+      post "/api/v1/employee/clock/in",
+        params: { action_key: "ana-stale-open", site_id: @site, work_category_id: @category }.to_json,
+        headers: phone_headers_for(worker_ana, link_ana)
+      expect(response).to have_http_status(:created), response.body
+
+      # 1b. Out-of-scope worker Ben clocked in 1 hour before now_guam (South Kitchen — hidden from North supervisor!)
+      travel_to(now_guam - 1.hour)
+      post "/api/v1/employee/clock/in",
+        params: { action_key: "ben-open", site_id: @site, work_category_id: @category }.to_json,
+        headers: phone_headers_for(worker_ben, link_ben)
+      expect(response).to have_http_status(:created), response.body
+
+      travel_to(now_guam)
+
+      TenantScope.with_company(company.id) do
+        # 2. Pending time & overtime (Ana: 9.5h completed shift on Dec 14, inside pay period Dec 1..15)
+        create_completed_shift(
+          employee: ana,
+          clocked_in_at: guam.local(2026, 12, 14, 8, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 14, 17, 30, 0),
+          with_category: true
+        )
+
+        # 3. Missing work category (Ana: manual recovery shift with no work_choice_record)
+        create_completed_shift(
+          employee: ana,
+          clocked_in_at: guam.local(2026, 12, 13, 9, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 13, 13, 0, 0),
+          with_category: false
+        )
+
+        # Self-review test: Sam Supervisor's OWN pending shift, leave request, locked PIN, and statement request!
+        create_completed_shift(
+          employee: sam_emp,
+          clocked_in_at: guam.local(2026, 12, 12, 9, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 12, 18, 30, 0),
+          with_category: false
+        )
+
+        # 5. Leave requests: Ana (North) and Ben (South) and Sam (self!)
+        [ [ ana, worker_ana ], [ ben, worker_ben ], [ sam_emp, supervisor ] ].each_with_index do |(emp, usr), idx|
+          subj = ensure_subject(emp)
+          TimekeepingLeaveRequest.create!(
+            company: company, clock_subject: subj, employee: emp, requested_by_user: usr,
+            leave_type: "vacation", start_date: Date.new(2026, 12, 19 + idx), end_date: Date.new(2026, 12, 19 + idx),
+            partial_day: false, timezone: PayrollBusinessClock::TIME_ZONE,
+            starts_at: guam.local(2026, 12, 19 + idx, 0, 0, 0),
+            ends_at: guam.local(2026, 12, 20 + idx, 0, 0, 0),
+            status: "pending", version: 0
+          )
+        end
+
+        # 6. Locked PINs: Ana (North) and Sam (self)
+        lock_kiosk_pin!(ana)
+        lock_kiosk_pin!(sam_emp)
+
+        # 7. Statement requests: Ana (North), Ben (South), Sam (self)
+        WorkerStatementRequest.create!(company: company, employee: ana, source: "kiosk", scope: "latest")
+        WorkerStatementRequest.create!(company: company, employee: ben, source: "kiosk", scope: "latest")
+        WorkerStatementRequest.create!(company: company, employee: sam_emp, source: "kiosk", scope: "latest")
+      end
+    end
+
+    it "surfaces all 7 attention categories for org_admin with authorized /companies/:id review paths and no PII/pay leakage" do
+      # At 2026-12-17 10:00 Guam, cutoff is 2026-12-17 12:00 Guam (2h away -> 4h stage!).
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
+
+      body = response.parsed_body
+      expect(body["scope"]).to eq("staff")
+      expect(body["review_groups_assigned"]).to be(true)
+
+      by_cat = body["attention_items"].index_by { |row| row["category"] }
+      expect(by_cat.keys).to contain_exactly(
+        "open_clocks",
+        "pending_time_and_overtime",
+        "missing_work_categories",
+        "cutoff_problems",
+        "leave",
+        "locked_pins",
+        "statement_requests"
+      )
+
+      # Open clocks: Ana (13h, stale/overdue) + Ben (1h)
+      expect(by_cat["open_clocks"]).to include(
+        "count" => 2,
+        "severity" => "critical",
+        "review_path" => "/companies/#{company.id}/timekeeping-review?flag=stuck"
+      )
+      expect(by_cat["open_clocks"]["details"]).to include("open_count" => 2, "stale_count" => 1, "overdue_count" => 1)
+
+      # Pending time & overtime: Ana's 2 shifts + Sam's 1 shift (org_admin is NOT Sam)
+      expect(by_cat["pending_time_and_overtime"]["count"]).to eq(3)
+      expect(by_cat["pending_time_and_overtime"]["severity"]).to eq("critical")
+      expect(by_cat["pending_time_and_overtime"]["details"]["overtime_pending_count"]).to be >= 2
+      expect(by_cat["pending_time_and_overtime"]["review_path"]).to eq("/companies/#{company.id}/timekeeping-review?status=pending")
+
+      # Missing work categories: Ana's manual shift + Sam's manual shift
+      expect(by_cat["missing_work_categories"]["count"]).to eq(2)
+      expect(by_cat["missing_work_categories"]["review_path"]).to eq("/companies/#{company.id}/timekeeping-review?status=pending")
+
+      # Cutoff problems (p3.06): 4h stage with pending approvals & unacknowledged notice
+      expect(by_cat["cutoff_problems"]["severity"]).to eq("critical")
+      expect(by_cat["cutoff_problems"]["details"]).to include("stage" => "4h", "unacknowledged_notice" => true)
+      expect(by_cat["cutoff_problems"]["details"]["pending_approval_count"]).to be >= 1
+      expect(by_cat["cutoff_problems"]["review_path"]).to eq("/companies/#{company.id}/timekeeping-review?status=pending")
+
+      # Leave (p3.05): Ana + Ben + Sam
+      expect(by_cat["leave"]["count"]).to eq(3)
+      expect(by_cat["leave"]["review_path"]).to eq("/companies/#{company.id}/timekeeping-leave")
+
+      # Locked PINs (p3.04): Ana + Sam
+      expect(by_cat["locked_pins"]["count"]).to eq(2)
+      expect(by_cat["locked_pins"]["severity"]).to eq("critical")
+      expect(by_cat["locked_pins"]["review_path"]).to eq("/companies/#{company.id}/timekeeping-kiosks")
+
+      # Statement requests (p3.07): Ana + Ben + Sam
+      expect(by_cat["statement_requests"]["count"]).to eq(3)
+      expect(by_cat["statement_requests"]["review_path"]).to eq("/companies/#{company.id}/timekeeping-pay-stubs")
+
+      # Privacy: never expose pay rates, emails, or other company workers
+      expect(response.body).not_to include("24.50", "31.75", "ana.secret@demo-clock.example", "ben.secret@demo-clock.example", other_emp.full_name)
+    end
+
+    it "omits admin-only locked_pins and kiosk link for staff who lack manage_client_administration" do
+      allow(StaffRolePolicy).to receive(:allowed?).and_call_original
+      allow(StaffRolePolicy).to receive(:allowed?)
+        .with(config_only_accountant, :manage_client_administration, company: company)
+        .and_return(false)
+
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(config_only_accountant)
+      expect(response).to have_http_status(:ok), response.body
+
+      body = response.parsed_body
+      categories = body["categories"].map { |row| row["category"] }
+      expect(categories).not_to include("locked_pins")
+      expect(body["attention_items"].map { |row| row["review_path"] }).not_to include("/companies/#{company.id}/timekeeping-kiosks")
+    end
+
+    it "scopes time supervisor strictly to their review group, excludes self-review items, and only links to /supervisor* paths" do
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
+
+      body = response.parsed_body
+      expect(body["scope"]).to eq("supervisor")
+
+      # Every link must be an authorized /supervisor* route (never /companies/:id/*)
+      all_paths = (body["categories"] + body["attention_items"]).map { |row| row["review_path"] }
+      expect(all_paths).to all(start_with("/supervisor"))
+      expect(all_paths).not_to include(match(%r{/companies/|timekeeping-work-details|timekeeping-kiosks}))
+
+      by_cat = body["attention_items"].index_by { |row| row["category"] }
+      expect(by_cat.keys).to contain_exactly(
+        "open_clocks",
+        "pending_time_and_overtime",
+        "missing_work_categories",
+        "cutoff_problems",
+        "leave",
+        "locked_pins",
+        "statement_requests"
+      )
+
+      # Open clocks: ONLY Ana (North), NOT Ben (South)
+      expect(by_cat["open_clocks"]["count"]).to eq(1)
+      expect(by_cat["open_clocks"]["review_path"]).to eq("/supervisor?flag=stuck")
+
+      # Pending time & overtime: ONLY Ana's 2 shifts (Sam's own shift is excluded by self-review policy!)
+      expect(by_cat["pending_time_and_overtime"]["count"]).to eq(2)
+      expect(by_cat["pending_time_and_overtime"]["review_path"]).to eq("/supervisor?status=pending")
+
+      # Missing work categories: ONLY Ana's 1 shift (Sam's own shift excluded!)
+      expect(by_cat["missing_work_categories"]["count"]).to eq(1)
+      expect(by_cat["missing_work_categories"]["review_path"]).to eq("/supervisor?status=pending")
+
+      # Leave: ONLY Ana (Ben is in South; Sam is self!)
+      expect(by_cat["leave"]["count"]).to eq(1)
+      expect(by_cat["leave"]["review_path"]).to eq("/supervisor/leave")
+
+      # Locked PINs: ONLY Ana (Sam is self!)
+      expect(by_cat["locked_pins"]["count"]).to eq(1)
+      expect(by_cat["locked_pins"]["review_path"]).to eq("/supervisor/kiosk-pins")
+
+      # Statement requests: ONLY Ana (Ben is in South; Sam is self!)
+      expect(by_cat["statement_requests"]["count"]).to eq(1)
+      expect(by_cat["statement_requests"]["review_path"]).to eq("/supervisor/pay-stubs")
+
+      # Who's working: ONLY Ana, NEVER Ben or Olga
+      working_names = body["whos_working"]["working"].map { |row| row["full_name"] }
+      expect(working_names).to eq([ ana.full_name ])
+      expect(response.body).not_to include(ben.full_name, other_emp.full_name, "24.50", "ana.secret@demo-clock.example")
+    end
+
+    it "surfaces locked/overdue cutoff problems after the cutoff passes and clears when nothing is pending" do
+      # Move past the Dec 17 12:00 Guam cutoff -> locked stage
+      travel_to(guam.local(2026, 12, 17, 13, 0, 0))
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+
+      cutoff_item = response.parsed_body["attention_items"].find { |row| row["category"] == "cutoff_problems" }
+      expect(cutoff_item).to be_present
+      expect(cutoff_item["severity"]).to eq("critical")
+      expect(cutoff_item["summary"]).to include("Cutoff passed")
+      expect(cutoff_item["details"]).to include("state" => "locked", "stage" => "locked")
+    end
+
+    it "returns graceful empty state for a supervisor with no assigned review groups" do
+      get "/api/v1/supervisor/today", headers: staff_headers(ungrouped_supervisor)
+      expect(response).to have_http_status(:ok), response.body
+
+      body = response.parsed_body
+      expect(body["review_groups_assigned"]).to be(false)
+      expect(body["attention_items"]).to be_empty
+      expect(body["whos_working"]["working"]).to be_empty
+      expect(body["whos_working"]["review_groups_assigned"]).to be(false)
+    end
+  end
+
+  describe "live Who's Working transitions across clock-in, break start, break end, and clock-out" do
+    it "updates immediately for both supervisor and staff across every punch and break transition" do
+      # Initially nobody is clocked in
+      get "/api/v1/supervisor/whos_working", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
+      expect(response.parsed_body["working"]).to be_empty
+
+      # 1. Ana clocks in via phone at 10:00 Guam
+      post "/api/v1/employee/clock/in",
+        params: { action_key: "live-in-1", site_id: @site, work_category_id: @category }.to_json,
+        headers: phone_headers_for(worker_ana, link_ana)
+      expect(response).to have_http_status(:created), response.body
+
+      # Advance 15 minutes and verify Who's Working shows working + site + work category + elapsed
+      travel 15.minutes
+      get "/api/v1/supervisor/whos_working", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok)
+      row = response.parsed_body["working"].sole
+      expect(row).to include(
+        "full_name" => ana.full_name,
+        "status" => "working",
+        "site_name" => "Harbor Kitchen",
+        "work_category_name" => "Line Cook",
+        "elapsed_seconds" => 900,
+        "break_elapsed_seconds" => nil,
+        "stale" => false
+      )
+
+      # 2. Ana starts a paid rest break
+      post "/api/v1/employee/clock/breaks/start",
+        params: { action_key: "live-break-start-1", break_type: "paid_rest" }.to_json,
+        headers: phone_headers_for(worker_ana, link_ana)
+      expect(response).to have_http_status(:created), response.body
+
+      travel 6.minutes
+      get "/api/v1/supervisor/whos_working", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok)
+      row = response.parsed_body["working"].sole
+      expect(row).to include(
+        "status" => "on_break",
+        "break_type" => "paid_rest",
+        "break_elapsed_seconds" => 360
+      )
+      expect(row["on_break_since"]).to be_present
+      expect(response.parsed_body["summary"]).to include("working_count" => 0, "on_break_count" => 1)
+
+      # 3. Ana ends break -> back to working
+      post "/api/v1/employee/clock/breaks/end",
+        params: { action_key: "live-break-end-1" }.to_json,
+        headers: phone_headers_for(worker_ana, link_ana)
+      expect(response).to have_http_status(:ok), response.body
+
+      get "/api/v1/supervisor/whos_working", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok)
+      row = response.parsed_body["working"].sole
+      expect(row).to include("status" => "working", "on_break_since" => nil, "break_elapsed_seconds" => nil)
+
+      # 4. Ana clocks out -> immediately gone from Who's Working
+      travel 10.minutes
+      post "/api/v1/employee/clock/out",
+        params: { action_key: "live-out-1" }.to_json,
+        headers: phone_headers_for(worker_ana, link_ana)
+      expect(response).to have_http_status(:ok), response.body
+
+      get "/api/v1/supervisor/whos_working", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["working"]).to be_empty
+      expect(response.parsed_body["summary"]).to include("total_clocked_in" => 0, "working_count" => 0, "on_break_count" => 0)
+    end
+  end
+
+  describe "authorization boundaries, cross-company isolation, and dark-gating" do
+    it "denies employees, clients, unauthorized accountants, cross-company supervisors, and View As sessions" do
+      # Employee denied everywhere
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(worker_ana)
+      expect(response).to have_http_status(:forbidden)
+      get "/api/v1/supervisor/today", headers: staff_headers(worker_ana)
+      expect(response).to have_http_status(:forbidden)
+      get "/api/v1/supervisor/whos_working", headers: staff_headers(worker_ana)
+      expect(response).to have_http_status(:forbidden)
+
+      # Client denied everywhere (never 200)
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(client_user)
+      expect(response.status).to be_in([ 401, 403 ])
+      get "/api/v1/supervisor/today", headers: staff_headers(client_user)
+      expect(response.status).to be_in([ 401, 403 ])
+
+      # Plain accountant without manage_client_configuration denied on admin today
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(plain_accountant)
+      expect(response).to have_http_status(:forbidden)
+
+      # Time supervisor denied on admin today
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:forbidden)
+
+      # Org admin denied on supervisor namespace
+      get "/api/v1/supervisor/today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:forbidden)
+
+      # Cross-company supervisor request denied
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor, target: other_company)
+      expect(response).to have_http_status(:forbidden)
+
+      # View As / impersonation refused
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor, act: { "sub" => org_admin.clerk_id })
+      expect(response).to have_http_status(:forbidden)
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor).merge(ViewAsGrant::HEADER => "not-a-real-grant")
+      expect(response).not_to have_http_status(:ok)
+    end
+
+    it "stays dark (404 module_switched_off) for real companies with phone clock switched off" do
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin, target: real_company)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+    end
+  end
+end

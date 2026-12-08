@@ -10,6 +10,9 @@ class TenantSubdomainRegistry
   TERMS_PATH = %r{\A/api/v1/public/employee_terms/?\z}
   TERMS_METHODS = %w[GET OPTIONS].freeze
   PORTAL_PATH = %r{\A/api/v1/(?:auth|employee|kiosk)/}
+  # An emailed pay stub link's page (#880): no credentials, POST only.
+  STATEMENT_LINK_PATH = %r{\A/api/v1/public/statement_links/(?:lookup|download)/?\z}
+  STATEMENT_LINK_METHODS = %w[POST OPTIONS].freeze
   BRANDING_METHODS = %w[GET HEAD OPTIONS].freeze
   MANIFEST_PATH = %r{\A/api/v1/public/tenant_branding/manifest(?:/[a-z0-9-]+\.webmanifest)?/?\z}
   MANIFEST_METHODS = %w[GET HEAD OPTIONS].freeze

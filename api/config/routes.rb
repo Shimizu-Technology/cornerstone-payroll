@@ -17,6 +17,9 @@ Rails.application.routes.draw do
     namespace :v1 do
       namespace :public do
         get :employee_terms, to: "employee_terms#show", format: false if employee_routes
+        # An emailed pay stub link's page (#880): the token is in the body.
+        post "statement_links/lookup", to: "statement_links#lookup", format: false if employee_routes
+        post "statement_links/download", to: "statement_links#download", format: false if employee_routes
         get :tenant_branding, to: "tenant_branding#show", format: false
         get "tenant_branding/logo/:slug/:file", to: "tenant_branding#logo", format: false,
             constraints: { slug: /[a-z0-9-]+/, file: /[0-9a-f]{16}\.(?:png|webp)/ }
@@ -116,15 +119,29 @@ Rails.application.routes.draw do
         get :help, to: "help#show", format: false
         get :job, to: "job#show", format: false
         get :clock, to: "clock#show", format: false
+        get "clock/cutoff_notice", to: "cutoff_notices#show", format: false
+        post "clock/cutoff_notice/acknowledge", to: "cutoff_notices#acknowledge", format: false
         post "clock/in", to: "clock#clock_in", format: false
         post "clock/out", to: "clock#clock_out", format: false
+        post "clock/category_switches", to: "clock#switch_category", format: false
         post "clock/breaks/start", to: "clock#start_break", format: false
         post "clock/breaks/end", to: "clock#end_break", format: false
         post "clock/exceptions", to: "clock#record_exception", format: false
         post "clock/recoveries", to: "clock#recover", format: false
+        get :workspaces, to: "workspaces#show", format: false
+        get :time_only, to: "time_only#show", format: false
+        post "time_only/entries", to: "time_only#create_entry", format: false
+        get :work_lines, to: "work_lines#show", format: false
+        post "work_lines/day_logs", to: "work_lines#create_day_log", format: false
+        post "work_lines/splits", to: "work_lines#split_shift", format: false
         get :schedule, to: "schedule#show", format: false
         get :kiosk_pin, to: "kiosk_pin#show", format: false
         patch :kiosk_pin, to: "kiosk_pin#update", format: false
+        get :leave_requests, to: "leave_requests#index", format: false
+        post :leave_requests, to: "leave_requests#create", format: false
+        post "leave_requests/cancel", to: "leave_requests#cancel", format: false
+        post "leave_requests/undo_cancel", to: "leave_requests#undo_cancel", format: false
+        post :statement_email, to: "statement_emails#create", format: false
         resources :statements, only: [ :index, :show ], format: false do
           get :pdf, on: :member
         end
@@ -166,13 +183,18 @@ Rails.application.routes.draw do
         post "actions/intent", to: "kiosks#record_intent"
         post "actions/:action_key/cancel", to: "kiosks#cancel_intent", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
         post "actions/:action_key/failed", to: "kiosks#report_failed", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
+        post "cutoff_notice/acknowledge", to: "cutoff_notices#acknowledge"
+        post :statement_requests, to: "kiosks#request_statement"
       end if employee_routes
 
+
       # Company-scoped time supervisor workspace (#874): team review, the
-      # Roles & access guide, team hours exports and activity (#883), and
-      # kiosk PIN help for their review groups (#877).
+      # Roles & access guide, team hours exports and activity (#883),
+      # kiosk PIN help for their review groups (#877), and team leave requests (#878).
       namespace :supervisor, format: false do
         get :context, to: "context#show"
+        get :today, to: "timekeeping_today#show"
+        get :whos_working, to: "timekeeping_today#whos_working"
         get :roles_access, to: "roles_access#show"
         get "timekeeping_reviews", to: "timekeeping_reviews#index"
         get "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
@@ -185,6 +207,17 @@ Rails.application.routes.draw do
         get :kiosk_pins, to: "kiosk_pins#index"
         post "kiosk_pins/workers/:employee_id/unlock", to: "kiosk_pins#unlock"
         post "kiosk_pins/workers/:employee_id/reset", to: "kiosk_pins#reset"
+        get "timekeeping_leave_requests", to: "timekeeping_leave_requests#index"
+        post "timekeeping_leave_requests/:id/approve", to: "timekeeping_leave_requests#approve"
+        post "timekeeping_leave_requests/:id/decline", to: "timekeeping_leave_requests#decline"
+        post "timekeeping_leave_requests/:id/undo_decision", to: "timekeeping_leave_requests#undo_decision"
+        post "timekeeping_leave_requests/:id/change_decision", to: "timekeeping_leave_requests#change_decision"
+        get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"
+        post "timekeeping_cutoff/acknowledge", to: "timekeeping_cutoffs#acknowledge"
+        get :statements, to: "statements#index"
+        get "statements/workers/:employee_id", to: "statements#worker"
+        post "statements/workers/:employee_id/deliver", to: "statements#deliver"
+        post "statements/requests/:request_id/dismiss", to: "statements#dismiss"
       end if payroll_routes
 
       namespace :client do
@@ -793,6 +826,8 @@ Rails.application.routes.draw do
         resource :employee_organization, only: [ :show, :update ], controller: :employee_organization do
           post :save_role
         end
+        get "timekeeping_practice_choices", to: "timekeeping_practice_choices#index"
+        post "timekeeping_practice_choices/refresh", to: "timekeeping_practice_choices#refresh"
         get "timekeeping_assignments", to: "timekeeping_assignments#index"
         get "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#show_worker"
         put "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#assign_worker"
@@ -809,6 +844,31 @@ Rails.application.routes.draw do
         get "timekeeping_policy_settings", to: "timekeeping_policy_settings#show"
         put "timekeeping_policy_settings", to: "timekeeping_policy_settings#update"
         post "timekeeping_policy_settings/wording_approval", to: "timekeeping_policy_settings#wording_approval"
+        get  "timekeeping_schedule_board", to: "timekeeping_schedule_boards#show"
+        post "timekeeping_schedule_board/presets", to: "timekeeping_schedule_boards#create_preset"
+        patch "timekeeping_schedule_board/presets/:id", to: "timekeeping_schedule_boards#update_preset"
+        post "timekeeping_schedule_board/presets/:id/archive", to: "timekeeping_schedule_boards#archive_preset"
+        post "timekeeping_schedule_board/shifts", to: "timekeeping_schedule_boards#create_shifts"
+        post "timekeeping_schedule_board/shifts/:id/clear", to: "timekeeping_schedule_boards#clear_shift"
+        post "timekeeping_schedule_board/clear_week", to: "timekeeping_schedule_boards#clear_week"
+        post "timekeeping_schedule_board/copy_week", to: "timekeeping_schedule_boards#copy_week"
+        post "timekeeping_schedule_board/shifts/:id/replace", to: "timekeeping_schedule_boards#replace_shift"
+        post "timekeeping_schedule_board/presets/suggested", to: "timekeeping_schedule_boards#add_suggested_presets"
+        get  "timekeeping_leave_requests", to: "timekeeping_leave_requests#index"
+        post "timekeeping_leave_requests/:id/approve", to: "timekeeping_leave_requests#approve"
+        post "timekeeping_leave_requests/:id/decline", to: "timekeeping_leave_requests#decline"
+        post "timekeeping_leave_requests/:id/undo_decision", to: "timekeeping_leave_requests#undo_decision"
+        post "timekeeping_leave_requests/:id/change_decision", to: "timekeeping_leave_requests#change_decision"
+        get  "timekeeping_team/whos_working", to: "timekeeping_team_views#whos_working"
+        get  "timekeeping_today", to: "timekeeping_today#show"
+        get  "timekeeping_team/activity", to: "timekeeping_team_views#activity_summary"
+        post "timekeeping_team/staff_assisted_entries", to: "timekeeping_team_views#create_staff_assisted_entry"
+        post "timekeeping_team/staff_assisted_clock_ins", to: "timekeeping_team_views#create_staff_assisted_clock_in"
+        post "timekeeping_team/staff_assisted_clock_outs", to: "timekeeping_team_views#create_staff_assisted_clock_out"
+        post "timekeeping_team/staff_assisted_category_switches", to: "timekeeping_team_views#create_staff_assisted_category_switch"
+        get  "timekeeping_period_locks", to: "timekeeping_period_locks#index"
+        post "timekeeping_period_locks", to: "timekeeping_period_locks#create"
+        post "timekeeping_period_locks/:id/unlock", to: "timekeeping_period_locks#unlock"
         get "timekeeping_kiosks", to: "timekeeping_kiosks#index"
         post "timekeeping_kiosks", to: "timekeeping_kiosks#create"
         post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"
@@ -826,10 +886,21 @@ Rails.application.routes.draw do
         get "timekeeping_kiosk_pins", to: "timekeeping_kiosk_pins#index"
         post "timekeeping_kiosk_pins/workers/:employee_id/unlock", to: "timekeeping_kiosk_pins#unlock"
         post "timekeeping_kiosk_pins/workers/:employee_id/reset", to: "timekeeping_kiosk_pins#reset"
+        get "timekeeping_time_only_grants", to: "timekeeping_time_only_grants#index"
+        post "timekeeping_time_only_grants", to: "timekeeping_time_only_grants#create"
+        post "timekeeping_time_only_grants/:id/revoke", to: "timekeeping_time_only_grants#revoke"
+        get "timekeeping_statements", to: "timekeeping_statements#index"
+        get "timekeeping_statements/workers/:employee_id", to: "timekeeping_statements#worker"
+        post "timekeeping_statements/workers/:employee_id/deliver", to: "timekeeping_statements#deliver"
+        post "timekeeping_statements/requests/:request_id/dismiss", to: "timekeeping_statements#dismiss"
 
         get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
+        get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"
+        post "timekeeping_cutoff/changes", to: "timekeeping_cutoffs#change", format: false
+        post "timekeeping_cutoff/acknowledge", to: "timekeeping_cutoffs#acknowledge", format: false
         get  "timekeeping_reviews", to: "timekeeping_reviews#index"
         get  "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
+        post "timekeeping_reviews/bulk_decisions", to: "timekeeping_reviews#bulk_decisions"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
         post "timekeeping_reviews/shifts/:shift_id/exceptions/attest", to: "timekeeping_reviews#attest_exception", format: false
@@ -837,6 +908,13 @@ Rails.application.routes.draw do
         get  "timekeeping_activity_history/export", to: "timekeeping_activity_history#export", format: false
         get  "timekeeping_workforce_exports", to: "timekeeping_workforce_exports#show", format: false
         get  "timekeeping_workforce_exports/download", to: "timekeeping_workforce_exports#download", format: false
+        get  "timekeeping_clock_rules", to: "timekeeping_clock_rules#show"
+        put  "timekeeping_clock_rules", to: "timekeeping_clock_rules#update"
+        get  "timekeeping_work_details", to: "timekeeping_work_details#index"
+        put  "timekeeping_work_details/settings", to: "timekeeping_work_details#update_settings"
+        post "timekeeping_work_details/shifts/:shift_id/lines", to: "timekeeping_work_details#correct_shift"
+        post "timekeeping_work_details/day_logs/:id/lines", to: "timekeeping_work_details#correct_day_log"
+        post "timekeeping_work_details/day_logs/:id/approve", to: "timekeeping_work_details#approve_day_log"
         get  "pay_periods/:pay_period_id/native_hours_preview", to: "timekeeping_native_hours_previews#show"
         post "pay_periods/:pay_period_id/native_hours_preview", to: "timekeeping_native_hours_previews#create"
 

@@ -25,6 +25,7 @@ module PayrollCors
     when TenantSubdomainRegistry::BRANDING_PATH then TenantSubdomainRegistry::BRANDING_METHODS
     when TenantSubdomainRegistry::MANIFEST_PATH then TenantSubdomainRegistry::MANIFEST_METHODS
     when TenantSubdomainRegistry::TERMS_PATH then TenantSubdomainRegistry::TERMS_METHODS
+    when TenantSubdomainRegistry::STATEMENT_LINK_PATH then TenantSubdomainRegistry::STATEMENT_LINK_METHODS
     end
     if public_methods
       method = env["HTTP_ACCESS_CONTROL_REQUEST_METHOD"] if env["REQUEST_METHOD"] == "OPTIONS"
@@ -55,6 +56,9 @@ Rails.application.config.middleware.insert_before 0, Rack::Cors do
       headers: :any, methods: TenantSubdomainRegistry::MANIFEST_METHODS.map(&:downcase), credentials: false, max_age: 0
     resource TenantSubdomainRegistry::TERMS_PATH,
       headers: :any, methods: TenantSubdomainRegistry::TERMS_METHODS.map(&:downcase), credentials: false, max_age: 0
+    resource TenantSubdomainRegistry::STATEMENT_LINK_PATH, headers: :any,
+      methods: TenantSubdomainRegistry::STATEMENT_LINK_METHODS.map(&:downcase), expose: %w[Content-Disposition],
+      credentials: false, max_age: 0
     resource TenantSubdomainRegistry::PORTAL_PATH, headers: :any, methods: PayrollCors::METHODS,
       expose: PayrollCors::EXPOSED_HEADERS, credentials: true, max_age: 0
   end

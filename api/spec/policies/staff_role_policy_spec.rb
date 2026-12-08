@@ -95,12 +95,24 @@ RSpec.describe StaffRolePolicy do
     end
 
     it "gates hours exports and timekeeping activity like shift review (#883)" do
-      { "timekeeping_workforce_exports" => %w[show download], "timekeeping_activity_history" => %w[index export] }.each do |controller, actions|
+      {
+        "timekeeping_workforce_exports" => %w[show download],
+        "timekeeping_activity_history" => %w[index export],
+        "timekeeping_today" => %w[show]
+      }.each do |controller, actions|
         actions.each do |action|
           expect(described_class.capability_for(controller_path: "api/v1/admin/#{controller}", action_name: action))
             .to eq(:manage_client_configuration)
         end
       end
+    end
+
+    it "gates changing the timekeeping cutoff on the time tracking lock, like the AIRE cutoff change" do
+      change = described_class.capability_for(controller_path: "api/v1/admin/timekeeping_cutoffs", action_name: "change")
+      expect(change).to eq(:manage_time_tracking_lock)
+      expect(change).to eq(described_class.capability_for(controller_path: "api/v1/admin/aire_payroll_calendars", action_name: "change_cutoff"))
+      expect(described_class.capability_for(controller_path: "api/v1/admin/timekeeping_cutoffs", action_name: "show"))
+        .to eq(:manage_client_configuration)
     end
 
     it "references real controller actions" do

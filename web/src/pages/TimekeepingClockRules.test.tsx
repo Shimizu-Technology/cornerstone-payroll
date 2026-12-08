@@ -1,0 +1,77 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/services/api';
+import { timekeepingClockRulesApi, type TimekeepingClockRules as ClockRulesPayload } from '@/services/timekeeping-clock-rules';
+import TimekeepingClockRules from './TimekeepingClockRules';
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const limits = { max_early_clock_in_minutes: 120, max_daily_alert_minutes: 1440, max_weekly_alert_minutes: 10080 };
+const unsaved: ClockRulesPayload = {
+  early_clock_in_minutes: null, schedule_required: false, daily_alert_minutes: null, weekly_alert_minutes: null,
+  lock_version: 0, saved: false, updated_at: null, updated_by_name: null, limits,
+};
+
+describe('TimekeepingClockRules', () => {
+  it('starts with every rule off and saves the four rules with the loaded version', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingClockRulesApi, 'get').mockResolvedValue(unsaved);
+    const update = vi.spyOn(timekeepingClockRulesApi, 'update').mockResolvedValue({
+      ...unsaved, early_clock_in_minutes: 15, schedule_required: true, daily_alert_minutes: 480, weekly_alert_minutes: 2250,
+      lock_version: 1, saved: true, updated_by_name: 'Rosa Admin',
+    });
+
+    render(<TimekeepingClockRules />);
+    const early = await screen.findByLabelText('Early clock-in window (minutes)') as HTMLInputElement;
+    expect(early.value).toBe('');
+    expect((screen.getByLabelText('Require a scheduled shift to clock in') as HTMLInputElement).checked).toBe(false);
+
+    await user.type(early, '15');
+    await user.click(screen.getByLabelText('Require a scheduled shift to clock in'));
+    await user.type(screen.getByLabelText('Daily alert (hours)'), '8');
+    await user.type(screen.getByLabelText('Weekly alert (hours)'), '37.5');
+    await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
+
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update.mock.calls[0][0]).toEqual({
+      early_clock_in_minutes: 15, schedule_required: true, daily_alert_minutes: 480, weekly_alert_minutes: 2250, expected_lock_version: 0,
+    });
+    expect(await screen.findByText('Clock rules saved.')).toBeTruthy();
+    expect(screen.getByText('Last saved by Rosa Admin')).toBeTruthy();
+    expect((screen.getByLabelText('Weekly alert (hours)') as HTMLInputElement).value).toBe('37.5');
+  });
+
+  it('checks the fields before saving and reloads when someone else saved first', async () => {
+    const user = userEvent.setup();
+    const get = vi.spyOn(timekeepingClockRulesApi, 'get')
+      .mockResolvedValueOnce(unsaved)
+      .mockResolvedValueOnce({ ...unsaved, schedule_required: true, lock_version: 1, saved: true, updated_by_name: 'Other Admin' });
+    const update = vi.spyOn(timekeepingClockRulesApi, 'update').mockRejectedValue(
+      new ApiError('Someone else changed these rules.', 409, undefined, { code: 'clock_rules_changed', error: 'Someone else changed these rules.' }),
+    );
+
+    render(<TimekeepingClockRules />);
+    await user.type(await screen.findByLabelText('Daily alert (hours)'), '0');
+    await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
+    expect(await screen.findByText(/Enter a daily hours alert above 0/)).toBeTruthy();
+    expect(update).not.toHaveBeenCalled();
+
+    await user.clear(screen.getByLabelText('Daily alert (hours)'));
+    await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
+    expect(await screen.findByText(/Someone else changed these rules\. Their changes are shown below/)).toBeTruthy();
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    expect((screen.getByLabelText('Require a scheduled shift to clock in') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('says Phone clock is off instead of showing rules for a company without it', async () => {
+    vi.spyOn(timekeepingClockRulesApi, 'get').mockRejectedValue(new ApiError('Phone clock is switched off', 404, undefined, { code: 'module_switched_off' }));
+    render(<TimekeepingClockRules />);
+    expect(await screen.findByText(/Phone clock is switched off for this company/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save clock rules' })).toBeNull();
+  });
+});

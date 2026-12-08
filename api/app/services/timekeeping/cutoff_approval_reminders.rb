@@ -1,0 +1,238 @@
+# frozen_string_literal: true
+
+require "cgi"
+
+module Timekeeping
+  # Emails each configured approver (an active review-group reviewer who can
+  # still review the company) two days and one day before the effective
+  # cutoff, local calendar days, from SEND_FROM_HOUR, while shifts in their
+  # groups still need approval (p3.06, #879).
+  #
+  # Exactly once per (pay period, cutoff time, days before, recipient): the
+  # claim is an INSERT ... ON CONFLICT DO NOTHING against a unique index, so a
+  # retried or overlapping job claims nothing new. Delivery then leases each
+  # claimed row in a short transaction (FOR UPDATE SKIP LOCKED), calls the
+  # provider with no transaction open, and records the outcome in a second
+  # short one. The idempotency key is derived from the row, so a send that
+  # succeeded before its status was saved is deduplicated by the provider on
+  # retry. A moved cutoff is a new cutoff time and gets its own reminders; a
+  # row for the old time is skipped, never sent. An approver is never asked to
+  # approve their own shifts.
+  #
+  # Only demo companies with the cutoff switch on are ever read; every send
+  # goes through DemoOutbound, so only allow-listed addresses receive mail.
+  # The email carries the period, the deadline and a shift count: no pay
+  # rates, wages, hours or worker names.
+  class CutoffApprovalReminders
+    DAYS_BEFORE = [ 2, 1 ].freeze
+    SEND_FROM_HOUR = 8
+    IDEMPOTENCY_PREFIX = "tk-cutoff-reminder-v1-"
+
+    def self.company_ids
+      TenantScope.as_system(reason: "Discover companies with timekeeping cutoff reminders on") do
+        Company.where(id: CompanyModuleSwitch.open.where(key: Cutoff::SWITCH_KEY).select(:company_id))
+          .to_a.select { |company| ModuleSwitch.key_allowed_for_company?(company, Cutoff::SWITCH_KEY) }.map(&:id)
+      end
+    end
+
+    def self.call_due(now: Time.current)
+      company_ids.map do |company_id|
+        TenantScope.with_company(company_id) do
+          company = Company.find_by(id: company_id)
+          company ? new(company: company, now: now).call : { company_id: company_id, status: "missing" }
+        end
+      rescue StandardError => e
+        Rails.error.report(e, handled: true, severity: :error, context: { operation: "timekeeping_cutoff_reminders", company_id: company_id })
+        { company_id: company_id, status: "failed" }
+      end
+    end
+
+    def initialize(company:, now: Time.current)
+      @company = company
+      @now = now
+    end
+
+    def call
+      claimed = claim!
+      delivered = deliverable_ids.map { |id| deliver!(id) }.compact
+      { company_id: @company.id, status: claimed[:status], claimed: claimed[:count], delivered: delivered.tally }
+    rescue ModuleSwitch::Off
+      { company_id: @company.id, status: "off" }
+    end
+
+    # Writes one pending row per due recipient. Returns how many were new.
+    def claim!
+      Cutoff.with_enabled_company(@company) do |locked_company|
+        resolved = Cutoff.active(locked_company, now: @now)
+        next { status: "no_cutoff", count: 0 } unless resolved
+
+        days = days_before(resolved)
+        next { status: "not_due", count: 0 } unless due?(resolved, days)
+
+        shifts = CutoffPendingApprovals.pending_shifts(resolved.pay_period)
+        next { status: "nothing_pending", count: 0 } if shifts.empty?
+
+        rows = recipient_counts(locked_company, shifts).map do |user_id, count|
+          {
+            company_id: locked_company.id, pay_period_id: resolved.pay_period.id, recipient_user_id: user_id,
+            cutoff_at: resolved.cutoff_at, days_before: days, notice_version: resolved.notice_version,
+            pending_shift_count: count, status: "pending", attempts: 0, created_at: @now, updated_at: @now
+          }
+        end
+        next { status: "no_recipients", count: 0 } if rows.empty?
+
+        inserted = TimekeepingCutoffReminderDelivery.insert_all(rows, unique_by: :idx_tk_cutoff_reminders_once, returning: %w[id])
+        { status: "claimed", count: inserted.rows.size }
+      end
+    end
+
+    def days_before(resolved)
+      zone = resolved.time_zone
+      (resolved.cutoff_at.in_time_zone(zone).to_date - @now.in_time_zone(zone).to_date).to_i
+    end
+
+    def due?(resolved, days)
+      DAYS_BEFORE.include?(days) && resolved.cutoff_at > @now && @now.in_time_zone(resolved.time_zone).hour >= SEND_FROM_HOUR
+    end
+
+    # { user_id => pending shifts across that approver's groups, never their own }
+    def recipient_counts(company, shifts)
+      group_ids = shifts.filter_map(&:group_id).uniq
+      return {} if group_ids.empty?
+
+      reviewers = TimekeepingReviewGroupReviewer.active.where(company_id: company.id, review_group_id: group_ids)
+        .pluck(:user_id, :review_group_id).group_by(&:first).transform_values { |pairs| pairs.map(&:last).uniq }
+      users = User.where(id: reviewers.keys).index_by(&:id)
+      own_employee_ids = CutoffPendingApprovals.self_employee_ids(company_id: company.id, user_ids: reviewers.keys)
+      reviewers.each_with_object({}) do |(user_id, groups), result|
+        user = users[user_id]
+        next unless user && Timekeeping::ShiftReview.can_review_company?(user: user, company: company)
+
+        own = own_employee_ids[user_id]
+        total = shifts.count { |shift| groups.include?(shift.group_id) && !own&.include?(shift.employee_id) }
+        result[user_id] = total if total.positive?
+      end
+    end
+
+    # Pending, failed or abandoned rows whose cutoff is still ahead.
+    def deliverable_ids
+      TimekeepingCutoffReminderDelivery.claimable(@now).where(company_id: @company.id).where("cutoff_at > ?", @now)
+        .order(:id).pluck(:id)
+    end
+
+    # Three steps so the provider call never holds a database lock: a short
+    # transaction claims the row (FOR UPDATE SKIP LOCKED) and leases it, the
+    # send happens with no transaction open, and a second short transaction
+    # records the outcome.
+    def deliver!(delivery_id)
+      delivery = lease!(delivery_id)
+      return unless delivery
+      return delivery.status if delivery.status == "skipped"
+
+      status, error_class = send_email(delivery)
+      record!(delivery, status, error_class)
+    end
+
+    private
+
+    # Returns the leased delivery, the delivery marked "skipped" when it should
+    # never be sent, or nil to leave it for a later run. A reminder is skipped
+    # for good only when it can never be right: its cutoff was moved or has
+    # passed, or its recipient can no longer review. Anything that may clear up
+    # before the cutoff (the switch momentarily off, no mail transport, no
+    # sender address) leaves the row pending or failed.
+    def lease!(delivery_id)
+      TimekeepingCutoffReminderDelivery.transaction do
+        delivery = TimekeepingCutoffReminderDelivery.claimable(@now).where(company_id: @company.id)
+          .lock("FOR UPDATE SKIP LOCKED").find_by(id: delivery_id)
+        next unless delivery && delivery.cutoff_at > @now
+        next unless Cutoff.enabled?(@company)
+
+        unless current_cutoff?(delivery) && recipient_can_review?(delivery.recipient_user)
+          delivery.update!(status: "skipped")
+          next delivery
+        end
+        next unless StagingMailTransport.available? && from_email.present?
+
+        delivery.update!(status: "pending", attempts: delivery.attempts + 1, updated_at: @now)
+        delivery
+      end
+    end
+
+    def current_cutoff?(delivery)
+      active = Cutoff.active(@company, now: @now)
+      active.present? && active.pay_period.id == delivery.pay_period_id && active.cutoff_at.to_i == delivery.cutoff_at.to_i
+    end
+
+    def recipient_can_review?(user)
+      user.present? && user.email.present? && Timekeeping::ShiftReview.can_review_company?(user: user, company: @company)
+    end
+
+    def record!(delivery, status, error_class)
+      TimekeepingCutoffReminderDelivery.transaction do
+        TimekeepingCutoffReminderDelivery.lock("FOR UPDATE").find(delivery.id).update!(
+          status: status,
+          sent_at: (@now if TimekeepingCutoffReminderDelivery::DELIVERED.include?(status)),
+          last_error_class: (error_class if status == "failed")
+        )
+      end
+      status
+    end
+
+    # [status, error class]
+    def send_email(delivery)
+      user = delivery.recipient_user
+      response = DemoOutbound.scoped(@company) do
+        StagingMailTransport.deliver(
+          { from: from_email, to: user.email, subject: subject(delivery), html: html(delivery, user) },
+          options: { idempotency_key: "#{IDEMPOTENCY_PREFIX}#{delivery.id}" }
+        )
+      end
+      return [ "refused" ] if response["suppressed"]
+      return [ "captured" ] if response["staging_captured"] || response["local_captured"]
+
+      [ "sent" ]
+    rescue StandardError => e
+      Rails.logger.error("[TimekeepingCutoffReminder] delivery=#{delivery.id} failed: #{e.class}")
+      [ "failed", e.class.name.to_s.first(200) ]
+    end
+
+    def from_email
+      ENV["RESEND_FROM_EMAIL"].presence || ENV["MAILER_FROM_EMAIL"].presence
+    end
+
+    def zone_for(delivery)
+      Cutoff.time_zone_for(delivery.pay_period).tzinfo.name
+    end
+
+    def deadline(delivery)
+      delivery.cutoff_at.in_time_zone(zone_for(delivery)).strftime("%A, %b %-d at %-l:%M %p")
+    end
+
+    def period_label(delivery)
+      period = delivery.pay_period
+      "#{period.start_date.strftime('%b %-d')}–#{period.end_date.strftime('%b %-d')}"
+    end
+
+    def subject(delivery)
+      count = delivery.pending_shift_count
+      "Approve #{@company.name} time by #{deadline(delivery)}: #{count} #{'shift'.pluralize(count)} waiting"
+    end
+
+    def review_link(user)
+      base = ENV.fetch("FRONTEND_URL") { ENV.fetch("ALLOWED_ORIGINS", "http://localhost:5173").split(",").first.strip }.chomp("/")
+      user.time_supervisor? ? "#{base}/supervisor" : "#{base}/companies/#{@company.id}/timekeeping-review"
+    end
+
+    def html(delivery, user)
+      h = ->(value) { CGI.escapeHTML(value.to_s) }
+      count = delivery.pending_shift_count
+      <<~HTML
+        <p>#{h.call(count)} #{h.call('shift'.pluralize(count))} in your review groups at #{h.call(@company.name)} still need approval for the #{h.call(period_label(delivery))} pay period.</p>
+        <p>Please review them by <strong>#{h.call(deadline(delivery))}</strong>, when time for this period locks.</p>
+        <p><a href="#{h.call(review_link(user))}">Open shift review</a></p>
+        <p>Replies to this email are not monitored.</p>
+      HTML
+    end
+  end
+end

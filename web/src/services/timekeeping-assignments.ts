@@ -68,6 +68,7 @@ export interface TimekeepingWorkerAssignment {
   assigned_at: string;
   assigned_by_name: string | null;
   superseded_at: string | null;
+  flexible_hours?: boolean;
   schedule: TimekeepingSchedule | null;
   review_group: TimekeepingReviewGroup | null;
   sites: TimekeepingSite[];
@@ -202,6 +203,7 @@ export const timekeepingAssignmentsApi = {
       site_ids: number[];
       primary_site_id: number | null;
       work_category_ids: number[];
+      flexible_hours?: boolean;
     },
   ) => api.put<{ assignment: TimekeepingWorkerAssignment }>(`/admin/timekeeping_assignments/workers/${employeeId}`, payload),
 };

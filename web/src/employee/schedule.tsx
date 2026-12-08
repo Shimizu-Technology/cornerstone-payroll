@@ -1,11 +1,12 @@
 import { useCallback, useState, type ReactElement } from 'react';
-import { ArrowLeft, Briefcase, CalendarClock, Clock, History, MapPin, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Briefcase, CalendarClock, CalendarOff, Clock, History, MapPin, RefreshCw } from 'lucide-react';
 import { Link } from 'react-router';
 import type { EmployeeApi } from './api';
 import type { WorkerScheduleState } from './schedule-contracts';
 import { useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { shortDate } from './format';
+import { MyScheduleCard, UpcomingShiftsCard } from './schedule-shifts';
 import { Card, Chip, EmpButton, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { useEmployeeData } from './useEmployeeData';
 
@@ -48,12 +49,17 @@ export function ScheduleHomeCard(): ReactElement {
           <CalendarClock aria-hidden="true" className="mt-0.5 size-6 shrink-0 text-[var(--action)]" />
           <div className="min-w-0">
             <p className="font-semibold">View your schedule, sites, and work categories</p>
-            <p className="emp-muted text-sm">Check your assigned shift window and review recorded work choices.</p>
+            <p className="emp-muted text-sm">Check your shifts, ask for time off, and review recorded work choices.</p>
           </div>
         </div>
-        <Link to="/schedule" className="emp-btn emp-btn-primary" onClick={focusHeadingOnNextScreen}>
-          Open schedule
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link to="/schedule" className="emp-btn emp-btn-primary" onClick={focusHeadingOnNextScreen}>
+            Open schedule
+          </Link>
+          <Link to="/leave" className="emp-btn emp-btn-secondary" onClick={focusHeadingOnNextScreen}>
+            Time off
+          </Link>
+        </div>
       </div>
     </Card>
   );
@@ -63,17 +69,24 @@ export function ScheduleScreen(): ReactElement {
   const { state: session } = useReadySession();
   const enabled = session.info.features.phoneClock === true;
   const [page, setPage] = useState(1);
+  const [weekStart, setWeekStart] = useState<string | undefined>(undefined);
 
   const load = useCallback(
-    (client: EmployeeApi, linkId: string, signal: AbortSignal) => client.schedule(linkId, { page }, signal),
-    [page],
+    (client: EmployeeApi, linkId: string, signal: AbortSignal) => client.schedule(linkId, { page, weekStart }, signal),
+    [page, weekStart],
   );
   const { state: dataState, reload: retry } = useEmployeeData<WorkerScheduleState>(
-    enabled ? `schedule:${page}` : null,
+    enabled ? `schedule:${page}:${weekStart ?? 'current'}` : null,
     load,
     { refreshOnEntry: true },
   );
-  const current = dataState.status === 'ready' ? dataState.data : null;
+  // Keep the last loaded week on screen while another week loads or fails,
+  // scoped to the current employer link so switching links never flashes a prior employer.
+  const [shown, setShown] = useState<{ linkId: string; data: WorkerScheduleState } | null>(null);
+  if (dataState.status === 'ready' && (shown?.linkId !== session.link.id || shown.data !== dataState.data)) {
+    setShown({ linkId: session.link.id, data: dataState.data });
+  }
+  const current = dataState.status === 'ready' ? dataState.data : (shown?.linkId === session.link.id ? shown.data : null);
 
   if (!enabled) {
     return (
@@ -102,6 +115,10 @@ export function ScheduleScreen(): ReactElement {
             <Clock aria-hidden="true" className="size-4" />
             <span>Time clock</span>
           </Link>
+          <Link to="/leave" className="emp-btn emp-btn-secondary" onClick={focusHeadingOnNextScreen}>
+            <CalendarOff aria-hidden="true" className="size-4" />
+            <span>Time off</span>
+          </Link>
           <EmpButton variant="quiet" onClick={retry}>
             <RefreshCw aria-hidden="true" className="size-4" />
             <span>Refresh</span>
@@ -109,12 +126,27 @@ export function ScheduleScreen(): ReactElement {
         </div>
       </div>
 
-      {dataState.status === 'error' ? (
-        <LoadProblem kind={dataState.kind} onRetry={retry} what="your schedule" />
+      {dataState.status === 'error' && !current ? (
+        <div className="space-y-2">
+          <LoadProblem kind={dataState.kind} onRetry={retry} what="your schedule" />
+          {weekStart && <EmpButton variant="quiet" onClick={() => setWeekStart(undefined)}>Back to this week</EmpButton>}
+        </div>
       ) : !current ? (
         <Card title="Loading schedule"><SkeletonRows rows={4} label="Loading your schedule" /></Card>
       ) : (
         <div className="space-y-4">
+          <UpcomingShiftsCard shifts={current.upcomingShifts} />
+
+          {current.mySchedule && (
+            <MyScheduleCard
+              week={current.mySchedule}
+              onWeekChange={setWeekStart}
+              loading={dataState.status === 'loading'}
+              loadFailed={dataState.status === 'error'}
+              onRetry={retry}
+            />
+          )}
+
           <Card title="Assigned schedule">
             {current.schedule ? (
               <div className="space-y-2">

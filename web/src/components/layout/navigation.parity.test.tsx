@@ -435,10 +435,18 @@ const TOOLS_FIRM_OPS_OFF: RenderedSidebarItem[] = [
 ];
 
 const TIMEKEEPING_DEMO_SETTINGS: RenderedSidebarItem[] = [
+  { label: "Today & Who's Working", href: '/companies/7/timekeeping-today', icon: 'lucide-sun' },
   { label: 'Schedules & work choices', href: '/companies/7/timekeeping-assignments', icon: 'lucide-calendar-days' },
+  { label: 'Client & task choices', href: '/companies/7/timekeeping-practice-choices', icon: 'lucide-list-plus' },
   { label: 'Site kiosks', href: '/companies/7/timekeeping-kiosks', icon: 'lucide-smartphone' },
   { label: 'Shift review & corrections', href: '/companies/7/timekeeping-review', icon: 'lucide-clipboard-check' },
   { label: 'Roles & access', href: '/companies/7/timekeeping-roles-access', icon: 'lucide-shield-check' },
+  { label: 'Work details & Unassigned', href: '/companies/7/timekeeping-work-details', icon: 'lucide-list-checks' },
+  { label: 'Weekly schedule', href: '/companies/7/timekeeping-schedule', icon: 'lucide-calendar-range' },
+  { label: 'Clock rules & hours alerts', href: '/companies/7/timekeeping-clock-rules', icon: 'lucide-alarm-clock-check' },
+  { label: "Who's working & team activity", href: '/companies/7/timekeeping-team', icon: 'lucide-users-round' },
+  { label: 'Leave requests', href: '/companies/7/timekeeping-leave', icon: 'lucide-calendar-off' },
+  { label: 'Pay stub requests', href: '/companies/7/timekeeping-pay-stubs', icon: 'lucide-file-text' },
   { label: 'Hours exports', href: '/companies/7/timekeeping-workforce-exports', icon: 'lucide-file-spreadsheet' },
   { label: 'Timekeeping activity', href: '/companies/7/timekeeping-activity-history', icon: 'lucide-clipboard-list' },
 ];

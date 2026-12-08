@@ -1,0 +1,146 @@
+import api from './api';
+import type { AttendanceSummary } from './timekeeping-schedule';
+
+export type TodayAttentionCategoryKey =
+  | 'open_clocks'
+  | 'pending_time_and_overtime'
+  | 'missing_work_categories'
+  | 'cutoff_problems'
+  | 'leave'
+  | 'locked_pins'
+  | 'statement_requests';
+
+export type TodayAttentionSeverity = 'critical' | 'warning' | 'info';
+
+export interface TodayAttentionItem {
+  category: TodayAttentionCategoryKey;
+  title: string;
+  count: number;
+  severity: TodayAttentionSeverity;
+  summary: string;
+  review_path: string;
+  review_label: string;
+  details: Record<string, unknown>;
+}
+
+export interface WhosWorkingShiftRow {
+  employee_id: number;
+  full_name: string;
+  shift_id: string;
+  status: 'working' | 'on_break';
+  clocked_in_at: string;
+  elapsed_seconds: number;
+  worked_seconds_so_far: number;
+  on_break_since: string | null;
+  break_elapsed_seconds: number | null;
+  break_type: string | null;
+  work_category_id: string | null;
+  work_category_name: string | null;
+  site_name: string | null;
+  stale: boolean;
+  stale_reason: string | null;
+  attendance: AttendanceSummary | null;
+}
+
+export interface WhosWorkingScheduledRow {
+  employee_id: number;
+  full_name: string;
+  state: 'starting' | 'late' | 'missed' | 'upcoming';
+  scheduled_shift: {
+    id: string;
+    work_date: string;
+    starts_at: string;
+    ends_at: string;
+    duration_seconds: number;
+  };
+}
+
+export interface WhosWorkingBoardData {
+  company_id: number;
+  timezone: string;
+  as_of: string;
+  work_date: string;
+  review_groups_assigned?: boolean;
+  working: WhosWorkingShiftRow[];
+  scheduled_not_clocked_in: WhosWorkingScheduledRow[];
+  summary: {
+    total_clocked_in?: number;
+    working_count: number;
+    on_break_count: number;
+    stale_count?: number;
+    starting_count: number;
+    late_count: number;
+    missed_count: number;
+    upcoming_count: number;
+  };
+}
+
+export interface TimekeepingTodayPayload {
+  company_id: number;
+  scope: 'staff' | 'supervisor';
+  timezone: string;
+  as_of: string;
+  work_date: string;
+  review_groups_assigned: boolean;
+  attention_count: number;
+  attention_items: TodayAttentionItem[];
+  categories: TodayAttentionItem[];
+  whos_working: WhosWorkingBoardData;
+}
+
+export interface TimekeepingTodayApi {
+  getToday: () => Promise<TimekeepingTodayPayload>;
+  getWhosWorking: () => Promise<WhosWorkingBoardData>;
+}
+
+export const staffTimekeepingTodayApi: TimekeepingTodayApi = {
+  getToday: () => api.get<TimekeepingTodayPayload>('/admin/timekeeping_today'),
+  getWhosWorking: () => api.get<WhosWorkingBoardData>('/admin/timekeeping_team/whos_working'),
+};
+
+export const supervisorTimekeepingTodayApi: TimekeepingTodayApi = {
+  getToday: () => api.get<TimekeepingTodayPayload>('/supervisor/today'),
+  getWhosWorking: () => api.get<WhosWorkingBoardData>('/supervisor/whos_working'),
+};
+
+export function formatElapsedDuration(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds)) return '0m';
+  const safe = Math.max(0, Math.floor(seconds));
+  const totalMinutes = Math.floor(safe / 60);
+  if (totalMinutes < 1) return '< 1m';
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours === 0) return `${minutes}m`;
+  if (minutes === 0) return `${hours}h`;
+  return `${hours}h ${minutes}m`;
+}
+
+export function formatBreakLabel(breakType: string | null): string {
+  switch (breakType) {
+    case 'unpaid_meal':
+      return 'Meal break';
+    case 'on_duty_meal':
+      return 'On-duty meal';
+    case 'paid_rest':
+      return 'Rest break';
+    default:
+      return 'Break';
+  }
+}
+
+export function formatStaleReason(reason: string | null): string {
+  switch (reason) {
+    case 'overdue_auto_close':
+      return '12h+ · auto-clock-out overdue';
+    case 'approaching_auto_close':
+      return 'Nearing 12h auto-clock-out';
+    case 'schedule':
+      return 'Past scheduled end';
+    case 'long_unscheduled':
+      return 'Long unscheduled clock';
+    case 'elapsed':
+      return 'Long-running open clock';
+    default:
+      return 'Needs attention';
+  }
+}
