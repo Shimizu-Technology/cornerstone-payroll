@@ -53,16 +53,19 @@ module Timekeeping
     def history_json(resolved, zone)
       return [] unless resolved.row
 
-      resolved.row.events.newest_first.includes(:actor_user).limit(HISTORY_LIMIT).map do |event|
-        {
+      resolved.row.events.newest_first.includes(:actor_user, :external_carry_record).limit(HISTORY_LIMIT).map do |event|
+        json = {
           id: event.id,
           action: event.action,
           cutoff_at: Cutoff.format_time(event.cutoff_at, zone),
           previous_cutoff_at: Cutoff.format_time(event.previous_cutoff_at, zone),
           reason: event.reason,
-          actor_name: event.actor_user&.name.to_s,
+          actor_name: event.actor_name,
           created_at: Cutoff.format_time(event.created_at, zone)
         }
+        # A change carried from the external workforce app says where it came from.
+        json[:imported_from] = { system: event.external_carry_record.source_system, source_id: event.external_carry_record.source_id } if event.carried?
+        json
       end
     end
   end
