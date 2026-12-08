@@ -25,8 +25,8 @@ RSpec.describe ExternalWorkforceHistory::StatementObligationConverter do
   before { enable_phone_clock_for!(company, admin) }
   after { FileUtils.remove_entry(bundle_dir) }
 
-  def import_snapshot!(records, snapshot_key: "aire-p314-#{SecureRandom.hex(3)}", dir: bundle_dir)
-    write_bundle(dir, records: records, snapshot_key: snapshot_key, chunk_size: 10)
+  def import_snapshot!(records, snapshot_key: "aire-p314-#{SecureRandom.hex(3)}", dir: bundle_dir, overrides: {})
+    write_bundle(dir, records: records, snapshot_key: snapshot_key, chunk_size: 10, overrides: overrides)
     TenantScope.with_company(company.id) do
       ExternalWorkforceHistory::SnapshotImporter.new.import!(
         company: company,
@@ -204,15 +204,18 @@ RSpec.describe ExternalWorkforceHistory::StatementObligationConverter do
 
       stmt_row = ExternalWorkforceStatementRecord.find_by!(source_record_id: "pay_document_item:802")
       original_sha = stmt_row.original_checksum
+      original_snapshot_record_id = stmt_row.snapshot_record_id
+      original_snapshot_id = stmt_row.external_workforce_snapshot_id
       expect(stmt_row.checksum_status).to eq("verified")
 
-      # Refreshed snapshot presents the SAME pay_document_item:802 with altered content -> flags checksum_mismatch and preserves original_checksum!
+      # Refreshed snapshot presents the SAME pay_document_item:802 with altered content -> flags checksum_mismatch
+      # while preserving v1's original_checksum, snapshot_record_id, artifact_reference, employee_id, pay_period_id, and summary_evidence!
       Dir.mktmpdir("ewh-p314-v2") do |dir_v2|
         snapshot_v2 = import_snapshot!([
           bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test")),
           bundle_record("pay_document_delivery", aire_pay_document_delivery(801, user_id: 11)),
           bundle_record("pay_document_item", aire_pay_document_item(802, pay_document_delivery_id: 801, reference: "stmt-v2-tampered"))
-        ], snapshot_key: "aire-v2-conflict", dir: dir_v2)
+        ], snapshot_key: "aire-v2-conflict", dir: dir_v2, overrides: { "exported_at" => "2026-12-08T09:00:00Z" })
 
         run_v2 = converter.convert!(company: company, snapshot_id: snapshot_v2, authorize: ->(_locked) { admin })
         expect(run_v2[:status]).to eq("completed_with_mismatches")
@@ -220,10 +223,494 @@ RSpec.describe ExternalWorkforceHistory::StatementObligationConverter do
 
         stmt_row.reload
         expect(stmt_row.original_checksum).to eq(original_sha)
+        expect(stmt_row.snapshot_record_id).to eq(original_snapshot_record_id)
+        expect(stmt_row.external_workforce_snapshot_id).to eq(original_snapshot_id)
+        expect(stmt_row.artifact_reference).to eq("stmt-v1")
+        expect(stmt_row.employee_id).to eq(ana.id)
+        expect(stmt_row.pay_period_id).to eq(pay_period.id)
+        expect(stmt_row.summary_evidence["reference"]).to eq("stmt-v1")
         expect(stmt_row.checksum_status).to eq("mismatch")
         expect(stmt_row.disposition).to eq("checksum_mismatch")
         expect(stmt_row.summary_evidence.dig("checksum_conflict", "preserved_original_checksum")).to eq(original_sha)
+        expect(stmt_row.summary_evidence.dig("checksum_conflict", "conflicting_snapshot_id")).to eq(snapshot_v2)
+        expect(stmt_row.summary_evidence.dig("checksum_conflict", "conflicting_snapshot_record_id")).to be_present
+        expect(stmt_row.summary_evidence.dig("checksum_conflict", "conflicting_checksum")).not_to eq(original_sha)
+
+        # Re-converting the older v1 snapshot NEVER clears the mismatch recorded by v2!
+        replay_v1 = converter.convert!(company: company, snapshot_id: snapshot_v1, authorize: ->(_locked) { admin })
+        expect(replay_v1[:stale_snapshot_ignored]).to be >= 1
+        stmt_row.reload
+        expect(stmt_row.checksum_status).to eq("mismatch")
+        expect(stmt_row.disposition).to eq("checksum_mismatch")
+        expect(stmt_row.snapshot_record_id).to eq(original_snapshot_record_id)
       end
+    end
+  end
+
+  it "verifies genuine AIRE float-canonicalized batches and exact canonical_payload_json while still catching tampering and import mismatches" do
+    # Build a real AIRE Payroll::BatchBuilder payload where hours/thresholds were hashed as Ruby Floats
+    # while schema_version stayed string "2.0", and p3.12 exported decimals as strings.
+    aire_float_canonical = ->(value) do
+      case value
+      when Hash
+        value.each_with_object({}) { |(k, v), out| out[k.to_s] = aire_float_canonical.call(v) }.sort.to_h
+      when Array
+        value.map { |child| aire_float_canonical.call(child) }
+      else
+        value
+      end
+    end
+
+    aire_float_inner = {
+      "schema_version" => "2.0",
+      "batch_id" => "batch_aire_real_1",
+      "overtime_policy" => {
+        "schema_version" => "2.0",
+        "calculation" => "weekly_only",
+        "weekly_threshold_hours" => 40.0,
+        "workweek_start" => "sunday",
+        "time_zone" => "Pacific/Guam"
+      },
+      "employees" => [
+        {
+          "source_user_id" => "11",
+          "display_name" => "Ana Cruz",
+          "total_hours" => 37.5,
+          "regular_hours" => 37.5,
+          "overtime_hours" => 0.0
+        }
+      ],
+      "summary" => {
+        "employee_count" => 1,
+        "total_hours" => 37.5,
+        "regular_hours" => 37.5,
+        "overtime_hours" => 0.0
+      }
+    }
+    aire_canonical_json_str = JSON.generate(aire_float_canonical.call(aire_float_inner))
+    aire_real_checksum = Digest::SHA256.hexdigest(aire_canonical_json_str)
+
+    # Snapshot payload has all floats converted to decimal strings per p3.12 contract
+    stringified_inner = {
+      "schema_version" => "2.0",
+      "batch_id" => "batch_aire_real_1",
+      "overtime_policy" => {
+        "schema_version" => "2.0",
+        "calculation" => "weekly_only",
+        "weekly_threshold_hours" => "40.0",
+        "workweek_start" => "sunday",
+        "time_zone" => "Pacific/Guam"
+      },
+      "employees" => [
+        {
+          "source_user_id" => "11",
+          "display_name" => "Ana Cruz",
+          "total_hours" => "37.50",
+          "regular_hours" => "37.50",
+          "overtime_hours" => "0.00"
+        }
+      ],
+      "summary" => {
+        "employee_count" => 1,
+        "total_hours" => "37.50",
+        "regular_hours" => "37.50",
+        "overtime_hours" => "0.00"
+      }
+    }
+
+    tampered_inner = stringified_inner.deep_dup
+    tampered_inner["employees"][0]["total_hours"] = "38.50"
+
+    fake_import = instance_double(
+      TimeTrackingImport,
+      external_batch_id: "batch_import_mismatch",
+      external_batch_checksum: "b" * 64
+    )
+    import_chain = double("TimeTrackingImportChain")
+    allow(TimeTrackingImport).to receive(:where).with(company_id: company.id).and_return(import_chain)
+    allow(import_chain).to receive_message_chain(:where, :not, :select, :index_by).and_return(
+      "batch_import_mismatch" => fake_import
+    )
+
+    snapshot_id = import_snapshot!([
+      bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz")),
+      # 1. Genuine AIRE float-canonicalized batch without canonical_payload_json
+      bundle_record("payroll_batch", aire_payroll_batch(101, public_id: "batch_aire_real_1", inner_payload: stringified_inner, checksum: aire_real_checksum)),
+      # 2. Genuine AIRE batch with exact canonical_payload_json
+      bundle_record("payroll_batch", aire_payroll_batch(102, public_id: "batch_aire_exact_json", inner_payload: stringified_inner, checksum: aire_real_checksum, canonical_payload_json: aire_canonical_json_str)),
+      # 3. Tampered float-canonicalized batch (hours altered from 37.50 to 38.50)
+      bundle_record("payroll_batch", aire_payroll_batch(103, public_id: "batch_aire_tampered", inner_payload: tampered_inner, checksum: aire_real_checksum)),
+      # 4. Tampered inner payload paired with original canonical_payload_json (numeric divergence caught!)
+      bundle_record("payroll_batch", aire_payroll_batch(104, public_id: "batch_aire_canonical_diverge", inner_payload: tampered_inner, checksum: aire_real_checksum, canonical_payload_json: aire_canonical_json_str)),
+      # 5. Valid float-canonicalized batch whose checksum disagrees with Cornerstone TimeTrackingImport
+      bundle_record("payroll_batch", aire_payroll_batch(105, public_id: "batch_import_mismatch", inner_payload: stringified_inner, checksum: aire_real_checksum))
+    ], snapshot_key: "aire-float-canon")
+
+    TenantScope.with_company(company.id) do
+      result = converter.convert!(company: company, snapshot_id: snapshot_id, authorize: ->(_locked) { admin })
+      expect(result[:status]).to eq("completed_with_mismatches")
+
+      real_row = ExternalWorkforceStatementRecord.find_by!(source_record_id: "payroll_batch:101")
+      expect(real_row).to have_attributes(checksum_status: "verified", disposition: "converted", reconciliation_status: "reconciled")
+      expect(real_row.summary_evidence["batch_checksum_verification"]).to eq("verified_via_canonical_float")
+
+      exact_row = ExternalWorkforceStatementRecord.find_by!(source_record_id: "payroll_batch:102")
+      expect(exact_row).to have_attributes(checksum_status: "verified", disposition: "converted", reconciliation_status: "reconciled")
+      expect(exact_row.summary_evidence["batch_checksum_verification"]).to eq("verified_exact_canonical_json")
+
+      tampered_row = ExternalWorkforceStatementRecord.find_by!(source_record_id: "payroll_batch:103")
+      expect(tampered_row).to have_attributes(checksum_status: "mismatch", disposition: "checksum_mismatch")
+      expect(tampered_row.summary_evidence["checksum_mismatch_reasons"]).to include("batch_payload_checksum_mismatch")
+
+      diverge_row = ExternalWorkforceStatementRecord.find_by!(source_record_id: "payroll_batch:104")
+      expect(diverge_row).to have_attributes(checksum_status: "mismatch", disposition: "checksum_mismatch")
+      expect(diverge_row.summary_evidence["checksum_mismatch_reasons"]).to include("batch_payload_checksum_mismatch")
+
+      import_mismatch_row = ExternalWorkforceStatementRecord.find_by!(source_record_id: "payroll_batch:105")
+      expect(import_mismatch_row).to have_attributes(checksum_status: "mismatch", disposition: "checksum_mismatch")
+      expect(import_mismatch_row.summary_evidence["checksum_mismatch_reasons"]).to include("cornerstone_import_checksum_mismatch")
+    end
+  end
+
+  it "allows normal AIRE metadata and forward lifecycle transitions without false mismatches and refuses stale-snapshot rollback" do
+    settlement_public_id = SecureRandom.uuid
+    snapshot_v1 = import_snapshot!([
+      bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test")),
+      bundle_record("payroll_batch", aire_payroll_batch(101)),
+      bundle_record("pay_document_delivery", aire_pay_document_delivery(801, user_id: 11, email_status: "pending")),
+      bundle_record("pay_document_item", aire_pay_document_item(802, pay_document_delivery_id: 801, download_count: 1).merge("updated_at" => "2026-11-20T12:00:00Z")),
+      bundle_record("payroll_settlement_case", aire_settlement_case(601, origin_payroll_batch_id: 101, source_user_id: 11, status: "open", public_id: settlement_public_id).merge("updated_at" => "2026-11-20T12:00:00Z"))
+    ], snapshot_key: "aire-lifecycle-v1", overrides: { "exported_at" => "2026-12-07T09:00:00Z" })
+    map_worker!(11, ana)
+
+    TenantScope.with_company(company.id) do
+      converter.convert!(company: company, snapshot_id: snapshot_v1, authorize: ->(_locked) { admin })
+
+      stmt = ExternalWorkforceStatementRecord.find_by!(source_record_id: "pay_document_item:802")
+      obl = ExternalWorkforcePayrollObligation.find_by!(source_record_id: "payroll_settlement_case:601")
+      v1_stmt_sha = stmt.original_checksum
+      v1_stmt_rec_id = stmt.snapshot_record_id
+      v1_obl_sha = obl.original_checksum
+      v1_obl_rec_id = obl.snapshot_record_id
+      expect(obl.obligation_status).to eq("open")
+
+      # v2 advances download_count (1 -> 3), email_status (pending -> sent), settlement status (open -> settled), and updated_at
+      Dir.mktmpdir("ewh-p314-lifecycle-v2") do |dir_v2|
+        snapshot_v2 = import_snapshot!([
+          bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test")),
+          bundle_record("payroll_batch", aire_payroll_batch(101)),
+          bundle_record("pay_document_delivery", aire_pay_document_delivery(801, user_id: 11, email_status: "sent")),
+          bundle_record("pay_document_item", aire_pay_document_item(802, pay_document_delivery_id: 801, download_count: 3).merge("updated_at" => "2026-11-25T12:00:00Z")),
+          bundle_record("payroll_settlement_case", aire_settlement_case(601, origin_payroll_batch_id: 101, source_user_id: 11, status: "settled", public_id: settlement_public_id).merge("updated_at" => "2026-11-25T12:00:00Z"))
+        ], snapshot_key: "aire-lifecycle-v2", dir: dir_v2, overrides: { "exported_at" => "2026-12-08T09:00:00Z" })
+
+        run_v2 = converter.convert!(company: company, snapshot_id: snapshot_v2, authorize: ->(_locked) { admin })
+        expect(run_v2[:status]).to eq("completed")
+        expect(run_v2[:checksum_summary][:mismatch]).to eq(0)
+
+        stmt.reload
+        expect(stmt).to have_attributes(
+          original_checksum: v1_stmt_sha,
+          snapshot_record_id: v1_stmt_rec_id,
+          checksum_status: "verified",
+          disposition: "converted"
+        )
+        expect(stmt.summary_evidence).to include("download_count" => 3, "email_status" => "sent")
+
+        obl.reload
+        expect(obl).to have_attributes(
+          original_checksum: v1_obl_sha,
+          snapshot_record_id: v1_obl_rec_id,
+          obligation_status: "settled",
+          checksum_status: "verified",
+          disposition: "converted"
+        )
+        expect(obl.open_obligation?).to be(false)
+
+        # Idempotent retry of v2 produces zero updates and zero false mismatches
+        retry_v2 = converter.convert!(company: company, snapshot_id: snapshot_v2, authorize: ->(_locked) { admin })
+        expect(retry_v2[:status]).to eq("completed")
+        expect(retry_v2[:outcomes]).to eq(created: 0, preserved: 3, updated: 0)
+
+        # Replaying the older v1 snapshot MUST NOT revert settled -> open or sent -> pending!
+        replay_v1 = converter.convert!(company: company, snapshot_id: snapshot_v1, authorize: ->(_locked) { admin })
+        expect(replay_v1[:stale_snapshot_ignored]).to be >= 2
+        expect(obl.reload.obligation_status).to eq("settled")
+        expect(stmt.reload.summary_evidence).to include("download_count" => 3, "email_status" => "sent")
+      end
+    end
+  end
+
+  it "closes previously open obligations when AIRE fulfills a request, issues a manual allocation, or resolves an attestation" do
+    snapshot_v1 = import_snapshot!([
+      bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", uuid: ana_uuid)),
+      bundle_record("pay_document_request", aire_pay_document_request(803, user_id: 11, status: "open")),
+      bundle_record("payroll_manual_allocation", aire_manual_allocation(901, user_id: 11, status: "committed", payment_cancelled_at: "2026-11-19T08:00:00Z")),
+      bundle_record("payroll_payment_attestation", aire_payment_attestation(701, user_id: 11, status: "pending_evidence", hours: "3.50", source_user_uuid: ana_uuid))
+    ], snapshot_key: "aire-close-v1", overrides: { "exported_at" => "2026-12-07T09:00:00Z" })
+    map_worker!(11, ana)
+
+    TenantScope.with_company(company.id) do
+      converter.convert!(company: company, snapshot_id: snapshot_v1, authorize: ->(_locked) { admin })
+      expect(ExternalWorkforcePayrollObligation.open_obligations.count).to eq(3)
+
+      # NIT 8: payment_cancelled_at is preserved on committed manual allocation obligation
+      alloc_obl = ExternalWorkforcePayrollObligation.find_by!(source_record_id: "payroll_manual_allocation:901")
+      expect(alloc_obl.evidence_summary["payment_cancelled_at"]).to eq("2026-11-19T08:00:00Z")
+
+      Dir.mktmpdir("ewh-p314-close-v2") do |dir_v2|
+        snapshot_v2 = import_snapshot!([
+          bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", uuid: ana_uuid)),
+          bundle_record("pay_document_request", aire_pay_document_request(803, user_id: 11, status: "fulfilled").merge("resolved_at" => "2026-11-22T10:00:00Z")),
+          bundle_record("payroll_manual_allocation", aire_manual_allocation(901, user_id: 11, status: "issued", issued_at: "2026-11-22T10:00:00Z", payment_reference: "CHK-5001", payment_cancelled_at: "2026-11-19T08:00:00Z")),
+          bundle_record("payroll_payment_attestation", aire_payment_attestation(701, user_id: 11, status: "resolved", hours: "3.50", source_user_uuid: ana_uuid, resolved_at: "2026-11-22T10:00:00Z", resolution_evidence: { "payroll_payment_event_id" => "evt_att_701" }))
+        ], snapshot_key: "aire-close-v2", dir: dir_v2, overrides: { "exported_at" => "2026-12-08T09:00:00Z" })
+
+        run_v2 = converter.convert!(company: company, snapshot_id: snapshot_v2, authorize: ->(_locked) { admin })
+        expect(run_v2[:status]).to eq("completed")
+        expect(run_v2[:counts][:open_obligations]).to eq(0)
+        expect(ExternalWorkforcePayrollObligation.open_obligations.count).to eq(0)
+
+        %w[
+          pay_document_request:803
+          payroll_manual_allocation:901
+          payroll_payment_attestation:701
+        ].each do |source_record_id|
+          obl = ExternalWorkforcePayrollObligation.find_by!(source_record_id: source_record_id)
+          expect(obl.obligation_status).to eq("settled")
+          expect(obl.checksum_status).to eq("verified")
+        end
+
+        # Closed statement/receipt records exist and NIT 8 preserves payment_cancelled_at on the receipt too
+        alloc_receipt = ExternalWorkforceStatementRecord.find_by!(record_kind: "payroll_receipt", source_record_id: "payroll_manual_allocation:901")
+        expect(alloc_receipt.summary_evidence["payment_cancelled_at"]).to eq("2026-11-19T08:00:00Z")
+
+        # Replaying v1 never re-opens closed obligations
+        converter.convert!(company: company, snapshot_id: snapshot_v1, authorize: ->(_locked) { admin })
+        expect(ExternalWorkforcePayrollObligation.open_obligations.count).to eq(0)
+      end
+    end
+  end
+
+  it "suppresses excluded_hours_obligation when covered by carryover, manual allocation, or pending attestation, and marks uncovered exclusions pending_review" do
+    snapshot_id = import_snapshot!([
+      bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz")),
+      bundle_record("payroll_batch", aire_payroll_batch(101, public_id: "batch_nov_1", start_date: "2026-11-01", end_date: "2026-11-15")),
+      bundle_record("payroll_batch", aire_payroll_batch(102, public_id: "batch_nov_2", start_date: "2026-11-16", end_date: "2026-11-30")),
+      # Covered by later carryover entry (time_entry 510)
+      bundle_record("payroll_batch_exclusion", aire_payroll_batch_exclusion(410, payroll_batch_id: 101, source_user_id: 11, source_time_entry_id: 510, held_total_hours: "4.00")),
+      bundle_record("payroll_batch_entry", aire_payroll_batch_entry(210, payroll_batch_id: 102, source_user_id: 11, source_time_entry_id: 510, source_kind: "carryover", total_hours: "4.00", regular_hours: "4.00")),
+      # Covered by manual allocation (time_entry 511)
+      bundle_record("payroll_batch_exclusion", aire_payroll_batch_exclusion(411, payroll_batch_id: 101, source_user_id: 11, source_time_entry_id: 511, held_total_hours: "3.00")),
+      bundle_record("payroll_manual_allocation", aire_manual_allocation(911, user_id: 11, time_entry_id: 511, status: "committed", regular_hours: "3.00")),
+      # Covered by pending attestation (time_entry 512)
+      bundle_record("payroll_batch_exclusion", aire_payroll_batch_exclusion(412, payroll_batch_id: 101, source_user_id: 11, source_time_entry_id: 512, held_total_hours: "2.50")),
+      bundle_record("payroll_payment_attestation", aire_payment_attestation(712, user_id: 11, time_entry_id: 512, status: "pending_evidence", hours: "2.50")),
+      # Uncovered exclusion (time_entry 513) -> pending_review, NOT open!
+      bundle_record("payroll_batch_exclusion", aire_payroll_batch_exclusion(413, payroll_batch_id: 101, source_user_id: 11, source_time_entry_id: 513, held_total_hours: "5.00"))
+    ], snapshot_key: "aire-exclusions-suppression")
+    map_worker!(11, ana)
+
+    TenantScope.with_company(company.id) do
+      result = converter.convert!(company: company, snapshot_id: snapshot_id, authorize: ->(_locked) { admin })
+      expect(result[:status]).to eq("completed")
+
+      excl_obligations = ExternalWorkforcePayrollObligation.where(obligation_kind: "excluded_hours_obligation").to_a
+      expect(excl_obligations.map(&:source_record_id)).to eq([ "payroll_batch_exclusion:413" ])
+
+      uncovered = excl_obligations.sole
+      expect(uncovered).to have_attributes(
+        obligation_status: "pending_review",
+        disposition: "pending_review",
+        reconciliation_status: "pending_review",
+        open_obligation?: false
+      )
+      expect(ExternalWorkforcePayrollObligation.open_obligations.where(obligation_kind: "excluded_hours_obligation")).to be_empty
+    end
+  end
+
+  it "excludes unmapped coworkers' lines from another employee's period evidence, resolves null-user entry events via O(1) lookup, and marks orphan records pending_review" do
+    coworker_uuid = SecureRandom.uuid
+    batch_payload = aire_payroll_batch(101, public_id: "batch_shared_1", start_date: "2026-11-01", end_date: "2026-11-15")
+    snapshot_id = import_snapshot!([
+      bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", uuid: ana_uuid)),
+      bundle_record("worker", aire_worker(22, first_name: "Ben", last_name: "Unmapped", uuid: coworker_uuid)),
+      bundle_record("payroll_calendar_period", aire_calendar_period(1, external_pay_period_id: pay_period.id, payroll_batch_id: 101)),
+      bundle_record("payroll_batch", batch_payload),
+      # Ana's batch entry + entry event with nil user_id & nil user_uuid (resolved via [batch_id, time_entry_id])
+      bundle_record("payroll_batch_entry", aire_payroll_batch_entry(201, payroll_batch_id: 101, source_user_id: 11, source_time_entry_id: 501, source_user_uuid: ana_uuid)),
+      bundle_record("payroll_entry_processing_event", aire_entry_processing_event(301, payroll_batch_id: 101, source_time_entry_id: 501, source_user_uuid: nil, external_pay_period_id: pay_period.id)),
+      # Unmapped Coworker Ben's batch entry, receipt event, and correction in the same batch/period
+      bundle_record("payroll_batch_entry", aire_payroll_batch_entry(202, payroll_batch_id: 101, source_user_id: 22, source_time_entry_id: 502, source_user_uuid: coworker_uuid)),
+      bundle_record("payroll_entry_processing_event", aire_entry_processing_event(302, payroll_batch_id: 101, source_time_entry_id: 502, source_user_uuid: coworker_uuid, external_pay_period_id: pay_period.id)),
+      bundle_record("payroll_obligation_correction", aire_obligation_correction(502, payroll_batch_entry_id: 202, successor_pay_period_id: pay_period.id, batch_checksum: batch_payload["checksum"])),
+      # Orphan records (NIT 7): pay_document_item without delivery, payroll_batch_entry without batch
+      bundle_record("pay_document_item", aire_pay_document_item(899, pay_document_delivery_id: 9999, reference: "orphan-stmt")),
+      bundle_record("payroll_batch_entry", aire_payroll_batch_entry(299, payroll_batch_id: 9999, source_user_id: 11, source_time_entry_id: 599))
+    ], snapshot_key: "aire-isolation-orphans")
+    map_worker!(11, ana)
+
+    TenantScope.with_company(company.id) do
+      converter.convert!(company: company, snapshot_id: snapshot_id, authorize: ->(_locked) { admin })
+
+      # SHOULD-FIX 6: Null-user entry event resolved to Ana via O(1) index
+      ana_receipt = ExternalWorkforceStatementRecord.find_by!(source_record_id: "payroll_entry_processing_event:301")
+      expect(ana_receipt).to have_attributes(source_worker_id: "11", employee_id: ana.id, disposition: "converted")
+
+      # SHOULD-FIX 5: Ana's period evidence contains ZERO of unmapped coworker Ben's lines
+      bundle = evidence.employee_period_evidence(company: company, employee_id: ana.id, pay_period_id: pay_period.id)
+      returned_source_ids = (bundle[:batches] + bundle[:receipts] + bundle[:late_corrections]).map { |r| r[:source_record_id] }
+      expect(returned_source_ids).to include("payroll_batch:101", "payroll_batch_entry:201", "payroll_entry_processing_event:301")
+      expect(returned_source_ids).not_to include(
+        "payroll_batch_entry:202",
+        "payroll_entry_processing_event:302",
+        "payroll_obligation_correction:502"
+      )
+
+      # NIT 7: Orphans are pending_review instead of converted/reconciled
+      orphan_item = ExternalWorkforceStatementRecord.find_by!(source_record_id: "pay_document_item:899")
+      expect(orphan_item).to have_attributes(
+        disposition: "pending_review",
+        reconciliation_status: "pending_review",
+        disposition_reason: "missing_parent_pay_document_delivery"
+      )
+      orphan_entry = ExternalWorkforceStatementRecord.find_by!(source_record_id: "payroll_batch_entry:299")
+      expect(orphan_entry).to have_attributes(
+        disposition: "pending_review",
+        reconciliation_status: "pending_review",
+        disposition_reason: "missing_parent_payroll_batch"
+      )
+    end
+  end
+
+  it "enforces Gate.enabled? in the rake task preview mode" do
+    Rails.application.load_tasks unless Rake::Task.task_defined?("workforce_history:convert_statements_obligations")
+    snapshot_id = import_snapshot!([
+      bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz")),
+      bundle_record("payroll_batch", aire_payroll_batch(101))
+    ], snapshot_key: "aire-rake-gate")
+
+    latest = TenantScope.with_company(company.id) do
+      CompanyModuleSwitch.open.find_by!(company: company, key: Timekeeping::PhoneClock::SWITCH_KEY)
+    end
+    TenantScope.with_company(company.id) do
+      ModuleSwitch.turn_off!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: latest.id, reason: "Test gate")
+    end
+
+    saved_env = %w[COMPANY_ID SNAPSHOT_KEY APPLY].to_h { |k| [ k, ENV[k] ] }
+    begin
+      ENV["COMPANY_ID"] = company.id.to_s
+      ENV["SNAPSHOT_KEY"] = "aire-rake-gate"
+      ENV.delete("APPLY")
+      task = Rake::Task["workforce_history:convert_statements_obligations"]
+      task.reenable
+
+      expect { task.invoke }.to raise_error(SystemExit)
+      expect(TenantScope.with_company(company.id) { ExternalWorkforceStatementImport.where(external_workforce_snapshot_id: snapshot_id).count }).to eq(0)
+    ensure
+      saved_env.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
+    end
+  end
+end
+
+RSpec.describe "ExternalWorkforceHistory::StatementObligationConverter concurrency", :postgres_concurrency do
+  include ExternalWorkforceHistoryHelpers
+
+  self.use_transactional_tests = false
+
+  before do
+    @bundle_dir = Dir.mktmpdir("ewh-p314-concurrency")
+    @organization = create(:organization, slug: "ewh-race-#{SecureRandom.hex(4)}")
+    @company = aire_demo_company(name: "Race Demo Co", organization: @organization)
+    @admin = create(:user, role: :org_admin, organization: @organization, company: @company)
+    @department = create(:department, company: @company)
+    @ana = create(:employee, company: @company, department: @department, first_name: "Ana", last_name: "Cruz", email: "ana.race@harborfinch.test")
+    enable_phone_clock_for!(@company, @admin)
+
+    write_bundle(@bundle_dir, records: [
+      bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana.race@harborfinch.test")),
+      bundle_record("payroll_batch", aire_payroll_batch(101)),
+      bundle_record("payroll_batch_entry", aire_payroll_batch_entry(201, payroll_batch_id: 101, source_user_id: 11)),
+      bundle_record("payroll_settlement_case", aire_settlement_case(601, origin_payroll_batch_id: 101, source_user_id: 11))
+    ], snapshot_key: "aire-race-#{SecureRandom.hex(3)}", chunk_size: 10)
+
+    TenantScope.with_company(@company.id) do
+      @snapshot_id = ExternalWorkforceHistory::SnapshotImporter.new.import!(
+        company: @company,
+        reader: ExternalWorkforceHistory::BundleReader.new(@bundle_dir),
+        authorize: ->(_locked) { @admin }
+      ).fetch(:snapshot_id)
+      mapping = ExternalWorkforceIdentityMapping.find_by!(company_id: @company.id, source_worker_id: "11")
+      ExternalWorkforceHistory::IdentityMapper.new.record_disposition!(
+        company: @company,
+        mapping_id: mapping.id,
+        disposition: "matched",
+        employee_id: @ana.id,
+        reason: "Concurrency test match",
+        lock_version: mapping.lock_version,
+        authorize: ->(_locked) { @admin }
+      )
+    end
+  end
+
+  after do
+    FileUtils.remove_entry(@bundle_dir) if @bundle_dir && Dir.exist?(@bundle_dir)
+    if @company
+      ApplicationRecord.transaction do
+        ApplicationRecord.connection.execute("SET LOCAL session_replication_role = 'replica'")
+        ExternalWorkforceStatementImport.where(company_id: @company.id).delete_all
+        ExternalWorkforceStatementRecord.where(company_id: @company.id).delete_all
+        ExternalWorkforcePayrollObligation.where(company_id: @company.id).delete_all
+        ExternalWorkforceIdentityMapping.where(company_id: @company.id).delete_all
+        ExternalWorkforceSnapshotRecord.where(company_id: @company.id).delete_all
+        ExternalWorkforceSnapshot.where(company_id: @company.id).delete_all
+        AuditLog.where(company_id: @company.id).delete_all
+        CompanyModuleSwitch.where(company_id: @company.id).delete_all
+        Employee.where(company_id: @company.id).delete_all
+        Department.where(company_id: @company.id).delete_all
+        User.where(id: @admin.id).delete_all
+        Organization.where(id: @organization.id).update_all(primary_company_id: nil)
+        FinanceBook.where(organization_id: @organization.id).delete_all
+        Company.where(id: @company.id).delete_all
+        Organization.where(id: @organization.id).delete_all
+      end
+    end
+  end
+
+  it "serializes two concurrent conversion threads via company advisory lock with zero duplicates and clean run receipts" do
+    ready = Queue.new
+    go = Queue.new
+
+    threads = 2.times.map do
+      Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          ready << true
+          Timeout.timeout(10) { go.pop }
+          TenantScope.with_company(@company.id) do
+            ExternalWorkforceHistory::StatementObligationConverter.new.convert!(
+              company: @company,
+              snapshot_id: @snapshot_id,
+              authorize: ->(_locked) { @admin }
+            )
+          end
+        end
+      end
+    end
+
+    2.times { Timeout.timeout(10) { ready.pop } }
+    2.times { go << true }
+    results = threads.map { |t| Timeout.timeout(20) { t.value } }
+
+    expect(results.map { |r| r[:status] }).to eq(%w[completed completed])
+    expect(results.map { |r| r[:outcomes] }).to contain_exactly(
+      { created: 3, preserved: 0, updated: 0 },
+      { created: 0, preserved: 3, updated: 0 }
+    )
+
+    TenantScope.with_company(@company.id) do
+      expect(ExternalWorkforceStatementRecord.where(company_id: @company.id).count).to eq(2)
+      expect(ExternalWorkforcePayrollObligation.where(company_id: @company.id).count).to eq(1)
+      expect(ExternalWorkforceStatementImport.where(company_id: @company.id).count).to eq(2)
     end
   end
 end

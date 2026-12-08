@@ -13,7 +13,7 @@ class ExternalWorkforceStatementRecord < ApplicationRecord
     late_correction
   ].freeze
   CHECKSUM_STATUSES = %w[verified mismatch].freeze
-  DISPOSITIONS = %w[converted unresolved_employee excluded checksum_mismatch].freeze
+  DISPOSITIONS = %w[converted unresolved_employee excluded pending_review checksum_mismatch].freeze
   RECONCILIATION_STATUSES = %w[reconciled pending_review checksum_mismatch].freeze
 
   belongs_to :company

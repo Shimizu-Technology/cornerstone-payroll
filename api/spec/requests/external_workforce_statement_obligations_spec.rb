@@ -120,6 +120,40 @@ RSpec.describe "Admin external workforce statements & obligations (p3.14 / #887)
     expect(AuditLog.where(company_id: company.id, action: "external_workforce_history#employee_period_evidence_retrieved").count).to eq(1)
   end
 
+  it "never attributes unmapped coworkers' batch or receipt lines to another employee's period evidence over HTTP" do
+    coworker_uuid = SecureRandom.uuid
+    batch_payload = aire_payroll_batch(102, public_id: "batch_hf_coworker", start_date: "2026-11-01", end_date: "2026-11-15")
+    Dir.mktmpdir("ewh-p314-coworker") do |dir|
+      write_bundle(dir, records: [
+        bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test", uuid: ana_uuid)),
+        bundle_record("worker", aire_worker(22, first_name: "Ben", last_name: "Unmapped", email: "ben@harborfinch.test", uuid: coworker_uuid)),
+        bundle_record("payroll_calendar_period", aire_calendar_period(2, external_pay_period_id: pay_period.id, payroll_batch_id: 102)),
+        bundle_record("payroll_batch", batch_payload),
+        bundle_record("payroll_batch_entry", aire_payroll_batch_entry(211, payroll_batch_id: 102, source_user_id: 11, source_time_entry_id: 611, source_user_uuid: ana_uuid)),
+        bundle_record("payroll_batch_entry", aire_payroll_batch_entry(212, payroll_batch_id: 102, source_user_id: 22, source_time_entry_id: 612, source_user_uuid: coworker_uuid)),
+        bundle_record("payroll_entry_processing_event", aire_entry_processing_event(312, payroll_batch_id: 102, source_time_entry_id: 612, source_user_uuid: coworker_uuid, external_pay_period_id: pay_period.id))
+      ], snapshot_key: "aire-coworker-isolation", chunk_size: 10, overrides: { "exported_at" => "2026-12-08T10:00:00Z" })
+
+      coworker_snap_id = TenantScope.with_company(company.id) do
+        ExternalWorkforceHistory::SnapshotImporter.new.import!(
+          company: company,
+          reader: ExternalWorkforceHistory::BundleReader.new(dir),
+          authorize: ->(_locked) { org_admin }
+        ).fetch(:snapshot_id)
+      end
+
+      post "#{base}/snapshots/#{coworker_snap_id}/convert_statements_obligations", headers: headers_for(firm_admin)
+      expect(response).to have_http_status(:ok)
+
+      get "#{base}/employees/#{ana.id}/period_evidence", params: { pay_period_id: pay_period.id }, headers: headers_for(firm_admin)
+      expect(response).to have_http_status(:ok)
+      body = response.parsed_body
+      all_ids = (body.fetch("batches") + body.fetch("receipts") + body.fetch("late_corrections")).map { |r| r.fetch("source_record_id") }
+      expect(all_ids).to include("payroll_batch:102", "payroll_batch_entry:211")
+      expect(all_ids).not_to include("payroll_batch_entry:212", "payroll_entry_processing_event:312")
+    end
+  end
+
   it "forbids time_supervisor, manager, and accountant from reading or converting pay statements and obligations (fail-closed 403)" do
     TenantScope.with_company(company.id) do
       ExternalWorkforceHistory::StatementObligationConverter.new.convert!(

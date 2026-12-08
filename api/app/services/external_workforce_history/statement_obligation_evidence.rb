@@ -138,9 +138,22 @@ module ExternalWorkforceHistory
 
       # Include parent company-level finalized batch and batch-receipt records
       # linked to the same pay period or batch public IDs referenced by the employee.
+      # Require source_worker_id: nil and company-level record types so coworkers'
+      # unmapped worker-specific lines can never bleed into another employee's period.
       batch_public_ids = employee_records.filter_map(&:source_batch_public_id).uniq
       shared_scope = ExternalWorkforceStatementRecord
-        .where(company_id: company.id, employee_id: nil, record_kind: %w[payroll_batch payroll_receipt late_correction])
+        .where(
+          company_id: company.id,
+          employee_id: nil,
+          source_worker_id: nil,
+          record_kind: %w[payroll_batch payroll_receipt late_correction],
+          source_record_type: %w[
+            payroll_batch
+            payroll_batch_processing_event
+            payroll_settlement_reconciliation
+            payroll_late_hours_retirement
+          ]
+        )
       shared_records = if pay_period
         if batch_public_ids.any?
           shared_scope.where("pay_period_id = :pp OR source_batch_public_id IN (:batches)", pp: pay_period.id, batches: batch_public_ids)

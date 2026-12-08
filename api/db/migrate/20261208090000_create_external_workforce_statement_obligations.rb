@@ -120,7 +120,7 @@ class CreateExternalWorkforceStatementObligations < ActiveRecord::Migration[8.1]
       t.check_constraint "source_embedded_checksum IS NULL OR source_embedded_checksum ~ #{SHA256_FORMAT}",
         name: :ext_wf_stmt_records_embedded_sha_check
       t.check_constraint "checksum_status IN ('verified', 'mismatch')", name: :ext_wf_stmt_records_checksum_status_check
-      t.check_constraint "disposition IN ('converted', 'unresolved_employee', 'excluded', 'checksum_mismatch')",
+      t.check_constraint "disposition IN ('converted', 'unresolved_employee', 'excluded', 'pending_review', 'checksum_mismatch')",
         name: :ext_wf_stmt_records_disposition_check
       t.check_constraint "reconciliation_status IN ('reconciled', 'pending_review', 'checksum_mismatch')",
         name: :ext_wf_stmt_records_reconciliation_check
@@ -213,7 +213,7 @@ class CreateExternalWorkforceStatementObligations < ActiveRecord::Migration[8.1]
         name: :ext_wf_obligations_period_order_check
       t.check_constraint <<~SQL.squish, name: :ext_wf_obligations_status_check
         obligation_status IN ('open', 'routed_to_next_period', 'pending_evidence', 'committed_unissued',
-          'settled', 'not_payable', 'superseded')
+          'pending_review', 'settled', 'not_payable', 'superseded')
       SQL
       t.check_constraint "destination_kind IS NULL OR destination_kind IN ('unassigned', 'regular', 'supplemental', 'not_payable')",
         name: :ext_wf_obligations_destination_check
@@ -223,7 +223,7 @@ class CreateExternalWorkforceStatementObligations < ActiveRecord::Migration[8.1]
       t.check_constraint "source_embedded_checksum IS NULL OR source_embedded_checksum ~ #{SHA256_FORMAT}",
         name: :ext_wf_obligations_embedded_sha_check
       t.check_constraint "checksum_status IN ('verified', 'mismatch')", name: :ext_wf_obligations_checksum_status_check
-      t.check_constraint "disposition IN ('converted', 'unresolved_employee', 'excluded', 'checksum_mismatch')",
+      t.check_constraint "disposition IN ('converted', 'unresolved_employee', 'excluded', 'pending_review', 'checksum_mismatch')",
         name: :ext_wf_obligations_disposition_check
       t.check_constraint "reconciliation_status IN ('reconciled', 'pending_review', 'checksum_mismatch')",
         name: :ext_wf_obligations_reconciliation_check

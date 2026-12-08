@@ -19,6 +19,96 @@ module ExternalWorkforceHistory
   class StatementObligationConverter
     ADVISORY_LOCK_NAMESPACE = 710_887
     SHA256_REGEX = /\A[0-9a-f]{64}\z/
+    DECIMAL_STRING_REGEX = /\A-?\d+\.\d+\z/
+    NUMERIC_STRING_REGEX = /\A-?\d+(?:\.\d+)?\z/
+
+    # Keys serialized as Ruby Floats by AIRE's Payroll::BatchBuilder +
+    # Payroll::CanonicalPayload (via BigDecimal#to_f), which p3.12 exports
+    # as decimal strings so no floats enter snapshot bundles.
+    AIRE_BATCH_FLOAT_KEYS = %w[
+      total_hours
+      regular_hours
+      overtime_hours
+      held_total_hours
+      held_regular_hours
+      held_overtime_hours
+      hours
+      weekly_threshold_hours
+      daily_threshold_hours
+      daily_cumulative_before
+      daily_cumulative_after
+      weekly_cumulative_before
+      weekly_cumulative_after
+    ].freeze
+
+    AIRE_STRING_VERSION_KEYS = %w[
+      schema_version
+      contract_version
+      allocation_contract_version
+      version
+    ].freeze
+
+    COMMON_MUTABLE_METADATA_KEYS = %w[updated_at lock_version].freeze
+
+    MUTABLE_FIELDS_BY_RECORD_TYPE = {
+      "pay_document_item" => %w[download_count last_downloaded_at],
+      "pay_document_delivery" => %w[email_status emailed_at email_error revoked_at expires_at former_staff_access],
+      "pay_document_request" => %w[status resolved_at resolved_by_id resolution_note],
+      "payroll_settlement_case" => %w[
+        status destination_kind target_payroll_calendar_period_id target_external_pay_period_id
+        action_due_on owner_role resolution_note resolved_at resolved_by_id
+      ],
+      "payroll_manual_allocation" => %w[
+        status issued_at voided_at payment_cancelled_at payment_method payment_reference
+        external_pay_period_id external_payroll_item_id pay_date reason
+      ],
+      "payroll_payment_attestation" => %w[
+        status resolved_at retracted_at resolution_reason retraction_reason resolution_evidence
+      ]
+    }.freeze
+
+    ALLOWED_EMAIL_STATUS_TRANSITIONS = {
+      "pending" => %w[pending queued sent delivered failed bounced],
+      "queued" => %w[queued sent delivered failed bounced],
+      "sent" => %w[sent delivered bounced],
+      "delivered" => %w[delivered],
+      "failed" => %w[failed pending queued sent delivered bounced],
+      "bounced" => %w[bounced]
+    }.freeze
+
+    ALLOWED_STATUS_TRANSITIONS = {
+      "pay_document_request" => {
+        "open" => %w[open fulfilled dismissed],
+        "fulfilled" => %w[fulfilled],
+        "settled" => %w[fulfilled],
+        "dismissed" => %w[dismissed],
+        "superseded" => %w[dismissed]
+      },
+      "payroll_settlement_case" => {
+        "open" => %w[open scheduled in_payroll settled not_payable superseded],
+        "scheduled" => %w[scheduled in_payroll settled not_payable superseded],
+        "in_payroll" => %w[scheduled in_payroll settled not_payable superseded],
+        "routed_to_next_period" => %w[scheduled in_payroll settled not_payable superseded],
+        "settled" => %w[settled],
+        "not_payable" => %w[not_payable],
+        "superseded" => %w[superseded]
+      },
+      "payroll_manual_allocation" => {
+        "committed" => %w[committed issued voided],
+        "committed_unissued" => %w[committed issued voided],
+        "issued" => %w[issued voided],
+        "settled" => %w[issued voided],
+        "voided" => %w[voided],
+        "superseded" => %w[voided]
+      },
+      "payroll_payment_attestation" => {
+        "pending_evidence" => %w[pending_evidence resolved retracted],
+        "resolved" => %w[resolved retracted],
+        "settled" => %w[resolved retracted],
+        "retracted" => %w[retracted],
+        "superseded" => %w[retracted]
+      }
+    }.freeze
 
     RELEVANT_RECORD_TYPES = %w[
       worker
@@ -86,6 +176,7 @@ module ExternalWorkforceHistory
             created: outcomes[:created],
             preserved: outcomes[:preserved],
             updated: outcomes[:updated],
+            stale_snapshot_ignored: summary[:stale_snapshot_ignored],
             verified_checksums: summary[:checksum_summary][:verified],
             mismatch_checksums: summary[:checksum_summary][:mismatch],
             open_obligations: summary[:counts][:open_obligations],
@@ -113,6 +204,7 @@ module ExternalWorkforceHistory
             counts_by_kind: summary[:counts][:statement_records_by_kind].merge(summary[:counts][:obligations_by_kind]),
             counts_by_disposition: summary[:counts][:by_disposition],
             checksum_reconciliation: summary[:checksum_summary],
+            stale_snapshot_ignored: summary[:stale_snapshot_ignored],
             outcomes: outcomes
           }
         )
@@ -151,7 +243,7 @@ module ExternalWorkforceHistory
 
       build_original_statements(context, statement_candidates, obligation_candidates)
       build_batches_and_entries(context, statement_candidates)
-      build_receipts(context, statement_candidates)
+      build_receipts(context, statement_candidates, obligation_candidates)
       build_exclusions(context, statement_candidates, obligation_candidates)
       build_late_corrections(context, statement_candidates)
       build_obligations(context, obligation_candidates)
@@ -206,6 +298,32 @@ module ExternalWorkforceHistory
 
       batches_by_id = parsed_by_type.fetch("payroll_batch", []).index_by { |item| item[:record].source_id }
       batch_entries_by_id = parsed_by_type.fetch("payroll_batch_entry", []).index_by { |item| item[:record].source_id }
+      batch_entries_by_batch_and_time_entry = {}
+      carryover_or_correction_by_time_entry_id = Hash.new { |h, k| h[k] = [] }
+      parsed_by_type.fetch("payroll_batch_entry", []).each do |entry|
+        entry_payload = entry[:payload]
+        time_entry_id = extract_id(entry_payload["source_time_entry_id"])
+        if time_entry_id.present?
+          key = [ entry_payload["payroll_batch_id"].to_s, time_entry_id ]
+          batch_entries_by_batch_and_time_entry[key] ||= entry
+          if entry_payload["source_kind"].to_s.in?(%w[carryover correction])
+            carryover_or_correction_by_time_entry_id[time_entry_id] << entry
+          end
+        end
+      end
+
+      manual_allocation_time_entry_ids = parsed_by_type.fetch("payroll_manual_allocation", []).filter_map do |item|
+        next if item[:payload]["status"].to_s == "voided"
+
+        extract_id(item[:payload]["time_entry_id"] || item[:payload]["source_time_entry_id"])
+      end.to_set
+
+      attestation_time_entry_ids = parsed_by_type.fetch("payroll_payment_attestation", []).filter_map do |item|
+        next unless item[:payload]["status"].to_s.in?(%w[pending_evidence resolved])
+
+        extract_id(item[:payload]["time_entry_id"] || item[:payload]["source_time_entry_id"])
+      end.to_set
+
       deliveries_by_id = parsed_by_type.fetch("pay_document_delivery", []).index_by { |item| item[:record].source_id }
       downloads_by_item_id = parsed_by_type.fetch("pay_document_download", []).group_by { |item| item[:payload]["pay_document_item_id"].to_s }
       items_by_delivery_id = parsed_by_type.fetch("pay_document_item", []).group_by { |item| item[:payload]["pay_document_delivery_id"].to_s }
@@ -225,6 +343,31 @@ module ExternalWorkforceHistory
         .where(company_id: company.id, source_system: snapshot.source_system)
         .index_by(&:source_record_id)
 
+      existing_rows = existing_statements.values + existing_obligations.values
+      existing_snapshot_record_ids = existing_rows.map(&:snapshot_record_id).uniq
+      existing_snapshot_records = if existing_snapshot_record_ids.any?
+        ExternalWorkforceSnapshotRecord
+          .where(company_id: company.id, id: existing_snapshot_record_ids)
+          .index_by(&:id)
+      else
+        {}
+      end
+
+      referenced_snapshot_ids = [ snapshot.id ]
+      existing_rows.each do |row|
+        referenced_snapshot_ids << row.external_workforce_snapshot_id
+        evidence = row_evidence_hash(row)
+        conflict_snap_id = parse_integer(evidence.dig("checksum_conflict", "conflicting_snapshot_id"))
+        latest_snap_id = parse_integer(evidence.dig("reconciliation_metadata", "latest_snapshot_id"))
+        referenced_snapshot_ids << conflict_snap_id if conflict_snap_id
+        referenced_snapshot_ids << latest_snap_id if latest_snap_id
+      end
+      snapshots_by_id = ExternalWorkforceSnapshot
+        .where(company_id: company.id, id: referenced_snapshot_ids.uniq)
+        .index_by(&:id)
+      snapshots_by_id[snapshot.id] ||= snapshot
+      snapshot_order_keys = snapshots_by_id.transform_values { |snap| compute_snapshot_order_key(snap) }
+
       {
         company: company,
         snapshot: snapshot,
@@ -238,13 +381,20 @@ module ExternalWorkforceHistory
         calendar_by_batch_id: calendar_by_batch_id,
         batches_by_id: batches_by_id,
         batch_entries_by_id: batch_entries_by_id,
+        batch_entries_by_batch_and_time_entry: batch_entries_by_batch_and_time_entry,
+        carryover_or_correction_by_time_entry_id: carryover_or_correction_by_time_entry_id,
+        manual_allocation_time_entry_ids: manual_allocation_time_entry_ids,
+        attestation_time_entry_ids: attestation_time_entry_ids,
         deliveries_by_id: deliveries_by_id,
         downloads_by_item_id: downloads_by_item_id,
         items_by_delivery_id: items_by_delivery_id,
         settlement_exclusion_ids: settlement_exclusion_ids,
         payroll_items_by_emp_period: payroll_items_by_emp_period,
         existing_statements: existing_statements,
-        existing_obligations: existing_obligations
+        existing_obligations: existing_obligations,
+        existing_snapshot_records: existing_snapshot_records,
+        snapshots_by_id: snapshots_by_id,
+        snapshot_order_keys: snapshot_order_keys
       }
     end
 
@@ -322,6 +472,7 @@ module ExternalWorkforceHistory
           work_period_end: period_end,
           pay_date: pay_date,
           artifact_reference: payload["reference"]&.to_s,
+          pending_review_reason: delivery ? nil : "missing_parent_pay_document_delivery",
           checksum_reasons: checksum_reasons,
           summary_evidence: summary.compact
         )
@@ -429,6 +580,43 @@ module ExternalWorkforceHistory
               non_payable_provenance: true
             }.compact
           )
+
+          # Close any previously open statement-request obligation when AIRE fulfills or dismisses it.
+          if ctx[:existing_obligations]["pay_document_request:#{item[:record].source_id}"]
+            obligation_candidates << build_obligation_candidate(
+              ctx,
+              item: item,
+              obligation_kind: "open_statement_request",
+              obligation_status: excluded_flag ? "superseded" : "settled",
+              source_worker_id: source_worker_id,
+              employee_id: employee_id,
+              worker_reason: worker_reason,
+              pay_period: nil,
+              target_pay_period: nil,
+              work_period_start: nil,
+              work_period_end: nil,
+              original_work_date: pay_date,
+              action_due_on: nil,
+              destination_kind: nil,
+              hours: nil,
+              amount_cents: nil,
+              excluded: excluded_flag,
+              exclusion_reason: excluded_flag ? "statement_request_dismissed" : nil,
+              checksum_reasons: item[:checksum_reasons],
+              evidence_summary: {
+                request_source: payload["source"],
+                document_kind: payload["document_kind"],
+                scope: payload["scope"],
+                document_reference: payload["document_reference"],
+                document_date: pay_date&.iso8601,
+                year: payload["year"],
+                recipient_kind: payload["recipient_kind"],
+                status: status,
+                resolved_at: payload["resolved_at"],
+                resolution_note: payload["resolution_note"]
+              }.compact
+            )
+          end
         end
       end
     end
@@ -448,7 +636,7 @@ module ExternalWorkforceHistory
           end_date: end_date
         )
 
-        embedded_checksum, checksum_reasons = verify_batch_checksum(ctx, payload, item[:checksum_reasons])
+        embedded_checksum, checksum_reasons, batch_verification = verify_batch_checksum(ctx, payload, item[:checksum_reasons])
 
         statement_candidates << build_statement_candidate(
           ctx,
@@ -472,7 +660,8 @@ module ExternalWorkforceHistory
             finalized_at: payload["finalized_at"],
             summary: payload["summary"],
             issues: payload["issues"],
-            external_pay_period_id: cal_payload["external_pay_period_id"]
+            external_pay_period_id: cal_payload["external_pay_period_id"],
+            batch_checksum_verification: batch_verification
           }.compact
         )
       end
@@ -513,6 +702,7 @@ module ExternalWorkforceHistory
           source_batch_public_id: batch_payload["public_id"]&.to_s,
           artifact_reference: payload["line_key"]&.to_s,
           source_embedded_checksum: batch_checksum,
+          pending_review_reason: batch ? nil : "missing_parent_payroll_batch",
           checksum_reasons: item[:checksum_reasons],
           summary_evidence: {
             source_kind: source_kind,
@@ -530,7 +720,7 @@ module ExternalWorkforceHistory
       end
     end
 
-    def build_receipts(ctx, statement_candidates)
+    def build_receipts(ctx, statement_candidates, obligation_candidates)
       ctx[:parsed].fetch("payroll_batch_processing_event", []).each do |item|
         payload = item[:payload]
         batch = ctx[:batches_by_id][payload["payroll_batch_id"].to_s]
@@ -558,6 +748,7 @@ module ExternalWorkforceHistory
           source_batch_public_id: batch_payload["public_id"]&.to_s,
           artifact_reference: payload["event_id"]&.to_s,
           source_embedded_checksum: valid_sha256_or_nil(batch_payload["checksum"]),
+          pending_review_reason: batch ? nil : "missing_parent_payroll_batch",
           checksum_reasons: item[:checksum_reasons],
           summary_evidence: {
             event_id: payload["event_id"],
@@ -599,6 +790,7 @@ module ExternalWorkforceHistory
           source_batch_public_id: batch_payload["public_id"]&.to_s,
           artifact_reference: payload["payment_reference"].presence || payload["event_id"]&.to_s,
           source_embedded_checksum: valid_sha256_or_nil(batch_payload["checksum"]),
+          pending_review_reason: batch ? nil : "missing_parent_payroll_batch",
           checksum_reasons: item[:checksum_reasons],
           summary_evidence: {
             event_id: payload["event_id"],
@@ -658,9 +850,51 @@ module ExternalWorkforceHistory
             payment_reference: payload["payment_reference"],
             issued_at: payload["issued_at"],
             voided_at: payload["voided_at"],
+            payment_cancelled_at: payload["payment_cancelled_at"],
             reason: payload["reason"]
           }.compact
         )
+
+        # Close any previously open unissued_manual_allocation obligation when AIRE issues or voids it.
+        if ctx[:existing_obligations]["payroll_manual_allocation:#{item[:record].source_id}"]
+          regular = parse_decimal(payload["regular_hours"]) || BigDecimal("0")
+          overtime = parse_decimal(payload["overtime_hours"]) || BigDecimal("0")
+          obligation_candidates << build_obligation_candidate(
+            ctx,
+            item: item,
+            obligation_kind: "unissued_manual_allocation",
+            obligation_status: excluded_flag ? "superseded" : "settled",
+            source_worker_id: source_worker_id,
+            employee_id: employee_id,
+            worker_reason: worker_reason,
+            pay_period: pay_period,
+            target_pay_period: nil,
+            work_period_start: pay_period&.start_date || work_date,
+            work_period_end: pay_period&.end_date || work_date,
+            original_work_date: work_date,
+            action_due_on: pay_date,
+            destination_kind: nil,
+            hours: regular + overtime,
+            amount_cents: parse_integer(payload["amount_cents"]),
+            excluded: excluded_flag,
+            exclusion_reason: excluded_flag ? "manual_allocation_voided" : nil,
+            checksum_reasons: item[:checksum_reasons],
+            evidence_summary: {
+              source_time_entry_id: payload["time_entry_id"]&.to_s,
+              status: status,
+              external_pay_period_id: payload["external_pay_period_id"],
+              external_payroll_item_id: payload["external_payroll_item_id"],
+              regular_hours: payload["regular_hours"]&.to_s,
+              overtime_hours: payload["overtime_hours"]&.to_s,
+              payment_method: payload["payment_method"],
+              payment_reference: payload["payment_reference"],
+              issued_at: payload["issued_at"],
+              voided_at: payload["voided_at"],
+              payment_cancelled_at: payload["payment_cancelled_at"],
+              reason: payload["reason"]
+            }.compact
+          )
+        end
       end
 
       ctx[:parsed].fetch("payroll_payment_attestation", []).each do |item|
@@ -709,6 +943,44 @@ module ExternalWorkforceHistory
             payroll_payment_event_id: resolution_evidence["payroll_payment_event_id"]
           }.compact
         )
+
+        # Close any previously open pending_payment_attestation obligation when AIRE resolves or retracts it.
+        if ctx[:existing_obligations]["payroll_payment_attestation:#{item[:record].source_id}"]
+          obligation_candidates << build_obligation_candidate(
+            ctx,
+            item: item,
+            obligation_kind: "pending_payment_attestation",
+            obligation_status: excluded_flag ? "superseded" : "settled",
+            source_worker_id: source_worker_id,
+            employee_id: employee_id,
+            worker_reason: worker_reason,
+            pay_period: nil,
+            target_pay_period: nil,
+            work_period_start: work_date,
+            work_period_end: work_date,
+            original_work_date: work_date,
+            action_due_on: nil,
+            destination_kind: nil,
+            hours: parse_decimal(payload["hours"]),
+            amount_cents: parse_integer(payload["amount_cents"]),
+            source_embedded_checksum: valid_sha256_or_nil(fingerprint),
+            excluded: excluded_flag,
+            exclusion_reason: excluded_flag ? "payment_attestation_retracted" : nil,
+            checksum_reasons: checksum_reasons,
+            evidence_summary: {
+              source_time_entry_id: payload["time_entry_id"]&.to_s,
+              status: status,
+              work_date: payload["work_date"],
+              hours: payload["hours"]&.to_s,
+              reason: payload["reason"],
+              attested_at: payload["attested_at"],
+              resolved_at: payload["resolved_at"],
+              retracted_at: payload["retracted_at"],
+              resolution_reason: payload["resolution_reason"],
+              retraction_reason: payload["retraction_reason"]
+            }.compact
+          )
+        end
       end
 
       ctx[:parsed].fetch("payroll_settlement_reconciliation", []).each do |item|
@@ -737,6 +1009,7 @@ module ExternalWorkforceHistory
           pay_date: parse_date(cal_payload["pay_date"]),
           artifact_reference: "settlement_reconciliation:#{item[:record].source_id}",
           source_embedded_checksum: valid_sha256_or_nil(cal_payload["request_checksum"]),
+          pending_review_reason: calendar ? nil : "missing_parent_payroll_calendar_period",
           checksum_reasons: item[:checksum_reasons],
           summary_evidence: {
             payroll_calendar_period_id: payload["payroll_calendar_period_id"]&.to_s,
@@ -782,6 +1055,7 @@ module ExternalWorkforceHistory
           source_embedded_checksum: batch_checksum,
           excluded: true,
           exclusion_reason: payload["reason"].presence || "excluded_from_batch",
+          pending_review_reason: batch ? nil : "missing_parent_payroll_batch",
           checksum_reasons: item[:checksum_reasons],
           summary_evidence: {
             reason: payload["reason"],
@@ -794,16 +1068,58 @@ module ExternalWorkforceHistory
           }.compact
         )
 
-        # If an exclusion holds positive hours and no explicit settlement case tracks it,
-        # surface it as an open obligation with payment_authority: false.
+        # Skip creating an excluded_hours_obligation when a settlement case,
+        # later carryover/correction entry, manual allocation, or active/resolved
+        # attestation already covers the same source_time_entry_id. Otherwise
+        # surface it as pending_review (not confirmed open) with payment_authority: false.
         held_hours = parse_decimal(payload["held_total_hours"])
-        next unless held_hours&.positive? && !ctx[:settlement_exclusion_ids].include?(item[:record].source_id)
+        time_entry_id = extract_id(payload["source_time_entry_id"])
+        covered = ctx[:settlement_exclusion_ids].include?(item[:record].source_id) ||
+          exclusion_covered_by_followup?(ctx, time_entry_id: time_entry_id, exclusion_batch: batch)
+
+        if covered
+          if ctx[:existing_obligations]["payroll_batch_exclusion:#{item[:record].source_id}"]
+            obligation_candidates << build_obligation_candidate(
+              ctx,
+              item: item,
+              obligation_kind: "excluded_hours_obligation",
+              obligation_status: "superseded",
+              source_worker_id: source_worker_id,
+              employee_id: employee_id,
+              worker_reason: worker_reason,
+              pay_period: pay_period,
+              target_pay_period: nil,
+              work_period_start: start_date,
+              work_period_end: end_date,
+              original_work_date: parse_date(payload.dig("snapshot", "work_date")) || start_date,
+              action_due_on: nil,
+              destination_kind: "unassigned",
+              hours: held_hours,
+              amount_cents: nil,
+              source_embedded_checksum: batch_checksum,
+              excluded: true,
+              exclusion_reason: "excluded_hours_covered_by_followup",
+              checksum_reasons: item[:checksum_reasons],
+              evidence_summary: {
+                reason: payload["reason"],
+                source_time_entry_id: time_entry_id,
+                held_total_hours: payload["held_total_hours"]&.to_s,
+                held_regular_hours: payload["held_regular_hours"]&.to_s,
+                held_overtime_hours: payload["held_overtime_hours"]&.to_s,
+                first_excluded_batch_public_id: payload["first_excluded_batch_public_id"],
+                batch_public_id: batch_payload["public_id"]
+              }.compact
+            )
+          end
+          next
+        end
+        next unless held_hours&.positive?
 
         obligation_candidates << build_obligation_candidate(
           ctx,
           item: item,
           obligation_kind: "excluded_hours_obligation",
-          obligation_status: "open",
+          obligation_status: "pending_review",
           source_worker_id: source_worker_id,
           employee_id: employee_id,
           worker_reason: worker_reason,
@@ -817,10 +1133,11 @@ module ExternalWorkforceHistory
           hours: held_hours,
           amount_cents: nil,
           source_embedded_checksum: batch_checksum,
+          pending_review_reason: batch ? "held_hours_exclusion_pending_review" : "missing_parent_payroll_batch",
           checksum_reasons: item[:checksum_reasons],
           evidence_summary: {
             reason: payload["reason"],
-            source_time_entry_id: payload["source_time_entry_id"]&.to_s,
+            source_time_entry_id: time_entry_id,
             held_total_hours: payload["held_total_hours"]&.to_s,
             held_regular_hours: payload["held_regular_hours"]&.to_s,
             held_overtime_hours: payload["held_overtime_hours"]&.to_s,
@@ -873,6 +1190,7 @@ module ExternalWorkforceHistory
           source_batch_public_id: batch_payload["public_id"]&.to_s,
           artifact_reference: payload["command_id"]&.to_s,
           source_embedded_checksum: embedded_checksum,
+          pending_review_reason: batch_entry ? nil : "missing_parent_payroll_batch_entry",
           checksum_reasons: checksum_reasons,
           summary_evidence: {
             command_id: payload["command_id"],
@@ -924,6 +1242,7 @@ module ExternalWorkforceHistory
           source_batch_public_id: batch_payload["public_id"]&.to_s,
           artifact_reference: payload["line_key"]&.to_s,
           source_embedded_checksum: valid_sha256_or_nil(batch_payload["checksum"]),
+          pending_review_reason: batch ? nil : "missing_parent_payroll_batch",
           checksum_reasons: item[:checksum_reasons],
           summary_evidence: {
             source_kind: source_kind,
@@ -955,6 +1274,12 @@ module ExternalWorkforceHistory
           end_date: end_date
         )
 
+        missing_parent = if payload["origin_payroll_calendar_period_id"].present? && calendar.nil?
+          "missing_parent_payroll_calendar_period"
+        elsif payload["payroll_batch_id"].present? && batch.nil?
+          "missing_parent_payroll_batch"
+        end
+
         statement_candidates << build_statement_candidate(
           ctx,
           item: item,
@@ -971,6 +1296,7 @@ module ExternalWorkforceHistory
           source_embedded_checksum: valid_sha256_or_nil(batch_payload["checksum"]),
           excluded: true,
           exclusion_reason: "late_hours_retirement_#{payload['status']}",
+          pending_review_reason: missing_parent,
           checksum_reasons: item[:checksum_reasons],
           summary_evidence: {
             original_command_id: payload["original_command_id"],
@@ -1041,6 +1367,7 @@ module ExternalWorkforceHistory
           source_embedded_checksum: valid_sha256_or_nil(origin_batch_payload["checksum"]),
           excluded: excluded_flag,
           exclusion_reason: excluded_flag ? "settlement_case_#{obligation_status}" : nil,
+          pending_review_reason: (payload["origin_payroll_batch_id"].present? && origin_batch.nil?) ? "missing_parent_payroll_batch" : nil,
           checksum_reasons: item[:checksum_reasons],
           evidence_summary: {
             public_id: payload["public_id"],
@@ -1129,6 +1456,7 @@ module ExternalWorkforceHistory
             overtime_hours: payload["overtime_hours"]&.to_s,
             payment_method: payload["payment_method"],
             payment_reference: payload["payment_reference"],
+            payment_cancelled_at: payload["payment_cancelled_at"],
             reason: payload["reason"]
           }.compact
         )
@@ -1151,6 +1479,7 @@ module ExternalWorkforceHistory
       source_embedded_checksum: nil,
       excluded: false,
       exclusion_reason: nil,
+      pending_review_reason: nil,
       checksum_reasons: [],
       summary_evidence: {}
     )
@@ -1158,15 +1487,33 @@ module ExternalWorkforceHistory
       source_record_id = "#{record.record_type}:#{record.source_id}"
       existing = ctx[:existing_statements][[ record_kind, source_record_id ]]
 
+      if existing && stale_snapshot_for?(ctx, existing)
+        return stale_statement_candidate(existing)
+      end
+
       reasons = checksum_reasons.dup
+      lifecycle_update = false
       if existing
         if !ActiveSupport::SecurityUtils.secure_compare(existing.original_checksum, item[:original_checksum])
+          if legitimate_lifecycle_update?(ctx, existing: existing, item: item, incoming_summary: summary_evidence)
+            lifecycle_update = true
+          else
+            reasons << "existing_original_checksum_conflict"
+          end
+        elsif existing.checksum_status == "mismatch" && existing.external_workforce_snapshot_id != ctx[:snapshot].id
           reasons << "existing_original_checksum_conflict"
+        elsif record.record_type == "pay_document_item" &&
+            !valid_email_status_transition?(existing.summary_evidence["email_status"], summary_evidence[:email_status])
+          reasons << "existing_delivery_status_regression"
         end
         if existing.source_embedded_checksum.present? && source_embedded_checksum.present? &&
             !ActiveSupport::SecurityUtils.secure_compare(existing.source_embedded_checksum, source_embedded_checksum)
           reasons << "existing_embedded_checksum_conflict"
         end
+      end
+
+      if existing && reasons.any?
+        return conflict_statement_candidate(ctx, existing: existing, item: item, reasons: reasons)
       end
 
       checksum_status, disposition, reconciliation_status, disposition_reason = resolve_dispositions(
@@ -1175,18 +1522,23 @@ module ExternalWorkforceHistory
         employee_id: employee_id,
         worker_reason: worker_reason,
         excluded: excluded,
-        exclusion_reason: exclusion_reason
+        exclusion_reason: exclusion_reason,
+        pending_review_reason: pending_review_reason
       )
 
       final_summary = summary_evidence.deep_stringify_keys
+      if existing && lifecycle_update
+        final_summary["reconciliation_metadata"] = build_reconciliation_metadata(
+          existing.summary_evidence,
+          snapshot_id: ctx[:snapshot].id,
+          snapshot_record_id: record.id,
+          source_checksum: item[:original_checksum]
+        )
+      elsif existing && existing.summary_evidence["reconciliation_metadata"].is_a?(Hash)
+        final_summary["reconciliation_metadata"] = existing.summary_evidence["reconciliation_metadata"].deep_dup
+      end
       if reasons.any?
         final_summary["checksum_mismatch_reasons"] = reasons.uniq
-        if existing && existing.original_checksum != item[:original_checksum]
-          final_summary["checksum_conflict"] = {
-            "preserved_original_checksum" => existing.original_checksum,
-            "incoming_checksum" => item[:original_checksum]
-          }
-        end
       end
 
       {
@@ -1194,7 +1546,8 @@ module ExternalWorkforceHistory
         source_record_type: record.record_type,
         source_record_id: source_record_id,
         raw_source_id: record.source_id,
-        snapshot_record_id: record.id,
+        external_workforce_snapshot_id: ctx[:snapshot].id,
+        snapshot_record_id: existing ? existing.snapshot_record_id : record.id,
         source_worker_id: source_worker_id,
         employee_id: employee_id,
         pay_period_id: pay_period&.id,
@@ -1205,7 +1558,7 @@ module ExternalWorkforceHistory
         artifact_reference: artifact_reference,
         original_checksum: existing ? existing.original_checksum : item[:original_checksum],
         source_embedded_checksum: existing&.source_embedded_checksum || source_embedded_checksum,
-        recomputed_checksum: item[:recomputed_checksum],
+        recomputed_checksum: existing ? existing.recomputed_checksum : item[:recomputed_checksum],
         checksum_status: checksum_status,
         disposition: disposition,
         reconciliation_status: reconciliation_status,
@@ -1213,7 +1566,9 @@ module ExternalWorkforceHistory
         summary_evidence: final_summary,
         payment_authority: false,
         read_only_evidence: true,
-        existing: existing
+        existing: existing,
+        stale_snapshot: false,
+        conflict_preserve_evidence: false
       }
     end
 
@@ -1237,6 +1592,7 @@ module ExternalWorkforceHistory
       source_embedded_checksum: nil,
       excluded: false,
       exclusion_reason: nil,
+      pending_review_reason: nil,
       checksum_reasons: [],
       evidence_summary: {}
     )
@@ -1244,9 +1600,26 @@ module ExternalWorkforceHistory
       source_record_id = "#{record.record_type}:#{record.source_id}"
       existing = ctx[:existing_obligations][source_record_id]
 
+      if existing && stale_snapshot_for?(ctx, existing)
+        return stale_obligation_candidate(existing)
+      end
+
       reasons = checksum_reasons.dup
+      lifecycle_update = false
       if existing
         if !ActiveSupport::SecurityUtils.secure_compare(existing.original_checksum, item[:original_checksum])
+          if legitimate_lifecycle_update?(
+            ctx,
+            existing: existing,
+            item: item,
+            incoming_obligation_status: obligation_status,
+            incoming_summary: evidence_summary
+          )
+            lifecycle_update = true
+          else
+            reasons << "existing_original_checksum_conflict"
+          end
+        elsif existing.checksum_status == "mismatch" && existing.external_workforce_snapshot_id != ctx[:snapshot].id
           reasons << "existing_original_checksum_conflict"
         end
         if existing.source_embedded_checksum.present? && source_embedded_checksum.present? &&
@@ -1255,24 +1628,33 @@ module ExternalWorkforceHistory
         end
       end
 
+      if existing && reasons.any?
+        return conflict_obligation_candidate(ctx, existing: existing, item: item, reasons: reasons)
+      end
+
       checksum_status, disposition, reconciliation_status, disposition_reason = resolve_dispositions(
         checksum_reasons: reasons,
         source_worker_id: source_worker_id,
         employee_id: employee_id,
         worker_reason: worker_reason,
         excluded: excluded,
-        exclusion_reason: exclusion_reason
+        exclusion_reason: exclusion_reason,
+        pending_review_reason: pending_review_reason
       )
 
       final_summary = evidence_summary.deep_stringify_keys
+      if existing && lifecycle_update
+        final_summary["reconciliation_metadata"] = build_reconciliation_metadata(
+          existing.evidence_summary,
+          snapshot_id: ctx[:snapshot].id,
+          snapshot_record_id: record.id,
+          source_checksum: item[:original_checksum]
+        )
+      elsif existing && existing.evidence_summary["reconciliation_metadata"].is_a?(Hash)
+        final_summary["reconciliation_metadata"] = existing.evidence_summary["reconciliation_metadata"].deep_dup
+      end
       if reasons.any?
         final_summary["checksum_mismatch_reasons"] = reasons.uniq
-        if existing && existing.original_checksum != item[:original_checksum]
-          final_summary["checksum_conflict"] = {
-            "preserved_original_checksum" => existing.original_checksum,
-            "incoming_checksum" => item[:original_checksum]
-          }
-        end
       end
 
       {
@@ -1281,7 +1663,8 @@ module ExternalWorkforceHistory
         source_record_type: record.record_type,
         source_record_id: source_record_id,
         raw_source_id: record.source_id,
-        snapshot_record_id: record.id,
+        external_workforce_snapshot_id: ctx[:snapshot].id,
+        snapshot_record_id: existing ? existing.snapshot_record_id : record.id,
         source_worker_id: source_worker_id,
         employee_id: employee_id,
         pay_period_id: pay_period&.id,
@@ -1295,7 +1678,7 @@ module ExternalWorkforceHistory
         amount_cents: amount_cents,
         original_checksum: existing ? existing.original_checksum : item[:original_checksum],
         source_embedded_checksum: existing&.source_embedded_checksum || source_embedded_checksum,
-        recomputed_checksum: item[:recomputed_checksum],
+        recomputed_checksum: existing ? existing.recomputed_checksum : item[:recomputed_checksum],
         checksum_status: checksum_status,
         disposition: disposition,
         reconciliation_status: reconciliation_status,
@@ -1303,17 +1686,201 @@ module ExternalWorkforceHistory
         evidence_summary: final_summary,
         payment_authority: false,
         read_only_evidence: true,
-        existing: existing
+        existing: existing,
+        stale_snapshot: false,
+        conflict_preserve_evidence: false
       }
     end
 
-    def resolve_dispositions(checksum_reasons:, source_worker_id:, employee_id:, worker_reason:, excluded:, exclusion_reason:)
+    def stale_statement_candidate(existing)
+      {
+        record_kind: existing.record_kind,
+        source_record_type: existing.source_record_type,
+        source_record_id: existing.source_record_id,
+        raw_source_id: existing.raw_source_id,
+        external_workforce_snapshot_id: existing.external_workforce_snapshot_id,
+        snapshot_record_id: existing.snapshot_record_id,
+        source_worker_id: existing.source_worker_id,
+        employee_id: existing.employee_id,
+        pay_period_id: existing.pay_period_id,
+        work_period_start: existing.work_period_start,
+        work_period_end: existing.work_period_end,
+        pay_date: existing.pay_date,
+        source_batch_public_id: existing.source_batch_public_id,
+        artifact_reference: existing.artifact_reference,
+        original_checksum: existing.original_checksum,
+        source_embedded_checksum: existing.source_embedded_checksum,
+        recomputed_checksum: existing.recomputed_checksum,
+        checksum_status: existing.checksum_status,
+        disposition: existing.disposition,
+        reconciliation_status: existing.reconciliation_status,
+        disposition_reason: existing.disposition_reason,
+        summary_evidence: existing.summary_evidence.deep_dup,
+        payment_authority: false,
+        read_only_evidence: true,
+        existing: existing,
+        stale_snapshot: true,
+        conflict_preserve_evidence: false
+      }
+    end
+
+    def stale_obligation_candidate(existing)
+      {
+        obligation_kind: existing.obligation_kind,
+        obligation_status: existing.obligation_status,
+        source_record_type: existing.source_record_type,
+        source_record_id: existing.source_record_id,
+        raw_source_id: existing.raw_source_id,
+        external_workforce_snapshot_id: existing.external_workforce_snapshot_id,
+        snapshot_record_id: existing.snapshot_record_id,
+        source_worker_id: existing.source_worker_id,
+        employee_id: existing.employee_id,
+        pay_period_id: existing.pay_period_id,
+        target_pay_period_id: existing.target_pay_period_id,
+        work_period_start: existing.work_period_start,
+        work_period_end: existing.work_period_end,
+        original_work_date: existing.original_work_date,
+        action_due_on: existing.action_due_on,
+        destination_kind: existing.destination_kind,
+        hours: existing.hours,
+        amount_cents: existing.amount_cents,
+        original_checksum: existing.original_checksum,
+        source_embedded_checksum: existing.source_embedded_checksum,
+        recomputed_checksum: existing.recomputed_checksum,
+        checksum_status: existing.checksum_status,
+        disposition: existing.disposition,
+        reconciliation_status: existing.reconciliation_status,
+        disposition_reason: existing.disposition_reason,
+        evidence_summary: existing.evidence_summary.deep_dup,
+        payment_authority: false,
+        read_only_evidence: true,
+        existing: existing,
+        stale_snapshot: true,
+        conflict_preserve_evidence: false
+      }
+    end
+
+    def conflict_statement_candidate(ctx, existing:, item:, reasons:)
+      conflict_summary = build_conflict_evidence(
+        existing_evidence: existing.summary_evidence,
+        existing_checksum: existing.original_checksum,
+        snapshot: ctx[:snapshot],
+        item: item,
+        reasons: reasons
+      )
+      {
+        record_kind: existing.record_kind,
+        source_record_type: existing.source_record_type,
+        source_record_id: existing.source_record_id,
+        raw_source_id: existing.raw_source_id,
+        external_workforce_snapshot_id: existing.external_workforce_snapshot_id,
+        snapshot_record_id: existing.snapshot_record_id,
+        source_worker_id: existing.source_worker_id,
+        employee_id: existing.employee_id,
+        pay_period_id: existing.pay_period_id,
+        work_period_start: existing.work_period_start,
+        work_period_end: existing.work_period_end,
+        pay_date: existing.pay_date,
+        source_batch_public_id: existing.source_batch_public_id,
+        artifact_reference: existing.artifact_reference,
+        original_checksum: existing.original_checksum,
+        source_embedded_checksum: existing.source_embedded_checksum,
+        recomputed_checksum: existing.recomputed_checksum,
+        checksum_status: "mismatch",
+        disposition: "checksum_mismatch",
+        reconciliation_status: "checksum_mismatch",
+        disposition_reason: conflict_summary["checksum_mismatch_reasons"].join(", "),
+        summary_evidence: conflict_summary,
+        payment_authority: false,
+        read_only_evidence: true,
+        existing: existing,
+        stale_snapshot: false,
+        conflict_preserve_evidence: true
+      }
+    end
+
+    def conflict_obligation_candidate(ctx, existing:, item:, reasons:)
+      conflict_summary = build_conflict_evidence(
+        existing_evidence: existing.evidence_summary,
+        existing_checksum: existing.original_checksum,
+        snapshot: ctx[:snapshot],
+        item: item,
+        reasons: reasons
+      )
+      {
+        obligation_kind: existing.obligation_kind,
+        obligation_status: existing.obligation_status,
+        source_record_type: existing.source_record_type,
+        source_record_id: existing.source_record_id,
+        raw_source_id: existing.raw_source_id,
+        external_workforce_snapshot_id: existing.external_workforce_snapshot_id,
+        snapshot_record_id: existing.snapshot_record_id,
+        source_worker_id: existing.source_worker_id,
+        employee_id: existing.employee_id,
+        pay_period_id: existing.pay_period_id,
+        target_pay_period_id: existing.target_pay_period_id,
+        work_period_start: existing.work_period_start,
+        work_period_end: existing.work_period_end,
+        original_work_date: existing.original_work_date,
+        action_due_on: existing.action_due_on,
+        destination_kind: existing.destination_kind,
+        hours: existing.hours,
+        amount_cents: existing.amount_cents,
+        original_checksum: existing.original_checksum,
+        source_embedded_checksum: existing.source_embedded_checksum,
+        recomputed_checksum: existing.recomputed_checksum,
+        checksum_status: "mismatch",
+        disposition: "checksum_mismatch",
+        reconciliation_status: "checksum_mismatch",
+        disposition_reason: conflict_summary["checksum_mismatch_reasons"].join(", "),
+        evidence_summary: conflict_summary,
+        payment_authority: false,
+        read_only_evidence: true,
+        existing: existing,
+        stale_snapshot: false,
+        conflict_preserve_evidence: true
+      }
+    end
+
+    def build_conflict_evidence(existing_evidence:, existing_checksum:, snapshot:, item:, reasons:)
+      merged = existing_evidence.is_a?(Hash) ? existing_evidence.deep_dup : {}
+      prior_reasons = Array(merged["checksum_mismatch_reasons"])
+      merged["checksum_mismatch_reasons"] = (prior_reasons + reasons).uniq
+      merged["checksum_conflict"] = {
+        "preserved_original_checksum" => existing_checksum,
+        "incoming_checksum" => item[:original_checksum],
+        "conflicting_checksum" => item[:original_checksum],
+        "conflicting_snapshot_id" => snapshot.id,
+        "conflicting_snapshot_record_id" => item[:record].id
+      }
+      meta = merged["reconciliation_metadata"].is_a?(Hash) ? merged["reconciliation_metadata"].dup : {}
+      meta["latest_snapshot_id"] = snapshot.id
+      merged["reconciliation_metadata"] = meta
+      merged
+    end
+
+    def build_reconciliation_metadata(existing_evidence, snapshot_id:, snapshot_record_id:, source_checksum:)
+      meta = existing_evidence.is_a?(Hash) && existing_evidence["reconciliation_metadata"].is_a?(Hash) ?
+        existing_evidence["reconciliation_metadata"].dup : {}
+      meta["latest_snapshot_id"] = snapshot_id
+      meta["latest_snapshot_record_id"] = snapshot_record_id
+      meta["latest_source_checksum"] = source_checksum
+      meta
+    end
+
+    def resolve_dispositions(checksum_reasons:, source_worker_id:, employee_id:, worker_reason:, excluded:, exclusion_reason:,
+                             pending_review_reason: nil)
       if checksum_reasons.any?
         return [ "mismatch", "checksum_mismatch", "checksum_mismatch", checksum_reasons.uniq.join(", ") ]
       end
 
       if source_worker_id.present? && employee_id.nil?
-        return [ "verified", "unresolved_employee", "pending_review", worker_reason || "worker_mapping_missing" ]
+        reason = [ worker_reason || "worker_mapping_missing", pending_review_reason ].compact.uniq.join(", ")
+        return [ "verified", "unresolved_employee", "pending_review", reason ]
+      end
+
+      if pending_review_reason.present?
+        return [ "verified", "pending_review", "pending_review", pending_review_reason ]
       end
 
       if excluded
@@ -1328,21 +1895,32 @@ module ExternalWorkforceHistory
 
       plan[:statement_records].each do |candidate|
         existing = candidate[:existing]
-        attrs = candidate.except(:existing).merge(
+        if existing && candidate[:stale_snapshot]
+          outcomes[:preserved] += 1
+          next
+        end
+
+        attrs = candidate.except(:existing, :stale_snapshot, :conflict_preserve_evidence).merge(
           company_id: company.id,
-          external_workforce_snapshot_id: snapshot.id,
           source_system: snapshot.source_system,
           reconciled_at: reconciled_at
         )
 
         if existing
-          mutable_attrs = attrs.slice(
-            :external_workforce_snapshot_id, :snapshot_record_id, :source_worker_id,
-            :employee_id, :pay_period_id, :work_period_start, :work_period_end, :pay_date,
-            :source_batch_public_id, :artifact_reference, :source_embedded_checksum,
-            :recomputed_checksum, :checksum_status, :disposition, :reconciliation_status,
-            :disposition_reason, :summary_evidence
-          )
+          mutable_attrs = if candidate[:conflict_preserve_evidence]
+            attrs.slice(
+              :checksum_status, :disposition, :reconciliation_status,
+              :disposition_reason, :summary_evidence
+            )
+          else
+            attrs.slice(
+              :external_workforce_snapshot_id, :source_worker_id,
+              :employee_id, :pay_period_id, :work_period_start, :work_period_end, :pay_date,
+              :source_batch_public_id, :artifact_reference, :source_embedded_checksum,
+              :recomputed_checksum, :checksum_status, :disposition, :reconciliation_status,
+              :disposition_reason, :summary_evidence
+            )
+          end
           if meaningful_change?(existing, mutable_attrs)
             existing.update!(mutable_attrs.merge(reconciled_at: reconciled_at))
             outcomes[:updated] += 1
@@ -1357,22 +1935,33 @@ module ExternalWorkforceHistory
 
       plan[:obligations].each do |candidate|
         existing = candidate[:existing]
-        attrs = candidate.except(:existing).merge(
+        if existing && candidate[:stale_snapshot]
+          outcomes[:preserved] += 1
+          next
+        end
+
+        attrs = candidate.except(:existing, :stale_snapshot, :conflict_preserve_evidence).merge(
           company_id: company.id,
-          external_workforce_snapshot_id: snapshot.id,
           source_system: snapshot.source_system,
           reconciled_at: reconciled_at
         )
 
         if existing
-          mutable_attrs = attrs.slice(
-            :external_workforce_snapshot_id, :snapshot_record_id, :obligation_kind, :obligation_status,
-            :source_worker_id, :employee_id, :pay_period_id, :target_pay_period_id,
-            :work_period_start, :work_period_end, :original_work_date, :action_due_on,
-            :destination_kind, :hours, :amount_cents, :source_embedded_checksum,
-            :recomputed_checksum, :checksum_status, :disposition, :reconciliation_status,
-            :disposition_reason, :evidence_summary
-          )
+          mutable_attrs = if candidate[:conflict_preserve_evidence]
+            attrs.slice(
+              :checksum_status, :disposition, :reconciliation_status,
+              :disposition_reason, :evidence_summary
+            )
+          else
+            attrs.slice(
+              :external_workforce_snapshot_id, :obligation_kind, :obligation_status,
+              :source_worker_id, :employee_id, :pay_period_id, :target_pay_period_id,
+              :work_period_start, :work_period_end, :original_work_date, :action_due_on,
+              :destination_kind, :hours, :amount_cents, :source_embedded_checksum,
+              :recomputed_checksum, :checksum_status, :disposition, :reconciliation_status,
+              :disposition_reason, :evidence_summary
+            )
+          end
           if meaningful_change?(existing, mutable_attrs)
             existing.update!(mutable_attrs.merge(reconciled_at: reconciled_at))
             outcomes[:updated] += 1
@@ -1407,14 +1996,29 @@ module ExternalWorkforceHistory
       reasons = base_reasons.dup
       declared = payload["checksum"].to_s
       embedded = valid_sha256_or_nil(declared)
+      verification_mode = nil
 
       if declared.present? && embedded.nil?
         reasons << "batch_checksum_format_invalid"
       elsif embedded.present?
+        canonical_json_text = payload["canonical_payload_json"].presence || payload["raw_canonical_payload"].presence
         inner = payload["payload"]
-        if inner.is_a?(Hash) && inner.any?
+
+        if canonical_json_text.is_a?(String)
+          if verify_exact_canonical_json(embedded, canonical_json_text, inner)
+            verification_mode = "verified_exact_canonical_json"
+          else
+            reasons << "batch_payload_checksum_mismatch"
+          end
+        elsif inner.is_a?(Hash) && inner.any?
           computed_inner = Contract.sha256(Contract.canonical_json(inner))
-          reasons << "batch_payload_checksum_mismatch" unless ActiveSupport::SecurityUtils.secure_compare(embedded, computed_inner)
+          if ActiveSupport::SecurityUtils.secure_compare(embedded, computed_inner)
+            verification_mode = "verified_canonical_json"
+          elsif verify_aire_float_canonical(embedded, inner)
+            verification_mode = "verified_via_canonical_float"
+          else
+            reasons << "batch_payload_checksum_mismatch"
+          end
         end
 
         existing_import = ctx[:imports_by_batch_id][payload["public_id"].to_s]
@@ -1424,9 +2028,211 @@ module ExternalWorkforceHistory
         end
       end
 
-      [ embedded, reasons ]
+      [ embedded, reasons, verification_mode ]
     rescue Error
-      [ embedded, reasons + [ "batch_payload_not_canonical" ] ]
+      [ embedded, reasons + [ "batch_payload_not_canonical" ], nil ]
+    end
+
+    def verify_exact_canonical_json(embedded, canonical_json_text, inner)
+      return false unless ActiveSupport::SecurityUtils.secure_compare(embedded, Contract.sha256(canonical_json_text))
+
+      parsed = JSON.parse(canonical_json_text)
+      return true unless inner.is_a?(Hash) && inner.any?
+
+      payloads_numerically_equivalent?(parsed, inner)
+    rescue JSON::ParserError
+      false
+    end
+
+    def verify_aire_float_canonical(embedded, inner)
+      %i[known_float_keys decimal_strings].any? do |mode|
+        candidate_json = JSON.generate(aire_canonicalize_value(inner, mode: mode))
+        ActiveSupport::SecurityUtils.secure_compare(embedded, Contract.sha256(candidate_json))
+      end
+    end
+
+    def aire_canonicalize_value(value, mode:, key_name: nil)
+      case value
+      when Hash
+        value.each_with_object({}) do |(k, v), result|
+          key_str = k.to_s
+          result[key_str] = aire_canonicalize_value(v, mode: mode, key_name: key_str)
+        end.sort.to_h
+      when Array
+        value.map { |child| aire_canonicalize_value(child, mode: mode, key_name: key_name) }
+      when String
+        if mode == :known_float_keys && key_name.in?(AIRE_BATCH_FLOAT_KEYS) && value.match?(NUMERIC_STRING_REGEX)
+          BigDecimal(value).to_f
+        elsif mode == :decimal_strings && !key_name.in?(AIRE_STRING_VERSION_KEYS) && value.match?(DECIMAL_STRING_REGEX)
+          BigDecimal(value).to_f
+        else
+          value
+        end
+      when BigDecimal
+        value.to_f
+      else
+        value
+      end
+    end
+
+    def payloads_numerically_equivalent?(canonical_val, snapshot_val)
+      if canonical_val.is_a?(Hash) && snapshot_val.is_a?(Hash)
+        return false unless canonical_val.keys.sort == snapshot_val.keys.sort
+
+        canonical_val.all? { |k, v| payloads_numerically_equivalent?(v, snapshot_val[k]) }
+      elsif canonical_val.is_a?(Array) && snapshot_val.is_a?(Array)
+        return false unless canonical_val.size == snapshot_val.size
+
+        canonical_val.zip(snapshot_val).all? { |a, b| payloads_numerically_equivalent?(a, b) }
+      elsif canonical_val.is_a?(Float) && snapshot_val.is_a?(String)
+        numeric_string_matches_float?(snapshot_val, canonical_val)
+      elsif canonical_val.is_a?(String) && snapshot_val.is_a?(Float)
+        numeric_string_matches_float?(canonical_val, snapshot_val)
+      elsif canonical_val.is_a?(Float) && snapshot_val.is_a?(Integer)
+        canonical_val.finite? && canonical_val == snapshot_val.to_f
+      elsif canonical_val.is_a?(Integer) && snapshot_val.is_a?(Float)
+        snapshot_val.finite? && snapshot_val == canonical_val.to_f
+      else
+        canonical_val.instance_of?(snapshot_val.class) && canonical_val == snapshot_val
+      end
+    end
+
+    def numeric_string_matches_float?(text, float_val)
+      return false unless float_val.finite? && text.match?(NUMERIC_STRING_REGEX)
+
+      dec = BigDecimal(text)
+      dec.to_f == float_val && dec == BigDecimal(float_val.to_s)
+    rescue ArgumentError
+      false
+    end
+
+    def stale_snapshot_for?(ctx, existing)
+      high_water_id = high_water_snapshot_id(ctx, existing)
+      incoming_key = ctx[:snapshot_order_keys][ctx[:snapshot].id]
+      high_water_key = ctx[:snapshot_order_keys][high_water_id]
+      return false unless incoming_key && high_water_key
+
+      (incoming_key <=> high_water_key).negative?
+    end
+
+    def high_water_snapshot_id(ctx, existing)
+      evidence = row_evidence_hash(existing)
+      candidate_ids = [
+        existing.external_workforce_snapshot_id,
+        parse_integer(evidence.dig("checksum_conflict", "conflicting_snapshot_id")),
+        parse_integer(evidence.dig("reconciliation_metadata", "latest_snapshot_id"))
+      ].compact.uniq
+
+      candidate_ids.max_by { |id| ctx[:snapshot_order_keys][id] || [ Time.at(0).utc, id ] }
+    end
+
+    def compute_snapshot_order_key(snap)
+      exported_at = begin
+        Time.iso8601(snap.manifest["exported_at"].to_s).utc
+      rescue ArgumentError, JSON::ParserError
+        snap.created_at.utc
+      end
+      [ exported_at, snap.id ]
+    end
+
+    def row_evidence_hash(row)
+      hash = row.respond_to?(:summary_evidence) ? row.summary_evidence : row.evidence_summary
+      hash.is_a?(Hash) ? hash : {}
+    end
+
+    def legitimate_lifecycle_update?(ctx, existing:, item:, incoming_obligation_status: nil, incoming_summary: {})
+      return false if existing.checksum_status == "mismatch"
+
+      orig_record = ctx[:existing_snapshot_records][existing.snapshot_record_id]
+      return false unless orig_record
+
+      record_type = item[:record].record_type
+      orig_core = immutable_core_checksum(record_type, orig_record.payload)
+      incoming_core = immutable_core_checksum(record_type, item[:payload])
+      return false unless ActiveSupport::SecurityUtils.secure_compare(orig_core, incoming_core)
+
+      valid_lifecycle_transition?(
+        record_type,
+        existing: existing,
+        incoming_payload: item[:payload],
+        incoming_obligation_status: incoming_obligation_status,
+        incoming_summary: incoming_summary
+      )
+    rescue JSON::ParserError, Error
+      false
+    end
+
+    def immutable_core_checksum(record_type, payload)
+      mutable_keys = COMMON_MUTABLE_METADATA_KEYS + MUTABLE_FIELDS_BY_RECORD_TYPE.fetch(record_type, [])
+      core = payload.is_a?(Hash) ? payload.except(*mutable_keys) : payload
+      Contract.sha256(Contract.canonical_json(core))
+    end
+
+    def valid_lifecycle_transition?(record_type, existing:, incoming_payload:, incoming_obligation_status: nil, incoming_summary: {})
+      evidence = row_evidence_hash(existing)
+      case record_type
+      when "pay_document_item"
+        valid_download_count_transition?(evidence["download_count"], incoming_payload["download_count"]) &&
+          valid_email_status_transition?(evidence["email_status"], incoming_summary[:email_status])
+      when "pay_document_delivery"
+        valid_email_status_transition?(evidence["email_status"], incoming_payload["email_status"])
+      when "pay_document_request", "payroll_settlement_case", "payroll_manual_allocation", "payroll_payment_attestation"
+        current_status = if existing.respond_to?(:obligation_status)
+          evidence["source_status"].presence || evidence["status"].presence || existing.obligation_status
+        else
+          evidence["status"].presence
+        end
+        incoming_status = incoming_payload["status"].to_s
+        return true if current_status.blank? || incoming_status.blank?
+
+        allowed = ALLOWED_STATUS_TRANSITIONS.dig(record_type, current_status.to_s)
+        return false unless allowed&.include?(incoming_status)
+
+        if existing.respond_to?(:obligation_status) && incoming_obligation_status.present?
+          terminal = %w[settled not_payable superseded]
+          return false if existing.obligation_status.in?(terminal) && !incoming_obligation_status.in?(terminal)
+        end
+        true
+      else
+        true
+      end
+    end
+
+    def valid_download_count_transition?(current_count, incoming_count)
+      return true if current_count.nil? || incoming_count.nil?
+
+      Integer(incoming_count) >= Integer(current_count)
+    rescue ArgumentError, TypeError
+      false
+    end
+
+    def valid_email_status_transition?(current_status, incoming_status)
+      return true if current_status.blank? || incoming_status.blank?
+
+      allowed = ALLOWED_EMAIL_STATUS_TRANSITIONS[current_status.to_s]
+      return current_status.to_s == incoming_status.to_s unless allowed
+
+      allowed.include?(incoming_status.to_s)
+    end
+
+    def exclusion_covered_by_followup?(ctx, time_entry_id:, exclusion_batch:)
+      return false if time_entry_id.blank?
+      return true if ctx[:manual_allocation_time_entry_ids].include?(time_entry_id)
+      return true if ctx[:attestation_time_entry_ids].include?(time_entry_id)
+
+      followup_entries = ctx[:carryover_or_correction_by_time_entry_id][time_entry_id]
+      return false if followup_entries.blank?
+
+      excl_end_date = parse_date(exclusion_batch&.dig(:payload, "end_date"))
+      followup_entries.any? do |entry|
+        entry_batch = ctx[:batches_by_id][entry[:payload]["payroll_batch_id"].to_s]
+        entry_end_date = parse_date(entry_batch&.dig(:payload, "end_date"))
+        if excl_end_date && entry_end_date
+          entry_end_date >= excl_end_date
+        else
+          true
+        end
+      end
     end
 
     def enrich_statement_pay_summary!(ctx, summary, payload:, employee_id:, pay_period:)
@@ -1468,14 +2274,12 @@ module ExternalWorkforceHistory
       by_uuid = ctx[:worker_id_by_uuid][payload["source_user_uuid"].to_s]
       return by_uuid if by_uuid.present?
 
-      time_entry_id = payload["source_time_entry_id"]&.to_s
+      time_entry_id = extract_id(payload["source_time_entry_id"])
       return nil if time_entry_id.blank?
 
-      matching_entry = ctx[:batch_entries_by_id].values.find do |entry|
-        entry[:payload]["payroll_batch_id"].to_s == payload["payroll_batch_id"].to_s &&
-          entry[:payload]["source_time_entry_id"].to_s == time_entry_id
-      end
-      extract_id(matching_entry&.dig(:payload, "source_user_id"))
+      matching_entry = ctx[:batch_entries_by_batch_and_time_entry][[ payload["payroll_batch_id"].to_s, time_entry_id ]]
+      extract_id(matching_entry&.dig(:payload, "source_user_id")) ||
+        ctx[:worker_id_by_uuid][matching_entry&.dig(:payload, "source_user_uuid").to_s]
     end
 
     def resolve_pay_period(ctx, external_id: nil, start_date: nil, end_date: nil)
@@ -1495,12 +2299,13 @@ module ExternalWorkforceHistory
       by_disposition = all_items.group_by { |c| c[:disposition] }.transform_values(&:size).sort.to_h
       verified_count = all_items.count { |c| c[:checksum_status] == "verified" }
       mismatch_count = all_items.count { |c| c[:checksum_status] == "mismatch" }
+      stale_count = all_items.count { |c| c[:stale_snapshot] }
       open_obligations_count = plan[:obligations].count { |c| c[:obligation_status].in?(ExternalWorkforcePayrollObligation::OPEN_STATUSES) }
 
       preview_outcomes = outcomes || {
         created: all_items.count { |c| c[:existing].nil? },
-        preserved: all_items.count { |c| c[:existing].present? && !preview_would_update?(c) },
-        updated: all_items.count { |c| c[:existing].present? && preview_would_update?(c) }
+        preserved: all_items.count { |c| c[:existing].present? && (c[:stale_snapshot] || !preview_would_update?(c)) },
+        updated: all_items.count { |c| c[:existing].present? && !c[:stale_snapshot] && preview_would_update?(c) }
       }
 
       {
@@ -1510,6 +2315,7 @@ module ExternalWorkforceHistory
         source_system: snapshot.source_system,
         payment_authority: false,
         read_only_evidence: true,
+        stale_snapshot_ignored: stale_count,
         outcomes: preview_outcomes,
         counts: {
           total: all_items.size,
@@ -1539,8 +2345,13 @@ module ExternalWorkforceHistory
     def preview_would_update?(candidate)
       existing = candidate[:existing]
       return false unless existing
+      return false if candidate[:stale_snapshot]
 
-      comparable = if candidate.key?(:record_kind)
+      comparable = if candidate[:conflict_preserve_evidence]
+        candidate.key?(:record_kind) ?
+          candidate.slice(:checksum_status, :disposition, :reconciliation_status, :disposition_reason, :summary_evidence) :
+          candidate.slice(:checksum_status, :disposition, :reconciliation_status, :disposition_reason, :evidence_summary)
+      elsif candidate.key?(:record_kind)
         candidate.slice(
           :source_worker_id, :employee_id, :pay_period_id, :work_period_start, :work_period_end,
           :pay_date, :source_batch_public_id, :artifact_reference, :source_embedded_checksum,
@@ -1586,9 +2397,10 @@ module ExternalWorkforceHistory
     end
 
     def parse_integer(value)
+      return value if value.is_a?(Integer)
       return nil if value.nil? || value.to_s.strip.empty?
 
-      Integer(value, 10)
+      Integer(value.to_s.strip, 10)
     rescue ArgumentError, TypeError
       nil
     end

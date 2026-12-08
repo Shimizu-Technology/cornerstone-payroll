@@ -51,16 +51,18 @@ module ExternalWorkforceHistoryHelpers
   end
 
   def aire_payroll_batch(id, public_id: "batch_2026_11_01", start_date: "2026-11-01", end_date: "2026-11-15",
-                         inner_payload: { "entries" => [ { "id" => 1, "hours" => "8.00" } ] }, checksum: nil)
+                         inner_payload: { "entries" => [ { "id" => 1, "hours" => "8.00" } ] }, checksum: nil,
+                         canonical_payload_json: nil)
     computed = checksum || ExternalWorkforceHistory::Contract.sha256(
-      ExternalWorkforceHistory::Contract.canonical_json(inner_payload)
+      canonical_payload_json || ExternalWorkforceHistory::Contract.canonical_json(inner_payload)
     )
     {
       "id" => id, "public_id" => public_id, "start_date" => start_date, "end_date" => end_date,
       "cutoff_at" => "#{end_date}T23:59:00.000Z", "finalized_at" => "#{end_date}T23:59:30.000Z",
       "schema_version" => "2.0", "checksum" => computed, "payload" => inner_payload,
+      "canonical_payload_json" => canonical_payload_json,
       "summary" => { "total_hours" => "40.00" }, "issues" => {}
-    }
+    }.compact
   end
 
   def aire_payroll_batch_entry(id, payroll_batch_id:, source_user_id:, source_time_entry_id: 501,
@@ -147,9 +149,10 @@ module ExternalWorkforceHistoryHelpers
   def aire_settlement_case(id, origin_payroll_batch_id:, source_user_id:, source_time_entry_id: 502,
                            origin_payroll_batch_exclusion_id: nil, status: "open",
                            destination_kind: "unassigned", target_external_pay_period_id: nil,
-                           held_total_hours: "4.00", original_work_date: "2026-11-05")
+                           held_total_hours: "4.00", original_work_date: "2026-11-05",
+                           public_id: SecureRandom.uuid)
     {
-      "id" => id, "public_id" => SecureRandom.uuid, "source_time_entry_id" => source_time_entry_id,
+      "id" => id, "public_id" => public_id, "source_time_entry_id" => source_time_entry_id,
       "source_time_entry_version" => 1, "source_user_id" => source_user_id,
       "origin_payroll_batch_id" => origin_payroll_batch_id,
       "origin_payroll_batch_exclusion_id" => origin_payroll_batch_exclusion_id,
@@ -162,14 +165,33 @@ module ExternalWorkforceHistoryHelpers
   end
 
   def aire_payment_attestation(id, user_id:, time_entry_id: 503, status: "pending_evidence",
-                               work_date: "2026-11-06", hours: "3.50", resolution_evidence: {})
+                               work_date: "2026-11-06", hours: "3.50", resolution_evidence: {},
+                               resolved_at: nil, resolution_reason: nil, source_user_uuid: SecureRandom.uuid)
     {
       "id" => id, "time_entry_id" => time_entry_id, "user_id" => user_id,
-      "recorded_by_id" => 1, "source_user_uuid" => SecureRandom.uuid,
+      "recorded_by_id" => 1, "source_user_uuid" => source_user_uuid,
       "source_time_entry_version" => 1, "work_date" => work_date, "hours" => hours,
       "status" => status, "reason" => "Off-cycle manual check",
-      "attested_at" => "2026-11-20T15:00:00.000Z", "resolution_evidence" => resolution_evidence
-    }
+      "attested_at" => "2026-11-20T15:00:00.000Z", "resolution_evidence" => resolution_evidence,
+      "resolved_at" => resolved_at, "resolution_reason" => resolution_reason
+    }.compact
+  end
+
+  def aire_manual_allocation(id, user_id:, time_entry_id: 504, status: "committed",
+                             work_date: "2026-11-07", pay_date: "2026-11-20",
+                             regular_hours: "4.00", overtime_hours: "0.00",
+                             external_pay_period_id: nil, payment_method: "check",
+                             payment_reference: nil, issued_at: nil, voided_at: nil,
+                             payment_cancelled_at: nil, reason: "Manual off-cycle adjustment")
+    {
+      "id" => id, "user_id" => user_id, "time_entry_id" => time_entry_id,
+      "status" => status, "work_date" => work_date, "pay_date" => pay_date,
+      "regular_hours" => regular_hours, "overtime_hours" => overtime_hours,
+      "external_pay_period_id" => external_pay_period_id&.to_s,
+      "payment_method" => payment_method, "payment_reference" => payment_reference,
+      "issued_at" => issued_at, "voided_at" => voided_at,
+      "payment_cancelled_at" => payment_cancelled_at, "reason" => reason
+    }.compact
   end
 
   def aire_pay_document_delivery(id, user_id:, origin: "sender", email_status: "sent")

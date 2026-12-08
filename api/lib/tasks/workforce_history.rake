@@ -108,6 +108,8 @@ namespace :workforce_history do
 
     WorkforceHistoryTask.run do
       TenantScope.with_company(company.id) do
+        abort "FAILED: the phone clock is not on for this company." unless ExternalWorkforceHistory::Gate.enabled?(company)
+
         snapshot = ExternalWorkforceSnapshot.find_by(
           company_id: company.id,
           source_system: ENV.fetch("SOURCE_SYSTEM", "aire"),
@@ -117,8 +119,6 @@ namespace :workforce_history do
 
         converter = ExternalWorkforceHistory::StatementObligationConverter.new
         result = if ENV["APPLY"] == "true"
-          abort "FAILED: the phone clock is not on for this company." unless ExternalWorkforceHistory::Gate.enabled?(company)
-
           converter.convert!(company: company, snapshot_id: snapshot.id, authorize: WorkforceHistoryTask.authorizer)
         else
           converter.preview(company: company, snapshot_id: snapshot.id)

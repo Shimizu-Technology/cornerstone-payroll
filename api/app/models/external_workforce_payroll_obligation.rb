@@ -18,6 +18,7 @@ class ExternalWorkforcePayrollObligation < ApplicationRecord
     routed_to_next_period
     pending_evidence
     committed_unissued
+    pending_review
     settled
     not_payable
     superseded
@@ -25,7 +26,7 @@ class ExternalWorkforcePayrollObligation < ApplicationRecord
   OPEN_STATUSES = %w[open routed_to_next_period pending_evidence committed_unissued].freeze
   DESTINATION_KINDS = %w[unassigned regular supplemental not_payable].freeze
   CHECKSUM_STATUSES = %w[verified mismatch].freeze
-  DISPOSITIONS = %w[converted unresolved_employee excluded checksum_mismatch].freeze
+  DISPOSITIONS = %w[converted unresolved_employee excluded pending_review checksum_mismatch].freeze
   RECONCILIATION_STATUSES = %w[reconciled pending_review checksum_mismatch].freeze
 
   belongs_to :company
