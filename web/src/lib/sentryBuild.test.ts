@@ -10,16 +10,33 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+function collectPluginNames(plugins: UserConfig['plugins']): string[] {
+  const names: string[] = [];
+  const visit = (entry: unknown) => {
+    if (!entry) return;
+    if (Array.isArray(entry)) {
+      entry.forEach(visit);
+      return;
+    }
+    if (typeof entry === 'object' && 'name' in entry && typeof entry.name === 'string') {
+      names.push(entry.name);
+    }
+  };
+  visit(plugins);
+  return names;
+}
+
 describe('Sentry build & CSP wiring', () => {
   const resolveConfig = viteConfig as (input: ConfigEnv) => UserConfig;
 
-  it('leaves Vite build config unchanged without SENTRY_AUTH_TOKEN and enables hidden sourcemaps with it', () => {
+  it('leaves Vite build config unchanged and omits Sentry plugin without SENTRY_AUTH_TOKEN, and enables both with it', () => {
     vi.stubEnv('DEPLOYMENT_ENV', 'production');
     vi.stubEnv('VITE_DEPLOYMENT_ENV', 'production');
     vi.stubEnv('SENTRY_AUTH_TOKEN', '');
 
     const withoutToken = resolveConfig({ mode: 'production', command: 'build' });
     expect(withoutToken.build).toBeUndefined();
+    expect(collectPluginNames(withoutToken.plugins).filter((name) => /sentry/i.test(name))).toEqual([]);
 
     vi.stubEnv('SENTRY_AUTH_TOKEN', 'synthetic-auth-token');
     vi.stubEnv('SENTRY_ORG', 'shimizu-technology');
@@ -27,6 +44,7 @@ describe('Sentry build & CSP wiring', () => {
 
     const withToken = resolveConfig({ mode: 'production', command: 'build' });
     expect(withToken.build?.sourcemap).toBe('hidden');
+    expect(collectPluginNames(withToken.plugins).filter((name) => /sentry/i.test(name)).length).toBeGreaterThan(0);
   });
 
   it('adds the exact Sentry ingest origin to connect-src only when VITE_SENTRY_DSN is set', () => {

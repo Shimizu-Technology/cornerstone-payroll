@@ -4,6 +4,8 @@
 
 Sentry error tracking is **off by default (no-op)** until a DSN is set. Nothing initializes or leaves our servers in development, test, local production copies (`DEPLOYMENT_ENV=local` / `VITE_DEPLOYMENT_ENV=local`), or any deployment where `SENTRY_DSN` / `VITE_SENTRY_DSN` is unset.
 
+On the frontend, Sentry is also disabled during **support sessions** (`supportToken`, mirroring how `web/src/lib/analytics.ts` disables PostHog during support sessions) and on **`/assisted-w4`** routes (checked both at startup and dynamically inside `beforeSend` and `beforeBreadcrumb` so SPA navigations into assisted W-4 cannot emit events or breadcrumbs).
+
 > **Privacy rule:** Never place real DSNs, auth tokens, SSNs, EINs, bank/routing numbers, wages, or employee/customer data in Git, PRs, or chat.
 
 ---

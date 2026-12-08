@@ -205,6 +205,82 @@ RSpec.describe CornerstoneSentry do
       )
     end
 
+    it "redacts prefixed, space-separated, 18+ digit, URL-encoded, and email shapes" do
+      raw = [
+        "ssn123456789",
+        "emp_123456789",
+        "acct_123456789012",
+        "123 45 6789",
+        "12 3456789",
+        "123%2D45%2D6789",
+        "123456789012345678",
+        "12345678901234567890",
+        "jane.doe+payroll@example.test",
+        "alerts@sub.example.co.uk"
+      ].join(" ")
+
+      redacted = described_class.redact_string(raw)
+
+      expect(redacted).not_to include(
+        "123456789",
+        "123456789012",
+        "123 45 6789",
+        "12 3456789",
+        "123%2D45%2D6789",
+        "123456789012345678",
+        "12345678901234567890",
+        "jane.doe+payroll@example.test",
+        "alerts@sub.example.co.uk"
+      )
+      expect(redacted).to eq(
+        "ssn[REDACTED] emp_[REDACTED] acct_[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]"
+      )
+    end
+
+    it "keeps only the first line of ActiveRecord::StatementInvalid and PG error exception values" do
+      pg_error = ActiveRecord::RecordNotUnique.new(
+        "PG::UniqueViolation: ERROR:  duplicate key value violates unique constraint \"index_employees_on_email\" for jane@example.test\n" \
+        "DETAIL:  Key (email, full_name)=(jane@example.test, Jane Doe) already exists.\n" \
+        "HINT:  Use a unique email."
+      )
+      event = build_error_event(exception: pg_error)
+
+      scrubbed = described_class.before_send(event, { exception: pg_error })
+      value = scrubbed.exception.values.first.value
+
+      expect(value).to start_with(
+        "PG::UniqueViolation: ERROR:  duplicate key value violates unique constraint \"index_employees_on_email\" for [REDACTED]"
+      )
+      expect(value).not_to include("\n", "DETAIL:", "Jane Doe", "jane@example.test", "HINT:")
+    end
+
+    it "keeps only the first line for PG::UniqueViolation even without a hint object" do
+      pg_error = PG::UniqueViolation.new(
+        "ERROR:  duplicate key value violates unique constraint \"employees_pkey\"\n" \
+        "DETAIL:  Key (full_name)=(Jane Doe) already exists."
+      )
+      event = build_error_event(exception: pg_error)
+
+      scrubbed = described_class.before_send(event)
+      value = scrubbed.exception.values.first.value
+
+      expect(value).to start_with("ERROR:  duplicate key value violates unique constraint \"employees_pkey\"")
+      expect(value).not_to include("\n", "DETAIL:", "Jane Doe")
+    end
+
+    it "scrubs transaction, clears server_name, and redacts fingerprint strings" do
+      event = build_error_event(exception: RuntimeError.new("Boom"))
+      event.transaction = "GET /api/v1/employees/ssn123456789?token=tok_secret_value&email=jane@example.test"
+      event.server_name = "prod-worker-01.internal"
+      event.fingerprint = [ "{{ default }}", "emp_123456789", "jane@example.test", "12 3456789" ]
+
+      scrubbed = described_class.before_send(event)
+
+      expect(scrubbed.transaction).to eq("GET /api/v1/employees/ssn[REDACTED]")
+      expect(scrubbed.server_name).to be_nil
+      expect(scrubbed.fingerprint).to eq([ "{{ default }}", "emp_[REDACTED]", "[REDACTED]", "[REDACTED]" ])
+    end
+
     it "preserves an ordinary error message without false positives" do
       ordinary = "Pay run 42 failed with HTTP 502 while rendering summary for period 2026-12"
       event = build_error_event(exception: RuntimeError.new(ordinary), message: ordinary)
@@ -214,6 +290,114 @@ RSpec.describe CornerstoneSentry do
       expect(scrubbed.exception.values.first.value).to include(ordinary)
       expect(scrubbed.exception.values.first.value).not_to include("[REDACTED]")
       expect(scrubbed.message).to eq(ordinary)
+    end
+
+    it "drops the event when the scrubber raises an exception" do
+      event = build_error_event(exception: RuntimeError.new("SSN 123-45-6789"))
+      allow(described_class).to receive(:redact_string).and_raise(RuntimeError, "scrubber failure")
+
+      expect(described_class.before_send(event)).to be_nil
+    end
+  end
+
+  describe "end-to-end Sentry::Client envelope scrubbing" do
+    let(:sent_envelopes) { [] }
+    let(:recording_transport_class) do
+      envelopes = sent_envelopes
+      Class.new(Sentry::Transport) do
+        define_method(:send_data) do |data, _options = {}|
+          envelopes << data
+        end
+      end
+    end
+
+    let(:client) do
+      cfg = Sentry::Configuration.new
+      described_class.configure(
+        cfg,
+        env: {
+          "SENTRY_DSN" => synthetic_dsn,
+          "DEPLOYMENT_ENV" => "production",
+          "RENDER_GIT_COMMIT" => "abc1234def5678"
+        },
+        rails_env: production_env
+      )
+      cfg.background_worker_threads = 0
+      cfg.transport.transport_class = recording_transport_class
+      Sentry::Client.new(cfg)
+    end
+
+    it "transmits a serialized envelope containing none of the seeded sensitive values" do
+      allow(ProcessRole).to receive(:current).and_return(ProcessRole::PAYROLL_WEB)
+
+      db_error = ActiveRecord::RecordNotUnique.new(
+        "PG::UniqueViolation: ERROR:  duplicate key value violates unique constraint \"index_employees_on_email\"\n" \
+        "DETAIL:  Key (email, full_name, ssn)=(jane.doe@example.test, Jane Doe, 123-45-6789) already exists."
+      )
+      hint = { exception: db_error }
+      scope = Sentry::Scope.new
+      scope.set_user(
+        id: "usr_opaque_7",
+        role: "admin",
+        email: "jane.doe@example.test",
+        ip_address: "203.0.113.42"
+      )
+      scope.set_extras(
+        note_line: "ssn123456789 emp_123456789 acct_123456789012 123 45 6789 12 3456789 12345678901234567890 jane.doe@example.test",
+        ein: "12-3456789",
+        routing_number: "121000358"
+      )
+      scope.set_fingerprint([ "{{ default }}", "emp_123456789", "jane.doe@example.test" ])
+      scope.set_rack_env(
+        Rack::MockRequest.env_for(
+          "https://api.example.test/api/v1/employees?token=tok_secret_987654&ssn=123-45-6789",
+          "REMOTE_ADDR" => "203.0.113.42",
+          "HTTP_X_FORWARDED_FOR" => "203.0.113.42",
+          "HTTP_AUTHORIZATION" => "Bearer tok_secret_987654"
+        )
+      )
+
+      event = client.event_from_exception(db_error, hint)
+      event.transaction = "POST /api/v1/employees/ssn123456789?token=tok_secret_987654"
+      event.server_name = "secret-prod-host.internal"
+      scope.apply_to_event(event, hint)
+      client.send_event(event, hint)
+
+      expect(sent_envelopes.size).to eq(1)
+      envelope = sent_envelopes.first
+
+      %w[
+        123-45-6789
+        123456789
+        12-3456789
+        121000358
+        123456789012
+        12345678901234567890
+        jane.doe@example.test
+        tok_secret_987654
+        203.0.113.42
+        secret-prod-host.internal
+        DETAIL:
+      ].each do |leaked|
+        expect(envelope).not_to include(leaked)
+      end
+      expect(envelope).not_to include("123 45 6789")
+      expect(envelope).not_to include("12 3456789")
+      expect(envelope).not_to include("Jane Doe")
+
+      expect(envelope).to include("duplicate key value violates unique constraint")
+      expect(envelope).to include("[REDACTED]")
+      expect(envelope).to include(ProcessRole::PAYROLL_WEB)
+    end
+
+    it "drops the event completely through Sentry::Client if scrubbing raises" do
+      allow(described_class).to receive(:redact_string).and_raise(RuntimeError, "scrubber boom")
+
+      err = RuntimeError.new("SSN 123-45-6789")
+      event = client.event_from_exception(err, { exception: err })
+      client.send_event(event, { exception: err })
+
+      expect(sent_envelopes).to be_empty
     end
   end
 
@@ -226,10 +410,10 @@ RSpec.describe CornerstoneSentry do
       expect(described_class.before_breadcrumb(job_crumb)).to be_nil
     end
 
-    it "redacts sensitive numbers, filtered keys, and query strings from kept breadcrumbs" do
+    it "redacts sensitive numbers, emails, filtered keys, and query strings from kept breadcrumbs" do
       crumb = Sentry::Breadcrumb.new(
         category: "http",
-        message: "Webhook failed for SSN 123-45-6789 EIN 12-3456789 routing 121000358",
+        message: "Webhook failed for ssn123456789 emp_123456789 acct_123456789012 123 45 6789 12 3456789 12345678901234567890 jane@example.test",
         data: {
           url: "https://api.example.test/hook?token=secret&ein=12-3456789",
           routing_number: "121000358",
@@ -239,11 +423,25 @@ RSpec.describe CornerstoneSentry do
 
       scrubbed = described_class.before_breadcrumb(crumb)
 
-      expect(scrubbed.message).not_to include("123-45-6789", "12-3456789", "121000358")
+      expect(scrubbed.message).not_to include(
+        "123456789",
+        "123456789012",
+        "123 45 6789",
+        "12 3456789",
+        "12345678901234567890",
+        "jane@example.test"
+      )
       expect(scrubbed.message).to include("[REDACTED]")
       expect(scrubbed.data[:url]).to eq("https://api.example.test/hook")
       expect(scrubbed.data[:routing_number]).to eq("[FILTERED]")
       expect(scrubbed.data[:status]).to eq(500)
+    end
+
+    it "drops the breadcrumb when scrubbing raises" do
+      crumb = Sentry::Breadcrumb.new(category: "http", message: "SSN 123-45-6789")
+      allow(described_class).to receive(:redact_string).and_raise(RuntimeError, "crumb boom")
+
+      expect(described_class.before_breadcrumb(crumb)).to be_nil
     end
   end
 end

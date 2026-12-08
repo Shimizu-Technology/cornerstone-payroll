@@ -1,6 +1,11 @@
 import * as Sentry from '@sentry/react';
 import type { Breadcrumb, BrowserOptions, ErrorEvent, EventHint } from '@sentry/react';
-import { currentSurface, isAssistedW4Path, type AnalyticsSurface } from '@/lib/analytics';
+import {
+  currentSurface,
+  isAssistedW4Path,
+  isSupportSession,
+  type AnalyticsSurface,
+} from '@/lib/analytics';
 
 export interface SentryEnv {
   VITE_SENTRY_DSN?: string;
@@ -13,15 +18,332 @@ export interface SentryGateOptions {
   env?: SentryEnv;
   hostname?: string;
   pathname?: string;
+  hasSupportToken?: boolean;
+}
+
+export interface SentryHookOptions {
+  getPathname?: () => string;
+  hasSupportToken?: boolean;
 }
 
 const REDACTED = '[REDACTED]';
-const SSN_PATTERN = /\b\d{3}-?\d{2}-?\d{4}\b/g;
-const EIN_PATTERN = /\b\d{2}-\d{7}\b/g;
-const LONG_DIGIT_PATTERN = /\b\d{8,17}\b/g;
 
-const SENSITIVE_KEY_PATTERN =
-  /^(?:ssn|tin|ein|fein|tax_id|routing_number|account_number|bank_account|gross_pay|net_pay|wages|hourly_rate|salary|authorization|cookie|set-cookie|password|passwd|secret|token|email|first_name|last_name|full_name|phone)$/i;
+// Digit lookarounds catch prefixed/suffixed identifiers (ssn123456789,
+// emp_123456789, acct_123456789012), space-separated SSNs/EINs, URL-encoded
+// SSNs (aligned with backend SSN_SHAPED_PARAM_VALUE_PATTERN), 18+ digit runs,
+// and email addresses.
+const URL_ENCODED_SSN_PATTERN = /(?<!\d)\d{3}(?:%20|%2D|\+)\d{2}(?:%20|%2D|\+)\d{4}(?!\d)/gi;
+const SSN_PATTERN = /(?<!\d)\d{3}[-\s]?\d{2}[-\s]?\d{4}(?!\d)/g;
+const EIN_PATTERN = /(?<!\d)\d{2}[-\s]?\d{7}(?!\d)/g;
+const LONG_DIGIT_PATTERN = /(?<!\d)\d{8,}(?!\d)/g;
+const EMAIL_PATTERN =
+  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
+
+// Normalized snake_case exact keys aligned with api/config/initializers/filter_parameter_logging.rb
+// plus common frontend PII/compensation/banking/auth fields.
+const SENSITIVE_EXACT_KEYS = new Set([
+  'override_reason',
+  'client_approval_disable_reason',
+  'invite_nonce',
+  'code',
+  'state',
+  'upload',
+  'tin_fingerprint',
+  'tin_encrypted',
+  'review_notes',
+  'w4_original_location',
+  'w4_entries',
+  'typed_name',
+  'launch_grant',
+  'file',
+  'files',
+  'note',
+  'notes',
+  'before_values',
+  'after_values',
+  'delta_values',
+  'baseline_adjustments',
+  'suffix',
+  'values',
+  'reason',
+  'confirmation',
+  'hidden_reason',
+  'cc',
+  'bcc',
+  'recipients',
+  'reply_to',
+  'pin',
+  'pin_confirmation',
+  'tin',
+  'contractor_ein',
+  'ein',
+  'company_ein',
+  'employer_ein',
+  'fein',
+  'tax_id',
+  'employer_identification_number',
+  'phone',
+  'mobile_phone',
+  'work_phone',
+  'home_phone',
+  'contact_phone',
+  'main_phone',
+  'address',
+  'address_line1',
+  'address_line2',
+  'street',
+  'street_address',
+  'mailing_address',
+  'company_address',
+  'company_address_line1',
+  'company_address_line2',
+  'company_city',
+  'company_state',
+  'company_zip',
+  'city',
+  'zip',
+  'zip_code',
+  'postal_code',
+  'name',
+  'first_name',
+  'middle_name',
+  'last_name',
+  'name_suffix',
+  'full_name',
+  'legal_name',
+  'preferred_name',
+  'line1_name',
+  'line2_business_name',
+  'line5_address',
+  'line6_city',
+  'line6_zip',
+  'line7_account_numbers',
+  'signer_title',
+  'employee_name',
+  'employee_search',
+  'payee_name',
+  'contact_name',
+  'filing_contact_name',
+  'username',
+  'date_of_birth',
+  'birth_date',
+  'birthdate',
+  'dob',
+  'pay_rate',
+  'rate',
+  'hourly_rate',
+  'salary',
+  'base_salary',
+  'annual_salary',
+  'salary_override',
+  'salary_overrides',
+  'gross_pay',
+  'adjusted_gross',
+  'net_pay',
+  'regular_pay',
+  'overtime_pay',
+  'holiday_pay',
+  'pto_pay',
+  'sick_pay',
+  'bonus',
+  'bonuses',
+  'commission',
+  'tips',
+  'tip_amount',
+  'reported_tips',
+  'tips_paid_out',
+  'service_charge_wages',
+  'non_taxable_pay',
+  'qualified_overtime_compensation',
+  'reimbursement',
+  'amount',
+  'deduction_amount',
+  'original_amount',
+  'default_amount',
+  'default_percentage',
+  'payment_amount',
+  'loan_payment',
+  'loan_payments',
+  'loan_deduction',
+  'loan_deductions',
+  'named_loan_payments',
+  'current_balance',
+  'amount_applied',
+  'additional_withholding',
+  'additional_withholding_override',
+  'withholding',
+  'withholding_tax_adjustment',
+  'withholding_tax_override',
+  'income_tax_withholding_on_wages',
+  'tax_withholding_30_percent',
+  'corporate_estimated_tax',
+  'income_tax_withholding_1099',
+  'total_guam_withholding',
+  'total_taxes_dollars',
+  'total_taxes_cents',
+  'pretax_deductions',
+  'after_tax_deductions',
+  'employee_taxes',
+  'federal_income_tax',
+  'social_security_tax',
+  'medicare_tax',
+  'employer_taxes',
+  'employer_contributions',
+  'total_payroll_cost',
+  'line5a_ss_wages',
+  'line5a_ss_combined_tax',
+  'line5b_ss_tips',
+  'line5b_ss_tips_combined_tax',
+  'line5c_medicare_wages',
+  'line5c_medicare_combined_tax',
+  'line5d_add_medicare_wages',
+  'line5d_add_medicare_tax',
+  'line5e_total_ss_medicare',
+  'line6_total_taxes_before_adj',
+  'line7_adj_fractions_cents',
+  'line10_total_taxes_after_adj',
+  'line12_total_after_credits',
+  'starting_balance',
+  'opening_balance',
+  'loan_amount',
+  'wages',
+  'ytd_gross',
+  'ytd_net',
+  'tax_amount',
+  'allowances',
+  'w4_dependent_credit',
+  'w4_step4a_other_income',
+  'w4_step4b_deductions',
+  'w4_change_reason',
+  'w4_source_reference',
+  'original_filename',
+  'storage_key',
+  'retirement_rate',
+  'roth_retirement_rate',
+  'employer_retirement_match_rate',
+  'employer_roth_match_rate',
+  'traditional_rate',
+  'traditional_amount',
+  'roth_rate',
+  'roth_amount',
+  'eligible_compensation',
+  'employer_match_rate',
+  'employer_match_deferral_cap_rate',
+  'employer_match_period_cap',
+  'employer_match_annual_cap',
+  'employer_match_ytd_before_system',
+  'prior_year_fica_wages',
+  'external_traditional_deferrals',
+  'external_roth_deferrals',
+  'eligible_compensation_before_system',
+  'employer_additions_before_system',
+  'non_roth_after_tax_before_system',
+  'percentage',
+  'relationship',
+  'emergency_contact',
+  'emergency_contacts',
+  'emergency_contact_name',
+  'emergency_contact_phone',
+  'emergency_contact_relationship',
+  'routing',
+  'routing_number',
+  'account',
+  'account_number',
+  'bank_account',
+  'bank_name',
+  'bank_address',
+  'iban',
+  'compliance',
+  'correction_reason',
+  'reason_summary',
+  'reference_or_note',
+  'proof_reference',
+  'confirmation_number',
+  'provider_label',
+  'attestation_note',
+  'void_reason',
+  'form_8508_waiver',
+  'exception_proof_reference',
+  'drt_sibling_tracking',
+  'ssa_external_original_reference',
+  'drt_external_original_reference',
+  'line_values',
+  'verified_applied_deltas',
+  'irs_disposition_metadata',
+  'part4_explanation',
+  'amended_schedule_b',
+  'part2_certifications',
+  'cawr_w2_certification',
+  'line_43_protective_claim_explanation',
+  'unpaid_assessment_reference',
+  'prior_claim_reference',
+  'irs_impermissible_notice_reference',
+  'distinct_overpayment_note',
+  'statute_extension_authority',
+  'external_original_reference',
+  'qualifying_postmark_proof',
+  'tracking_or_receipt_reference',
+  'underpayment_payment_reference',
+  'lookback_eligible_payment_total',
+  'statute_extension_recoverable_cap',
+  'irs_disposition_reference',
+  'disposition_reference',
+  'mef_submission_id',
+  'reject_codes',
+  'mef_rejection',
+  'authorization',
+  'cookie',
+  'cookies',
+  'set_cookie',
+  'ip_address',
+]);
+
+const SENSITIVE_KEY_SEGMENTS = new Set([
+  'name',
+  'address',
+  'phone',
+  'dob',
+  'pin',
+  'tin',
+  'ein',
+  'fein',
+  'ssn',
+  'otp',
+  'cvv',
+  'cvc',
+  'rate',
+  'amount',
+  'routing',
+  'account',
+  'accounts',
+  'password',
+  'passwd',
+  'secret',
+  'token',
+  'cookie',
+  'cookies',
+  'authorization',
+  'street',
+  'city',
+  'zip',
+  'postal',
+  'salary',
+  'wages',
+  'bonus',
+  'bonuses',
+  'commission',
+  'tips',
+  'reimbursement',
+  'withholding',
+  'deduction',
+  'deductions',
+  'note',
+  'notes',
+  'iban',
+]);
+
+const SENSITIVE_KEY_SUBSTRING_PATTERN =
+  /(?:passw|email|secret|token|ticket|crypt|salt|certificate|ssn|cvv|cvc|birth|iban|fein|withholding|salary|wages|gross_pay|net_pay|pay_rate|bank_name|bank_account|routing_number|account_number)/;
 
 const BREADCRUMB_URL_KEYS = new Set(['url', 'from', 'to']);
 const BREADCRUMB_DROPPED_KEYS = new Set([
@@ -34,6 +356,28 @@ const BREADCRUMB_DROPPED_KEYS = new Set([
   'cookies',
 ]);
 
+const API_ERROR_NAMES = new Set(['ApiError', 'KioskApiError']);
+
+export function normalizeKey(key: string): string {
+  return key
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .replace(/[-\s.]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '')
+    .toLowerCase();
+}
+
+export function isSensitiveKey(rawKey: string): boolean {
+  const normalized = normalizeKey(rawKey);
+  if (!normalized) return false;
+  if (SENSITIVE_EXACT_KEYS.has(normalized)) return true;
+  if (normalized.endsWith('_key')) return true;
+  if (SENSITIVE_KEY_SUBSTRING_PATTERN.test(normalized)) return true;
+  return normalized.split('_').some((segment) => SENSITIVE_KEY_SEGMENTS.has(segment));
+}
+
 export function isLocalHostname(hostname: string): boolean {
   const normalized = hostname.trim().toLowerCase().replace(/\.$/, '');
   return (
@@ -43,6 +387,21 @@ export function isLocalHostname(hostname: string): boolean {
     normalized === '[::1]' ||
     normalized.endsWith('.localhost')
   );
+}
+
+function currentPathname(options: SentryHookOptions = {}): string {
+  if (options.getPathname) return options.getPathname();
+  return typeof window !== 'undefined' ? window.location?.pathname ?? '' : '';
+}
+
+function isBlockedRuntimeContext(options: SentryHookOptions = {}): boolean {
+  if (isSupportSession(options.hasSupportToken)) return true;
+  return isAssistedW4Path(currentPathname(options));
+}
+
+function isAssistedW4Url(rawUrl: unknown): boolean {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  return isAssistedW4Path(rawUrl.replace(/^https?:\/\/[^/]+/i, ''));
 }
 
 export function shouldEnableSentry(options: SentryGateOptions = {}): boolean {
@@ -58,6 +417,7 @@ export function shouldEnableSentry(options: SentryGateOptions = {}): boolean {
   if (!dsn) return false;
   if (mode === 'test') return false;
   if (deploymentEnv === 'local') return false;
+  if (isSupportSession(options.hasSupportToken)) return false;
   if (!hostname.trim() || isLocalHostname(hostname)) return false;
   if (isAssistedW4Path(pathname)) return false;
 
@@ -66,9 +426,11 @@ export function shouldEnableSentry(options: SentryGateOptions = {}): boolean {
 
 export function redactSensitiveText(value: string): string {
   return value
+    .replace(URL_ENCODED_SSN_PATTERN, REDACTED)
     .replace(SSN_PATTERN, REDACTED)
     .replace(EIN_PATTERN, REDACTED)
-    .replace(LONG_DIGIT_PATTERN, REDACTED);
+    .replace(LONG_DIGIT_PATTERN, REDACTED)
+    .replace(EMAIL_PATTERN, REDACTED);
 }
 
 export function stripUrlQuery(rawUrl: string): string {
@@ -76,146 +438,304 @@ export function stripUrlQuery(rawUrl: string): string {
   return redactSensitiveText(withoutQuery);
 }
 
-function scrubUnknown(value: unknown, depth = 0): unknown {
+function scrubUnknown(value: unknown, depth = 0, ancestors = new Set<object>()): unknown {
   if (depth > 8) return REDACTED;
   if (typeof value === 'string') return redactSensitiveText(value);
-  if (Array.isArray(value)) return value.map((item) => scrubUnknown(item, depth + 1));
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (SENSITIVE_KEY_PATTERN.test(key)) {
-        out[key] = REDACTED;
-      } else {
-        out[key] = scrubUnknown(entry, depth + 1);
-      }
+  if (Array.isArray(value)) {
+    if (ancestors.has(value)) return REDACTED;
+    ancestors.add(value);
+    try {
+      return value.map((item) => scrubUnknown(item, depth + 1, ancestors));
+    } finally {
+      ancestors.delete(value);
     }
-    return out;
+  }
+  if (value && typeof value === 'object') {
+    if (ancestors.has(value)) return REDACTED;
+    ancestors.add(value);
+    try {
+      const out: Record<string, unknown> = {};
+      for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+        if (isSensitiveKey(key)) {
+          out[key] = REDACTED;
+        } else {
+          out[key] = scrubUnknown(entry, depth + 1, ancestors);
+        }
+      }
+      return out;
+    } finally {
+      ancestors.delete(value);
+    }
   }
   return value;
 }
 
-export function createBeforeBreadcrumb(): (breadcrumb: Breadcrumb) => Breadcrumb | null {
+interface ApiErrorDescriptor {
+  name: string;
+  status: number | null;
+  message: string;
+}
+
+function asApiErrorDescriptor(value: unknown): ApiErrorDescriptor | null {
+  if (!value || typeof value !== 'object') return null;
+  const candidate = value as { name?: unknown; status?: unknown; message?: unknown };
+  if (typeof candidate.name !== 'string' || !API_ERROR_NAMES.has(candidate.name)) {
+    return null;
+  }
+  const status =
+    typeof candidate.status === 'number' && Number.isFinite(candidate.status)
+      ? candidate.status
+      : null;
+  const message = typeof candidate.message === 'string' ? candidate.message : '';
+  return { name: candidate.name, status, message };
+}
+
+function extractApiErrors(originalException: unknown): ApiErrorDescriptor[] {
+  const found: ApiErrorDescriptor[] = [];
+  const seen = new Set<object>();
+  let current: unknown = originalException;
+
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current);
+    const descriptor = asApiErrorDescriptor(current);
+    if (descriptor) found.push(descriptor);
+    current = (current as { cause?: unknown }).cause;
+  }
+
+  return found;
+}
+
+function formatApiErrorLabel(name: string, status: number | null): string {
+  return status !== null ? `${name} ${status}` : name;
+}
+
+function scrubSerializedApiError(
+  serialized: unknown,
+  fallbackLabel: string,
+  depth = 0,
+): unknown {
+  if (depth > 4 || !serialized || typeof serialized !== 'object' || Array.isArray(serialized)) {
+    return serialized;
+  }
+  const record = serialized as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...record };
+  const status =
+    typeof record.status === 'number' && Number.isFinite(record.status) ? record.status : null;
+  const name = typeof record.name === 'string' && API_ERROR_NAMES.has(record.name) ? record.name : null;
+  const label = name ? formatApiErrorLabel(name, status) : fallbackLabel;
+
+  if (typeof out.message === 'string') {
+    out.message = label;
+  }
+  if ('details' in out) {
+    out.details = REDACTED;
+  }
+  if ('data' in out) {
+    out.data = REDACTED;
+  }
+  if (out.cause && typeof out.cause === 'object') {
+    out.cause = scrubSerializedApiError(out.cause, fallbackLabel, depth + 1);
+  }
+  return out;
+}
+
+export function createBeforeBreadcrumb(
+  options: SentryHookOptions = {},
+): (breadcrumb: Breadcrumb) => Breadcrumb | null {
   return (breadcrumb) => {
-    if (!breadcrumb) return null;
-    if (breadcrumb.category === 'console' || breadcrumb.category?.startsWith('ui.')) {
+    try {
+      if (!breadcrumb) return null;
+      if (isBlockedRuntimeContext(options)) return null;
+      if (breadcrumb.category === 'console' || breadcrumb.category?.startsWith('ui.')) {
+        return null;
+      }
+
+      const next: Breadcrumb = { ...breadcrumb };
+      if (typeof next.message === 'string') {
+        next.message = redactSensitiveText(next.message);
+      }
+
+      if (next.data && typeof next.data === 'object') {
+        const cleanedData: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(next.data)) {
+          if (BREADCRUMB_DROPPED_KEYS.has(key.toLowerCase())) continue;
+          if (BREADCRUMB_URL_KEYS.has(key) && typeof value === 'string') {
+            if (isAssistedW4Url(value)) return null;
+            cleanedData[key] = stripUrlQuery(value);
+          } else if (isSensitiveKey(key)) {
+            cleanedData[key] = REDACTED;
+          } else {
+            cleanedData[key] = scrubUnknown(value);
+          }
+        }
+        next.data = cleanedData;
+      }
+
+      return next;
+    } catch {
       return null;
     }
+  };
+}
 
-    const next: Breadcrumb = { ...breadcrumb };
-    if (typeof next.message === 'string') {
-      next.message = redactSensitiveText(next.message);
-    }
+export function createBeforeSend(
+  options: SentryHookOptions & { surface?: AnalyticsSurface } = {},
+): (event: ErrorEvent, hint?: EventHint) => ErrorEvent | null {
+  const beforeBreadcrumb = createBeforeBreadcrumb({
+    getPathname: options.getPathname,
+    hasSupportToken: options.hasSupportToken,
+  });
 
-    if (next.data && typeof next.data === 'object') {
-      const cleanedData: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(next.data)) {
-        if (BREADCRUMB_DROPPED_KEYS.has(key.toLowerCase())) continue;
-        if (BREADCRUMB_URL_KEYS.has(key) && typeof value === 'string') {
-          cleanedData[key] = stripUrlQuery(value);
-        } else if (SENSITIVE_KEY_PATTERN.test(key)) {
-          cleanedData[key] = REDACTED;
-        } else {
-          cleanedData[key] = scrubUnknown(value);
+  return (event, hint) => {
+    try {
+      if (!event) return null;
+      if (isBlockedRuntimeContext(options)) return null;
+      if (isAssistedW4Url(event.request?.url)) return null;
+
+      const apiErrors = extractApiErrors(hint?.originalException);
+      const topApiError = asApiErrorDescriptor(hint?.originalException);
+      const primaryApiError = topApiError ?? apiErrors[0] ?? null;
+
+      const surface = options.surface ?? currentSurface();
+      const scrubbedTags: Record<string, string | number | boolean | null | undefined> = {};
+      if (event.tags && typeof event.tags === 'object') {
+        for (const [key, val] of Object.entries(event.tags)) {
+          if (isSensitiveKey(key)) {
+            scrubbedTags[key] = REDACTED;
+          } else if (typeof val === 'string') {
+            scrubbedTags[key] = redactSensitiveText(val);
+          } else {
+            scrubbedTags[key] = val as string | number | boolean | null | undefined;
+          }
         }
       }
-      next.data = cleanedData;
-    }
+      scrubbedTags.surface = surface;
 
-    return next;
+      const next: ErrorEvent = {
+        ...event,
+        tags: scrubbedTags,
+      };
+
+      // Never send personal identifiers or IP addresses in event.user.
+      if (next.user) {
+        const opaqueUser: Record<string, unknown> = {};
+        if (next.user.id !== undefined) opaqueUser.id = scrubUnknown(next.user.id);
+        if ('role' in next.user && next.user.role !== undefined) {
+          opaqueUser.role = scrubUnknown(next.user.role);
+        }
+        if (Object.keys(opaqueUser).length > 0) {
+          next.user = opaqueUser;
+        } else {
+          delete next.user;
+        }
+      }
+
+      if (typeof next.transaction === 'string') {
+        next.transaction = stripUrlQuery(next.transaction);
+      }
+
+      if (Array.isArray(next.fingerprint)) {
+        next.fingerprint = next.fingerprint.map((item) =>
+          typeof item === 'string' ? redactSensitiveText(item) : String(scrubUnknown(item)),
+        );
+      }
+
+      if (typeof next.message === 'string') {
+        next.message = topApiError
+          ? formatApiErrorLabel(topApiError.name, topApiError.status)
+          : redactSensitiveText(next.message);
+      }
+
+      if (next.logentry) {
+        next.logentry = {
+          ...next.logentry,
+          ...(typeof next.logentry.message === 'string'
+            ? {
+                message: topApiError
+                  ? formatApiErrorLabel(topApiError.name, topApiError.status)
+                  : redactSensitiveText(next.logentry.message),
+              }
+            : {}),
+          ...(Array.isArray(next.logentry.params)
+            ? { params: scrubUnknown(next.logentry.params) as unknown[] }
+            : {}),
+        };
+      }
+
+      if (next.exception?.values) {
+        next.exception = {
+          ...next.exception,
+          values: next.exception.values.map((item) => {
+            const isApiType = typeof item.type === 'string' && API_ERROR_NAMES.has(item.type);
+            if (isApiType) {
+              const matched =
+                apiErrors.find((err) => err.name === item.type && err.message === item.value) ??
+                apiErrors.find((err) => err.name === item.type) ??
+                primaryApiError;
+              return {
+                ...item,
+                value: formatApiErrorLabel(matched?.name ?? item.type ?? 'ApiError', matched?.status ?? null),
+              };
+            }
+            if (topApiError && typeof item.value === 'string' && item.value === topApiError.message) {
+              return {
+                ...item,
+                value: formatApiErrorLabel(topApiError.name, topApiError.status),
+              };
+            }
+            return {
+              ...item,
+              ...(typeof item.value === 'string' ? { value: redactSensitiveText(item.value) } : {}),
+            };
+          }),
+        };
+      }
+
+      if (next.request) {
+        const cleanedRequest: NonNullable<ErrorEvent['request']> = {};
+        if (typeof next.request.url === 'string') {
+          cleanedRequest.url = stripUrlQuery(next.request.url);
+        }
+        if (typeof next.request.method === 'string') {
+          cleanedRequest.method = next.request.method;
+        }
+        next.request = cleanedRequest;
+      }
+
+      if (next.extra) {
+        const scrubbedExtra = scrubUnknown(next.extra) as Record<string, unknown>;
+        if (primaryApiError && '__serialized__' in scrubbedExtra) {
+          scrubbedExtra.__serialized__ = scrubSerializedApiError(
+            scrubbedExtra.__serialized__,
+            formatApiErrorLabel(primaryApiError.name, primaryApiError.status),
+          );
+        }
+        next.extra = scrubbedExtra as ErrorEvent['extra'];
+      }
+
+      if (next.contexts) {
+        next.contexts = scrubUnknown(next.contexts) as ErrorEvent['contexts'];
+      }
+
+      if (Array.isArray(next.breadcrumbs)) {
+        next.breadcrumbs = next.breadcrumbs
+          .map((crumb) => beforeBreadcrumb(crumb))
+          .filter((crumb): crumb is Breadcrumb => crumb !== null);
+      }
+
+      return next;
+    } catch {
+      return null;
+    }
   };
 }
 
-export function createBeforeSend(options: { surface?: AnalyticsSurface } = {}): (
-  event: ErrorEvent,
-  hint?: EventHint,
-) => ErrorEvent | null {
-  const beforeBreadcrumb = createBeforeBreadcrumb();
-
-  return (event) => {
-    if (!event) return null;
-
-    const surface = options.surface ?? currentSurface();
-    const next: ErrorEvent = {
-      ...event,
-      tags: {
-        ...event.tags,
-        surface,
-      },
-    };
-
-    // Never send personal identifiers or IP addresses in event.user.
-    if (next.user) {
-      const opaqueUser: Record<string, unknown> = {};
-      if (next.user.id !== undefined) opaqueUser.id = scrubUnknown(next.user.id);
-      if ('role' in next.user && next.user.role !== undefined) {
-        opaqueUser.role = scrubUnknown(next.user.role);
-      }
-      if (Object.keys(opaqueUser).length > 0) {
-        next.user = opaqueUser;
-      } else {
-        delete next.user;
-      }
-    }
-
-    if (typeof next.message === 'string') {
-      next.message = redactSensitiveText(next.message);
-    }
-
-    if (next.logentry) {
-      next.logentry = {
-        ...next.logentry,
-        ...(typeof next.logentry.message === 'string'
-          ? { message: redactSensitiveText(next.logentry.message) }
-          : {}),
-        ...(Array.isArray(next.logentry.params)
-          ? { params: scrubUnknown(next.logentry.params) as unknown[] }
-          : {}),
-      };
-    }
-
-    if (next.exception?.values) {
-      next.exception = {
-        ...next.exception,
-        values: next.exception.values.map((item) => ({
-          ...item,
-          ...(typeof item.value === 'string' ? { value: redactSensitiveText(item.value) } : {}),
-        })),
-      };
-    }
-
-    if (next.request) {
-      const cleanedRequest: NonNullable<ErrorEvent['request']> = {};
-      if (typeof next.request.url === 'string') {
-        cleanedRequest.url = stripUrlQuery(next.request.url);
-      }
-      if (typeof next.request.method === 'string') {
-        cleanedRequest.method = next.request.method;
-      }
-      next.request = cleanedRequest;
-    }
-
-    if (next.extra) {
-      next.extra = scrubUnknown(next.extra) as ErrorEvent['extra'];
-    }
-
-    if (next.contexts) {
-      next.contexts = scrubUnknown(next.contexts) as ErrorEvent['contexts'];
-    }
-
-    if (Array.isArray(next.breadcrumbs)) {
-      next.breadcrumbs = next.breadcrumbs
-        .map((crumb) => beforeBreadcrumb(crumb))
-        .filter((crumb): crumb is Breadcrumb => crumb !== null);
-    }
-
-    return next;
-  };
-}
-
-export function buildSentryConfig(options: {
-  env?: SentryEnv;
-  surface?: AnalyticsSurface;
-} = {}): BrowserOptions {
+export function buildSentryConfig(
+  options: SentryHookOptions & {
+    env?: SentryEnv;
+    surface?: AnalyticsSurface;
+  } = {},
+): BrowserOptions {
   const env = options.env ?? (import.meta.env as SentryEnv);
   const surface = options.surface ?? currentSurface(env);
   const dsn = env.VITE_SENTRY_DSN?.trim();
@@ -243,6 +763,7 @@ export function buildSentryConfig(options: {
     replaysSessionSampleRate: 0,
     replaysOnErrorSampleRate: 0,
     tracePropagationTargets: [],
+    sendClientReports: false,
     initialScope: {
       tags: { surface },
     },
@@ -255,19 +776,34 @@ export function buildSentryConfig(options: {
             integration.name !== 'Replay',
         )
         .concat(Sentry.breadcrumbsIntegration({ dom: false })),
-    beforeSend: createBeforeSend({ surface }),
-    beforeBreadcrumb: createBeforeBreadcrumb(),
+    beforeSend: createBeforeSend({
+      surface,
+      getPathname: options.getPathname,
+      hasSupportToken: options.hasSupportToken,
+    }),
+    beforeBreadcrumb: createBeforeBreadcrumb({
+      getPathname: options.getPathname,
+      hasSupportToken: options.hasSupportToken,
+    }),
     beforeSendLog: () => null,
   };
 }
 
 let initialized = false;
 
-export function initSentry(options: SentryGateOptions & {
-  surface?: AnalyticsSurface;
-  client?: Pick<typeof Sentry, 'init'>;
-} = {}): boolean {
-  const isCustomCall = Boolean(options.client || options.env || options.hostname !== undefined || options.pathname !== undefined);
+export function initSentry(
+  options: SentryGateOptions & {
+    surface?: AnalyticsSurface;
+    client?: Pick<typeof Sentry, 'init'>;
+  } = {},
+): boolean {
+  const isCustomCall = Boolean(
+    options.client ||
+      options.env ||
+      options.hostname !== undefined ||
+      options.pathname !== undefined ||
+      options.hasSupportToken !== undefined,
+  );
 
   if (!isCustomCall && initialized) {
     return true;
@@ -278,7 +814,11 @@ export function initSentry(options: SentryGateOptions & {
   }
 
   const targetClient = options.client ?? Sentry;
-  const config = buildSentryConfig({ env: options.env, surface: options.surface });
+  const config = buildSentryConfig({
+    env: options.env,
+    surface: options.surface,
+    hasSupportToken: options.hasSupportToken,
+  });
   targetClient.init(config);
 
   if (!isCustomCall) {

@@ -14,9 +14,10 @@ require Rails.root.join("lib/staging_outbound_policy")
 # never leave our servers.
 module CornerstoneSentry
   REDACTED = "[REDACTED]"
-  SSN_PATTERN = /\b\d{3}-?\d{2}-?\d{4}\b/
-  EIN_PATTERN = /\b\d{2}-\d{7}\b/
-  LONG_DIGIT_PATTERN = /\b\d{8,17}\b/
+  SSN_PATTERN = /(?<!\d)\d{3}[-\s]?\d{2}[-\s]?\d{4}(?!\d)/
+  EIN_PATTERN = /(?<!\d)\d{2}[-\s]?\d{7}(?!\d)/
+  LONG_DIGIT_PATTERN = /(?<!\d)\d{8,}(?!\d)/
+  EMAIL_PATTERN = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/
   ALLOWED_USER_KEYS = %w[id role].freeze
   URL_DATA_KEYS = %w[url path from to].freeze
   BLOCKED_BREADCRUMB_CATEGORIES = /\A(?:sql\.active_record|.*\.active_job|active_job|db\.|redis)/i
@@ -89,10 +90,44 @@ module CornerstoneSentry
   def redact_string(value)
     return value unless value.is_a?(String)
 
-    value
+    redacted = value
+    redacted = redacted.gsub(SSN_SHAPED_PARAM_VALUE_PATTERN, REDACTED) if defined?(SSN_SHAPED_PARAM_VALUE_PATTERN)
+    redacted
       .gsub(SSN_PATTERN, REDACTED)
       .gsub(EIN_PATTERN, REDACTED)
       .gsub(LONG_DIGIT_PATTERN, REDACTED)
+      .gsub(EMAIL_PATTERN, REDACTED)
+  end
+
+  def first_line_only(value)
+    return value unless value.is_a?(String)
+
+    value.split(/\r?\n/, 2).first.to_s
+  end
+
+  def db_statement_exception_type?(type_name)
+    name = type_name.to_s
+    return false if name.empty?
+    return true if name.start_with?("PG::")
+
+    klass = name.safe_constantize
+    return false unless klass.is_a?(Class)
+
+    (defined?(ActiveRecord::StatementInvalid) && klass <= ActiveRecord::StatementInvalid) ||
+      (defined?(PG::Error) && klass <= PG::Error)
+  end
+
+  def db_statement_exception_in_chain?(exception)
+    seen = Set.new
+    current = exception
+    while current && !seen.include?(current.object_id)
+      seen << current.object_id
+      return true if defined?(ActiveRecord::StatementInvalid) && current.is_a?(ActiveRecord::StatementInvalid)
+      return true if defined?(PG::Error) && current.is_a?(PG::Error)
+
+      current = current.respond_to?(:cause) ? current.cause : nil
+    end
+    false
   end
 
   def strip_url_query(url)
@@ -121,10 +156,22 @@ module CornerstoneSentry
     end
   end
 
-  def before_send(event, _hint = nil)
+  def before_send(event, hint = nil)
     return nil unless event
 
     filter = parameter_filter
+    hint_exception = hint.is_a?(Hash) ? hint[:exception] : nil
+    db_hint_exception = db_statement_exception_in_chain?(hint_exception)
+
+    event.server_name = nil if event.respond_to?(:server_name=)
+
+    if event.respond_to?(:transaction) && event.transaction.is_a?(String) && !event.transaction.empty?
+      event.transaction = strip_url_query(event.transaction)
+    end
+
+    if event.respond_to?(:fingerprint) && event.fingerprint.is_a?(Array)
+      event.fingerprint = event.fingerprint.map { |item| scrub_value(item, filter: filter) }
+    end
 
     tags = event.tags.is_a?(Hash) ? event.tags.dup : {}
     tags[:process_role] = ProcessRole.current
@@ -136,14 +183,19 @@ module CornerstoneSentry
     end
 
     if event.message.is_a?(String) && !event.message.empty?
-      event.message = redact_string(event.message)
+      message = db_hint_exception ? first_line_only(event.message) : event.message
+      event.message = redact_string(message)
     end
 
     if event.respond_to?(:exception) && event.exception&.values
       event.exception.values.each do |single_exception|
-        if single_exception.value.is_a?(String)
-          single_exception.value = redact_string(single_exception.value)
+        next unless single_exception.value.is_a?(String)
+
+        value = single_exception.value
+        if db_hint_exception || db_statement_exception_type?(single_exception.type)
+          value = first_line_only(value)
         end
+        single_exception.value = redact_string(value)
       end
     end
 
@@ -164,6 +216,8 @@ module CornerstoneSentry
     end
 
     event
+  rescue StandardError
+    nil
   end
 
   def before_breadcrumb(breadcrumb, _hint = nil)
@@ -182,6 +236,8 @@ module CornerstoneSentry
     end
 
     breadcrumb
+  rescue StandardError
+    nil
   end
 
   def scrub_request!(request, filter: parameter_filter)
