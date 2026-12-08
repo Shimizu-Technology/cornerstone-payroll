@@ -102,6 +102,9 @@ describe('§7216 consent manager', () => {
     render(<TaxConsentManager clientId={5} />);
     const dialog = await openRecord();
     expect(await within(dialog).findByText(/No signed copy is ready yet/)).toBeTruthy();
+    // Nothing to choose, so there is no field to fix: recording is off until a clean signed copy exists.
+    expect((within(dialog).getByRole('button', { name: 'Record consent' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(dialog).queryByText(/Fix the highlighted fields/)).toBeNull();
   });
 
   it('locks the Payroll link to its client-wide Use purpose and tells the panel at once', async () => {

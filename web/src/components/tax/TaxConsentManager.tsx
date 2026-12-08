@@ -223,7 +223,7 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, on
       description="For a consent the taxpayer signed on paper or outside the portal. Use and Disclosure consents are always separate records, each with its own signed copy."
       footer={<>
         <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
-        <Button type="submit" form="tax-consent-form" loading={busy}>Record consent</Button>
+        <Button type="submit" form="tax-consent-form" loading={busy} disabled={!evidence || evidence.length === 0}>Record consent</Button>
       </>}
     >
       <form id="tax-consent-form" noValidate onSubmit={submit} className="space-y-6">

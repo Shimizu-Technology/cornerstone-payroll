@@ -108,4 +108,14 @@ describe('Tax Documents Vault', () => {
     await userEvent.selectOptions(screen.getByLabelText('Category'), 'id');
     expect(mocks.api.updateDocument).toHaveBeenLastCalledWith(71, 91, { category: 'id' });
   });
+
+  it('reports a failed “show more” in an error alert, not a success one', async () => {
+    mocks.api.listDocuments.mockResolvedValueOnce({ documents: [document()], nextAfterId: 91 });
+    mocks.api.listDocuments.mockRejectedValueOnce(new ApiError('Unavailable', 503));
+    render(<TaxDocumentVault returnId={71} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Show more documents' }));
+    const alert = await screen.findByText('More documents couldn’t be loaded. Try again.');
+    expect(alert.closest('[role="alert"]')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Show more documents' })).toBeTruthy();
+  });
 });
