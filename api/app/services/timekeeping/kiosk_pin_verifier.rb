@@ -95,6 +95,11 @@ module Timekeeping
       "kiosk_ses_#{SecureRandom.urlsafe_base64(32)}"
     end
 
+    # 32 random bytes, base64url (kiosk spec 8.10); only its digest is kept.
+    def generate_commit_grant
+      SecureRandom.urlsafe_base64(32)
+    end
+
     def digest_token(raw)
       return nil unless raw.is_a?(String) && raw.strip.present?
 

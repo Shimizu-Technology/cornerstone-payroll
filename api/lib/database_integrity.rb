@@ -96,7 +96,8 @@ module DatabaseIntegrity
       PayrollBridgeOverlapEvidenceGuards.schema_sql + TimekeepingPhoneClockGuards.schema_sql +
       TimekeepingBreaksAndRecoveryGuards.schema_sql(include_kiosk: true) +
       TimekeepingAssignmentGuards.schema_sql +
-      TimekeepingKioskGuards.schema_sql(include_lock_events: true, include_settings: true, include_session_extension: true) +
+      TimekeepingKioskGuards.schema_sql(include_lock_events: true, include_settings: true, include_session_extension: true,
+        include_delivery: true, include_leaving_reports: true) +
       TimekeepingShiftReviewGuards.schema_sql +
       AuditLogAppendOnlyGuards.schema_sql(schema) +
       CompanyOrganizationMoveGuard.schema_sql(schema)
