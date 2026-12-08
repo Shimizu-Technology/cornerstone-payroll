@@ -48,7 +48,11 @@ module LoanSchedules
       }
     end
 
-    def warnings(loan, owed)
+    # Why a carried amount isn't being collected. A scheduled loan that isn't
+    # eligible today (§4.3: its payroll deduction ended or is inactive, or a
+    # contractor's loan has no active payroll field) gets no line, so its
+    # carry waits.
+    def warnings(loan, owed, today: PayrollBusinessClock.today)
       return [] unless owed.positive?
 
       if !LoanSchedules.applies?(loan)
@@ -58,10 +62,18 @@ module LoanSchedules
       elsif !loan.active?
         [ { code: "carried_not_eligible",
             message: "#{loan.name} has #{LoanSchedules.money(owed)} carried. It isn't collected while the loan is #{loan.status.humanize.downcase}." } ]
-      elsif loan.first_deduction_date.present? && loan.first_deduction_date > PayrollBusinessClock.today
+      elsif loan.first_deduction_date.present? && loan.first_deduction_date > today
         [ { code: "carried_not_eligible",
             message: "#{loan.name} has #{LoanSchedules.money(owed)} carried. It is collected from the first deduction date, " \
               "#{loan.first_deduction_date.strftime('%b %-d, %Y')}." } ]
+      elsif loan.balance_as_of.present? && loan.balance_as_of > today
+        [ { code: "carried_not_eligible",
+            message: "#{loan.name} has #{LoanSchedules.money(owed)} carried. It is collected from the balance date, " \
+              "#{loan.balance_as_of.strftime('%b %-d, %Y')}." } ]
+      elsif !LoanSchedules.eligible?(loan, pay_date: today)
+        [ { code: "carried_not_eligible",
+            message: "#{loan.name} has #{LoanSchedules.money(owed)} carried. It isn't collected while the loan has no active " \
+              "payroll deduction. Restart its deduction, or waive the carried amount." } ]
       else
         []
       end

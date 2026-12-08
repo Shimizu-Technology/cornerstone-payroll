@@ -21,6 +21,9 @@ class EmployeeLoanScheduleEntry < ApplicationRecord
   belongs_to :reverses_entry, class_name: "EmployeeLoanScheduleEntry", optional: true
   belongs_to :recorded_by, class_name: "User", optional: true
 
+  # The database checks the trimmed reason, so the model does too.
+  normalizes :reason, with: ->(reason) { reason.strip }
+
   validates :entry_type, inclusion: { in: ENTRY_TYPES }
   validates :amount, numericality: { greater_than: 0 }
   validates :due_month, :slot_pay_date, :pay_period_id, presence: true, if: :due?
@@ -34,6 +37,7 @@ class EmployeeLoanScheduleEntry < ApplicationRecord
   validate :due_month_shape, if: :due?
   validate :reverses_matching_entry, if: -> { reversal? && reverses_entry }
   validate :loan_transaction_on_same_loan, if: :loan_transaction
+  validate :payment_transaction_is_payment, if: -> { entry_type == "payment" && loan_transaction }
   validate :payroll_item_on_same_employee_and_run, if: :payroll_item
   validate :reversal_transaction_matches, if: -> { entry_type == "payment_reversal" && reverses_entry && loan_transaction }
 
@@ -73,6 +77,19 @@ class EmployeeLoanScheduleEntry < ApplicationRecord
     errors.add(:loan_transaction, "must be on the same loan") unless same_loan?(loan_transaction)
   end
 
+  # A payment entry lowers the carried amount, so it must name money the
+  # employee actually repaid: never an advance, an adjustment or a reversal.
+  def payment_transaction_is_payment
+    unless loan_transaction.transaction_type == "payment" && loan_transaction.reverses_transaction_id.nil?
+      errors.add(:loan_transaction, "must be a loan payment")
+    end
+    # A smaller amount is allowed: a manual payment can be larger than the
+    # part of it applied to the schedule, never smaller.
+    return if amount.blank? || loan_transaction.amount.blank? || amount <= loan_transaction.amount
+
+    errors.add(:amount, "can't exceed the loan payment's amount")
+  end
+
   def payroll_item_on_same_employee_and_run
     errors.add(:payroll_item, "must be the loan employee's paycheck") unless payroll_item.employee_id == employee_loan&.employee_id
     errors.add(:payroll_item, "must be on the entry's run") unless payroll_item.pay_period_id == pay_period_id
@@ -80,7 +97,8 @@ class EmployeeLoanScheduleEntry < ApplicationRecord
 
   # A payment reversal's loan transaction reverses the payment's transaction.
   def reversal_transaction_matches
-    return if loan_transaction.reverses_transaction_id == reverses_entry.loan_transaction_id
+    paid = reverses_entry.loan_transaction_id
+    return if paid.present? && loan_transaction.reverses_transaction_id == paid
 
     errors.add(:loan_transaction, "must reverse the payment's loan transaction")
   end

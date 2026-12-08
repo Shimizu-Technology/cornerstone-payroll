@@ -41,19 +41,35 @@ module LoanSchedules
       @context.month
     end
 
+    # A committed run's saved lines are its record (§3.5): it is never
+    # recalculated, so its board shows what it saved, not a fresh computation
+    # that later waivers, voids and commits would change.
     def loan_lines
-      @loan_lines ||= begin
-        items = @pay_period.payroll_items.financially_reportable.includes(:employee).order(:id).to_a
-        loans = EmployeeLoan.where(employee_id: items.map(&:employee_id), deduction_schedule: SECOND_PAYDAY_OF_MONTH)
-          .includes(:employee).order(:id).to_a.group_by(&:employee_id)
-        items.flat_map do |item|
-          loans.fetch(item.employee_id, []).filter_map do |loan|
-            line = @context.line_for(loan, payroll_item: item)
-            { item: item, loan: loan, line: line } if line
-          end
-        rescue ArgumentError => e
-          [ { item: item, loan: loans.fetch(item.employee_id).first, error: e.message } ]
+      @loan_lines ||= committed? ? saved_loan_lines : computed_loan_lines
+    end
+
+    def committed?
+      @pay_period.committed_at.present?
+    end
+
+    def saved_loan_lines
+      PayrollItemLoanScheduleLine.where(pay_period_id: @pay_period.id).includes(:payroll_item, employee_loan: :employee)
+        .order(:payroll_item_id, :employee_loan_id).map do |record|
+          { item: record.payroll_item, loan: record.employee_loan, line: Line.from_record(record) }
         end
+    end
+
+    def computed_loan_lines
+      items = @pay_period.payroll_items.financially_reportable.includes(:employee).order(:id).to_a
+      loans = EmployeeLoan.where(employee_id: items.map(&:employee_id), deduction_schedule: SECOND_PAYDAY_OF_MONTH)
+        .includes(:employee).order(:id).to_a.group_by(&:employee_id)
+      items.flat_map do |item|
+        loans.fetch(item.employee_id, []).filter_map do |loan|
+          line = @context.line_for(loan, payroll_item: item)
+          { item: item, loan: loan, line: line } if line
+        end
+      rescue ArgumentError => e
+        [ { item: item, loan: loans.fetch(item.employee_id).first, error: e.message } ]
       end
     end
 
@@ -68,7 +84,12 @@ module LoanSchedules
     end
 
     def cards
-      @cards ||= [ errors_card, needs_review_card, duplicate_card, already_recorded_card, later_month_card ].compact + missed_cards
+      @cards ||= if @context.activation.nil?
+        # Switch off: no calendar questions, only why a scheduled loan can't calculate.
+        [ errors_card ].compact
+      else
+        [ errors_card, needs_review_card, duplicate_card, already_recorded_card, later_month_card ].compact + missed_cards
+      end
     end
 
     def errors_card
@@ -141,8 +162,12 @@ module LoanSchedules
       entries = blocked("later_month_recorded")
       return if entries.empty?
 
+      # The same dues RunContext blocks on: from a committed, non-voided run.
       later = EmployeeLoanScheduleEntry.where(entry_type: "due", employee_loan_id: entries.map { |entry| entry[:loan].id })
-        .where("due_month > ?", month).where.not(pay_period_id: @pay_period.id).includes(:pay_period).order(:due_month).first
+        .where("due_month > ?", month).where.not(pay_period_id: @pay_period.id)
+        .where(pay_period_id: PayPeriod.where(company_id: @pay_period.company_id, status: "committed")
+          .where("correction_status IS DISTINCT FROM 'voided'").select(:id))
+        .includes(:pay_period).order(:due_month, :id).first
       run = later&.pay_period
       label = run ? short(run.pay_date) : "later"
       { type: "later_month_recorded", blocking: true, loans: loan_refs(entries), recorded_pay_period_id: run&.id,
@@ -198,11 +223,13 @@ module LoanSchedules
       }
     end
 
-    # §6.3: a correction run whose source took scheduled loan deductions.
+    # §6.3: a correction run whose source took scheduled loan deductions,
+    # anywhere up its correction chain (a correction of a correction).
     def correction_notice
       return unless @pay_period.correction_status == "correction" && @pay_period.source_pay_period_id
 
-      reversed = EmployeeLoanScheduleEntry.where(entry_type: "payment_reversal", pay_period_id: @pay_period.source_pay_period_id)
+      chain = CorrectionChain.ancestor_ids(@pay_period)
+      reversed = EmployeeLoanScheduleEntry.where(entry_type: "payment_reversal", pay_period_id: chain)
       return unless reversed.exists?
 
       next_payday = reversed.includes(:employee_loan).first&.employee_loan&.then { |loan| NextPayday.for(loan, after: @pay_period) }
@@ -236,7 +263,7 @@ module LoanSchedules
           missed: line.missed, missed_amount: format("%.2f", line.missed_amount), carried_in: format("%.2f", line.carried_in),
           carried_from: line.carried_from, target: format("%.2f", line.target),
           taken: record && format("%.2f", record.taken), calculated: record.present?,
-          stale: record.present? && Line.from_record(record).comparable != line.comparable
+          stale: record.present? && !committed? && Line.from_record(record).comparable != line.comparable
         }
       end
     end

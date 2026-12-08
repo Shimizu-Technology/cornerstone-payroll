@@ -66,12 +66,13 @@ class NamedPayrollLoanInput
     items = pay_period.payroll_items.includes(:payroll_item_deductions).index_by(&:employee_id)
     context = LoanSchedules::RunContext.new(pay_period)
     saved_lines = PayrollItemLoanScheduleLine.where(pay_period_id: pay_period.id).index_by { |line| [ line.payroll_item_id, line.employee_loan_id ] }
+    calendars = {}
     EmployeeLoan.where(company_id: pay_period.company_id).includes(:employee, :deduction_type).order(:employee_id, :id).map do |loan|
       item = items[loan.employee_id]
       explicit = item ? item.named_loan_payments.to_h : {}
       requested = explicit[loan.id.to_s]
       applied = item&.payroll_item_deductions&.select { |row| row.employee_loan_id == loan.id }&.sum { |row| row.amount.to_d }
-      next scheduled_option(loan, pay_period, item, context, saved_lines, requested, applied) if LoanSchedules.applies?(loan)
+      next scheduled_option(loan, pay_period, item, context, saved_lines, requested, applied, calendars) if LoanSchedules.applies?(loan)
 
       eligible = loan.active? && loan.repayment_schedule_active_on?(pay_period.pay_date) &&
         loan.scheduled_payment_for(pay_date: pay_period.pay_date, requested_amount: 1).positive?
@@ -87,7 +88,7 @@ class NamedPayrollLoanInput
   # the predicate, not from the target: a first payday shows "Not deducted
   # this payday", not "not active". After calculation the saved line gives
   # taken and short.
-  def self.scheduled_option(loan, pay_period, item, context, saved_lines, requested, applied)
+  def self.scheduled_option(loan, pay_period, item, context, saved_lines, requested, applied, calendars)
     eligible = LoanSchedules.eligible?(loan, pay_date: pay_period.pay_date, payroll_item: item)
     line = eligible ? context.line_for(loan, payroll_item: item) : nil
     saved = item && saved_lines[[ item.id, loan.id ]]
@@ -105,7 +106,7 @@ class NamedPayrollLoanInput
       carried_amount: line&.carried_in&.to_f, carried_from: line&.carried_from || [],
       missed: line&.missed || [], missed_amount: line&.missed_amount&.to_f,
       target: target.to_f, taken: taken&.to_f, short: taken && (saved.target.to_d - taken).to_f,
-      next_scheduled_payday: LoanSchedules::NextPayday.for(loan, after: pay_period)&.iso8601
+      next_scheduled_payday: LoanSchedules::NextPayday.for(loan, after: pay_period, calendars: calendars)&.iso8601
     }
   rescue ArgumentError => e
     # Switch off with a scheduled loan: calculation fails closed with the

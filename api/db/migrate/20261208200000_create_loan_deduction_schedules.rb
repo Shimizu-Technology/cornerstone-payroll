@@ -10,6 +10,15 @@ require_relative "support/loan_schedule_guards"
 # company switch that allows a schedule is off by default.
 class CreateLoanDeductionSchedules < ActiveRecord::Migration[8.1]
   TABLES = %i[employee_loan_schedule_entries pay_period_loan_schedule_decisions payroll_item_loan_schedule_lines].freeze
+  # Targets of the composite foreign keys that keep an entry's loan
+  # transaction on its own loan and a line's pay schedule on its own company.
+  LOAN_TRANSACTION_KEY = "idx_loan_transactions_loan_key"
+  PAY_SCHEDULE_KEY = "idx_company_pay_schedules_tenant_key"
+  # Canonical top-down order: foreign key parents before their children.
+  ROLLBACK_LOCK_ORDER = (%i[
+    companies users company_module_switches company_pay_schedules pay_periods payroll_items
+    employee_loans loan_transactions
+  ] + TABLES).freeze
 
   def up
     execute "SET LOCAL lock_timeout = '5s'"
@@ -18,9 +27,12 @@ class CreateLoanDeductionSchedules < ActiveRecord::Migration[8.1]
     add_check_constraint :employee_loans, "deduction_schedule IN ('every_payday', 'second_payday_of_month')",
       name: "employee_loans_deduction_schedule_check"
     # IS NOT NULL first: a CHECK passes when it evaluates to NULL (R3-B1).
+    # numeric accepts 'NaN', which compares above every number.
     add_check_constraint :employee_loans,
-      "deduction_schedule = 'every_payday' OR (payment_amount IS NOT NULL AND payment_amount > 0)",
+      "deduction_schedule = 'every_payday' OR (payment_amount IS NOT NULL AND payment_amount > 0 AND payment_amount <> 'NaN')",
       name: "employee_loans_scheduled_payment_amount"
+    add_index :loan_transactions, %i[id employee_loan_id company_id], unique: true, name: LOAN_TRANSACTION_KEY
+    add_index :company_pay_schedules, %i[id company_id], unique: true, name: PAY_SCHEDULE_KEY
 
     create_entries
     create_decisions
@@ -33,6 +45,15 @@ class CreateLoanDeductionSchedules < ActiveRecord::Migration[8.1]
   def down
     execute "SET LOCAL lock_timeout = '5s'"
     execute "SET LOCAL row_security = off"
+    # Every table the drops touch, foreign key parents included (dropping a
+    # child's foreign key removes triggers on its parent, which needs an
+    # ACCESS EXCLUSIVE lock there), is locked before the first check, in
+    # ROLLBACK_LOCK_ORDER and with NOWAIT. Taking them one by one as each drop
+    # runs deadlocked live payroll transactions; against live traffic the
+    # rollback now fails at once and is retried in a quiet window. The locks
+    # are held to the end of the migration, so no write can commit between
+    # the checks below and the drops.
+    execute "LOCK TABLE #{ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE NOWAIT"
     if connection.select_value("SELECT EXISTS (SELECT 1 FROM employee_loan_schedule_entries)") ||
         connection.select_value("SELECT EXISTS (SELECT 1 FROM pay_period_loan_schedule_decisions)") ||
         connection.select_value("SELECT EXISTS (SELECT 1 FROM payroll_item_loan_schedule_lines)") ||
@@ -43,6 +64,8 @@ class CreateLoanDeductionSchedules < ActiveRecord::Migration[8.1]
 
     TABLES.reverse_each { |table| drop_table table }
     execute LoanScheduleGuards.drop_sql
+    remove_index :company_pay_schedules, name: PAY_SCHEDULE_KEY
+    remove_index :loan_transactions, name: LOAN_TRANSACTION_KEY
     remove_check_constraint :employee_loans, name: "employee_loans_scheduled_payment_amount"
     remove_check_constraint :employee_loans, name: "employee_loans_deduction_schedule_check"
     remove_column :employee_loans, :deduction_schedule
@@ -82,7 +105,7 @@ class CreateLoanDeductionSchedules < ActiveRecord::Migration[8.1]
 
       t.check_constraint "entry_type IN ('due', 'payment', 'payment_reversal', 'waiver', 'waiver_reversal')",
         name: "loan_schedule_entries_type_check"
-      t.check_constraint "amount > 0", name: "loan_schedule_entries_amount_positive"
+      t.check_constraint "amount > 0 AND amount <> 'NaN'", name: "loan_schedule_entries_amount_positive"
       t.check_constraint <<~SQL.squish, name: "loan_schedule_entries_due_shape"
         (entry_type = 'due' AND due_month IS NOT NULL AND slot_pay_date IS NOT NULL AND pay_period_id IS NOT NULL
           AND EXTRACT(DAY FROM due_month) = 1
@@ -112,6 +135,7 @@ class CreateLoanDeductionSchedules < ActiveRecord::Migration[8.1]
       column: %i[payroll_item_id company_id], primary_key: %i[id company_id],
       name: "fk_loan_schedule_entries_payroll_item", on_delete: :restrict
     add_foreign_key :employee_loan_schedule_entries, :loan_transactions,
+      column: %i[loan_transaction_id employee_loan_id company_id], primary_key: %i[id employee_loan_id company_id],
       name: "fk_loan_schedule_entries_loan_transaction", on_delete: :restrict
     add_foreign_key :employee_loan_schedule_entries, :employee_loan_schedule_entries,
       column: %i[reverses_entry_id employee_loan_id company_id], primary_key: %i[id employee_loan_id company_id],
@@ -218,6 +242,10 @@ class CreateLoanDeductionSchedules < ActiveRecord::Migration[8.1]
         scheduled_amount >= 0 AND missed_amount >= 0 AND carried_in >= 0 AND target >= 0 AND taken >= 0
         AND (requested IS NULL OR requested >= 0) AND taken <= target
       SQL
+      t.check_constraint <<~SQL.squish, name: "loan_schedule_lines_amounts_finite"
+        scheduled_amount <> 'NaN' AND missed_amount <> 'NaN' AND carried_in <> 'NaN' AND target <> 'NaN'
+        AND taken <> 'NaN' AND (requested IS NULL OR requested <> 'NaN')
+      SQL
       t.check_constraint <<~SQL.squish, name: "loan_schedule_lines_json_arrays"
         jsonb_typeof(month_paydays) = 'array' AND jsonb_typeof(missed) = 'array' AND jsonb_typeof(carried_from) = 'array'
       SQL
@@ -240,6 +268,7 @@ class CreateLoanDeductionSchedules < ActiveRecord::Migration[8.1]
       column: %i[switch_activation_id company_id], primary_key: %i[id company_id],
       name: "fk_loan_schedule_lines_activation", on_delete: :restrict
     add_foreign_key :payroll_item_loan_schedule_lines, :company_pay_schedules,
+      column: %i[company_pay_schedule_id company_id], primary_key: %i[id company_id],
       name: "fk_loan_schedule_lines_pay_schedule", on_delete: :restrict
   end
 

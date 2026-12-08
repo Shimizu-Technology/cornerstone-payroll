@@ -234,8 +234,10 @@ module Api
               exclusion.excluded_by = current_user
               exclusion.reason = "Removed from pay period"
             end
-            @payroll_item.destroy!
+            # Invalidate an approval before the paycheck (and its frozen loan
+            # schedule lines) is removed.
             invalidate_prior_calculation!("A payroll employee row was removed after calculation.")
+            @payroll_item.destroy!
           end
 
           head :no_content
@@ -408,6 +410,7 @@ module Api
         end
 
         def calculate_with_timekeeping!(payroll_item, prepared_timekeeping: nil)
+          LoanSchedules.release_frozen_lines!(@pay_period, reason: "A payroll employee row was recalculated after approval.")
           PayrollItem.transaction(requires_new: true) do
             PayrollWageRateInput.prepare_for_recalculation!(payroll_item, @pay_period)
             if prepared_timekeeping

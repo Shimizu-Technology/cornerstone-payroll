@@ -98,6 +98,41 @@ module LoanSchedules
     EmployeeLoan.where(company_id: company_id, deduction_schedule: SECOND_PAYDAY_OF_MONTH).pluck(:id).to_set
   end
 
+  # PR 1's freeze trigger refuses schedule-line writes on an approved run,
+  # and calculation rewrites a paycheck's lines. A workflow about to
+  # recalculate a paycheck on an approved run calls this first, once that
+  # paycheck has cleared the workflow's skip and error checks: it invalidates
+  # the approval (as the workflow does anyway afterwards) so the lines can be
+  # rebuilt. It acts only when the company's switch is on or the run already
+  # has schedule lines, so a company without scheduled loans keeps today's
+  # order exactly (the switch-off golden output).
+  #
+  # It locks and reloads the pay period before acting, so a commit that
+  # landed after the caller loaded the record, or a caller holding a stale
+  # copy, can't turn a committed run back into a draft or drop the approval
+  # history (design doc §3.5). A committed run, or one that can't be edited
+  # (a training baseline), is left alone. If the caller's transaction rolls
+  # back, the approval comes back with it and the record is reloaded so the
+  # caller doesn't keep the draft. Returns true when it released the run.
+  def release_frozen_lines!(pay_period, reason:)
+    status, committed_at = PayPeriod.where(id: pay_period.id).pick(:status, :committed_at)
+    return false unless status == "approved" && committed_at.nil?
+    return false unless activation_for(pay_period.company) || PayrollItemLoanScheduleLine.where(pay_period_id: pay_period.id).exists?
+
+    PayPeriod.transaction do
+      pay_period.lock!
+      next false unless pay_period.approved? && pay_period.committed_at.nil? && pay_period.can_edit?
+
+      pay_period.invalidate_calculation!(reason: reason)
+      PayPeriod.current_transaction.after_rollback do
+        pay_period.reload
+      rescue ActiveRecord::RecordNotFound
+        nil # The run was created in the rolled-back transaction too.
+      end
+      true
+    end
+  end
+
   # The open activation for display and calculation reads. Writes lock it
   # through with_open_switch! instead.
   def activation_for(company)

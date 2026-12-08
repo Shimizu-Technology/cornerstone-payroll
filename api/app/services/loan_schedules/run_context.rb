@@ -90,14 +90,24 @@ module LoanSchedules
 
     # Any scheduled loan on this run already has this month's due from
     # another non-voided run: "This payroll takes no scheduled installment"
-    # is then a valid answer (§4.3 already_recorded).
+    # is then a valid answer (§4.3 already_recorded). Only loans that get a
+    # line here count: a financially reportable paycheck and a loan eligible
+    # on it, so a paid-off or not-yet-started loan's due never lets another
+    # loan's month be skipped.
     def already_recorded_on_run?
       return @already_recorded_on_run if defined?(@already_recorded_on_run)
 
+      items = pay_period.payroll_items.financially_reportable.includes(:employee).to_a
       loans = EmployeeLoan.where(company_id: pay_period.company_id, deduction_schedule: SECOND_PAYDAY_OF_MONTH,
-        employee_id: PayrollItem.where(pay_period_id: pay_period.id).select(:employee_id))
-      @already_recorded_on_run = dues_from_other_runs.where(employee_loan_id: loans.select(:id), due_month: month)
-        .where.not(pay_period_id: PayPeriod.where(correction_status: "voided").select(:id)).exists?
+        employee_id: items.map(&:employee_id)).includes(:employee).to_a.group_by(&:employee_id)
+      eligible_ids = items.flat_map do |item|
+        loans.fetch(item.employee_id, []).select do |loan|
+          LoanSchedules.eligible?(loan, pay_date: pay_period.pay_date, payroll_item: item)
+        end.map(&:id)
+      end.uniq
+      @already_recorded_on_run = eligible_ids.any? &&
+        dues_from_other_runs.where(employee_loan_id: eligible_ids, due_month: month)
+          .where.not(pay_period_id: PayPeriod.where(correction_status: "voided").select(:id)).exists?
     end
 
     private
@@ -178,7 +188,9 @@ module LoanSchedules
 
       missed = []
       if payday_run?
-        missed_entries(loan, dues).each do |entry|
+        # A run that takes its own month's installment never also lists that
+        # month as missed, so a month is never targeted twice.
+        missed_entries(loan, dues, own_month: status == "scheduled").each do |entry|
           amount = take.call(loan.payment_amount.to_d)
           missed << entry.merge("amount" => format("%.2f", amount)) if amount.positive?
         end
@@ -216,16 +228,20 @@ module LoanSchedules
 
     # §4.3 missed month: an earlier month whose scheduled payday (by today's
     # calendar) is a committed, non-voided run other than this one that saved
-    # a not_scheduled or collect_only line for the loan, in the current
-    # activation, and the month has no due. Oldest first.
-    def missed_entries(loan, dues)
+    # a not_scheduled or collect_only line for the loan, on a paycheck that
+    # wasn't reversed (a reversed paycheck was never paid that month), in the
+    # current activation, and the month has no due. Oldest first. own_month:
+    # this run is the month's scheduled payday, so the month itself is its
+    # own installment, never a missed one.
+    def missed_entries(loan, dues, own_month:)
       due_months = dues.map(&:due_month).to_set
-      lines = PayrollItemLoanScheduleLine.joins(:pay_period).includes(:pay_period)
+      lines = PayrollItemLoanScheduleLine.joins(:pay_period, :payroll_item).includes(:pay_period)
         .where(employee_loan_id: loan.id, slot_status: COLLECT_STATUSES, switch_activation_id: activation.id)
-        .where("payroll_item_loan_schedule_lines.slot_month <= ?", month)
+        .where("payroll_item_loan_schedule_lines.slot_month #{own_month ? '<' : '<='} ?", month)
         .where.not(pay_period_id: pay_period.id)
         .where(pay_periods: { status: "committed" })
         .where("pay_periods.correction_status IS NULL OR pay_periods.correction_status = 'correction'")
+        .where(payroll_items: { payroll_reversed_at: nil })
         .order(:slot_month, :id).to_a
       lines.reject { |line| due_months.include?(line.slot_month) }.group_by(&:slot_month).filter_map do |missed_month, group|
         run = group.map(&:pay_period).uniq(&:id).find { |candidate| scheduled_payday_today?(candidate) }

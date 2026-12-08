@@ -40,6 +40,15 @@ afterEach(() => {
 });
 
 describe('SetupScreen (4.17, 11.2 #13)', () => {
+  it('keeps each step sentence and its bold Payroll name inside one text block (audit SF-1)', () => {
+    render(<SetupScreen {...setupProps()} />);
+    const items = [...document.querySelectorAll('.k-steps > li')];
+    expect(items).toHaveLength(3);
+    for (const item of items) expect(item.children).toHaveLength(1); // one flex item, not prose split into columns
+    expect(items[0].querySelector('.k-step-text b')?.textContent).toBe('Site kiosks');
+    expect(items[1].querySelector('.k-step-text b')?.textContent).toBe('Create pairing code');
+  });
+
   it('shows the rule before typing, 10 empty boxes in two groups of 5, and no example code anywhere', () => {
     render(<SetupScreen {...setupProps()} />);
     expect(screen.getByRole('heading', { name: 'Set up this time clock' })).toBe(document.activeElement);

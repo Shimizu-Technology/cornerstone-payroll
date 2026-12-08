@@ -20,9 +20,14 @@ module LoanSchedules
 
     class << self
       # During a commit, the run being committed and any entry it already
-      # wrote are left out (R2-B1).
+      # wrote are left out (R2-B1). Leaving a run out can leave more credit
+      # than dues: a waiver with no run, recorded after the run, applied to
+      # that run's due. Credit left after every remaining due is covered isn't
+      # carried as a negative amount, so the excluded owed stops at zero and
+      # always equals the sum of carried_from for the same view.
       def owed(loan, excluding_pay_period_id: nil)
-        owed_from(sums(loan, excluding_pay_period_id: excluding_pay_period_id))
+        owed = owed_from(sums(loan, excluding_pay_period_id: excluding_pay_period_id))
+        excluding_pay_period_id ? [ owed, 0.to_d ].max : owed
       end
 
       # The uncovered dues, oldest first, with the pay date of the payday each

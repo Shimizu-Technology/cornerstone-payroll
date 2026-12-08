@@ -20,8 +20,24 @@ RSpec.describe "Loan deduction schedule schema" do
     record.errors[attribute]
   end
 
-  def sql_error(&block)
-    expect { ActiveRecord::Base.transaction(requires_new: true, &block) }.to raise_error(ActiveRecord::StatementInvalid)
+  # With a name, the error must come from that constraint, index or guard, so
+  # an unrelated database error can't pass the example.
+  def sql_error(name = nil, &block)
+    expectation = expect { ActiveRecord::Base.transaction(requires_new: true, &block) }
+    return expectation.to raise_error(ActiveRecord::StatementInvalid) unless name
+
+    expectation.to raise_error(ActiveRecord::StatementInvalid, /#{Regexp.escape(name)}/)
+  end
+
+  def loan_payment!(target = loan, amount: 10, type: "payment", reverses: nil)
+    target.loan_transactions.create!(transaction_type: type, source: reverses ? "payroll" : "manual", amount: amount,
+      balance_before: 1_000, balance_after: type == "addition" ? 1_000 + amount : 1_000 - amount,
+      transaction_date: Date.new(2024, 1, 19), reverses_transaction: reverses)
+  end
+
+  def reversal_of!(payment, target = loan)
+    target.loan_transactions.create!(transaction_type: "adjustment", source: "payroll", amount: payment.amount,
+      balance_before: 990, balance_after: 1_000, transaction_date: Date.new(2024, 1, 20), reverses_transaction: payment)
   end
 
   def insert_entry(**columns)
@@ -52,10 +68,13 @@ RSpec.describe "Loan deduction schedule schema" do
     end
 
     # R3-B1: a CHECK passes when it evaluates to NULL, so a nil amount must be ruled out explicitly.
-    it "rejects a scheduled loan with a nil or zero payment amount at the database" do
+    it "rejects a scheduled loan with a nil, zero or NaN payment amount at the database" do
       scheduled = loan
-      sql_error { connection.execute("UPDATE employee_loans SET payment_amount = NULL WHERE id = #{scheduled.id}") }
-      sql_error { connection.execute("UPDATE employee_loans SET payment_amount = 0 WHERE id = #{scheduled.id}") }
+      %w[NULL 0 'NaN'].each do |amount|
+        sql_error("employee_loans_scheduled_payment_amount") do
+          connection.execute("UPDATE employee_loans SET payment_amount = #{amount} WHERE id = #{scheduled.id}")
+        end
+      end
       expect(scheduled.reload.payment_amount).to eq(100)
       expect(scheduled.tap { |record| record.payment_amount = nil }).not_to be_valid
     end
@@ -86,57 +105,159 @@ RSpec.describe "Loan deduction schedule schema" do
 
     it "allows one due per loan and month, one entry per loan transaction, and one reversal per payment or waiver" do
       insert_entry
-      sql_error { insert_entry(amount: 50) }
+      sql_error("idx_loan_schedule_one_due_per_month") { insert_entry(amount: 50) }
 
-      transaction = loan.loan_transactions.create!(transaction_type: "payment", source: "manual", amount: 10,
-        balance_before: 1_000, balance_after: 990, transaction_date: Date.new(2024, 1, 19))
+      transaction = loan_payment!
       payment = { entry_type: "payment", amount: 10, due_month: nil, slot_pay_date: nil, pay_period_id: nil,
         loan_transaction_id: transaction.id }
       payment_id = insert_entry(**payment)
-      sql_error { insert_entry(**payment) }
+      sql_error("idx_loan_schedule_entries_loan_transaction") { insert_entry(**payment) }
 
-      reversals = 2.times.map do |index|
-        loan.loan_transactions.create!(transaction_type: "adjustment", source: "payroll", amount: 10,
-          balance_before: 990, balance_after: 1_000, transaction_date: Date.new(2024, 1, 20 + index))
-      end
+      # A payment has one reversal transaction, so a second payment reversal
+      # can only reuse it.
+      reversal_transaction = reversal_of!(transaction)
       payment_reversal = { entry_type: "payment_reversal", amount: 10, due_month: nil, slot_pay_date: nil, pay_period_id: nil,
-        reverses_entry_id: payment_id }
-      insert_entry(**payment_reversal, loan_transaction_id: reversals.first.id)
-      sql_error { insert_entry(**payment_reversal, loan_transaction_id: reversals.last.id) }
+        reverses_entry_id: payment_id, loan_transaction_id: reversal_transaction.id }
+      insert_entry(**payment_reversal)
+      sql_error("idx_loan_schedule_entries_") { insert_entry(**payment_reversal) }
 
       waiver = insert_entry(entry_type: "waiver", amount: 5, due_month: nil, slot_pay_date: nil, pay_period_id: nil,
         reason: "Approved hardship waiver", recorded_by_id: actor.id)
       reversal = { entry_type: "waiver_reversal", amount: 5, due_month: nil, slot_pay_date: nil, pay_period_id: nil,
         reason: "Waived by mistake", recorded_by_id: actor.id, reverses_entry_id: waiver }
       insert_entry(**reversal)
-      sql_error { insert_entry(**reversal) }
+      sql_error("idx_loan_schedule_entries_reverses_entry") { insert_entry(**reversal) }
     end
 
     it "requires the evidence each entry type carries" do
       base = { due_month: nil, slot_pay_date: nil, pay_period_id: nil }
-      transaction = loan.loan_transactions.create!(transaction_type: "payment", source: "manual", amount: 10,
-        balance_before: 1_000, balance_after: 990, transaction_date: Date.new(2024, 1, 19))
-      payment_id = insert_entry(**base, entry_type: "payment", amount: 10, loan_transaction_id: transaction.id)
-      sql_error { insert_entry(**base, entry_type: "payment", amount: 10) }
+      payment_id = insert_entry(**base, entry_type: "payment", amount: 10, loan_transaction_id: loan_payment!.id)
+      # Each check below uses a transaction no entry names yet, so only the
+      # named check can reject it.
+      sql_error("loan_schedule_entries_payment_transaction") { insert_entry(**base, entry_type: "payment", amount: 10) }
       # Only payments and payment reversals name a loan transaction.
-      sql_error { insert_entry(loan_transaction_id: transaction.id) }
-      sql_error do
+      sql_error("loan_schedule_entries_payment_transaction") { insert_entry(loan_transaction_id: loan_payment!.id) }
+      sql_error("loan_schedule_entries_payment_transaction") do
         insert_entry(**base, entry_type: "waiver", amount: 5, reason: "Approved hardship waiver", recorded_by_id: actor.id,
-          loan_transaction_id: transaction.id)
+          loan_transaction_id: loan_payment!.id)
       end
       # A payment reversal names the payment it reverses; nothing but a reversal names one; never itself.
-      sql_error { insert_entry(**base, entry_type: "payment_reversal", amount: 10, loan_transaction_id: transaction.id) }
-      sql_error { insert_entry(reverses_entry_id: payment_id) }
+      sql_error("loan_schedule_entries_reversal_link") do
+        insert_entry(**base, entry_type: "payment_reversal", amount: 10, loan_transaction_id: loan_payment!.id)
+      end
+      sql_error("loan_schedule_entries_reversal_link") { insert_entry(reverses_entry_id: payment_id) }
       next_id = connection.select_value("SELECT last_value + 1 FROM employee_loan_schedule_entries_id_seq")
-      sql_error do
+      sql_error("loan_schedule_entries_not_self_reversal") do
         insert_entry(**base, id: next_id, entry_type: "waiver_reversal", amount: 5, reason: "Waived by mistake",
           recorded_by_id: actor.id, reverses_entry_id: next_id)
       end
-      sql_error { insert_entry(**base, entry_type: "waiver", amount: 10, recorded_by_id: actor.id, reason: "no") }
-      sql_error { insert_entry(**base, entry_type: "waiver", amount: 10, reason: "Approved hardship waiver") }
-      sql_error { insert_entry(**base, entry_type: "waiver_reversal", amount: 10, recorded_by_id: actor.id, reason: "Waived by mistake") }
-      sql_error { insert_entry(amount: 0) }
-      sql_error { insert_entry(entry_type: "interest") }
+      sql_error("loan_schedule_entries_waiver_reason") do
+        insert_entry(**base, entry_type: "waiver", amount: 10, recorded_by_id: actor.id, reason: "no")
+      end
+      sql_error("loan_schedule_entries_waiver_reason") do
+        insert_entry(**base, entry_type: "waiver", amount: 10, recorded_by_id: actor.id, reason: "    x")
+      end
+      sql_error("loan_schedule_entries_waiver_reason") { insert_entry(**base, entry_type: "waiver", amount: 10, reason: "Approved hardship waiver") }
+      sql_error("loan_schedule_entries_reversal_link") do
+        insert_entry(**base, entry_type: "waiver_reversal", amount: 10, recorded_by_id: actor.id, reason: "Waived by mistake")
+      end
+      sql_error("loan_schedule_entries_amount_positive") { insert_entry(amount: 0) }
+      sql_error("loan_schedule_entries_amount_positive") { insert_entry(amount: "NaN") }
+      sql_error("loan_schedule_entries_type_check") { insert_entry(**base, entry_type: "interest") }
+    end
+
+    it "trims a waiver reason before checking its length, as the database does" do
+      due_entry!(loan, pay_period: period)
+      waiver = EmployeeLoanScheduleEntry.new(employee_loan: loan, entry_type: "waiver", amount: 5, reason: "    x",
+        recorded_by: actor)
+      expect(errors_for(waiver, :reason)).to be_present
+      expect { LoanSchedules::Ledger.append!(loan, entry_type: "waiver", amount: 5, reason: "    x", recorded_by: actor) }
+        .to raise_error(ActiveRecord::RecordInvalid)
+
+      saved = LoanSchedules::Ledger.append!(loan, entry_type: "waiver", amount: 5, reason: "  Approved hardship waiver  ",
+        recorded_by: actor)
+      expect(saved.reload.reason).to eq("Approved hardship waiver")
+    end
+
+    # A payment entry lowers the carried amount, so it must name money the
+    # employee repaid: never an advance, an adjustment or a reversal.
+    describe "payment transaction kinds" do
+      before { due_entry!(loan, pay_period: period) }
+
+      let(:base) { { entry_type: "payment", amount: 30, due_month: nil, slot_pay_date: nil, pay_period_id: nil } }
+
+      it "rejects an advance, an adjustment or a reversal as a payment at the database and in the model" do
+        payment = loan_payment!(amount: 30)
+        [ loan_payment!(amount: 30, type: "addition"), loan_payment!(amount: 30, type: "adjustment"), reversal_of!(payment) ]
+          .each do |transaction|
+            sql_error("loan_schedule_entries_payment_transaction_kind") { insert_entry(**base, loan_transaction_id: transaction.id) }
+            entry = EmployeeLoanScheduleEntry.new(employee_loan: loan, entry_type: "payment", amount: 30, loan_transaction: transaction)
+            expect(errors_for(entry, :loan_transaction)).to include("must be a loan payment")
+            expect { LoanSchedules::Ledger.append!(loan, entry_type: "payment", amount: 30, loan_transaction: transaction) }
+              .to raise_error(ActiveRecord::RecordInvalid)
+          end
+        expect(LoanSchedules::Ledger.owed(loan)).to eq(100)
+
+        insert_entry(**base, loan_transaction_id: payment.id)
+        expect(LoanSchedules::Ledger.owed(loan)).to eq(70)
+      end
+
+      # The entry is the part of a repayment applied to the schedule, so it
+      # can be smaller than the payment, never larger.
+      it "refuses a payment entry larger than its loan payment at the database and in the model" do
+        small = loan_payment!(amount: 30)
+        sql_error("loan_schedule_entries_payment_amount") { insert_entry(**base, amount: 100, loan_transaction_id: small.id) }
+        entry = EmployeeLoanScheduleEntry.new(employee_loan: loan, entry_type: "payment", amount: 100, loan_transaction: small)
+        expect(errors_for(entry, :amount)).to include("can't exceed the loan payment's amount")
+        expect { LoanSchedules::Ledger.append!(loan, entry_type: "payment", amount: 100, loan_transaction: small) }
+          .to raise_error(ActiveRecord::RecordInvalid)
+        expect(LoanSchedules::Ledger.owed(loan)).to eq(100)
+      end
+
+      it "allows a payment entry smaller than a larger manual payment" do
+        manual = loan_payment!(amount: 300)
+        entry = EmployeeLoanScheduleEntry.new(employee_loan: loan, entry_type: "payment", amount: 100, loan_transaction: manual)
+        expect(entry).to be_valid
+        LoanSchedules::Ledger.append!(loan, entry_type: "payment", amount: 100, loan_transaction: manual)
+        expect(LoanSchedules::Ledger.owed(loan)).to eq(0)
+      end
+
+      it "allows a payment entry equal to or smaller than its loan payment at the database" do
+        insert_entry(**base, amount: 30, loan_transaction_id: loan_payment!(amount: 30).id)
+        insert_entry(**base, amount: 70, loan_transaction_id: loan_payment!(amount: 300).id)
+        expect(LoanSchedules::Ledger.owed(loan)).to eq(0)
+      end
+
+      it "rejects a payment reversal that doesn't name the reversal of that payment's transaction at the database" do
+        payment = loan_payment!(amount: 30)
+        other = loan_payment!(amount: 30)
+        payment_id = insert_entry(**base, loan_transaction_id: payment.id)
+        insert_entry(**base, loan_transaction_id: other.id)
+        reversal = base.merge(entry_type: "payment_reversal", reverses_entry_id: payment_id)
+        own_reversal = reversal_of!(payment)
+        other_reversal = reversal_of!(other)
+        adjustment = loan_payment!(amount: 30, type: "adjustment")
+
+        sql_error("loan_schedule_entries_reversal_transaction") { insert_entry(**reversal, loan_transaction_id: other_reversal.id) }
+        sql_error("loan_schedule_entries_reversal_transaction") { insert_entry(**reversal, loan_transaction_id: adjustment.id) }
+        sql_error("loan_schedule_entries_reversal_target") { insert_entry(**reversal, amount: 10, loan_transaction_id: own_reversal.id) }
+        insert_entry(**reversal, loan_transaction_id: own_reversal.id)
+      end
+
+      it "rejects a reversal of the wrong entry type at the database" do
+        payment_id = insert_entry(**base, loan_transaction_id: loan_payment!(amount: 30).id)
+        waiver_id = insert_entry(entry_type: "waiver", amount: 30, due_month: nil, slot_pay_date: nil, pay_period_id: nil,
+          reason: "Approved hardship waiver", recorded_by_id: actor.id)
+
+        sql_error("loan_schedule_entries_reversal_target") do
+          insert_entry(entry_type: "waiver_reversal", amount: 30, due_month: nil, slot_pay_date: nil, pay_period_id: nil,
+            reason: "Waived by mistake", recorded_by_id: actor.id, reverses_entry_id: payment_id)
+        end
+        sql_error("loan_schedule_entries_reversal_target") do
+          insert_entry(**base, entry_type: "payment_reversal", reverses_entry_id: waiver_id,
+            loan_transaction_id: loan_payment!(amount: 30, type: "adjustment").id)
+        end
+      end
     end
 
     it "keeps entries on their loan's company" do
@@ -209,6 +330,15 @@ RSpec.describe "Loan deduction schedule schema" do
         expect(errors_for(waiver_reversal, :reverses_entry)).to be_present
         waiver_reversal.reverses_entry = waiver
         expect(waiver_reversal).to be_valid
+      end
+
+      it "rejects a loan transaction on another loan at the database" do
+        sibling_transaction = loan_payment!(sibling_loan, amount: 8)
+        sql_error("fk_loan_schedule_entries_loan_transaction") do
+          insert_entry(entry_type: "payment", amount: 8, due_month: nil, slot_pay_date: nil, pay_period_id: nil,
+            loan_transaction_id: sibling_transaction.id)
+        end
+        expect(sibling_loan.schedule_entries.where(entry_type: "payment")).to be_empty
       end
 
       it "rejects a loan transaction on another loan or another company in the model" do
@@ -318,6 +448,29 @@ RSpec.describe "Loan deduction schedule schema" do
       end
     end
 
+    # The deferred check runs at commit; SET CONSTRAINTS runs it now, inside the example's transaction.
+    def check_deferred_now
+      connection.execute("SET CONSTRAINTS pay_period_loan_schedule_decisions_deleted_with_run IMMEDIATE")
+    end
+
+    it "refuses a decision delete that leaves its never-approved draft run in place" do
+      id = insert_decision
+      sql_error("loan_schedule_decisions_deleted_with_run") do
+        connection.execute("DELETE FROM pay_period_loan_schedule_decisions WHERE id = #{id}")
+        check_deferred_now
+      end
+      expect(PayPeriodLoanScheduleDecision.where(id: id)).to exist
+    end
+
+    it "allows the decision delete when the draft run is deleted in the same transaction" do
+      id = insert_decision
+      ActiveRecord::Base.transaction(requires_new: true) do
+        period.destroy!
+        check_deferred_now
+      end
+      expect(PayPeriodLoanScheduleDecision.where(id: id)).to be_empty
+    end
+
     # S2: a decision is revoked only while its run can still be recalculated.
     describe "revoking" do
       def revoke_sql(id)
@@ -385,7 +538,65 @@ RSpec.describe "Loan deduction schedule schema" do
       sql_error { line.update_columns(blocked_reason: "missed_month") }
       sql_error { line.update_columns(slot_month: Date.new(2024, 1, 2)) }
       sql_error { line.update_columns(missed: {}) }
-      line.update_columns(slot_status: "blocked", blocked_reason: "missed_month", target: 0, taken: 0)
+      # taken <= target is true for NaN on both sides, so only the finite check can reject that row.
+      %i[scheduled_amount missed_amount carried_in target requested].each do |column|
+        sql_error("loan_schedule_lines_amounts_finite") { line.update_columns(column => "NaN") }
+      end
+      sql_error("loan_schedule_lines_amounts_finite") { line.update_columns(taken: "NaN", target: "NaN") }
+      line.update_columns(slot_status: "blocked", blocked_reason: "missed_month", target: 0, taken: 0, requested: nil)
+    end
+
+    # The approval snapshot: lines change only while the run can still be recalculated.
+    describe "approval freeze" do
+      let!(:line) { schedule_line!(item: item, loan: loan, activation: activation) }
+
+      def freeze_run!(**columns)
+        period.update_columns(columns)
+      end
+
+      it "refuses a line insert, update or delete on an approved, committed or retired run" do
+        other = scheduled_loan!(employee, name: "Tool loan")
+        [
+          { status: "approved", approved_at: Time.current },
+          { status: "committed", approved_at: Time.current, committed_at: Time.current },
+          { status: "retired_history", retired_to_historical_import_batch_id: create(:historical_import_batch, company: company).id },
+          { status: "calculated", committed_at: Time.current }
+        ].each_with_index do |columns, index|
+          start = Date.new(2024, 3, 1) + (14 * index)
+          run = create(:pay_period, company: company, start_date: start, end_date: start + 13, pay_date: start + 14)
+          run_item = create(:payroll_item, company: company, employee: employee, pay_period: run)
+          frozen = schedule_line!(item: run_item, loan: loan, activation: activation)
+          run.update_columns(columns)
+
+          sql_error("loan_schedule_lines_frozen") { frozen.update_columns(taken: 0) }
+          sql_error("loan_schedule_lines_frozen") { connection.execute("DELETE FROM payroll_item_loan_schedule_lines WHERE id = #{frozen.id}") }
+          sql_error("loan_schedule_lines_frozen") { schedule_line!(item: run_item, loan: other, activation: activation) }
+          expect(frozen.reload.taken).to eq(100)
+        end
+        sql_error("payroll_item_loan_schedule_lines can't be truncated") do
+          connection.execute("TRUNCATE payroll_item_loan_schedule_lines")
+        end
+      end
+
+      it "still allows a draft or calculated rebuild" do
+        rebuilt = line
+        %w[draft calculated].each do |status|
+          freeze_run!(status: status)
+          rebuilt.update!(taken: 50)
+          rebuilt.destroy!
+          rebuilt = schedule_line!(item: item, loan: loan, activation: activation)
+        end
+        expect(rebuilt.reload.taken).to eq(100)
+      end
+
+      it "lets a paycheck with lines leave an approved run once the approval is invalidated" do
+        freeze_run!(status: "approved", approved_at: Time.current, approved_by_id: actor.id)
+        sql_error("loan_schedule_lines_frozen") { item.destroy! }
+
+        period.reload.invalidate_calculation!(reason: "A payroll employee row was removed after calculation.")
+        item.reload.destroy!
+        expect(PayrollItemLoanScheduleLine.where(id: line.id)).to be_empty
+      end
     end
 
     # S1: a line's decision, paycheck, activation and pay schedule belong to the line's own run and company.
@@ -443,6 +654,14 @@ RSpec.describe "Loan deduction schedule schema" do
           .to include("must be this client's pay schedule")
         line.company_pay_schedule = create(:company_pay_schedule, company: company, effective_on: Date.new(2024, 1, 1))
         expect(line).to be_valid
+      end
+
+      it "rejects another company's pay schedule at the database" do
+        foreign_schedule = TenantScope.as_system(reason: "Cross-company spec") do
+          create(:company_pay_schedule, company: other_company, effective_on: Date.new(2024, 1, 1))
+        end
+        sql_error("fk_loan_schedule_lines_pay_schedule") { line.update_columns(company_pay_schedule_id: foreign_schedule.id) }
+        line.update_columns(company_pay_schedule_id: create(:company_pay_schedule, company: company, effective_on: Date.new(2024, 1, 1)).id)
       end
     end
 

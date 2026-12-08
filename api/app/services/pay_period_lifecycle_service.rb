@@ -592,7 +592,7 @@ class PayPeriodLifecycleService
     # paycheck's payments then use the checked lines.
     schedule_lines = begin
       LoanSchedules::CommitEffects.new(pay_period).apply!
-    rescue LoanSchedules::CommitEffects::Changed => e
+    rescue LoanSchedules::CommitEffects::Changed, ArgumentError => e
       raise InvalidTransitionError, e.message
     end
 

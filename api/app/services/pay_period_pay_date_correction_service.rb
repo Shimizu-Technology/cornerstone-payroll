@@ -101,9 +101,11 @@ class PayPeriodPayDateCorrectionService
 
   # docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §4.6. Applies when the company
   # has a scheduled loan or schedule entries. A run that recorded scheduled
-  # loan deductions is voided and redone instead; any other committed run may
-  # move only when no committed run's scheduled loan payday changes in the old
-  # or the new month.
+  # loan deductions is voided and redone instead, and so is a move to another
+  # month of a run with any scheduled-loan line: its frozen lines keep the old
+  # month, which missed-month detection would then read against the new pay
+  # date. Any other committed run may move only when no committed run's
+  # scheduled loan payday changes in the old or the new month.
   class LoanScheduleGuard
     def initialize(run, old_pay_date, new_pay_date)
       @run = run
@@ -122,6 +124,10 @@ class PayPeriodPayDateCorrectionService
       recorded = EmployeeLoanScheduleEntry.where(pay_period_id: @run.id).exists? ||
         lines.where(slot_status: %w[scheduled collect_only]).exists? || lines.where("jsonb_array_length(missed) > 0").exists?
       raise Error, "This payroll recorded scheduled loan deductions. Void and redo it to change its pay date." if recorded
+      if @months.size > 1 && lines.exists?
+        raise Error, "This payroll has scheduled loan lines for #{@months.first.strftime('%B')}. " \
+          "Void and redo it to move its pay date to #{@months.last.strftime('%B')}."
+      end
 
       @before = statuses
     end
@@ -146,7 +152,7 @@ class PayPeriodPayDateCorrectionService
       runs << @run unless runs.any? { |run| run.id == @run.id }
       runs.sort_by(&:id).to_h do |run|
         run = run.id == @run.id ? @run : run
-        eligible = LoanSchedules::MonthPaydays.payday_run?(run)
+        eligible = LoanSchedules::MonthPaydays.payday_run?(run) || LoanSchedules::MonthPaydays.stand_in_run?(run)
         [ run.id, eligible ? LoanSchedules::MonthPaydays.calendar(run).status : "not_scheduled" ]
       end
     end

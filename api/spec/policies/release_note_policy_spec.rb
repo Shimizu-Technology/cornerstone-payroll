@@ -262,4 +262,37 @@ RSpec.describe ReleaseNotePolicy, type: :policy do
       expect(client_vis_b.note_unread?(newer_client_note)).to be(false)
     end
   end
+
+  describe "#can_manage? and #can_approve?" do
+    let!(:super_admin) { create(:user, organization: organization, company: company_a, role: "super_admin") }
+    let!(:org_admin) { create(:user, organization: organization, company: company_a, role: "org_admin") }
+    let!(:manager) { create(:user, organization: organization, company: company_a, role: "manager") }
+    let!(:other_org) { create(:organization) }
+
+    it "allows super_admin and org_admin to manage release notes for their organization, and refuses other roles" do
+      expect(described_class.new(super_admin, organization: organization).can_manage?).to be(true)
+      expect(described_class.new(super_admin, organization: other_org).can_manage?).to be(true)
+      expect(described_class.new(org_admin, organization: organization).can_manage?).to be(true)
+      expect(described_class.new(org_admin, organization: other_org).can_manage?).to be(false)
+
+      [ admin, manager, accountant, client_a, employee_user, tax_only_user, supervisor_user ].each do |actor|
+        expect(described_class.new(actor, organization: organization).can_manage?).to be(false)
+      end
+    end
+
+    it "allows only super_admin to approve client_portal release notes" do
+      client_note = create(:release_note, :client_portal, organization: organization, status: "draft")
+      staff_note = create(:release_note, organization: organization, audience: "firm_staff", status: "draft")
+
+      expect(described_class.new(super_admin, organization: organization).can_approve?).to be(true)
+      expect(described_class.new(super_admin, organization: organization).can_approve?(client_note)).to be(true)
+      expect(described_class.new(super_admin, organization: organization).can_approve?(staff_note)).to be(false)
+      expect(described_class.new(super_admin, organization: other_org).can_approve?(client_note)).to be(false)
+
+      [ org_admin, admin, manager, accountant, client_a ].each do |actor|
+        expect(described_class.new(actor, organization: organization).can_approve?).to be(false)
+        expect(described_class.new(actor, organization: organization).can_approve?(client_note)).to be(false)
+      end
+    end
+  end
 end
