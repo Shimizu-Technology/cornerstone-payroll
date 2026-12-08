@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
-import { Link, useLocation } from 'react-router';
-import { ArrowRight, Sparkles } from 'lucide-react';
+import { useLocation } from 'react-router';
+import { Sparkles } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
 import { ActionFeedback } from '@/components/ui/action-feedback';
+import { ReleaseNoteCard } from '@/components/release-notes/ReleaseNoteCard';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { supportToken } from '@/support/grant';
@@ -11,128 +12,9 @@ import {
   buildReleaseNotesIdentity,
   notifyReleaseNotesChanged,
   releaseNotesApi,
-  resolveReleaseNotePath,
-  type ReleaseNoteCategory,
   type ReleaseNoteItem,
   type ReleaseNotesPagination,
 } from '@/services/release-notes-api';
-
-const CATEGORY_STYLES: Record<Exclude<ReleaseNoteCategory, 'summary'>, { label: string; className: string }> = {
-  new: {
-    label: 'New',
-    className: 'border-emerald-200 bg-emerald-50 text-emerald-900',
-  },
-  changed: {
-    label: 'Changed',
-    className: 'border-blue-200 bg-blue-50 text-blue-900',
-  },
-  fixed: {
-    label: 'Fixed',
-    className: 'border-amber-200 bg-amber-50 text-amber-900',
-  },
-  moved: {
-    label: 'Moved',
-    className: 'border-purple-200 bg-purple-50 text-purple-900',
-  },
-};
-
-function formatReleaseDate(isoDate: string): string {
-  const parts = isoDate.split('-').map(Number);
-  if (parts.length !== 3 || parts.some(Number.isNaN)) return isoDate;
-  const [year, month, day] = parts;
-  const date = new Date(Date.UTC(year, month - 1, day));
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-    timeZone: 'UTC',
-  }).format(date);
-}
-
-interface ReleaseNoteCardProps {
-  note: ReleaseNoteItem;
-  activeCompanyId: number | null;
-  highlighted?: boolean;
-  isSummary?: boolean;
-}
-
-function ReleaseNoteCard({ note, activeCompanyId, highlighted = false, isSummary = false }: ReleaseNoteCardProps): ReactElement {
-  const destinationPath = resolveReleaseNotePath(note.where_path, activeCompanyId);
-  const categoryBadge = !isSummary && note.category !== 'summary' ? CATEGORY_STYLES[note.category] : null;
-
-  return (
-    <article
-      id={`note-${note.id}`}
-      data-testid={`release-note-${note.id}`}
-      className={`rounded-2xl border bg-white p-6 shadow-xs sm:p-7 ${
-        highlighted ? 'border-primary-400 ring-2 ring-primary-200' : 'border-neutral-200'
-      }`}
-    >
-      <div className="flex flex-wrap items-center gap-2.5">
-        <time dateTime={note.released_on} className="text-[15px] font-medium text-neutral-600">
-          {formatReleaseDate(note.released_on)}
-        </time>
-        {categoryBadge && (
-          <span
-            className={`inline-flex items-center rounded-full border px-3 py-0.5 text-[15px] font-semibold ${categoryBadge.className}`}
-          >
-            {categoryBadge.label}
-          </span>
-        )}
-        {note.unread && !isSummary && (
-          <span className="inline-flex items-center rounded-full bg-primary-100 px-2.5 py-0.5 text-[15px] font-semibold text-primary-800">
-            New for you
-          </span>
-        )}
-      </div>
-
-      <h2 className="mt-3 font-display text-xl font-bold leading-snug text-neutral-950 sm:text-2xl">
-        {note.title}
-      </h2>
-
-      <div className="mt-5 space-y-4">
-        <div>
-          <h3 className="text-[15px] font-semibold text-neutral-900">What changed</h3>
-          <p className="mt-1 whitespace-pre-line text-base leading-7 text-neutral-800">
-            {note.what_changed}
-          </p>
-        </div>
-
-        <div>
-          <h3 className="text-[15px] font-semibold text-neutral-900">Why</h3>
-          <p className="mt-1 whitespace-pre-line text-base leading-7 text-neutral-800">
-            {note.why}
-          </p>
-        </div>
-
-        <div className="rounded-xl bg-neutral-50 px-4 py-3">
-          <p className="text-[15px] leading-6 text-neutral-800">
-            <span className="font-semibold text-neutral-900">Who it affects:</span>{' '}
-            {note.who_it_affects}
-          </p>
-        </div>
-      </div>
-
-      {/* Private screenshot attachments will be rendered in PR B via authenticated endpoints. */}
-
-      {destinationPath && note.where_label && (
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-5">
-          <p className="text-[15px] text-neutral-700">
-            <span className="font-semibold text-neutral-900">Where:</span> {note.where_label}
-          </p>
-          <Link
-            to={destinationPath}
-            aria-label={`Take me there: ${note.where_label}`}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-primary-700 px-4 py-2.5 text-[15px] font-semibold text-white transition hover:bg-primary-800"
-          >
-            Take me there
-            <ArrowRight className="h-4 w-4" aria-hidden="true" />
-          </Link>
-        </div>
-      )}
-    </article>
-  );
-}
 
 export function WhatsNew(): ReactElement {
   const { user } = useAuth();
@@ -314,6 +196,7 @@ export function WhatsNew(): ReactElement {
                 note={note}
                 activeCompanyId={activeCompanyId}
                 highlighted={highlightedId === note.id}
+                screenshotCompanyScope={companyScope}
               />
             ))}
 
@@ -349,6 +232,7 @@ export function WhatsNew(): ReactElement {
                   note={summary}
                   activeCompanyId={activeCompanyId}
                   isSummary
+                  screenshotCompanyScope={companyScope}
                 />
               ))}
             </div>

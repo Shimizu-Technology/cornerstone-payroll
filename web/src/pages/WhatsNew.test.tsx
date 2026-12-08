@@ -13,6 +13,7 @@ import {
 
 const listMock = vi.hoisted(() => vi.fn());
 const markReadMock = vi.hoisted(() => vi.fn());
+const fetchScreenshotBlobMock = vi.hoisted(() => vi.fn());
 const authState = vi.hoisted(() => ({ role: 'admin', id: 10 }));
 const companyState = vi.hoisted(() => ({ activeCompanyId: 42 as number | null }));
 
@@ -24,6 +25,7 @@ vi.mock('@/services/release-notes-api', async (importOriginal) => {
       ...actual.releaseNotesApi,
       list: listMock,
       markRead: markReadMock,
+      fetchScreenshotBlob: fetchScreenshotBlobMock,
     },
   };
 });
@@ -40,6 +42,7 @@ vi.mock('@/contexts/CompanyContext', () => ({
 beforeEach(() => {
   listMock.mockReset();
   markReadMock.mockReset();
+  fetchScreenshotBlobMock.mockReset();
   authState.role = 'admin';
   authState.id = 10;
   companyState.activeCompanyId = 42;
@@ -446,12 +449,16 @@ describe('WhatsNew page', () => {
     }
   });
 
-  it('does not render arbitrary screenshot URLs before PR B private serving exists', async () => {
+  it('renders private authenticated screenshots with alt text and rejects untrusted external URLs', async () => {
+    const createObjectURLSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:private-shot-1');
+    const revokeObjectURLSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    fetchScreenshotBlobMock.mockResolvedValue(new Blob(['png'], { type: 'image/png' }));
+
     listMock.mockResolvedValue({
       release_notes: [
         {
           id: 401,
-          title: 'Note with raw screenshot payload',
+          title: 'Note with private and untrusted screenshots',
           what_changed: 'Details.',
           why: 'Reason.',
           where_label: null,
@@ -463,7 +470,10 @@ describe('WhatsNew page', () => {
           published_at: '2026-12-08T03:00:00Z',
           major: false,
           unread: false,
-          screenshots: [{ key: 'shot-1', url: 'https://evil.example/pixel.png', alt: 'Untrusted', caption: 'Caption' }],
+          screenshots: [
+            { id: 11, url: '/api/v1/release_notes/401/screenshots/11', caption: 'Demo company summary screen' },
+            { id: 12, url: 'https://evil.example/pixel.png', caption: 'Untrusted external URL' },
+          ],
         },
       ],
       earlier_changes: [],
@@ -471,10 +481,18 @@ describe('WhatsNew page', () => {
       unread_count: 0,
     });
 
-    const { container } = render(<MemoryRouter><WhatsNew /></MemoryRouter>);
+    const { unmount } = render(<MemoryRouter><WhatsNew /></MemoryRouter>);
 
-    expect(await screen.findByText('Note with raw screenshot payload')).toBeTruthy();
-    expect(container.querySelector('img')).toBeNull();
+    expect(await screen.findByText('Note with private and untrusted screenshots')).toBeTruthy();
+    const img = await screen.findByAltText('Demo company summary screen');
+    expect(img.getAttribute('src')).toBe('blob:private-shot-1');
+    expect(fetchScreenshotBlobMock).toHaveBeenCalledTimes(1);
+    expect(fetchScreenshotBlobMock).toHaveBeenCalledWith('/api/v1/release_notes/401/screenshots/11', undefined);
+    expect(screen.queryByAltText('Untrusted external URL')).toBeNull();
+
+    unmount();
+    expect(createObjectURLSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith('blob:private-shot-1');
   });
 
   it('rejects external or protocol-relative paths in resolveReleaseNotePath', () => {
