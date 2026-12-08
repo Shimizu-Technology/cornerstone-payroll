@@ -1,0 +1,271 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe ReleaseNote, type: :model do
+  let!(:organization) { create(:organization) }
+  let!(:company) { create(:company, organization: organization) }
+  let!(:admin) { create(:user, organization: organization, company: company, role: "admin") }
+  let!(:client_user) { create(:user, :with_client_assignment, organization: organization, company: company, role: "client") }
+
+  describe "validations" do
+    it "accepts a valid firm_staff published note without approval" do
+      note = build(:release_note, :published, organization: organization)
+      expect(note).to be_valid
+    end
+
+    it "requires client_portal notes to be approved before publishing (model and DB)" do
+      unapproved = build(:release_note, organization: organization, audience: "client_portal", status: "published", published_at: Time.current)
+      expect(unapproved).not_to be_valid
+      expect(unapproved.errors[:base]).to include("Client-portal release notes must be approved before they can be published")
+
+      expect do
+        described_class.insert_all!([
+          {
+            organization_id: organization.id,
+            title: "Bypass attempt",
+            what_changed: "Changed something",
+            why: "Reason",
+            audience: "client_portal",
+            category: "new",
+            released_on: Date.new(2026, 12, 8),
+            status: "published",
+            published_at: Time.current,
+            major: false,
+            screenshots: [],
+            created_at: Time.current,
+            updated_at: Time.current
+          }
+        ])
+      end.to raise_error(ActiveRecord::StatementInvalid, /release_notes_client_portal_approval_check/)
+    end
+
+    it "allows client_portal notes to be approved and then published by staff" do
+      note = create(:release_note, organization: organization, audience: "client_portal", status: "draft")
+      note.approve!(by: admin)
+      expect(note).to be_approved
+      expect(note.approved_by).to eq(admin)
+      expect(note.approved_at).to be_present
+
+      note.publish!(by: admin)
+      expect(note).to be_published
+      expect(note.published_at).to be_present
+      expect(note.published_by).to eq(admin)
+    end
+
+    it "rejects a client user or cross-org user as approver" do
+      other_org = create(:organization)
+      other_company = create(:company, organization: other_org)
+      other_admin = create(:user, organization: other_org, company: other_company, role: "admin")
+
+      client_approved = build(:release_note, organization: organization, audience: "client_portal",
+        status: "approved", approved_by: client_user, approved_at: Time.current)
+      expect(client_approved).not_to be_valid
+      expect(client_approved.errors[:approved_by]).to include("must be a firm staff member")
+
+      cross_org_approved = build(:release_note, organization: organization, audience: "client_portal",
+        status: "approved", approved_by: other_admin, approved_at: Time.current)
+      expect(cross_org_approved).not_to be_valid
+      expect(cross_org_approved.errors[:approved_by]).to include("must belong to this organization")
+    end
+
+    it "validates where_path is a safe relative in-app path paired with where_label" do
+      expect(build(:release_note, organization: organization, where_label: nil, where_path: nil)).to be_valid
+      expect(build(:release_note, organization: organization, where_label: "Policies", where_path: "/companies/:companyId/policies")).to be_valid
+      expect(build(:release_note, organization: organization, where_label: "Pay runs", where_path: "/pay-periods?status=open")).to be_valid
+
+      expect(build(:release_note, organization: organization, where_label: "Pay runs", where_path: nil)).not_to be_valid
+      expect(build(:release_note, organization: organization, where_label: nil, where_path: "/pay-periods")).not_to be_valid
+
+      [
+        "https://example.com/phish",
+        "//evil.example.com/phish",
+        "javascript:alert(1)",
+        "/javascript:alert(1)",
+        "/app/../etc/passwd",
+        "pay-periods",
+        "/app/has space",
+        "/app\\escape"
+      ].each do |bad_path|
+        note = build(:release_note, organization: organization, where_label: "Open", where_path: bad_path)
+        expect(note).not_to be_valid, "expected #{bad_path.inspect} to be rejected"
+      end
+    end
+
+    it "enforces the same where_path safety pattern in the database check constraint" do
+      [
+        "https://example.com/phish",
+        "//evil.example.com/phish",
+        "/javascript:alert(1)",
+        "/app/../etc/passwd",
+        "/app/..?",
+        "/app/has space",
+        "/app\\escape",
+        "/app/<script>"
+      ].each do |bad_path|
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            described_class.insert_all!([
+              {
+                organization_id: organization.id,
+                title: "DB check test",
+                what_changed: "Changed something",
+                why: "Reason",
+                where_label: "Open",
+                where_path: bad_path,
+                audience: "firm_staff",
+                category: "new",
+                released_on: Date.new(2026, 12, 8),
+                status: "draft",
+                major: false,
+                screenshots: [],
+                created_at: Time.current,
+                updated_at: Time.current
+              }
+            ])
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /release_notes_where_pair_check/),
+          "expected DB constraint to reject #{bad_path.inspect}"
+      end
+    end
+
+    it "excludes future-dated published notes from the published scope" do
+      live = create(:release_note, :published, organization: organization, published_at: 1.minute.ago)
+      future = create(:release_note, :published, organization: organization, published_at: 10.minutes.from_now)
+
+      expect(described_class.published).to include(live)
+      expect(described_class.published).not_to include(future)
+    end
+
+    it "rejects major=true on summary notes (model and DB)" do
+      summary_major = build(:release_note, :summary, organization: organization, major: true)
+      expect(summary_major).not_to be_valid
+      expect(summary_major.errors[:major]).to include("cannot be set on Earlier changes summary notes")
+    end
+
+    it "validates optional gate keys against existing registries" do
+      expect(build(:release_note, organization: organization, module_switch_key: "hr.w4_digital")).to be_valid
+      expect(build(:release_note, organization: organization, module_switch_key: "org.firm_ops.enabled")).to be_valid
+      expect(build(:release_note, organization: organization, module_switch_key: "client_portal_enabled")).to be_valid
+      expect(build(:release_note, organization: organization, module_switch_key: "unknown.switch")).not_to be_valid
+
+      expect(build(:release_note, organization: organization, platform_module_key: "company.timekeeping")).to be_valid
+      expect(build(:release_note, organization: organization, platform_module_key: "org.firm_ops")).to be_valid
+      expect(build(:release_note, organization: organization, platform_module_key: "unknown.module")).not_to be_valid
+
+      expect(build(:release_note, organization: organization, required_capability: "manage_organization")).to be_valid
+      expect(build(:release_note, organization: organization, required_capability: "unknown_cap")).not_to be_valid
+    end
+  end
+
+  describe ReleaseNoteRead do
+    it "tracks per-note read_at and monotonic dismissed_at without regressing or losing state" do
+      note = create(:release_note, :published, :major, organization: organization, published_at: 2.hours.ago)
+      dismiss_time = 90.minutes.ago.change(usec: 0)
+
+      read = described_class.dismiss_major!(
+        organization_id: organization.id,
+        user: admin,
+        note: note,
+        dismissed_at: dismiss_time
+      )
+      expect(read.read_at).to be_nil
+      expect(read.dismissed_at).to eq(dismiss_time)
+
+      # Earlier dismissal timestamp must not regress dismissed_at.
+      earlier_dismiss = 3.hours.ago.change(usec: 0)
+      read_earlier = described_class.dismiss_major!(
+        organization_id: organization.id,
+        user: admin,
+        note: note,
+        dismissed_at: earlier_dismiss
+      )
+      expect(read_earlier.dismissed_at).to eq(dismiss_time)
+
+      # Later dismissal timestamp advances dismissed_at atomically in the DB.
+      later_dismiss = 45.minutes.ago.change(usec: 0)
+      read_later = described_class.dismiss_major!(
+        organization_id: organization.id,
+        user: admin,
+        note: note,
+        dismissed_at: later_dismiss
+      )
+      expect(read_later.dismissed_at).to eq(later_dismiss)
+
+      # Marking read after dismissal sets read_at while preserving dismissed_at.
+      first_read_time = 30.minutes.ago.change(usec: 0)
+      described_class.mark_read!(
+        organization_id: organization.id,
+        user: admin,
+        release_note_ids: [ note.id ],
+        read_at: first_read_time
+      )
+      receipt = described_class.find_by!(user_id: admin.id, release_note_id: note.id)
+      expect(receipt.read_at).to eq(first_read_time)
+      expect(receipt.dismissed_at).to eq(later_dismiss)
+
+      # Repeated mark_read! calls preserve the original read_at timestamp.
+      described_class.mark_read!(
+        organization_id: organization.id,
+        user: admin,
+        release_note_ids: [ note.id ],
+        read_at: 5.minutes.ago.change(usec: 0)
+      )
+      expect(receipt.reload.read_at).to eq(first_read_time)
+    end
+
+    it "rejects cross-organization user or note contexts with RecordInvalid" do
+      other_org = create(:organization)
+      other_company = create(:company, organization: other_org)
+      other_admin = create(:user, organization: other_org, company: other_company, role: "admin")
+      note = create(:release_note, :published, :major, organization: organization)
+
+      expect do
+        described_class.dismiss_major!(organization_id: organization.id, user: other_admin, note: note)
+      end.to raise_error(ActiveRecord::RecordInvalid)
+
+      expect do
+        described_class.mark_read!(organization_id: organization.id, user: other_admin, release_note_ids: [ note.id ])
+      end.to raise_error(ActiveRecord::RecordInvalid)
+    end
+
+    it "filters out cross-organization note IDs in mark_read! so it never writes a cross-org receipt" do
+      org_b = create(:organization)
+      org_a_note = create(:release_note, :published, organization: organization)
+      org_b_note = create(:release_note, :published, organization: org_b)
+
+      marked = described_class.mark_read!(
+        organization_id: organization.id,
+        user: admin,
+        release_note_ids: [ org_a_note.id, org_b_note.id ]
+      )
+
+      expect(marked).to eq([ org_a_note.id ])
+      expect(described_class.where(user_id: admin.id).pluck(:release_note_id)).to eq([ org_a_note.id ])
+      expect(described_class.where(release_note_id: org_b_note.id)).to be_empty
+
+      expect(
+        described_class.mark_read!(organization_id: organization.id, user: admin, release_note_ids: [ org_b_note.id ])
+      ).to eq([])
+      expect(described_class.where(release_note_id: org_b_note.id)).to be_empty
+    end
+
+    it "enforces that either read_at or dismissed_at is set at the DB level" do
+      note = create(:release_note, :published, organization: organization)
+
+      expect do
+        described_class.insert_all!([
+          {
+            organization_id: organization.id,
+            user_id: admin.id,
+            release_note_id: note.id,
+            read_at: nil,
+            dismissed_at: nil,
+            created_at: Time.current,
+            updated_at: Time.current
+          }
+        ])
+      end.to raise_error(ActiveRecord::StatementInvalid, /release_note_reads_state_present_check/)
+    end
+  end
+end

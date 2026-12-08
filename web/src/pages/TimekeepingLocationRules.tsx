@@ -1,0 +1,696 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { Link } from 'react-router';
+import { Crosshair, MapPin, Search } from 'lucide-react';
+import { LocationRulesSummary, PinSummary } from '@/components/timekeeping/LocationRulesSummary';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { useCompany } from '@/contexts/CompanyContext';
+import { ApiError } from '@/services/api';
+import {
+  ENFORCEMENT_LABELS,
+  FEET_PER_METER,
+  mapLink,
+  timekeepingLocationRulesApi,
+  validatePinDraft,
+  type LocationEnforcement,
+  type LocationRules,
+  type LocationRulesSite,
+  type LocationUnavailableAction,
+  type PlaceResult,
+} from '@/services/timekeeping-location-rules';
+
+type LoadState =
+  | { status: 'loading' }
+  | { status: 'ready'; rules: LocationRules }
+  | { status: 'switched_off' }
+  | { status: 'error'; message: string };
+
+function errorCode(error: unknown): string | undefined {
+  if (!(error instanceof ApiError) || !error.data || typeof error.data !== 'object') return undefined;
+  const code = (error.data as { code?: unknown }).code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiError && error.data && typeof error.data === 'object') {
+    const raw = (error.data as { error?: unknown }).error;
+    if (typeof raw === 'string' && raw) return raw;
+  }
+  return fallback;
+}
+
+const ENFORCEMENT_HELP: Record<LocationEnforcement, string> = {
+  off: 'Phone clock-ins never ask for a location. This is how the phone clock works today.',
+  flag: 'Phone clock-ins ask for a location once and always save. Clock-ins away from a pinned site, or without a location, are flagged in team review.',
+  require: 'Phone clock-ins at a pinned site must be inside its radius. A worker who is refused records the time they worked, and a reviewer approves it.',
+};
+
+/**
+ * Applies a change to the loaded rules only while they are still the ones the
+ * change was made against: a save that finishes after a company switch, or
+ * alongside another save, can't overwrite newer state with a stale copy.
+ */
+type ApplyRules = (expectedCompanyId: number, change: (current: LocationRules) => LocationRules) => void;
+
+function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRules }): ReactElement {
+  const [enforcement, setEnforcement] = useState<LocationEnforcement>(rules.policy.enforcement);
+  const [unavailable, setUnavailable] = useState<LocationUnavailableAction>(rules.policy.unavailable_action);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const hasPin = rules.sites.some((site) => site.status === 'active' && site.pin);
+  const changed = enforcement !== rules.policy.enforcement || unavailable !== rules.policy.unavailable_action;
+  const needsPin = enforcement !== 'off' && !hasPin;
+  const selectionRef = useRef({ enforcement, unavailable });
+  selectionRef.current = { enforcement, unavailable };
+
+  const save = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    setError(null);
+    setSaved(false);
+    try {
+      const { policy } = await timekeepingLocationRulesApi.updatePolicy({ enforcement, unavailable_action: unavailable });
+      onApply(rules.company_id, (current) => ({ ...current, policy }));
+      const latest = selectionRef.current;
+      if (policy.enforcement === latest.enforcement && policy.unavailable_action === latest.unavailable) {
+        setSaved(true);
+      }
+    } catch (err) {
+      setError(errorMessage(err, 'The policy was not saved. Try again.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Phone clock-in policy</CardTitle>
+        <p className="text-sm text-neutral-600">
+          Kiosk punches are not affected. The phone reads its location only at the clock-in tap, never in the background.
+        </p>
+      </CardHeader>
+      <CardContent>
+        <form className="space-y-5" onSubmit={(event) => { void save(event); }}>
+          <fieldset className="space-y-2" disabled={saving}>
+            <legend className="mb-1 text-sm font-semibold text-neutral-900">Location check</legend>
+            {(['off', 'flag', 'require'] as const).map((value) => (
+              <label key={value} className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-neutral-200 p-3 has-[:checked]:border-primary-400 has-[:checked]:bg-primary-50/40 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
+                <input
+                  type="radio"
+                  name="enforcement"
+                  value={value}
+                  className="mt-1"
+                  disabled={saving}
+                  checked={enforcement === value}
+                  onChange={() => { setEnforcement(value); setSaved(false); }}
+                />
+                <span>
+                  <span className="block font-semibold text-neutral-900">{ENFORCEMENT_LABELS[value]}</span>
+                  <span className="block text-sm text-neutral-600">{ENFORCEMENT_HELP[value]}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+
+          {enforcement === 'require' && (
+            <fieldset className="space-y-2" disabled={saving}>
+              <legend className="mb-1 text-sm font-semibold text-neutral-900">When a phone can&apos;t share a location</legend>
+              <p className="text-sm text-neutral-600">The worker turned location off, or the phone couldn&apos;t find it in time.</p>
+              {([
+                ['block', 'Don\'t save the clock-in', 'The worker sees how to turn location on, or records the time they worked for review.'],
+                ['flag', 'Save it and flag it for review', 'The clock-in saves, and team review shows it had no location.'],
+              ] as const).map(([value, label, help]) => (
+                <label key={value} className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-neutral-200 p-3 has-[:checked]:border-primary-400 has-[:checked]:bg-primary-50/40 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
+                  <input
+                    type="radio"
+                    name="unavailable_action"
+                    value={value}
+                    className="mt-1"
+                    disabled={saving}
+                    checked={unavailable === value}
+                    onChange={() => { setUnavailable(value); setSaved(false); }}
+                  />
+                  <span>
+                    <span className="block font-semibold text-neutral-900">{label}</span>
+                    <span className="block text-sm text-neutral-600">{help}</span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+
+          {enforcement !== 'off' && (
+            <p className="rounded-lg bg-neutral-50 p-3 text-sm text-neutral-700">
+              Workers see: &ldquo;{rules.worker_notice}&rdquo;
+            </p>
+          )}
+          {needsPin && <Alert tone="warning">Pin at least one active site below before turning location rules on.</Alert>}
+
+          <div className="flex flex-wrap items-center gap-3">
+            <Button type="submit" size="md" loading={saving} loadingLabel="Saving…" disabled={!changed || needsPin}>Save policy</Button>
+            <p role="status" className="min-h-5 text-sm text-success-700">{saved && !changed ? 'Policy saved.' : ''}</p>
+          </div>
+          {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
+          {rules.policy.updated_by_name && rules.policy.updated_at && (
+            <p className="text-xs text-neutral-500">
+              Last changed by {rules.policy.updated_by_name} on {new Date(rules.policy.updated_at).toLocaleString()}.
+            </p>
+          )}
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+interface PinDraft {
+  latitude: string;
+  longitude: string;
+  radius: string;
+  unit: 'm' | 'ft';
+  label: string;
+}
+
+function draftFor(site: LocationRulesSite): PinDraft {
+  return site.pin
+    ? { latitude: String(site.pin.latitude), longitude: String(site.pin.longitude), radius: String(site.pin.radius_meters), unit: 'm', label: site.pin.label ?? '' }
+    : { latitude: '', longitude: '', radius: '150', unit: 'm', label: '' };
+}
+
+function SitePinEditor({
+  site,
+  rules,
+  onSaved,
+  onCancel,
+  onSavingChange,
+}: {
+  site: LocationRulesSite;
+  rules: LocationRules;
+  onSaved: (site: LocationRulesSite) => void;
+  onCancel: () => void;
+  onSavingChange?: (saving: boolean) => void;
+}): ReactElement {
+  const [draft, setDraft] = useState<PinDraft>(() => draftFor(site));
+  const [touched, setTouched] = useState(false);
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<PlaceResult[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [locating, setLocating] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const validation = validatePinDraft(draft, rules.radius_bounds);
+  const valid = !validation.latitude && !validation.longitude && !validation.radius && validation.radiusMeters !== null;
+  const showErrors = touched || draft.latitude !== '' || draft.longitude !== '';
+  const prefix = `site-${site.id}`;
+  // Bumped by every edit, a cancel and an unmount, so a slow place search or
+  // location read can't land on top of what the admin has done since.
+  const editGeneration = useRef(0);
+  const searchSeq = useRef(0);
+  const locatingSeq = useRef(0);
+
+  useEffect(() => () => {
+    editGeneration.current += 1;
+    searchSeq.current += 1;
+    locatingSeq.current += 1;
+  }, []);
+
+  const update = (patch: Partial<PinDraft>): void => {
+    if (saving) return;
+    editGeneration.current += 1;
+    setDraft((current) => ({ ...current, ...patch }));
+  };
+
+  const search = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (saving) return;
+    if (query.trim().length < 3) {
+      setSearchError('Type at least 3 characters of a place or address.');
+      return;
+    }
+    const seq = ++searchSeq.current;
+    setSearching(true);
+    setSearchError(null);
+    setResults(null);
+    try {
+      const response = await timekeepingLocationRulesApi.searchPlaces(query.trim());
+      if (seq === searchSeq.current) setResults(response.results);
+    } catch (err) {
+      if (seq === searchSeq.current) {
+        setSearchError(errorMessage(err, 'Place search did not answer. Enter the latitude and longitude instead.'));
+      }
+    } finally {
+      if (seq === searchSeq.current) setSearching(false);
+    }
+  };
+
+  const choose = (place: PlaceResult): void => {
+    if (saving) return;
+    searchSeq.current += 1;
+    setSearching(false);
+    update({ latitude: String(place.latitude), longitude: String(place.longitude), label: place.label.slice(0, 255) });
+    setResults(null);
+    setTouched(true);
+  };
+
+  const useMyLocation = (): void => {
+    if (saving) return;
+    if (!navigator.geolocation) {
+      setSearchError('This browser cannot share its location. Search for the place or type the coordinates.');
+      return;
+    }
+    const requestSeq = ++locatingSeq.current;
+    setLocating(true);
+    setSearchError(null);
+    const generation = editGeneration.current;
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        if (requestSeq === locatingSeq.current) setLocating(false);
+        // The admin typed, picked a place or cancelled while the phone was thinking.
+        if (generation !== editGeneration.current) return;
+        const { latitude, longitude } = position.coords;
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+          setSearchError('Your location could not be read. Search for the place or type the coordinates.');
+          return;
+        }
+        update({ latitude: latitude.toFixed(6), longitude: longitude.toFixed(6) });
+        setTouched(true);
+      },
+      () => {
+        if (requestSeq === locatingSeq.current) setLocating(false);
+        if (generation !== editGeneration.current) return;
+        setSearchError('Your location was not shared. Search for the place or type the coordinates.');
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+    );
+  };
+
+  const save = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (saving) return;
+    setTouched(true);
+    if (!valid || validation.radiusMeters === null) return;
+    editGeneration.current += 1;
+    searchSeq.current += 1;
+    setSearching(false);
+    setSaving(true);
+    onSavingChange?.(true);
+    setError(null);
+    try {
+      const response = await timekeepingLocationRulesApi.updatePin(site.id, {
+        latitude: draft.latitude.trim(),
+        longitude: draft.longitude.trim(),
+        radius_meters: validation.radiusMeters,
+        label: draft.label.trim() || null,
+      });
+      onSaved(response.site);
+    } catch (err) {
+      setError(errorMessage(err, 'The pin was not saved. Try again.'));
+    } finally {
+      onSavingChange?.(false);
+      setSaving(false);
+    }
+  };
+
+  const minFeet = Math.ceil(rules.radius_bounds.min_meters * FEET_PER_METER);
+  const maxFeet = Math.floor(rules.radius_bounds.max_meters * FEET_PER_METER);
+
+  return (
+    <div className="mt-3 space-y-4 rounded-xl border border-neutral-200 bg-neutral-50/60 p-4">
+      {rules.place_search_available && (
+        <form className="space-y-2" onSubmit={(event) => { void search(event); }} role="search" aria-label={`Find a place for ${site.name}`}>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+            <div className="min-w-0 flex-1">
+              <Input
+                label="Find the place"
+                placeholder="Business name or street address"
+                value={query}
+                maxLength={200}
+                disabled={saving}
+                onChange={(event) => {
+                  searchSeq.current += 1;
+                  setQuery(event.target.value);
+                  setResults(null);
+                  setSearching(false);
+                  setSearchError(null);
+                }}
+              />
+            </div>
+            <Button type="submit" variant="secondary" size="md" loading={searching} loadingLabel="Searching…" disabled={saving}>
+              <span className="inline-flex items-center gap-2">
+                <Search aria-hidden="true" className="size-4" />
+                Search
+              </span>
+            </Button>
+          </div>
+        </form>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" size="md" loading={locating} loadingLabel="Finding you…" disabled={saving} onClick={useMyLocation}>
+          <span className="inline-flex items-center gap-2">
+            <Crosshair aria-hidden="true" className="size-4" />
+            Use my current location
+          </span>
+        </Button>
+      </div>
+      {searchError && <p role="alert" className="text-sm text-danger-600">{searchError}</p>}
+      {results && (
+        results.length === 0 ? (
+          <p className="text-sm text-neutral-600">No places matched. Try the street address, or type the coordinates below.</p>
+        ) : (
+          <div className="space-y-2">
+            <ul className="space-y-2" aria-label="Places found">
+              {results.map((place) => (
+                <li key={`${place.latitude},${place.longitude},${place.label}`}>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    className="flex min-h-11 w-full items-start gap-2 rounded-lg border border-neutral-200 bg-white p-3 text-left text-sm hover:border-primary-300 focus-visible:outline-2 focus-visible:outline-primary-500 disabled:cursor-not-allowed disabled:opacity-60"
+                    onClick={() => choose(place)}
+                  >
+                    <MapPin aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary-700" />
+                    <span className="min-w-0 break-words">{place.label}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-neutral-500">
+              Place results ©{' '}
+              <a
+                href="https://www.openstreetmap.org/copyright"
+                target="_blank"
+                rel="noreferrer noopener"
+                className="underline underline-offset-2 hover:text-neutral-700"
+              >
+                OpenStreetMap contributors
+              </a>
+              .
+            </p>
+          </div>
+        )
+      )}
+
+      <form className="space-y-4" onSubmit={(event) => { void save(event); }} noValidate>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Input
+            id={`${prefix}-latitude`}
+            label="Latitude"
+            inputMode="decimal"
+            placeholder="13.474500"
+            value={draft.latitude}
+            disabled={saving}
+            onChange={(event) => update({ latitude: event.target.value })}
+            onBlur={() => setTouched(true)}
+            error={showErrors ? validation.latitude : undefined}
+          />
+          <Input
+            id={`${prefix}-longitude`}
+            label="Longitude"
+            inputMode="decimal"
+            placeholder="144.750500"
+            value={draft.longitude}
+            disabled={saving}
+            onChange={(event) => update({ longitude: event.target.value })}
+            onBlur={() => setTouched(true)}
+            error={showErrors ? validation.longitude : undefined}
+          />
+        </div>
+        <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-start">
+          <Input
+            id={`${prefix}-radius`}
+            label="Allowed distance from the pin"
+            inputMode="numeric"
+            value={draft.radius}
+            disabled={saving}
+            onChange={(event) => update({ radius: event.target.value })}
+            error={validation.radius}
+            helperText={draft.unit === 'm'
+              ? `${rules.radius_bounds.min_meters} to ${rules.radius_bounds.max_meters.toLocaleString()} meters. Phones are often off by 10 to 50 m, so 100 to 200 m suits most sites.`
+              : `${minFeet} to ${maxFeet.toLocaleString()} feet. Phones are often off by 30 to 150 ft, so 330 to 660 ft suits most sites.`}
+          />
+          <fieldset className="sm:pt-7" disabled={saving}>
+            <legend className="sr-only">Distance unit</legend>
+            <div className="inline-flex rounded-lg border border-neutral-300 bg-white p-0.5">
+              {(['m', 'ft'] as const).map((unit) => (
+                <label key={unit} className="inline-flex min-h-11 min-w-12 cursor-pointer items-center justify-center rounded-md px-3 text-sm font-semibold text-neutral-700 has-[:checked]:bg-primary-600 has-[:checked]:text-white has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-primary-500">
+                  <input
+                    type="radio"
+                    name={`${prefix}-unit`}
+                    value={unit}
+                    className="sr-only"
+                    disabled={saving}
+                    checked={draft.unit === unit}
+                    onChange={() => {
+                      if (draft.unit === unit) return;
+                      const value = Number(draft.radius);
+                      const converted = Number.isFinite(value) && draft.radius.trim() !== ''
+                        ? String(Math.round(unit === 'ft' ? value * FEET_PER_METER : value / FEET_PER_METER))
+                        : draft.radius;
+                      update({ unit, radius: converted });
+                    }}
+                  />
+                  {unit === 'm' ? 'Meters' : 'Feet'}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        </div>
+        <Input
+          id={`${prefix}-label`}
+          label="Place name (optional)"
+          maxLength={255}
+          value={draft.label}
+          disabled={saving}
+          onChange={(event) => update({ label: event.target.value })}
+          helperText="Shown to reviewers. Workers see the site name."
+        />
+        {valid && (
+          <p className="text-sm text-neutral-700">
+            Clock-ins within {validation.radiusMeters?.toLocaleString()} m of {Number(draft.latitude).toFixed(6)}, {Number(draft.longitude).toFixed(6)} count as at {site.name}.{' '}
+            <a
+              href={mapLink({ latitude: Number(draft.latitude), longitude: Number(draft.longitude) })}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="font-semibold text-primary-700 underline underline-offset-4"
+            >
+              Check it on a map
+            </a>
+          </p>
+        )}
+        {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" size="md" loading={saving} loadingLabel="Saving…" disabled={!valid}>Save pin</Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="md"
+            disabled={saving}
+            onClick={() => {
+              editGeneration.current += 1;
+              searchSeq.current += 1;
+              onCancel();
+            }}
+          >
+            Cancel
+          </Button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function SitePinsCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRules }): ReactElement {
+  const [editing, setEditing] = useState<{ siteId: number; token: number } | null>(null);
+  const [removingIds, setRemovingIds] = useState<Set<number>>(() => new Set());
+  const [savingIds, setSavingIds] = useState<Set<number>>(() => new Set());
+  const [error, setError] = useState<string | null>(null);
+  const editTokenRef = useRef(0);
+  const mutatingIdsRef = useRef<Set<number>>(new Set());
+  const activeSites = rules.sites.filter((site) => site.status === 'active');
+  const archivedCount = rules.sites.length - activeSites.length;
+
+  const replace = (site: LocationRulesSite): void => {
+    onApply(rules.company_id, (current) => ({
+      ...current,
+      sites: current.sites.map((row) => (row.id === site.id ? site : row)),
+    }));
+  };
+
+  const setSiteSaving = (siteId: number, active: boolean): void => {
+    if (active) mutatingIdsRef.current.add(siteId);
+    else mutatingIdsRef.current.delete(siteId);
+    setSavingIds((current) => {
+      const next = new Set(current);
+      if (active) next.add(siteId);
+      else next.delete(siteId);
+      return next;
+    });
+  };
+
+  const startEditing = (siteId: number): void => {
+    if (mutatingIdsRef.current.has(siteId)) return;
+    const token = ++editTokenRef.current;
+    setEditing({ siteId, token });
+  };
+
+  const remove = async (site: LocationRulesSite): Promise<void> => {
+    if (mutatingIdsRef.current.has(site.id)) return;
+    mutatingIdsRef.current.add(site.id);
+    setRemovingIds((current) => new Set(current).add(site.id));
+    setError(null);
+    try {
+      const response = await timekeepingLocationRulesApi.clearPin(site.id);
+      replace(response.site);
+    } catch (err) {
+      setError(errorMessage(err, 'The pin was not removed. Try again.'));
+    } finally {
+      mutatingIdsRef.current.delete(site.id);
+      setRemovingIds((current) => {
+        const next = new Set(current);
+        next.delete(site.id);
+        return next;
+      });
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Site pins</CardTitle>
+        <p className="text-sm text-neutral-600">
+          Only sites with a pin are checked. A worker who picks an unpinned site, or a site that isn&apos;t pinned yet, clocks in as before.
+        </p>
+      </CardHeader>
+      <CardContent>
+        {error && <Alert tone="error" className="mb-3">{error}</Alert>}
+        {activeSites.length === 0 ? (
+          <p className="text-sm text-neutral-600">
+            No active sites yet. Add sites on <Link to={`/companies/${rules.company_id}/timekeeping-assignments`} className="font-semibold underline underline-offset-4">Schedules &amp; work choices</Link> first.
+          </p>
+        ) : (
+          <ul className="divide-y divide-neutral-100">
+            {activeSites.map((site) => {
+              const isEditing = editing?.siteId === site.id;
+              const isRemoving = removingIds.has(site.id);
+              const isSaving = savingIds.has(site.id);
+              const isBusy = isRemoving || isSaving;
+              const sessionToken = isEditing ? editing.token : null;
+              return (
+                <li key={site.id} className="py-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-semibold text-neutral-900">{site.name}</p>
+                        {site.code && <span className="text-sm text-neutral-500">{site.code}</span>}
+                        {site.pin ? <Badge variant="success">Pinned</Badge> : <Badge>No pin, not checked</Badge>}
+                      </div>
+                      {site.pin && <PinSummary pin={site.pin} />}
+                    </div>
+                    {!isEditing && (
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="md"
+                          loading={isSaving}
+                          loadingLabel="Saving…"
+                          disabled={isBusy}
+                          onClick={() => startEditing(site.id)}
+                        >
+                          {site.pin ? 'Change pin' : 'Add pin'}
+                        </Button>
+                        {site.pin && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="md"
+                            loading={isRemoving}
+                            loadingLabel="Removing…"
+                            disabled={isBusy}
+                            onClick={() => { void remove(site); }}
+                          >
+                            Remove pin
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  {isEditing && sessionToken !== null && (
+                    <SitePinEditor
+                      key={sessionToken}
+                      site={site}
+                      rules={rules}
+                      onSavingChange={(active) => setSiteSaving(site.id, active)}
+                      onCancel={() => setEditing((current) => (current?.token === sessionToken ? null : current))}
+                      onSaved={(saved) => {
+                        replace(saved);
+                        setEditing((current) => (current?.token === sessionToken ? null : current));
+                      }}
+                    />
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {archivedCount > 0 && (
+          <p className="mt-3 text-xs text-neutral-500">{archivedCount} archived {archivedCount === 1 ? 'site is' : 'sites are'} not shown. Archived sites take no new clock-ins.</p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Site location rules for phone punches (p3.03, #876). */
+export default function TimekeepingLocationRules(): ReactElement {
+  const { activeCompanyId } = useCompany();
+  const [state, setState] = useState<LoadState>({ status: 'loading' });
+
+  useEffect(() => {
+    let cancelled = false;
+    setState({ status: 'loading' });
+    timekeepingLocationRulesApi.get().then(
+      (rules) => { if (!cancelled) setState({ status: 'ready', rules }); },
+      (error: unknown) => {
+        if (cancelled) return;
+        if (errorCode(error) === 'module_switched_off') setState({ status: 'switched_off' });
+        else setState({ status: 'error', message: errorMessage(error, 'Site location rules did not load. Try again.') });
+      },
+    );
+    return () => { cancelled = true; };
+  }, [activeCompanyId]);
+
+  const applyRules: ApplyRules = (expectedCompanyId, change) => {
+    setState((prev) => (prev.status === 'ready' && prev.rules.company_id === expectedCompanyId
+      ? { status: 'ready', rules: change(prev.rules) }
+      : prev));
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold">Site location rules</h1>
+        <p className="text-sm text-muted-foreground">Where phone clock-ins count as on site, and what happens when they don&apos;t.</p>
+      </div>
+      {state.status === 'loading' && <p role="status" className="text-sm text-neutral-600">Loading…</p>}
+      {state.status === 'switched_off' && <Alert tone="info">The phone clock is off for this company, so location rules don&apos;t apply.</Alert>}
+      {state.status === 'error' && <Alert tone="error">{state.message}</Alert>}
+      {state.status === 'ready' && (state.rules.can_manage ? (
+        <>
+          <SitePinsCard rules={state.rules} onApply={applyRules} />
+          <PolicyCard rules={state.rules} onApply={applyRules} />
+        </>
+      ) : (
+        <>
+          <Alert tone="info">You can view these rules. Exit Sign in as to change them.</Alert>
+          <LocationRulesSummary rules={state.rules} />
+        </>
+      ))}
+    </div>
+  );
+}

@@ -31,13 +31,13 @@ function isLimitedEntitlements(value: AuthEntitlements | null | undefined): valu
  * the user is entitled to.
  */
 export function useEntitlements(): EntitlementAccess {
-  const { entitlements } = useAuth();
+  const { entitlements, entitlementsCompanyId, entitlementsRefreshing } = useAuth();
   const staff = isStaffEntitlements(entitlements) ? entitlements : null;
   // Client logins: module keys for their selected company, nothing commercial.
   const limited = isLimitedEntitlements(entitlements) ? entitlements : null;
 
   const describesCompany = (companyId: number | null | undefined) =>
-    Boolean(staff && companyId && staff.company_id === companyId);
+    Boolean(!entitlementsRefreshing && staff && companyId && staff.company_id === companyId);
 
   return {
     entitlements,
@@ -45,11 +45,13 @@ export function useEntitlements(): EntitlementAccess {
     viewAs: Boolean(supportToken),
     describesCompany,
     permitsCompanyModule: (moduleKey, companyId) => {
+      if (entitlementsRefreshing) return true;
       if (staff) {
         if (!describesCompany(companyId) || staff.enforcement_mode !== 'enforced') return true;
         return (staff.company_modules ?? []).includes(moduleKey);
       }
       if (!limited || !companyId || limited.enforcement_mode !== 'enforced' || !limited.company_modules) return true;
+      if (entitlementsCompanyId !== undefined && entitlementsCompanyId !== companyId) return true;
       return limited.company_modules.includes(moduleKey);
     },
     permitsOrganizationModule: (moduleKey, organizationId) => {

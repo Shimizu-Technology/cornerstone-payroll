@@ -20,7 +20,21 @@ const actor = vi.hoisted(() => ({
 }));
 const getBlobMock = vi.hoisted(() => vi.fn());
 vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: getBlobMock } }));
+const releaseNotesUnread = vi.hoisted(() => ({ hasUnread: false }));
 vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => null }));
+vi.mock('@/hooks/useReleaseNotesUnread', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/useReleaseNotesUnread')>();
+  return {
+    ...actual,
+    useReleaseNotesUnread: () => ({
+      unreadCount: releaseNotesUnread.hasUnread ? 2 : 0,
+      hasUnread: releaseNotesUnread.hasUnread,
+      majorNote: null,
+      dismissMajorNote: vi.fn(),
+      refresh: vi.fn(),
+    }),
+  };
+});
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
   user: { role: actor.role, organization_id: 1, client_access_level: actor.access, name: 'Assigned accountant', email: 'accountant@example.test' },
   isAccountant: true, signOut: vi.fn(),
@@ -60,6 +74,7 @@ beforeEach(() => {
   actor.displayName = null;
   actor.firmOpsEnabled = false;
   actor.practicePortal = false;
+  releaseNotesUnread.hasUnread = false;
 });
 afterEach(() => {
   cleanup();
@@ -97,15 +112,24 @@ describe('Account menu', () => {
 
     const securityLink = screen.getByRole('link', { name: 'Account & security' });
     expect(securityLink.getAttribute('href')).toBe('/app/account-security');
+    expect(screen.getByRole('link', { name: "What's new" }).getAttribute('href')).toBe('/app/whats-new');
+    expect(screen.queryByTestId('whats-new-unread-dot')).toBeNull();
     expect(screen.getByRole('link', { name: 'Notifications' }).getAttribute('href')).toBe('/app/notifications');
 
     fireEvent.click(securityLink);
     expect(onNavigate).toHaveBeenCalledTimes(1);
 
     actor.role = 'client';
+    releaseNotesUnread.hasUnread = true;
     view.rerender(<MemoryRouter><Sidebar onNavigate={onNavigate} /></MemoryRouter>);
-    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    expect(screen.getByTestId('account-menu-unread-dot')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu (unread updates)' }));
     expect(screen.getByRole('link', { name: 'Account & security' }).getAttribute('href')).toBe('/app/account-security');
+    const whatsNewLink = screen.getByRole('link', { name: /What's new \(unread updates\)/ });
+    expect(whatsNewLink.getAttribute('href')).toBe('/app/whats-new');
+    const unreadDot = screen.getByTestId('whats-new-unread-dot');
+    expect(unreadDot.getAttribute('aria-hidden')).toBe('true');
+    expect(unreadDot.getAttribute('aria-label')).toBeNull();
   });
 });
 

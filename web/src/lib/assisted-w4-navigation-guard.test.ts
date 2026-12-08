@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { SOURCE_PROGRAM_TIMEOUT_MS } from '../test-support/timeouts';
 import { describe, expect, it } from 'vitest';
 import { isAssistedW4Path } from './analytics';
 
@@ -225,5 +226,5 @@ describe('assisted W-4 navigation source guard', () => {
       (file) => findForbiddenNavigations(file, checker, path.relative(srcDir, file.fileName)),
     );
     expect(violations, 'Assisted W-4 must use the manager’s full-document handoff.').toEqual([]);
-  }, 30_000);
+  }, SOURCE_PROGRAM_TIMEOUT_MS);
 });

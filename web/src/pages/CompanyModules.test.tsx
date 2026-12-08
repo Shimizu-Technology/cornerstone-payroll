@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { ClerkInstanceContext } from '@clerk/shared/react';
-import { cleanup, fireEvent, render as renderBase, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render as renderBase, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ContextType, PropsWithChildren, ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +18,14 @@ const { getToken } = vi.hoisted(() => ({ getToken: vi.fn() }));
 vi.mock('@clerk/react', async (importOriginal) => ({
   ...await importOriginal<typeof import('@clerk/react')>(),
   useAuth: () => ({ getToken }),
+}));
+vi.mock('@/components/timekeeping/TimekeepingPolicySettingsCard', () => ({
+  TimekeepingPolicySettingsCard: ({ companyId, onWordingApprovalChange }: { companyId?: number; onWordingApprovalChange?: () => void }) => (
+    <div data-testid="timekeeping-policy-card">
+      {companyId}
+      <button type="button" onClick={onWordingApprovalChange}>Approval changed</button>
+    </div>
+  ),
 }));
 vi.mock('@/lib/useOptionalStepUpRequest', async () => ({
   useOptionalStepUpRequest: (await import('@/lib/useStepUpRequest')).useStepUpRequest,
@@ -159,6 +167,45 @@ describe('CompanyModules', () => {
         pay_schedule: 27, counting_rule: 'Synthetic approval', earlier_terms: { 'Example Retirement': 'earlier_term_applies' },
       },
     });
+  });
+
+  it('shows the timekeeping policy beside Phone clock to staff who manage modules', async () => {
+    const phoneClock: CompanyModule = {
+      ...off, key: 'timekeeping.phone_clock', label: 'Phone clock',
+      activation_blocker: 'Phone clock is available for demo companies only during Phase 1.',
+    };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [phoneClock] });
+    render(<CompanyModules companyId={7} canManage />);
+    expect((await screen.findByTestId('timekeeping-policy-card')).textContent).toContain('7');
+    cleanup();
+
+    render(<CompanyModules companyId={7} canManage={false} />);
+    expect(await screen.findByText('Phone clock')).toBeTruthy();
+    expect(screen.queryByTestId('timekeeping-policy-card')).toBeNull();
+    cleanup();
+
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue(defaultStatus);
+    render(<CompanyModules companyId={7} canManage />);
+    expect(await screen.findByText('Staff checklists')).toBeTruthy();
+    expect(screen.queryByTestId('timekeeping-policy-card')).toBeNull();
+  });
+
+  it('refreshes Phone clock readiness after the wording approval is recorded or withdrawn', async () => {
+    const needed: CompanyModule = {
+      ...off, key: 'timekeeping.phone_clock', label: 'Phone clock',
+      activation_blocker: 'Record the client’s approval of the time clock rules and worker wording in Timekeeping policy before turning on Phone clock.',
+    };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValueOnce({ ...defaultStatus, modules: [needed] });
+    render(<CompanyModules companyId={7} canManage />);
+    expect(await screen.findByText(needed.activation_blocker as string)).toBeTruthy();
+
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValueOnce({ ...defaultStatus, modules: [{ ...needed, activation_blocker: null }] });
+    fireEvent.click(screen.getByRole('button', { name: 'Approval changed' }));
+
+    await waitFor(() => expect(screen.queryByText(needed.activation_blocker as string)).toBeNull());
+    expect(moduleSwitchesApi.get).toHaveBeenCalledTimes(2);
+    // The policy card stays mounted, so an approval in progress isn't lost.
+    expect(screen.getByTestId('timekeeping-policy-card')).toBeTruthy();
   });
 
   it('renders practice modules off without toggle controls', async () => {

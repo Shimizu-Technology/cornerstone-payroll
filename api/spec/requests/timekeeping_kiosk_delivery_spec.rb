@@ -234,6 +234,46 @@ RSpec.describe "Kiosk delivery", type: :request do
       expect(reviews("late_delivery_review")).to be_empty
     end
 
+    it "records the default 2-minute threshold on a late review and in its reason" do
+      at("2026-12-07 07:00") do
+        sign_in!
+        intent!("in-default")
+      end
+      at("2026-12-07 07:04:05") { kiosk_post("clock/in", { action_key: "in-default" }, token: @token, grant: @grant, attended: false) }
+      review = reviews("late_delivery_review").sole
+      expect(review.metadata).to include("threshold_seconds" => 120)
+      expect(review.reason).to include("reached the server more than 2 minutes after the time it was saved at")
+    end
+
+    # p1.08 B5: late_delivery_review_seconds is the company's setting.
+    it "reviews a commit 90 seconds late under a 60-second setting, naming the threshold" do
+      in_company { TimekeepingPolicySetting.create!(company: company, late_delivery_review_seconds: 60) }
+      at("2026-12-07 07:00") do
+        sign_in!
+        intent!("in-60")
+      end
+      at("2026-12-07 07:01:35") { expect(kiosk_post("clock/in", { action_key: "in-60" })).to have_http_status(:created) }
+      review = reviews("late_delivery_review").sole
+      expect(review.metadata).to include("threshold_seconds" => 60)
+      expect(review.reason).to eq("A kiosk clock-in reached the server more than 1 minute after the time it was saved at, " \
+        "so a manager should check the time.")
+    end
+
+    it "lets a 4-minute-late commit through without a review under a 10-minute setting" do
+      in_company { TimekeepingPolicySetting.create!(company: company, late_delivery_review_seconds: 600) }
+      at("2026-12-07 07:00") do
+        sign_in!
+        intent!("in-600")
+      end
+      at("2026-12-07 07:04:05") do
+        expect(kiosk_post("clock/in", { action_key: "in-600" }, token: @token, grant: @grant, attended: false))
+          .to have_http_status(:created), response.body
+      end
+      expect(reviews("late_delivery_review")).to be_empty
+      expect(Timekeeping::Kiosk.new.send(:threshold_label, 90)).to eq("1 minute 30 seconds")
+      expect(Timekeeping::Kiosk.new.send(:threshold_label, 600)).to eq("10 minutes")
+    end
+
     it "keeps the arrival time for a commit within 10 seconds of the count's end" do
       at("2026-12-07 07:00") do
         sign_in!

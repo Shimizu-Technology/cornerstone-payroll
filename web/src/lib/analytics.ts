@@ -240,12 +240,16 @@ export function isAssistedW4Path(pathname: string): boolean {
   return /^\/+assisted-w4(?:\/|$)/i.test(decodedPath);
 }
 
+export function isSupportSession(hasSupportToken?: boolean): boolean {
+  return hasSupportToken ?? Boolean(supportToken);
+}
+
 export function shouldEnableAnalytics(options: AnalyticsGateOptions = {}): boolean {
   const env = options.env ?? import.meta.env;
   const staging = options.isStagingEnv ?? (env.VITE_DEPLOYMENT_ENV === 'staging' || isStaging);
   // A local production copy never reports to PostHog.
   const local = env.VITE_DEPLOYMENT_ENV === 'local';
-  const inSupport = options.hasSupportToken ?? Boolean(supportToken);
+  const inSupport = isSupportSession(options.hasSupportToken);
   const currentPath =
     options.pathname ??
     (typeof window !== 'undefined' ? window.location?.pathname ?? '' : '');

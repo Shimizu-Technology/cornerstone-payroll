@@ -339,8 +339,8 @@ describe('NativeHoursWorksheetPreview', () => {
 
     expect(screen.getByText('DTR #501 · rev 2')).toBeTruthy();
     expect(screen.getByText('Paid rest: 10m')).toBeTruthy();
-    expect(screen.getByText('On-duty meal (paid): 30m')).toBeTruthy();
-    expect(screen.getByText('Paid meal: 20m')).toBeTruthy();
+    expect(screen.getByText('On-duty meal (planned): 30m')).toBeTruthy();
+    expect(screen.getByText('Paid meal (short or worked through): 20m')).toBeTruthy();
     expect(screen.getByText('Ineligible meal waiver (workday > 6h)')).toBeTruthy();
     expect(screen.getByText(/Overnight split shift · span 15h · >14h attested/)).toBeTruthy();
     expect(screen.getByText(/Shift #701 · corr rev 1 · decision #2 \(approved by Marco North\) · OT auth: pending/)).toBeTruthy();
@@ -847,5 +847,91 @@ describe('NativeHoursWorksheetPreview', () => {
     render(<PayRunHoursWorksheet {...props} />);
     expect(screen.queryByLabelText('Native hours preview')).toBeNull();
     expect(nativeHoursPreviewApi.getPreview).not.toHaveBeenCalled();
+  });
+});
+
+// p1.08 B5 (memo 4.3): the Separate / Combined paid-meal view is labels only,
+// starts at the company's setting, and is never saved.
+describe('NativeHoursWorksheetPreview paid meal view', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  async function renderExpanded(response: NativeHoursWorksheetPreviewResponse) {
+    vi.mocked(nativeHoursPreviewApi.getPreview).mockResolvedValueOnce(response);
+    render(<NativeHoursWorksheetPreview payPeriodId={42} />);
+    await waitFor(() => expect(screen.getByText('Ana Cruz')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Trace 2 days & revisions/i }));
+  }
+
+  function viewButton(name: 'Separate' | 'Combined') {
+    return screen.getByRole('button', { name });
+  }
+
+  it('shows planned on-duty and paid meals separately by default', async () => {
+    await renderExpanded(samplePreviewResponse);
+
+    expect(viewButton('Separate').getAttribute('aria-pressed')).toBe('true');
+    expect(viewButton('Combined').getAttribute('aria-pressed')).toBe('false');
+    expect(viewButton('Separate').getAttribute('type')).toBe('button');
+    expect(screen.getByText('On-duty meal (planned): 30m')).toBeTruthy();
+    expect(screen.getByText('Paid meal (short or worked through): 20m')).toBeTruthy();
+    expect(screen.queryByText(/^Paid meals:/)).toBeNull();
+    expect(screen.getByText('Labels only. Pay totals are the same in either view.')).toBeTruthy();
+  });
+
+  it('starts combined when the company chose combined', async () => {
+    await renderExpanded({ ...samplePreviewResponse, meal_pay_reporting_mode: 'combined' });
+
+    expect(viewButton('Combined').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('Paid meals: 50m')).toBeTruthy();
+    expect(screen.queryByText(/On-duty meal \(planned\)/)).toBeNull();
+    expect(screen.queryByText(/Paid meal \(short or worked through\)/)).toBeNull();
+  });
+
+  it('toggles views without changing totals, refetching, or reshaping the toggle', async () => {
+    await renderExpanded(samplePreviewResponse);
+    const totalsBefore = screen.getByText('$890.00').textContent;
+    const separateClasses = viewButton('Separate').className.replace(/bg-indigo-700 text-white|text-indigo-800 hover:bg-indigo-50/g, '');
+    const toggleGroup = viewButton('Separate').parentElement;
+
+    fireEvent.click(viewButton('Combined'));
+
+    expect(screen.getByText('Paid meals: 50m')).toBeTruthy();
+    expect(screen.queryByText('On-duty meal (planned): 30m')).toBeNull();
+    expect(screen.getByText('Paid rest: 10m')).toBeTruthy();
+    expect(screen.getByText('$890.00').textContent).toBe(totalsBefore);
+    // Same group, same size classes: only the pressed colors swap.
+    expect(viewButton('Separate').parentElement).toBe(toggleGroup);
+    expect(viewButton('Separate').className.replace(/bg-indigo-700 text-white|text-indigo-800 hover:bg-indigo-50/g, ''))
+      .toBe(separateClasses);
+    expect(viewButton('Combined').className).toContain('min-w-[5.5rem]');
+
+    fireEvent.click(viewButton('Separate'));
+    expect(screen.getByText('On-duty meal (planned): 30m')).toBeTruthy();
+    expect(screen.getByText('Paid meal (short or worked through): 20m')).toBeTruthy();
+    expect(nativeHoursPreviewApi.getPreview).toHaveBeenCalledTimes(1);
+    expect(nativeHoursPreviewApi.generatePreview).not.toHaveBeenCalled();
+  });
+
+  it('starts again from the company setting when the pay period changes', async () => {
+    vi.mocked(nativeHoursPreviewApi.getPreview)
+      .mockResolvedValueOnce(samplePreviewResponse)
+      .mockResolvedValueOnce({ ...samplePreviewResponse, pay_period_id: 43 });
+    const { rerender } = render(<NativeHoursWorksheetPreview payPeriodId={42} />);
+    await waitFor(() => expect(screen.getByText('Ana Cruz')).toBeTruthy());
+    fireEvent.click(viewButton('Combined'));
+    expect(viewButton('Combined').getAttribute('aria-pressed')).toBe('true');
+
+    rerender(<NativeHoursWorksheetPreview payPeriodId={43} />);
+    await waitFor(() => expect(nativeHoursPreviewApi.getPreview).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByText('Ana Cruz')).toBeTruthy());
+
+    expect(viewButton('Separate').getAttribute('aria-pressed')).toBe('true');
+    expect(viewButton('Combined').getAttribute('aria-pressed')).toBe('false');
   });
 });

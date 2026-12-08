@@ -5,24 +5,19 @@ import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { Sidebar } from './Sidebar';
 import { CommandPalette } from './CommandPalette';
+import { resolveNavigationScope } from './navigation';
 import { FinanceWriteNotice } from '@/components/finance/FinanceWriteNotice';
+import { MajorReleaseBanner } from '@/components/release-notes/MajorReleaseBanner';
 import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
 import { useActivityHeartbeat } from '@/hooks/useActivityHeartbeat';
+import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import { ReleaseNotesUnreadProvider } from '@/contexts/ReleaseNotesUnreadContext';
 
 import { supportToken } from '@/support/grant';
-
-const ORGANIZATION_WIDE_PATHS = [
-  '/app/notifications',
-  '/settings/activity',
-  '/settings/clients',
-  '/settings/organizations',
-  '/settings/tax-config',
-  '/settings/users',
-];
 
 const SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed';
 
@@ -35,8 +30,12 @@ function isEditableShortcutTarget(target: EventTarget | null) {
 export function Layout() {
   useActivityHeartbeat();
   const { activeCompany, activeCompanyId, activeOrganizationName, activeOrganizationId } = useCompany();
-  const { user, isAdmin, isClientViewer } = useAuth();
+  const { user, isAdmin, isClientViewer, hasCapability } = useAuth();
   const isClient = user?.role === 'client';
+  const w2cCorrectionsAvailable = useW2cCorrectionsAvailability(
+    activeCompanyId,
+    !isClient && hasCapability('payroll_operations'),
+  );
   const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
   const clientLogoFailed = Boolean(clientLogoUrl) && failedLogoUrl === clientLogoUrl;
@@ -44,9 +43,8 @@ export function Layout() {
   const clientBrandName = activeCompany?.brand_display_name || activeCompany?.name || 'Cornerstone Payroll';
   const location = useLocation();
   const financePage = location.pathname.startsWith('/tools/finance') || location.pathname.startsWith('/tools/invoices') || location.pathname.startsWith('/tools/expenses');
-  const pathname = location.pathname.replace(/\/$/, '').toLowerCase();
-  const organizationWide = ORGANIZATION_WIDE_PATHS.includes(pathname) ||
-    (pathname === '/settings/audit-logs' && isAdmin && !Number(new URLSearchParams(location.search).get('company_id')));
+  const routeScope = resolveNavigationScope(location.pathname, location.search, { isAdmin });
+  const showClientHeader = routeScope !== null ? routeScope === 'client' : !financePage;
   const practicePortal = activeCompany?.practice_portal === true;
   const readOnlyWorkspace = !practicePortal && !canWriteCompany(activeCompany);
   const outlet = useOutlet();
@@ -161,6 +159,7 @@ export function Layout() {
   }, [activeCompanyId]);
 
   return (
+    <ReleaseNotesUnreadProvider>
     <div
       data-testid="app-shell"
       className={`flex bg-transparent text-neutral-950 ${supportToken ? 'flex-1 lg:min-h-0' : 'app-shell-viewport'}`}
@@ -171,6 +170,7 @@ export function Layout() {
         collapsed={collapsed}
         onToggleCollapse={toggleCollapse}
         onOpenCommandPalette={(): void => openCommandPalette('all')}
+        w2cCorrectionsAvailable={w2cCorrectionsAvailable}
       />
 
       <div className="relative flex min-w-0 flex-1 flex-col overflow-x-clip lg:overflow-hidden">
@@ -202,16 +202,22 @@ export function Layout() {
                   ? clientBrandName
                   : (isClient ? 'Cornerstone Payroll · Client Portal' : 'Cornerstone Payroll')}
               </p>
-              {!organizationWide && <div className="flex items-center justify-center gap-1.5">
-                <p className="truncate text-xs font-medium text-primary-700">
-                  {financePage
-                    ? activeOrganizationName || 'Finance workspace'
-                    : showClientBrand
+              {financePage ? (
+                <div className="flex items-center justify-center gap-1.5">
+                  <p className="truncate text-xs font-medium text-primary-700">
+                    {activeOrganizationName || 'Finance workspace'}
+                  </p>
+                </div>
+              ) : showClientHeader && (
+                <div className="flex items-center justify-center gap-1.5">
+                  <p className="truncate text-xs font-medium text-primary-700">
+                    {showClientBrand
                       ? 'Client portal'
                       : activeCompany?.name || 'Payroll workspace'}
-                </p>
-                {!financePage && activeCompany?.demo && <DemoBadge />}
-              </div>}
+                  </p>
+                  {activeCompany?.demo && <DemoBadge />}
+                </div>
+              )}
             </div>
           </div>
           <div className="h-11 w-11" />
@@ -244,6 +250,7 @@ export function Layout() {
               <ViewOnlyNotice className="mx-auto max-w-screen-2xl" message="Your access is view-only. Ask a company manager or Cornerstone for changes." />
             </div>
           )}
+          <MajorReleaseBanner />
           <div
             className={`min-h-full transition-opacity duration-200 ease-out ${
               isSwitchingCompany ? 'opacity-55' : 'opacity-100'
@@ -278,6 +285,7 @@ export function Layout() {
         onOpenChange={setCommandPaletteOpen}
         mode={commandPaletteMode}
         onModeChange={setCommandPaletteMode}
+        w2cCorrectionsAvailable={w2cCorrectionsAvailable}
       />
 
       <Dialog open={mobileNavOpen} onOpenChange={setMobileNavOpen} placement="left" onAfterClose={() => {
@@ -286,7 +294,12 @@ export function Layout() {
         if (mode) openCommandPalette(mode);
       }}>
         <DialogContent variant="drawer" aria-label="Navigation">
-          <Sidebar className="w-full" onNavigate={() => setMobileNavOpen(false)} onOpenCommandPalette={() => openCommandPalette('all')} />
+          <Sidebar
+            className="w-full"
+            onNavigate={() => setMobileNavOpen(false)}
+            onOpenCommandPalette={() => openCommandPalette('all')}
+            w2cCorrectionsAvailable={w2cCorrectionsAvailable}
+          />
           <button type="button" className="absolute right-3 top-3 z-40 inline-flex h-11 w-11 items-center justify-center rounded-full border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-100"
             onClick={() => setMobileNavOpen(false)} aria-label="Close navigation">
             <X className="h-4 w-4" />
@@ -294,5 +307,6 @@ export function Layout() {
         </DialogContent>
       </Dialog>
     </div>
+    </ReleaseNotesUnreadProvider>
   );
 }

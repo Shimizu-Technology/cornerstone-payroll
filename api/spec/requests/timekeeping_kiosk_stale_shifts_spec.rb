@@ -327,6 +327,55 @@ RSpec.describe "Kiosk stale shifts", type: :request do
     end
   end
 
+  # p1.08 B5: the 14, 3 and 12 hours are the company's policy, and each
+  # review keeps the threshold that fired plus the three settings.
+  describe "the company's stale-shift thresholds" do
+    def set_policy!(**attributes)
+      in_company { TimekeepingPolicySetting.create!(company: company, **attributes) }
+    end
+
+    it "records the default thresholds on a review" do
+      clock_in_at("2026-12-07 22:58")
+      clock_out_at("2026-12-08 10:58")
+      expect(stale_reviews.sole.metadata).to include("threshold_seconds" => 12 * 3600, "stale_shift_hours" => 14,
+        "stale_shift_post_schedule_hours" => 3, "unscheduled_long_shift_hours" => 12)
+    end
+
+    it "asks after 13 hours open and records that threshold on an unanswered clock-out" do
+      set_policy!(stale_shift_hours: 13)
+      clock_in_at("2026-12-07 06:00")
+      expect(open_check_at("2026-12-07 18:59")).to eq("state" => "ok")
+      expect(open_check_at("2026-12-07 19:00")).to include("state" => "stale", "reason" => "elapsed")
+      expect(clock_out_at("2026-12-07 19:00")).to have_http_status(:ok), response.body
+      expect(stale_reviews.sole.metadata).to include("check_reason" => "elapsed", "worker_answer" => "none",
+        "threshold_seconds" => 13 * 3600, "stale_shift_hours" => 13)
+    end
+
+    it "asks 1 hour past the scheduled end with a 1-hour grace" do
+      set_policy!(stale_shift_post_schedule_hours: 1)
+      assign!(schedule: schedule!("Days", 6 * 60, 14 * 60, workdays: [ 1, 2, 3, 4, 5 ]))
+      clock_in_at("2026-12-07 06:00")
+      expect(open_check_at("2026-12-07 14:59")).to eq("state" => "ok")
+      expect(open_check_at("2026-12-07 15:00")).to include("state" => "stale", "reason" => "schedule")
+      expect(clock_out_at("2026-12-07 15:00")).to have_http_status(:ok), response.body
+      expect(stale_reviews.sole.metadata).to include("check_reason" => "schedule", "threshold_seconds" => 3600,
+        "stale_shift_post_schedule_hours" => 1)
+    end
+
+    it "reviews an unscheduled 8-hour clock-out with the configured hours in the reason" do
+      set_policy!(unscheduled_long_shift_hours: 8)
+      clock_in_at("2026-12-07 06:00")
+      expect(clock_out_at("2026-12-07 13:59")).to have_http_status(:ok)
+      expect(stale_reviews).to be_empty
+      clock_in_at("2026-12-07 14:30")
+      expect(clock_out_at("2026-12-07 22:30")).to have_http_status(:ok), response.body
+      review = stale_reviews.sole
+      expect(review.metadata).to include("check_reason" => "long_unscheduled", "threshold_seconds" => 8 * 3600,
+        "unscheduled_long_shift_hours" => 8)
+      expect(review.reason).to include("open 8 hours or more with no matching schedule")
+    end
+  end
+
   describe "the 12-hour unscheduled review (spec 8.12)" do
     it "reviews a 12-hour clock-out with no schedule without asking" do
       clock_in_at("2026-12-07 22:58")

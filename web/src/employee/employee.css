@@ -10,6 +10,7 @@
 @import "../theme.css";
 @source "./";
 @source "../EmployeeApp.tsx";
+@source "../components/AppErrorFallback.tsx";
 @source "../components/account";
 
 /* As in index.css: a bare border uses the light line color, not the text color. */
