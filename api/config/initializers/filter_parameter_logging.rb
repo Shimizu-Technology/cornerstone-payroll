@@ -15,6 +15,8 @@
 # account numbers. Filter nested note params (dot-joined paths for parsed JSON
 # and form bodies, plus bracketed query-string keys) without hiding unrelated
 # `body` or `reason` keys on other endpoints.
+# Tax clients' spouse details, business names and refund bank numbers use
+# exact names too (#971).
 # Email recipients: `cc`, `bcc`, `recipients` and `reply_to` hold addresses
 # wherever they appear. A bare `to` or `from` is a date range on report and
 # list endpoints, so those are filtered only inside an email provider
@@ -83,6 +85,7 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   relationship emergency_contact emergency_contacts emergency_contact_name
   emergency_contact_phone emergency_contact_relationship
   routing_number account_number bank_account bank_name bank_address iban
+  bank_routing_number bank_account_number spouse_name spouse_dob dob business_name
   compliance
   correction_reason reason_summary reference_or_note proof_reference
   confirmation_number provider_label attestation_note void_reason
@@ -135,7 +138,7 @@ end
 ActiveSupport::ParameterFilter.prepend(SsnShapedParamFilter::NumberMask)
 
 SENSITIVE_NAME_PARENTS = %w[
-  user emergency_contact emergency_contacts help_contacts entries actor
+  user emergency_contact emergency_contacts help_contacts entries actor dependent dependents
 ].freeze
 
 SENSITIVE_RATE_PARENTS = %w[
@@ -280,3 +283,24 @@ class W2cForm8508WaiverLogPrivacy
 end
 
 Rails.application.config.middleware.insert_before Rails::Rack::Logger, W2cForm8508WaiverLogPrivacy
+
+# Tax Practice requests carry taxpayer details under ordinary keys (a client
+# search's `q`, CSV rows, notes), so every string parameter value on those
+# endpoints, body or query string, is masked in request logs (#971).
+class TaxPracticeLogPrivacy
+  PATH = %r{\A/api/v1/tax_practice/}
+  FILTERS = [ ->(_key, value) { value.replace("[FILTERED]") if value.is_a?(String) } ].freeze
+
+  def initialize(app)
+    @app = app
+  end
+
+  def call(env)
+    if PATH.match?(Rack::Utils.unescape_path(env["PATH_INFO"].to_s))
+      env["action_dispatch.parameter_filter"] = Array(env["action_dispatch.parameter_filter"]) + FILTERS
+    end
+    @app.call(env)
+  end
+end
+
+Rails.application.config.middleware.insert_before Rails::Rack::Logger, TaxPracticeLogPrivacy

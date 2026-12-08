@@ -202,9 +202,28 @@ RSpec.describe LoanSchedules::MonthPaydays do
       expect(result.detail[:duplicates].first).to include(period_end: "2026-11-15")
     end
 
-    it "asks on an off-grid run that partly overlaps a projected period" do
-      run!("2026-11-01", "2026-11-20", "2026-11-20")
-      expect(status_for(run!("2026-11-21", "2026-11-30", "2026-11-30"))).to eq("needs_review")
+    it "asks on an on-grid run when a recorded run partly overlaps a projected period" do
+      # Nov 1–10 overlaps the projected Nov 1–15 period without containing its
+      # end, so the Nov 16–30 run under test reaches the overlap check.
+      run!("2026-11-01", "2026-11-10", "2026-11-10")
+      result = described_class.calendar(run!("2026-11-16", "2026-11-30", "2026-11-30"))
+      expect(result).to have_attributes(status: "needs_review", reason: "off_schedule_overlap")
+      expect(result.detail).to include(period_end: "2026-11-15")
+    end
+
+    it "blocks an off-grid duplicate with duplicate_period before asking about the grid" do
+      first = run!("2026-11-01", "2026-11-20", "2026-11-20")
+      run!("2026-11-01", "2026-11-20", "2026-11-21")
+      result = described_class.calendar(first)
+      expect(result).to have_attributes(status: "duplicate_period", reason: "duplicate_period")
+      expect(result.detail[:duplicates].first).to include(period_end: "2026-11-20")
+      # Every run in the month is blocked, as for on-grid duplicates.
+      expect(status_for(run!("2026-11-21", "2026-11-30", "2026-11-30"))).to eq("duplicate_period")
+    end
+
+    it "asks about an off-grid run with no duplicate" do
+      expect(described_class.calendar(run!("2026-11-01", "2026-11-20", "2026-11-20")))
+        .to have_attributes(status: "needs_review", reason: "run_off_schedule")
     end
 
     it "lets a non-voided correction run stand in for its voided source, but never a voided correction run" do

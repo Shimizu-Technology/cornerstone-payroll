@@ -64,6 +64,9 @@ class StaffRolePolicy
     manage_organization_modules: %w[super_admin org_admin],
     # Organization-level Tax staff shared login feature gate (#866).
     manage_tax_staff_shared_login: %w[super_admin org_admin],
+    # Create, invite, update or revoke a Tax staff access grant (#970). Never
+    # a plain Payroll admin; callers also require a fresh second factor.
+    manage_tax_staff_access: %w[super_admin org_admin],
     # Author, edit, publish, and unpublish organization "What's new" release notes.
     manage_release_notes: %w[super_admin org_admin],
     # Approve client-facing "What's new" release notes before they can be published.
@@ -107,6 +110,7 @@ class StaffRolePolicy
     manage_employee_app_switch: "Only organization admins can change the employee app switch",
     manage_organization_modules: "Only organization admins can manage organization module switches",
     manage_tax_staff_shared_login: "Only organization admins can change Tax staff shared login settings",
+    manage_tax_staff_access: "Only organization admins can manage Tax staff access",
     manage_release_notes: "Only organization or platform admins can manage release notes",
     approve_release_notes: "Only super admins can approve client-facing release notes",
     manage_platform: "Super admin access required"
@@ -130,6 +134,7 @@ class StaffRolePolicy
     "api/v1/admin/organizations" => :manage_platform,
     "api/v1/admin/organizations/entitlements" => :manage_organization,
     "api/v1/admin/organizations/module_switches" => :manage_organization_modules,
+    "api/v1/admin/organizations/compliance_clearances" => :manage_platform,
     "api/v1/admin/organizations/config_defaults" => :manage_organization_modules,
     "api/v1/admin/companies/entitlements" => :manage_client_administration,
     "api/v1/admin/organizations/checklist_defaults" => :manage_organization_modules,
@@ -466,6 +471,10 @@ class StaffRolePolicy
     "api/v1/admin/employee_contact_hygiene#unmark_placeholder_email" => :manage_organization,
     "api/v1/admin/client_operating_profiles#activate_lifecycle_mode" => :manage_organization,
     "api/v1/admin/tax_staff_access_grants#update_settings" => :manage_organization_modules,
+    "api/v1/admin/tax_staff_access_grants#create" => :manage_tax_staff_access,
+    "api/v1/admin/tax_staff_access_grants#invite" => :manage_tax_staff_access,
+    "api/v1/admin/tax_staff_access_grants#update" => :manage_tax_staff_access,
+    "api/v1/admin/tax_staff_access_grants#revoke" => :manage_tax_staff_access,
     "api/v1/admin/organizations/entitlements#update" => :manage_platform,
     "api/v1/admin/companies/entitlements#update" => :manage_platform,
     "api/v1/admin/activity#deploy_readiness" => :view_deploy_readiness,

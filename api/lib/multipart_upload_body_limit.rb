@@ -35,6 +35,7 @@ class MultipartUploadBodyLimit
     %r{\A/admin/invoice_billing_profiles/[^/]+/(?:logo|sample_pdf)\z} => -> { InvoiceLogoStorageService::MAX_BYTES },
     %r{\A/admin/invoices/import\z} => -> { InvoiceArtifactStorageService::MAX_FILE_SIZE },
     %r{\A/admin/expenses/[^/]+/upload_artifact\z} => -> { ExpenseArtifactStorageService::MAX_FILE_SIZE },
+    %r{\A/tax_practice/returns/[^/]+/documents\z} => -> { TaxReturnDocument::MAX_BYTES },
     %r{\A/admin/invoice_chat_sessions/[^/]+/message\z} => -> { Api::V1::Admin::InvoiceChatSessionsController::MAX_ATTACHMENTS * InvoiceAiAttachmentContentService::MAX_ATTACHMENT_BYTES }
   }.freeze
 

@@ -243,6 +243,45 @@ RSpec.describe "Scheduled loan pay stubs and check stubs" do
     expect(check_pdf).to include("$60.00 short, carries")
     expect(check_pdf).to include("final payment")
   end
+  # A contractor check prints its withheld deductions (#1136); a scheduled
+  # loan's note goes under its row once, and a skipped loan's note once below.
+  it "prints each loan note once on a contractor check stub, with no repeated deduction rows" do
+    contractor = create(:employee, :contractor, company: company, first_name: "Reed", last_name: "Sample")
+    contractor_item = create(:payroll_item, company: company, employee: contractor, pay_period: period,
+      employment_type: "contractor", gross_pay: 2400, net_pay: 2250, total_deductions: 150,
+      withholding_tax: 0, social_security_tax: 0, medicare_tax: 0,
+      payment_delivery_method: "paper_check", check_number: "1002")
+    truck_type = DeductionType.create!(company: company, name: "Truck loan", category: "post_tax", sub_category: "loan", active: true)
+    truck_loan = scheduled_loan!(contractor, actor: actor, name: "Truck loan", deduction_type: truck_type, payment_amount: 100)
+    contractor_item.payroll_item_deductions.create!(deduction_type: truck_type, employee_loan: truck_loan, category: "post_tax",
+      label: "Truck loan", amount: 150)
+    gear_loan = scheduled_loan!(contractor, actor: actor, name: "Gear loan", payment_amount: 50)
+    frozen_schedule_line!(item: contractor_item, loan: truck_loan, activation: activation,
+      scheduled_amount: 100, carried_in: 50, target: 150, taken: 150,
+      carried_from: [ { "pay_date" => "2026-11-25", "amount" => "50.00" } ])
+    frozen_schedule_line!(item: contractor_item, loan: gear_loan, activation: activation,
+      scheduled_amount: 50, carried_in: 0, target: 50, taken: 0)
+
+    generator = CheckGenerator.new(PayrollItem.find(contractor_item.id), company: company)
+    payload = generator.render_input_payload
+    expect(payload.fetch("tax_rows")).to eq([])
+    rows = payload.fetch("deduction_rows")
+    expect(rows[0..2]).to eq([
+      [ "Truck loan", "150.00", "150.00" ],
+      [ "  incl. $50.00 carried", "", "" ],
+      [ "  Gear loan: not taken, carries", "", "" ]
+    ])
+    expect(rows.last.map { |cell| cell.fetch(:content) }).to eq([ "TOTAL", "150.00", "150.00" ])
+    expect(rows.size).to eq(4)
+
+    # Each stub prints the loan row and its note once.
+    text = pdf_text(generator.generate)
+    stubs = text.scan("Truck loan").size
+    expect(stubs).to be >= 1
+    expect(text.scan("incl. $50.00 carried").size).to eq(stubs)
+    expect(text.scan("Gear loan: not taken, carries").size).to eq(stubs)
+  end
+
   describe "a worksheet amount on a loan linked to a differently named payroll field" do
     def advance_setup!(schedule:)
       ensure_verified_test_tax_years(2026)

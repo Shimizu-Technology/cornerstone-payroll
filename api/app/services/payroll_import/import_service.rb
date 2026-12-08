@@ -224,6 +224,15 @@ module PayrollImport
       LoanSchedules.release_frozen_lines!(pay_period, reason: "A payroll import was applied after approval.")
     end
 
+    # Only for an employee with a scheduled loan, or one that had a schedule
+    # (a loan moved back to every payday after preview), so every-payday
+    # imports keep today's behavior (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8).
+    def scheduled_loan_change_since_review(employee, row)
+      return unless employee.employee_loans.any? { |loan| LoanSchedules.applies?(loan) || loan.schedule_entries.exists? }
+
+      LoanReconciliation.change_since_review(employee: employee, pay_period: pay_period, row: row)
+    end
+
     def apply_employment!(payroll_item, employee)
       payroll_item.employment_type = employee.payroll_compensation_on(pay_period.end_date).employment_type
       payroll_item.payment_delivery_method ||= employee.payment_delivery_method.presence || "paper_check"
@@ -373,6 +382,12 @@ module PayrollImport
                 results[:skipped] << { employee_id: employee.id, name: employee.full_name, code: "kept_saved_hours",
                   reason: HoursSources::Write::KEPT_SAVED_HOURS }
                 next false
+              end
+              # A scheduled loan's target moves with carries, waivers and other
+              # runs, so the reviewed workbook match is reconciled again under
+              # these locks before the paycheck is rebuilt.
+              if (loan_change = scheduled_loan_change_since_review(employee, row))
+                raise ArgumentError, "#{loan_change} Preview the import again before applying."
               end
               # Inside this row's savepoint, so a failing row rolls back its own
               # release. A direct #apply! with row errors still invalidates the

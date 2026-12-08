@@ -6,6 +6,12 @@ GRANT USAGE ON SCHEMA public TO payroll_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO payroll_app;
 -- audit_logs is append-only for the runtime role (WISP addendum G-8).
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_logs FROM payroll_app;
+-- tax_audit_logs is read-only for the runtime role; tax_audit_log_append is its only writer (#969).
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.tax_audit_logs FROM payroll_app;
+-- tax_return_workflow_events is append-only for the runtime role: SELECT and INSERT only (#972).
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.tax_return_workflow_events FROM payroll_app;
+-- tax_return_consents are revoked, never deleted; payroll_app holds no DELETE (#974).
+REVOKE DELETE ON TABLE public.tax_return_consents FROM payroll_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO payroll_app;
 -- The only cross-company read the runtime role gets: a decision, never rows.
 GRANT EXECUTE ON FUNCTION payroll_employee_login_link_decision(bigint, bigint, bigint[]) TO payroll_app;
@@ -14,6 +20,22 @@ GRANT EXECUTE ON FUNCTION payroll_demo_email_approved(bigint, text) TO payroll_a
 -- Narrowly scoped organization-transfer rehome (atomically moves companies.organization_id,
 -- rehomes only organization_id on that company's audit_logs, and appends audit_logs#rehomed).
 GRANT EXECUTE ON FUNCTION rehome_company_audit_logs(bigint, bigint, bigint) TO payroll_app;
+-- Tax Practice and Website organization scopes read an organization's open switches,
+-- entitlements and custom domain limit only through this resolver (#968). The
+-- app_try_* policy helpers keep PostgreSQL's default PUBLIC EXECUTE.
+GRANT EXECUTE ON FUNCTION organization_module_runtime_state(bigint) TO payroll_app;
+-- Append-only Tax audit writer; it refuses another scope's organization and
+-- runtime-supplied timestamps or legacy ids outside the Tax system scope (#969).
+GRANT EXECUTE ON FUNCTION tax_audit_log_append(bigint, text, text, text, text, bigint, text, integer, text, text, bigint, text, text, text, text, jsonb, timestamptz, text, text, text) TO payroll_app;
+-- Tax Practice requests read one active Tax staff grant through this lookup, uncached,
+-- before entering the Tax staff scope (#970).
+GRANT EXECUTE ON FUNCTION tax_staff_grant_lookup(bigint, bigint) TO payroll_app;
+-- Public intake matches a submission to an existing tax client by email, receiving
+-- only the client id (#971).
+GRANT EXECUTE ON FUNCTION tax_intake_match_email_digest(bigint, text) TO payroll_app;
+-- OrganizationCompanyTransfer asks only whether a company has tax client or Website
+-- links, never which (#971).
+GRANT EXECUTE ON FUNCTION company_has_tax_or_website_links(bigint) TO payroll_app;
 -- companies_organization_move_guard refuses payroll_app's direct companies.organization_id
 -- changes, so this function is its only way to move a company (#950). No DELETE either, so a
 -- company can't be deleted and re-inserted under another organization; no runtime path deletes one.

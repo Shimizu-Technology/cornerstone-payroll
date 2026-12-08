@@ -16,9 +16,26 @@ require "pdf/reader"
 # The extended scenario (PR 2) covers the calculator through
 # PayrollItem#calculate!, an off-cycle run with a worksheet amount, a
 # correction run's copied inputs, the three payroll-import loan checks and
-# manual payments, recorded on main with main's schema:
+# manual payments. It was recorded on main at 96bbd6412, with main's app code
+# and schema; main's copy of this spec has no extended example, so recording
+# installs this file on the baseline first:
 #
-#   LOAN_SCHEDULES_GOLDEN_RECORD=1 bundle exec rspec spec/services/loan_schedules/switch_off_golden_spec.rb -e extended
+#   1. Check out the baseline in its own worktree, for example
+#      `git worktree add ../golden-baseline 96bbd6412` (or a later main
+#      commit, when output changed on purpose there).
+#   2. Copy only this spec file from the PR branch into that checkout:
+#      `git -C ../golden-baseline checkout <pr-branch> -- api/spec/services/loan_schedules/switch_off_golden_spec.rb`.
+#      Leave the baseline's app code, db/schema.rb, migrations and
+#      spec/support as they are. The switch-on examples skip while
+#      recording, so the baseline needs no switch.
+#   3. In ../golden-baseline/api, load the baseline schema into a scratch
+#      test database of its own and run:
+#
+#        LOAN_SCHEDULES_GOLDEN_RECORD=1 bundle exec rspec spec/services/loan_schedules/switch_off_golden_spec.rb -e extended
+#
+#   4. Copy spec/fixtures/loan_schedules/switch_off_extended_golden.json back
+#      to the PR branch and run this spec there without the variable: both
+#      extended examples must pass. Never record on the PR branch itself.
 RSpec.describe "Loan schedules switch-off golden output" do
   include ActiveSupport::Testing::TimeHelpers
 

@@ -62,6 +62,18 @@ module LoanSchedules
       def calendar(pay_period)
         new(pay_period).call
       end
+
+      # The runs the calendar counts for periods ending in range (§4.2 step
+      # 3): every eligible regular run, duplicates included, and each
+      # correction run whose chain root is an eligible regular run.
+      def recorded_runs(company_id, range)
+        base = PayPeriod.where(company_id: company_id, end_date: range, parallel_run: false, test_workspace_role: nil)
+          .where.not(status: "retired_history")
+        regular = base.where(cycle: "regular", run_purpose: "regular", correction_status: nil)
+        stand_in_ids = CorrectionChain.roots(company_id).select { |_id, root| stand_in_root?(root) }.keys
+        stand_ins = base.where(correction_status: "correction", id: stand_in_ids)
+        regular.or(stand_ins).order(:id).to_a
+      end
     end
 
     def initialize(pay_period)
@@ -93,16 +105,19 @@ module LoanSchedules
 
     def evaluate(schedule, rows, grid)
       own = rows.find { |row| row[:pay_period_id] == @run.id }
-      return review("run_off_schedule", schedule: schedule, rows: rows) unless own && on_grid?(own, grid, schedule)
+      return review("run_off_schedule", schedule: schedule, rows: rows) unless own
 
       relevant = rows.reject { |row| row.equal?(own) }.select { |row| row[:candidates].any? { |date| in_month?(date) } }
 
+      # Duplicates first: duplicate_period has no override, so an off-grid
+      # duplicate must not reach the run_off_schedule question (§4.2 step 3).
       duplicates = duplicate_rows(rows, own, relevant)
       if duplicates.any?
         return Result.new(status: "duplicate_period", month: @month, company_pay_schedule_id: schedule.id,
           rows: display_rows(own, relevant), reason: "duplicate_period",
           detail: { duplicates: duplicates })
       end
+      return review("run_off_schedule", schedule: schedule, rows: rows) unless on_grid?(own, grid, schedule)
 
       overlapped = partially_overlapped(relevant, schedule)
       if overlapped
@@ -234,13 +249,7 @@ module LoanSchedules
     # run whose chain root is an eligible regular run (§4.2 step 3).
     def recorded_runs
       @recorded_runs ||= begin
-        range = Date.new(@month.year - 2, 11, 1)..Date.new(@month.year + 1, 12, 31)
-        base = PayPeriod.where(company_id: @run.company_id, end_date: range, parallel_run: false, test_workspace_role: nil)
-          .where.not(status: "retired_history")
-        regular = base.where(cycle: "regular", run_purpose: "regular", correction_status: nil)
-        stand_in_ids = CorrectionChain.roots(@run.company_id).select { |_id, root| self.class.stand_in_root?(root) }.keys
-        stand_ins = base.where(correction_status: "correction", id: stand_in_ids)
-        runs = regular.or(stand_ins).order(:id).to_a
+        runs = self.class.recorded_runs(@run.company_id, Date.new(@month.year - 2, 11, 1)..Date.new(@month.year + 1, 12, 31))
         runs << @run unless runs.any? { |run| run.id == @run.id }
         runs.map { |run| run.id == @run.id ? @run : run }
       end

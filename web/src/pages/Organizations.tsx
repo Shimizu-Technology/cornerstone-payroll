@@ -1,7 +1,12 @@
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { invitationNotSent, invitationOutcomeMessage } from '@/lib/invitationOutcome';
 import { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, Building2, Check, Mail, MailX, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, UserCheck, UserX, X } from 'lucide-react';
+import { Link } from 'react-router';
+import { AlertCircle, Building2, Check, Landmark, Mail, MailX, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, UserCheck, UserX, X } from 'lucide-react';
+import { DemoBadge } from '@/components/ui/demo-badge';
+import { readStepUpResponse, stepUpThrownMessage } from '@/components/tax-setup/stepUp';
+import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
+import { taxSetupPath } from '@/lib/tax-practice';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -16,8 +21,10 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { ApiError, organizationsApi, usersApi, type OrganizationAdminSummary, type OrganizationCompanyTransferPreview, type OrganizationSummary } from '@/services/api';
+import { ApiError, organizationsApi, usersApi, type OrganizationAdminSummary, type OrganizationCompanyTransferPreview, type OrganizationCreatePayload, type OrganizationCreateResponse, type OrganizationSummary } from '@/services/api';
 import type { PaginationMeta } from '@/types';
+
+const TAX_SETUP_LINK_CLASS = 'inline-flex min-h-11 items-center justify-center whitespace-nowrap rounded-full border border-neutral-300 bg-white/80 px-3.5 text-xs font-semibold text-neutral-700 hover:border-primary-300 hover:bg-primary-50/60 hover:text-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-9';
 
 export function Organizations() {
   const [organizations, setOrganizations] = useState<OrganizationSummary[]>([]);
@@ -42,6 +49,10 @@ export function Organizations() {
   const [newUnlimitedClients, setNewUnlimitedClients] = useState(false);
   const [newAdminName, setNewAdminName] = useState('');
   const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [newDemo, setNewDemo] = useState(false);
+  const createWithStepUp = useOptionalStepUpRequest(useCallback(
+    (token: string, payload: OrganizationCreatePayload) => organizationsApi.createWithToken(token, payload), []),
+  { notifyMfaRequired: false });
   const [newError, setNewError, newErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [isTransferring, setIsTransferring] = useState(false);
   const [transferCompanyId, setTransferCompanyId] = useState('');
@@ -107,6 +118,7 @@ export function Organizations() {
     setNewUnlimitedClients(false);
     setNewAdminName('');
     setNewAdminEmail('');
+    setNewDemo(false);
     setNewError(null);
   };
 
@@ -127,7 +139,7 @@ export function Organizations() {
     setIsSavingNew(true);
     setNewError(null);
     try {
-      const response = await organizationsApi.create({
+      const payload: OrganizationCreatePayload = {
         name: newName.trim(),
         slug: newSlug.trim() || undefined,
         client_limit: newUnlimitedClients ? null : parseClientLimit(newClientLimit),
@@ -137,14 +149,27 @@ export function Organizations() {
           email: newAdminEmail.trim(),
           name: newAdminName.trim() || undefined,
         } : undefined,
-      });
+      };
+      let response: OrganizationCreateResponse;
+      if (newDemo) {
+        // A demo organization needs a fresh sign-in check (#970).
+        const result = await readStepUpResponse<OrganizationCreateResponse>(
+          await createWithStepUp({ ...payload, demo: true }), 'Failed to create organization');
+        if (!result.ok) {
+          setNewError(result.failure.message);
+          return;
+        }
+        response = result.body;
+      } else {
+        response = await organizationsApi.create(payload);
+      }
 
       showSuccess(`Organization created. ${invitationOutcomeMessage(response)}`.trim(), invitationNotSent(response) ? 'warning' : 'success');
       resetNewForm();
       setPage(1);
       await fetchOrganizations(1);
     } catch (err) {
-      setNewError(err instanceof ApiError ? err.message : 'Failed to create organization');
+      setNewError(newDemo ? stepUpThrownMessage(err, 'Failed to create organization') : err instanceof ApiError ? err.message : 'Failed to create organization');
     } finally {
       setIsSavingNew(false);
     }
@@ -477,6 +502,23 @@ export function Organizations() {
               <Input placeholder="First admin name (optional)" value={newAdminName} onChange={(event) => setNewAdminName(event.target.value)} disabled={!newAdminEmail.trim()} />
               <p className="text-xs leading-5 text-neutral-600">A first admin is optional. The platform owner can manage invoices for this organization by selecting its primary company, then opening Invoice Center.</p>
             </div>
+            <label className="mt-4 flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border border-neutral-200 p-3 text-sm text-neutral-800">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-5 w-5 shrink-0 rounded border-neutral-300 text-primary-600 focus:ring-primary-500"
+                checked={newDemo}
+                onChange={(event) => setNewDemo(event.target.checked)}
+              />
+              <span>
+                <span className="font-semibold">Demo organization</span>
+                <span className="mt-0.5 block text-xs leading-5 text-neutral-600">For practice and training with made-up people. Tax Practice can be tried here without counsel clearance, and real client records can’t be moved in.</span>
+              </span>
+            </label>
+            {newDemo && (
+              <p role="note" className="mt-2 rounded-xl border border-warning-200 bg-warning-50 p-3 text-xs leading-5 text-warning-950">
+                This can’t be changed later: a demo organization stays a demo, and a live organization can never become one. You’ll be asked to confirm it’s you.
+              </p>
+            )}
             <div className="mt-4 flex gap-2">
               <Button onClick={handleCreateOrganization} disabled={isSavingNew}>
                 {isSavingNew ? 'Creating...' : 'Create Organization'}
@@ -528,7 +570,7 @@ export function Organizations() {
                         <div className="min-w-0 flex-1">
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0">
-                              <p className="break-words font-semibold text-neutral-950">{organization.name}</p>
+                              <p className="flex flex-wrap items-center gap-2 break-words font-semibold text-neutral-950">{organization.name}{organization.demo && <DemoBadge />}</p>
                               <p className="break-all text-sm text-neutral-500">{organization.slug}</p>
                             </div>
                             <span className={organization.status === 'active' ? 'text-sm font-medium text-green-700' : 'text-sm text-neutral-500'}>
@@ -561,6 +603,7 @@ export function Organizations() {
                           <MobileCardActions>
                             <Button size="sm" variant="outline" onClick={() => handleStartEdit(organization)}>Edit</Button>
                             <Button size="sm" variant="outline" onClick={() => handleStartAdmin(organization)}>Add Admin</Button>
+                            <Link to={taxSetupPath(organization.id)} className={TAX_SETUP_LINK_CLASS}><Landmark aria-hidden="true" className="mr-1.5 h-4 w-4" />Tax setup</Link>
                           </MobileCardActions>
                         </div>
                       </div>
@@ -593,7 +636,7 @@ export function Organizations() {
                         </div>
                       ) : (
                         <div>
-                          <p className="font-medium text-neutral-900">{organization.name}</p>
+                          <p className="flex items-center gap-2 font-medium text-neutral-900">{organization.name}{organization.demo && <DemoBadge />}</p>
                           <p className="text-xs text-neutral-500">{organization.slug}</p>
                         </div>
                       )}
@@ -704,6 +747,7 @@ export function Organizations() {
                         <div className="flex justify-end gap-2">
                           <Button size="sm" variant="outline" onClick={() => handleStartEdit(organization)}>Edit</Button>
                           <Button size="sm" variant="outline" onClick={() => handleStartAdmin(organization)}>Add Admin</Button>
+                          <Link to={taxSetupPath(organization.id)} className={TAX_SETUP_LINK_CLASS}><Landmark aria-hidden="true" className="mr-1.5 h-4 w-4" />Tax setup</Link>
                         </div>
                       )}
                     </TableCell>

@@ -1,0 +1,76 @@
+# frozen_string_literal: true
+
+# A file in the private Tax Documents Vault (#973), on one Tax return and its
+# client. Staff uploads start hidden from the client (client_visible false)
+# and pending in quarantine; ScanTaxReturnDocumentJob moves a clean file into
+# the vault. Only a clean, undeleted file is ever downloadable, and a portal
+# session sees only the client's clean, client_visible, undeleted files (the
+# tax_portal_select policy enforces the same in SQL).
+#
+# Deleting tombstones the row (deleted_at) and removes its stored objects;
+# the row itself is never removed. TaxReturnDocumentGuards keeps scan state
+# and file identity out of every runtime caller's reach.
+class TaxReturnDocument < ApplicationRecord
+  include TaxPracticeRecord
+
+  MAX_MB = 50
+  MAX_BYTES = MAX_MB.megabytes
+  CATEGORIES = %w[w2 1099 id prior_return draft_return final_return tax_notice organizer supporting_statement other].freeze
+  SCAN_STATUSES = ClientDocument::SCAN_STATUSES
+  DOWNLOADABLE_STATUS = "clean"
+  UPLOAD_SOURCES = %w[staff portal public_intake legacy_import].freeze
+
+  belongs_to :tax_client
+  belongs_to :tax_return
+  belongs_to :uploaded_by, class_name: "User", optional: true
+  belongs_to :deleted_by, class_name: "User", optional: true
+
+  attr_readonly :tax_client_id, :tax_return_id, :checksum_sha256, :byte_size, :content_type, :filename, :upload_source
+
+  before_validation :normalize_fields
+
+  validates :category, inclusion: { in: CATEGORIES }
+  validates :scan_status, inclusion: { in: SCAN_STATUSES }
+  validates :upload_source, inclusion: { in: UPLOAD_SOURCES }
+  validates :filename, presence: true, length: { maximum: 255 }
+  validates :content_type, inclusion: { in: ClientDocumentFileValidator::TYPES.values.uniq }
+  validates :byte_size, numericality: { only_integer: true, in: 1..MAX_BYTES }
+  validates :checksum_sha256, format: { with: /\A[0-9a-f]{64}\z/ }
+  validates :description, length: { maximum: 500 }
+  validates :client_visible, inclusion: { in: [ true, false ] }
+  validate { parent_in_same_organization(:tax_return) }
+  validate { parent_in_same_organization(:tax_client) }
+  validate :client_matches_return
+
+  scope :live, -> { where(deleted_at: nil) }
+  scope :ordered, -> { order(:id) }
+  # What a portal session may see; the database policy adds the same rule.
+  scope :portal_visible, -> { live.where(client_visible: true, scan_status: DOWNLOADABLE_STATUS) }
+
+  def deleted?
+    deleted_at.present?
+  end
+
+  # Only a clean file that made it into the vault is ever served.
+  def downloadable?
+    !deleted? && scan_status == DOWNLOADABLE_STATUS && storage_key.present?
+  end
+
+  # Where a scanner reads the file: quarantine only.
+  def scan_storage_keys
+    [ quarantine_key ].compact
+  end
+
+  private
+
+  def normalize_fields
+    self.category = category.to_s.strip.downcase.presence || "other"
+    self.description = description.to_s.strip.presence
+  end
+
+  def client_matches_return
+    return if tax_return.nil? || tax_client_id.nil? || tax_return.tax_client_id == tax_client_id
+
+    errors.add(:tax_client, "must be the return's client")
+  end
+end

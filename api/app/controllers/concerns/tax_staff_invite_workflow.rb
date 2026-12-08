@@ -34,7 +34,7 @@ module TaxStaffInviteWorkflow
     normalized_metadata = metadata.respond_to?(:to_h) ? metadata.to_h : {}
     override_seat_limit = respond_to?(:seat_limit_override_requested?, true) && seat_limit_override_requested?
     override_reason = respond_to?(:seat_limit_override_reason, true) ? seat_limit_override_reason : nil
-    result = TaxStaffAccess::GrantService.new(actor: current_user).invite_tax_only!(
+    result = TaxStaffAccess::GrantService.new(actor: current_user, session_claims: @clerk_token_payload).invite_tax_only!(
       organization_id: organization_id,
       email: email,
       name: name,
@@ -58,5 +58,22 @@ module TaxStaffInviteWorkflow
   rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
     render_staff_seat_limit_reached(e)
     nil
+  end
+
+  # A grant service refusal. A missing fresh second factor gets Clerk's
+  # reverification 403 (always second_factor, whatever REQUIRE_MFA says), so
+  # the app prompts and retries; anything else its own status and code.
+  def render_tax_staff_grant_error(error)
+    unless error.is_a?(TaxStaffAccess::GrantService::StepUpRequired)
+      return render json: { error: error.message, code: error.code }, status: error.status
+    end
+
+    if impersonated_session?
+      render json: { error: "Exit Sign in as before managing Tax staff access.", code: "impersonated" }, status: :forbidden
+    elsif !MfaPolicy.second_factor_enrolled?(@clerk_token_payload)
+      render_enrollment_required(message: "Set up two-step sign-in on your own account before managing Tax staff access.")
+    else
+      render_reverification_required(level: "second_factor")
+    end
   end
 end

@@ -342,7 +342,8 @@ RSpec.describe "Scheduled loan review regressions" do
 
         expect(LoanSchedules::NextPayday.for(loan, after: nov15, calendars: calendars)).to eq(d("2026-12-31"))
         expect(LoanSchedules::NextPayday.for(loan, after: nov15, calendars: calendars)).to eq(d("2026-12-31"))
-        expect(PaydayRule).to have_received(:year_calendar).twice # 2026 and 2027, once each
+        # Built once across both calls; December answers, so 2027 is never needed.
+        expect(PaydayRule).to have_received(:year_calendar).once
         expect(LoanSchedules::NextPayday.for(loan.tap { |l| l.first_deduction_date = d("2026-01-01") }, after: nov15)).to eq(d("2026-11-30"))
       end
     end

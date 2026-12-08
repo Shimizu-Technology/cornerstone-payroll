@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "pdf/reader"
 
 RSpec.describe "Unified check printing workflow" do
   let(:company) { create(:company, check_stock_type: "first_hawaiian_4up") }
@@ -275,6 +276,47 @@ RSpec.describe "Unified check printing workflow" do
     expect(CheckPrintRun.where(pay_period: pay_period)).to be_empty
     expect(employee_check.reload.check_prepared_at).to be_nil
     expect(non_employee_check.reload.prepared_at).to be_nil
+  end
+
+  # A contractor check's package prints what was withheld: the 3-part stub
+  # lists the deduction and reconciles to net, and the four-up face (no stub)
+  # carries the net amount.
+  describe "a contractor check with a withheld deduction" do
+    let(:contractor) { create(:employee, :contractor, company: company, first_name: "Reed", last_name: "Sample") }
+    let!(:contractor_check) do
+      field = PayrollFieldDefinition.create!(company: company, name: "Truck loan", kind: "deduction",
+        tax_treatment: "post_tax_deduction", category: "loan", amount_type: "fixed")
+      create(:payroll_item, :with_check, company: company, pay_period: pay_period, employee: contractor,
+        employment_type: "contractor", check_number: "1003", salary_override: 2_500, gross_pay: 2_500,
+        withholding_tax: 0, social_security_tax: 0, medicare_tax: 0, total_deductions: 60, net_pay: 2_440).tap do |item|
+        item.payroll_item_field_entries.create!(payroll_field_definition: field, label: field.name, kind: "deduction",
+          tax_treatment: "post_tax_deduction", category: "loan", amount: 60, source: "employee_default")
+      end
+    end
+
+    def package_text(stock)
+      company.update!(check_stock_type: stock)
+      profile = PrinterProfile.create!(organization: company.organization, name: "#{stock} printer", check_stock_type: stock)
+      run = CheckPrintRunGenerationService.new(pay_period: pay_period, actor: actor, payroll_item_ids: [ contractor_check.id ],
+        non_employee_check_ids: [], starting_slot: 1, printer_profile_id: profile.id,
+        printer_profile_lock_version: profile.lock_version, storage: storage).call
+      expect(run.status).to eq("prepared")
+      PDF::Reader.new(StringIO.new(stored.fetch(run.storage_key))).pages.map(&:text).join("\n")
+    end
+
+    it "lists the deduction on both 3-part stubs" do
+      text = package_text("bottom_check")
+
+      expect(text.scan("Truck loan").size).to eq(2)
+      expect(text).to include("2,500.00", "60.00", "2,440.00")
+    end
+
+    it "prints the net amount on the First Hawaiian four-up face" do
+      text = package_text("first_hawaiian_4up")
+
+      expect(text).to include("2,440.00")
+      expect(text).not_to include("2,500.00")
+    end
   end
 
   it "keeps PDF parser details out of package assembly errors" do

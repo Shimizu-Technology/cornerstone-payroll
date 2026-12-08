@@ -116,6 +116,10 @@ RSpec.describe "Scheduled loans in payroll calculation" do
       nov30 = commit_run!(calculate_run!(semimonthly("2026-11-30"), [ employee ], hours: { employee => 3 },
         loan_deduction: { employee => 5 }), actor)
       line = schedule_line(nov30, loan)
+      # The guard's B2 case: the direct amount stays and the loan is cut, not dropped.
+      expect(PayrollItem.find_by!(pay_period_id: nov30.id, employee_id: employee.id).loan_deduction).to eq(5)
+      expect(line.taken).to be_positive
+      expect(line.taken).to be < line.target
       expect(line.taken).to eq(loan_row(nov30, employee, loan))
       expect(owed(loan)).to eq(100 - line.taken)
     end

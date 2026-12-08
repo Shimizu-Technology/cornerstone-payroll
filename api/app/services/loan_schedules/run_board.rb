@@ -104,9 +104,12 @@ module LoanSchedules
       return unless calendar&.needs_review?
 
       answered = @context.slot[:basis] == "staff_decision" ? @context.slot[:decision_id] : nil
+      # It blocks only a run with a scheduled-loan line waiting on the
+      # answer, as approve and commit do; otherwise it is informational.
+      waiting = loan_lines.any? { |entry| entry[:line]&.needs_review? }
       name = month.strftime("%B")
       card = {
-        type: "needs_review", blocking: answered.nil?, answered_by_decision_id: answered, reason: calendar.reason,
+        type: "needs_review", blocking: answered.nil? && waiting, answered_by_decision_id: answered, reason: calendar.reason,
         rows: calendar.rows_json,
         question: "Is this payroll #{name}'s scheduled loan payday (the second payday of #{name}, or the only one)?",
         message: "#{name}'s scheduled loan payday needs review on this payroll. Answer it on the run board.",
@@ -155,7 +158,8 @@ module LoanSchedules
         recorded_pay_date: run&.pay_date&.iso8601,
         message: "#{name}'s scheduled loan deduction was already recorded on the #{run ? short(run.pay_date) : 'earlier'} payroll. " \
           "This payroll would also be #{name}'s scheduled payday.",
-        actions: %w[change_pay_date void_and_redo not_scheduled_payday] }
+        # "No scheduled installment" only when it skips no loan's month.
+        actions: %w[change_pay_date void_and_redo] + (@context.already_recorded_on_run? ? %w[not_scheduled_payday] : []) }
     end
 
     def later_month_card

@@ -5,7 +5,7 @@ require "rails_helper"
 RSpec.describe "Loan deduction schedule tables RLS isolation", :rls, type: :model do
   include EnforcedRlsHelpers
 
-  TABLES = %w[employee_loan_schedule_entries pay_period_loan_schedule_decisions payroll_item_loan_schedule_lines].freeze
+  let(:tables) { %w[employee_loan_schedule_entries pay_period_loan_schedule_decisions payroll_item_loan_schedule_lines].freeze }
 
   let(:connection) { ActiveRecord::Base.connection }
   let!(:company_a) { create(:company, demo: true) }
@@ -37,7 +37,7 @@ RSpec.describe "Loan deduction schedule tables RLS isolation", :rls, type: :mode
   end
 
   it "registers each table as directly company-protected" do
-    TABLES.each do |table|
+    tables.each do |table|
       expect(RlsTables::RLS_PROTECTED_TABLES).to include(table)
       expect(RlsTables::RLS_PARENT_PROTECTED_TABLES).not_to have_key(table)
     end

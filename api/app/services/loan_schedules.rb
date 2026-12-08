@@ -41,6 +41,21 @@ module LoanSchedules
     applies?(loan) ? :scheduled : (loan.payment_amount || 0)
   end
 
+  # The amount staff asked for on this paycheck (§5.3 steps 1-2): the
+  # worksheet amount, else the active linked payroll field's manual or import
+  # amount; nil when the paycheck asks for the default. An explicit 0 skips
+  # the loan, so the calculator and PayrollLoanConfigurationGuard read it
+  # from here alike.
+  def explicit_request(payroll_item, loan)
+    named = payroll_item.named_loan_payments.to_h
+    return named[loan.id.to_s].to_d if named.key?(loan.id.to_s)
+
+    entry = payroll_item.payroll_field_entries_for_calculation.find do |candidate|
+      candidate.active? && candidate.source != "employee_default" && candidate.metadata.to_h["employee_loan_id"].to_i == loan.id
+    end
+    entry && (entry.metadata.to_h["loan_requested_amount"] || entry.amount).to_d
+  end
+
   def money(amount)
     format("$%.2f", amount.to_d)
   end

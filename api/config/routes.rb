@@ -99,6 +99,103 @@ Rails.application.routes.draw do
         end
       end if payroll_routes
       get "companies", to: "companies#index" if payroll_routes
+      # Tax Practice staff APIs (#970): isolated, grant-gated, never a Payroll company scope.
+      namespace :tax_practice, format: false do
+        get :context, to: "context#show"
+        get :admin_context, to: "context#admin"
+        # Tax Client Master and service catalog (#971).
+        resources :clients, only: %i[index show create update] do
+          collection { post :ensure_internal }
+          member do
+            post :archive
+            post :unarchive
+            post :reveal_sensitive
+          end
+          resources :contacts, controller: "client_contacts", only: %i[index create update destroy]
+          resources :dependents, controller: "client_dependents", only: %i[index create update destroy]
+          resources :service_types, controller: "client_service_types", only: %i[index create destroy]
+          # IRS §7216 consents and the consented Payroll company link (#974).
+          resources :consents, controller: "tax_return_consents", only: %i[index show create] do
+            member { post :revoke }
+          end
+          resource :payroll_link, only: %i[show update destroy]
+        end
+        resources :service_types, only: %i[index create update] do
+          resources :tasks, controller: "service_tasks", only: %i[index create update destroy]
+        end
+        resources :client_imports, only: :create do
+          collection { post :preview }
+        end
+        # Workflow stages, returns, Notice Responses and income sources (#972).
+        resources :workflow_stages, only: %i[index create update] do
+          collection do
+            post :seed_defaults
+            post :reorder
+          end
+          member do
+            post :activate
+            post :deactivate
+          end
+        end
+        resources :returns, controller: "tax_returns", only: %i[index show create update] do
+          collection { get :options }
+          member do
+            post :transition
+            get :events
+          end
+          resources :income_sources, controller: "tax_return_income_sources", only: %i[index create update destroy]
+          # Private Tax Documents Vault (#973).
+          resources :documents, controller: "tax_return_documents", only: %i[index show create update destroy] do
+            member { post :download_url }
+          end
+          # §7216-safe Invoice Center link and one-click payment sync (#976).
+          resource :invoice_link, controller: "tax_return_invoice_links", only: %i[show create destroy] do
+            post :sync_payment
+          end
+        end
+        # The Tax audit log viewer and export, Tax admins only (#981).
+        resources :audit_logs, only: :index do
+          collection { get :export }
+        end
+        # Non-payroll Operations Boards and the Daily Task Board (#977).
+        resources :operation_templates, only: %i[index show create update] do
+          resources :tasks, controller: "operation_template_tasks", only: %i[create update destroy] do
+            collection { post :reorder }
+          end
+        end
+        resources :operation_assignments, only: %i[index create update destroy]
+        resources :operation_cycles, only: %i[index show create]
+        resources :operation_tasks, only: %i[index update] do
+          member do
+            post :complete
+            post :reopen
+          end
+        end
+        resources :daily_tasks, only: %i[index show create update destroy] do
+          collection do
+            post :reorder
+            post :bulk_create
+            post :copy_to_date
+          end
+        end
+        resources :daily_task_imports, only: :create do
+          collection { post :preview }
+        end
+        # Transmittals, Tax Practice settings and notifications (#978).
+        resources :transmittals, controller: "tax_transmittals", only: %i[index show create update destroy] do
+          member do
+            post :transition
+            get :pdf
+          end
+        end
+        resource :settings, controller: "practice_settings", only: %i[show update]
+        resources :notifications, controller: "practice_notifications", only: %i[index show create update] do
+          member do
+            post :mark_read
+            post :dismiss
+          end
+        end
+      end if payroll_routes
 
       resources :form_500s, only: [] do
         collection do
@@ -529,6 +626,11 @@ Rails.application.routes.draw do
           resource :checklist_defaults, only: [ :show, :update ], controller: "organizations/checklist_defaults"
           resources :module_switches, only: [ :index, :update ], param: :key,
             constraints: { key: /[^\/]+/ }, format: false, controller: "organizations/module_switches"
+          resources :compliance_clearances, only: [ :index, :create ], controller: "organizations/compliance_clearances" do
+            member do
+              post :revoke
+            end
+          end
         end
         get "platform/catalog", to: "platform/catalog#show"
         resources :company_assignments, only: [ :index, :create, :update, :destroy ] do
@@ -963,6 +1065,13 @@ Rails.application.routes.draw do
           resource :loan_schedule, only: [ :show ], controller: "pay_periods/loan_schedules" do
             post :decisions, action: :create_decision
             post "decisions/:decision_id/revoke", action: :revoke_decision, as: :revoke_decision
+          end
+          resources :fulfillment_steps, only: [ :index, :update ], controller: "pay_periods/fulfillment_steps" do
+            get :linkable_documents, on: :collection
+            member do
+              post :proof, action: :attach_proof
+              get "proof_documents/:document_id", action: :download_proof, as: :proof_document
+            end
           end
           member do
             get :client_review

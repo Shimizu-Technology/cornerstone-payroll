@@ -112,8 +112,9 @@ describe('Account menu', () => {
 
     const securityLink = screen.getByRole('link', { name: 'Account & security' });
     expect(securityLink.getAttribute('href')).toBe('/app/account-security');
+    expect(securityLink.className).toContain('min-h-11');
     expect(screen.getByRole('link', { name: "What's new" }).getAttribute('href')).toBe('/app/whats-new');
-    expect(screen.queryByTestId('whats-new-unread-dot')).toBeNull();
+    expect(screen.queryByTestId('whats-new-unread-pill')).toBeNull();
     expect(screen.getByRole('link', { name: 'Notifications' }).getAttribute('href')).toBe('/app/notifications');
 
     fireEvent.click(securityLink);
@@ -127,9 +128,11 @@ describe('Account menu', () => {
     expect(screen.getByRole('link', { name: 'Account & security' }).getAttribute('href')).toBe('/app/account-security');
     const whatsNewLink = screen.getByRole('link', { name: /What's new \(unread updates\)/ });
     expect(whatsNewLink.getAttribute('href')).toBe('/app/whats-new');
-    const unreadDot = screen.getByTestId('whats-new-unread-dot');
-    expect(unreadDot.getAttribute('aria-hidden')).toBe('true');
-    expect(unreadDot.getAttribute('aria-label')).toBeNull();
+    expect(whatsNewLink.className).toContain('min-h-11');
+    const unreadPill = screen.getByTestId('whats-new-unread-pill');
+    expect(unreadPill.textContent).toBe('New');
+    expect(unreadPill.getAttribute('aria-hidden')).toBe('true');
+    expect(unreadPill.getAttribute('aria-label')).toBeNull();
   });
 });
 

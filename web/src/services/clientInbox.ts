@@ -102,8 +102,11 @@ export type HrTaskQueueResponse = {
   meta: { next_cursor: string | null; per_page: number; as_of: string };
 };
 
-// C-03 Payroll Run Board. Post-commit fulfillment stages join these later.
-export type RunBoardStage = 'awaiting_files' | 'changes_requested' | 'draft' | 'awaiting_approval' | 'ready_to_commit';
+// C-03 Payroll Run Board. Committed runs stay listed while post-commit
+// fulfillment steps or custom checklist items are open.
+export type RunBoardPreCommitStage = 'awaiting_files' | 'changes_requested' | 'draft' | 'awaiting_approval' | 'ready_to_commit';
+export type RunBoardPostCommitStage = 'tax_checks_pending' | 'payroll_checks_pending' | 'delivery_pending' | 'checklist_pending';
+export type RunBoardStage = RunBoardPreCommitStage | RunBoardPostCommitStage;
 export type RunBoardOwner = 'client' | 'cornerstone' | 'approver';
 export type RunBoardBlocker = {
   kind: string;
@@ -125,12 +128,26 @@ export type RunBoardTaxDeposits =
     undated_count: number;
     next_due_on: string | null;
   };
+export type RunBoardFulfillment = {
+  progress: { done: number; applicable: number; label: string; complete: boolean; open_step_count: number; open_item_count: number };
+  active_step: {
+    id: number;
+    step_key: string;
+    label: string;
+    status: string;
+    due_on: string | null;
+    calendar_warning: string | null;
+    /** name is null for staff outside the client's current organization. */
+    assigned_to: { id: number; name: string | null } | null;
+  } | null;
+  earliest_due_on: string | null;
+};
 export type RunBoardRow = {
   key: string;
   company_id: number;
   company_name: string;
   is_demo: boolean;
-  source: 'pay_period' | 'submission_period' | 'schedule';
+  source: 'pay_period' | 'submission_period' | 'schedule' | 'committed';
   pay_period_id: number | null;
   pay_period_status: string | null;
   /** A replacement run for a voided regular run. */
@@ -154,7 +171,9 @@ export type RunBoardRow = {
   blockers: RunBoardBlocker[];
   overdue: boolean;
   tax_deposits: RunBoardTaxDeposits;
-  links: { primary: string; pay_period: string | null; submission_period: string };
+  links: { primary: string; pay_period: string | null; submission_period: string | null };
+  /** Present on committed runs only. */
+  fulfillment?: RunBoardFulfillment | null;
 };
 export type RunBoardSummary = {
   total_active_runs: number;
@@ -167,6 +186,8 @@ export type RunBoardSummary = {
   waiting_on_client_count: number;
   blocked_count: number;
   unassigned_count: number;
+  fulfillment_count?: number;
+  fulfillment_overdue_count?: number;
 };
 export type RunBoardResponse = {
   enabled: boolean;

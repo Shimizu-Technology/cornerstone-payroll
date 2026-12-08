@@ -923,8 +923,24 @@ class PayrollCalculator
     entry.tax_treatment == "pre_tax_deduction" || entry.category.in?(%w[garnishment child_support])
   end
 
+  # A field's mirror row is protected by its source field: a child-support
+  # field can mirror into a same-name type whose sub_category is "other".
+  # A standalone row goes by its deduction type.
   def protected_deduction_row?(row)
-    row.pre_tax? || row.deduction_type&.garnishment? == true
+    return true if row.pre_tax?
+
+    source = mirror_source_entry(row)
+    source ? protected_field_entry?(source) : row.deduction_type&.garnishment? == true
+  end
+
+  # The active field entry this calculation mirrored into row
+  # (record_payroll_field_employee_deductions records the identity).
+  def mirror_source_entry(row)
+    treatment = row.category == "pre_tax" ? "pre_tax_deduction" : "post_tax_deduction"
+    payroll_item.payroll_field_entries_for_calculation.find do |entry|
+      entry.active? && entry.tax_treatment == treatment &&
+        entry.metadata.to_h.dig(PayrollComponentMirrors::IDENTITY_KEY, "deduction_type_id").to_i == row.deduction_type_id
+    end
   end
 
   # §5.3 step 6: one line per eligible scheduled loan, whatever its status;
@@ -941,13 +957,7 @@ class PayrollCalculator
   end
 
   def requested_schedule_amount(loan)
-    explicit = payroll_item.named_loan_payments.to_h
-    return explicit[loan.id.to_s].to_d if explicit.key?(loan.id.to_s)
-
-    entry = payroll_item.payroll_field_entries_for_calculation.find do |candidate|
-      candidate.active? && candidate.source != "employee_default" && candidate.metadata.to_h["employee_loan_id"].to_i == loan.id
-    end
-    entry && (entry.metadata.to_h["loan_requested_amount"] || entry.amount).to_d
+    LoanSchedules.explicit_request(payroll_item, loan)
   end
 
   def loan_for_deduction_type(type_id)
@@ -1122,6 +1132,11 @@ class PayrollCalculator
       next if skip&.call(entry)
 
       current = entry.amount.to_f
+      # A $0 entry (an ended linked loan field) has nothing to give back. Its
+      # loan ID must not zero the named repayment row for the same loan; that
+      # row is capped below with the other itemized deductions.
+      next unless current.positive?
+
       reduction = [ current, amount ].min
       metadata = entry.metadata || {}
       entry.metadata = metadata.merge("uncapped_amount" => current.round(2)) if reduction.positive? && !metadata.key?("uncapped_amount")

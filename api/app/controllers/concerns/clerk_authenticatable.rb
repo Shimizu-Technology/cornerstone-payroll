@@ -87,17 +87,30 @@ module ClerkAuthenticatable
     # for all granted staff roles on Tax verification.
     if (@current_user.portal_employee? || @current_user.tax_only? || @current_user.time_supervisor? || @current_user.demo_client?) &&
         SharedIdentity::SessionFence.fenced?(@current_user, @clerk_token_payload)
+      fenced_user = @current_user
       @current_user = nil
-      return render json: SharedIdentity::SessionFence::SIGN_IN_AGAIN, status: :unauthorized
+      return render_session_fenced(fenced_user)
     end
 
     # A facilitator's bound Clerk session is fenced immediately once an
     # assisted in-person W-4 handoff begins redemption, so any already-issued
     # manager JWT in an open tab is refused before token expiry (W4-4b).
     if W4AssistedSigning.facilitator_session_fenced?(user: @current_user, claims: @clerk_token_payload)
+      fenced_user = @current_user
       @current_user = nil
-      render json: { error: "Your Payroll session ended for an assisted W-4 handoff. Sign in again.", code: "session_revoked" }, status: :unauthorized
+      render_facilitator_session_fenced(fenced_user)
     end
+  end
+
+  # The 401 for a session fenced by a deactivation. A surface with its own
+  # audit sink (Tax Practice) overrides it to record the refusal there.
+  def render_session_fenced(_user)
+    render json: SharedIdentity::SessionFence::SIGN_IN_AGAIN, status: :unauthorized
+  end
+
+  # The 401 for a facilitator session fenced by an assisted W-4 handoff.
+  def render_facilitator_session_fenced(_user)
+    render json: { error: "Your Payroll session ended for an assisted W-4 handoff. Sign in again.", code: "session_revoked" }, status: :unauthorized
   end
 
   def allow_client_subdomain_token?
