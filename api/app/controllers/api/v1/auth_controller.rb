@@ -50,14 +50,19 @@ module Api
           entitlements: PlatformEntitlements::Presenter.auth_summary(user: current_user, company: current_company)
         }
         payload[:roles][:time_supervisor] = true if current_user.time_supervisor? && !Current.view_as_grant
-        # A time supervisor who also works opens their own employee view with
-        # the same sign-in (#874).
-        if (current_user.portal_employee? || current_user.time_supervisor?) && !Current.view_as_grant
-          url = employee_app_url
+        # Menu switch for a login with more than one role (p2.01). Each
+        # destination still checks its own permission on every request. A time
+        # supervisor who also works opens their own employee view with the
+        # same sign-in (#874).
+        unless Current.view_as_grant || current_user.tax_only?
+          url = WorkspaceDestinations.employee_app_url(current_user, preferred_company_id: current_company&.id)
           payload[:user][:employee_app_url] = url if url
           views = EmployeeLinks::AppUrl.employee_views_for_login(current_user)
           payload[:user][:employee_app_urls] = views if views.size > 1
-        elsif current_user.tax_only? && !Current.view_as_grant
+          time_entry_url = WorkspaceDestinations.time_entry_url(current_user)
+          payload[:user][:time_entry_url] = time_entry_url if time_entry_url
+        end
+        if current_user.tax_only? && !Current.view_as_grant
           url = TaxStaffAccess::EntranceUrl.resolve
           payload[:user][:tax_staff_entrance_url] = url if url
         end
@@ -73,12 +78,6 @@ module Api
       def openable_employee_links
         EmployeeLinks.openable_links(current_user, azp: @clerk_token_payload&.fetch("azp", nil),
           origin: request.headers["Origin"])
-      end
-
-      def employee_app_url
-        # The destination may be the only origin where the link opens (for a
-        # demo). Keep the count above scoped to the current request's origin.
-        EmployeeLinks::AppUrl.origin_for_login(current_user, preferred_company_id: current_company&.id)
       end
 
       def rls_system_reason

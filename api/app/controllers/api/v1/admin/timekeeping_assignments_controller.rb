@@ -152,7 +152,7 @@ module Api
             end
           end
 
-          raw.permit(:schedule_id, :review_group_id, :primary_site_id, site_ids: [], work_category_ids: [])
+          raw.permit(:schedule_id, :review_group_id, :primary_site_id, :flexible_hours, site_ids: [], work_category_ids: [])
         end
 
         def validate_id_list_shape!(raw, key, code:, message:)

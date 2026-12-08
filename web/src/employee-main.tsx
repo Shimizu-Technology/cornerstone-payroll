@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { PostHogProvider } from './providers/PostHogProvider';
 import { captureInitialInviteToken } from './employee/signupState';
 import { initSentry, Sentry } from './lib/sentry';
+import { captureInitialStatementLinkToken, STATEMENT_LINK_PATH } from './employee/statementLinkToken';
 import { supportToken } from './support/grant';
 import App from './App';
 
@@ -12,6 +13,8 @@ import App from './App';
 // fragment is never captured into initial URL persistence or error reports.
 captureInitialInviteToken();
 initSentry();
+// The same for an emailed pay stub link's #link= fragment (#880).
+if (window.location.pathname.replace(/\/+$/, '') === STATEMENT_LINK_PATH) captureInitialStatementLinkToken();
 
 // No service worker here: nothing about an employee's pay is cached on the
 // device (M4-8). Analytics uses the shared privacy-scrubbed PostHog module,

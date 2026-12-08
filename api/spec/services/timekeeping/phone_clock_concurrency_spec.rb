@@ -86,6 +86,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       connection = ActiveRecord::Base.connection
       connection.transaction do
         triggers = [
+          [ "timekeeping_shift_attendances", "timekeeping_shift_attendances_append_only" ],
           [ "timekeeping_clock_actions", "timekeeping_clock_actions_append_only" ],
           [ "timekeeping_punches", "timekeeping_punches_append_only" ],
           [ "timekeeping_shifts", "timekeeping_shifts_lifecycle" ],
@@ -99,6 +100,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
 
         with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: organization.id).delete_all }
         EmployeeAppClerkRevocation.where(organization_id: organization.id).delete_all
+        TimekeepingShiftAttendance.where(company_id: company.id).delete_all
         TimekeepingClockAction.where(company_id: company.id).delete_all
         TimekeepingPunch.where(company_id: company.id).delete_all
         TimekeepingShift.where(company_id: company.id).delete_all

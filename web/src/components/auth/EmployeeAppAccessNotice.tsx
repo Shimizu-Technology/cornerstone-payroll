@@ -2,13 +2,15 @@ import { useState, type ReactElement } from 'react';
 import { useNavigate } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
+import { safeExternalUrl } from '@/lib/safe-url';
 
 export function EmployeeAppAccessNotice(): ReactElement {
   const { user, signOut } = useAuth();
   const navigate = useNavigate();
   const [working, setWorking] = useState(false);
   const [failed, setFailed] = useState(false);
-  const employeeAppUrl = user?.employee_app_url;
+  const employeeAppUrl = safeExternalUrl(user?.employee_app_url);
+  const timeEntryUrl = safeExternalUrl(user?.time_entry_url);
 
   async function leave(): Promise<void> {
     setWorking(true);
@@ -29,6 +31,10 @@ export function EmployeeAppAccessNotice(): ReactElement {
         {employeeAppUrl ? (
           <a href={employeeAppUrl} className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-4">
             Go to your employee app
+          </a>
+        ) : timeEntryUrl ? (
+          <a href={timeEntryUrl} className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline underline-offset-4">
+            Go to time for costing
           </a>
         ) : (
           <p className="text-neutral-700">Open the employee app link from your employer to see your pay.</p>

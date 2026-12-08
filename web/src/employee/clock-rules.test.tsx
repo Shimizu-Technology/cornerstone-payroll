@@ -1,0 +1,203 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', '');
+});
+
+import EmployeeApp from '../EmployeeApp';
+import { parseHoursAlerts } from './clock-rules-contracts';
+
+interface RouteContext {
+  method: string;
+  body: Record<string, unknown> | null;
+}
+
+function respond(routes: Record<string, (ctx: RouteContext) => Response | Promise<Response>>): ReturnType<typeof vi.fn<typeof fetch>> {
+  return vi.fn<typeof fetch>(async (input, init) => {
+    const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/api\/v1/, '');
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const rawBody = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : null;
+    const handler = routes[`${method} ${path}`] ?? routes[path];
+    return handler ? handler({ method, body: rawBody }) : new Response(null, { status: 404 });
+  });
+}
+
+const signedIn = (): void => sessionStorage.setItem('employee-dev-preview-signed-in', 'true');
+
+const baseRoutes = {
+  '/employee/links': () => Response.json({ links: [{ id: 11, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
+  '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+};
+
+const workingShift = {
+  id: '801',
+  status: 'working',
+  timezone: 'Pacific/Guam',
+  clocked_in_at: '2026-12-07T08:00:00+10:00',
+  clocked_out_at: null,
+  clock_in_work_date: '2026-12-07',
+  clock_out_work_date: null,
+  workweek_started_on: '2026-12-06',
+  crosses_midnight: false,
+  worked_seconds: null,
+  work_choice: {
+    id: '5', shift_id: '801', punch_id: '9', worker_assignment_id: '3', assignment_version: 1, site_id: '1', site_name: 'Harbor Yard',
+    site_status: 'active', work_category_id: '1', work_category_name: 'Kitchen', work_category_status: 'active',
+    recorded_at: '2026-12-07T08:00:00+10:00', work_date: '2026-12-07', timezone: 'Pacific/Guam',
+  },
+  punches: [{
+    id: '901', punch_type: 'clock_in', capture_channel: 'phone', occurred_at: '2026-12-07T08:00:00+10:00',
+    work_date: '2026-12-07', workweek_started_on: '2026-12-06', timezone: 'Pacific/Guam',
+  }],
+};
+
+const workChoices = {
+  assignment_version: 1,
+  allowed_sites: [{ id: '1', name: 'Harbor Yard', code: 'HY', timezone: 'Pacific/Guam', is_primary: true }],
+  allowed_work_categories: [{ id: '1', name: 'Kitchen', code: 'KI' }, { id: '2', name: 'Prep', code: 'PR' }],
+};
+
+function workCategory(currentId: string, currentName: string) {
+  return {
+    current_work_category: { id: currentId, name: currentName },
+    switches: [],
+    segments: [{ work_category_id: currentId, work_category_name: currentName, started_at: '2026-12-07T08:00:00+10:00', ended_at: null, worked_seconds: 7200 }],
+    by_category: [],
+  };
+}
+
+beforeEach(() => {
+  window.history.pushState({}, '', '/');
+});
+
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
+
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+describe('hours alerts contract', () => {
+  it('drops an alert payload with no threshold and marks it triggered when either threshold is passed', () => {
+    const base = { work_date: '2026-12-07', workweek_started_on: '2026-12-06', workweek_ends_on: '2026-12-12' };
+    expect(parseHoursAlerts({ ...base, daily: null, weekly: null })).toBeNull();
+    expect(parseHoursAlerts(null)).toBeNull();
+    const parsed = parseHoursAlerts({
+      ...base,
+      daily: { threshold_minutes: 480, worked_seconds: 1000, exceeded: false },
+      weekly: { threshold_minutes: 2400, worked_seconds: 150000, exceeded: true },
+    });
+    expect(parsed).toMatchObject({ triggered: true, weekly: { exceeded: true }, daily: { exceeded: false } });
+  });
+});
+
+describe('scheduled clocking rules and hours alerts on the phone clock', () => {
+  it('shows hours against the alerts in the same place before and after one is passed, and the required-schedule note', async () => {
+    signedIn();
+    let passed = false;
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json({
+        status: 'clocked_out', can_clock: true, timezone: 'Pacific/Guam', server_now: '2026-12-07T10:00:00+10:00', local_date: '2026-12-07',
+        active_shift: null, recent_shifts: [],
+        clock_rules: { early_clock_in_minutes: null, schedule_required: true },
+        schedule_window: {
+          state: 'schedule_required',
+          message: 'You have no shift scheduled today, and this company needs one to clock in. Ask your manager to clock you in if you need to work.',
+          flexible_hours: false, schedule_required: true, today_shifts: [], next_shift: null, matched_shift: null,
+        },
+        hours_alerts: {
+          work_date: '2026-12-07', workweek_started_on: '2026-12-06', workweek_ends_on: '2026-12-12', triggered: passed,
+          daily: { threshold_minutes: 480, worked_seconds: passed ? 30600 : 9000, exceeded: passed },
+          weekly: { threshold_minutes: 2400, worked_seconds: passed ? 30600 : 9000, exceeded: false },
+        },
+      }),
+    }));
+
+    render(<EmployeeApp />);
+    const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+    const alert = await within(clockCard).findByTestId('hours-alert');
+    expect(alert.textContent).toContain('Hours so far');
+    expect(alert.textContent).toContain('Today 2.5 h of 8 h · This week 2.5 h of 40 h');
+    expect(alert.textContent).toContain("they don't change your pay");
+    expect(within(clockCard).getByText(/this company needs one to clock in/)).toBeTruthy();
+    expect(within(clockCard).getByText('No shift scheduled today')).toBeTruthy();
+
+    passed = true;
+    cleanup();
+    render(<EmployeeApp />);
+    const card = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+    await waitFor(() => expect(within(card).getByTestId('hours-alert').textContent).toContain("Hours alert: you passed today's hours alert"));
+    expect(within(card).getByTestId('hours-alert').textContent).toContain('Today 8.5 h of 8 h');
+  });
+
+  it('switches work category mid-shift with one action key and shows a refused switch plainly', async () => {
+    signedIn();
+    let current: [string, string] = ['1', 'Kitchen'];
+    const switchBodies: Record<string, unknown>[] = [];
+    let refuseNext = false;
+    let periodLocked = false;
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json({
+        status: 'working', can_clock: true, timezone: 'Pacific/Guam', server_now: '2026-12-07T10:00:00+10:00', local_date: '2026-12-07',
+        active_shift: workingShift, recent_shifts: [workingShift], work_choices: workChoices,
+        clock_rules: { early_clock_in_minutes: null, schedule_required: false }, hours_alerts: null,
+        work_category: workCategory(...current),
+      }),
+      'POST /employee/clock/category_switches': ({ body }) => {
+        switchBodies.push(body ?? {});
+        if (periodLocked) {
+          return Response.json({ code: 'period_locked', error: 'Locked' }, { status: 409 });
+        }
+        if (refuseNext) {
+          return Response.json({ code: 'segment_too_short', error: 'Too soon' }, { status: 422 });
+        }
+        current = ['2', 'Prep'];
+        return Response.json({
+          action: 'switch_work_category',
+          switch: {
+            id: '1', sequence_number: 1, from_work_category_id: '1', from_work_category_name: 'Kitchen', to_work_category_id: '2',
+            to_work_category_name: 'Prep', switched_at: '2026-12-07T10:00:00+10:00', capture_channel: 'phone', actor_name: null, reason: null,
+          },
+          work_category: workCategory('2', 'Prep'),
+        }, { status: 201 });
+      },
+    }));
+
+    render(<EmployeeApp />);
+    const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+    expect(await within(clockCard).findByText('Harbor Yard · Kitchen')).toBeTruthy();
+    expect(within(clockCard).queryByTestId('hours-alert')).toBeNull();
+
+    const picker = within(clockCard).getByRole('combobox', { name: 'Switch to work category' });
+    expect(within(picker).queryByRole('option', { name: 'Kitchen' })).toBeNull();
+    await userEvent.selectOptions(picker, '2');
+    await userEvent.click(within(clockCard).getByRole('button', { name: 'Switch work' }));
+
+    expect(await within(clockCard).findByText('Switched to Prep.')).toBeTruthy();
+    expect(await within(clockCard).findByText('Harbor Yard · Prep')).toBeTruthy();
+    expect(switchBodies).toHaveLength(1);
+    expect(switchBodies[0]).toMatchObject({ work_category_id: '2' });
+    expect(typeof switchBodies[0].action_key).toBe('string');
+
+    refuseNext = true;
+    await userEvent.selectOptions(within(clockCard).getByRole('combobox', { name: 'Switch to work category' }), '1');
+    await userEvent.click(within(clockCard).getByRole('button', { name: 'Switch work' }));
+    expect(await within(clockCard).findByText(/less than a minute after your last change/)).toBeTruthy();
+    expect(switchBodies[1]).toMatchObject({ work_category_id: '1' });
+    expect(switchBodies[1].action_key).not.toBe(switchBodies[0].action_key);
+
+    refuseNext = false;
+    periodLocked = true;
+    await userEvent.click(within(clockCard).getByRole('button', { name: 'Switch work' }));
+    expect(await within(clockCard).findByText(/pay period is locked/)).toBeTruthy();
+  });
+});

@@ -109,6 +109,8 @@ export const STRINGS = {
   'actions.exitSub': 'Change nothing',
   'actions.leaving': "I'm going home now",
   'actions.leavingSub': "My clock-in didn't save",
+  'actions.payStub': 'Pay stub',
+  'actions.payStubSub': 'Email it to me',
   'common.tryAgain': 'Try again',
   'common.cancel': 'Cancel',
   'common.back': 'Back',
@@ -116,8 +118,18 @@ export const STRINGS = {
 
   // Notices (4.5, 4.7, 4.10, 4.15)
   'notice.canceled.t': 'Canceled. Nothing was saved.',
+  'notice.payStubSent.t': 'Your request was sent to the office.',
+  'notice.payStubSent.b': 'They will email your pay stub to you.',
+  'notice.payStubAlready.t': 'You already asked.',
+  'notice.payStubAlready.b': 'The office will email your pay stub to you.',
+  'notice.payStubLimited.t': 'You asked a lot today.',
+  'notice.payStubLimited.b': 'The office will follow up. Try again tomorrow.',
+  'notice.payStubFailed.t': 'Your request did not go through.',
   'notice.statusChanged.b': "Your status just changed. Here's where you are now.",
   'notice.workListChanged.b': 'Your work list just changed. Please choose again.',
+  'notice.tooEarly.b': "It's too early to clock in for your shift. Try again closer to your start time, or tell your manager.",
+  'notice.shiftEnded.b': 'Your scheduled shift has already ended. Tell your manager so they can record your time.',
+  'notice.scheduleRequired.b': "You don't have a shift scheduled right now. Tell your manager if you need to work.",
   'notice.generic.b': 'Something went wrong. Try again, or tell your manager.',
   'notice.forgotBreak.t': 'Your manager will fix your break time.',
   'notice.forgotBreak.b': 'Now choose: back to work, or go home.',
@@ -364,6 +376,14 @@ export const STRINGS = {
   'dur.word.minutes': '{n} minutes',
   'region.actions': 'Actions',
   'region.answers': 'Answers',
+  // Cutoff notice (#879). Never blocks a punch.
+  'cutoff.t24': 'Time for {period} locks {when}.',
+  'cutoff.t4': 'Time for {period} locks soon, {when}.',
+  'cutoff.tLocked': 'Time for {period} is locked.',
+  'cutoff.b': 'Tell your manager now about any missed punch.',
+  'cutoff.bLocked': 'Tell your manager about any missed punch.',
+  'cutoff.ok': 'Got it',
+  'cutoff.done': 'Thanks. You saw this.',
 } as const;
 
 export type StringKey = keyof typeof STRINGS;

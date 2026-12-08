@@ -197,6 +197,10 @@ describe('problemFor', () => {
     expect(problemFor(notFound, { opened: true })).toBe('ended');
   });
 
+  it('keeps a locked pay period on a work category switch as its own conflict', () => {
+    expect(errorForStatus(409, null, 'period_locked')).toMatchObject({ kind: 'period_locked', status: 409 });
+  });
+
   it('maps the other failures', () => {
     expect(problemFor(new EmployeeApiError('unauthorized', 401), { opened: true })).toBe('signed_out');
     expect(problemFor(new EmployeeApiError('rate_limited', 429), { opened: false })).toBe('rate_limited');
@@ -372,5 +376,25 @@ describe('employee API calls (M4-2, M4-4, M4-5, M4-7 contracts)', () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse({ roles: {} }));
     await client(fetchImpl).bindAccount();
     expect(fetchImpl.mock.calls[0][0]).toBe('https://api.example.test/api/v1/auth/me');
+  });
+
+  it('POSTs cancelLeave and undoCancelLeave to flat cancel/undo_cancel URLs with id in the body', async () => {
+    const leaveRow = {
+      id: '55', version: 1, status: 'cancelled', start_date: '2026-12-21', end_date: '2026-12-21',
+      starts_at: '2026-12-21T00:00:00+10:00', ends_at: '2026-12-22T00:00:00+10:00',
+      leave_type: 'sick', leave_type_label: 'Sick', history: [],
+    };
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse({ leave_request: leaveRow }));
+    const api = client(fetchImpl);
+
+    await api.cancelLeave('42', '55', 3);
+    const [cancelUrl, cancelInit] = fetchImpl.mock.calls[0];
+    expect(cancelUrl).toBe('https://api.example.test/api/v1/employee/leave_requests/cancel');
+    expect(JSON.parse(cancelInit?.body as string)).toEqual({ id: '55', expected_version: 3 });
+
+    await api.undoCancelLeave('42', '55', 4);
+    const [undoUrl, undoInit] = fetchImpl.mock.calls[1];
+    expect(undoUrl).toBe('https://api.example.test/api/v1/employee/leave_requests/undo_cancel');
+    expect(JSON.parse(undoInit?.body as string)).toEqual({ id: '55', expected_version: 4 });
   });
 });

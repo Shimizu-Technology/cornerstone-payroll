@@ -5023,6 +5023,7 @@ interface AuthApiUser {
   company_name: string | null;
   employee_app_url?: string | null;
   employee_app_urls?: { company_id: number; company_name: string; url: string }[];
+  time_entry_url?: string | null;
   tax_staff_entrance_url?: string | null;
   home_company_id: number | null;
   assigned_company_ids: number[];

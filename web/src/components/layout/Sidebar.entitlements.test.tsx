@@ -94,6 +94,7 @@ describe('Sidebar entitlement adaptation', () => {
     expect(link('Roles & access')?.getAttribute('href')).toBe('/companies/7/timekeeping-roles-access');
     expect(link('Hours exports')?.getAttribute('href')).toBe('/companies/7/timekeeping-workforce-exports');
     expect(link('Timekeeping activity')?.getAttribute('href')).toBe('/companies/7/timekeeping-activity-history');
+    expect(link('Pay stub requests')?.getAttribute('href')).toBe('/companies/7/timekeeping-pay-stubs');
     expect(link('Invoice Center')).toBeTruthy();
     expect(link('Transmittal Builder')).toBeTruthy();
   });
@@ -107,6 +108,7 @@ describe('Sidebar entitlement adaptation', () => {
     expect(link('Roles & access')).toBeNull();
     expect(link('Hours exports')).toBeNull();
     expect(link('Timekeeping activity')).toBeNull();
+    expect(link('Pay stub requests')).toBeNull();
     expect(link('Company package')).toBeTruthy();
   });
 
@@ -122,6 +124,7 @@ describe('Sidebar entitlement adaptation', () => {
     expect(link('Roles & access')).toBeNull();
     expect(link('Hours exports')).toBeNull();
     expect(link('Timekeeping activity')).toBeNull();
+    expect(link('Pay stub requests')).toBeNull();
   });
 
   it('hides Firm Operations tools only when the organization plan is enforced without them', () => {

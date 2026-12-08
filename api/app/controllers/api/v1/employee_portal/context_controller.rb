@@ -22,6 +22,7 @@ module Api
           if Timekeeping::PhoneClock.can_view?(link: @employee_link, user: current_user, impersonated: impersonated_session?)
             open_features[:phone_clock] = true
           end
+          open_features[:statement_email] = true if statement_email_open?
           task = W4HrTasks.current(@employee_link.employee) if open_features[:w4_drafts] && Current.view_as_grant.nil?
           render json: {
             first_name: employee_access_context.employee.first_name.to_s.squish.presence,
@@ -54,6 +55,14 @@ module Api
           "#{uri.scheme}://#{uri.authority}/supervisor" if uri.is_a?(URI::HTTP) && uri.host.present?
         rescue URI::InvalidURIError
           nil
+        end
+
+        # Email-to-self (#880): the worker's own link, never a support view.
+        def statement_email_open?
+          return false if impersonated_session? || Current.view_as_grant.present? || @employee_link.nil?
+
+          WorkerStatements.available?(@employee_link.company) && @employee_link.active? &&
+            WorkerStatements.current_worker?(@employee_link.employee)
         end
 
         # Profile cards close at a former link's original cutoff, even while a
