@@ -10,7 +10,7 @@ require "rails_helper"
 RSpec.describe "Tax Client Master database guards", :rls do
   include EnforcedRlsHelpers
 
-  TABLES = TaxClientMasterGuards::TABLES
+  let(:tables) { TaxClientMasterGuards::TABLES }
 
   let(:connection) { ActiveRecord::Base.connection }
   let!(:org_a) { create(:organization) }
@@ -44,17 +44,17 @@ RSpec.describe "Tax Client Master database guards", :rls do
   end
 
   def counts
-    TABLES.to_h { |table| [ table, connection.select_value("SELECT count(*) FROM #{table}") ] }
+    tables.to_h { |table| [ table, connection.select_value("SELECT count(*) FROM #{table}") ] }
   end
 
   it "registers every table and both functions as isolated Tax objects, outside every Payroll set" do
-    expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include(*TABLES)
-    expect(RlsTables::ISOLATED_PROTECTED_TABLES).to include(*TABLES)
-    expect(RlsTables::PROTECTED_TABLES & TABLES).to be_empty
-    expect(RlsTables::RLS_ORG_PROTECTED_TABLES & TABLES).to be_empty
-    expect(RlsDatabase.table_status(connection).pluck("table") & TABLES).to be_empty
-    status = RlsDatabase.isolated_table_status(connection).select { |row| TABLES.include?(row["table"]) }
-    expect(status.size).to eq(TABLES.size)
+    expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include(*tables)
+    expect(RlsTables::ISOLATED_PROTECTED_TABLES).to include(*tables)
+    expect(RlsTables::PROTECTED_TABLES & tables).to be_empty
+    expect(RlsTables::RLS_ORG_PROTECTED_TABLES & tables).to be_empty
+    expect(RlsDatabase.table_status(connection).pluck("table") & tables).to be_empty
+    status = RlsDatabase.isolated_table_status(connection).select { |row| tables.include?(row["table"]) }
+    expect(status.size).to eq(tables.size)
     expect(status).to all(include("installed" => true, "enabled" => true, "forced" => true, "policy" => true,
       "policies" => %w[tax_isolation:*:restrictive tax_staff:*:permissive tax_system:*:permissive]))
     [ TaxClientMasterGuards::EMAIL_MATCH_SIGNATURE, TaxClientMasterGuards::COMPANY_LINKS_SIGNATURE ].each do |signature|
@@ -129,7 +129,7 @@ RSpec.describe "Tax Client Master database guards", :rls do
         connection.execute("UPDATE tax_clients SET client_type = 'business', business_name = 'Alpha Holdings', " \
           "linked_company_id = #{company_b.id} WHERE id = #{a[:client].id}")
       end
-      TABLES.each do |table|
+      tables.each do |table|
         refused(/never move to another organization/) do
           connection.execute("UPDATE #{table} SET organization_id = #{org_b.id} WHERE organization_id = #{org_a.id}")
         end

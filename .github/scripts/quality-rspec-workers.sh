@@ -52,11 +52,14 @@ bounded_psql() {
     psql --host 127.0.0.1 --username postgres --dbname postgres "$@"
 }
 
-# Disable crash durability on the disposable CI Postgres container (tmpfs).
+# Disable crash durability and background autovacuum on the disposable CI
+# Postgres container (tmpfs). Autovacuum holds ShareUpdateExclusiveLock on hot
+# tables, which LOCK TABLE ... IN ACCESS EXCLUSIVE MODE NOWAIT does not cancel.
 bounded_psql "${PG_PROBE_TIMEOUT:-5}" -v ON_ERROR_STOP=1 \
   -c "ALTER SYSTEM SET fsync = off" \
   -c "ALTER SYSTEM SET synchronous_commit = off" \
   -c "ALTER SYSTEM SET full_page_writes = off" \
+  -c "ALTER SYSTEM SET autovacuum = off" \
   -c "SELECT pg_reload_conf()"
 
 # pg_reload_conf() only signals the postmaster, so poll until every setting
@@ -73,15 +76,15 @@ for ((attempt = 1; attempt <= ${PG_TUNING_ATTEMPTS:-30}; attempt++)); do
   pg_probe_limit="${PG_PROBE_TIMEOUT:-5}"
   if (( pg_remaining < pg_probe_limit )); then pg_probe_limit="$pg_remaining"; fi
   pg_settings_summary="$(bounded_psql "$pg_probe_limit" -At -v ON_ERROR_STOP=1 \
-    -c "SELECT format('fsync=%s synchronous_commit=%s full_page_writes=%s', current_setting('fsync'), current_setting('synchronous_commit'), current_setting('full_page_writes'))")" || true
-  if [[ "$pg_settings_summary" == "fsync=off synchronous_commit=off full_page_writes=off" ]]; then
+    -c "SELECT format('fsync=%s synchronous_commit=%s full_page_writes=%s autovacuum=%s', current_setting('fsync'), current_setting('synchronous_commit'), current_setting('full_page_writes'), current_setting('autovacuum'))")" || true
+  if [[ "$pg_settings_summary" == "fsync=off synchronous_commit=off full_page_writes=off autovacuum=off" ]]; then
     pg_settings_applied=true
     break
   fi
   sleep "${PG_TUNING_INTERVAL:-0.5}"
 done
 if [[ "$pg_settings_applied" != "true" ]]; then
-  echo "::error::CI Postgres tuning did not apply within ${pg_poll_timeout}s (last read: ${pg_settings_summary:-<none>}); expected fsync=off synchronous_commit=off full_page_writes=off." >&2
+  echo "::error::CI Postgres tuning did not apply within ${pg_poll_timeout}s (last read: ${pg_settings_summary:-<none>}); expected fsync=off synchronous_commit=off full_page_writes=off autovacuum=off." >&2
   exit 1
 fi
 echo "CI Postgres settings: ${pg_settings_summary}"
