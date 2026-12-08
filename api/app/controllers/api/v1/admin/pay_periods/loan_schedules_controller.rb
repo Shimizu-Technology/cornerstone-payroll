@@ -53,6 +53,19 @@ module Api
             @pay_period ||= PayPeriod.where(company_id: current_company_id).find(params[:pay_period_id])
           end
 
+          def forbid_view_as_write!
+            return unless Current.view_as_grant
+
+            render json: {
+              error: "Scheduled loan decisions cannot be made while viewing as another user.",
+              code: "view_as_forbidden"
+            }, status: :forbidden
+          end
+
+          def forbid_write_maintenance!
+            render_write_maintenance if WriteMaintenance.enabled?
+          end
+
           def board_payload(reload: false)
             @pay_period = nil if reload
             LoanSchedules::RunBoard.new(pay_period).payload.merge(
