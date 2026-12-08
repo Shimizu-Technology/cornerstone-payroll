@@ -76,18 +76,31 @@ module LoanSchedules
     private
 
     # Step 2: this month's installment for each scheduled line, and each
-    # covered missed month on its own month. A due already there must be this
-    # run's own (an idempotent retry).
+    # covered missed month on its own month. One commit writes at most one
+    # due per loan and month: a second one (a line that lists its own month as
+    # missed, or two lines for one loan) is refused, never taken as a retry.
+    # A due already there from before this commit must be this run's own with
+    # the same amount (an idempotent retry); otherwise the commit is refused.
     def write_dues!(checked)
+      written = Set.new
       checked.values.flat_map(&:values).each do |line|
         loan = EmployeeLoan.find(line.employee_loan_id)
+        dues = []
         if line.slot_status == "scheduled" && line.scheduled_amount.to_d.positive?
-          write_due!(loan, line.slot_month, @pay_period.pay_date, line.scheduled_amount.to_d)
+          dues << [ line.slot_month, @pay_period.pay_date, line.scheduled_amount.to_d ]
         end
         Array(line.missed).each do |entry|
           next unless entry["covered"] && entry["amount"].to_d.positive?
 
-          write_due!(loan, Date.iso8601(entry["month"].to_s), Date.iso8601(entry["slot_pay_date"].to_s), entry["amount"].to_d)
+          dues << [ Date.iso8601(entry["month"].to_s), Date.iso8601(entry["slot_pay_date"].to_s), entry["amount"].to_d ]
+        end
+        dues.each do |month, slot_pay_date, amount|
+          unless written.add?([ loan.id, month ])
+            raise Changed, "#{loan.name}: #{month.strftime('%B %Y')}'s scheduled installment is on this payroll twice. " \
+              "Unapprove and recalculate this payroll before committing."
+          end
+
+          write_due!(loan, month, slot_pay_date, amount)
         end
       end
     end

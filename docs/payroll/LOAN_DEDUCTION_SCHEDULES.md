@@ -1,6 +1,6 @@
 # Scheduled loan deductions with carry-forward
 
-Status: design, revision 4 (Dec 8, 2026), with the PR 2 API contract (§6.6) and one §4.4 correction. Requested by the firm's CPA; product
+Status: design, revision 4 (Dec 8, 2026), with the PR 2 API contract (§6.6), one §4.4 correction and the PR 2 review fixes below. Requested by the firm's CPA; product
 decisions made by Leon. This is a **general feature for any client**: a per-loan "when to deduct"
 setting. The per-company switch exists only for a safe rollout. No client is named in code, data,
 fixtures, tests, switch checks or labels. This is money code: paycheck deductions, loan ledgers and
@@ -8,6 +8,27 @@ pay stubs. All examples use synthetic employees and amounts.
 
 Program: an add-on slice under the existing firm-ops program (M4.5), not a separate `/kickoff`.
 The plan and acceptance tests per PR are in §12.
+
+## Changes from the PR 2 review (Dec 8, 2026)
+
+Gemini's adversarial money review of PR 2 (884da95) reproduced 4 blockers, 3 should-fix items and 3
+nits with probe specs. Each is fixed in code, covered by `spec/services/loan_schedules/review_regressions_spec.rb`,
+and refines the design as follows. PR 1's rules after 391a2d323 (payment kinds, the line freeze, decisions
+deleted only with their run, the excluded view stopping at zero) hold in PR 2; recalculating a paycheck on an
+approved or committed run is refused with "Unapprove this payroll before recalculating it" instead of the
+freeze trigger's error.
+
+| # | Finding | Fix | Section |
+|---|---|---|---|
+| B1 | A run answered as the month's scheduled payday could also list its own month as missed (another committed run being that month's scheduled payday by today's calendar). Covering it targeted the month twice: $200 for one month crashed commit, and with a carry it committed the wrong split. | When *R*'s line is `scheduled`, *M* itself is never a missed-month candidate: *R* takes *M*'s installment. Commit step 2 writes at most one due per loan and month and refuses a second one, never taking it as a retry. | §4.3, §5.5 |
+| B2 | `already_recorded` (which lets staff answer "no scheduled installment") counted any scheduled loan of any employee on the run, so a paid-off loan's due let another loan's month be skipped. | It counts only loans that get a line on *R*: a financially reportable paycheck and `LoanSchedules.eligible?` on it. | §4.3 |
+| B3 | A correction of a correction (reopen a correction run) wasn't a stand-in, so its month's scheduled payday was dropped and the month skipped. | Stand-ins, the calendar's recorded runs and the correction notice follow `source_pay_period_id` to the chain's root (bounded, cycle-guarded). | §4.2, §6.3 |
+| B4 | A committed pay-date move into another month left the run's frozen lines on the old month: a later run then billed the wrong month, or crashed at commit. | Any cross-month move of a run with a scheduled-loan line is refused (void and redo). The month check also counts stand-ins. | §4.6 |
+| S5 | A reversed paycheck still made its month "missed". | Missed-month detection skips lines on reversed paychecks. | §4.3 |
+| S6 | The `later_month_recorded` card could name a voided run. | It names the run the line blocks on: committed, not voided. | §6.3 |
+| S7 | A carry on a loan whose payroll deduction ended showed no warning. | `carried_not_eligible` whenever the loan isn't eligible today. | §6.3 |
+| N8–N10 | Switch off still showed calendar cards; commit let a schedule `ArgumentError` escape; the next scheduled payday ignored a later first deduction date. | Board shows only the calculation error; commit refuses with the message; `NextPayday` starts at the loan's first deduction or balance date and builds each year's calendar once per worksheet. | §6.3, §5.5 |
+| PR 1 | A due waived after its run committed: how a recalculation treats it. | Decided in §3.5: a run that has ledger entries is committed and never recalculated; its saved lines are the record. | §3.5 |
 
 ## Changes in revision 4
 
@@ -326,11 +347,12 @@ into `payroll_item_loan_schedule_lines.carried_from`, so a posted stub never cha
 | Unpaid reopen (void + correction run) | as void | the correction run rebuilds them | A correction run is not a scheduled payday (decision 4). `copy_payroll_items!` drops copied `named_loan_payments` keys for scheduled loans and resets their copied payroll-field entries to `employee_default` without `loan_requested_amount` or `uncapped_amount` (S2, R2-S4), so nothing acts as a hidden override. |
 | Commit of a correction run | `payment` only with an active `collect_carried_on_run` decision | — | As for other runs. |
 | A fresh regular run for a voided scheduled payday (not a correction run) | `due` already exists from the voided run, so `scheduled_amount = 0`; `payment` for the carry | — | No second due (S5). |
-| Committed pay-date correction | none | — | Refused for a run with schedule entries, and for a move that would change either month's scheduled payday (§4.6). |
+| Committed pay-date correction | none | — | Refused for a run with schedule entries, for a move into another month of a run with any scheduled-loan line, and for a move that would change either month's scheduled payday (§4.6). |
 | Loan paid off by payroll | `payment` | — | With the capped due, `owed` reaches 0 with the balance (§3.1). Nothing carries. A void of the payoff restores both. |
 | `mark_paid_off!` | `payment` entry for `owed`, linked to the manual transaction, on any loan with `owed > 0` (R2-S2) | — | Clears the carry with the balance. |
 | Payroll payment on an every-payday loan with `owed > 0` (left by a void, S1) | `payment` for `max(0, owed − new_balance)` when positive (balance-tracked only) | — | Keeps `owed ≤ balance` (R2-S2). The loan detail shows the carry with a warning; it is waived, or collected after switching back to second payday. |
 | `record_addition!` | none | — | `owed ≤ balance` still holds; nothing old revives. |
+| Waiver recorded after a run committed, covering that run's due (PR 1's open question) | `waiver` | none: the committed run's lines stay as saved | Only a committed run has ledger entries, and a committed run is never recalculated (its lines are frozen, PR 1). Its run board shows its saved lines, never a fresh computation, so a later waiver doesn't make it look stale or change its numbers. A computation that leaves a run out (§4.3, §5.5) applies credits to the remaining dues oldest first; credit left over is dropped, not carried as a negative amount (the excluded `owed` stops at zero), so a waiver never lowers another month's target or the run's own installment. |
 | Suspend / reactivate | none | — | No dues accrue while suspended (no line, no due). `owed` carries through; the reactivate dialog shows it. |
 | `stop!` (recurring loans) | none | — | Refused while `owed > 0`: "Truck loan has $60.00 carried. Collect it on a payroll or waive it before stopping." |
 | Loan schedule changed (every ↔ second payday, payment amount, first deduction date) | none | stale | Commit drift check (§5.5). Switching second payday → every payday needs `owed = 0` (collect or waive first). Switching every payday → second payday is allowed with `owed > 0`: it collects on the next scheduled payday, and `owed ≤ balance` caps it. While `owed > 0`, `first_deduction_date` and `balance_as_of` can't move later, and setting either from blank to a date counts as moving it later: "Truck loan has $60.00 carried. Collect or waive it before moving the first deduction date later." (R2-B2, R3-S5). Past dues keep their amounts. |
@@ -388,7 +410,7 @@ calendar month of *p*.
    - If *G* starts inside the window and runs through the end of *M* (`ends_on` blank or ≥ `M.end`), project *G*'s periods across the whole window anyway. If every projected row with a period end before *g* that could land in *M* (a step 4 candidate in *M*) matches a recorded eligible run, or its stand-in, for the same period end, and no recorded run that overlaps `[M.begin − L, g)` lies off *G*'s grid, use *G* (R3-N1: older runs under an earlier frequency don't count). Those paydays are already fixed by recorded runs, so the earlier segment can't change the answer (R2-S1). This covers confirming an automatic schedule at switch-on over a seeded `manual` row, and a pay-date-rule change whose earlier periods have all been created.
    - If *G* is the company's first schedule row, use it and drop projected rows with a period end before *g* (S5).
    - Otherwise (a period before *g* that could land in *M* hasn't been created, or a run is off the new grid) → `needs_review`.
-3. **Rows.** Take `PaydayRule.year_calendar(segment, y, recorded: runs)[:pay_dates]` for `y = M.year`, plus `M.year − 1` when *M* is January and `M.year + 1` when *M* is December. Merge them, keyed by `(period_end, pay_period_id)`. `recorded:` is a new optional argument (default: today's behavior, so other callers don't change). `MonthPaydays` passes eligible regular runs **without** `.uniq`, plus each non-voided correction run (`correction_status = 'correction'`) whose source chain starts at an eligible regular run, standing in for its voided source (R2-N3). A correction run counts as a payday in the calendar but is never itself a scheduled payday (§4.1). Before using the rows:
+3. **Rows.** Take `PaydayRule.year_calendar(segment, y, recorded: runs)[:pay_dates]` for `y = M.year`, plus `M.year − 1` when *M* is January and `M.year + 1` when *M* is December. Merge them, keyed by `(period_end, pay_period_id)`. `recorded:` is a new optional argument (default: today's behavior, so other callers don't change). `MonthPaydays` passes eligible regular runs **without** `.uniq`, plus each non-voided correction run (`correction_status = 'correction'`) whose source chain starts at an eligible regular run, standing in for its voided source (R2-N3). The chain is followed through `source_pay_period_id` to its root, the first run with no source (`LoanSchedules::CorrectionChain`), so a correction of a correction stands in for the same regular run. The walk stays in the company, stops at a repeated run and after 25 runs; a chain that doesn't reach a root has no stand-in. A correction run counts as a payday in the calendar but is never itself a scheduled payday (§4.1). Before using the rows:
    - Two non-voided runs (or their stand-ins) for the same period end → **hard blocker** `duplicate_period` on every eligible run in *M*.
    - A recorded run that partly overlaps a projected period without containing its end → `needs_review`.
    - If *R*'s own row is missing → `needs_review`.
@@ -440,12 +462,15 @@ ledger effects run (R2-B1).
 Hard blockers stop approve and commit. Each has its own card on the run board with a plain message and
 the actions that clear it. None of them asks which payday of the month this is.
 
-- **`already_recorded`** (was rule 7). "November's scheduled loan deduction was already recorded on the Nov 15 payroll. This payroll would also be November's scheduled payday." Actions: change this payroll's pay date; void and redo the other payroll; or record "This payroll takes no scheduled installment" (`not_scheduled_payday`, permitted role, reason). The last one is safe: the month already has its installment. This happens when a payday expected in the next month is paid in this one after all (for example, staff confirm a weekend date instead of the proposed Monday).
+- **`already_recorded`** (was rule 7). It counts only loans that get a line on *R*: a financially reportable paycheck on *R* and `LoanSchedules.eligible?` on it. A paid-off or not-yet-started loan's due never makes "no scheduled installment" an answer for another loan. "November's scheduled loan deduction was already recorded on the Nov 15 payroll. This payroll would also be November's scheduled payday." Actions: change this payroll's pay date; void and redo the other payroll; or record "This payroll takes no scheduled installment" (`not_scheduled_payday`, permitted role, reason). The last one is safe: the month already has its installment. This happens when a payday expected in the next month is paid in this one after all (for example, staff confirm a weekend date instead of the proposed Monday).
 - **`later_month_recorded`** (was rule 8). "December's scheduled loan deduction was already recorded on the Dec 15 payroll. Commit payrolls in pay-date order: void the Dec 15 payroll and redo it after this one, or correct this payroll's pay date." There is no "skip" action, because skipping would leave November with no installment. It applies only to the line's own month; a missed-month add-on never triggers it.
 - **`missed_month`** (simplified in revision 3, R2-B3). For one loan, month *M′* is **missed** when all of these hold:
   1. the payday that today's calendar (§4.2 for *M′*) makes *M′*'s scheduled payday is a run *S′* other than *R* that is committed and not voided (a regular run, or a committed non-voided correction run standing in for one; never a draft or calculated correction run, whose pay date can still change), and ***S′* itself** saved a `not_scheduled` or `collect_only` line for this loan (R3-S3). It never falls back to the voided run a correction run replaced: an employee paid by mistake on the voided run and removed on the correction run was never paid that month and isn't billed, and an employee added on a correction run that collected only the carry (`collect_only`) is still found. If the voided run's line was `scheduled`, it wrote the month's `due`, so condition 2 already rules the month out;
   2. there is no `due` for this loan and *M′*;
-  3. *M′* is before or equal to *M*, and that line belongs to the current switch activation.
+  3. *M′* is before or equal to *M*, and that line belongs to the current switch activation;
+  4. *S′*'s paycheck for the employee wasn't reversed (`payroll_reversed_at` blank). A reversed paycheck was never paid that month, so the month isn't billed, as for a voided run.
+
+  When *R*'s own line is `scheduled`, *M* itself is never a candidate: *R* takes *M*'s installment, so the month is never targeted twice. That happens when staff answer an off-schedule run as *M*'s scheduled payday while another committed run is *M*'s scheduled payday by today's calendar.
 
   Condition 1 already means the loan was eligible on *S′* (it had a line), and it has a line on *R*, so it is eligible now. A loan that was every payday then, that started later, or whose employee wasn't on *S′* (Q1) had no line there and is never "missed". This happens only when a projection was wrong: Nov 15 committed expecting a Nov 30 payday, and that payroll was then dated Dec 1, so November's only payday is Nov 15.
 
@@ -567,7 +592,8 @@ pay-date-rule change while a period before it hasn't been created, or for an off
 `PayPeriodPayDateCorrectionService` gains a guard when the company has any scheduled loan or any
 schedule entries:
 - It refuses to move a run that has schedule entries (`due` or `payment`), or any line that is `scheduled` or `collect_only` or has a `missed` entry, even when it wrote $0 (R2-N3): "This payroll recorded scheduled loan deductions. Void and redo it to change its pay date." (A same-month move would leave `slot_pay_date` and stub text pointing at the old date.)
-- For any other committed regular run, it recomputes `MonthPaydays` for the old month and the new month with the moved date. It refuses if any committed run's line would change status in either month: "Moving this payroll from Nov 15 to Dec 1 would change which payday is scheduled for loan deductions in November and December."
+- It refuses to move a run with **any** scheduled-loan line into another month, `not_scheduled` included: "This payroll has scheduled loan lines for November. Void and redo it to move its pay date to December." The frozen line keeps its month, and missed-month detection would read it against the new pay date (billing the wrong month, or a due whose slot pay date is outside its month).
+- For any other committed regular run, it recomputes `MonthPaydays` for the old month and the new month with the moved date, for each committed regular run and stand-in (§4.2 step 3) with lines in those months. It refuses if any of them would change status: "Moving this payroll from Nov 15 to Dec 1 would change which payday is scheduled for loan deductions in November and December."
 
 ### 4.7 Adding a schedule later
 
@@ -679,7 +705,7 @@ ignores ledger entries it wrote itself (a retry), as §4.3 says (R2-B1).
    - `taken` equals the deduction row amount (0 when there's no row) and is ≤ `target`.
 
    This step runs before anything is written (B2). Writing a `due` moves its amount from `scheduled_amount` into `carried_in`, so recomputing afterwards would see a different split. **Nothing after step 1 calls `Due` again**; steps 3 and 4 use the line step 1 checked.
-2. **Write dues.** For each `scheduled` line with `scheduled_amount > 0`: `find_or_create_by!(employee_loan_id, due_month: M)`. For each covered `missed` entry: the same for its month, with its `slot_pay_date` and amount. An existing row must have the same `pay_period_id` and amount (an idempotent retry); otherwise raise.
+2. **Write dues.** For each `scheduled` line with `scheduled_amount > 0`: `find_or_create_by!(employee_loan_id, due_month: M)`. For each covered `missed` entry: the same for its month, with its `slot_pay_date` and amount. One commit writes at most one due per loan and month: a second one (a line listing its own month as missed, or two lines for one loan) is refused, never taken as a retry. A row already there from before this commit must have the same `pay_period_id` and amount (an idempotent retry); otherwise raise. A schedule `ArgumentError` here (a missing or changed line) is a refusal, as at approve.
 3. **`PayrollLoanConfigurationGuard`** (it runs first inside `apply_loan_payments!`, `payroll_calculator.rb:54`) gets the run's checked lines. A scheduled loan is satisfied by its line: a row equal to `taken`, or `taken = 0` (skipped, or cut to $0 by the floor). This fixes the B2 deadlock when the paycheck also has a direct `loan_deduction`. Every-payday loans keep today's check.
 4. **`record_payment!`** gets `schedule_line:` for a scheduled loan. It keeps today's snapshot, `active?` and `repayment_schedule_active_on?` checks, and replaces the `scheduled_payment_for(...) == amount` check (`employee_loan.rb:84`) with: the line belongs to this loan and item, `line.taken == amount` and `amount ≤ line.target`. It appends the `payment` entry for the transaction's actual payment (`create_or_find_by` on `loan_transaction_id`). A scheduled loan without a line raises. Every-payday loans run today's check, plus the §3.1 clamp when `owed > 0`.
 
@@ -736,7 +762,8 @@ origins ("$50.00 from Nov 25, 2026"), and a history table (month · scheduled ·
 waived). Warnings: the loan is on every payday with `owed > 0` (S1): "Truck loan has $100.00 carried
 from a voided payroll, but it now deducts every payday, so the carried amount isn't collected. Waive
 it, or switch the loan back to the second payday to collect it."; or the carry is waiting because the
-loan isn't eligible (suspended, before its first deduction date, payroll field ended). The panel and
+loan isn't eligible (suspended, before its first deduction or balance date, or whenever
+`LoanSchedules.eligible?` is false today: its payroll field or deduction ended or is inactive). The panel and
 **Waive carried amount** show for any loan with `owed > 0`, whatever its schedule (R2-S2). The waiver
 (capability only) asks for an amount (default: all) and a required reason. The copy says plainly that,
 for a balance-tracked loan, a waiver drops the catch-up but **does not reduce the loan balance**; later
@@ -763,7 +790,10 @@ month shows the amount, not "Not deducted this payday" (R3-S4).
 - `needs_review` card: the reason, the dated rows, and the yes/no question (§4.3).
 - One card per hard blocker type, with its message and actions (§4.3). The missed-month card lists only the affected employees and loans, with one button: "Take November's installment on this payroll" (capability, reason).
 - On off-cycle and correction runs: "Collect carried loan amounts on this run" (capability, reason). Staff can then lower or skip per employee.
-- A correction run whose source was a scheduled payday: "The payroll this corrects took scheduled loan deductions. They will carry to Dec 31 unless you collect them on this run."
+- A correction run whose source was a scheduled payday: "The payroll this corrects took scheduled loan deductions. They will carry to Dec 31 unless you collect them on this run." It looks at every run up the correction chain (§4.2 step 3), so a correction of a correction shows it too.
+- The `later_month_recorded` card names the run the line blocks on: the earliest later-month due from a committed, non-voided run.
+- With the switch off, the board shows no calendar cards: only the calculation error a scheduled loan raises.
+- A committed run's board shows its saved lines (§3.5).
 
 Decisions can be made or revoked only while the run is draft or calculated; any change requires
 recalculation (§5.5).
@@ -837,8 +867,10 @@ a role without the capability is `403 { "error": "Admin, organization admin or a
 ```
 
 `cards` lists only what applies; a card with `blocking: true` stops approve and commit, and its
-`message` is the refusal text. `lines` is worked out fresh; `taken` is from the last calculation and
-`stale: true` means a recalculation would change the line.
+`message` is the refusal text. With the switch off (`enabled: false`), `cards` holds at most the
+`calculation_error` card. Before commit, `lines` is worked out fresh; `taken` is from the last
+calculation and `stale: true` means a recalculation would change the line. On a committed run
+(`committed_at` set, voided included), `lines` are the saved lines and `stale` is always false (§3.5).
 
 **Run decisions** (`manage_loan_schedule_exceptions`; draft or calculated runs only; a calculated run
 goes back to draft, so it must be recalculated):
@@ -866,6 +898,9 @@ goes back to draft, so it must be recalculated):
      "months": [ { "month", "slot_pay_date", "pay_period_id", "scheduled", "paid", "waived", "open" } ],
      "entries": [ { "id", "entry_type", "amount", "due_month", "slot_pay_date", "pay_period_id", "pay_date", "loan_transaction_id",
                     "reason", "recorded_by", "created_at" } ] } }`
+  `next_scheduled_payday` is the first scheduled payday after today, on or after the loan's first deduction and balance
+  dates. `carried_not_eligible` covers a suspended or paid-off loan, a later first deduction or balance date, and a loan
+  with no active payroll deduction.
 - `POST /employee_loans/:id/waive_scheduled_carry` (`manage_loan_schedule_exceptions`) with `{ "amount": "60.00" (optional; all
   when blank), "reason": "5–500 chars" }` → `200 { "waiver": { "id", "amount", "reason" }, "loan": { ...loan payload... },
   "loan_schedule": { ...as above... } }`. Audited as `employee_loans#waive_scheduled_carry` with amount, owed before and after.

@@ -40,14 +40,19 @@ module LoanSchedules
 
       # A non-voided correction run that replaces a voided regular run. It
       # takes that run's place in the month's calendar, but is never itself
-      # a scheduled payday (§4.1, R2-N3).
+      # a scheduled payday (§4.1, R2-N3). A correction of a correction stands
+      # in for the chain's root run (CorrectionChain).
       def stand_in_run?(pay_period)
         return false unless pay_period.correction_status == "correction" && pay_period.source_pay_period_id
         return false if pay_period.parallel_run? || pay_period.test_workspace_role.present? || pay_period.status == "retired_history"
 
-        source = PayPeriod.find_by(id: pay_period.source_pay_period_id)
-        source.present? && source.cycle == "regular" && source.run_purpose == "regular" && !source.parallel_run? &&
-          source.test_workspace_role.nil?
+        stand_in_root?(CorrectionChain.root(pay_period))
+      end
+
+      # A chain root a correction run can stand in for.
+      def stand_in_root?(root)
+        root.present? && root.cycle == "regular" && root.run_purpose == "regular" && !root.parallel_run? &&
+          root.test_workspace_role.nil?
       end
 
       # The calendar answer for a run, without staff decisions. A correction
@@ -225,17 +230,16 @@ module LoanSchedules
       end
     end
 
-    # Every eligible regular run (duplicates included) and each non-voided
-    # correction run standing in for a voided eligible one (§4.2 step 3).
+    # Every eligible regular run (duplicates included) and each correction
+    # run whose chain root is an eligible regular run (§4.2 step 3).
     def recorded_runs
       @recorded_runs ||= begin
         range = Date.new(@month.year - 2, 11, 1)..Date.new(@month.year + 1, 12, 31)
         base = PayPeriod.where(company_id: @run.company_id, end_date: range, parallel_run: false, test_workspace_role: nil)
           .where.not(status: "retired_history")
         regular = base.where(cycle: "regular", run_purpose: "regular", correction_status: nil)
-        stand_ins = base.where(correction_status: "correction")
-          .where(source_pay_period_id: PayPeriod.where(company_id: @run.company_id, cycle: "regular", run_purpose: "regular",
-            parallel_run: false, test_workspace_role: nil).select(:id))
+        stand_in_ids = CorrectionChain.roots(@run.company_id).select { |_id, root| self.class.stand_in_root?(root) }.keys
+        stand_ins = base.where(correction_status: "correction", id: stand_in_ids)
         runs = regular.or(stand_ins).order(:id).to_a
         runs << @run unless runs.any? { |run| run.id == @run.id }
         runs.map { |run| run.id == @run.id ? @run : run }
