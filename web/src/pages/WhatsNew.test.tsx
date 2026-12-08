@@ -4,8 +4,10 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WhatsNew } from './WhatsNew';
 import {
+  formatReleaseNoteWhoItAffects,
   RELEASE_NOTES_CHANGED_EVENT,
   resolveReleaseNotePath,
+  resolveReleaseNoteWhoItAffects,
   type ReleaseNotesChangedDetail,
   type ReleaseNotesIndexResponse,
   type ReleaseNotesMarkReadResponse,
@@ -67,7 +69,81 @@ describe('WhatsNew page', () => {
     render(<MemoryRouter><WhatsNew /></MemoryRouter>);
 
     expect(await screen.findByText('No updates yet.')).toBeTruthy();
+    expect(screen.getByText("When new updates are ready, you'll see them here.")).toBeTruthy();
+    const homeLink = screen.getByRole('link', { name: 'Back to Home' });
+    expect(homeLink.getAttribute('href')).toBe('/app');
     expect(markReadMock).not.toHaveBeenCalled();
+  });
+
+  it('shows CardSkeleton placeholders while loading and inline error Alert with Try again on failure', async () => {
+    let rejectFirst!: (reason?: unknown) => void;
+    listMock
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }))
+      .mockResolvedValueOnce({
+        release_notes: [],
+        earlier_changes: [],
+        pagination: { page: 1, per_page: 20, total_count: 0, total_pages: 1, has_more: false },
+        unread_count: 0,
+        snapshot_unread_note_ids: [],
+      });
+
+    render(<MemoryRouter><WhatsNew /></MemoryRouter>);
+
+    expect(screen.getByRole('status', { name: 'Loading updates' })).toBeTruthy();
+
+    rejectFirst(new Error('Service temporarily unavailable'));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain("We couldn't load updates right now.");
+    expect(alert.textContent).toContain('Service temporarily unavailable');
+    const retryBtn = alert.querySelector('button');
+    expect(retryBtn?.textContent).toBe('Try again');
+
+    fireEvent.click(retryBtn!);
+    expect(await screen.findByText('No updates yet.')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('renders collapsible Earlier changes with bullet lists and omits duplicate date and default audience', async () => {
+    listMock.mockResolvedValue({
+      release_notes: [],
+      earlier_changes: [
+        {
+          id: 151,
+          title: 'December 2026',
+          what_changed: '• Two-step sign-in required for everyone\n• Firm run board, client dashboard and team access',
+          why: 'Roundup of December improvements.',
+          where_label: null,
+          where_path: null,
+          who_it_affects: 'Firm staff',
+          audience: 'firm_staff',
+          category: 'summary',
+          released_on: '2026-12-08',
+          published_at: '2026-12-08T00:00:00Z',
+          major: false,
+          unread: false,
+          screenshots: [],
+        },
+      ],
+      pagination: { page: 1, per_page: 20, total_count: 0, total_pages: 1, has_more: false },
+      unread_count: 0,
+      snapshot_unread_note_ids: [],
+    });
+
+    render(<MemoryRouter><WhatsNew /></MemoryRouter>);
+
+    const details = await screen.findByTestId('earlier-change-151') as HTMLDetailsElement;
+    expect(details.tagName).toBe('DETAILS');
+    expect(details.open).toBe(false);
+    expect(details.className).toContain('scroll-mt-24');
+    expect(screen.getByText('December 2026')).toBeTruthy();
+    expect(screen.queryByText('December 8, 2026')).toBeNull();
+    expect(screen.queryByText(/Who it affects:/i)).toBeNull();
+
+    const bullets = details.querySelectorAll('ul > li');
+    expect(bullets).toHaveLength(2);
+    expect(bullets[0].textContent).toBe('Two-step sign-in required for everyone');
+    expect(bullets[1].textContent).toBe('Firm run board, client dashboard and team access');
   });
 
   it('renders release notes with plain-language fields, Take me there button, Earlier changes, and marks read', async () => {
@@ -148,8 +224,15 @@ describe('WhatsNew page', () => {
     expect(screen.getByText('Saves extra clicks when recording weekly tax deposits.')).toBeTruthy();
     expect(screen.getByText('Firm staff using Remittance queue')).toBeTruthy();
 
+    const unreadCard = screen.getByTestId('release-note-201');
+    expect(unreadCard.className).toContain('border-primary-300');
+    expect(unreadCard.className).toContain('scroll-mt-24');
+    const readCard = screen.getByTestId('release-note-200');
+    expect(readCard.className).toContain('border-neutral-200');
+
     const firstLink = screen.getByRole('link', { name: 'Take me there: Remittance Queue' });
     expect(firstLink.getAttribute('href')).toBe('/app/remittance-queue');
+    expect(firstLink.className).toContain('rounded-full');
 
     const scopedLink = screen.getByRole('link', { name: 'Take me there: Company Policies' });
     expect(scopedLink.getAttribute('href')).toBe('/companies/42/policies');
@@ -289,7 +372,10 @@ describe('WhatsNew page', () => {
     await waitFor(() => expect(scrollIntoViewMock).toHaveBeenCalledTimes(1));
     // Stops auto-paging once the target is loaded even though page 3 still exists.
     expect(listMock).toHaveBeenCalledTimes(2);
-    expect(screen.getByTestId('release-note-500').className).toContain('border-primary-400');
+    const highlightedCard = screen.getByTestId('release-note-500');
+    expect(highlightedCard.className).toContain('border-primary-500');
+    expect(highlightedCard.className).toContain('scroll-mt-24');
+    expect(highlightedCard.className).toContain('lg:scroll-mt-32');
   });
 
   it('stops auto-paging when has_more is false and the banner target never appears', async () => {
@@ -502,5 +588,20 @@ describe('WhatsNew page', () => {
     expect(resolveReleaseNotePath('https://evil.example', 42)).toBeNull();
     expect(resolveReleaseNotePath('//evil.example/path', 42)).toBeNull();
     expect(resolveReleaseNotePath('javascript:alert(1)', 42)).toBeNull();
+  });
+
+  it('deduplicates Client portal users using Client Portal in who-it-affects helpers', () => {
+    expect(
+      resolveReleaseNoteWhoItAffects(
+        { audience: 'client_portal', module_switch_key: 'client_portal_enabled' },
+        {
+          module_switch_keys: [{ key: 'client_portal_enabled', label: 'Client Portal' }],
+          platform_module_keys: [],
+          required_capabilities: [],
+        },
+      ),
+    ).toBe('Client portal users');
+    expect(formatReleaseNoteWhoItAffects('Client portal users using Client Portal')).toBe('Client portal users');
+    expect(formatReleaseNoteWhoItAffects('Firm staff using Client Portal')).toBe('Firm staff using Client Portal');
   });
 });

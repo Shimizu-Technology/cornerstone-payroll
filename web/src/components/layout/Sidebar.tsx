@@ -385,7 +385,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
               <NavLink
                 to="/app/account-security"
                 onClick={() => { setUserMenuOpen(false); onNavigate?.(); }}
-                className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+                className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-700 hover:bg-neutral-50"
               >
                 <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
                 Account &amp; security
@@ -394,17 +394,19 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                 <NavLink
                   to="/app/whats-new"
                   onClick={() => { setUserMenuOpen(false); onNavigate?.(); }}
-                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+                  className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-700 hover:bg-neutral-50"
                 >
                   <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span className="flex-1">What&apos;s new</span>
                   {hasUnreadReleaseNotes && (
                     <>
                       <span
-                        data-testid="whats-new-unread-dot"
-                        className="h-2.5 w-2.5 shrink-0 rounded-full bg-primary-600"
+                        data-testid="whats-new-unread-pill"
+                        className="inline-flex items-center rounded-full bg-primary-100 px-2.5 py-0.5 text-[15px] font-semibold text-primary-800"
                         aria-hidden="true"
-                      />
+                      >
+                        New
+                      </span>
                       {' '}
                       <span className="sr-only">(unread updates)</span>
                     </>
@@ -415,7 +417,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                 <NavLink
                   to="/app/notifications"
                   onClick={() => { setUserMenuOpen(false); onNavigate?.(); }}
-                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+                  className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-700 hover:bg-neutral-50"
                 >
                   <Bell className="h-4 w-4" />
                   Notifications
@@ -423,7 +425,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
               )}
               <button
                 type="button"
-                className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-danger-600 hover:bg-danger-50"
+                className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-danger-600 hover:bg-danger-50"
                 onClick={() => void handleSignOut()}
               >
                 <LogOut className="h-4 w-4" />

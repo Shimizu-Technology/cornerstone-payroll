@@ -13,6 +13,7 @@ import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
 import { useActivityHeartbeat } from '@/hooks/useActivityHeartbeat';
 import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
+import { canViewReleaseNotes, useReleaseNotesUnread } from '@/hooks/useReleaseNotesUnread';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { ReleaseNotesUnreadProvider } from '@/contexts/ReleaseNotesUnreadContext';
@@ -25,6 +26,39 @@ function isEditableShortcutTarget(target: EventTarget | null) {
   if (!(target instanceof HTMLElement)) return false;
   const tagName = target.tagName.toLowerCase();
   return target.isContentEditable || tagName === 'input' || tagName === 'textarea' || tagName === 'select';
+}
+
+function MobileNavTrigger({
+  expanded,
+  onOpen,
+  role,
+}: {
+  expanded: boolean;
+  onOpen: () => void;
+  role: string | null | undefined;
+}) {
+  const { hasUnread } = useReleaseNotesUnread();
+  const showUnreadDot = canViewReleaseNotes(role) && hasUnread;
+
+  return (
+    <button
+      type="button"
+      className="relative inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-neutral-300 bg-white p-2 text-neutral-700 shadow-sm transition hover:bg-neutral-50"
+      onClick={onOpen}
+      aria-label={showUnreadDot ? 'Open navigation (unread updates)' : 'Open navigation'}
+      aria-expanded={expanded}
+      aria-haspopup="dialog"
+    >
+      <Menu className="h-5 w-5" />
+      {showUnreadDot && (
+        <span
+          data-testid="mobile-nav-unread-dot"
+          className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-primary-600 ring-2 ring-white"
+          aria-hidden="true"
+        />
+      )}
+    </button>
+  );
 }
 
 export function Layout() {
@@ -175,16 +209,11 @@ export function Layout() {
 
       <div className="relative flex min-w-0 flex-1 flex-col overflow-x-clip lg:overflow-hidden">
         <div data-app-top-bar className={`sticky z-40 flex items-center justify-between border-b border-neutral-200/80 bg-white pb-3 pl-[calc(1rem+env(safe-area-inset-left))] pr-[calc(1rem+env(safe-area-inset-right))] lg:hidden ${supportToken ? 'top-(--support-bar-height,0px) pt-3' : 'top-0 pt-[calc(0.75rem+env(safe-area-inset-top))]'}`}>
-          <button
-            type="button"
-            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-neutral-300 bg-white p-2 text-neutral-700 shadow-sm transition hover:bg-neutral-50"
-            onClick={() => setMobileNavOpen(true)}
-            aria-label="Open navigation"
-            aria-expanded={mobileNavOpen}
-            aria-haspopup="dialog"
-          >
-            <Menu className="h-5 w-5" />
-          </button>
+          <MobileNavTrigger
+            expanded={mobileNavOpen}
+            onOpen={() => setMobileNavOpen(true)}
+            role={user?.role}
+          />
           <div className="flex min-w-0 items-center justify-center gap-2.5">
             {showClientBrand && clientLogoUrl && (
               <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-neutral-200 bg-white p-0.5 shadow-xs">

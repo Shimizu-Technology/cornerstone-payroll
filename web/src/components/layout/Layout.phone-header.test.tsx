@@ -9,7 +9,22 @@ const scope = vi.hoisted(() => ({
   demo: true,
   companyName: 'Harbor Bakery LLC',
   organizationName: 'Cornerstone Accounting',
+  hasUnreadReleaseNotes: false,
 }));
+
+vi.mock('@/hooks/useReleaseNotesUnread', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/useReleaseNotesUnread')>();
+  return {
+    ...actual,
+    useReleaseNotesUnread: () => ({
+      unreadCount: scope.hasUnreadReleaseNotes ? 1 : 0,
+      hasUnread: scope.hasUnreadReleaseNotes,
+      majorNote: null,
+      dismissMajorNote: vi.fn(),
+      refresh: vi.fn(),
+    }),
+  };
+});
 
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({
@@ -43,6 +58,7 @@ beforeEach(() => {
   scope.demo = true;
   scope.companyName = 'Harbor Bakery LLC';
   scope.organizationName = 'Cornerstone Accounting';
+  scope.hasUnreadReleaseNotes = false;
 });
 
 afterEach(() => {
@@ -133,5 +149,33 @@ describe('Behavior fix 2: Phone header shows active client name only on client-s
     expect(within(topBar).getByText(scope.organizationName)).toBeTruthy();
     expect(within(topBar).queryByText(scope.companyName)).toBeNull();
     expect(within(topBar).queryByText('Demo')).toBeNull();
+  });
+});
+
+describe('Phone navigation unread indicator', () => {
+  it('shows an unread dot on the mobile menu button when staff or clients have unread release notes', () => {
+    scope.hasUnreadReleaseNotes = false;
+    const cleanBar = renderAt('/app');
+    expect(within(cleanBar).queryByTestId('mobile-nav-unread-dot')).toBeNull();
+    expect(within(cleanBar).getByRole('button', { name: 'Open navigation' })).toBeTruthy();
+    cleanup();
+
+    scope.role = 'admin';
+    scope.hasUnreadReleaseNotes = true;
+    const staffBar = renderAt('/app');
+    expect(within(staffBar).getByTestId('mobile-nav-unread-dot')).toBeTruthy();
+    expect(within(staffBar).getByRole('button', { name: 'Open navigation (unread updates)' })).toBeTruthy();
+    cleanup();
+
+    scope.role = 'client';
+    scope.hasUnreadReleaseNotes = true;
+    const clientBar = renderAt('/app');
+    expect(within(clientBar).getByTestId('mobile-nav-unread-dot')).toBeTruthy();
+    cleanup();
+
+    scope.role = 'employee';
+    scope.hasUnreadReleaseNotes = true;
+    const employeeBar = renderAt('/app');
+    expect(within(employeeBar).queryByTestId('mobile-nav-unread-dot')).toBeNull();
   });
 });

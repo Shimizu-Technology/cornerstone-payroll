@@ -10,14 +10,28 @@ import {
   Trash2,
 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
+import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { ActionFeedback } from '@/components/ui/action-feedback';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
+import { Textarea } from '@/components/ui/textarea';
+import { MajorReleaseBannerContent } from '@/components/release-notes/MajorReleaseBanner';
 import { ReleaseNoteCard } from '@/components/release-notes/ReleaseNoteCard';
 import { useCompany } from '@/contexts/CompanyContext';
 import { ApiError } from '@/services/api';
 import {
   adminReleaseNotesApi,
   formatReleaseDate,
+  formatReleaseNoteWhoItAffects,
   notifyReleaseNotesChanged,
   resolveReleaseNotePath,
   resolveReleaseNoteWhoItAffects,
@@ -32,6 +46,11 @@ import {
 
 type StatusFilter = 'all' | ReleaseNoteStatus;
 type AudienceFilter = 'all' | 'firm_staff' | 'client_portal';
+
+type PendingEditorTransition =
+  | { type: 'close' }
+  | { type: 'new' }
+  | { type: 'edit'; note: AdminReleaseNoteItem };
 
 interface EditorFormState {
   title: string;
@@ -58,15 +77,15 @@ const EMPTY_GATES: ReleaseNoteGateOptions = {
 const STATUS_BADGE_STYLES: Record<ReleaseNoteStatus, { label: string; className: string }> = {
   draft: {
     label: 'Draft',
-    className: 'border-neutral-300 bg-neutral-100 text-neutral-800',
+    className: 'bg-neutral-100 text-neutral-800',
   },
   approved: {
     label: 'Approved',
-    className: 'border-amber-200 bg-amber-50 text-amber-900',
+    className: 'bg-warning-50 text-warning-900 ring-1 ring-inset ring-warning-200/80',
   },
   published: {
     label: 'Published',
-    className: 'border-emerald-200 bg-emerald-50 text-emerald-900',
+    className: 'bg-success-50 text-success-800 ring-1 ring-inset ring-success-200/80',
   },
 };
 
@@ -183,10 +202,14 @@ export function ReleaseNotesAdmin(): ReactElement {
   const [uploadingSessions, setUploadingSessions] = useState<Set<number>>(() => new Set());
   const [busyNoteIds, setBusyNoteIds] = useState<Set<number>>(() => new Set());
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
+  const [pendingTransition, setPendingTransition] = useState<PendingEditorTransition | null>(null);
+  const [confirmDeleteNoteId, setConfirmDeleteNoteId] = useState<number | null>(null);
 
   const [screenshotFile, setScreenshotFile] = useState<File | null>(null);
+  const [screenshotPreviewUrl, setScreenshotPreviewUrl] = useState<string | null>(null);
   const [screenshotCaption, setScreenshotCaption] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const editorSectionRef = useRef<HTMLElement | null>(null);
 
   const editorSessionRef = useRef(0);
   const editingNoteIdRef = useRef<number | 'new' | null>(null);
@@ -247,6 +270,8 @@ export function ReleaseNotesAdmin(): ReactElement {
       advanceEditorSession();
       setEditingNoteId(null);
       setEditorBaseNote(null);
+      setPendingTransition(null);
+      setConfirmDeleteNoteId(null);
       setScreenshotFile(null);
       setScreenshotCaption('');
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -257,6 +282,28 @@ export function ReleaseNotesAdmin(): ReactElement {
     previousOrgIdRef.current = activeOrganizationId;
     void loadNotes();
   }, [activeOrganizationId, advanceEditorSession, loadNotes]);
+
+  useEffect(() => {
+    if (!screenshotFile || typeof URL.createObjectURL !== 'function') {
+      setScreenshotPreviewUrl(null);
+      return undefined;
+    }
+    const url = URL.createObjectURL(screenshotFile);
+    setScreenshotPreviewUrl(url);
+    return () => {
+      if (typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(url);
+      }
+    };
+  }, [screenshotFile]);
+
+  useEffect(() => {
+    if (editingNoteId === null) return;
+    const section = editorSectionRef.current;
+    if (section && typeof section.scrollIntoView === 'function') {
+      section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [editingNoteId, editorSessionId]);
 
   const editingNote = typeof editingNoteId === 'number' ? editorBaseNote : null;
   const isSavingCurrentSession = savingSessions.has(editorSessionId);
@@ -358,17 +405,51 @@ export function ReleaseNotesAdmin(): ReactElement {
     });
   }, []);
 
-  const startNewNote = () => {
+  const clearSelectedScreenshot = () => {
+    setScreenshotFile(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const applyEditorTransition = (transition: PendingEditorTransition) => {
+    setPendingTransition(null);
+    setConfirmDeleteNoteId(null);
     advanceEditorSession();
-    const blank = emptyForm();
-    newFormBaselineRef.current = blank;
-    setEditingNoteId('new');
-    setEditorBaseNote(null);
-    setForm(blank);
     setScreenshotFile(null);
     setScreenshotCaption('');
     if (fileInputRef.current) fileInputRef.current.value = '';
+
+    if (transition.type === 'close') {
+      setEditingNoteId(null);
+      setEditorBaseNote(null);
+      return;
+    }
+
+    if (transition.type === 'new') {
+      const blank = emptyForm();
+      newFormBaselineRef.current = blank;
+      setEditingNoteId('new');
+      setEditorBaseNote(null);
+      setForm(blank);
+      setFeedback(null);
+      return;
+    }
+
+    setEditingNoteId(transition.note.id);
+    setEditorBaseNote(transition.note);
+    setForm(formFromNote(transition.note));
     setFeedback(null);
+  };
+
+  const requestEditorTransition = (transition: PendingEditorTransition) => {
+    if (editingNoteId !== null && hasUnsavedChanges && !isSavingCurrentSession) {
+      setPendingTransition(transition);
+      return;
+    }
+    applyEditorTransition(transition);
+  };
+
+  const startNewNote = () => {
+    requestEditorTransition({ type: 'new' });
   };
 
   const startEditing = (note: AdminReleaseNoteItem) => {
@@ -376,23 +457,11 @@ export function ReleaseNotesAdmin(): ReactElement {
       setFeedback({ tone: 'error', message: UNSAVED_CHANGES_MESSAGE });
       return;
     }
-    advanceEditorSession();
-    setEditingNoteId(note.id);
-    setEditorBaseNote(note);
-    setForm(formFromNote(note));
-    setScreenshotFile(null);
-    setScreenshotCaption('');
-    if (fileInputRef.current) fileInputRef.current.value = '';
-    setFeedback(null);
+    requestEditorTransition({ type: 'edit', note });
   };
 
   const closeEditor = () => {
-    advanceEditorSession();
-    setEditingNoteId(null);
-    setEditorBaseNote(null);
-    setScreenshotFile(null);
-    setScreenshotCaption('');
-    if (fileInputRef.current) fileInputRef.current.value = '';
+    requestEditorTransition({ type: 'close' });
   };
 
   const discardChanges = () => {
@@ -637,6 +706,7 @@ export function ReleaseNotesAdmin(): ReactElement {
 
     const sessionAtStart = editorSessionRef.current;
     const requestOrg = orgContextRef.current;
+    setConfirmDeleteNoteId(null);
     addBusyNote(note.id);
     setFeedback(null);
     try {
@@ -644,7 +714,7 @@ export function ReleaseNotesAdmin(): ReactElement {
       if (!isCurrentOrgContext(requestOrg)) return;
       setNotes((prev) => prev.filter((item) => item.id !== note.id));
       if (editingNoteIdRef.current === note.id && editorSessionRef.current === sessionAtStart) {
-        closeEditor();
+        applyEditorTransition({ type: 'close' });
       }
       setFeedback({ tone: 'success', message: `Deleted draft "${note.title}".` });
     } catch (caught) {
@@ -664,7 +734,7 @@ export function ReleaseNotesAdmin(): ReactElement {
       return;
     }
     if (!screenshotCaption.trim()) {
-      setFeedback({ tone: 'error', message: 'Enter alt text (caption) before uploading a screenshot.' });
+      setFeedback({ tone: 'error', message: 'Enter an image description before uploading a screenshot.' });
       return;
     }
 
@@ -753,6 +823,20 @@ export function ReleaseNotesAdmin(): ReactElement {
     }
   };
 
+  const resolvedPreviewWherePath = resolveReleaseNotePath(form.where_path.trim() || null, activeCompanyId);
+  const wherePreviewHint = useMemo(() => {
+    const label = form.where_label.trim();
+    const rawPath = form.where_path.trim();
+    if (!label || resolvedPreviewWherePath) return null;
+    if (!rawPath) {
+      return 'Add a Where path (starting with /) to show the Take me there button in the preview.';
+    }
+    if (rawPath.includes(':companyId') && !activeCompanyId) {
+      return 'Select a client company to preview links that use :companyId.';
+    }
+    return 'Where path must start with / (for example /pay-periods) to show the Take me there button.';
+  }, [activeCompanyId, form.where_label, form.where_path, resolvedPreviewWherePath]);
+
   const previewNote: ReleaseNoteItem = useMemo(
     () => ({
       id: editingNote?.id ?? 0,
@@ -760,7 +844,7 @@ export function ReleaseNotesAdmin(): ReactElement {
       what_changed: form.what_changed.trim(),
       why: form.why.trim(),
       where_label: form.where_label.trim() || null,
-      where_path: resolveReleaseNotePath(form.where_path.trim() || null, activeCompanyId),
+      where_path: resolvedPreviewWherePath,
       who_it_affects: resolveReleaseNoteWhoItAffects(form, gateOptions),
       audience: form.audience,
       category: form.category,
@@ -770,24 +854,32 @@ export function ReleaseNotesAdmin(): ReactElement {
       unread: false,
       screenshots: editingNote?.screenshots ?? [],
     }),
-    [activeCompanyId, editingNote, form, gateOptions],
+    [editingNote, form, gateOptions, resolvedPreviewWherePath],
   );
 
   const isEditingPublishedClientAsOrgAdmin =
     Boolean(editingNote && editingNote.audience === 'client_portal' && editingNote.status === 'published' && !canApprove);
+
+  const editorNeedsClientApproval = Boolean(
+    editingNote && editingNote.audience === 'client_portal' && !editingNote.approved_at,
+  );
+  const saveDisabled =
+    isSavingCurrentSession ||
+    isEditingPublishedClientAsOrgAdmin ||
+    (editingNote !== null && !hasUnsavedChanges);
 
   return (
     <div>
       <Header
         organizationWide
         title="Release Notes"
-        description="Write, preview, approve, and publish plain-language updates for firm staff and client portal users."
+        description="Write, preview, approve, and publish updates for firm staff and client portal users."
         mobileSticky={false}
         actions={
           <Button
             type="button"
             onClick={startNewNote}
-            className="min-h-11 gap-2 px-4 text-[15px]"
+            className="min-h-11 gap-2 px-4 text-[15px] sm:min-h-11"
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
             New release note
@@ -801,27 +893,35 @@ export function ReleaseNotesAdmin(): ReactElement {
         )}
 
         {loadError && (
-          <div className="space-y-3">
-            <ActionFeedback tone="error" message={loadError} />
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => void loadNotes()}
-              className="min-h-11 px-4 text-[15px]"
-            >
-              Try again
-            </Button>
-          </div>
+          <Alert tone="error" className="space-y-3 p-5 text-[15px] leading-6">
+            <div>
+              <p className="font-semibold text-danger-950">
+                We couldn&apos;t load release notes right now.
+              </p>
+              <p className="mt-1 text-danger-900">{loadError}</p>
+            </div>
+            <div>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void loadNotes()}
+                className="min-h-11 bg-white px-5 text-[15px] sm:min-h-11"
+              >
+                Try again
+              </Button>
+            </div>
+          </Alert>
         )}
 
         {editingNoteId !== null && (
           <section
+            ref={editorSectionRef}
             aria-label="Release note editor and preview"
-            className="grid gap-6 lg:grid-cols-2"
+            className="grid scroll-mt-24 items-start gap-6 lg:grid-cols-2 lg:scroll-mt-40"
           >
             <form
               onSubmit={(event) => void handleSave(event)}
-              className="space-y-5 rounded-2xl border border-neutral-200 bg-white p-6 shadow-xs"
+              className="space-y-5 rounded-xl border border-neutral-200 bg-white p-5 sm:p-6"
             >
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-100 pb-4">
                 <div>
@@ -837,45 +937,52 @@ export function ReleaseNotesAdmin(): ReactElement {
                     </p>
                   )}
                 </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={closeEditor}
-                  className="min-h-10 px-4 text-[15px]"
-                >
-                  Close editor
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href="#release-note-live-preview"
+                    className="inline-flex min-h-11 items-center rounded-full px-3 text-[15px] font-semibold text-primary-800 hover:bg-primary-50 hover:underline lg:hidden"
+                  >
+                    Jump to preview
+                  </a>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={closeEditor}
+                    className="min-h-11 px-4 text-[15px] sm:min-h-11"
+                  >
+                    Close editor
+                  </Button>
+                </div>
               </div>
 
               {isEditingPublishedClientAsOrgAdmin && (
-                <ActionFeedback
-                  tone="info"
-                  message="Only super admins can edit a published client-facing note. Unpublish it first to edit as a draft."
-                />
+                <Alert tone="info" className="text-[15px] leading-6">
+                  Only super admins can edit a published client-facing note. Unpublish it first to edit as a draft.
+                </Alert>
               )}
 
-              <div>
+              <div className="space-y-1.5">
                 <label htmlFor="rn-title" className="block text-[15px] font-semibold text-neutral-900">
                   Title
                 </label>
-                <input
+                <Input
                   id="rn-title"
                   type="text"
                   required
                   maxLength={200}
                   value={form.title}
                   onChange={(e) => setForm((prev) => ({ ...prev, title: e.target.value }))}
-                  placeholder="Clear, plain-language headline"
-                  className="mt-1.5 w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-base text-neutral-900 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200"
+                  placeholder="Clear headline"
+                  className="h-11 text-base sm:text-base"
                 />
               </div>
 
               <div className="grid gap-4 sm:grid-cols-3">
-                <div>
+                <div className="space-y-1.5">
                   <label htmlFor="rn-audience" className="block text-[15px] font-semibold text-neutral-900">
                     Audience
                   </label>
-                  <select
+                  <Select
                     id="rn-audience"
                     value={form.audience}
                     disabled={editingNote?.status === 'published'}
@@ -886,18 +993,18 @@ export function ReleaseNotesAdmin(): ReactElement {
                         required_capability: e.target.value === 'client_portal' ? '' : prev.required_capability,
                       }))
                     }
-                    className="mt-1.5 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2.5 text-[15px] text-neutral-900 disabled:bg-neutral-100"
+                    className="h-11 pr-9 text-[15px] sm:text-[15px]"
                   >
                     <option value="firm_staff">Firm staff</option>
                     <option value="client_portal">Client portal</option>
-                  </select>
+                  </Select>
                 </div>
 
-                <div>
+                <div className="space-y-1.5">
                   <label htmlFor="rn-category" className="block text-[15px] font-semibold text-neutral-900">
                     Category
                   </label>
-                  <select
+                  <Select
                     id="rn-category"
                     value={form.category}
                     onChange={(e) => {
@@ -908,111 +1015,116 @@ export function ReleaseNotesAdmin(): ReactElement {
                         major: nextCategory === 'summary' ? false : prev.major,
                       }));
                     }}
-                    className="mt-1.5 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2.5 text-[15px] text-neutral-900"
+                    className="h-11 pr-9 text-[15px] sm:text-[15px]"
                   >
                     <option value="new">New</option>
                     <option value="changed">Changed</option>
                     <option value="fixed">Fixed</option>
                     <option value="moved">Moved</option>
                     <option value="summary">Earlier changes summary</option>
-                  </select>
+                  </Select>
                 </div>
 
-                <div>
+                <div className="space-y-1.5">
                   <label htmlFor="rn-released-on" className="block text-[15px] font-semibold text-neutral-900">
                     Release date
                   </label>
-                  <input
+                  <Input
                     id="rn-released-on"
                     type="date"
                     required
                     value={form.released_on}
                     onChange={(e) => setForm((prev) => ({ ...prev, released_on: e.target.value }))}
-                    className="mt-1.5 w-full rounded-xl border border-neutral-300 px-3 py-2.5 text-[15px] text-neutral-900"
+                    className="h-11 text-[15px] sm:text-[15px]"
                   />
                 </div>
               </div>
 
               {form.audience === 'client_portal' && (
-                <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-[15px] leading-6 text-amber-950">
+                <Alert tone="warning" className="text-[15px] leading-6">
                   Client portal updates stay in draft until a super admin approves them. Editing an approved draft resets it to draft for re-approval.
-                </p>
+                </Alert>
               )}
 
-              <div>
+              <div className="space-y-1.5">
                 <label htmlFor="rn-what-changed" className="block text-[15px] font-semibold text-neutral-900">
                   What changed
                 </label>
-                <textarea
+                <Textarea
                   id="rn-what-changed"
                   required
                   rows={4}
                   value={form.what_changed}
                   onChange={(e) => setForm((prev) => ({ ...prev, what_changed: e.target.value }))}
-                  placeholder="Write in plain language what people will notice."
-                  className="mt-1.5 w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-base leading-6 text-neutral-900 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200"
+                  placeholder="Describe what people will notice."
+                  className="text-base leading-6 sm:text-base"
                 />
               </div>
 
-              <div>
+              <div className="space-y-1.5">
                 <label htmlFor="rn-why" className="block text-[15px] font-semibold text-neutral-900">
                   Why
                 </label>
-                <textarea
+                <Textarea
                   id="rn-why"
                   required
                   rows={3}
                   value={form.why}
                   onChange={(e) => setForm((prev) => ({ ...prev, why: e.target.value }))}
                   placeholder="Explain why this helps or what problem it solves."
-                  className="mt-1.5 w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-base leading-6 text-neutral-900 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200"
+                  className="text-base leading-6 sm:text-base"
                 />
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="rn-where-label" className="block text-[15px] font-semibold text-neutral-900">
-                    Where label (optional)
-                  </label>
-                  <input
-                    id="rn-where-label"
-                    type="text"
-                    maxLength={120}
-                    value={form.where_label}
-                    onChange={(e) => setForm((prev) => ({ ...prev, where_label: e.target.value }))}
-                    placeholder="e.g. Pay Periods"
-                    className="mt-1.5 w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-[15px] text-neutral-900"
-                  />
-                </div>
+              <div className="space-y-2">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <label htmlFor="rn-where-label" className="block text-[15px] font-semibold text-neutral-900">
+                      Where label (optional)
+                    </label>
+                    <Input
+                      id="rn-where-label"
+                      type="text"
+                      maxLength={120}
+                      value={form.where_label}
+                      onChange={(e) => setForm((prev) => ({ ...prev, where_label: e.target.value }))}
+                      placeholder="e.g. Pay Periods"
+                      className="h-11 text-[15px] sm:text-[15px]"
+                    />
+                  </div>
 
-                <div>
-                  <label htmlFor="rn-where-path" className="block text-[15px] font-semibold text-neutral-900">
-                    Where path (optional)
-                  </label>
-                  <input
-                    id="rn-where-path"
-                    type="text"
-                    maxLength={300}
-                    value={form.where_path}
-                    onChange={(e) => setForm((prev) => ({ ...prev, where_path: e.target.value }))}
-                    placeholder="e.g. /pay-periods or /companies/:companyId/policies"
-                    className="mt-1.5 w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-[15px] text-neutral-900"
-                  />
+                  <div className="space-y-1.5">
+                    <label htmlFor="rn-where-path" className="block text-[15px] font-semibold text-neutral-900">
+                      Where path (optional)
+                    </label>
+                    <Input
+                      id="rn-where-path"
+                      type="text"
+                      maxLength={300}
+                      value={form.where_path}
+                      onChange={(e) => setForm((prev) => ({ ...prev, where_path: e.target.value }))}
+                      placeholder="e.g. /pay-periods or /companies/:companyId/policies"
+                      className="h-11 text-[15px] sm:text-[15px]"
+                    />
+                  </div>
                 </div>
+                {wherePreviewHint && (
+                  <p className="text-[15px] leading-6 text-warning-900">{wherePreviewHint}</p>
+                )}
               </div>
 
-              <div>
+              <div className="space-y-1.5">
                 <label htmlFor="rn-who-it-affects" className="block text-[15px] font-semibold text-neutral-900">
                   Who it affects (optional custom label)
                 </label>
-                <input
+                <Input
                   id="rn-who-it-affects"
                   type="text"
                   maxLength={200}
                   value={form.who_it_affects}
                   onChange={(e) => setForm((prev) => ({ ...prev, who_it_affects: e.target.value }))}
                   placeholder="Leave blank to describe audience and selected gate automatically"
-                  className="mt-1.5 w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-[15px] text-neutral-900"
+                  className="h-11 text-[15px] sm:text-[15px]"
                 />
               </div>
 
@@ -1024,159 +1136,198 @@ export function ReleaseNotesAdmin(): ReactElement {
                   Only people whose workspace has these switches, modules, or permissions will see this update.
                 </p>
 
-                <div>
+                <div className="space-y-1.5">
                   <label htmlFor="rn-module-switch" className="block text-[15px] font-medium text-neutral-900">
                     Feature switch
                   </label>
-                  <select
+                  <Select
                     id="rn-module-switch"
                     value={form.module_switch_key}
                     onChange={(e) => setForm((prev) => ({ ...prev, module_switch_key: e.target.value }))}
-                    className="mt-1 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2.5 text-[15px] text-neutral-900"
+                    className="h-11 pr-9 text-[15px] sm:text-[15px]"
                   >
                     <option value="">No feature switch gate</option>
                     {gateOptions.module_switch_keys.map((option) => (
                       <option key={option.key} value={option.key}>
-                        {option.label} ({option.key})
+                        {option.label}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
 
-                <div>
+                <div className="space-y-1.5">
                   <label htmlFor="rn-platform-module" className="block text-[15px] font-medium text-neutral-900">
                     Platform module
                   </label>
-                  <select
+                  <Select
                     id="rn-platform-module"
                     value={form.platform_module_key}
                     onChange={(e) => setForm((prev) => ({ ...prev, platform_module_key: e.target.value }))}
-                    className="mt-1 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2.5 text-[15px] text-neutral-900"
+                    className="h-11 pr-9 text-[15px] sm:text-[15px]"
                   >
                     <option value="">No platform module gate</option>
                     {gateOptions.platform_module_keys.map((option) => (
                       <option key={option.key} value={option.key}>
-                        {option.label} ({option.key})
+                        {option.label}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
 
                 {form.audience === 'firm_staff' && (
-                  <div>
+                  <div className="space-y-1.5">
                     <label htmlFor="rn-capability" className="block text-[15px] font-medium text-neutral-900">
                       Staff capability
                     </label>
-                    <select
+                    <Select
                       id="rn-capability"
                       value={form.required_capability}
                       onChange={(e) => setForm((prev) => ({ ...prev, required_capability: e.target.value }))}
-                      className="mt-1 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2.5 text-[15px] text-neutral-900"
+                      className="h-11 pr-9 text-[15px] sm:text-[15px]"
                     >
                       <option value="">Any firm staff member</option>
                       {gateOptions.required_capabilities.map((option) => (
                         <option key={option.key} value={option.key}>
-                          {option.label} ({option.key})
+                          {option.label}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                   </div>
                 )}
               </fieldset>
 
-              <label className="flex items-start gap-3 rounded-xl border border-neutral-200 px-4 py-3">
+              <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border border-neutral-200 px-4 py-3">
                 <input
                   type="checkbox"
                   checked={form.category === 'summary' ? false : form.major}
                   disabled={form.category === 'summary'}
                   onChange={(e) => setForm((prev) => ({ ...prev, major: e.target.checked }))}
-                  className="mt-1 h-5 w-5 rounded border-neutral-300 text-primary-600 focus:ring-primary-500"
+                  className="mt-1 h-5 w-5 shrink-0 rounded border-neutral-300 text-primary-600 focus:ring-primary-500"
                 />
                 <span className="text-[15px] leading-6 text-neutral-800">
                   <span className="font-semibold text-neutral-900">Major update</span> — show a one-time top banner until each person opens or dismisses it.
                 </span>
               </label>
 
-              <div className="space-y-3 pt-2">
-                {isEditorNoteDirtyOrSaving && (
-                  <p role="status" className="text-[15px] font-medium text-amber-900">
-                    {UNSAVED_CHANGES_MESSAGE}
-                  </p>
-                )}
-                <div className="flex flex-wrap items-center gap-3">
-                  <Button
-                    type="submit"
-                    disabled={isSavingCurrentSession || isEditingPublishedClientAsOrgAdmin}
-                    className="min-h-11 px-5 text-[15px]"
-                  >
-                    {isSavingCurrentSession ? 'Saving…' : editingNoteId === 'new' ? 'Create draft' : 'Save changes'}
-                  </Button>
-
-                  {hasUnsavedChanges && (
+              {/* Save / Discard controls — kept separate from publishing workflow so buttons never shift */}
+              <div className="space-y-4 border-t border-neutral-200 pt-4">
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-3">
                     <Button
-                      type="button"
-                      variant="outline"
-                      disabled={isSavingCurrentSession}
-                      onClick={discardChanges}
-                      className="min-h-11 px-4 text-[15px]"
+                      type="submit"
+                      disabled={saveDisabled}
+                      className="min-h-11 px-5 text-[15px] sm:min-h-11"
                     >
-                      Discard changes
+                      {isSavingCurrentSession ? 'Saving…' : editingNoteId === 'new' ? 'Create draft' : 'Save changes'}
                     </Button>
-                  )}
 
-                  {editingNote && editingNote.audience === 'client_portal' && !editingNote.approved_at && canApprove && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={busyNoteIds.has(editingNote.id) || isEditorNoteDirtyOrSaving}
-                      title={isEditorNoteDirtyOrSaving ? UNSAVED_CHANGES_MESSAGE : undefined}
-                      onClick={() => void handleApprove(editingNote, true)}
-                      className="min-h-11 gap-2 px-4 text-[15px]"
-                    >
-                      <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                      Approve for clients
-                    </Button>
-                  )}
+                    {hasUnsavedChanges && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={isSavingCurrentSession}
+                        onClick={discardChanges}
+                        className="min-h-11 px-4 text-[15px] sm:min-h-11"
+                      >
+                        Discard changes
+                      </Button>
+                    )}
+                  </div>
 
-                  {editingNote && editingNote.status !== 'published' && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={
-                        busyNoteIds.has(editingNote.id) ||
-                        isEditorNoteDirtyOrSaving ||
-                        (editingNote.audience === 'client_portal' && !editingNote.approved_at)
-                      }
-                      title={
-                        isEditorNoteDirtyOrSaving
-                          ? UNSAVED_CHANGES_MESSAGE
-                          : editingNote.audience === 'client_portal' && !editingNote.approved_at
-                            ? 'Super admin approval is required before publishing a client portal note.'
-                            : undefined
-                      }
-                      onClick={() => void handlePublish(editingNote, true)}
-                      className="min-h-11 gap-2 px-4 text-[15px]"
-                    >
-                      <Send className="h-4 w-4" aria-hidden="true" />
-                      Publish
-                    </Button>
-                  )}
-
-                  {editingNote && editingNote.status === 'published' && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={busyNoteIds.has(editingNote.id) || isEditorNoteDirtyOrSaving}
-                      title={isEditorNoteDirtyOrSaving ? UNSAVED_CHANGES_MESSAGE : undefined}
-                      onClick={() => void handleUnpublish(editingNote, true)}
-                      className="min-h-11 gap-2 px-4 text-[15px]"
-                    >
-                      <EyeOff className="h-4 w-4" aria-hidden="true" />
-                      Unpublish
-                    </Button>
-                  )}
+                  {isEditorNoteDirtyOrSaving ? (
+                    <p role="status" className="text-[15px] font-medium text-warning-900">
+                      {UNSAVED_CHANGES_MESSAGE}
+                    </p>
+                  ) : editingNote ? (
+                    <p className="text-[15px] text-neutral-600">
+                      All edits saved.
+                    </p>
+                  ) : null}
                 </div>
+
+                {/* Publishing workflow controls */}
+                {editingNote && (
+                  <div
+                    data-testid="editor-workflow-actions"
+                    className="space-y-2.5 rounded-xl border border-neutral-200 bg-neutral-50 p-4"
+                  >
+                    <p className="text-[15px] font-semibold text-neutral-900">
+                      Publishing workflow
+                    </p>
+
+                    {editorNeedsClientApproval && (
+                      <p className="text-[15px] leading-6 text-warning-900">
+                        {canApprove
+                          ? 'Approve this client note before publishing.'
+                          : 'Super admin approval is required before publishing a client portal note.'}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      {editorNeedsClientApproval && canApprove && (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          disabled={busyNoteIds.has(editingNote.id) || isEditorNoteDirtyOrSaving}
+                          title={isEditorNoteDirtyOrSaving ? UNSAVED_CHANGES_MESSAGE : undefined}
+                          onClick={() => void handleApprove(editingNote, true)}
+                          className="min-h-11 gap-2 px-4 text-[15px] sm:min-h-11"
+                        >
+                          <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                          Approve for clients
+                        </Button>
+                      )}
+
+                      {editingNote.status !== 'published' && (
+                        <Button
+                          type="button"
+                          variant={editorNeedsClientApproval ? 'outline' : 'primary'}
+                          disabled={
+                            busyNoteIds.has(editingNote.id) ||
+                            isEditorNoteDirtyOrSaving ||
+                            editorNeedsClientApproval
+                          }
+                          title={
+                            isEditorNoteDirtyOrSaving
+                              ? UNSAVED_CHANGES_MESSAGE
+                              : editorNeedsClientApproval
+                                ? 'Super admin approval is required before publishing a client portal note.'
+                                : undefined
+                          }
+                          onClick={() => void handlePublish(editingNote, true)}
+                          className="min-h-11 gap-2 px-4 text-[15px] sm:min-h-11"
+                        >
+                          <Send className="h-4 w-4" aria-hidden="true" />
+                          Publish
+                        </Button>
+                      )}
+
+                      {editingNote.status === 'published' && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={busyNoteIds.has(editingNote.id) || isEditorNoteDirtyOrSaving}
+                          title={isEditorNoteDirtyOrSaving ? UNSAVED_CHANGES_MESSAGE : undefined}
+                          onClick={() => void handleUnpublish(editingNote, true)}
+                          className="min-h-11 gap-2 bg-white px-4 text-[15px] sm:min-h-11"
+                        >
+                          <EyeOff className="h-4 w-4" aria-hidden="true" />
+                          Unpublish
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
+
+              {editingNoteId === 'new' && (
+                <div className="rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3.5">
+                  <h3 className="text-base font-semibold text-neutral-900">Private screenshots</h3>
+                  <p className="mt-1 text-[15px] leading-6 text-neutral-600">
+                    Save this draft first to attach screenshots.
+                  </p>
+                </div>
+              )}
 
               {editingNote && (
                 <div className="space-y-4 border-t border-neutral-200 pt-5">
@@ -1211,7 +1362,7 @@ export function ReleaseNotesAdmin(): ReactElement {
                             }
                             title={isEditorNoteDirtyOrSaving ? UNSAVED_CHANGES_MESSAGE : undefined}
                             onClick={() => void handleDeleteScreenshot(shot.id)}
-                            className="min-h-10 gap-1.5 px-3 text-[15px]"
+                            className="min-h-11 gap-1.5 bg-white px-3.5 text-[15px] sm:min-h-11"
                           >
                             <Trash2 className="h-4 w-4" aria-hidden="true" />
                             Remove
@@ -1221,38 +1372,90 @@ export function ReleaseNotesAdmin(): ReactElement {
                     </ul>
                   )}
 
-                  <div className="space-y-3 rounded-xl border border-neutral-200 p-4">
+                  <div className="space-y-4 rounded-xl border border-neutral-200 p-4">
                     <div>
-                      <label htmlFor="rn-screenshot-file" className="block text-[15px] font-medium text-neutral-900">
+                      <p className="text-[15px] font-medium text-neutral-900">
                         Screenshot image (PNG, JPEG, or WebP, up to 5 MB)
-                      </label>
-                      <input
-                        key={`screenshot-file-${editorSessionId}`}
-                        ref={fileInputRef}
-                        id="rn-screenshot-file"
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        disabled={isUploadingCurrentSession || isEditingPublishedClientAsOrgAdmin}
-                        onChange={(e) => setScreenshotFile(e.target.files?.[0] ?? null)}
-                        className="mt-1.5 block w-full text-[15px] text-neutral-700 file:mr-3 file:rounded-lg file:border-0 file:bg-neutral-100 file:px-3 file:py-2 file:text-[15px] file:font-semibold file:text-neutral-900"
-                      />
+                      </p>
+                      <div className="mt-2 flex flex-wrap items-center gap-3">
+                        <label
+                          htmlFor="rn-screenshot-file"
+                          className={`inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-full border border-neutral-300 bg-white px-4 py-2 text-[15px] font-semibold text-neutral-800 transition hover:border-primary-300 hover:bg-primary-50/60 hover:text-primary-800 focus-within:ring-2 focus-within:ring-primary-300 focus-within:ring-offset-2 ${
+                            isUploadingCurrentSession || isEditingPublishedClientAsOrgAdmin
+                              ? 'pointer-events-none opacity-60'
+                              : ''
+                          }`}
+                        >
+                          <ImagePlus className="h-4 w-4" aria-hidden="true" />
+                          <span>{screenshotFile ? 'Change image' : 'Choose image'}</span>
+                          <span className="sr-only"> — Screenshot image</span>
+                          <input
+                            key={`screenshot-file-${editorSessionId}`}
+                            ref={fileInputRef}
+                            id="rn-screenshot-file"
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            disabled={isUploadingCurrentSession || isEditingPublishedClientAsOrgAdmin}
+                            onChange={(e) => setScreenshotFile(e.target.files?.[0] ?? null)}
+                            className="sr-only"
+                          />
+                        </label>
+                        {screenshotFile && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={isUploadingCurrentSession || isEditingPublishedClientAsOrgAdmin}
+                            onClick={clearSelectedScreenshot}
+                            className="min-h-11 px-4 text-[15px] sm:min-h-11"
+                          >
+                            Clear selection
+                          </Button>
+                        )}
+                      </div>
+
+                      {screenshotFile && (
+                        <div className="mt-3 flex items-center gap-3 rounded-xl border border-neutral-200 bg-neutral-50 p-3">
+                          {screenshotPreviewUrl && (
+                            <img
+                              src={screenshotPreviewUrl}
+                              alt="Selected screenshot preview"
+                              className="h-16 w-24 shrink-0 rounded-lg border border-neutral-200 bg-white object-contain"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-[15px] font-medium text-neutral-900">{screenshotFile.name}</p>
+                            <p className="text-[15px] text-neutral-600">
+                              {Math.max(1, Math.round(screenshotFile.size / 1024))} KB · Ready to upload
+                            </p>
+                          </div>
+                        </div>
+                      )}
                     </div>
 
-                    <div>
+                    <div className="space-y-1.5">
                       <label htmlFor="rn-screenshot-caption" className="block text-[15px] font-medium text-neutral-900">
-                        Caption / alt text (required)
+                        Image description (required)
                       </label>
-                      <input
+                      <Input
                         id="rn-screenshot-caption"
                         type="text"
                         maxLength={300}
                         disabled={isUploadingCurrentSession || isEditingPublishedClientAsOrgAdmin}
                         value={screenshotCaption}
                         onChange={(e) => setScreenshotCaption(e.target.value)}
-                        placeholder="Describe what the screenshot shows for screen readers"
-                        className="mt-1.5 w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-[15px] text-neutral-900"
+                        placeholder="Describe what the screenshot shows"
+                        className="h-11 text-[15px] sm:text-[15px]"
                       />
+                      <p className="text-[15px] leading-6 text-neutral-600">
+                        Shown below the image and read aloud by screen readers.
+                      </p>
                     </div>
+
+                    {isEditorNoteDirtyOrSaving && (
+                      <p className="text-[15px] font-medium text-warning-900">
+                        Save or discard your text edits first before uploading or removing screenshots.
+                      </p>
+                    )}
 
                     <Button
                       type="button"
@@ -1266,7 +1469,7 @@ export function ReleaseNotesAdmin(): ReactElement {
                       }
                       title={isEditorNoteDirtyOrSaving ? UNSAVED_CHANGES_MESSAGE : undefined}
                       onClick={() => void handleUploadScreenshot()}
-                      className="min-h-11 gap-2 px-4 text-[15px]"
+                      className="min-h-11 gap-2 px-4 text-[15px] sm:min-h-11"
                     >
                       <ImagePlus className="h-4 w-4" aria-hidden="true" />
                       {isUploadingCurrentSession ? 'Uploading…' : 'Upload screenshot'}
@@ -1276,13 +1479,30 @@ export function ReleaseNotesAdmin(): ReactElement {
               )}
             </form>
 
-            <div className="space-y-3">
+            <div
+              id="release-note-live-preview"
+              className="scroll-mt-24 space-y-4 lg:sticky lg:top-40 lg:self-start"
+            >
               <div>
                 <h2 className="font-display text-xl font-bold text-neutral-950">Live preview</h2>
                 <p className="mt-1 text-[15px] text-neutral-700">
                   Renders with the exact same card shown on the What&apos;s new page.
                 </p>
               </div>
+
+              {previewNote.major && (
+                <div className="space-y-2">
+                  <p className="text-[15px] font-semibold text-neutral-700">Top banner preview</p>
+                  <div className="overflow-hidden rounded-xl border border-warning-200">
+                    <MajorReleaseBannerContent
+                      note={previewNote}
+                      previewOnly
+                      className="border-b-0"
+                    />
+                  </div>
+                </div>
+              )}
+
               <ReleaseNoteCard
                 note={previewNote}
                 activeCompanyId={activeCompanyId}
@@ -1295,18 +1515,23 @@ export function ReleaseNotesAdmin(): ReactElement {
         )}
 
         <section aria-label="Release notes list" className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by status">
+          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+            <div
+              role="group"
+              aria-label="Filter by status"
+              data-scroll-row
+              className="flex w-fit max-w-full flex-nowrap overflow-x-auto rounded-xl border border-neutral-200 bg-neutral-100 p-1"
+            >
               {(['all', 'draft', 'approved', 'published'] as StatusFilter[]).map((status) => (
                 <button
                   key={status}
                   type="button"
                   aria-pressed={statusFilter === status}
                   onClick={() => setStatusFilter(status)}
-                  className={`min-h-11 rounded-xl border px-4 py-2 text-[15px] font-semibold transition ${
+                  className={`min-h-11 shrink-0 whitespace-nowrap rounded-lg px-3.5 py-2 text-[15px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 ${
                     statusFilter === status
-                      ? 'border-primary-600 bg-primary-50 text-primary-900'
-                      : 'border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50'
+                      ? 'bg-white text-neutral-950 shadow-xs'
+                      : 'text-neutral-700 hover:text-neutral-950'
                   }`}
                 >
                   {status === 'all' ? 'All' : STATUS_BADGE_STYLES[status].label} ({statusCounts[status]})
@@ -1318,26 +1543,26 @@ export function ReleaseNotesAdmin(): ReactElement {
               <label htmlFor="rn-audience-filter" className="text-[15px] font-medium text-neutral-700">
                 Audience
               </label>
-              <select
+              <Select
                 id="rn-audience-filter"
                 value={audienceFilter}
                 onChange={(e) => setAudienceFilter(e.target.value as AudienceFilter)}
-                className="min-h-11 rounded-xl border border-neutral-300 bg-white px-3 py-2 text-[15px] text-neutral-900"
+                className="h-11 w-auto pr-9 text-[15px] sm:text-[15px]"
               >
                 <option value="all">All audiences</option>
                 <option value="firm_staff">Firm staff</option>
                 <option value="client_portal">Client portal</option>
-              </select>
+              </Select>
             </div>
           </div>
 
           {loading ? (
-            <div className="rounded-2xl border border-neutral-200 bg-white p-8 text-center">
+            <div className="rounded-xl border border-neutral-200 bg-white p-8 text-center">
               <p className="text-base text-neutral-700">Loading release notes…</p>
             </div>
           ) : filteredNotes.length === 0 ? (
             !loadError && hasLoadedSuccessfully ? (
-              <div className="rounded-2xl border border-neutral-200 bg-white p-8 text-center">
+              <div className="rounded-xl border border-neutral-200 bg-white p-8 text-center">
                 <p className="text-base text-neutral-700">No release notes match the current filter.</p>
               </div>
             ) : null
@@ -1348,26 +1573,32 @@ export function ReleaseNotesAdmin(): ReactElement {
                 const isBusy = busyNoteIds.has(note.id);
                 const needsClientApproval = note.audience === 'client_portal' && !note.approved_at;
                 const blockedByUnsavedEdits = isNoteBlockedByUnsavedEdits(note.id);
+                const isBeingEdited = editingNoteId === note.id;
+                const isConfirmingDelete = confirmDeleteNoteId === note.id;
 
                 return (
                   <article
                     key={note.id}
                     data-testid={`admin-release-note-${note.id}`}
-                    className="rounded-2xl border border-neutral-200 bg-white p-5 shadow-xs"
+                    className={`rounded-xl border p-5 transition-colors ${
+                      isBeingEdited
+                        ? 'border-primary-300 bg-primary-50/30 ring-1 ring-primary-200/70'
+                        : 'border-neutral-200 bg-white'
+                    }`}
                   >
-                    <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                       <div className="min-w-0 flex-1 space-y-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <span
-                            className={`inline-flex items-center rounded-full border px-3 py-0.5 text-[15px] font-semibold ${statusBadge.className}`}
+                            className={`inline-flex items-center rounded-full px-3 py-0.5 text-[15px] font-semibold ${statusBadge.className}`}
                           >
                             {statusBadge.label}
                           </span>
-                          <span className="inline-flex items-center rounded-full border border-neutral-200 bg-neutral-50 px-3 py-0.5 text-[15px] font-medium text-neutral-800">
+                          <span className="inline-flex items-center rounded-full bg-neutral-100 px-3 py-0.5 text-[15px] font-medium text-neutral-800">
                             {AUDIENCE_LABELS[note.audience]}
                           </span>
                           {note.major && (
-                            <span className="inline-flex items-center rounded-full border border-primary-200 bg-primary-50 px-3 py-0.5 text-[15px] font-semibold text-primary-900">
+                            <span className="inline-flex items-center rounded-full bg-primary-50 px-3 py-0.5 text-[15px] font-semibold text-primary-800 ring-1 ring-inset ring-primary-200/80">
                               Major
                             </span>
                           )}
@@ -1380,32 +1611,39 @@ export function ReleaseNotesAdmin(): ReactElement {
                           {note.title}
                         </h3>
 
-                        <p className="text-[15px] leading-6 text-neutral-700">
+                        <p className="max-w-[68ch] text-[15px] leading-6 text-neutral-700">
                           {note.what_changed}
                         </p>
 
                         <p className="text-[15px] text-neutral-600">
-                          Affects: {note.resolved_who_it_affects}
+                          Affects: {formatReleaseNoteWhoItAffects(note.resolved_who_it_affects)}
                           {note.screenshots.length > 0 && ` · ${note.screenshots.length} screenshot${note.screenshots.length === 1 ? '' : 's'}`}
                           {note.approved_by_name && ` · Approved by ${note.approved_by_name}`}
-                          {note.external_key && ` · Key: ${note.external_key}`}
                         </p>
 
+                        {needsClientApproval && !blockedByUnsavedEdits && (
+                          <p className="text-[15px] font-medium text-warning-900">
+                            {canApprove
+                              ? 'Approve this client note before publishing.'
+                              : 'Needs super admin approval before publishing.'}
+                          </p>
+                        )}
+
                         {blockedByUnsavedEdits && (
-                          <p className="text-[15px] font-medium text-amber-900">
+                          <p className="text-[15px] font-medium text-warning-900">
                             {UNSAVED_CHANGES_MESSAGE}
                           </p>
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex shrink-0 flex-wrap items-center gap-2 lg:justify-end">
                         <Button
                           type="button"
                           variant="outline"
                           disabled={blockedByUnsavedEdits}
                           title={blockedByUnsavedEdits ? UNSAVED_CHANGES_MESSAGE : undefined}
                           onClick={() => startEditing(note)}
-                          className="min-h-11 gap-1.5 px-3.5 text-[15px]"
+                          className="min-h-11 gap-1.5 bg-white px-3.5 text-[15px] sm:min-h-11"
                         >
                           <Pencil className="h-4 w-4" aria-hidden="true" />
                           Edit
@@ -1414,11 +1652,11 @@ export function ReleaseNotesAdmin(): ReactElement {
                         {needsClientApproval && canApprove && (
                           <Button
                             type="button"
-                            variant="outline"
+                            variant="primary"
                             disabled={isBusy || blockedByUnsavedEdits}
                             title={blockedByUnsavedEdits ? UNSAVED_CHANGES_MESSAGE : undefined}
                             onClick={() => void handleApprove(note)}
-                            className="min-h-11 gap-1.5 px-3.5 text-[15px]"
+                            className="min-h-11 gap-1.5 px-3.5 text-[15px] sm:min-h-11"
                           >
                             <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                             Approve
@@ -1428,6 +1666,7 @@ export function ReleaseNotesAdmin(): ReactElement {
                         {note.status !== 'published' && (
                           <Button
                             type="button"
+                            variant={needsClientApproval ? 'outline' : 'primary'}
                             disabled={isBusy || needsClientApproval || blockedByUnsavedEdits}
                             title={
                               blockedByUnsavedEdits
@@ -1437,7 +1676,7 @@ export function ReleaseNotesAdmin(): ReactElement {
                                   : undefined
                             }
                             onClick={() => void handlePublish(note)}
-                            className="min-h-11 gap-1.5 px-3.5 text-[15px]"
+                            className="min-h-11 gap-1.5 px-3.5 text-[15px] sm:min-h-11"
                           >
                             <Send className="h-4 w-4" aria-hidden="true" />
                             Publish
@@ -1451,21 +1690,21 @@ export function ReleaseNotesAdmin(): ReactElement {
                             disabled={isBusy || blockedByUnsavedEdits}
                             title={blockedByUnsavedEdits ? UNSAVED_CHANGES_MESSAGE : undefined}
                             onClick={() => void handleUnpublish(note)}
-                            className="min-h-11 gap-1.5 px-3.5 text-[15px]"
+                            className="min-h-11 gap-1.5 bg-white px-3.5 text-[15px] sm:min-h-11"
                           >
                             <EyeOff className="h-4 w-4" aria-hidden="true" />
                             Unpublish
                           </Button>
                         )}
 
-                        {note.status === 'draft' && (
+                        {note.status === 'draft' && !isConfirmingDelete && (
                           <Button
                             type="button"
                             variant="outline"
                             disabled={isBusy || blockedByUnsavedEdits}
                             title={blockedByUnsavedEdits ? UNSAVED_CHANGES_MESSAGE : undefined}
-                            onClick={() => void handleDeleteDraft(note)}
-                            className="min-h-11 gap-1.5 px-3.5 text-[15px]"
+                            onClick={() => setConfirmDeleteNoteId(note.id)}
+                            className="min-h-11 gap-1.5 bg-white px-3.5 text-[15px] sm:min-h-11"
                           >
                             <Trash2 className="h-4 w-4" aria-hidden="true" />
                             Delete
@@ -1473,6 +1712,38 @@ export function ReleaseNotesAdmin(): ReactElement {
                         )}
                       </div>
                     </div>
+
+                    {note.status === 'draft' && isConfirmingDelete && (
+                      <div
+                        role="region"
+                        aria-label={`Confirm deleting ${note.title}`}
+                        className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger-200 bg-danger-50 px-4 py-3"
+                      >
+                        <p className="text-[15px] font-medium text-danger-950">
+                          Delete this draft permanently?
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={isBusy}
+                            onClick={() => setConfirmDeleteNoteId(null)}
+                            className="min-h-11 bg-white px-4 text-[15px] sm:min-h-11"
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="danger"
+                            disabled={isBusy || blockedByUnsavedEdits}
+                            onClick={() => void handleDeleteDraft(note)}
+                            className="min-h-11 px-4 text-[15px] sm:min-h-11"
+                          >
+                            Confirm delete
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                   </article>
                 );
               })}
@@ -1480,6 +1751,37 @@ export function ReleaseNotesAdmin(): ReactElement {
           )}
         </section>
       </div>
+
+      <Dialog open={pendingTransition !== null} onOpenChange={(open) => { if (!open) setPendingTransition(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="font-display text-xl text-neutral-950">
+              Discard unsaved changes?
+            </DialogTitle>
+            <DialogDescription className="pt-1 text-[15px] leading-6 text-neutral-700">
+              You have unsaved edits in this release note. If you continue without saving, those changes will be lost.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setPendingTransition(null)}
+              className="min-h-11 px-4 text-[15px] sm:min-h-11"
+            >
+              Keep editing
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              onClick={() => { if (pendingTransition) applyEditorTransition(pendingTransition); }}
+              className="min-h-11 px-4 text-[15px] sm:min-h-11"
+            >
+              Discard and continue
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
