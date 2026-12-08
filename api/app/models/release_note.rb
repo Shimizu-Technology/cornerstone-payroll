@@ -20,6 +20,7 @@ class ReleaseNote < ApplicationRecord
   ALLOWED_CAPABILITIES = StaffRolePolicy::CAPABILITY_ROLES.keys.map(&:to_s).freeze
 
   RELATIVE_PATH_REGEX = %r{\A/(?!/)[A-Za-z0-9/_\-.?=&:%~+]+\z}
+  EXTERNAL_KEY_REGEX = %r{\A[A-Za-z0-9._:/-]+\z}
 
   belongs_to :organization
   belongs_to :approved_by, class_name: "User", optional: true
@@ -27,6 +28,7 @@ class ReleaseNote < ApplicationRecord
   belongs_to :updated_by, class_name: "User", optional: true
   belongs_to :published_by, class_name: "User", optional: true
   has_many :release_note_reads, dependent: :delete_all
+  has_many :release_note_screenshots, -> { order(position: :asc, id: :asc) }, dependent: :destroy
 
   before_validation :normalize_fields
   before_validation :default_published_at
@@ -45,6 +47,8 @@ class ReleaseNote < ApplicationRecord
   validates :module_switch_key, inclusion: { in: ALLOWED_MODULE_SWITCH_KEYS }, allow_nil: true
   validates :platform_module_key, inclusion: { in: ALLOWED_PLATFORM_MODULE_KEYS }, allow_nil: true
   validates :required_capability, inclusion: { in: ALLOWED_CAPABILITIES }, allow_nil: true
+  validates :external_key, length: { maximum: 120 }, format: { with: EXTERNAL_KEY_REGEX },
+    uniqueness: { scope: :organization_id }, allow_nil: true
 
   validate :where_fields_valid
   validate :approval_requirements_valid
@@ -108,13 +112,35 @@ class ReleaseNote < ApplicationRecord
     )
   end
 
+  # Helper for PR B unpublishing workflow. Clears approval so client-facing
+  # notes must be explicitly re-approved before going live again.
+  def unpublish!(by: nil)
+    update!(
+      status: "draft",
+      published_at: nil,
+      published_by: nil,
+      approved_by: nil,
+      approved_at: nil,
+      updated_by: by || updated_by
+    )
+  end
+
+  def revoke_approval!(by: nil)
+    update!(
+      status: "draft",
+      approved_by: nil,
+      approved_at: nil,
+      updated_by: by || updated_by
+    )
+  end
+
   private
 
   def normalize_fields
     self.title = title.strip if title.is_a?(String)
     self.what_changed = what_changed.strip if what_changed.is_a?(String)
     self.why = why.strip if why.is_a?(String)
-    %i[where_label where_path who_it_affects module_switch_key platform_module_key required_capability].each do |attr|
+    %i[where_label where_path who_it_affects module_switch_key platform_module_key required_capability external_key].each do |attr|
       value = public_send(attr)
       next unless value.is_a?(String)
 

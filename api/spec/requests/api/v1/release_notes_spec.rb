@@ -505,4 +505,86 @@ RSpec.describe "Api::V1::ReleaseNotes", type: :request do
       expect(ReleaseNoteRead.where(user_id: client_a.id)).to be_empty
     end
   end
+
+  describe "private screenshots endpoint" do
+    let(:png_bytes) do
+      Base64.decode64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").b
+    end
+
+    def attach_screenshot(note, caption:)
+      file = Tempfile.new([ "demo", ".png" ])
+      file.binmode
+      file.write(png_bytes)
+      file.rewind
+      upload = Rack::Test::UploadedFile.new(file.path, "image/png", original_filename: "demo.png")
+      ReleaseNotes::ScreenshotStorageService.new.attach!(note: note, file: upload, caption: caption, uploaded_by: admin)
+    end
+
+    it "serves screenshots only for visible notes and refuses drafts, gated-off notes, wrong audience, and other organizations" do
+      visible_client_note = create(:release_note, :published_client_portal, organization: organization, approver: admin,
+        title: "Visible client note")
+      visible_shot = attach_screenshot(visible_client_note, caption: "Demo portal dashboard")
+
+      draft_client_note = create(:release_note, :client_portal, organization: organization, status: "draft",
+        title: "Unpublished client draft")
+      draft_shot = attach_screenshot(draft_client_note, caption: "Hidden draft screenshot")
+
+      gated_client_note = create(:release_note, :published_client_portal, organization: organization, approver: admin,
+        title: "Gated client note", module_switch_key: "hr.checklists.client_view")
+      gated_shot = attach_screenshot(gated_client_note, caption: "Hidden gated screenshot")
+
+      staff_note = create(:release_note, :published, organization: organization, audience: "firm_staff",
+        title: "Staff only note")
+      staff_shot = attach_screenshot(staff_note, caption: "Staff only screenshot")
+
+      other_org_admin = create(:user, organization: other_organization, company: other_org_company, role: "admin")
+      other_org_note = create(:release_note, :published_client_portal, organization: other_organization,
+        approver: other_org_admin, title: "Other org client note")
+      other_org_shot = attach_screenshot(other_org_note, caption: "Other org screenshot")
+
+      # Client A feed includes screenshot metadata with authenticated proxy URL (no public bucket URL)
+      act_as(client_a)
+      get "/api/v1/release_notes", headers: { "X-Company-Id" => company_a.id.to_s }
+      expect(response).to have_http_status(:ok)
+      item = response.parsed_body["release_notes"].find { |n| n["id"] == visible_client_note.id }
+      expect(item["screenshots"]).to match([
+        include(
+          "id" => visible_shot.id,
+          "caption" => "Demo portal dashboard",
+          "url" => "/api/v1/release_notes/#{visible_client_note.id}/screenshots/#{visible_shot.id}"
+        )
+      ])
+      expect(item["screenshots"].first).not_to have_key("storage_key")
+
+      # Visible note screenshot succeeds with private no-store headers
+      get "/api/v1/release_notes/#{visible_client_note.id}/screenshots/#{visible_shot.id}",
+        headers: { "X-Company-Id" => company_a.id.to_s }
+      expect(response).to have_http_status(:ok)
+      expect(response.media_type).to eq("image/png")
+      expect(response.headers["Cache-Control"]).to include("private", "no-store")
+      expect(response.headers["X-Content-Type-Options"]).to eq("nosniff")
+      expect(response.body.b).to eq(png_bytes)
+
+      # Refuses draft, gated-off, staff-only, and other-org notes
+      [
+        [ draft_client_note.id, draft_shot.id ],
+        [ gated_client_note.id, gated_shot.id ],
+        [ staff_note.id, staff_shot.id ],
+        [ other_org_note.id, other_org_shot.id ]
+      ].each do |note_id, shot_id|
+        get "/api/v1/release_notes/#{note_id}/screenshots/#{shot_id}",
+          headers: { "X-Company-Id" => company_a.id.to_s }
+        expect(response).to have_http_status(:not_found), "expected #{note_id}/#{shot_id} to be refused"
+      end
+
+      # Staff can load their own visible staff note screenshot, but not another org's note
+      act_as(admin)
+      get "/api/v1/release_notes/#{staff_note.id}/screenshots/#{staff_shot.id}"
+      expect(response).to have_http_status(:ok)
+      expect(response.body.b).to eq(png_bytes)
+
+      get "/api/v1/release_notes/#{other_org_note.id}/screenshots/#{other_org_shot.id}"
+      expect(response).to have_http_status(:not_found)
+    end
+  end
 end

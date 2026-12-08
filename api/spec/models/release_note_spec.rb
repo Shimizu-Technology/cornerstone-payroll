@@ -268,4 +268,54 @@ RSpec.describe ReleaseNote, type: :model do
       end.to raise_error(ActiveRecord::StatementInvalid, /release_note_reads_state_present_check/)
     end
   end
+
+  describe "external_key, unpublish!, and ReleaseNoteScreenshot" do
+    it "enforces external_key format and per-organization uniqueness" do
+      other_org = create(:organization)
+      first = create(:release_note, organization: organization, external_key: "pr-1121")
+      expect(first.external_key).to eq("pr-1121")
+
+      dup_same_org = build(:release_note, organization: organization, external_key: "pr-1121")
+      expect(dup_same_org).not_to be_valid
+
+      same_key_other_org = build(:release_note, organization: other_org, external_key: "pr-1121")
+      expect(same_key_other_org).to be_valid
+
+      invalid_key = build(:release_note, organization: organization, external_key: "bad key with spaces")
+      expect(invalid_key).not_to be_valid
+    end
+
+    it "clears publication and approval fields on unpublish!" do
+      note = create(:release_note, :published_client_portal, organization: organization, approver: admin)
+      note.unpublish!(by: admin)
+
+      expect(note).to be_draft
+      expect(note.published_at).to be_nil
+      expect(note.published_by).to be_nil
+      expect(note.approved_at).to be_nil
+      expect(note.approved_by).to be_nil
+    end
+
+    it "validates ReleaseNoteScreenshot caption, content type, size, sha256, and organization consistency" do
+      other_org = create(:organization)
+      note = create(:release_note, organization: organization)
+
+      valid = ReleaseNoteScreenshot.new(
+        organization: organization,
+        release_note: note,
+        caption: "Demo dashboard view",
+        storage_key: "release-notes/org-#{organization.id}/note-#{note.id}/shot.png",
+        content_type: "image/png",
+        byte_size: 1234,
+        sha256: "a" * 64,
+        original_filename: "shot.png"
+      )
+      expect(valid).to be_valid
+
+      expect(ReleaseNoteScreenshot.new(valid.attributes.merge("caption" => "   "))).not_to be_valid
+      expect(ReleaseNoteScreenshot.new(valid.attributes.merge("content_type" => "image/svg+xml"))).not_to be_valid
+      expect(ReleaseNoteScreenshot.new(valid.attributes.merge("byte_size" => ReleaseNoteScreenshot::MAX_BYTES + 1))).not_to be_valid
+      expect(ReleaseNoteScreenshot.new(valid.attributes.merge("organization_id" => other_org.id))).not_to be_valid
+    end
+  end
 end

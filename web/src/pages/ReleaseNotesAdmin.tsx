@@ -1,0 +1,1070 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import {
+  CheckCircle2,
+  EyeOff,
+  ImagePlus,
+  Pencil,
+  Plus,
+  Send,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
+import { Header } from '@/components/layout/Header';
+import { Button } from '@/components/ui/button';
+import { ActionFeedback } from '@/components/ui/action-feedback';
+import { ReleaseNoteCard } from '@/components/release-notes/ReleaseNoteCard';
+import { useCompany } from '@/contexts/CompanyContext';
+import {
+  adminReleaseNotesApi,
+  formatReleaseDate,
+  notifyReleaseNotesChanged,
+  type AdminReleaseNoteItem,
+  type AdminReleaseNoteWritePayload,
+  type ReleaseNoteAudience,
+  type ReleaseNoteCategory,
+  type ReleaseNoteGateOptions,
+  type ReleaseNoteItem,
+  type ReleaseNoteStatus,
+} from '@/services/release-notes-api';
+
+type StatusFilter = 'all' | ReleaseNoteStatus;
+type AudienceFilter = 'all' | 'firm_staff' | 'client_portal';
+
+interface EditorFormState {
+  title: string;
+  what_changed: string;
+  why: string;
+  where_label: string;
+  where_path: string;
+  who_it_affects: string;
+  audience: Exclude<ReleaseNoteAudience, 'employee'>;
+  category: ReleaseNoteCategory;
+  released_on: string;
+  module_switch_key: string;
+  platform_module_key: string;
+  required_capability: string;
+  major: boolean;
+}
+
+const EMPTY_GATES: ReleaseNoteGateOptions = {
+  module_switch_keys: [],
+  platform_module_keys: [],
+  required_capabilities: [],
+};
+
+const STATUS_BADGE_STYLES: Record<ReleaseNoteStatus, { label: string; className: string }> = {
+  draft: {
+    label: 'Draft',
+    className: 'border-neutral-300 bg-neutral-100 text-neutral-800',
+  },
+  approved: {
+    label: 'Approved',
+    className: 'border-amber-200 bg-amber-50 text-amber-900',
+  },
+  published: {
+    label: 'Published',
+    className: 'border-emerald-200 bg-emerald-50 text-emerald-900',
+  },
+};
+
+const AUDIENCE_LABELS: Record<ReleaseNoteAudience, string> = {
+  firm_staff: 'Firm staff',
+  client_portal: 'Client portal',
+  employee: 'Employees',
+};
+
+function todayIsoDate(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function emptyForm(): EditorFormState {
+  return {
+    title: '',
+    what_changed: '',
+    why: '',
+    where_label: '',
+    where_path: '',
+    who_it_affects: '',
+    audience: 'firm_staff',
+    category: 'new',
+    released_on: todayIsoDate(),
+    module_switch_key: '',
+    platform_module_key: '',
+    required_capability: '',
+    major: false,
+  };
+}
+
+function formFromNote(note: AdminReleaseNoteItem): EditorFormState {
+  return {
+    title: note.title,
+    what_changed: note.what_changed,
+    why: note.why,
+    where_label: note.where_label ?? '',
+    where_path: note.where_path ?? '',
+    who_it_affects: note.who_it_affects ?? '',
+    audience: note.audience === 'client_portal' ? 'client_portal' : 'firm_staff',
+    category: note.category,
+    released_on: note.released_on,
+    module_switch_key: note.module_switch_key ?? '',
+    platform_module_key: note.platform_module_key ?? '',
+    required_capability: note.required_capability ?? '',
+    major: note.major,
+  };
+}
+
+function previewWhoLabel(form: EditorFormState, gateOptions: ReleaseNoteGateOptions): string {
+  if (form.who_it_affects.trim()) return form.who_it_affects.trim();
+
+  const base = form.audience === 'client_portal' ? 'Client portal users' : 'Firm staff';
+  if (form.module_switch_key) {
+    const found = gateOptions.module_switch_keys.find((opt) => opt.key === form.module_switch_key);
+    if (found) return `${base} using ${found.label}`;
+  }
+  if (form.platform_module_key) {
+    const found = gateOptions.platform_module_keys.find((opt) => opt.key === form.platform_module_key);
+    if (found) return `${base} using ${found.label}`;
+  }
+  return base;
+}
+
+export function ReleaseNotesAdmin(): ReactElement {
+  const { activeCompanyId } = useCompany();
+
+  const [notes, setNotes] = useState<AdminReleaseNoteItem[]>([]);
+  const [gateOptions, setGateOptions] = useState<ReleaseNoteGateOptions>(EMPTY_GATES);
+  const [canApprove, setCanApprove] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [audienceFilter, setAudienceFilter] = useState<AudienceFilter>('all');
+
+  const [editingNoteId, setEditingNoteId] = useState<number | 'new' | null>(null);
+  const [form, setForm] = useState<EditorFormState>(emptyForm);
+  const [saving, setSaving] = useState(false);
+  const [busyNoteId, setBusyNoteId] = useState<number | null>(null);
+  const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
+
+  const [screenshotFile, setScreenshotFile] = useState<File | null>(null);
+  const [screenshotCaption, setScreenshotCaption] = useState('');
+  const [uploadingScreenshot, setUploadingScreenshot] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadNotes = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const response = await adminReleaseNotesApi.list();
+      setNotes(response.release_notes);
+      setGateOptions(response.gate_options);
+      setCanApprove(response.permissions.can_approve);
+    } catch (caught) {
+      setLoadError(caught instanceof Error ? caught.message : 'Could not load release notes.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadNotes();
+  }, [loadNotes]);
+
+  const editingNote = useMemo(
+    () => (typeof editingNoteId === 'number' ? notes.find((item) => item.id === editingNoteId) ?? null : null),
+    [editingNoteId, notes],
+  );
+
+  const filteredNotes = useMemo(
+    () =>
+      notes.filter((note) => {
+        if (statusFilter !== 'all' && note.status !== statusFilter) return false;
+        if (audienceFilter !== 'all' && note.audience !== audienceFilter) return false;
+        return true;
+      }),
+    [notes, statusFilter, audienceFilter],
+  );
+
+  const statusCounts = useMemo(() => {
+    const counts = { all: notes.length, draft: 0, approved: 0, published: 0 };
+    for (const note of notes) {
+      counts[note.status] += 1;
+    }
+    return counts;
+  }, [notes]);
+
+  const upsertNote = (updated: AdminReleaseNoteItem) => {
+    setNotes((prev) => {
+      const exists = prev.some((item) => item.id === updated.id);
+      if (!exists) return [updated, ...prev];
+      return prev.map((item) => (item.id === updated.id ? updated : item));
+    });
+  };
+
+  const startNewNote = () => {
+    setEditingNoteId('new');
+    setForm(emptyForm());
+    setScreenshotFile(null);
+    setScreenshotCaption('');
+    setFeedback(null);
+  };
+
+  const startEditing = (note: AdminReleaseNoteItem) => {
+    setEditingNoteId(note.id);
+    setForm(formFromNote(note));
+    setScreenshotFile(null);
+    setScreenshotCaption('');
+    setFeedback(null);
+  };
+
+  const closeEditor = () => {
+    setEditingNoteId(null);
+    setScreenshotFile(null);
+    setScreenshotCaption('');
+  };
+
+  const handleSave = async (event: FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    setFeedback(null);
+
+    const payload: AdminReleaseNoteWritePayload = {
+      title: form.title.trim(),
+      what_changed: form.what_changed.trim(),
+      why: form.why.trim(),
+      where_label: form.where_label.trim() || null,
+      where_path: form.where_path.trim() || null,
+      who_it_affects: form.who_it_affects.trim() || null,
+      audience: form.audience,
+      category: form.category,
+      released_on: form.released_on,
+      module_switch_key: form.module_switch_key || null,
+      platform_module_key: form.platform_module_key || null,
+      required_capability: form.audience === 'firm_staff' ? (form.required_capability || null) : null,
+      major: form.category === 'summary' ? false : form.major,
+    };
+
+    try {
+      if (editingNoteId === 'new') {
+        const response = await adminReleaseNotesApi.create(payload);
+        upsertNote(response.release_note);
+        setEditingNoteId(response.release_note.id);
+        setForm(formFromNote(response.release_note));
+        setFeedback({ tone: 'success', message: 'Draft saved. You can now attach screenshots, approve, or publish.' });
+      } else if (typeof editingNoteId === 'number') {
+        const response = await adminReleaseNotesApi.update(editingNoteId, payload);
+        upsertNote(response.release_note);
+        setForm(formFromNote(response.release_note));
+        notifyReleaseNotesChanged();
+        setFeedback({ tone: 'success', message: 'Release note saved.' });
+      }
+    } catch (caught) {
+      setFeedback({
+        tone: 'error',
+        message: caught instanceof Error ? caught.message : 'Could not save release note.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleApprove = async (note: AdminReleaseNoteItem) => {
+    setBusyNoteId(note.id);
+    setFeedback(null);
+    try {
+      const response = await adminReleaseNotesApi.approve(note.id);
+      upsertNote(response.release_note);
+      if (editingNoteId === note.id) setForm(formFromNote(response.release_note));
+      setFeedback({ tone: 'success', message: `Approved "${response.release_note.title}" for client portal publishing.` });
+    } catch (caught) {
+      setFeedback({
+        tone: 'error',
+        message: caught instanceof Error ? caught.message : 'Could not approve release note.',
+      });
+    } finally {
+      setBusyNoteId(null);
+    }
+  };
+
+  const handlePublish = async (note: AdminReleaseNoteItem) => {
+    setBusyNoteId(note.id);
+    setFeedback(null);
+    try {
+      const response = await adminReleaseNotesApi.publish(note.id);
+      upsertNote(response.release_note);
+      if (editingNoteId === note.id) setForm(formFromNote(response.release_note));
+      notifyReleaseNotesChanged();
+      setFeedback({ tone: 'success', message: `Published "${response.release_note.title}".` });
+    } catch (caught) {
+      setFeedback({
+        tone: 'error',
+        message: caught instanceof Error ? caught.message : 'Could not publish release note.',
+      });
+    } finally {
+      setBusyNoteId(null);
+    }
+  };
+
+  const handleUnpublish = async (note: AdminReleaseNoteItem) => {
+    setBusyNoteId(note.id);
+    setFeedback(null);
+    try {
+      const response = await adminReleaseNotesApi.unpublish(note.id);
+      upsertNote(response.release_note);
+      if (editingNoteId === note.id) setForm(formFromNote(response.release_note));
+      notifyReleaseNotesChanged();
+      setFeedback({ tone: 'success', message: `Unpublished "${response.release_note.title}" and returned it to draft.` });
+    } catch (caught) {
+      setFeedback({
+        tone: 'error',
+        message: caught instanceof Error ? caught.message : 'Could not unpublish release note.',
+      });
+    } finally {
+      setBusyNoteId(null);
+    }
+  };
+
+  const handleDeleteDraft = async (note: AdminReleaseNoteItem) => {
+    setBusyNoteId(note.id);
+    setFeedback(null);
+    try {
+      await adminReleaseNotesApi.destroy(note.id);
+      setNotes((prev) => prev.filter((item) => item.id !== note.id));
+      if (editingNoteId === note.id) closeEditor();
+      setFeedback({ tone: 'success', message: `Deleted draft "${note.title}".` });
+    } catch (caught) {
+      setFeedback({
+        tone: 'error',
+        message: caught instanceof Error ? caught.message : 'Could not delete draft.',
+      });
+    } finally {
+      setBusyNoteId(null);
+    }
+  };
+
+  const handleUploadScreenshot = async () => {
+    if (!editingNote || !screenshotFile) return;
+    if (!screenshotCaption.trim()) {
+      setFeedback({ tone: 'error', message: 'Enter alt text (caption) before uploading a screenshot.' });
+      return;
+    }
+
+    setUploadingScreenshot(true);
+    setFeedback(null);
+    try {
+      const response = await adminReleaseNotesApi.uploadScreenshot(
+        editingNote.id,
+        screenshotFile,
+        screenshotCaption.trim(),
+      );
+      upsertNote(response.release_note);
+      setScreenshotFile(null);
+      setScreenshotCaption('');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setFeedback({ tone: 'success', message: 'Private screenshot uploaded.' });
+    } catch (caught) {
+      setFeedback({
+        tone: 'error',
+        message: caught instanceof Error ? caught.message : 'Could not upload screenshot.',
+      });
+    } finally {
+      setUploadingScreenshot(false);
+    }
+  };
+
+  const handleDeleteScreenshot = async (screenshotId: number) => {
+    if (!editingNote) return;
+    setUploadingScreenshot(true);
+    setFeedback(null);
+    try {
+      const response = await adminReleaseNotesApi.deleteScreenshot(editingNote.id, screenshotId);
+      upsertNote(response.release_note);
+      setFeedback({ tone: 'success', message: 'Screenshot removed.' });
+    } catch (caught) {
+      setFeedback({
+        tone: 'error',
+        message: caught instanceof Error ? caught.message : 'Could not remove screenshot.',
+      });
+    } finally {
+      setUploadingScreenshot(false);
+    }
+  };
+
+  const previewNote: ReleaseNoteItem = useMemo(
+    () => ({
+      id: editingNote?.id ?? 0,
+      title: form.title.trim(),
+      what_changed: form.what_changed.trim(),
+      why: form.why.trim(),
+      where_label: form.where_label.trim() || null,
+      where_path: form.where_path.trim() || null,
+      who_it_affects: previewWhoLabel(form, gateOptions),
+      audience: form.audience,
+      category: form.category,
+      released_on: form.released_on || todayIsoDate(),
+      published_at: editingNote?.published_at ?? null,
+      major: form.category === 'summary' ? false : form.major,
+      unread: false,
+      screenshots: editingNote?.screenshots ?? [],
+    }),
+    [editingNote, form, gateOptions],
+  );
+
+  const isEditingPublishedClientAsOrgAdmin =
+    Boolean(editingNote && editingNote.audience === 'client_portal' && editingNote.status === 'published' && !canApprove);
+
+  return (
+    <div>
+      <Header
+        organizationWide
+        title="Release Notes"
+        description="Write, preview, approve, and publish plain-language updates for firm staff and client portal users."
+        mobileSticky={false}
+        actions={
+          <Button
+            type="button"
+            onClick={startNewNote}
+            className="min-h-11 gap-2 px-4 text-[15px]"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            New release note
+          </Button>
+        }
+      />
+
+      <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6 lg:p-8">
+        {feedback && (
+          <ActionFeedback tone={feedback.tone} message={feedback.message} />
+        )}
+
+        {loadError && (
+          <div className="space-y-3">
+            <ActionFeedback tone="error" message={loadError} />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void loadNotes()}
+              className="min-h-11 px-4 text-[15px]"
+            >
+              Try again
+            </Button>
+          </div>
+        )}
+
+        {editingNoteId !== null && (
+          <section
+            aria-label="Release note editor and preview"
+            className="grid gap-6 lg:grid-cols-2"
+          >
+            <form
+              onSubmit={(event) => void handleSave(event)}
+              className="space-y-5 rounded-2xl border border-neutral-200 bg-white p-6 shadow-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-100 pb-4">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-neutral-950">
+                    {editingNoteId === 'new' ? 'New release note' : 'Edit release note'}
+                  </h2>
+                  {editingNote && (
+                    <p className="mt-1 text-[15px] text-neutral-600">
+                      Status: <span className="font-semibold text-neutral-900">{STATUS_BADGE_STYLES[editingNote.status].label}</span>
+                      {editingNote.approved_by_name && (
+                        <> · Approved by {editingNote.approved_by_name}</>
+                      )}
+                    </p>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={closeEditor}
+                  className="min-h-10 px-4 text-[15px]"
+                >
+                  Close editor
+                </Button>
+              </div>
+
+              {isEditingPublishedClientAsOrgAdmin && (
+                <ActionFeedback
+                  tone="info"
+                  message="Only super admins can edit a published client-facing note. Unpublish it first to edit as a draft."
+                />
+              )}
+
+              <div>
+                <label htmlFor="rn-title" className="block text-[15px] font-semibold text-neutral-900">
+                  Title
+                </label>
+                <input
+                  id="rn-title"
+                  type="text"
+                  required
+                  maxLength={200}
+                  value={form.title}
+                  onChange={(e) => setForm((prev) => ({ ...prev, title: e.target.value }))}
+                  placeholder="Clear, plain-language headline"
+                  className="mt-1.5 w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-base text-neutral-900 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200"
+                />
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-3">
+                <div>
+                  <label htmlFor="rn-audience" className="block text-[15px] font-semibold text-neutral-900">
+                    Audience
+                  </label>
+                  <select
+                    id="rn-audience"
+                    value={form.audience}
+                    disabled={editingNote?.status === 'published'}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        audience: e.target.value as Exclude<ReleaseNoteAudience, 'employee'>,
+                        required_capability: e.target.value === 'client_portal' ? '' : prev.required_capability,
+                      }))
+                    }
+                    className="mt-1.5 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2.5 text-[15px] text-neutral-900 disabled:bg-neutral-100"
+                  >
+                    <option value="firm_staff">Firm staff</option>
+                    <option value="client_portal">Client portal</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="rn-category" className="block text-[15px] font-semibold text-neutral-900">
+                    Category
+                  </label>
+                  <select
+                    id="rn-category"
+                    value={form.category}
+                    onChange={(e) => {
+                      const nextCategory = e.target.value as ReleaseNoteCategory;
+                      setForm((prev) => ({
+                        ...prev,
+                        category: nextCategory,
+                        major: nextCategory === 'summary' ? false : prev.major,
+                      }));
+                    }}
+                    className="mt-1.5 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2.5 text-[15px] text-neutral-900"
+                  >
+                    <option value="new">New</option>
+                    <option value="changed">Changed</option>
+                    <option value="fixed">Fixed</option>
+                    <option value="moved">Moved</option>
+                    <option value="summary">Earlier changes summary</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="rn-released-on" className="block text-[15px] font-semibold text-neutral-900">
+                    Release date
+                  </label>
+                  <input
+                    id="rn-released-on"
+                    type="date"
+                    required
+                    value={form.released_on}
+                    onChange={(e) => setForm((prev) => ({ ...prev, released_on: e.target.value }))}
+                    className="mt-1.5 w-full rounded-xl border border-neutral-300 px-3 py-2.5 text-[15px] text-neutral-900"
+                  />
+                </div>
+              </div>
+
+              {form.audience === 'client_portal' && (
+                <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-[15px] leading-6 text-amber-950">
+                  Client portal updates stay in draft until a super admin approves them. Editing an approved draft resets it to draft for re-approval.
+                </p>
+              )}
+
+              <div>
+                <label htmlFor="rn-what-changed" className="block text-[15px] font-semibold text-neutral-900">
+                  What changed
+                </label>
+                <textarea
+                  id="rn-what-changed"
+                  required
+                  rows={4}
+                  value={form.what_changed}
+                  onChange={(e) => setForm((prev) => ({ ...prev, what_changed: e.target.value }))}
+                  placeholder="Write in plain language what people will notice."
+                  className="mt-1.5 w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-base leading-6 text-neutral-900 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="rn-why" className="block text-[15px] font-semibold text-neutral-900">
+                  Why
+                </label>
+                <textarea
+                  id="rn-why"
+                  required
+                  rows={3}
+                  value={form.why}
+                  onChange={(e) => setForm((prev) => ({ ...prev, why: e.target.value }))}
+                  placeholder="Explain why this helps or what problem it solves."
+                  className="mt-1.5 w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-base leading-6 text-neutral-900 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200"
+                />
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="rn-where-label" className="block text-[15px] font-semibold text-neutral-900">
+                    Where label (optional)
+                  </label>
+                  <input
+                    id="rn-where-label"
+                    type="text"
+                    maxLength={120}
+                    value={form.where_label}
+                    onChange={(e) => setForm((prev) => ({ ...prev, where_label: e.target.value }))}
+                    placeholder="e.g. Pay Periods"
+                    className="mt-1.5 w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-[15px] text-neutral-900"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="rn-where-path" className="block text-[15px] font-semibold text-neutral-900">
+                    Where path (optional)
+                  </label>
+                  <input
+                    id="rn-where-path"
+                    type="text"
+                    maxLength={300}
+                    value={form.where_path}
+                    onChange={(e) => setForm((prev) => ({ ...prev, where_path: e.target.value }))}
+                    placeholder="e.g. /pay-periods or /companies/:companyId/policies"
+                    className="mt-1.5 w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-[15px] text-neutral-900"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="rn-who-it-affects" className="block text-[15px] font-semibold text-neutral-900">
+                  Who it affects (optional custom label)
+                </label>
+                <input
+                  id="rn-who-it-affects"
+                  type="text"
+                  maxLength={200}
+                  value={form.who_it_affects}
+                  onChange={(e) => setForm((prev) => ({ ...prev, who_it_affects: e.target.value }))}
+                  placeholder="Leave blank to describe audience and selected gate automatically"
+                  className="mt-1.5 w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-[15px] text-neutral-900"
+                />
+              </div>
+
+              <fieldset className="space-y-4 rounded-xl border border-neutral-200 bg-neutral-50 p-4">
+                <legend className="px-1 text-[15px] font-semibold text-neutral-900">
+                  Optional visibility gates
+                </legend>
+                <p className="text-[15px] leading-6 text-neutral-700">
+                  Only people whose workspace has these switches, modules, or permissions will see this update.
+                </p>
+
+                <div>
+                  <label htmlFor="rn-module-switch" className="block text-[15px] font-medium text-neutral-900">
+                    Feature switch
+                  </label>
+                  <select
+                    id="rn-module-switch"
+                    value={form.module_switch_key}
+                    onChange={(e) => setForm((prev) => ({ ...prev, module_switch_key: e.target.value }))}
+                    className="mt-1 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2.5 text-[15px] text-neutral-900"
+                  >
+                    <option value="">No feature switch gate</option>
+                    {gateOptions.module_switch_keys.map((option) => (
+                      <option key={option.key} value={option.key}>
+                        {option.label} ({option.key})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="rn-platform-module" className="block text-[15px] font-medium text-neutral-900">
+                    Platform module
+                  </label>
+                  <select
+                    id="rn-platform-module"
+                    value={form.platform_module_key}
+                    onChange={(e) => setForm((prev) => ({ ...prev, platform_module_key: e.target.value }))}
+                    className="mt-1 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2.5 text-[15px] text-neutral-900"
+                  >
+                    <option value="">No platform module gate</option>
+                    {gateOptions.platform_module_keys.map((option) => (
+                      <option key={option.key} value={option.key}>
+                        {option.label} ({option.key})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {form.audience === 'firm_staff' && (
+                  <div>
+                    <label htmlFor="rn-capability" className="block text-[15px] font-medium text-neutral-900">
+                      Staff capability
+                    </label>
+                    <select
+                      id="rn-capability"
+                      value={form.required_capability}
+                      onChange={(e) => setForm((prev) => ({ ...prev, required_capability: e.target.value }))}
+                      className="mt-1 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2.5 text-[15px] text-neutral-900"
+                    >
+                      <option value="">Any firm staff member</option>
+                      {gateOptions.required_capabilities.map((option) => (
+                        <option key={option.key} value={option.key}>
+                          {option.label} ({option.key})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </fieldset>
+
+              <label className="flex items-start gap-3 rounded-xl border border-neutral-200 px-4 py-3">
+                <input
+                  type="checkbox"
+                  checked={form.category === 'summary' ? false : form.major}
+                  disabled={form.category === 'summary'}
+                  onChange={(e) => setForm((prev) => ({ ...prev, major: e.target.checked }))}
+                  className="mt-1 h-5 w-5 rounded border-neutral-300 text-primary-600 focus:ring-primary-500"
+                />
+                <span className="text-[15px] leading-6 text-neutral-800">
+                  <span className="font-semibold text-neutral-900">Major update</span> — show a one-time top banner until each person opens or dismisses it.
+                </span>
+              </label>
+
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                <Button
+                  type="submit"
+                  disabled={saving || isEditingPublishedClientAsOrgAdmin}
+                  className="min-h-11 px-5 text-[15px]"
+                >
+                  {saving ? 'Saving…' : editingNoteId === 'new' ? 'Create draft' : 'Save changes'}
+                </Button>
+
+                {editingNote && editingNote.audience === 'client_portal' && !editingNote.approved_at && canApprove && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busyNoteId === editingNote.id}
+                    onClick={() => void handleApprove(editingNote)}
+                    className="min-h-11 gap-2 px-4 text-[15px]"
+                  >
+                    <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                    Approve for clients
+                  </Button>
+                )}
+
+                {editingNote && editingNote.status !== 'published' && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={
+                      busyNoteId === editingNote.id ||
+                      (editingNote.audience === 'client_portal' && !editingNote.approved_at)
+                    }
+                    onClick={() => void handlePublish(editingNote)}
+                    className="min-h-11 gap-2 px-4 text-[15px]"
+                  >
+                    <Send className="h-4 w-4" aria-hidden="true" />
+                    Publish
+                  </Button>
+                )}
+
+                {editingNote && editingNote.status === 'published' && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busyNoteId === editingNote.id}
+                    onClick={() => void handleUnpublish(editingNote)}
+                    className="min-h-11 gap-2 px-4 text-[15px]"
+                  >
+                    <EyeOff className="h-4 w-4" aria-hidden="true" />
+                    Unpublish
+                  </Button>
+                )}
+              </div>
+
+              {editingNote && (
+                <div className="space-y-4 border-t border-neutral-200 pt-5">
+                  <div>
+                    <h3 className="text-base font-semibold text-neutral-950">Private screenshots</h3>
+                    <p className="mt-1 text-[15px] leading-6 text-neutral-700">
+                      Use screenshots from the demo company only. Images are stored privately and served only to signed-in users who can view this note.
+                    </p>
+                  </div>
+
+                  {editingNote.screenshots.length > 0 && (
+                    <ul className="space-y-2.5">
+                      {editingNote.screenshots.map((shot) => (
+                        <li
+                          key={shot.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[15px] font-medium text-neutral-900">{shot.caption}</p>
+                            <p className="text-[15px] text-neutral-600">
+                              {shot.original_filename || 'Screenshot'}
+                              {shot.byte_size ? ` · ${Math.max(1, Math.round(shot.byte_size / 1024))} KB` : ''}
+                            </p>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={uploadingScreenshot || isEditingPublishedClientAsOrgAdmin}
+                            onClick={() => void handleDeleteScreenshot(shot.id)}
+                            className="min-h-10 gap-1.5 px-3 text-[15px]"
+                          >
+                            <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            Remove
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  <div className="space-y-3 rounded-xl border border-neutral-200 p-4">
+                    <div>
+                      <label htmlFor="rn-screenshot-file" className="block text-[15px] font-medium text-neutral-900">
+                        Screenshot image (PNG, JPEG, or WebP, up to 5 MB)
+                      </label>
+                      <input
+                        ref={fileInputRef}
+                        id="rn-screenshot-file"
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        disabled={uploadingScreenshot || isEditingPublishedClientAsOrgAdmin}
+                        onChange={(e) => setScreenshotFile(e.target.files?.[0] ?? null)}
+                        className="mt-1.5 block w-full text-[15px] text-neutral-700 file:mr-3 file:rounded-lg file:border-0 file:bg-neutral-100 file:px-3 file:py-2 file:text-[15px] file:font-semibold file:text-neutral-900"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="rn-screenshot-caption" className="block text-[15px] font-medium text-neutral-900">
+                        Caption / alt text (required)
+                      </label>
+                      <input
+                        id="rn-screenshot-caption"
+                        type="text"
+                        maxLength={300}
+                        disabled={uploadingScreenshot || isEditingPublishedClientAsOrgAdmin}
+                        value={screenshotCaption}
+                        onChange={(e) => setScreenshotCaption(e.target.value)}
+                        placeholder="Describe what the screenshot shows for screen readers"
+                        className="mt-1.5 w-full rounded-xl border border-neutral-300 px-3.5 py-2.5 text-[15px] text-neutral-900"
+                      />
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={
+                        uploadingScreenshot ||
+                        !screenshotFile ||
+                        !screenshotCaption.trim() ||
+                        isEditingPublishedClientAsOrgAdmin
+                      }
+                      onClick={() => void handleUploadScreenshot()}
+                      className="min-h-11 gap-2 px-4 text-[15px]"
+                    >
+                      <ImagePlus className="h-4 w-4" aria-hidden="true" />
+                      {uploadingScreenshot ? 'Uploading…' : 'Upload screenshot'}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </form>
+
+            <div className="space-y-3">
+              <div>
+                <h2 className="font-display text-xl font-bold text-neutral-950">Live preview</h2>
+                <p className="mt-1 text-[15px] text-neutral-700">
+                  Renders with the exact same card shown on the What&apos;s new page.
+                </p>
+              </div>
+              <ReleaseNoteCard
+                note={previewNote}
+                activeCompanyId={activeCompanyId}
+                isSummary={form.category === 'summary'}
+                previewOnly
+                screenshotCompanyScope={null}
+              />
+            </div>
+          </section>
+        )}
+
+        <section aria-label="Release notes list" className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter by status">
+              {(['all', 'draft', 'approved', 'published'] as StatusFilter[]).map((status) => (
+                <button
+                  key={status}
+                  type="button"
+                  role="tab"
+                  aria-selected={statusFilter === status}
+                  onClick={() => setStatusFilter(status)}
+                  className={`min-h-11 rounded-xl border px-4 py-2 text-[15px] font-semibold transition ${
+                    statusFilter === status
+                      ? 'border-primary-600 bg-primary-50 text-primary-900'
+                      : 'border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50'
+                  }`}
+                >
+                  {status === 'all' ? 'All' : STATUS_BADGE_STYLES[status].label} ({statusCounts[status]})
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label htmlFor="rn-audience-filter" className="text-[15px] font-medium text-neutral-700">
+                Audience
+              </label>
+              <select
+                id="rn-audience-filter"
+                value={audienceFilter}
+                onChange={(e) => setAudienceFilter(e.target.value as AudienceFilter)}
+                className="min-h-11 rounded-xl border border-neutral-300 bg-white px-3 py-2 text-[15px] text-neutral-900"
+              >
+                <option value="all">All audiences</option>
+                <option value="firm_staff">Firm staff</option>
+                <option value="client_portal">Client portal</option>
+              </select>
+            </div>
+          </div>
+
+          {loading ? (
+            <div className="rounded-2xl border border-neutral-200 bg-white p-8 text-center">
+              <p className="text-base text-neutral-700">Loading release notes…</p>
+            </div>
+          ) : filteredNotes.length === 0 ? (
+            <div className="rounded-2xl border border-neutral-200 bg-white p-8 text-center">
+              <p className="text-base text-neutral-700">No release notes match the current filter.</p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {filteredNotes.map((note) => {
+                const statusBadge = STATUS_BADGE_STYLES[note.status];
+                const isBusy = busyNoteId === note.id;
+                const needsClientApproval = note.audience === 'client_portal' && !note.approved_at;
+
+                return (
+                  <article
+                    key={note.id}
+                    data-testid={`admin-release-note-${note.id}`}
+                    className="rounded-2xl border border-neutral-200 bg-white p-5 shadow-xs"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="min-w-0 flex-1 space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`inline-flex items-center rounded-full border px-3 py-0.5 text-[15px] font-semibold ${statusBadge.className}`}
+                          >
+                            {statusBadge.label}
+                          </span>
+                          <span className="inline-flex items-center rounded-full border border-neutral-200 bg-neutral-50 px-3 py-0.5 text-[15px] font-medium text-neutral-800">
+                            {AUDIENCE_LABELS[note.audience]}
+                          </span>
+                          {note.major && (
+                            <span className="inline-flex items-center rounded-full border border-primary-200 bg-primary-50 px-3 py-0.5 text-[15px] font-semibold text-primary-900">
+                              Major
+                            </span>
+                          )}
+                          <time dateTime={note.released_on} className="text-[15px] text-neutral-600">
+                            {formatReleaseDate(note.released_on)}
+                          </time>
+                        </div>
+
+                        <h3 className="font-display text-lg font-bold text-neutral-950">
+                          {note.title}
+                        </h3>
+
+                        <p className="text-[15px] leading-6 text-neutral-700">
+                          {note.what_changed}
+                        </p>
+
+                        <p className="text-[15px] text-neutral-600">
+                          Affects: {note.resolved_who_it_affects}
+                          {note.screenshots.length > 0 && ` · ${note.screenshots.length} screenshot${note.screenshots.length === 1 ? '' : 's'}`}
+                          {note.approved_by_name && ` · Approved by ${note.approved_by_name}`}
+                          {note.external_key && ` · Key: ${note.external_key}`}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => startEditing(note)}
+                          className="min-h-11 gap-1.5 px-3.5 text-[15px]"
+                        >
+                          <Pencil className="h-4 w-4" aria-hidden="true" />
+                          Edit
+                        </Button>
+
+                        {needsClientApproval && canApprove && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={isBusy}
+                            onClick={() => void handleApprove(note)}
+                            className="min-h-11 gap-1.5 px-3.5 text-[15px]"
+                          >
+                            <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                            Approve
+                          </Button>
+                        )}
+
+                        {note.status !== 'published' && (
+                          <Button
+                            type="button"
+                            disabled={isBusy || needsClientApproval}
+                            title={needsClientApproval ? 'Super admin approval is required before publishing a client portal note.' : undefined}
+                            onClick={() => void handlePublish(note)}
+                            className="min-h-11 gap-1.5 px-3.5 text-[15px]"
+                          >
+                            <Send className="h-4 w-4" aria-hidden="true" />
+                            Publish
+                          </Button>
+                        )}
+
+                        {note.status === 'published' && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={isBusy}
+                            onClick={() => void handleUnpublish(note)}
+                            className="min-h-11 gap-1.5 px-3.5 text-[15px]"
+                          >
+                            <EyeOff className="h-4 w-4" aria-hidden="true" />
+                            Unpublish
+                          </Button>
+                        )}
+
+                        {note.status === 'draft' && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={isBusy}
+                            onClick={() => void handleDeleteDraft(note)}
+                            className="min-h-11 gap-1.5 px-3.5 text-[15px]"
+                          >
+                            <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            Delete
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

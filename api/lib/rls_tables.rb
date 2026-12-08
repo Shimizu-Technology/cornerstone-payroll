@@ -42,7 +42,7 @@ module RlsTables
     portal_message_attachments portal_notification_deliveries portal_notification_events
     portal_notification_recipients portal_upload_cleanups prior_provider_history_drafts
     prior_provider_history_onboardings punch_entries quarterly_compliance_packets
-    release_note_reads release_notes
+    release_note_reads release_note_screenshots release_notes
     remittance_settlement_applications remittance_settlements tax_staff_access_grants
     time_tracking_category_mappings time_tracking_classification_reconciliations
     time_tracking_correction_dispositions time_tracking_delegations time_tracking_earning_choices
@@ -108,7 +108,7 @@ module RlsTables
   RLS_SHARED_READ_TABLES = %w[pay_component_tax_rules].freeze
   RLS_ORG_PROTECTED_TABLES = %w[
     organization_config_defaults organization_entitlements organization_fulfillment_step_defaults organization_module_switches
-    release_note_reads release_notes tax_staff_access_grants
+    release_note_reads release_note_screenshots release_notes tax_staff_access_grants
   ].freeze
 
   PROTECTED_TABLES = (RLS_PROTECTED_TABLES + RLS_PARENT_PROTECTED_TABLES.keys).to_set.freeze

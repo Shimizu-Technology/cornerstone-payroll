@@ -167,6 +167,7 @@ module ReleaseNotes
       scope = ReleaseNote.for_organization(organization)
         .for_audience(audience)
         .published
+        .includes(:release_note_screenshots)
         .newest_first
 
       if audience == "client_portal"

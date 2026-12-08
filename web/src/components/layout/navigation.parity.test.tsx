@@ -38,6 +38,7 @@ const ROLE_CAPABILITIES: Record<TestRole, string[]> = {
     'start_view_as',
     'manage_employee_app_switch',
     'manage_organization_modules',
+    'manage_release_notes',
   ],
   org_admin: [
     'payroll_operations',
@@ -47,6 +48,7 @@ const ROLE_CAPABILITIES: Record<TestRole, string[]> = {
     'view_client_profitability',
     'manage_employee_app_switch',
     'manage_organization_modules',
+    'manage_release_notes',
   ],
   manager: [
     'payroll_operations',
@@ -480,6 +482,7 @@ function expectedAdminItems(opts: { superAdmin: boolean; demo: boolean }): Rende
     { label: 'Tax Configuration', href: '/settings/tax-config', icon: 'lucide-sliders-horizontal' },
     { label: 'User Management', href: '/settings/users', icon: 'lucide-user-cog' },
     ...(opts.demo ? [{ label: 'Demo access', href: '/settings/demo-access', icon: 'lucide-mail-check' }] : []),
+    { label: 'Release Notes', href: '/settings/release-notes', icon: 'lucide-sparkles' },
     { label: 'Activity History', href: '/settings/audit-logs', icon: 'lucide-clipboard-list' },
   ];
 }
@@ -1029,6 +1032,7 @@ describe('Extended sidebar parity matrix (optional flags, viewer vs manager, Fir
         'view_client_profitability',
         'manage_employee_app_switch',
         'manage_organization_modules',
+        'manage_release_notes',
       ],
       form941xAvailable: true,
       w2cAvailable: true,
