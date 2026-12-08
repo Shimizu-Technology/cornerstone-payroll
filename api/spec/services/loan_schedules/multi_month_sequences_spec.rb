@@ -394,7 +394,7 @@ RSpec.describe "Scheduled loan deductions across months" do
       activation = CompanyModuleSwitch.open.find_by!(company: company, key: LoanSchedules::SCHEDULE_KEY)
       expect do
         ModuleSwitch.turn_off!(company, LoanSchedules::SCHEDULE_KEY, actor: actor, expected_id: activation.id, reason: "Synthetic turn off")
-      end.to raise_error(ModuleSwitch::Invalid, /still on second payday/)
+      end.to raise_error(ModuleSwitch::Invalid, /still on the second payday of the month/)
     end
   end
 end
