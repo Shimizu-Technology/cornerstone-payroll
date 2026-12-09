@@ -37,6 +37,8 @@ import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-acc
 
 const WEEKDAYS = SCHEDULE_WEEKDAYS;
 const HISTORY_REFETCH_DEBOUNCE_MS = 250;
+const EFFECTIVE_DATE_BASELINE_ERROR_MESSAGE =
+  'Could not check the holiday rule for that date. Retry before saving.';
 
 function isIsoDate(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) && parseDay(value) !== null;
@@ -232,10 +234,23 @@ export function PayScheduleSettings() {
       : companyReadOnlyMessage(activeCompany);
   const [response, setResponse] = useState<PayScheduleSettingsResponse | null>(null);
   const [historyRuns, setHistoryRuns] = useState<OpenCalculatedHistoryRun[]>([]);
+  const [initialEffectiveOn, setInitialEffectiveOn] = useState<string | null>(null);
   const [effectiveDateRuleBaseline, setEffectiveDateRuleBaseline] = useState<{
     effectiveOn: string;
     rule: PaydayRuleKey;
   } | null>(null);
+  const [effectiveDateBaselineError, setEffectiveDateBaselineError] = useState<{
+    effectiveOn: string;
+    message: string;
+  } | null>(null);
+  const [effectiveDateBaselineRetryCount, setEffectiveDateBaselineRetryCount] = useState(0);
+  const effectiveDateRuleBaselineRef = useRef<{
+    effectiveOn: string;
+    rule: PaydayRuleKey;
+  } | null>(null);
+  const failedEffectiveOnRef = useRef<string | null>(null);
+  const retryImmediateRef = useRef(false);
+  const effectiveDateFetchGenRef = useRef(0);
   const fetchedHistoryCutoffRef = useRef<string | null>(null);
   const settingsRequestGenRef = useRef(0);
   const conflictReloadAbortRef = useRef<AbortController | null>(null);
@@ -250,8 +265,16 @@ export function PayScheduleSettings() {
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  const updateEffectiveDateRuleBaseline = useCallback((
+    next: { effectiveOn: string; rule: PaydayRuleKey } | null,
+  ) => {
+    effectiveDateRuleBaselineRef.current = next;
+    setEffectiveDateRuleBaseline(next);
+  }, []);
+
   const load = useCallback(async () => {
     const requestGen = ++settingsRequestGenRef.current;
+    effectiveDateFetchGenRef.current += 1;
     conflictReloadAbortRef.current?.abort();
     conflictReloadAbortRef.current = null;
     setReloadingConflict(false);
@@ -260,15 +283,20 @@ export function PayScheduleSettings() {
       setError(null);
       setErrorConflict(false);
       setConflictReloadSummary(null);
-      setEffectiveDateRuleBaseline(null);
+      failedEffectiveOnRef.current = null;
+      retryImmediateRef.current = false;
+      setEffectiveDateBaselineError(null);
+      updateEffectiveDateRuleBaseline(null);
       holidayRuleTouchedRef.current = false;
       setHolidayRuleTouched(false);
       const data = await payScheduleSettingsApi.get();
       if (requestGen !== settingsRequestGenRef.current) return;
+      const nextForm = buildForm(data);
       fetchedHistoryCutoffRef.current = defaultHistoryCutoff(data);
       setHistoryRuns(data.pay_schedule_settings.open_calculated_history_runs ?? []);
+      setInitialEffectiveOn(nextForm.effective_on);
       setResponse(data);
-      setForm(buildForm(data));
+      setForm(nextForm);
     } catch (err) {
       if (requestGen !== settingsRequestGenRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load pay schedule settings');
@@ -277,11 +305,12 @@ export function PayScheduleSettings() {
         setLoading(false);
       }
     }
-  }, [setError]);
+  }, [setError, updateEffectiveDateRuleBaseline]);
 
   const reloadLatestAfterConflict = useCallback(async () => {
     if (reloadingConflict || saving) return;
     const requestGen = ++settingsRequestGenRef.current;
+    effectiveDateFetchGenRef.current += 1;
     conflictReloadAbortRef.current?.abort();
     const controller = new AbortController();
     conflictReloadAbortRef.current = controller;
@@ -320,13 +349,27 @@ export function PayScheduleSettings() {
       if (prev && next.workweek.starts_on_weekday !== prev.workweek.starts_on_weekday) {
         changes.push(`Overtime workweek now starts on ${WEEKDAYS[next.workweek.starts_on_weekday]}.`);
       }
-      fetchedHistoryCutoffRef.current = draftEffectiveOn ?? defaultHistoryCutoff(latest);
-      setHistoryRuns(next.open_calculated_history_runs ?? []);
-      setEffectiveDateRuleBaseline(
-        draftEffectiveOn && next.payday_rule_at_effective_on?.rule
-          ? { effectiveOn: draftEffectiveOn, rule: next.payday_rule_at_effective_on.rule }
-          : null,
+      const nextBaseline = draftEffectiveOn && next.payday_rule_at_effective_on?.rule
+        ? { effectiveOn: draftEffectiveOn, rule: next.payday_rule_at_effective_on.rule }
+        : null;
+      const needsDraftBaseline = Boolean(
+        draftEffectiveOn && initialEffectiveOn !== null && draftEffectiveOn !== initialEffectiveOn,
       );
+      fetchedHistoryCutoffRef.current = nextBaseline || !needsDraftBaseline
+        ? (draftEffectiveOn ?? defaultHistoryCutoff(latest))
+        : null;
+      setHistoryRuns(next.open_calculated_history_runs ?? []);
+      updateEffectiveDateRuleBaseline(nextBaseline);
+      if (needsDraftBaseline && !nextBaseline && draftEffectiveOn) {
+        failedEffectiveOnRef.current = draftEffectiveOn;
+        setEffectiveDateBaselineError({
+          effectiveOn: draftEffectiveOn,
+          message: EFFECTIVE_DATE_BASELINE_ERROR_MESSAGE,
+        });
+      } else {
+        failedEffectiveOnRef.current = null;
+        setEffectiveDateBaselineError(null);
+      }
       setResponse(latest);
       setErrorConflict(false);
       setError(null);
@@ -344,7 +387,7 @@ export function PayScheduleSettings() {
         setReloadingConflict(false);
       }
     }
-  }, [effectiveDateRuleBaseline, form?.effective_on, reloadingConflict, response, saving, setError]);
+  }, [effectiveDateRuleBaseline, form?.effective_on, initialEffectiveOn, reloadingConflict, response, saving, setError, updateEffectiveDateRuleBaseline]);
 
   useEffect(() => {
     void load();
@@ -360,21 +403,37 @@ export function PayScheduleSettings() {
     if (!canConfigure || isReadOnlySummaryOnly || saving || reloadingConflict || !response) return;
     const effectiveOn = form?.effective_on ?? '';
     if (!isIsoDate(effectiveOn)) return;
-    if (fetchedHistoryCutoffRef.current === effectiveOn) return;
+    const needsBaseline = initialEffectiveOn !== null && effectiveOn !== initialEffectiveOn;
+    const hasBaseline = effectiveDateRuleBaselineRef.current?.effectiveOn === effectiveOn;
+    if (fetchedHistoryCutoffRef.current === effectiveOn && (!needsBaseline || hasBaseline)) return;
+    if (failedEffectiveOnRef.current === effectiveOn) return;
 
     let cancelled = false;
     const requestGen = settingsRequestGenRef.current;
+    const fetchGen = ++effectiveDateFetchGenRef.current;
     const controller = new AbortController();
-    const timer = window.setTimeout(() => {
+    const immediate = retryImmediateRef.current;
+    retryImmediateRef.current = false;
+
+    const runFetch = () => {
       void payScheduleSettingsApi
         .get({ effective_on: effectiveOn }, { signal: controller.signal })
         .then((data) => {
-          if (cancelled || requestGen !== settingsRequestGenRef.current) return;
-          fetchedHistoryCutoffRef.current = effectiveOn;
+          if (
+            cancelled
+            || controller.signal.aborted
+            || requestGen !== settingsRequestGenRef.current
+            || fetchGen !== effectiveDateFetchGenRef.current
+          ) {
+            return;
+          }
           setHistoryRuns(data.pay_schedule_settings.open_calculated_history_runs ?? []);
           const effectiveRule = data.pay_schedule_settings.payday_rule_at_effective_on?.rule;
           if (effectiveRule) {
-            setEffectiveDateRuleBaseline({ effectiveOn, rule: effectiveRule });
+            fetchedHistoryCutoffRef.current = effectiveOn;
+            failedEffectiveOnRef.current = null;
+            setEffectiveDateBaselineError(null);
+            updateEffectiveDateRuleBaseline({ effectiveOn, rule: effectiveRule });
             setForm((prevForm) => {
               if (!prevForm || prevForm.effective_on !== effectiveOn) return prevForm;
               if (holidayRuleTouchedRef.current) return prevForm;
@@ -385,19 +444,61 @@ export function PayScheduleSettings() {
               if (prevForm.payday_non_business_day_rule === effectiveRule) return prevForm;
               return { ...prevForm, payday_non_business_day_rule: effectiveRule };
             });
+          } else if (needsBaseline) {
+            failedEffectiveOnRef.current = effectiveOn;
+            setEffectiveDateBaselineError({
+              effectiveOn,
+              message: EFFECTIVE_DATE_BASELINE_ERROR_MESSAGE,
+            });
+          } else {
+            fetchedHistoryCutoffRef.current = effectiveOn;
           }
         })
         .catch(() => {
-          // Non-blocking preview refresh; keep the admin's draft and existing state intact.
+          if (
+            cancelled
+            || controller.signal.aborted
+            || requestGen !== settingsRequestGenRef.current
+            || fetchGen !== effectiveDateFetchGenRef.current
+          ) {
+            return;
+          }
+          if (needsBaseline) {
+            failedEffectiveOnRef.current = effectiveOn;
+            setEffectiveDateBaselineError({
+              effectiveOn,
+              message: EFFECTIVE_DATE_BASELINE_ERROR_MESSAGE,
+            });
+          }
         });
-    }, HISTORY_REFETCH_DEBOUNCE_MS);
+    };
 
+    if (immediate) {
+      runFetch();
+      return () => {
+        cancelled = true;
+        controller.abort();
+      };
+    }
+
+    const timer = window.setTimeout(runFetch, HISTORY_REFETCH_DEBOUNCE_MS);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [canConfigure, form?.effective_on, isReadOnlySummaryOnly, reloadingConflict, response, savedWasNthWeekday, saving]);
+  }, [
+    canConfigure,
+    effectiveDateBaselineRetryCount,
+    form?.effective_on,
+    initialEffectiveOn,
+    isReadOnlySummaryOnly,
+    reloadingConflict,
+    response,
+    savedWasNthWeekday,
+    saving,
+    updateEffectiveDateRuleBaseline,
+  ]);
 
   const current = response?.pay_schedule_settings;
   const aireConnected = current?.aire_connected === true;
@@ -480,14 +581,86 @@ export function PayScheduleSettings() {
     : 'Federal Reserve and Guam holidays';
 
   const busy = saving || reloadingConflict;
+  const currentEffectiveOn = form?.effective_on ?? '';
+  const isChangedEffectiveOn = Boolean(
+    form
+    && isIsoDate(currentEffectiveOn)
+    && initialEffectiveOn !== null
+    && currentEffectiveOn !== initialEffectiveOn,
+  );
+  const requiresEffectiveDateBaseline = Boolean(
+    canConfigure
+    && !isReadOnlySummaryOnly
+    && form
+    && form.pay_date_rule !== 'manual'
+    && isChangedEffectiveOn,
+  );
+  const hasBaselineForCurrentEffectiveOn = Boolean(
+    isIsoDate(currentEffectiveOn)
+    && effectiveDateRuleBaseline?.effectiveOn === currentEffectiveOn,
+  );
+  const baselineErrorForCurrentEffectiveOn =
+    effectiveDateBaselineError?.effectiveOn === currentEffectiveOn
+      ? effectiveDateBaselineError.message
+      : null;
+  const baselinePending = Boolean(
+    requiresEffectiveDateBaseline
+    && !hasBaselineForCurrentEffectiveOn
+    && !baselineErrorForCurrentEffectiveOn,
+  );
+  const baselineFailed = Boolean(
+    requiresEffectiveDateBaseline
+    && !hasBaselineForCurrentEffectiveOn
+    && Boolean(baselineErrorForCurrentEffectiveOn),
+  );
+  const baselineBlocksSave = requiresEffectiveDateBaseline && !hasBaselineForCurrentEffectiveOn;
+
+  const clearEffectiveDateBaselineError = () => {
+    failedEffectiveOnRef.current = null;
+    setEffectiveDateBaselineError(null);
+  };
+
+  const handleEffectiveOnChange = (nextEffectiveOn: string) => {
+    clearEffectiveDateBaselineError();
+    setForm((prevForm) => {
+      if (!prevForm) return prevForm;
+      const returningToInitial = initialEffectiveOn !== null && nextEffectiveOn === initialEffectiveOn;
+      const autoDefaultedLagZero = !savedWasNthWeekday
+        && prevForm.period_rule === 'semimonthly_nth_weekdays'
+        && prevForm.pay_date_offset_days === 0;
+      const restoredRule = returningToInitial && !holidayRuleTouchedRef.current && !autoDefaultedLagZero
+        ? (current?.payday_rule?.rule ?? 'keep_in_calendar_year')
+        : prevForm.payday_non_business_day_rule;
+      return {
+        ...prevForm,
+        effective_on: nextEffectiveOn,
+        payday_non_business_day_rule: restoredRule,
+      };
+    });
+  };
+
+  const retryEffectiveDateBaseline = () => {
+    if (busy || !canConfigure) return;
+    failedEffectiveOnRef.current = null;
+    fetchedHistoryCutoffRef.current = null;
+    retryImmediateRef.current = true;
+    setEffectiveDateBaselineError(null);
+    setEffectiveDateBaselineRetryCount((count) => count + 1);
+  };
 
   const reset = () => {
     if (busy) return;
+    effectiveDateFetchGenRef.current += 1;
+    failedEffectiveOnRef.current = null;
+    retryImmediateRef.current = false;
     if (response) {
-      setForm(buildForm(response));
+      const nextForm = buildForm(response);
+      setForm(nextForm);
+      setInitialEffectiveOn(nextForm.effective_on);
       fetchedHistoryCutoffRef.current = defaultHistoryCutoff(response);
     }
-    setEffectiveDateRuleBaseline(null);
+    updateEffectiveDateRuleBaseline(null);
+    setEffectiveDateBaselineError(null);
     holidayRuleTouchedRef.current = false;
     setHolidayRuleTouched(false);
     setErrorConflict(false);
@@ -503,6 +676,7 @@ export function PayScheduleSettings() {
       return;
     }
     const requestGen = ++settingsRequestGenRef.current;
+    effectiveDateFetchGenRef.current += 1;
     conflictReloadAbortRef.current?.abort();
     conflictReloadAbortRef.current = null;
     setReloadingConflict(false);
@@ -522,11 +696,16 @@ export function PayScheduleSettings() {
         },
       });
       if (requestGen !== settingsRequestGenRef.current) return;
+      const nextForm = buildForm(data);
       fetchedHistoryCutoffRef.current = defaultHistoryCutoff(data);
       setHistoryRuns(data.pay_schedule_settings.open_calculated_history_runs ?? []);
-      setEffectiveDateRuleBaseline(null);
+      failedEffectiveOnRef.current = null;
+      retryImmediateRef.current = false;
+      setEffectiveDateBaselineError(null);
+      updateEffectiveDateRuleBaseline(null);
+      setInitialEffectiveOn(nextForm.effective_on);
       setResponse(data);
-      setForm(buildForm(data));
+      setForm(nextForm);
       holidayRuleTouchedRef.current = false;
       setHolidayRuleTouched(false);
       setErrorConflict(false);
@@ -542,7 +721,7 @@ export function PayScheduleSettings() {
   };
 
   const save = async () => {
-    if (!form || busy || !canConfigure) return;
+    if (!form || busy || !canConfigure || baselineBlocksSave) return;
     const cutoffMinutes = timeToMinutes(form.payroll_cutoff_time);
     if (form.notes.trim().length < 5) {
       setError('Add a short confirmation note identifying who confirmed the schedule or what source was used.');
@@ -622,7 +801,12 @@ export function PayScheduleSettings() {
       setError('Files due must be at least as many days before payday as Approve by.');
       return;
     }
+    const hasBaselineForEffectiveOn = effectiveDateRuleBaseline?.effectiveOn === form.effective_on;
+    if (requiresEffectiveDateBaseline && !hasBaselineForEffectiveOn) {
+      return;
+    }
     const requestGen = ++settingsRequestGenRef.current;
+    effectiveDateFetchGenRef.current += 1;
     conflictReloadAbortRef.current?.abort();
     conflictReloadAbortRef.current = null;
     setReloadingConflict(false);
@@ -633,7 +817,6 @@ export function PayScheduleSettings() {
       setConflictReloadSummary(null);
       setSuccess(null);
       const isSetWeekdays = form.period_rule === 'semimonthly_nth_weekdays';
-      const hasBaselineForEffectiveOn = effectiveDateRuleBaseline?.effectiveOn === form.effective_on;
       const baselineHolidayRule = hasBaselineForEffectiveOn
         ? effectiveDateRuleBaseline.rule
         : (current?.payday_rule?.rule ?? 'keep_in_calendar_year');
@@ -684,11 +867,16 @@ export function PayScheduleSettings() {
         },
       });
       if (requestGen !== settingsRequestGenRef.current) return;
+      const nextForm = buildForm(data);
       fetchedHistoryCutoffRef.current = defaultHistoryCutoff(data);
       setHistoryRuns(data.pay_schedule_settings.open_calculated_history_runs ?? []);
-      setEffectiveDateRuleBaseline(null);
+      failedEffectiveOnRef.current = null;
+      retryImmediateRef.current = false;
+      setEffectiveDateBaselineError(null);
+      updateEffectiveDateRuleBaseline(null);
+      setInitialEffectiveOn(nextForm.effective_on);
       setResponse(data);
-      setForm(buildForm(data));
+      setForm(nextForm);
       holidayRuleTouchedRef.current = false;
       setHolidayRuleTouched(false);
       setErrorConflict(false);
@@ -853,11 +1041,14 @@ export function PayScheduleSettings() {
             className="min-h-11"
             disabled={busy || !canConfigure}
             aria-invalid={Boolean(isNthWeekday && nthWeekdayEffectiveValidation && !nthWeekdayEffectiveValidation.valid)}
-            aria-describedby={isNthWeekday
-              ? (nthWeekdayEffectiveValidation && !nthWeekdayEffectiveValidation.valid ? 'effective-on-error effective-on-help' : 'effective-on-help')
-              : undefined}
+            aria-describedby={[
+              isNthWeekday && nthWeekdayEffectiveValidation && !nthWeekdayEffectiveValidation.valid ? 'effective-on-error' : null,
+              baselinePending ? 'effective-on-baseline-status' : null,
+              baselineFailed && baselineErrorForCurrentEffectiveOn ? 'effective-on-baseline-error' : null,
+              isNthWeekday ? 'effective-on-help' : null,
+            ].filter(Boolean).join(' ') || undefined}
             value={form.effective_on}
-            onChange={(event) => setForm({ ...form, effective_on: event.target.value })}
+            onChange={(event) => handleEffectiveOnChange(event.target.value)}
           />
           {isNthWeekday && nthWeekdayEffectiveValidation && !nthWeekdayEffectiveValidation.valid && nthWeekdayEffectiveValidation.message && (
             <div id="effective-on-error" role="alert" className="space-y-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs leading-5 text-red-900">
@@ -869,11 +1060,31 @@ export function PayScheduleSettings() {
                   size="sm"
                   className="min-h-11 bg-white"
                   disabled={busy || !canConfigure}
-                  onClick={() => setForm({ ...form, effective_on: nthWeekdayEffectiveValidation.suggestedDate! })}
+                  onClick={() => handleEffectiveOnChange(nthWeekdayEffectiveValidation.suggestedDate!)}
                 >
                   Use {formatNthWeekdayExampleDate(nthWeekdayEffectiveValidation.suggestedDate)}
                 </Button>
               )}
+            </div>
+          )}
+          {baselinePending && (
+            <p id="effective-on-baseline-status" role="status" aria-live="polite" className="text-xs leading-5 text-neutral-600">
+              Checking the holiday rule for that date…
+            </p>
+          )}
+          {baselineFailed && baselineErrorForCurrentEffectiveOn && (
+            <div id="effective-on-baseline-error" role="alert" className="space-y-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs leading-5 text-red-900">
+              <p>{baselineErrorForCurrentEffectiveOn}</p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 bg-white"
+                disabled={busy || !canConfigure}
+                onClick={retryEffectiveDateBaseline}
+              >
+                Retry
+              </Button>
             </div>
           )}
           {isNthWeekday && (
@@ -939,6 +1150,9 @@ export function PayScheduleSettings() {
                         secondPayday: nextSecond,
                         daysAfterPeriodEnd: nextDays,
                       }, baseEffective) ?? form.effective_on;
+                      if (nextEffective !== form.effective_on) {
+                        clearEffectiveDateBaselineError();
+                      }
                       setForm({
                         ...form,
                         effective_on: nextEffective,
@@ -1222,7 +1436,7 @@ export function PayScheduleSettings() {
       </div>
 
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-neutral-200 bg-white/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-16px_40px_-28px_rgba(15,23,42,0.6)] backdrop-blur sm:px-6 lg:left-[var(--sidebar-width,0px)]">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3"><p className="hidden text-sm text-neutral-500 sm:block">Existing payroll runs will not be recalculated.</p><div className="ml-auto grid w-full grid-cols-[auto_minmax(0,1fr)] gap-2 sm:flex sm:w-auto"><Button type="button" variant="outline" onClick={reset} disabled={busy}>Cancel</Button><Button className="min-w-0" type="button" onClick={() => void save()} disabled={busy || !canConfigure}>{saving ? 'Saving…' : 'Confirm & save schedule'}</Button></div></div>
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3"><p className="hidden text-sm text-neutral-500 sm:block">Existing payroll runs will not be recalculated.</p><div className="ml-auto grid w-full grid-cols-[auto_minmax(0,1fr)] gap-2 sm:flex sm:w-auto"><Button type="button" variant="outline" onClick={reset} disabled={busy}>Cancel</Button><Button className="min-w-0" type="button" onClick={() => void save()} disabled={busy || !canConfigure || baselineBlocksSave}>{saving ? 'Saving…' : 'Confirm & save schedule'}</Button></div></div>
       </div>
     </div>
   );
