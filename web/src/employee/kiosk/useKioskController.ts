@@ -444,6 +444,11 @@ export function useKioskController({
       }
       const snapshot = pairSnapshot(res);
       // Persist only after validating the response shape, so a captive-portal 200 never wipes a stored token.
+      const prevToken = tokenRef.current;
+      if (prevToken && prevToken !== res.device_token) {
+        queue.reset();
+        epochRef.current += 1;
+      }
       persistToken(res.device_token);
       tokenRef.current = res.device_token;
       setDeviceToken(res.device_token);
@@ -453,7 +458,7 @@ export function useKioskController({
     } catch (err) {
       send({ type: 'SETUP_FAILED', error: setupErrorFrom(err) });
     }
-  }, [persistToken, send]);
+  }, [persistToken, queue, send]);
 
   const setupEdit = useCallback(() => send({ type: 'SETUP_EDIT' }), [send]);
   const setupBack = useCallback(() => send({ type: 'SETUP_BACK', now: monotonicNow() }), [send]);
@@ -464,14 +469,17 @@ export function useKioskController({
   const checkStatus = useCallback((onRetryable: () => void, onOk?: () => void) => {
     const token = tokenRef.current;
     if (!token || statusInFlightRef.current) return;
+    const seq = bootSeqRef.current;
     statusInFlightRef.current = true;
     kioskApi.status(token)
       .then((res) => {
+        if (tokenRef.current !== token || bootSeqRef.current !== seq) return;
         heartbeatFailuresRef.current = 0;
         send({ type: 'STATUS_OK', snapshot: res, now: monotonicNow() });
         onOk?.();
       })
       .catch((err: unknown) => {
+        if (tokenRef.current !== token || bootSeqRef.current !== seq) return;
         if (handleDeviceError(err)) return;
         onRetryable();
       })

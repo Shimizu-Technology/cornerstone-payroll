@@ -327,4 +327,29 @@ describe('DeliveryQueue (4.15, 8.10, 11.1)', () => {
     expect(setItem).not.toHaveBeenCalled();
     expect(getItem).not.toHaveBeenCalled();
   });
+
+  it('reset invalidates in-flight deliveries and notices so they never restore banners or fire follow-ups on a new device', async () => {
+    let settlePunch!: (res: KioskClockActionResponse) => void;
+    let settleIntent!: () => void;
+    vi.spyOn(kioskApi, 'clockIn').mockImplementation(() => new Promise((resolve) => { settlePunch = resolve; }));
+    vi.spyOn(kioskApi, 'sendIntent').mockImplementation(() => new Promise((resolve) => { settleIntent = () => resolve({}); }));
+    const cancel = vi.spyOn(kioskApi, 'cancelIntent').mockResolvedValue({});
+
+    queue.start(init({ actionKey: 'kiosk-old-1' }));
+    queue.leave('kiosk-old-1');
+    queue.sendIntent({ actionKey: 'k1', kind: 'clock_out', sessionToken: 'ses-1', sessionDeadline: performance.now() + 120_000, countdownStartedAt: performance.now() });
+    queue.cancelIntent({ actionKey: 'k1', reason: 'canceled', sessionToken: 'ses-1', sessionDeadline: performance.now() + 120_000, grant: null, sessionLive: true });
+    await advance(0);
+
+    events.length = 0;
+    queue.reset();
+
+    settlePunch({ action: 'clock_in' } as KioskClockActionResponse);
+    settleIntent();
+    await advance(100);
+
+    expect(queue.banners()).toEqual({ fail: null, sending: null, saved: null });
+    expect(events.map((e) => e.type)).toEqual(['banners']);
+    expect(cancel).not.toHaveBeenCalled();
+  });
 });

@@ -200,7 +200,7 @@ describe('KioskScreen', () => {
     expect(screen.getByRole('heading', { name: 'Enter your worker number' })).toBeTruthy();
     expect(statusSpy).not.toHaveBeenCalled();
     expect(screen.getByText('Harbor Demo Co')).toBeTruthy();
-    expect(screen.getByText('Tamuning Clinic')).toBeTruthy();
+    expect(screen.getByText(/Tamuning Clinic/)).toBeTruthy();
     expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBe('kiosk_dev_test_token');
 
     // Worker 1 signs in, clocks in through the 5 s count, and taps Done.
