@@ -522,17 +522,40 @@ export function kioskText(key: StringKey, pseudo = false): string {
   return pseudo ? pseudoize(template) : template;
 }
 
+const RETRY_BUSY_TEXT = [kioskText('failed.trying'), kioskText('failed.trying', true), ''];
+
 /**
  * On the "couldn't save yet" card, waits until no automatic retry is in flight (the
  * line reads "Trying again in …", not "Trying again now…"): Try now is ignored while
  * one is, and a retry that fired during a settle answers in real time, not on the clock.
  */
 export async function retryIdle(page: Page): Promise<void> {
-  const busy = [kioskText('failed.trying'), kioskText('failed.trying', true), ''];
   await expect.poll(
-    async () => busy.includes(await page.evaluate(() => document.querySelector('[data-kiosk-retry]')?.textContent ?? '')),
+    async () => RETRY_BUSY_TEXT.includes(await page.evaluate(() => document.querySelector('[data-kiosk-retry]')?.textContent ?? '')),
     { message: 'no retry in flight' },
   ).toBe(false);
+}
+
+/**
+ * Advances past a short commit grant while the network is down and reaches `unconfirmed`.
+ * Automatic retries started during `advance` settle in real time across Playwright's
+ * route handler, not on the fake clock: if a retry is still in flight when the clock
+ * crosses `stopAt`, its rejection clamps `nextAt` to `stopAt` and queues a 0 ms give-up
+ * timer on the paused clock. Wait for that in-flight retry to settle (or for `unconfirmed`
+ * directly), then tick the clock so `giveUp` runs.
+ */
+export async function waitForUnconfirmed(page: Page, advanceMs = 21_000): Promise<void> {
+  await advance(page, advanceMs);
+  await expect.poll(
+    async () => page.evaluate((busy) => {
+      const screen = document.querySelector('main[data-kiosk-screen]')?.getAttribute('data-kiosk-screen');
+      if (screen === 'unconfirmed') return true;
+      if (screen !== 'saveFailed') return false;
+      return !busy.includes(document.querySelector('[data-kiosk-retry]')?.textContent ?? '');
+    }, RETRY_BUSY_TEXT),
+    { message: 'in-flight retry settled after grant expiry' },
+  ).toBe(true);
+  await screenIs(page, 'unconfirmed');
 }
 
 /** No PIN or session token in either storage area: only the device token may stay (kiosk spec 6.2, 11.2). */

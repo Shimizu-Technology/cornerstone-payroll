@@ -30,6 +30,7 @@ import {
   tapAt,
   useKioskContext,
   viewportTag,
+  waitForUnconfirmed,
   type MockState,
 } from './kiosk-redesign-fixtures';
 
@@ -259,8 +260,7 @@ for (const vp of VIEWPORTS) {
       await signIn(page);
       await step(page, act('clockOut'), 'countdown');
       await step(page, '[data-kiosk-now]');
-      await advance(page, 21_000);
-      await screenIs(page, 'unconfirmed');
+      await waitForUnconfirmed(page);
       await step(page, '[data-kiosk-exit]', 'idle');
       await expect(page.locator('[data-kiosk-message]')).toContainText("We don't know if your clock-out was saved.");
       await expect(page.locator('.kiosk')).not.toContainText('Luis');
