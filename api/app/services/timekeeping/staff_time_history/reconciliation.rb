@@ -163,25 +163,38 @@ module Timekeeping
         end
       end
 
+      CHOICE_LOOKUPS = {
+        "client" => { column: :client_source_id, key: "client_id", extract: "(allocation->>'client_id')::bigint",
+                      present: "allocation->>'client_id' IS NOT NULL" },
+        "category" => { column: :category_source_id, key: "category_id", extract: "(allocation->>'category_id')::bigint",
+                        present: "allocation->>'category_id' IS NOT NULL" },
+        "task" => { column: :task_source_id, key: "task_id", extract: "(allocation->>'task_id')::bigint",
+                    present: "allocation->>'task_id' IS NOT NULL" }
+      }.freeze
+
       def choice_problems(current)
-        { "client" => "client_id", "category" => "category_id", "task" => "task_id" }.flat_map do |kind, key|
-          ids = (current.where.not("#{kind}_source_id" => nil).distinct.pluck("#{kind}_source_id") + allocation_ids(current, key)).uniq
+        CHOICE_LOOKUPS.flat_map do |kind, spec|
+          ids = (current.where.not(spec[:column] => nil).distinct.pluck(spec[:column]) + allocation_ids(current, spec)).uniq
           known = TimekeepingPracticeChoice.where(company_id: company.id, source_instance: SOURCE, kind: kind, source_id: ids).pluck(:source_id)
           (ids - known).sort.map do |id|
             { kind: "unmapped_#{kind}", subject_key: "#{kind}:#{id}", source_entry_id: nil,
-              detail: { "source_id" => id, "entries" => entries_using(current, kind, key, id) } }
+              detail: { "source_id" => id, "entries" => entries_using(current, spec, id) } }
           end
         end
       end
 
-      def allocation_ids(current, key)
-        sql = "SELECT DISTINCT (allocation->>'#{key}')::bigint FROM (#{current.to_sql}) entries, jsonb_array_elements(entries.allocations) allocation " \
-              "WHERE allocation->>'#{key}' IS NOT NULL"
-        TimekeepingHistoryEntryRevision.connection.select_values(sql).map(&:to_i)
+      def allocation_ids(current, spec)
+        current.joins("CROSS JOIN LATERAL jsonb_array_elements(timekeeping_history_entry_revisions.allocations) AS allocation")
+               .where(Arel.sql(spec[:present]))
+               .distinct
+               .pluck(Arel.sql(spec[:extract]))
+               .map(&:to_i)
       end
 
-      def entries_using(current, kind, key, id)
-        current.where("#{kind}_source_id = :id OR allocations @> :match::jsonb", id: id, match: [ { key => id } ].to_json).count
+      def entries_using(current, spec, id)
+        current.where(spec[:column] => id)
+               .or(current.where("allocations @> ?::jsonb", [ { spec[:key] => id } ].to_json))
+               .count
       end
 
       def entry_problems(current)

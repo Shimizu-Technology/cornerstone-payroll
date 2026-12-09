@@ -1191,7 +1191,7 @@ module Timekeeping
     def decision_currency_for_shifts(company:, shifts:, now:)
       return {} if shifts.empty?
 
-      @batch_cache = { workweeks: {}, earliest: {}, profiles: {} }
+      preload_batch_policy_context(company: company, shifts: shifts)
       context = load_effective_context_shifts_by_subject(company_id: company.id, shifts: shifts, now: now)
       waivers = load_dated_meal_waivers_by_subject(company_id: company.id, shifts: shifts, now: now)
       shifts.to_h do |shift|
@@ -1215,7 +1215,7 @@ module Timekeeping
         [ shift.id, false ]
       end
     ensure
-      @batch_cache = nil
+      @batch_policy_context = nil
     end
 
     # Practice work-line corrections (Timekeeping::WorkLines::Review) take the
@@ -2464,30 +2464,6 @@ module Timekeeping
           unpaid_break_seconds: shift.unpaid_break_seconds
         }
       end
-    end
-
-    # Workweek rules and work profiles, read once per company/date/employee
-    # while decision_currency_for_shifts runs over many shifts, and fresh
-    # every time otherwise (a write path always reads under its locks).
-    def workweek_row(company_id, date)
-      return CompanyWorkweek.for_date(company_id, date) unless @batch_cache
-
-      cache = @batch_cache[:workweeks]
-      cache.fetch([ company_id, date ]) { cache[[ company_id, date ]] = CompanyWorkweek.for_date(company_id, date) }
-    end
-
-    def earliest_workweek_effective_on(company_id)
-      return CompanyWorkweek.where(company_id: company_id).minimum(:effective_on) unless @batch_cache
-
-      cache = @batch_cache[:earliest]
-      cache.fetch(company_id) { cache[company_id] = CompanyWorkweek.where(company_id: company_id).minimum(:effective_on) }
-    end
-
-    def work_profile_for(employee_id, date)
-      return EmployeeWorkProfile.for_date(employee_id, date) unless @batch_cache
-
-      cache = @batch_cache[:profiles]
-      cache.fetch([ employee_id, date ]) { cache[[ employee_id, date ]] = EmployeeWorkProfile.for_date(employee_id, date) }
     end
 
     def compute_pay_policy_facts(company:, employee_id:, shift:, latest_correction:, subject_shifts:, now:, breaks: nil)
