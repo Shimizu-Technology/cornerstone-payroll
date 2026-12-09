@@ -38,7 +38,7 @@ const modes = (
   {
     value: 'pin_only',
     label: pinOnlyDefault ? 'PIN only (default)' : 'PIN only',
-    help: `Workers type the ${digits}-digit PIN that Payroll gives them. Default for up to ${limit} workers.`,
+    help: `Workers type their ${digits}-digit PIN at the time clock (assigned by Payroll or chosen in the employee app). Default for up to ${limit} workers.`,
   },
   {
     value: 'worker_code_and_pin',

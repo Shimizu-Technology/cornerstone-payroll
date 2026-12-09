@@ -83,8 +83,10 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
   const nearLimit = active >= pinOnlyWarningAt(workspace);
   const needingPin = workspace.workers.filter((worker) => worker.status === 'active'
     && (!worker.credential || worker.credential.status !== 'active' || worker.credential.pin_assigned === false)).length;
-  // The server counts duplicates too; it corrects this number if it differs.
-  const validPinEstimate = workspace.workers.filter((worker) => worker.credential?.status === 'active' && worker.credential.pin_assigned !== false).length;
+  // Pending self-set credentials are excluded from rotation on the server; it corrects this number if it differs.
+  const validPinEstimate = workspace.workers.filter((worker) => worker.credential?.status === 'active'
+    && worker.credential.pin_assigned !== false
+    && !worker.credential.pin_self_set_pending).length;
 
   function setRowProblem(employeeId: string, next: RowProblem | null) {
     setProblems((current) => {
@@ -259,7 +261,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
       <h2 id="kiosk-workers-heading" className="text-lg font-semibold text-neutral-900">Workers</h2>
       <p className="mt-1 text-sm text-neutral-600">
         {pinOnly
-          ? `Workers sign in with the ${digits}-digit PIN that Payroll gives them. Workers must also be assigned to the time clock’s site.`
+          ? `Workers sign in with their ${digits}-digit PIN. You can generate one, type one, or let them set their own in the employee app. Workers must also be assigned to the time clock’s site.`
           : 'Workers sign in with their worker number, then their PIN. Use numbers only, so the number can be typed on the keypad. Workers must also be assigned to the time clock’s site.'}
       </p>
 
@@ -501,7 +503,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
               </label>
             ))}
           </fieldset>
-          {pinMode === 'custom' && <div><label htmlFor="worker-custom-pin" className="text-sm font-medium">6-digit PIN</label><input id="worker-custom-pin" inputMode="numeric" maxLength={6} value={customPin} onChange={(event) => setCustomPin(event.target.value.replace(/\D/g, '').slice(0, 6))} className="mt-1 w-full rounded-md border px-3 py-2 font-mono" /></div>}
+          {pinMode === 'custom' && <div><label htmlFor="worker-custom-pin" className="text-sm font-medium">{digits}-digit PIN</label><input id="worker-custom-pin" inputMode="numeric" maxLength={digits} value={customPin} onChange={(event) => setCustomPin(event.target.value.replace(/\D/g, '').slice(0, digits))} className="mt-1 w-full rounded-md border px-3 py-2 font-mono" /></div>}
           <DialogFooter className="gap-2">
             <Button type="button" variant="outline" onClick={() => setResetTarget(null)}>Cancel</Button>
             <Button

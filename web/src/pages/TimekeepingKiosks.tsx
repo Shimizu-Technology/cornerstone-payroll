@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
 import { Button } from '@/components/ui/button';
+import { useOptionalAuth } from '@/contexts/AuthContext';
 import { staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import {
   timekeepingKiosksApi,
@@ -34,6 +35,7 @@ const toastStyles: Record<KioskToastTone, { icon: typeof Info; style: string }> 
 };
 
 export default function TimekeepingKiosks() {
+  const auth = useOptionalAuth();
   const [workspace, setWorkspace] = useState<TimekeepingKiosksWorkspace | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -380,7 +382,12 @@ export default function TimekeepingKiosks() {
               )}
 
               {/* Below the form, so the new code never pushes the button down (UI-07). */}
-              {issuedPairing && (
+              {issuedPairing && (() => {
+                const employeeBaseUrl = auth?.user?.employee_app_urls?.find((item) => item.company_id === workspace.company_id)?.url
+                  ?? auth?.user?.employee_app_url
+                  ?? null;
+                const kioskUrl = `${(employeeBaseUrl ?? window.location.origin).replace(/\/+$/, '')}/kiosk`;
+                return (
                 <div
                   role="region"
                   aria-label="New kiosk pairing code"
@@ -396,13 +403,23 @@ export default function TimekeepingKiosks() {
                     Expires {new Date(issuedPairing.pairing_expires_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. Shown once.
                   </p>
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <Button type="button" variant="outline" onClick={() => { void navigator.clipboard?.writeText(`${window.location.origin}/kiosk`); }}>Copy link</Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(kioskUrl);
+                        notify('success', 'Time clock link copied.');
+                      }}
+                    >
+                      Copy link
+                    </Button>
                     <Button type="button" variant="outline" disabled={creating} onClick={() => { void createFreshPairing(issuedPairing.device.site_id, issuedPairing.device.name, issuedPairing.device.id); }}>{creating ? 'Creating…' : 'New code'}</Button>
                   </div>
-                  <p className="mt-3 text-sm text-neutral-800"><strong>Step 1:</strong> Open <span className="font-mono">{window.location.origin}/kiosk</span> on the tablet or phone.</p>
+                  <p className="mt-3 text-sm text-neutral-800"><strong>Step 1:</strong> Open <span className="break-all font-mono">{kioskUrl}</span> on the tablet or phone.</p>
                   <p className="mt-1 text-sm text-neutral-800"><strong>Step 3:</strong> When pairing completes, the device name appears quietly on its keypad.</p>
                 </div>
-              )}
+                );
+              })()}
             </section>
 
             <KioskDevicesPanel

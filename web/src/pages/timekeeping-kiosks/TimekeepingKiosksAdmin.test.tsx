@@ -281,9 +281,9 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       }));
       renderPage('/timekeeping-kiosks?tab=settings');
       await screen.findByText('Sign-in settings');
-      expect(screen.getByText(/Workers type the 8-digit PIN/)).toBeTruthy();
+      expect(screen.getByText(/Workers type their 8-digit PIN/)).toBeTruthy();
       fireEvent.click(screen.getByRole('tab', { name: /Workers/ }));
-      expect(screen.getByText(/Workers sign in with the 8-digit PIN/)).toBeTruthy();
+      expect(screen.getByText(/Workers sign in with their 8-digit PIN/)).toBeTruthy();
     });
 
     it('explains the PIN-only worker limit in plain English', async () => {

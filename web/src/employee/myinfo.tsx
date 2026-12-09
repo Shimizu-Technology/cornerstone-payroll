@@ -695,6 +695,7 @@ function KioskPinForm({ status, onSaved, onClose }: { status: KioskPinStatus; on
  */
 export function KioskPinCard(): ReactElement | null {
   const { api, readOnly, state: session, reportError } = useReadySession();
+  const { stepUp, openAccountSettings } = useEmployeeAuth();
   const brand = useBrand();
   const enabled = session.info.features.phoneClock === true && !readOnly;
   const { state, reload, update } = useEmployeeData<KioskPinStatus | null>(enabled ? 'kiosk-pin' : null, loadKioskPin, { refreshOnEntry: true });
@@ -703,6 +704,7 @@ export function KioskPinCard(): ReactElement | null {
   const [generatedPin, setGeneratedPin] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
+  const [generateNeedsTwoStep, setGenerateNeedsTwoStep] = useState(false);
   if (!enabled || state.status === 'loading') return null;
   if (state.status === 'error') return <Card title="Time clock PIN"><LoadProblem kind={state.kind} onRetry={reload} what="your time clock PIN" /></Card>;
   const status = state.data;
@@ -714,13 +716,20 @@ export function KioskPinCard(): ReactElement | null {
     if (generating) return;
     setGenerating(true);
     setGenerateError(null);
+    setGenerateNeedsTwoStep(false);
     try {
-      const result = await generateKioskPin(api, session.link.id);
+      const result = await stepUp(() => generateKioskPin(api, session.link.id));
       setGeneratedPin(result.pin);
       if (result.status) update(result.status);
     } catch (failure) {
-      if (isSessionError(failure)) reportError(failure);
-      else setGenerateError(kioskPinChangeMessage(failure));
+      if (failure instanceof EmployeeApiError && failure.kind === 'mfa_enrollment_required') {
+        setGenerateNeedsTwoStep(true);
+        setGenerateError('Not saved. To get a new PIN, set up two-step sign-in first.');
+      } else if (isSessionError(failure)) {
+        reportError(failure);
+      } else {
+        setGenerateError(kioskPinChangeMessage(failure));
+      }
     } finally {
       setGenerating(false);
     }
@@ -741,7 +750,12 @@ export function KioskPinCard(): ReactElement | null {
             </div>
           </div>
         )}
-        {generateError && <FormMessage tone="bad">{generateError}</FormMessage>}
+        {generateError && (
+          <FormMessage tone="bad">
+            <p>{generateError}</p>
+            {generateNeedsTwoStep && <EmpButton variant="secondary" className="emp-btn-small mt-2" onClick={openAccountSettings}>Set up two-step sign-in</EmpButton>}
+          </FormMessage>
+        )}
         {status.lockedUntil && !editing && (
           <FormMessage tone="bad">
             <p>
@@ -763,8 +777,12 @@ export function KioskPinCard(): ReactElement | null {
           /> : (
             <DetailRow
               label="PIN"
-              value={status.setBy === 'you' ? `Set by you on ${guamDate(status.configuredAt)}` : `Set by your manager on ${guamDate(status.configuredAt)}`}
-              badge={canChoose && status.setBy === 'staff' ? <Chip tone="warn" icon={KeyRound}>Change it to one only you know</Chip> : undefined}
+              value={status.pinSelfSetPending
+                ? 'Not set yet — choose your own PIN or get a new one'
+                : status.setBy === 'you'
+                  ? `Set by you on ${guamDate(status.configuredAt)}`
+                  : `Set by your manager on ${guamDate(status.configuredAt)}`}
+              badge={canChoose && !status.pinSelfSetPending && status.setBy === 'staff' ? <Chip tone="warn" icon={KeyRound}>Change it to one only you know</Chip> : undefined}
               action={canChoose ? <ChangeButton label={pinOnly ? 'Choose my own PIN' : 'Change time clock PIN'} onClick={() => { setNotice(null); setEditing(true); }} /> : undefined}
             />
           )}

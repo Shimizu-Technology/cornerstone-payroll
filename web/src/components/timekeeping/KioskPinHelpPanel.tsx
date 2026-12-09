@@ -220,7 +220,7 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
                     type="button"
                     variant="outline"
                     disabled={busy !== null}
-                    onClick={() => setDialogue({ step: 'confirm', worker })}
+                    onClick={() => { setResetMode('generate'); setCustomPin(''); setResetError(null); setDialogue({ step: 'confirm', worker }); }}
                     aria-label={`Give ${worker.full_name} a new PIN`}
                   >
                     <KeyRound aria-hidden="true" className="mr-1.5 size-4" />New PIN
@@ -256,7 +256,7 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
             {resetMode === 'custom' && (
               <div>
                 <label htmlFor="pin-reset-custom" className="text-sm font-medium">{pinOnly ? '6-digit PIN' : 'PIN (4–8 digits)'}</label>
-                <input id="pin-reset-custom" inputMode="numeric" maxLength={pinOnly ? 6 : 8} value={customPin} onChange={(event) => setCustomPin(event.target.value.replace(/\D/g, '').slice(0, 8))} className="mt-1 w-full rounded-md border px-3 py-2 font-mono" />
+                <input id="pin-reset-custom" inputMode="numeric" maxLength={pinOnly ? 6 : 8} value={customPin} onChange={(event) => setCustomPin(event.target.value.replace(/\D/g, '').slice(0, pinOnly ? 6 : 8))} className="mt-1 w-full rounded-md border px-3 py-2 font-mono" />
               </div>
             )}
             {resetError && <Alert tone="error">{resetError}</Alert>}
@@ -277,7 +277,7 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
               <p className="font-mono text-3xl font-bold tracking-widest" aria-label={`PIN ${dialogue.pin.split('').join(' ')}`}>{spacedPin(dialogue.pin)}</p>
               <p className="text-sm">
                 {pinOnly
-                  ? 'Keep it private. They type just this PIN at the time clock. The time clock assigns PINs, so a manager gives a new one if they forget.'
+                  ? 'Keep it private. They type just this PIN at the time clock, and can change or replace it anytime in the employee app.'
                   : 'Keep it private. They can change it in the employee app. If they forget it, ask a manager.'}
               </p>
             </div>

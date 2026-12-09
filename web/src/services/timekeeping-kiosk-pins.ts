@@ -40,7 +40,7 @@ export interface KioskPinResetResult {
 
 export type KioskPinHelpApi = ReturnType<typeof createKioskPinHelpApi>;
 
-/** Staff and supervisors use their matching timekeeping_kiosk_pins endpoints. */
+/** Staff use `/admin/timekeeping_kiosk_pins`; a time supervisor uses `/supervisor/kiosk_pins`. */
 export function createKioskPinHelpApi(base: string) {
   return {
     getHelp: () => api.get<KioskPinHelp>(base),
@@ -52,4 +52,4 @@ export function createKioskPinHelpApi(base: string) {
 }
 
 export const staffKioskPinHelpApi = createKioskPinHelpApi('/admin/timekeeping_kiosk_pins');
-export const supervisorKioskPinHelpApi = createKioskPinHelpApi('/supervisor/timekeeping_kiosk_pins');
+export const supervisorKioskPinHelpApi = createKioskPinHelpApi('/supervisor/kiosk_pins');

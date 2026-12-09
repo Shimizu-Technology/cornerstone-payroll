@@ -83,7 +83,28 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'Could not update this worker’s site.'); }
     finally { setSaving(false); }
   };
+  const disableCredential = async (): Promise<void> => {
+    if (!credential || saving) return;
+    setSaving(true); setError(null);
+    try {
+      await timekeepingKiosksApi.disableWorkerCredential(String(employee.id));
+      setCredential({ ...credential, status: 'disabled' });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not disable this time clock credential.');
+    } finally { setSaving(false); }
+  };
+  const unlockCredential = async (): Promise<void> => {
+    if (!credential || saving) return;
+    setSaving(true); setError(null);
+    try {
+      await timekeepingKiosksApi.unlockWorkerCredential(String(employee.id));
+      setCredential({ ...credential, locked_until: null });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not unlock this time clock credential.');
+    } finally { setSaving(false); }
+  };
   const credentialStatus = !credential ? 'Needs a PIN' : credential.status === 'disabled' ? 'Disabled' : credential.pin_self_set_pending ? 'Waiting for worker to set PIN' : credential.pin_assigned === false ? 'Needs a PIN' : 'Set up';
+  const customPinInvalid = mode === 'pin_only' ? pin.length !== 6 : (pin.length < 4 || pin.length > 8);
 
   return (
     <Card>
@@ -91,7 +112,12 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
       <CardContent className="space-y-4">
         {loading ? <p role="status" className="text-sm text-neutral-600">Loading time clock setup…</p> : error && !credential ? <p role="alert" className="text-sm text-red-700">{error}</p> : (
           <>
-            <div className="flex flex-wrap items-center gap-2 text-sm"><span className="font-medium">Shared time clock:</span><span>{credentialStatus}</span>{credentialStatus === 'Waiting for worker to set PIN' && <span className="rounded-full bg-amber-100 px-2 py-1 text-xs font-medium text-amber-900">Waiting for worker to set PIN</span>}</div>
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="font-medium">Shared time clock:</span>
+              {credentialStatus === 'Waiting for worker to set PIN'
+                ? <span className="rounded-full bg-amber-100 px-2 py-1 text-xs font-medium text-amber-900">Waiting for worker to set PIN</span>
+                : <span>{credentialStatus}</span>}
+            </div>
             <div className="space-y-2">
               <p className="text-sm text-neutral-700">Site: {siteNames.length ? siteNames.join(', ') : 'Not assigned'}</p>
               {canEdit && sites.length > 0 && <div className="flex flex-wrap items-end gap-2"><div className="min-w-48 flex-1"><label htmlFor={`employee-clock-site-${employee.id}`} className="text-sm font-medium">Assign site</label><select id={`employee-clock-site-${employee.id}`} value={siteId} onChange={(event) => setSiteId(event.target.value)} className="mt-1 w-full rounded-md border px-3 py-2 text-sm"><option value="">Choose a site</option>{sites.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}</select></div><Button type="button" variant="outline" disabled={!siteId || saving} onClick={() => { void saveSite(); }}>{saving ? 'Saving…' : siteNames.length ? 'Change site' : 'Assign site'}</Button></div>}
@@ -102,11 +128,11 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
               <fieldset className="space-y-2"><legend className="text-sm font-medium">PIN choice</legend>{([
                 ['worker_self_set', 'Let them set it in the app'], ['custom', "I'll type one"], ['generate', 'Generate one'],
               ] as Array<[KioskPinMode, string]>).map(([value, label]) => <label key={value} className="flex min-h-11 items-center gap-2 rounded-lg border p-3 text-sm"><input type="radio" name={`pin-mode-${employee.id}`} checked={pinChoice === value} onChange={() => setPinChoice(value)} />{label}</label>)}</fieldset>
-              {pinChoice === 'custom' && <div><label htmlFor={`employee-pin-${employee.id}`} className="text-sm font-medium">{mode === 'pin_only' ? '6-digit PIN' : 'PIN (4–8 digits)'}</label><input id={`employee-pin-${employee.id}`} inputMode="numeric" maxLength={mode === 'pin_only' ? 6 : 8} value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 8))} className="mt-1 w-full rounded-md border px-3 py-2 font-mono" /></div>}
+              {pinChoice === 'custom' && <div><label htmlFor={`employee-pin-${employee.id}`} className="text-sm font-medium">{mode === 'pin_only' ? '6-digit PIN' : 'PIN (4–8 digits)'}</label><input id={`employee-pin-${employee.id}`} inputMode="numeric" maxLength={mode === 'pin_only' ? 6 : 8} value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, mode === 'pin_only' ? 6 : 8))} className="mt-1 w-full rounded-md border px-3 py-2 font-mono" /></div>}
               {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-              <Button type="button" disabled={saving || (pinChoice === 'custom' && pin.length !== (mode === 'pin_only' ? 6 : 4))} onClick={() => { void savePin(); }}>{saving ? 'Saving…' : pinChoice === 'worker_self_set' ? 'Ask worker to set PIN' : pinChoice === 'custom' ? 'Save PIN' : 'Generate PIN'}</Button>
-              {issuedPin && <div className="rounded-lg border-2 border-emerald-700 bg-emerald-50 p-4"><p className="font-semibold">Shown once — hand this PIN to {employee.first_name} now.</p><p className="my-2 font-mono text-2xl font-bold tracking-widest">{issuedPin}</p><Button type="button" variant="outline" onClick={() => { void navigator.clipboard?.writeText(issuedPin); }}>Copy PIN</Button><Button type="button" variant="ghost" onClick={() => setIssuedPin(null)}>Done — I saved it</Button></div>}
-              {credential?.status === 'active' && <div className="flex gap-2"><Button type="button" variant="outline" onClick={async () => { await timekeepingKiosksApi.disableWorkerCredential(String(employee.id)); setCredential({ ...credential, status: 'disabled' }); }}>Disable</Button>{credential.locked_until && <Button type="button" variant="outline" onClick={async () => { await timekeepingKiosksApi.unlockWorkerCredential(String(employee.id)); setCredential({ ...credential, locked_until: null }); }}>Unlock</Button>}</div>}
+              <Button type="button" disabled={saving || (pinChoice === 'custom' && customPinInvalid)} onClick={() => { void savePin(); }}>{saving ? 'Saving…' : pinChoice === 'worker_self_set' ? 'Ask worker to set PIN' : pinChoice === 'custom' ? 'Save PIN' : 'Generate PIN'}</Button>
+              {issuedPin && <div className="rounded-lg border-2 border-emerald-700 bg-emerald-50 p-4"><p className="font-semibold">Shown once — hand this PIN to {employee.first_name} now.</p><p className="my-2 font-mono text-2xl font-bold tracking-widest">{issuedPin}</p><div className="flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={() => { void navigator.clipboard?.writeText(issuedPin); }}>Copy PIN</Button><Button type="button" variant="ghost" onClick={() => setIssuedPin(null)}>Done — I saved it</Button></div></div>}
+              {credential?.status === 'active' && <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={saving} onClick={() => { void disableCredential(); }}>Disable</Button>{credential.locked_until && <Button type="button" variant="outline" disabled={saving} onClick={() => { void unlockCredential(); }}>Unlock</Button>}</div>}
             </>}
           </>
         )}

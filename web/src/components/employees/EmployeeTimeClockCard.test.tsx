@@ -63,4 +63,23 @@ describe('EmployeeTimeClockCard', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save PIN' }));
     await waitFor(() => expect(timekeepingKiosksApi.assignWorkerPin).toHaveBeenCalledWith('21', { mode: 'custom', pin: '482910' }));
   });
+
+  it('allows 5-to-8-digit custom PINs in worker number + PIN mode', async () => {
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ modules: [{ key: 'timekeeping.phone_clock', on: true }] } as never);
+    vi.mocked(timekeepingKiosksApi.getWorkspace).mockResolvedValue({
+      company_id: 1, module_open: true, sites: [], devices: [], settings: { identification_mode: 'worker_code_and_pin', break_types: [] },
+      workers: [{ employee_id: '21', full_name: 'Ana Cruz', status: 'active', credential: null, assigned_sites: [] }],
+    });
+    vi.mocked(timekeepingAssignmentsApi.getWorkspace).mockResolvedValue({
+      company_id: 1, timezone: 'Pacific/Guam', workweek_starts_on_weekday: 1,
+      sites: [], review_groups: [], work_categories: [], schedules: [], workers: [],
+    });
+    vi.mocked(timekeepingKiosksApi.assignWorkerPin).mockResolvedValue({ pin: '48291', mode: 'custom', credential });
+    render(<MemoryRouter><EmployeeTimeClockCard employee={employee} enabled canEdit /></MemoryRouter>);
+    await screen.findByText('Needs a PIN');
+    await userEvent.click(screen.getByLabelText("I'll type one"));
+    await userEvent.type(screen.getByLabelText('PIN (4–8 digits)'), '48291');
+    await userEvent.click(screen.getByRole('button', { name: 'Save PIN' }));
+    await waitFor(() => expect(timekeepingKiosksApi.assignWorkerPin).toHaveBeenCalledWith('21', { mode: 'custom', pin: '48291' }));
+  });
 });

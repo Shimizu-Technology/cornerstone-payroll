@@ -219,9 +219,6 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                             <LockOpen aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />Unlock
                           </Button>
                         )}
-                        {device.status === 'pending_pairing' && (
-                          <p className="mt-1 text-xs text-amber-800">Pairing is waiting for the tablet{device.pairing_expired ? ' and its code has expired' : ''}. Generate a fresh code here if needed.</p>
-                        )}
                         {workspace.module_open && showRenew(device) && (
                           <Button
                             type="button"
@@ -257,6 +254,11 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                       <p role="status" aria-live="polite" data-testid={`device-feedback-${device.id}`} className="mt-1 min-h-5 max-w-sm text-xs text-red-700">
                         {rowErrors[device.id] ?? ''}
                       </p>
+                      {device.status === 'pending_pairing' && (
+                        <p className="mt-1 max-w-sm text-xs text-amber-800">
+                          Pairing is waiting for the tablet{device.pairing_expired ? ' and its code has expired' : ''}. Generate a fresh code here if needed.
+                        </p>
+                      )}
                       {pause?.scope === 'company' && (
                         <p className="max-w-sm text-xs text-neutral-600">Use Unlock all time clocks to reopen it.</p>
                       )}
