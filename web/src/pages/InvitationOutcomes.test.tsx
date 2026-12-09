@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Users } from './Users';
 import { Organizations } from './Organizations';
@@ -84,7 +85,8 @@ describe('invitation delivery outcomes', () => {
   it.each(outcomes)('shows %s for organization creation with first admin', async (status, message) => {
     mocks.organizations.create.mockResolvedValue({ data: organization, admin_user: invitee,
       invitation_delivery_status: status, invitation_sent: status === 'submitted' });
-    render(<Organizations />);
+    // Each organization links to its Tax Practice setup page.
+    render(<MemoryRouter><Organizations /></MemoryRouter>);
     await screen.findAllByText('Synthetic Firm');
     fireEvent.click(screen.getByRole('button', { name: 'New Organization' }));
     fireEvent.change(screen.getByPlaceholderText('Organization name *'), { target: { value: 'New Firm' } });
@@ -97,7 +99,7 @@ describe('invitation delivery outcomes', () => {
   it.each(outcomes)('shows %s for adding an organization admin', async (status, message) => {
     mocks.organizations.createAdminUser.mockResolvedValue({ data: invitee,
       invitation_delivery_status: status, invitation_sent: status === 'submitted' });
-    render(<Organizations />);
+    render(<MemoryRouter><Organizations /></MemoryRouter>);
     fireEvent.click((await screen.findAllByRole('button', { name: 'Add Admin' }))[0]);
     fireEvent.change(screen.getByPlaceholderText('Admin email *'), { target: { value: invitee.email } });
     fireEvent.click(screen.getByRole('button', { name: 'Create Admin' }));
@@ -117,7 +119,7 @@ describe('invitation delivery outcomes', () => {
   it('creates an organization without claiming an invitation when no admin was requested', async () => {
     mocks.organizations.create.mockResolvedValue({ data: organization, admin_user: null,
       invitation_delivery_status: 'not_requested', invitation_sent: false });
-    render(<Organizations />);
+    render(<MemoryRouter><Organizations /></MemoryRouter>);
     await screen.findAllByText('Synthetic Firm');
     fireEvent.click(screen.getByRole('button', { name: 'New Organization' }));
     fireEvent.change(screen.getByPlaceholderText('Organization name *'), { target: { value: 'No Admin Firm' } });

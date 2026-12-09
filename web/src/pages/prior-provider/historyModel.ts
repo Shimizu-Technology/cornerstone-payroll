@@ -14,6 +14,7 @@ import {
   type HistoryPage,
   type HistoryPayload,
   type HistoryPeriod,
+  type RegisterImportUnmatched,
 } from "@/services/priorProviderHistory";
 
 export type RegisterKey = keyof typeof registerLabels;
@@ -252,7 +253,9 @@ export function initialPayload(page: HistoryPage): HistoryPayload {
   if (page.draft?.payload) return page.draft.payload;
   const periods = page.candidates.map(normalizeCandidate);
   const lastPay = periods.map((period) => period.pay_date).sort().at(-1);
-  const takeover = lastPay ? defaultTakeover(lastPay) : `${new Date().getFullYear()}-11-01`;
+  // Without suggested runs, the page's tax year (else the Guam business year), never the browser clock.
+  const year = page.tax_year ?? Number(page.business_date?.slice(0, 4) || currentBusinessDate().slice(0, 4));
+  const takeover = lastPay ? defaultTakeover(lastPay) : `${year}-11-01`;
   return {
     tax_year: Number(takeover.slice(0, 4)),
     takeover_on: takeover,
@@ -278,6 +281,11 @@ export function takeoverQuarter(takeoverOn: string): number {
   return Math.floor((Number(takeoverOn.slice(5, 7)) - 1) / 3) + 1;
 }
 
+/** A takeover on any day but the first of a quarter splits that quarter between providers. */
+export function midQuarterTakeover(takeoverOn: string): boolean {
+  return !["01-01", "04-01", "07-01", "10-01"].includes(takeoverOn.slice(5, 10));
+}
+
 export type EmployeeTotals = { employee_id: number; name: string; gross: Decimal; tax: Decimal; ss: Decimal; medicare: Decimal; net: Decimal; checks: number };
 export function employeeTotals(payload: HistoryPayload, employees: HistoryEmployee[]): EmployeeTotals[] {
   return employeeIds(payload).map((id) => {
@@ -299,6 +307,8 @@ export function employeeTotals(payload: HistoryPayload, employees: HistoryEmploy
 export type Remaining = { step: number; text: string };
 export function remainingWork(payload: HistoryPayload, employees: HistoryEmployee[], filesAttached: boolean): Remaining[] {
   const items: Remaining[] = [];
+  const unmatched = unmatchedEmployees(payload).length;
+  if (unmatched) items.push({ step: 0, text: `Add or leave out ${unmatched} unmatched ${unmatched === 1 ? "employee" : "employees"} from the imported register` });
   if (!payload.provider_name.trim()) items.push({ step: 0, text: "Enter the previous provider’s name" });
   if (!payload.periods.length) items.push({ step: 0, text: "Choose at least one pay date" });
   const takeover = takeoverProblem(payload);
@@ -401,6 +411,9 @@ export function bulkConfirmCheck(payload: HistoryPayload, registerName: string, 
   const batchProblems: string[] = [];
   if (filled.periods.length > MAX_PERIODS) batchProblems.push(`This history has ${filled.periods.length} pay dates; the limit is ${MAX_PERIODS}. Remove the extra pay dates before confirming.`);
   if (checks.length > MAX_PAYCHECKS) batchProblems.push(`This history has ${checks.length} paychecks; the limit is ${MAX_PAYCHECKS}. Remove the extra paychecks before confirming.`);
+  // Totals filled from paychecks would leave out the held-back paychecks.
+  const unmatched = unmatchedEmployees(payload).length;
+  if (unmatched) batchProblems.push(`${unmatched} imported ${unmatched === 1 ? "employee doesn’t" : "employees don’t"} match anyone here yet. Add their paychecks to an employee or leave them out on Pay dates before confirming.`);
   return {
     failures,
     batchProblems,
@@ -411,4 +424,66 @@ export function bulkConfirmCheck(payload: HistoryPayload, registerName: string, 
 /** The attestation shown in the dialog; the server stores the same wording. */
 export function bulkConfirmStatement(summary: BulkConfirmSummary): string {
   return `I confirm these ${summary.period_count} pay dates / ${summary.paycheck_count} paychecks totaling ${money(summary.gross_pay)} gross / ${money(summary.net_pay)} net match the previous provider’s paid registers.`;
+}
+
+/**
+ * Pay figures, employer FICA and the main wage bases: each paycheck's value is
+ * entered from the register, never confirmed as zero in one step.
+ */
+export const ENTER_EACH_KEYS: readonly AmountKey[] = [
+  "gross_pay",
+  "federal_income_tax",
+  "social_security_tax",
+  "medicare_tax",
+  "net_pay",
+  "employer_social_security_tax",
+  "employer_medicare_tax",
+  "fit_taxable_wages",
+  "social_security_taxable_wages",
+  "medicare_taxable_wages",
+];
+
+/** How many paychecks are still blank for each amount, in column order. */
+export function blankAmountCounts(payload: HistoryPayload): Array<{ field: AmountKey; count: number }> {
+  const checks = payload.periods.flatMap((period) => period.paychecks);
+  return AMOUNT_KEYS.map((field) => ({ field, count: checks.filter((row) => (row[field] ?? "").trim() === "").length })).filter((entry) => entry.count > 0);
+}
+
+/** The operator confirmed from the register that one amount is 0.00 wherever it is blank. */
+export function confirmBlankAsZero(payload: HistoryPayload, field: AmountKey): HistoryPayload {
+  if (ENTER_EACH_KEYS.includes(field)) return payload;
+  return {
+    ...payload,
+    periods: payload.periods.map((period) => ({
+      ...period,
+      paychecks: period.paychecks.map((row) => ((row[field] ?? "").trim() === "" ? setPaycheckAmount(row, field, "0.00") : row)),
+    })),
+  };
+}
+
+export function unmatchedEmployees(payload: HistoryPayload): RegisterImportUnmatched[] {
+  return payload.register_import?.unmatched_employees ?? [];
+}
+
+/** Why an unmatched register employee's paychecks can't go to this employee, or null. The server re-checks. */
+export function unmatchedAddProblem(payload: HistoryPayload, sourceKey: string, employee: HistoryEmployee): string | null {
+  const entry = unmatchedEmployees(payload).find((candidate) => candidate.source_key === sourceKey);
+  if (!entry) return "This employee was already added or left out. Reload to see the latest version.";
+  for (const row of entry.rows) {
+    const period = payload.periods.find((candidate) => candidate.key === row.period_key);
+    if (!period) return `The ${shortDate(row.pay_date)} pay date was removed. Import the register again to add these paychecks.`;
+    if (period.paychecks.some((check) => check.employee_id === employee.id)) {
+      return `${employee.name} already has a paycheck on ${shortDate(row.pay_date)}. Choose another employee, or check the register.`;
+    }
+  }
+  return null;
+}
+
+/** Register totals an edit keeps: an imported register's stay, page-confirmed ones are cleared. */
+export function keptRegisterTotals(period: HistoryPeriod): Record<string, string> {
+  return period.register_totals_source === "file" ? period.register_totals : {};
+}
+
+export function unmatchedGross(entry: RegisterImportUnmatched): Decimal {
+  return entry.rows.reduce((total, row) => total.plus(decimal(row.paycheck.gross_pay)), new Decimal(0));
 }

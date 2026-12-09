@@ -3,13 +3,15 @@
 module Api
   module V1
     module Admin
+      # Tax Practice recipients (#976) are managed from Tax Practice only, so
+      # they are never listed here and a guessed ID reads as not found.
       class InvoiceRecipientsController < BaseController
         before_action :require_admin!
 
         before_action :set_recipient, only: [ :show, :update, :destroy ]
 
         def index
-          recipients = InvoiceRecipient
+          recipients = InvoiceRecipient.payroll_visible
             .where(finance_book_id: current_finance_book.id)
             .alphabetical
 
@@ -57,7 +59,7 @@ module Api
         private
 
         def set_recipient
-          @recipient = InvoiceRecipient.find_by(id: params[:id], finance_book_id: current_finance_book.id)
+          @recipient = InvoiceRecipient.payroll_visible.find_by(id: params[:id], finance_book_id: current_finance_book.id)
           return if @recipient
 
           render json: { error: "Invoice recipient not found" }, status: :not_found

@@ -47,6 +47,7 @@ module PayrollSubmissions
         linkable_portal_role = (linkable_slot && descriptor.portal_role_for(linkable_slot.role)) || "changes_workbook"
         link_only = submission.changes_link_url.present? && documents.none? { |link| link.role == linkable_portal_role }
         carried_staff = nil
+        scanned_documents = {}
         if @options[:staff_workbook].present?
           raise ArgumentError, "A staff workbook may only supplement a revision with a workbook link and no workbook file" unless link_only
 
@@ -59,11 +60,12 @@ module PayrollSubmissions
         elsif link_only && (carried_staff = staff_workbook_in_review(submission))
           # Reopening the same revision, for example after a worker was
           # reactivated, keeps the workbook staff already attached from the link.
+          scanned_documents[files.length] = carried_staff.staff_workbook_document
           files << carried_upload!(carried_staff.staff_workbook_document)
         end
         result = PayrollIntake::PreviewService.new(pay_period: @run, source_type: descriptor.key, actor: @actor,
           files: files, portal_documents: documents, portal_submission: submission, allow_disabled_retained_source: true,
-          **@options.slice(:supersedes_package_id, :supersession_reason)).call
+          scanned_documents: scanned_documents, **@options.slice(:supersedes_package_id, :supersession_reason)).call
         retained_keys = result[:session].documents.filter_map(&:storage_reference) unless result[:duplicate]
         begin
           yield result, submission, current, @superseded_reason, files, carried_staff

@@ -6,12 +6,16 @@ module Api
       class FilingSubmittersController < BaseController
         def show
           profile = FilingSubmitter.find_or_initialize_by(organization_id: current_company.organization_id)
+          can_manage_organization = StaffRolePolicy.allowed?(current_user, :manage_organization)
+          contained_company = current_company&.contained? == true
           render json: {
             exists: profile.persisted?,
             profile: profile.attributes.slice(*FilingSubmitter::FIELDS.map(&:to_s)),
             missing_fields: profile.missing_fields,
             problems: profile.filing_problems,
-            can_edit: !current_company&.contained? && StaffRolePolicy.allowed?(current_user, :manage_organization)
+            can_edit: !contained_company && can_manage_organization,
+            contained_company: contained_company,
+            can_manage_organization: can_manage_organization
           }
         end
 

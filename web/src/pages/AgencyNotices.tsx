@@ -16,6 +16,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
+import { InboxReturnLink } from '@/components/client-portal/InboxReturnLink';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -72,6 +73,18 @@ function parsePositiveIntParam(raw: string | null): number | null {
   if (!raw || !/^[1-9]\d{0,18}$/.test(raw)) return null;
   const parsed = Number(raw);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+const VALID_STATUS_FILTERS = new Set<string>([
+  'active',
+  'overdue',
+  'all',
+  'closed',
+  ...STATUS_OPTIONS.map(option => option.value),
+]);
+
+function parseStatusFilterParam(raw: string | null): string {
+  return raw && VALID_STATUS_FILTERS.has(raw) ? raw : 'active';
 }
 
 function parseMetadataPositiveInt(value: unknown): number | null {
@@ -196,37 +209,92 @@ export function AgencyNotices() {
 
 function AgencyNoticesView() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const queryNoticeId = parsePositiveIntParam(searchParams.get('notice_id'));
+  const statusFilter = parseStatusFilterParam(searchParams.get('status'));
+  const parsedCompanyIdParam = parsePositiveIntParam(searchParams.get('company_id'));
+  const companyFilter = parsedCompanyIdParam ? String(parsedCompanyIdParam) : '';
+  const selectedNoticeId =
+    parsePositiveIntParam(searchParams.get('notice')) ??
+    parsePositiveIntParam(searchParams.get('notice_id'));
 
   const [queue, setQueue] = useState<AgencyNoticeQueueResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [companyFilter, setCompanyFilter] = useState('');
   const [agencyFilter, setAgencyFilter] = useState('');
   const [assigneeFilter, setAssigneeFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState('active');
   const [searchInput, setSearchInput] = useState('');
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [selectedNoticeId, setSelectedNoticeId] = useState<number | null>(queryNoticeId);
 
-  useEffect(() => {
-    if (queryNoticeId !== null) {
-      setSelectedNoticeId(queryNoticeId);
-    }
-  }, [queryNoticeId]);
+  const handleCompanyFilterChange = useCallback(
+    (nextCompanyId: string) => {
+      const normalized = parsePositiveIntParam(nextCompanyId);
+      setPage(1);
+      setSearchParams(
+        prev => {
+          const next = new URLSearchParams(prev);
+          if (normalized) {
+            next.set('company_id', String(normalized));
+          } else {
+            next.delete('company_id');
+          }
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const handleStatusFilterChange = useCallback(
+    (nextStatus: string) => {
+      const normalized = parseStatusFilterParam(nextStatus);
+      setPage(1);
+      setSearchParams(
+        prev => {
+          const next = new URLSearchParams(prev);
+          if (normalized === 'active') {
+            next.delete('status');
+          } else {
+            next.set('status', normalized);
+          }
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const handleSelectNotice = useCallback(
+    (noticeId: number) => {
+      setSearchParams(
+        prev => {
+          const next = new URLSearchParams(prev);
+          next.set('notice', String(noticeId));
+          next.delete('notice_id');
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
 
   const handleCloseDetail = useCallback(() => {
-    setSelectedNoticeId(null);
-    if (searchParams.has('notice_id')) {
-      const next = new URLSearchParams(searchParams);
-      next.delete('notice_id');
-      setSearchParams(next, { replace: true });
-    }
-  }, [searchParams, setSearchParams]);
+    setSearchParams(
+      prev => {
+        if (!prev.has('notice') && !prev.has('notice_id')) return prev;
+        const next = new URLSearchParams(prev);
+        next.delete('notice');
+        next.delete('notice_id');
+        return next;
+      },
+      { replace: true },
+    );
+  }, [setSearchParams]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -284,53 +352,13 @@ function AgencyNoticesView() {
         contextValue="Employer Payroll Notices"
         title="Agency Notices"
         description="Track employer payroll agency notices across authorized clients with ChST deadlines and retained internal proof."
-      />
-
-      <div className="space-y-5 p-4 sm:p-6 lg:p-8" aria-busy={loading}>
-        {/* Payroll-vs.-Tax Scope Cue */}
-        <Alert tone="info" className="border-primary-200 bg-primary-50/70">
-          <div className="flex items-start gap-3">
-            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-primary-700" aria-hidden="true" />
-            <div className="space-y-1">
-              <p className="font-semibold text-neutral-950">Payroll vs. Tax notice routing</p>
-              <p className="text-sm text-neutral-800">{queue?.meta.scope_cue ?? AGENCY_NOTICE_SCOPE_CUE}</p>
-            </div>
-          </div>
-        </Alert>
-
-        {/* Live Summary Counters (demo excluded) */}
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <dl aria-label="Live agency notice summary" className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
-              <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Live Overdue (ChST)</dt>
-              <dd
-                data-testid="summary-overdue-count"
-                className={`mt-1 text-2xl font-bold tabular-nums ${summary.overdue_count > 0 ? 'text-danger-700' : 'text-neutral-950'}`}
-              >
-                {summary.overdue_count}
-              </dd>
-            </div>
-            <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
-              <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Due Within 7 Days</dt>
-              <dd data-testid="summary-due-soon-count" className="mt-1 text-2xl font-bold tabular-nums text-neutral-950">
-                {summary.due_soon_count}
-              </dd>
-            </div>
-            <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
-              <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Live Active Notices</dt>
-              <dd data-testid="summary-open-count" className="mt-1 text-2xl font-bold tabular-nums text-neutral-950">
-                {summary.open_count}
-              </dd>
-              {summary.demo_open_count > 0 && (
-                <p className="mt-1 text-xs text-neutral-500">
-                  +{summary.demo_open_count} demo active (excluded from live overdue counts)
-                </p>
-              )}
-            </div>
-          </dl>
-
-          <div className="flex items-center gap-2">
-            <Button variant="outline" onClick={refreshQueue} disabled={loading}>
+        actions={
+          <>
+            <Button
+              variant="outline"
+              onClick={refreshQueue}
+              disabled={loading}
+            >
               <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" />
               Refresh
             </Button>
@@ -346,8 +374,52 @@ function AgencyNoticesView() {
               <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
               Log Agency Notice
             </Button>
+          </>
+        }
+      />
+
+      <div className="space-y-5 p-4 sm:p-6 lg:p-8" aria-busy={loading}>
+        <InboxReturnLink />
+        {/* Payroll-vs.-Tax Scope Cue */}
+        <Alert tone="info" className="border-primary-200 bg-primary-50/70">
+          <div className="flex items-start gap-3">
+            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-primary-700" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="font-semibold text-neutral-950">Payroll vs. Tax notice routing</p>
+              <p className="text-sm text-neutral-800">{queue?.meta.scope_cue ?? AGENCY_NOTICE_SCOPE_CUE}</p>
+            </div>
           </div>
-        </div>
+        </Alert>
+
+        {/* Live Summary Counters (demo excluded) */}
+        <dl aria-label="Live agency notice summary" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
+            <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Live Overdue (ChST)</dt>
+            <dd
+              data-testid="summary-overdue-count"
+              className={`mt-1 text-2xl font-bold tabular-nums ${summary.overdue_count > 0 ? 'text-danger-700' : 'text-neutral-950'}`}
+            >
+              {summary.overdue_count}
+            </dd>
+          </div>
+          <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
+            <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Due Within 7 Days</dt>
+            <dd data-testid="summary-due-soon-count" className="mt-1 text-2xl font-bold tabular-nums text-neutral-950">
+              {summary.due_soon_count}
+            </dd>
+          </div>
+          <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-2xs">
+            <dt className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Live Active Notices</dt>
+            <dd data-testid="summary-open-count" className="mt-1 text-2xl font-bold tabular-nums text-neutral-950">
+              {summary.open_count}
+            </dd>
+            {summary.demo_open_count > 0 && (
+              <p className="mt-1 text-xs text-neutral-500">
+                +{summary.demo_open_count} demo active (excluded from live overdue counts)
+              </p>
+            )}
+          </div>
+        </dl>
 
         {/* Filters */}
         <div className="grid grid-cols-1 gap-3 rounded-xl border border-neutral-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-5">
@@ -358,10 +430,7 @@ function AgencyNoticesView() {
             <Select
               id="notice-filter-client"
               value={companyFilter}
-              onChange={e => {
-                setCompanyFilter(e.target.value);
-                setPage(1);
-              }}
+              onChange={e => handleCompanyFilterChange(e.target.value)}
             >
               <option value="">All accessible clients</option>
               {filterCompanies.map(company => (
@@ -423,10 +492,7 @@ function AgencyNoticesView() {
             <Select
               id="notice-filter-status"
               value={statusFilter}
-              onChange={e => {
-                setStatusFilter(e.target.value);
-                setPage(1);
-              }}
+              onChange={e => handleStatusFilterChange(e.target.value)}
             >
               <option value="active">Active (open / in progress / sent)</option>
               <option value="overdue">Overdue only</option>
@@ -510,7 +576,7 @@ function AgencyNoticesView() {
                 <NoticeRow
                   key={notice.id}
                   notice={notice}
-                  onOpen={() => setSelectedNoticeId(notice.id)}
+                  onOpen={() => handleSelectNotice(notice.id)}
                 />
               ))}
             </ul>
@@ -556,7 +622,7 @@ function AgencyNoticesView() {
           onCreated={created => {
             setCreateOpen(false);
             refreshQueue();
-            setSelectedNoticeId(created.id);
+            handleSelectNotice(created.id);
           }}
         />
       )}
@@ -581,8 +647,8 @@ function NoticeRow({ notice, onOpen }: { notice: AgencyNoticeSummary; onOpen: ()
             <Badge variant="outline">{notice.agency_label}</Badge>
             <span className="font-mono text-xs font-semibold text-neutral-800">{notice.notice_code}</span>
             <Badge variant={statusBadgeVariant(notice.status)}>{STATUS_LABELS[notice.status]}</Badge>
-            {notice.overdue && <Badge variant="danger">Overdue (ChST)</Badge>}
-            {!notice.overdue && notice.due_soon && <Badge variant="warning">Due soon</Badge>}
+            {notice.overdue && notice.status !== 'response_sent' && <Badge variant="danger">Overdue (ChST)</Badge>}
+            {!notice.overdue && notice.due_soon && notice.status !== 'response_sent' && <Badge variant="warning">Due soon</Badge>}
             {notice.is_demo && <DemoBadge />}
             {!notice.module_enabled && <Badge variant="default">Read-only history</Badge>}
             {notice.routing_warning && (
@@ -619,17 +685,18 @@ function NoticeRow({ notice, onOpen }: { notice: AgencyNoticeSummary; onOpen: ()
               {notice.linked_w2c_batch && (
                 <Link
                   to={w2cBatchLinkPath(notice.company_id, notice.linked_w2c_batch.id)}
-                  className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2.5 py-0.5 text-xs font-medium text-primary-800 hover:bg-primary-100"
+                  data-testid={`notice-linked-w2c-link-${notice.id}`}
+                  className="inline-flex min-h-11 items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-3 py-1.5 text-xs font-medium text-primary-800 hover:bg-primary-100 sm:min-h-7 sm:px-2.5 sm:py-0.5"
                 >
                   <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  {notice.linked_w2c_batch.label}
+                  {notice.linked_w2c_batch.label} ({notice.linked_w2c_batch.status_label ?? notice.linked_w2c_batch.status.replace(/_/g, ' ')})
                   <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
                 </Link>
               )}
               {notice.linked_form_941x && (
                 <Link
                   to={form941xLinkPath(notice.company_id, notice.linked_form_941x.id)}
-                  className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2.5 py-0.5 text-xs font-medium text-primary-800 hover:bg-primary-100"
+                  className="inline-flex min-h-11 items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-3 py-1.5 text-xs font-medium text-primary-800 hover:bg-primary-100 sm:min-h-7 sm:px-2.5 sm:py-0.5"
                 >
                   <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                   {notice.linked_form_941x.label}
@@ -661,6 +728,7 @@ function NoticeRow({ notice, onOpen }: { notice: AgencyNoticeSummary; onOpen: ()
           <Button
             variant="outline"
             size="sm"
+            className="min-h-11 sm:min-h-9"
             onClick={onOpen}
             aria-label={`Open notice #${notice.id} (${notice.notice_code} for ${notice.company_name})`}
           >
@@ -1133,7 +1201,7 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
                 <option value="">None</option>
                 {w2cBatches.map(batch => (
                   <option key={batch.id} value={String(batch.id)}>
-                    {batch.label} ({batch.status.replace(/_/g, ' ')})
+                    {batch.label} ({batch.status_label ?? batch.status.replace(/_/g, ' ')})
                   </option>
                 ))}
               </Select>
@@ -1221,6 +1289,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
   const [noteInput, setNoteInput] = useState('');
 
   const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadRole, setUploadRole] = useState<AgencyNoticeDocumentRole>('notice_copy');
   const [linkDocId, setLinkDocId] = useState('');
@@ -1432,6 +1501,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       mergeProofAndTimeline(res.data);
       setUploadFile(null);
       setUploadTitle('');
+      if (uploadInputRef.current) uploadInputRef.current.value = '';
       onChanged();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Could not upload document.');
@@ -1553,7 +1623,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
           <div className="mt-4 space-y-6">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant={statusBadgeVariant(notice.status)}>{STATUS_LABELS[notice.status]}</Badge>
-              {notice.overdue && <Badge variant="danger">Overdue (ChST)</Badge>}
+              {notice.overdue && notice.status !== 'response_sent' && <Badge variant="danger">Overdue (ChST)</Badge>}
               {notice.is_demo && <DemoBadge />}
               {notice.disposition && (
                 <Badge variant="outline">Disposition: {DISPOSITION_LABELS[notice.disposition] ?? notice.disposition}</Badge>
@@ -1567,10 +1637,10 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                 <Link
                   to={w2cBatchLinkPath(notice.company_id, notice.linked_w2c_batch.id)}
                   data-testid="detail-linked-w2c-link"
-                  className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2.5 py-0.5 text-xs font-medium text-primary-800 hover:bg-primary-100"
+                  className="inline-flex min-h-11 items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-3 py-1.5 text-xs font-medium text-primary-800 hover:bg-primary-100 sm:min-h-7 sm:px-2.5 sm:py-0.5"
                 >
                   <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  Linked W-2c: {notice.linked_w2c_batch.label}
+                  Linked W-2c: {notice.linked_w2c_batch.label} ({notice.linked_w2c_batch.status_label ?? notice.linked_w2c_batch.status.replace(/_/g, ' ')})
                   <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
                 </Link>
               )}
@@ -1578,7 +1648,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                 <Link
                   to={form941xLinkPath(notice.company_id, notice.linked_form_941x.id)}
                   data-testid="detail-linked-form-941x-link"
-                  className="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2.5 py-0.5 text-xs font-medium text-primary-800 hover:bg-primary-100"
+                  className="inline-flex min-h-11 items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-3 py-1.5 text-xs font-medium text-primary-800 hover:bg-primary-100 sm:min-h-7 sm:px-2.5 sm:py-0.5"
                 >
                   <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                   Linked 941-X: {notice.linked_form_941x.label}
@@ -1712,7 +1782,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                     <option value="">None</option>
                     {displayedW2cBatches.map(batch => (
                       <option key={batch.id} value={String(batch.id)}>
-                        {batch.label} ({batch.status.replace(/_/g, ' ')})
+                        {batch.label} ({batch.status_label ?? batch.status.replace(/_/g, ' ')})
                       </option>
                     ))}
                   </Select>
@@ -1768,7 +1838,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
               <div>
                 <h3 className="text-sm font-semibold text-neutral-900">Documents &amp; Retained Proof History</h3>
                 <p className="text-xs text-neutral-600">
-                  Uploaded notice files are saved as staff-only <span className="font-mono">tax_notice</span> documents (never visible in Client Portal) and permanently retained against deletion or archival.
+                  Uploaded notice files are saved as staff-only tax notice documents (never visible in Client Portal) and permanently retained against deletion or archival.
                 </p>
               </div>
 
@@ -1777,9 +1847,10 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                   <form onSubmit={e => void handleUpload(e)} className="space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3">
                     <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-800">
                       <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                      Upload staff-only tax_notice file
+                      Upload staff-only tax notice file
                     </p>
                     <Input
+                      ref={uploadInputRef}
                       type="file"
                       aria-label="Upload notice file"
                       onChange={e => setUploadFile(e.target.files?.[0] ?? null)}
@@ -1817,7 +1888,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                         </Select>
                       </div>
                     </div>
-                    <Button type="submit" size="sm" disabled={!uploadFile || busyAction !== null}>
+                    <Button type="submit" size="sm" className="min-h-11 sm:min-h-9" disabled={!uploadFile || busyAction !== null}>
                       {busyAction === 'upload' ? 'Uploading…' : 'Upload & retain'}
                     </Button>
                   </form>
@@ -1916,7 +1987,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                           </option>
                         ))}
                       </Select>
-                      <Button type="submit" size="sm" variant="outline" disabled={!linkDocId || busyAction !== null}>
+                      <Button type="submit" size="sm" variant="outline" className="min-h-11 sm:min-h-9" disabled={!linkDocId || busyAction !== null}>
                         {busyAction === 'link' ? 'Linking…' : 'Link'}
                       </Button>
                     </div>
@@ -1939,7 +2010,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                           <p className="font-medium text-neutral-900">{doc.title}</p>
                           <p className="text-xs text-neutral-600">
                             {doc.file_name} · {DOCUMENT_ROLE_LABELS[doc.role] ?? doc.role} ·{' '}
-                            {doc.visible_to_client ? 'Shared client doc' : 'Staff-only tax_notice'}
+                            {doc.visible_to_client ? 'Shared client doc' : 'Staff-only tax notice'}
                           </p>
                         </div>
                         <div className="flex items-center gap-2">
@@ -1947,6 +2018,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                             type="button"
                             size="sm"
                             variant="outline"
+                            className="min-h-11 sm:min-h-9"
                             onClick={() => void handleDownload(doc.client_document_id, doc.file_name)}
                             disabled={busyAction !== null}
                           >
@@ -1958,6 +2030,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                               type="button"
                               size="sm"
                               variant="outline"
+                              className="min-h-11 sm:min-h-9"
                               onClick={() => void handleUnlink(doc.client_document_id)}
                               disabled={busyAction !== null}
                             >
@@ -2005,6 +2078,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
                           type="button"
                           size="sm"
                           variant="outline"
+                          className="min-h-11 sm:min-h-9"
                           aria-label={`Download proof ${doc.file_name}`}
                           onClick={() => void handleDownload(doc.client_document_id, doc.file_name)}
                           disabled={busyAction !== null}

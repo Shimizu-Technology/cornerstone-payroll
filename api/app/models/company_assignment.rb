@@ -10,6 +10,9 @@ class CompanyAssignment < ApplicationRecord
   validates :user_id, uniqueness: { scope: :company_id }
   validates :workspace_access_level, inclusion: { in: WORKSPACE_ACCESS_LEVELS }, allow_nil: true
   validate :company_must_belong_to_user_organization
+  validate :user_cannot_be_tax_only
+  validate :time_supervisor_assignment_shape
+  validate :time_supervisor_requires_phone_clock, on: :create
   validate :test_workspace_requires_staff_user
   before_validation :set_practice_client_grant
   after_create :mark_user_explicit_company_assignments
@@ -72,6 +75,29 @@ class CompanyAssignment < ApplicationRecord
     return if user.organization_id.present? && user.organization_id == company.organization_id
 
     errors.add(:company, "must belong to the user's organization")
+  end
+
+  def user_cannot_be_tax_only
+    return unless user&.tax_only?
+
+    errors.add(:user, "with tax_only role cannot be assigned to payroll companies")
+  end
+
+  # A time supervisor (#874) is granted only live or demo companies on its
+  # own side of the demo boundary, never a practice copy.
+  def time_supervisor_assignment_shape
+    return unless user&.time_supervisor? && company
+
+    errors.add(:company, "must be a live or demo company for a time supervisor") if company.practice_copy? || !company.operating?
+    errors.add(:company, "must belong to the same kind of client as the login") if company.demo? != (user.company&.demo? || false)
+  end
+
+  # Supervisor grants stay dark until the company's phone clock is on.
+  def time_supervisor_requires_phone_clock
+    return unless user&.time_supervisor? && company
+    return if ModuleSwitch.on?(company, Timekeeping::PhoneClock::SWITCH_KEY)
+
+    errors.add(:company, "needs the phone clock switched on before a time supervisor can be assigned")
   end
 
   def test_workspace_requires_staff_user

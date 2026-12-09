@@ -5,7 +5,8 @@ class AuditActor < Data.define(:type, :id, :name, :email, :role)
 
   def self.for_user(user)
     type = case user.role
-    when "client" then "client_user"
+    # A time supervisor works for the employer, not the firm (#874).
+    when "client", "time_supervisor" then "client_user"
     when "employee", "portal_employee" then "employee"
     else "staff_user"
     end

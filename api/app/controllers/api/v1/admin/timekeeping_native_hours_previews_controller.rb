@@ -8,12 +8,12 @@ module Api
         rescue_from Timekeeping::ShiftReview::Error, with: :render_timekeeping_error
         rescue_from Timekeeping::PhoneClock::Error, with: :render_timekeeping_error
 
+        prepend_before_action :set_private_no_store_headers
         before_action :require_module_enabled!
 
         def show
           return render_view_as_forbidden if Current.view_as_grant.present?
 
-          response.headers["Cache-Control"] = "private, no-store"
           render json: service.preview(
             company: current_company,
             actor: current_user,
@@ -28,7 +28,6 @@ module Api
         def create
           return render_view_as_forbidden if Current.view_as_grant.present?
 
-          response.headers["Cache-Control"] = "private, no-store"
           render json: service.preview(
             company: current_company,
             actor: current_user,
@@ -41,6 +40,11 @@ module Api
         end
 
         private
+
+        # Set before the dark-gate so a switched-off 404 is never cacheable either.
+        def set_private_no_store_headers
+          response.headers["Cache-Control"] = "private, no-store"
+        end
 
         def service
           @service ||= Timekeeping::NativeHoursWorksheetPreview.new

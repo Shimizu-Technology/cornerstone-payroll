@@ -220,8 +220,8 @@ RSpec.describe "Api::V1::Admin::Companies", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
     end
 
-    it "blocks client creation when the organization client limit is reached" do
-      organization.update!(client_limit: 3)
+    it "blocks client creation when the organization active live client limit is reached" do
+      organization.update!(client_limit: 2)
       audit_count = AuditLog.count
 
       expect {
@@ -234,8 +234,27 @@ RSpec.describe "Api::V1::Admin::Companies", type: :request do
       }.not_to change(Company, :count)
 
       expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include(
+        "code" => "client_limit_reached",
+        "error" => "Client limit reached for this organization"
+      )
       expect(response.parsed_body.fetch("errors")).to include("Client limit reached for this organization")
       expect(AuditLog.count).to eq(audit_count)
+    end
+
+    it "allows client creation when inactive companies exist below the active live client limit" do
+      organization.update!(client_limit: 3)
+
+      expect {
+        post "/api/v1/admin/companies", params: {
+          company: {
+            name: "Third Active Client",
+            pay_frequency: "biweekly"
+          }
+        }
+      }.to change(Company, :count).by(1)
+
+      expect(response).to have_http_status(:created)
     end
 
     it "allows client creation when the organization has unlimited clients" do

@@ -27,6 +27,7 @@ class PayrollItem < ApplicationRecord
   has_many :payroll_item_deductions, dependent: :destroy
   has_many :payroll_item_earnings, dependent: :destroy
   has_many :payroll_item_field_entries, dependent: :destroy
+  has_many :loan_schedule_lines, class_name: "PayrollItemLoanScheduleLine", dependent: :delete_all
   has_many :loan_transactions, dependent: :nullify
   has_many :payroll_liability_entries, dependent: :restrict_with_error
   has_many :payroll_time_allocations, dependent: :destroy
@@ -850,6 +851,7 @@ class PayrollItem < ApplicationRecord
         self.calculation_context_snapshot = calculation_context_snapshot.merge(PayrollCompensationImpact::RECALCULATION_KEY => true)
       end
       save!
+      LoanSchedules::Lines.sync!(self, calculator.loan_schedule_lines) unless calculator.loan_schedule_lines.nil?
       TimeTracking::SourceEarningsConservation.validate!(self, calculated: true, employee: employee)
     end
   rescue *PayrollCalculationHistory::ERRORS => e

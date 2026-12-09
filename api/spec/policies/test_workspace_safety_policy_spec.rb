@@ -42,4 +42,47 @@ RSpec.describe TestWorkspaceSafetyPolicy do
     expect(StaffRolePolicy.capability_for(controller_path: "api/v1/admin/w2c_correction_batches", action_name: "efw2c_download"))
       .to eq(:manage_client_administration)
   end
+
+  it "blocks organization entitlement writes in contained workspaces while allowing organization reads and company entitlement endpoints" do
+    [ false, true ].each do |demo|
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/entitlements", action_name: "update",
+        request_method: "PATCH", demo: demo)).to be(true)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/entitlements", action_name: "show",
+        request_method: "GET", demo: demo)).to be(false)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/companies/entitlements", action_name: "update",
+        request_method: "PATCH", demo: demo)).to be(false)
+    end
+  end
+
+  it "blocks organization module switch mutations and Tax shared login setting mutations in any contained workspace while allowing read-only inspection" do
+    [ false, true ].each do |demo|
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/module_switches", action_name: "update", request_method: "PATCH", demo: demo)).to be(true)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/module_switches", action_name: "index", request_method: "GET", demo: demo)).to be(false)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/module_switches", action_name: "show", request_method: "GET", demo: demo)).to be(false)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/tax_staff_access_grants", action_name: "update_settings", request_method: "PATCH", demo: demo)).to be(true)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/tax_staff_access_grants", action_name: "index", request_method: "GET", demo: demo)).to be(false)
+    end
+  end
+
+  it "blocks compliance clearance grants and revokes in any contained workspace while allowing the list (#970)" do
+    [ false, true ].each do |demo|
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/compliance_clearances", action_name: "create", request_method: "POST", demo: demo)).to be(true)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/compliance_clearances", action_name: "revoke", request_method: "POST", demo: demo)).to be(true)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/compliance_clearances", action_name: "index", request_method: "GET", demo: demo)).to be(false)
+    end
+  end
+
+  it "blocks organization checklist default changes in any contained workspace and keeps company and run checklists usable" do
+    [ false, true ].each do |demo|
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/checklist_defaults", action_name: "update", request_method: "PATCH", demo: demo)).to be(true)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/checklist_defaults", action_name: "show", request_method: "GET", demo: demo)).to be(false)
+      %w[show update].each do |action|
+        expect(described_class.blocked?(controller_path: "api/v1/admin/companies/checklist_items", action_name: action, request_method: "PATCH", demo: demo)).to be(false)
+      end
+      %w[index update].each do |action|
+        expect(described_class.blocked?(controller_path: "api/v1/admin/pay_periods/custom_checklist_items", action_name: action, request_method: "PATCH", demo: demo)).to be(false)
+      end
+    end
+    expect(described_class::BLOCKED_ACTIONS.keys).not_to include("api/v1/admin/companies/checklist_items", "api/v1/admin/pay_periods/custom_checklist_items")
+  end
 end

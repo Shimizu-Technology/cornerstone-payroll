@@ -16,6 +16,9 @@ import { formatDate, formatGuam, statusVariant } from '@/lib/payrollSubmissionFo
 import { SubmissionForm } from '@/components/payroll-submissions/SubmissionForm';
 import { PortalImportAction } from '@/components/payroll-submissions/PortalImportAction';
 import { PeriodConversation } from '@/components/payroll-submissions/PeriodConversation';
+import { FirmDeadlineOverrideForm, FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
+import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
+import { canWriteCompany } from '@/lib/company-write-access';
 import { adminPayrollSubmissionsApi, clientPayrollSubmissionsApi, type PeriodDetail, type SubmissionDraft } from '@/services/payrollSubmissions';
 
 type Audience = 'client' | 'staff';
@@ -82,6 +85,8 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [staffBusy, setStaffBusy] = useState(false);
+  const hasConfigurationAccess = useOptionalSelectedCompanyCapability('manage_client_configuration');
+  const canSetFirmDates = audience === 'staff' && hasConfigurationAccess && canWriteCompany(activeCompany, 'manage_client_configuration');
   const listPath = audience === 'client' ? '/payroll-files' : companyId ? `/companies/${companyId}/payroll-submissions` : '/settings/payroll-submissions';
 
   const accept = useCallback((detail: PeriodDetail) => {
@@ -154,6 +159,18 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
           {notice && <p role="status" className="rounded-lg bg-success-50 p-3 text-sm text-success-800">{notice}</p>}
           {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
         </section>
+
+        {period.firm_schedule && <section aria-labelledby="firm-schedule" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
+          <h2 id="firm-schedule" className="text-base font-semibold text-neutral-950">Firm schedule dates</h2>
+          <FirmScheduleDatesList dates={period.firm_schedule} />
+          {canSetFirmDates && <details className="rounded-lg border border-neutral-200 p-3">
+            <summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-primary-800">Change dates for this period</summary>
+            <div className="mt-3">
+              <FirmDeadlineOverrideForm key={`${period.start_date}_${period.end_date}`} dates={period.firm_schedule} minDate={period.end_date}
+                onSave={async dates => accept((await adminPayrollSubmissionsApi.firmDeadlines(period.id ? String(period.id) : period.ref, dates)).data)} />
+            </div>
+          </details>}
+        </section>}
 
         <section aria-labelledby="revisions" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">

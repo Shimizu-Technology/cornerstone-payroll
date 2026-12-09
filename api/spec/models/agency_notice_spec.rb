@@ -112,6 +112,20 @@ RSpec.describe AgencyNotice, type: :model do
       expect(missing_disposition.errors[:disposition]).to include("is required when resolving or closing a notice")
     end
 
+    it "treats response_sent notices as active but neither overdue nor due_soon" do
+      today = PayrollBusinessClock.today
+      open_overdue = described_class.new(valid_attributes(status: "open", response_due_on: today - 2))
+      in_progress_overdue = described_class.new(valid_attributes(status: "in_progress", response_due_on: today - 2))
+      response_sent_past_due = described_class.new(valid_attributes(status: "response_sent", response_due_on: today - 2))
+      response_sent_soon = described_class.new(valid_attributes(status: "response_sent", response_due_on: today + 2))
+
+      expect(open_overdue.overdue?(today)).to be(true)
+      expect(in_progress_overdue.overdue?(today)).to be(true)
+      expect(response_sent_past_due.active?).to be(true)
+      expect(response_sent_past_due.overdue?(today)).to be(false)
+      expect(response_sent_soon.due_soon?(today)).to be(false)
+    end
+
     it "rejects practice copies and cross-company linked filing records" do
       sandbox = create(
         :company,
