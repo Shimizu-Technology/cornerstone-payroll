@@ -186,7 +186,8 @@ module Api
           end
 
           items = @pay_period.payroll_items
-                             .includes(:payroll_item_earnings, :payroll_item_field_entries, { payroll_item_deductions: :deduction_type, employee: :department, pay_period: :company })
+                             .includes(:payroll_item_earnings, :payroll_item_field_entries, { payroll_item_deductions: :deduction_type, employee: :department, pay_period: :company,
+                               loan_schedule_lines: :employee_loan })
                              .with_check_number
                              .order(Arel.sql("check_number::integer ASC"))
                              .to_a

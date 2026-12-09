@@ -23,7 +23,9 @@ module Api
           render json: {
             loans: loans.map { |l| loan_payload(l) },
             loan_schedules: schedules,
-            setup_gaps: schedules.reject { |schedule| schedule[:tracked] }
+            setup_gaps: schedules.reject { |schedule| schedule[:tracked] },
+            loan_schedules_enabled: loan_schedules_enabled?,
+            can_manage_loan_schedule_exceptions: can_manage_loan_schedule_exceptions?
           }
         end
 
@@ -171,7 +173,7 @@ module Api
         # The loan detail's "Scheduled deductions" panel (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §6.3).
         def loan_schedule
           skip_default_audit_log!
-          render json: { loan_schedule: LoanSchedules::LoanSettings.detail(@loan) }
+          render json: { loan_schedule: loan_schedule_detail_payload(@loan) }
         end
 
         # POST /api/v1/admin/employee_loans/:id/waive_scheduled_carry { amount: (optional, default all), reason: }
@@ -179,7 +181,7 @@ module Api
           skip_default_audit_log!
           entry = LoanSchedules::Waiver.call(loan: @loan, actor: current_user, reason: params[:reason], amount: params[:amount])
           render json: { waiver: { id: entry.id, amount: format("%.2f", entry.amount), reason: entry.reason },
-            loan: loan_payload(@loan.reload, include_transactions: true), loan_schedule: LoanSchedules::LoanSettings.detail(@loan) }
+            loan: loan_payload(@loan.reload, include_transactions: true), loan_schedule: loan_schedule_detail_payload(@loan) }
         rescue LoanSchedules::Waiver::Invalid, LoanSchedules::Ledger::InvariantViolation => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ModuleSwitch::Off => e
@@ -240,6 +242,18 @@ module Api
           signs = LoanSchedules::Ledger::SIGNS
           EmployeeLoanScheduleEntry.where(employee_loan_id: loans.map(&:id)).group(:employee_loan_id, :entry_type).sum(:amount)
             .each_with_object(Hash.new(0.to_d)) { |((loan_id, type), amount), totals| totals[loan_id] += signs.fetch(type) * amount.to_d }
+        end
+
+        def loan_schedules_enabled?
+          current_company.present? && ModuleSwitch.on?(current_company, LoanSchedules::SCHEDULE_KEY)
+        end
+
+        def can_manage_loan_schedule_exceptions?
+          StaffRolePolicy.allowed?(current_user, :manage_loan_schedule_exceptions, company: current_company)
+        end
+
+        def loan_schedule_detail_payload(loan)
+          LoanSchedules::LoanSettings.detail(loan).merge(can_manage: can_manage_loan_schedule_exceptions?)
         end
 
         def scoped_loan_attributes(raw_params)
