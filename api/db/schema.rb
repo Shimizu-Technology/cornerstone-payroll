@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_09_153000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1040,7 +1040,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.index ["turned_off_by_id"], name: "index_company_module_switches_on_turned_off_by_id"
     t.index ["turned_on_by_id"], name: "index_company_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "company_module_switches_checks_array"
-    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying, 'hr.w9_digital'::character varying, 'hr.w4_assisted_signing'::character varying, 'payroll.filing_corrections_and_notices'::character varying, 'timekeeping.phone_clock'::character varying, 'payroll.firm_ops'::character varying, 'payroll.loan_deduction_schedules'::character varying, 'payroll.register_import'::character varying]::text[])", name: "company_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying::text, 'hr.checklists.client_view'::character varying::text, 'hr.i9_dates'::character varying::text, 'hr.new_hire_report'::character varying::text, 'hr.policies'::character varying::text, 'hr.credentials'::character varying::text, 'hr.final_pay_proof'::character varying::text, 'hr.w4_summary'::character varying::text, 'hr.w4_digital'::character varying::text, 'hr.pto_handoff'::character varying::text, 'payroll.remittance_estimates'::character varying::text, 'payroll.remittance_recording'::character varying::text, 'payroll.remittance_tax_dates'::character varying::text, 'payroll.remittance_client_view'::character varying::text, 'payroll.remittance_queue'::character varying::text, 'hr.signed_form_uploads'::character varying::text, 'hr.w9_digital'::character varying::text, 'hr.w4_assisted_signing'::character varying::text, 'payroll.filing_corrections_and_notices'::character varying::text, 'timekeeping.phone_clock'::character varying::text, 'payroll.firm_ops'::character varying::text, 'payroll.loan_deduction_schedules'::character varying::text, 'payroll.register_import'::character varying::text])", name: "company_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND turned_off_by_id IS NOT NULL AND off_reason IS NOT NULL AND btrim(off_reason) <> ''::text", name: "company_module_switches_close_fields"
   end
 
@@ -1091,7 +1091,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.check_constraint "period_anchor_date IS NULL OR period_start_weekday IS NULL OR EXTRACT(dow FROM period_anchor_date)::integer = period_start_weekday", name: "company_pay_schedules_anchor_weekday_check"
     t.check_constraint "period_rule::text <> 'biweekly'::text OR period_anchor_date IS NOT NULL", name: "company_pay_schedules_biweekly_anchor_check"
     t.check_constraint "period_rule::text <> 'semimonthly_nth_weekdays'::text AND semimonthly_weekday IS NULL AND semimonthly_first_ordinal IS NULL AND semimonthly_second_ordinal IS NULL OR period_rule::text = 'semimonthly_nth_weekdays'::text AND frequency::text = 'semimonthly'::text AND pay_date_rule::text = 'days_after_period_end'::text AND pay_date_offset_days IS NOT NULL AND semimonthly_weekday IS NOT NULL AND semimonthly_first_ordinal IS NOT NULL AND semimonthly_second_ordinal IS NOT NULL AND period_start_weekday IS NULL AND period_anchor_date IS NULL", name: "company_pay_schedules_semimonthly_nth_weekdays_check"
-    t.check_constraint "period_rule::text = ANY (ARRAY['manual'::character varying, 'weekly'::character varying, 'biweekly'::character varying, 'semimonthly'::character varying, 'semimonthly_nth_weekdays'::character varying]::text[])", name: "company_pay_schedules_period_rule_check"
+    t.check_constraint "period_rule::text = ANY (ARRAY['manual'::character varying::text, 'weekly'::character varying::text, 'biweekly'::character varying::text, 'semimonthly'::character varying::text, 'semimonthly_nth_weekdays'::character varying::text])", name: "company_pay_schedules_period_rule_check"
     t.check_constraint "period_start_weekday IS NULL OR period_start_weekday >= 0 AND period_start_weekday <= 6", name: "company_pay_schedules_weekday_check"
     t.check_constraint "semimonthly_first_ordinal IS NULL AND semimonthly_second_ordinal IS NULL OR (semimonthly_first_ordinal = ANY (ARRAY[1, 2])) AND (semimonthly_second_ordinal = ANY (ARRAY[3, 4, '-1'::integer])) AND (semimonthly_second_ordinal = '-1'::integer OR semimonthly_second_ordinal >= (semimonthly_first_ordinal + 2))", name: "company_pay_schedules_semimonthly_ordinals_check"
     t.check_constraint "semimonthly_weekday IS NULL OR semimonthly_weekday >= 0 AND semimonthly_weekday <= 6", name: "company_pay_schedules_semimonthly_weekday_check"
@@ -4395,7 +4395,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.index ["turned_off_by_id"], name: "index_organization_module_switches_on_turned_off_by_id"
     t.index ["turned_on_by_id"], name: "index_organization_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'object'::text", name: "organization_module_switches_checks_object"
-    t.check_constraint "key::text = ANY (ARRAY['org.firm_ops.enabled'::character varying, 'org.tax_staff_shared_login'::character varying, 'org.tax_practice.workspace'::character varying, 'org.tax_practice.client_portal'::character varying, 'org.tax_practice.public_intake'::character varying]::text[])", name: "organization_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['org.firm_ops.enabled'::character varying::text, 'org.tax_staff_shared_login'::character varying::text, 'org.tax_practice.workspace'::character varying::text, 'org.tax_practice.client_portal'::character varying::text, 'org.tax_practice.public_intake'::character varying::text])", name: "organization_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND off_reason IS NOT NULL AND char_length(btrim(off_reason)) >= 1 AND char_length(btrim(off_reason)) <= 500", name: "organization_module_switches_close_fields"
   end
 
@@ -6044,7 +6044,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.check_constraint "NOT legacy_readonly OR NOT is_active AND NOT auto_generate", name: "practice_client_operation_assignments_legacy_inactive"
     t.check_constraint "active_from IS NULL OR active_until IS NULL OR active_until >= active_from", name: "practice_client_operation_assignments_window_check"
     t.check_constraint "cadence_interval IS NULL OR cadence_interval >= 1 AND cadence_interval <= 366", name: "practice_client_operation_assignments_interval_check"
-    t.check_constraint "cadence_type IS NULL OR (cadence_type::text = ANY (ARRAY['weekly'::character varying, 'biweekly'::character varying, 'monthly'::character varying, 'quarterly'::character varying, 'annually'::character varying, 'custom'::character varying]::text[]))", name: "practice_client_operation_assignments_cadence_check"
+    t.check_constraint "cadence_type IS NULL OR (cadence_type::text = ANY (ARRAY['weekly'::character varying::text, 'biweekly'::character varying::text, 'monthly'::character varying::text, 'quarterly'::character varying::text, 'annually'::character varying::text, 'custom'::character varying::text]))", name: "practice_client_operation_assignments_cadence_check"
     t.check_constraint "cadence_type::text IS DISTINCT FROM 'custom'::text OR cadence_interval IS NOT NULL", name: "practice_client_operation_assignments_custom_interval"
     t.check_constraint "cardinality(excluded_template_task_ids) <= 200", name: "practice_client_operation_assignments_excluded_check"
     t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "practice_client_operation_assignments_legacy_source_id_check"
@@ -6081,7 +6081,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.index ["practice_service_type_id", "organization_id"], name: "idx_practice_daily_tasks_service_type", where: "(practice_service_type_id IS NOT NULL)"
     t.index ["tax_client_id", "organization_id"], name: "idx_practice_daily_tasks_client", where: "(tax_client_id IS NOT NULL)"
     t.index ["tax_return_id", "organization_id"], name: "idx_practice_daily_tasks_return", where: "(tax_return_id IS NOT NULL)"
-    t.check_constraint "(status::text = ANY (ARRAY['completed'::character varying, 'filed_with_drt'::character varying, 'filed_with_irs'::character varying]::text[])) = (completed_at IS NOT NULL)", name: "practice_daily_tasks_completed_check"
+    t.check_constraint "(status::text = ANY (ARRAY['completed'::character varying::text, 'filed_with_drt'::character varying::text, 'filed_with_irs'::character varying::text])) = (completed_at IS NOT NULL)", name: "practice_daily_tasks_completed_check"
     t.check_constraint "\"position\" >= 0 AND \"position\" <= 100000", name: "practice_daily_tasks_position_check"
     t.check_constraint "char_length(btrim(title::text)) >= 1 AND char_length(btrim(title::text)) <= 300", name: "practice_daily_tasks_title_check"
     t.check_constraint "completed_by_id IS NULL OR completed_at IS NOT NULL", name: "practice_daily_tasks_completed_by_check"
@@ -6089,8 +6089,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.check_constraint "description IS NULL OR char_length(description) <= 5000", name: "practice_daily_tasks_description_check"
     t.check_constraint "due_on IS NULL OR due_on >= '2000-01-01'::date AND due_on <= '2100-12-31'::date", name: "practice_daily_tasks_due_on_check"
     t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "practice_daily_tasks_legacy_source_id_check"
-    t.check_constraint "priority::text = ANY (ARRAY['low'::character varying, 'normal'::character varying, 'high'::character varying, 'urgent'::character varying]::text[])", name: "practice_daily_tasks_priority_check"
-    t.check_constraint "status::text = ANY (ARRAY['not_started'::character varying, 'in_progress'::character varying, 'in_review'::character varying, 'pending_info'::character varying, 'ready_to_file'::character varying, 'ready_for_signature'::character varying, 'filed_with_drt'::character varying, 'filed_with_irs'::character varying, 'completed'::character varying, 'other'::character varying]::text[])", name: "practice_daily_tasks_status_check"
+    t.check_constraint "priority::text = ANY (ARRAY['low'::character varying::text, 'normal'::character varying::text, 'high'::character varying::text, 'urgent'::character varying::text])", name: "practice_daily_tasks_priority_check"
+    t.check_constraint "status::text = ANY (ARRAY['not_started'::character varying::text, 'in_progress'::character varying::text, 'in_review'::character varying::text, 'pending_info'::character varying::text, 'ready_to_file'::character varying::text, 'ready_for_signature'::character varying::text, 'filed_with_drt'::character varying::text, 'filed_with_irs'::character varying::text, 'completed'::character varying::text, 'other'::character varying::text])", name: "practice_daily_tasks_status_check"
     t.check_constraint "task_date >= '2000-01-01'::date AND task_date <= '2100-12-31'::date", name: "practice_daily_tasks_task_date_check"
   end
 
@@ -6121,14 +6121,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.index ["practice_operation_template_id", "organization_id"], name: "idx_practice_operation_cycles_template"
     t.index ["tax_client_id", "organization_id", "period_start"], name: "idx_practice_operation_cycles_client"
     t.check_constraint "category::text <> 'payroll'::text OR legacy_readonly", name: "practice_operation_cycles_payroll_legacy_only"
-    t.check_constraint "category::text = ANY (ARRAY['payroll'::character varying, 'bookkeeping'::character varying, 'compliance'::character varying, 'general'::character varying, 'custom'::character varying]::text[])", name: "practice_operation_cycles_category_check"
+    t.check_constraint "category::text = ANY (ARRAY['payroll'::character varying::text, 'bookkeeping'::character varying::text, 'compliance'::character varying::text, 'general'::character varying::text, 'custom'::character varying::text])", name: "practice_operation_cycles_category_check"
     t.check_constraint "char_length(btrim(cycle_label::text)) >= 1 AND char_length(btrim(cycle_label::text)) <= 300", name: "practice_operation_cycles_label_check"
     t.check_constraint "generation_mode::text <> 'legacy_import'::text OR legacy_readonly OR legacy_source_id IS NOT NULL", name: "practice_operation_cycles_legacy_mode"
-    t.check_constraint "generation_mode::text = ANY (ARRAY['auto'::character varying, 'manual'::character varying, 'legacy_import'::character varying]::text[])", name: "practice_operation_cycles_mode_check"
+    t.check_constraint "generation_mode::text = ANY (ARRAY['auto'::character varying::text, 'manual'::character varying::text, 'legacy_import'::character varying::text])", name: "practice_operation_cycles_mode_check"
     t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "practice_operation_cycles_legacy_source_id_check"
     t.check_constraint "period_end >= period_start", name: "practice_operation_cycles_period_check"
     t.check_constraint "period_key::text ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[.][.][0-9]{4}-[0-9]{2}-[0-9]{2}$'::text", name: "practice_operation_cycles_period_key_check"
-    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'completed'::character varying, 'cancelled'::character varying]::text[])", name: "practice_operation_cycles_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'completed'::character varying::text, 'cancelled'::character varying::text])", name: "practice_operation_cycles_status_check"
   end
 
   create_table "practice_operation_tasks", force: :cascade do |t|
@@ -6175,7 +6175,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.check_constraint "linked_time_entry_id IS NULL OR linked_time_entry_id > 0", name: "practice_operation_tasks_time_entry_check"
     t.check_constraint "notes IS NULL OR char_length(notes) <= 10000", name: "practice_operation_tasks_notes_check"
     t.check_constraint "proof_url IS NULL OR char_length(proof_url::text) <= 2000 AND proof_url::text ~ '^https://[^[:space:]]+$'::text", name: "practice_operation_tasks_proof_url_check"
-    t.check_constraint "status::text = ANY (ARRAY['not_started'::character varying, 'in_progress'::character varying, 'blocked'::character varying, 'done'::character varying]::text[])", name: "practice_operation_tasks_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['not_started'::character varying::text, 'in_progress'::character varying::text, 'blocked'::character varying::text, 'done'::character varying::text])", name: "practice_operation_tasks_status_check"
   end
 
   create_table "practice_operation_template_tasks", force: :cascade do |t|
@@ -6203,8 +6203,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.check_constraint "\"position\" >= 0 AND \"position\" <= 10000", name: "practice_operation_template_tasks_position_check"
     t.check_constraint "char_length(btrim(title::text)) >= 1 AND char_length(btrim(title::text)) <= 200", name: "practice_operation_template_tasks_title_check"
     t.check_constraint "description IS NULL OR char_length(description) <= 2000", name: "practice_operation_template_tasks_description_check"
-    t.check_constraint "due_offset_from IS NULL OR (due_offset_from::text = ANY (ARRAY['period_start'::character varying, 'period_end'::character varying]::text[]))", name: "practice_operation_template_tasks_offset_from_check"
-    t.check_constraint "due_offset_unit IS NULL OR (due_offset_unit::text = ANY (ARRAY['days'::character varying, 'business_days'::character varying]::text[]))", name: "practice_operation_template_tasks_offset_unit_check"
+    t.check_constraint "due_offset_from IS NULL OR (due_offset_from::text = ANY (ARRAY['period_start'::character varying::text, 'period_end'::character varying::text]))", name: "practice_operation_template_tasks_offset_from_check"
+    t.check_constraint "due_offset_unit IS NULL OR (due_offset_unit::text = ANY (ARRAY['days'::character varying::text, 'business_days'::character varying::text]))", name: "practice_operation_template_tasks_offset_unit_check"
     t.check_constraint "due_offset_value IS NULL AND due_offset_unit IS NULL AND due_offset_from IS NULL OR due_offset_value IS NOT NULL AND due_offset_unit IS NOT NULL AND due_offset_from IS NOT NULL", name: "practice_operation_template_tasks_offset_together"
     t.check_constraint "due_offset_value IS NULL OR due_offset_value >= '-366'::integer AND due_offset_value <= 366", name: "practice_operation_template_tasks_offset_value_check"
     t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "practice_operation_template_tasks_legacy_source_id_check"
@@ -6230,13 +6230,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.index ["organization_id", "legacy_source_id"], name: "idx_practice_operation_templates_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.check_constraint "NOT legacy_readonly OR NOT is_active AND NOT auto_generate", name: "practice_operation_templates_legacy_inactive"
     t.check_constraint "category::text <> 'payroll'::text OR legacy_readonly", name: "practice_operation_templates_payroll_legacy_only"
-    t.check_constraint "category::text = ANY (ARRAY['payroll'::character varying, 'bookkeeping'::character varying, 'compliance'::character varying, 'general'::character varying, 'custom'::character varying]::text[])", name: "practice_operation_templates_category_check"
+    t.check_constraint "category::text = ANY (ARRAY['payroll'::character varying::text, 'bookkeeping'::character varying::text, 'compliance'::character varying::text, 'general'::character varying::text, 'custom'::character varying::text])", name: "practice_operation_templates_category_check"
     t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 120", name: "practice_operation_templates_name_check"
     t.check_constraint "description IS NULL OR char_length(description) <= 2000", name: "practice_operation_templates_description_check"
     t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "practice_operation_templates_legacy_source_id_check"
     t.check_constraint "recurrence_interval IS NULL OR recurrence_interval >= 1 AND recurrence_interval <= 366", name: "practice_operation_templates_interval_check"
     t.check_constraint "recurrence_type::text <> 'custom'::text OR recurrence_interval IS NOT NULL", name: "practice_operation_templates_custom_interval"
-    t.check_constraint "recurrence_type::text = ANY (ARRAY['weekly'::character varying, 'biweekly'::character varying, 'monthly'::character varying, 'quarterly'::character varying, 'annually'::character varying, 'custom'::character varying]::text[])", name: "practice_operation_templates_recurrence_check"
+    t.check_constraint "recurrence_type::text = ANY (ARRAY['weekly'::character varying::text, 'biweekly'::character varying::text, 'monthly'::character varying::text, 'quarterly'::character varying::text, 'annually'::character varying::text, 'custom'::character varying::text])", name: "practice_operation_templates_recurrence_check"
   end
 
   create_table "practice_service_tasks", force: :cascade do |t|
@@ -6353,7 +6353,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.index ["reversed_by_id"], name: "index_prior_provider_history_onboardings_on_reversed_by_id"
     t.index ["takeover_quarter_confirmed_by_id"], name: "idx_prior_provider_quarter_confirmed_by"
     t.check_constraint "status::text = ANY (ARRAY['converted'::character varying::text, 'active'::character varying::text, 'reversed'::character varying::text])", name: "prior_provider_status"
-    t.check_constraint "takeover_quarter_filing_party IS NULL AND takeover_quarter_deposit_custody IS NULL AND takeover_quarter_receipt_notes IS NULL AND takeover_quarter_confirmed_at IS NULL AND takeover_quarter_confirmed_by_id IS NULL OR takeover_quarter_filing_party IS NOT NULL AND (takeover_quarter_filing_party::text = ANY (ARRAY['external_provider'::character varying, 'cornerstone'::character varying]::text[])) AND takeover_quarter_deposit_custody IS NOT NULL AND (takeover_quarter_deposit_custody::text = ANY (ARRAY['prior_provider'::character varying, 'client'::character varying]::text[])) AND takeover_quarter_receipt_notes IS NOT NULL AND char_length(btrim(takeover_quarter_receipt_notes)) >= 1 AND char_length(btrim(takeover_quarter_receipt_notes)) <= 2000 AND takeover_quarter_confirmed_at IS NOT NULL AND takeover_quarter_confirmed_by_id IS NOT NULL", name: "prior_provider_takeover_quarter_confirmation"
+    t.check_constraint "takeover_quarter_filing_party IS NULL AND takeover_quarter_deposit_custody IS NULL AND takeover_quarter_receipt_notes IS NULL AND takeover_quarter_confirmed_at IS NULL AND takeover_quarter_confirmed_by_id IS NULL OR takeover_quarter_filing_party IS NOT NULL AND (takeover_quarter_filing_party::text = ANY (ARRAY['external_provider'::character varying::text, 'cornerstone'::character varying::text])) AND takeover_quarter_deposit_custody IS NOT NULL AND (takeover_quarter_deposit_custody::text = ANY (ARRAY['prior_provider'::character varying::text, 'client'::character varying::text])) AND takeover_quarter_receipt_notes IS NOT NULL AND char_length(btrim(takeover_quarter_receipt_notes)) >= 1 AND char_length(btrim(takeover_quarter_receipt_notes)) <= 2000 AND takeover_quarter_confirmed_at IS NOT NULL AND takeover_quarter_confirmed_by_id IS NOT NULL", name: "prior_provider_takeover_quarter_confirmation"
     t.check_constraint "tax_year >= 2000 AND tax_year <= 2200 AND EXTRACT(year FROM takeover_on) = tax_year::numeric", name: "prior_provider_year"
   end
 
@@ -6770,13 +6770,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.index ["organization_id", "legacy_source_id"], name: "idx_tax_audit_logs_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.index ["organization_id", "occurred_at"], name: "idx_tax_audit_logs_org_occurred_at", order: { occurred_at: :desc }
     t.index ["organization_id", "tax_client_id", "occurred_at"], name: "idx_tax_audit_logs_org_client_occurred_at", order: { occurred_at: :desc }
-    t.check_constraint "actor_type::text = ANY (ARRAY['staff'::character varying, 'tax_client'::character varying, 'public_intake'::character varying, 'system'::character varying, 'anonymous'::character varying]::text[])", name: "tax_audit_logs_actor_type_check"
+    t.check_constraint "actor_type::text = ANY (ARRAY['staff'::character varying::text, 'tax_client'::character varying::text, 'public_intake'::character varying::text, 'system'::character varying::text, 'anonymous'::character varying::text])", name: "tax_audit_logs_actor_type_check"
     t.check_constraint "char_length(btrim(action::text)) >= 1 AND char_length(btrim(action::text)) <= 200", name: "tax_audit_logs_action_check"
-    t.check_constraint "event_category::text = ANY (ARRAY['read'::character varying, 'download'::character varying, 'upload'::character varying, 'export'::character varying, 'mutation'::character varying, 'security'::character varying, 'system_scope'::character varying]::text[])", name: "tax_audit_logs_event_category_check"
+    t.check_constraint "event_category::text = ANY (ARRAY['read'::character varying::text, 'download'::character varying::text, 'upload'::character varying::text, 'export'::character varying::text, 'mutation'::character varying::text, 'security'::character varying::text, 'system_scope'::character varying::text])", name: "tax_audit_logs_event_category_check"
     t.check_constraint "http_status IS NULL OR http_status >= 100 AND http_status <= 599", name: "tax_audit_logs_http_status_check"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "tax_audit_logs_metadata_object"
     t.check_constraint "legacy_source_id IS NULL OR organization_id IS NOT NULL", name: "tax_audit_logs_legacy_source_organization_check"
-    t.check_constraint "outcome::text = ANY (ARRAY['success'::character varying, 'denied'::character varying, 'error'::character varying]::text[])", name: "tax_audit_logs_outcome_check"
+    t.check_constraint "outcome::text = ANY (ARRAY['success'::character varying::text, 'denied'::character varying::text, 'error'::character varying::text])", name: "tax_audit_logs_outcome_check"
   end
 
   create_table "tax_brackets", force: :cascade do |t|
@@ -6868,16 +6868,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.index ["organization_id", "legacy_source_id"], name: "idx_tax_clients_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.index ["organization_id"], name: "idx_tax_clients_one_internal_per_organization", unique: true, where: "(system_kind IS NOT NULL)"
     t.check_constraint "(archived_at IS NULL) = (archived_by_id IS NULL)", name: "tax_clients_archive_fields"
-    t.check_constraint "bank_account_type IS NULL OR (bank_account_type::text = ANY (ARRAY['checking'::character varying, 'savings'::character varying]::text[]))", name: "tax_clients_bank_account_type_check"
+    t.check_constraint "bank_account_type IS NULL OR (bank_account_type::text = ANY (ARRAY['checking'::character varying::text, 'savings'::character varying::text]))", name: "tax_clients_bank_account_type_check"
     t.check_constraint "business_name IS NULL OR char_length(business_name::text) <= 200", name: "tax_clients_business_name_length"
     t.check_constraint "client_type::text = 'individual'::text AND char_length(btrim(first_name::text)) >= 1 AND char_length(btrim(first_name::text)) <= 100 AND char_length(btrim(last_name::text)) >= 1 AND char_length(btrim(last_name::text)) <= 100 OR client_type::text = 'business'::text AND char_length(btrim(business_name::text)) >= 1 AND char_length(btrim(business_name::text)) <= 200", name: "tax_clients_name_check"
-    t.check_constraint "client_type::text = ANY (ARRAY['individual'::character varying, 'business'::character varying]::text[])", name: "tax_clients_client_type_check"
+    t.check_constraint "client_type::text = ANY (ARRAY['individual'::character varying::text, 'business'::character varying::text])", name: "tax_clients_client_type_check"
     t.check_constraint "denied_eic_actc_year IS NULL OR denied_eic_actc_year >= 1990 AND denied_eic_actc_year <= 2100", name: "tax_clients_denied_eic_actc_year_check"
-    t.check_constraint "filing_status IS NULL OR (filing_status::text = ANY (ARRAY['single'::character varying, 'married_filing_jointly'::character varying, 'married_filing_separately'::character varying, 'head_of_household'::character varying, 'qualifying_surviving_spouse'::character varying]::text[]))", name: "tax_clients_filing_status_check"
+    t.check_constraint "filing_status IS NULL OR (filing_status::text = ANY (ARRAY['single'::character varying::text, 'married_filing_jointly'::character varying::text, 'married_filing_separately'::character varying::text, 'head_of_household'::character varying::text, 'qualifying_surviving_spouse'::character varying::text]))", name: "tax_clients_filing_status_check"
     t.check_constraint "first_name IS NULL OR char_length(first_name::text) <= 100", name: "tax_clients_first_name_length"
     t.check_constraint "last_name IS NULL OR char_length(last_name::text) <= 100", name: "tax_clients_last_name_length"
     t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_clients_legacy_source_id_check"
-    t.check_constraint "notification_preference::text = ANY (ARRAY['email'::character varying, 'none'::character varying]::text[])", name: "tax_clients_notification_preference_check"
+    t.check_constraint "notification_preference::text = ANY (ARRAY['email'::character varying::text, 'none'::character varying::text])", name: "tax_clients_notification_preference_check"
     t.check_constraint "system_kind IS NULL OR archived_at IS NULL", name: "tax_clients_internal_not_archived"
     t.check_constraint "system_kind IS NULL OR system_kind::text = 'internal'::text", name: "tax_clients_system_kind_check"
   end
@@ -6942,7 +6942,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.index ["tax_transmittal_id", "tax_client_id", "organization_id"], name: "idx_tax_practice_notifications_transmittal", where: "(tax_transmittal_id IS NOT NULL)"
     t.check_constraint "body_preview IS NULL OR char_length(body_preview) <= 2000", name: "tax_practice_notifications_body_preview_length"
     t.check_constraint "channel::text <> 'email'::text OR recipient_email IS NOT NULL", name: "tax_practice_notifications_email_recipient"
-    t.check_constraint "channel::text = ANY (ARRAY['email'::character varying, 'in_app'::character varying, 'manual'::character varying]::text[])", name: "tax_practice_notifications_channel_check"
+    t.check_constraint "channel::text = ANY (ARRAY['email'::character varying::text, 'in_app'::character varying::text, 'manual'::character varying::text])", name: "tax_practice_notifications_channel_check"
     t.check_constraint "char_length(btrim(subject::text)) >= 1 AND char_length(btrim(subject::text)) <= 200", name: "tax_practice_notifications_subject_check"
     t.check_constraint "failure_reason IS NULL OR char_length(failure_reason::text) <= 200", name: "tax_practice_notifications_failure_reason_length"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text AND octet_length(metadata::text) <= 8000", name: "tax_practice_notifications_metadata_check"
@@ -6952,7 +6952,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.check_constraint "status::text <> 'dismissed'::text OR dismissed_at IS NOT NULL", name: "tax_practice_notifications_dismissed_at"
     t.check_constraint "status::text <> 'read'::text OR read_at IS NOT NULL", name: "tax_practice_notifications_read_at"
     t.check_constraint "status::text <> 'sent'::text OR sent_at IS NOT NULL", name: "tax_practice_notifications_sent_at"
-    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying, 'sent'::character varying, 'failed'::character varying, 'read'::character varying, 'dismissed'::character varying]::text[])", name: "tax_practice_notifications_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'sent'::character varying::text, 'failed'::character varying::text, 'read'::character varying::text, 'dismissed'::character varying::text])", name: "tax_practice_notifications_status_check"
     t.check_constraint "tax_return_id IS NULL AND tax_transmittal_id IS NULL OR tax_client_id IS NOT NULL", name: "tax_practice_notifications_client_required"
   end
 
@@ -7022,18 +7022,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.check_constraint "char_length(btrim(disclosure_version::text)) >= 1 AND char_length(btrim(disclosure_version::text)) <= 50", name: "tax_return_consents_disclosure_version_check"
     t.check_constraint "char_length(btrim(signer_name::text)) >= 1 AND char_length(btrim(signer_name::text)) <= 200", name: "tax_return_consents_signer_name_check"
     t.check_constraint "consent_kind::text = 'disclosure'::text AND recipient_name IS NOT NULL AND char_length(btrim(recipient_name::text)) >= 1 AND char_length(btrim(recipient_name::text)) <= 200 OR consent_kind::text = 'use'::text AND recipient_name IS NULL", name: "tax_return_consents_recipient_check"
-    t.check_constraint "consent_kind::text = 'use'::text AND (purpose_key::text = ANY (ARRAY['payroll_entity_link'::character varying, 'advisory_cross_service'::character varying]::text[])) OR consent_kind::text = 'disclosure'::text AND (purpose_key::text = ANY (ARRAY['third_party_disclosure'::character varying, 'portal_third_party_access'::character varying]::text[]))", name: "tax_return_consents_purpose_kind_check"
-    t.check_constraint "consent_kind::text = ANY (ARRAY['use'::character varying, 'disclosure'::character varying]::text[])", name: "tax_return_consents_consent_kind_check"
-    t.check_constraint "copy_delivery_channel::text = ANY (ARRAY['email'::character varying, 'portal'::character varying, 'in_person'::character varying, 'mail'::character varying]::text[])", name: "tax_return_consents_copy_delivery_channel_check"
+    t.check_constraint "consent_kind::text = 'use'::text AND (purpose_key::text = ANY (ARRAY['payroll_entity_link'::character varying::text, 'advisory_cross_service'::character varying::text])) OR consent_kind::text = 'disclosure'::text AND (purpose_key::text = ANY (ARRAY['third_party_disclosure'::character varying::text, 'portal_third_party_access'::character varying::text]))", name: "tax_return_consents_purpose_kind_check"
+    t.check_constraint "consent_kind::text = ANY (ARRAY['use'::character varying::text, 'disclosure'::character varying::text])", name: "tax_return_consents_consent_kind_check"
+    t.check_constraint "copy_delivery_channel::text = ANY (ARRAY['email'::character varying::text, 'portal'::character varying::text, 'in_person'::character varying::text, 'mail'::character varying::text])", name: "tax_return_consents_copy_delivery_channel_check"
     t.check_constraint "disclosure_text_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "tax_return_consents_disclosure_text_sha256_check"
     t.check_constraint "expires_at > granted_at", name: "tax_return_consents_expiry_check"
     t.check_constraint "purpose_key::text <> 'payroll_entity_link'::text OR tax_return_id IS NULL AND tax_year IS NULL", name: "tax_return_consents_payroll_link_client_wide"
-    t.check_constraint "purpose_key::text = ANY (ARRAY['payroll_entity_link'::character varying, 'advisory_cross_service'::character varying, 'third_party_disclosure'::character varying, 'portal_third_party_access'::character varying]::text[])", name: "tax_return_consents_purpose_key_check"
+    t.check_constraint "purpose_key::text = ANY (ARRAY['payroll_entity_link'::character varying::text, 'advisory_cross_service'::character varying::text, 'third_party_disclosure'::character varying::text, 'portal_third_party_access'::character varying::text])", name: "tax_return_consents_purpose_key_check"
     t.check_constraint "revocation_reason IS NULL OR char_length(revocation_reason::text) <= 500", name: "tax_return_consents_revocation_reason_check"
     t.check_constraint "revoked_at IS NOT NULL OR revoked_by_id IS NULL AND revocation_reason IS NULL", name: "tax_return_consents_revocation_check"
     t.check_constraint "signature_method::text <> 'portal_esign'::text OR signer_user_id IS NOT NULL AND signer_ip_hash IS NOT NULL AND signer_user_agent IS NOT NULL", name: "tax_return_consents_esign_evidence_check"
     t.check_constraint "signature_method::text <> 'staff_offline'::text OR signature_evidence_document_id IS NOT NULL", name: "tax_return_consents_offline_evidence_check"
-    t.check_constraint "signature_method::text = ANY (ARRAY['staff_offline'::character varying, 'portal_esign'::character varying]::text[])", name: "tax_return_consents_signature_method_check"
+    t.check_constraint "signature_method::text = ANY (ARRAY['staff_offline'::character varying::text, 'portal_esign'::character varying::text])", name: "tax_return_consents_signature_method_check"
     t.check_constraint "signer_ip_hash IS NULL OR signer_ip_hash::text ~ '^[0-9a-f]{64}$'::text", name: "tax_return_consents_signer_ip_hash_check"
     t.check_constraint "signer_user_agent IS NULL OR char_length(signer_user_agent::text) >= 1 AND char_length(signer_user_agent::text) <= 500", name: "tax_return_consents_signer_user_agent_check"
     t.check_constraint "tax_return_id IS NULL OR tax_year IS NULL", name: "tax_return_consents_scope_check"
@@ -7074,10 +7074,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.index ["tax_return_id", "tax_client_id", "organization_id"], name: "idx_tax_return_documents_return_client"
     t.index ["uploaded_by_id", "organization_id"], name: "idx_tax_return_documents_uploaded_by", where: "(uploaded_by_id IS NOT NULL)"
     t.check_constraint "byte_size >= 1 AND byte_size <= 52428800", name: "tax_return_documents_byte_size_check"
-    t.check_constraint "category::text = ANY (ARRAY['w2'::character varying, '1099'::character varying, 'id'::character varying, 'prior_return'::character varying, 'draft_return'::character varying, 'final_return'::character varying, 'tax_notice'::character varying, 'organizer'::character varying, 'supporting_statement'::character varying, 'other'::character varying]::text[])", name: "tax_return_documents_category_check"
+    t.check_constraint "category::text = ANY (ARRAY['w2'::character varying::text, '1099'::character varying::text, 'id'::character varying::text, 'prior_return'::character varying::text, 'draft_return'::character varying::text, 'final_return'::character varying::text, 'tax_notice'::character varying::text, 'organizer'::character varying::text, 'supporting_statement'::character varying::text, 'other'::character varying::text])", name: "tax_return_documents_category_check"
     t.check_constraint "char_length(btrim(filename::text)) >= 1 AND char_length(btrim(filename::text)) <= 255 AND filename::text !~ '[/\\\\[:cntrl:]]'::text", name: "tax_return_documents_filename_check"
     t.check_constraint "checksum_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "tax_return_documents_checksum_check"
-    t.check_constraint "content_type::text = ANY (ARRAY['application/pdf'::character varying, 'image/png'::character varying, 'image/jpeg'::character varying, 'image/webp'::character varying, 'text/plain'::character varying, 'text/csv'::character varying, 'application/msword'::character varying, 'application/vnd.ms-excel'::character varying, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'::character varying, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'::character varying]::text[])", name: "tax_return_documents_content_type_check"
+    t.check_constraint "content_type::text = ANY (ARRAY['application/pdf'::character varying::text, 'image/png'::character varying::text, 'image/jpeg'::character varying::text, 'image/webp'::character varying::text, 'text/plain'::character varying::text, 'text/csv'::character varying::text, 'application/msword'::character varying::text, 'application/vnd.ms-excel'::character varying::text, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'::character varying::text, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'::character varying::text])", name: "tax_return_documents_content_type_check"
     t.check_constraint "deleted_at IS NOT NULL OR deleted_by_id IS NULL", name: "tax_return_documents_deleted_by_with_deleted_at"
     t.check_constraint "deleted_at IS NOT NULL OR scan_status::text <> 'clean'::text OR storage_key IS NOT NULL AND quarantine_key IS NULL AND scanned_at IS NOT NULL", name: "tax_return_documents_clean_in_vault"
     t.check_constraint "deleted_at IS NOT NULL OR scan_status::text <> 'pending'::text OR quarantine_key IS NOT NULL", name: "tax_return_documents_pending_in_quarantine"
@@ -7085,10 +7085,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.check_constraint "description IS NULL OR char_length(description::text) <= 500", name: "tax_return_documents_description_check"
     t.check_constraint "legacy_uploaded_by_name IS NULL OR char_length(legacy_uploaded_by_name::text) <= 200", name: "tax_return_documents_legacy_uploaded_by_name_check"
     t.check_constraint "quarantine_key IS NULL OR char_length(quarantine_key::text) <= 1024 AND quarantine_key::text !~ '(^|/)\\.\\.(/|$)'::text AND starts_with(quarantine_key::text, ((('tax_quarantine/org/'::text || organization_id) || '/tax_returns/'::text) || tax_return_id) || '/'::text)", name: "tax_return_documents_quarantine_key_namespace"
-    t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying, 'pending'::character varying, 'clean'::character varying, 'infected'::character varying, 'error'::character varying]::text[])", name: "tax_return_documents_scan_status_check"
+    t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "tax_return_documents_scan_status_check"
     t.check_constraint "storage_key IS NULL OR char_length(storage_key::text) <= 1024 AND storage_key::text !~ '(^|/)\\.\\.(/|$)'::text AND starts_with(storage_key::text, ((('tax_vault/org/'::text || organization_id) || '/tax_returns/'::text) || tax_return_id) || '/'::text)", name: "tax_return_documents_storage_key_namespace"
     t.check_constraint "storage_key IS NULL OR scan_status::text = 'clean'::text", name: "tax_return_documents_vault_only_clean"
-    t.check_constraint "upload_source::text = ANY (ARRAY['staff'::character varying, 'portal'::character varying, 'public_intake'::character varying, 'legacy_import'::character varying]::text[])", name: "tax_return_documents_upload_source_check"
+    t.check_constraint "upload_source::text = ANY (ARRAY['staff'::character varying::text, 'portal'::character varying::text, 'public_intake'::character varying::text, 'legacy_import'::character varying::text])", name: "tax_return_documents_upload_source_check"
   end
 
   create_table "tax_return_income_sources", force: :cascade do |t|
@@ -7103,7 +7103,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.index ["tax_return_id", "organization_id"], name: "idx_tax_return_income_sources_return"
     t.check_constraint "char_length(btrim(payer_name::text)) >= 1 AND char_length(btrim(payer_name::text)) <= 200", name: "tax_return_income_sources_payer_name_check"
     t.check_constraint "notes IS NULL OR char_length(notes) <= 2000", name: "tax_return_income_sources_notes_check"
-    t.check_constraint "source_type IS NULL OR (source_type::text = ANY (ARRAY['w2'::character varying, '1099'::character varying, '1099_misc'::character varying, '1099_int'::character varying, '1099_div'::character varying, '1099_nec'::character varying, '1099_r'::character varying, '1099_ssa'::character varying, 'business'::character varying, 'rental'::character varying, 'investment'::character varying, 'retirement'::character varying, 'social_security'::character varying, 'other'::character varying]::text[]))", name: "tax_return_income_sources_source_type_check"
+    t.check_constraint "source_type IS NULL OR (source_type::text = ANY (ARRAY['w2'::character varying::text, '1099'::character varying::text, '1099_misc'::character varying::text, '1099_int'::character varying::text, '1099_div'::character varying::text, '1099_nec'::character varying::text, '1099_r'::character varying::text, '1099_ssa'::character varying::text, 'business'::character varying::text, 'rental'::character varying::text, 'investment'::character varying::text, 'retirement'::character varying::text, 'social_security'::character varying::text, 'other'::character varying::text]))", name: "tax_return_income_sources_source_type_check"
   end
 
   create_table "tax_return_workflow_events", force: :cascade do |t|
@@ -7125,10 +7125,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.index ["actor_user_id"], name: "idx_tax_return_workflow_events_actor", where: "(actor_user_id IS NOT NULL)"
     t.index ["organization_id", "tax_return_id", "occurred_at"], name: "idx_tax_return_workflow_events_org_return_occurred"
     t.index ["tax_return_id", "organization_id"], name: "idx_tax_return_workflow_events_return"
-    t.check_constraint "(actor_type::text = ANY (ARRAY['staff'::character varying, 'tax_client'::character varying]::text[])) AND actor_user_id IS NOT NULL OR actor_type::text = 'legacy'::text AND COALESCE(char_length(btrim(legacy_actor_name::text)), 0) >= 1 OR actor_type::text = 'system'::text", name: "tax_return_workflow_events_actor_attribution"
+    t.check_constraint "(actor_type::text = ANY (ARRAY['staff'::character varying::text, 'tax_client'::character varying::text])) AND actor_user_id IS NOT NULL OR actor_type::text = 'legacy'::text AND COALESCE(char_length(btrim(legacy_actor_name::text)), 0) >= 1 OR actor_type::text = 'system'::text", name: "tax_return_workflow_events_actor_attribution"
     t.check_constraint "actor_email IS NULL OR char_length(actor_email::text) <= 320", name: "tax_return_workflow_events_actor_email_length"
     t.check_constraint "actor_name IS NULL OR char_length(actor_name::text) <= 200", name: "tax_return_workflow_events_actor_name_length"
-    t.check_constraint "actor_type::text = ANY (ARRAY['staff'::character varying, 'tax_client'::character varying, 'system'::character varying, 'legacy'::character varying]::text[])", name: "tax_return_workflow_events_actor_type_check"
+    t.check_constraint "actor_type::text = ANY (ARRAY['staff'::character varying::text, 'tax_client'::character varying::text, 'system'::character varying::text, 'legacy'::character varying::text])", name: "tax_return_workflow_events_actor_type_check"
     t.check_constraint "char_length(btrim(description::text)) >= 1 AND char_length(btrim(description::text)) <= 500", name: "tax_return_workflow_events_description_check"
     t.check_constraint "event_type::text ~ '^[a-z][a-z0-9_]{0,59}$'::text", name: "tax_return_workflow_events_event_type_check"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "tax_return_workflow_events_metadata_object"
@@ -7197,8 +7197,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.index ["related_tax_return_id", "organization_id"], name: "idx_tax_returns_related", where: "(related_tax_return_id IS NOT NULL)"
     t.index ["reviewed_by_id", "organization_id"], name: "idx_tax_returns_reviewer", where: "(reviewed_by_id IS NOT NULL)"
     t.index ["tax_client_id", "organization_id"], name: "idx_tax_returns_client"
-    t.check_constraint "(signature_status::text = ANY (ARRAY['signed'::character varying, 'waived'::character varying]::text[])) OR (filing_status::text <> ALL (ARRAY['filed_drt'::character varying, 'filed_irs'::character varying, 'paper_filed'::character varying, 'accepted'::character varying, 'rejected'::character varying]::text[])) AND filed_at IS NULL", name: "tax_returns_signature_before_filing"
-    t.check_constraint "(tax_outcome_status::text = ANY (ARRAY['refund'::character varying, 'tax_due'::character varying]::text[])) OR tax_outcome_amount_cents = 0", name: "tax_returns_tax_outcome_amount_status"
+    t.check_constraint "(signature_status::text = ANY (ARRAY['signed'::character varying::text, 'waived'::character varying::text])) OR (filing_status::text <> ALL (ARRAY['filed_drt'::character varying::text, 'filed_irs'::character varying::text, 'paper_filed'::character varying::text, 'accepted'::character varying::text, 'rejected'::character varying::text])) AND filed_at IS NULL", name: "tax_returns_signature_before_filing"
+    t.check_constraint "(tax_outcome_status::text = ANY (ARRAY['refund'::character varying::text, 'tax_due'::character varying::text])) OR tax_outcome_amount_cents = 0", name: "tax_returns_tax_outcome_amount_status"
     t.check_constraint "\nCASE\n    WHEN jsonb_typeof(fee_line_items) = 'array'::text THEN jsonb_array_length(fee_line_items) <= 50 AND NOT jsonb_path_exists(fee_line_items, '$[*]?(((((((@.type() != \"object\" || !(exists (@.\"amount_cents\"))) || @.\"amount_cents\".type() != \"number\") || @.\"amount_cents\" < 0) || @.\"amount_cents\" > 99999999999) || @.\"amount_cents\" != @.\"amount_cents\".floor()) || !(exists (@.\"label\"))) || @.\"label\".type() != \"string\")'::jsonpath)\n    ELSE false\nEND", name: "tax_returns_fee_line_items_check"
     t.check_constraint "amount_paid_cents >= 0 AND amount_paid_cents <= '99999999999'::bigint", name: "tax_returns_amount_paid_cents_check"
     t.check_constraint "base_fee_cents >= 0 AND base_fee_cents <= '99999999999'::bigint", name: "tax_returns_base_fee_cents_check"
@@ -7207,27 +7207,27 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.check_constraint "discount_amount_cents >= 0 AND discount_amount_cents <= '99999999999'::bigint", name: "tax_returns_discount_amount_cents_check"
     t.check_constraint "discount_reason IS NULL OR char_length(discount_reason) <= 500", name: "tax_returns_discount_reason_length"
     t.check_constraint "drt_confirmation IS NULL OR char_length(drt_confirmation::text) <= 100", name: "tax_returns_drt_confirmation_length"
-    t.check_constraint "filing_status::text = ANY (ARRAY['not_filed'::character varying, 'ready_to_file'::character varying, 'filed_drt'::character varying, 'filed_irs'::character varying, 'paper_filed'::character varying, 'accepted'::character varying, 'rejected'::character varying]::text[])", name: "tax_returns_filing_status_check"
+    t.check_constraint "filing_status::text = ANY (ARRAY['not_filed'::character varying::text, 'ready_to_file'::character varying::text, 'filed_drt'::character varying::text, 'filed_irs'::character varying::text, 'paper_filed'::character varying::text, 'accepted'::character varying::text, 'rejected'::character varying::text])", name: "tax_returns_filing_status_check"
     t.check_constraint "irs_confirmation IS NULL OR char_length(irs_confirmation::text) <= 100", name: "tax_returns_irs_confirmation_length"
-    t.check_constraint "jurisdiction::text = ANY (ARRAY['guam'::character varying, 'federal'::character varying, 'both'::character varying, 'other'::character varying]::text[])", name: "tax_returns_jurisdiction_check"
+    t.check_constraint "jurisdiction::text = ANY (ARRAY['guam'::character varying::text, 'federal'::character varying::text, 'both'::character varying::text, 'other'::character varying::text])", name: "tax_returns_jurisdiction_check"
     t.check_constraint "legacy_assigned_actor_name IS NULL OR char_length(legacy_assigned_actor_name::text) <= 200", name: "tax_returns_legacy_assigned_actor_name_length"
     t.check_constraint "legacy_reviewed_actor_name IS NULL OR char_length(legacy_reviewed_actor_name::text) <= 200", name: "tax_returns_legacy_reviewed_actor_name_length"
     t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_returns_legacy_source_id_check"
     t.check_constraint "notes IS NULL OR char_length(notes) <= 10000", name: "tax_returns_notes_length"
-    t.check_constraint "notice_category IS NULL OR (notice_category::text = ANY (ARRAY['income_tax'::character varying, 'guam_grt'::character varying, 'other'::character varying]::text[]))", name: "tax_returns_notice_category_check"
+    t.check_constraint "notice_category IS NULL OR (notice_category::text = ANY (ARRAY['income_tax'::character varying::text, 'guam_grt'::character varying::text, 'other'::character varying::text]))", name: "tax_returns_notice_category_check"
     t.check_constraint "notice_number IS NULL OR char_length(notice_number::text) <= 100", name: "tax_returns_notice_number_length"
     t.check_constraint "payment_notes IS NULL OR char_length(payment_notes) <= 2000", name: "tax_returns_payment_notes_length"
-    t.check_constraint "payment_status::text = ANY (ARRAY['unpaid'::character varying, 'partially_paid'::character varying, 'paid'::character varying, 'waived'::character varying]::text[])", name: "tax_returns_payment_status_check"
+    t.check_constraint "payment_status::text = ANY (ARRAY['unpaid'::character varying::text, 'partially_paid'::character varying::text, 'paid'::character varying::text, 'waived'::character varying::text])", name: "tax_returns_payment_status_check"
     t.check_constraint "payroll_notice_reference IS NULL OR char_length(payroll_notice_reference::text) <= 200", name: "tax_returns_payroll_notice_reference_length"
-    t.check_constraint "priority::text = ANY (ARRAY['normal'::character varying, 'high'::character varying, 'urgent'::character varying]::text[])", name: "tax_returns_priority_check"
+    t.check_constraint "priority::text = ANY (ARRAY['normal'::character varying::text, 'high'::character varying::text, 'urgent'::character varying::text])", name: "tax_returns_priority_check"
     t.check_constraint "related_tax_return_id IS NULL OR related_tax_return_id <> id", name: "tax_returns_related_not_self"
     t.check_constraint "return_type::text = 'notice'::text OR notice_category IS NULL AND notice_number IS NULL AND notice_received_on IS NULL AND payroll_notice_reference IS NULL", name: "tax_returns_notice_fields_only_on_notices"
-    t.check_constraint "return_type::text = ANY (ARRAY['individual'::character varying, 'business'::character varying, 'amended'::character varying, 'prior_year'::character varying, 'extension'::character varying, 'notice'::character varying, 'other'::character varying]::text[])", name: "tax_returns_return_type_check"
-    t.check_constraint "signature_status::text = ANY (ARRAY['not_needed'::character varying, 'requested'::character varying, 'signed'::character varying, 'waived'::character varying]::text[])", name: "tax_returns_signature_status_check"
-    t.check_constraint "source::text = ANY (ARRAY['admin_created'::character varying, 'public_intake'::character varying, 'spreadsheet_import'::character varying, 'portal'::character varying, 'legacy_import'::character varying]::text[])", name: "tax_returns_source_check"
+    t.check_constraint "return_type::text = ANY (ARRAY['individual'::character varying::text, 'business'::character varying::text, 'amended'::character varying::text, 'prior_year'::character varying::text, 'extension'::character varying::text, 'notice'::character varying::text, 'other'::character varying::text])", name: "tax_returns_return_type_check"
+    t.check_constraint "signature_status::text = ANY (ARRAY['not_needed'::character varying::text, 'requested'::character varying::text, 'signed'::character varying::text, 'waived'::character varying::text])", name: "tax_returns_signature_status_check"
+    t.check_constraint "source::text = ANY (ARRAY['admin_created'::character varying::text, 'public_intake'::character varying::text, 'spreadsheet_import'::character varying::text, 'portal'::character varying::text, 'legacy_import'::character varying::text])", name: "tax_returns_source_check"
     t.check_constraint "tax_outcome_amount_cents >= 0 AND tax_outcome_amount_cents <= '99999999999'::bigint", name: "tax_returns_tax_outcome_amount_cents_check"
     t.check_constraint "tax_outcome_notes IS NULL OR char_length(tax_outcome_notes) <= 2000", name: "tax_returns_tax_outcome_notes_length"
-    t.check_constraint "tax_outcome_status::text = ANY (ARRAY['unknown'::character varying, 'refund'::character varying, 'tax_due'::character varying, 'no_balance'::character varying]::text[])", name: "tax_returns_tax_outcome_status_check"
+    t.check_constraint "tax_outcome_status::text = ANY (ARRAY['unknown'::character varying::text, 'refund'::character varying::text, 'tax_due'::character varying::text, 'no_balance'::character varying::text])", name: "tax_returns_tax_outcome_status_check"
     t.check_constraint "tax_year >= 1990 AND tax_year <= 2100", name: "tax_returns_tax_year_check"
   end
 
@@ -7315,7 +7315,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.check_constraint "recipient_name IS NULL OR char_length(recipient_name::text) <= 200", name: "tax_transmittals_recipient_name_length"
     t.check_constraint "sequence_year IS NULL AND sequence_number IS NULL OR sequence_year >= 1990 AND sequence_year <= 2100 AND sequence_number >= 1 AND sequence_number <= 999999", name: "tax_transmittals_sequence_check"
     t.check_constraint "status::text = 'draft'::text AND sent_at IS NULL AND acknowledged_at IS NULL OR status::text = 'sent'::text AND sent_at IS NOT NULL AND acknowledged_at IS NULL OR status::text = 'acknowledged'::text AND sent_at IS NOT NULL AND acknowledged_at IS NOT NULL AND acknowledged_at >= sent_at", name: "tax_transmittals_status_timestamps"
-    t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'sent'::character varying, 'acknowledged'::character varying]::text[])", name: "tax_transmittals_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['draft'::character varying::text, 'sent'::character varying::text, 'acknowledged'::character varying::text])", name: "tax_transmittals_status_check"
     t.check_constraint "transmittal_number::text ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$'::text", name: "tax_transmittals_number_check"
   end
 
@@ -7344,7 +7344,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.check_constraint "color IS NULL OR color::text ~ '^#[0-9A-Fa-f]{6}$'::text", name: "tax_workflow_stages_color_check"
     t.check_constraint "description IS NULL OR char_length(description) <= 500", name: "tax_workflow_stages_description_check"
     t.check_constraint "platform_default_key IS NULL OR platform_default_key::text ~ '^[a-z][a-z0-9_]{0,59}$'::text", name: "tax_workflow_stages_platform_default_key_check"
-    t.check_constraint "portal_action_kind::text = ANY (ARRAY['none'::character varying, 'documents_needed'::character varying, 'ready_to_sign'::character varying, 'ready_for_pickup'::character varying]::text[])", name: "tax_workflow_stages_portal_action_kind_check"
+    t.check_constraint "portal_action_kind::text = ANY (ARRAY['none'::character varying::text, 'documents_needed'::character varying::text, 'ready_to_sign'::character varying::text, 'ready_for_pickup'::character varying::text])", name: "tax_workflow_stages_portal_action_kind_check"
     t.check_constraint "slug::text ~ '^[a-z][a-z0-9_]{0,59}$'::text", name: "tax_workflow_stages_slug_check"
   end
 
@@ -7804,16 +7804,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.bigint "kiosk_device_id"
     t.bigint "kiosk_session_id"
     t.string "end_capture_channel"
+    t.datetime "undone_at"
+    t.string "undone_action_key", limit: 128
+    t.datetime "undo_reopened_at"
+    t.string "undo_reopened_action_key", limit: 128
     t.index ["actor_user_id"], name: "index_timekeeping_breaks_on_actor_user_id"
     t.index ["company_id", "clock_subject_id", "end_action_key"], name: "idx_timekeeping_breaks_scoped_end_key", unique: true, where: "(end_action_key IS NOT NULL)"
     t.index ["company_id", "clock_subject_id", "start_action_key"], name: "idx_timekeeping_breaks_scoped_start_key", unique: true
+    t.index ["company_id", "clock_subject_id", "undone_action_key"], name: "idx_timekeeping_breaks_scoped_undone_key", unique: true, where: "(undone_action_key IS NOT NULL)"
     t.index ["company_id", "kiosk_device_id"], name: "idx_timekeeping_breaks_kiosk_device", where: "(kiosk_device_id IS NOT NULL)"
     t.index ["company_id", "shift_id", "started_at", "id"], name: "idx_timekeeping_breaks_shift_history"
     t.index ["company_id", "shift_id"], name: "idx_timekeeping_breaks_one_active_per_shift", unique: true, where: "((status)::text = 'active'::text)"
     t.index ["employee_account_link_id"], name: "index_timekeeping_breaks_on_employee_account_link_id"
     t.index ["id", "company_id"], name: "idx_timekeeping_breaks_tenant_key", unique: true
     t.index ["module_switch_id", "company_id"], name: "idx_timekeeping_breaks_module_switch"
-    t.check_constraint "((break_type::text <> ALL (ARRAY['paid_rest'::character varying::text, 'on_duty_meal'::character varying::text])) OR paid = true AND qualifying_unpaid_meal = false) AND (break_type::text <> 'on_duty_meal'::text OR fully_relieved IS DISTINCT FROM true) AND (qualifying_unpaid_meal = false OR break_type::text = 'unpaid_meal'::text AND status::text = 'completed'::text AND fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval AND duration_seconds >= 1800 AND paid = false) AND (break_type::text <> 'unpaid_meal'::text OR status::text <> 'completed'::text OR qualifying_unpaid_meal = (fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval) AND paid = (NOT (fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval)))", name: "timekeeping_breaks_compensation_check"
     t.check_constraint "break_type::text = ANY (ARRAY['paid_rest'::character varying::text, 'unpaid_meal'::character varying::text, 'on_duty_meal'::character varying::text])", name: "timekeeping_breaks_type_check"
     t.check_constraint "capture_channel::text <> 'kiosk'::text OR kiosk_device_id IS NOT NULL AND kiosk_session_id IS NOT NULL AND employee_id IS NOT NULL AND actor_user_id IS NULL AND employee_account_link_id IS NULL", name: "timekeeping_breaks_kiosk_check"
     t.check_constraint "capture_channel::text <> 'manual_recovery'::text OR kiosk_device_id IS NULL AND kiosk_session_id IS NULL", name: "timekeeping_breaks_manual_no_kiosk_check"
@@ -7827,8 +7831,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.check_constraint "end_capture_channel IS NULL OR (end_capture_channel::text = ANY (ARRAY['phone'::character varying::text, 'manual_recovery'::character varying::text, 'kiosk'::character varying::text]))", name: "timekeeping_breaks_end_channel_check"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "timekeeping_breaks_metadata_check"
     t.check_constraint "notes IS NULL OR char_length(notes) <= 500", name: "timekeeping_breaks_notes_check"
-    t.check_constraint "status::text = 'active'::text AND ended_at IS NULL AND end_work_date IS NULL AND duration_seconds IS NULL AND end_action_key IS NULL AND qualifying_unpaid_meal = false AND fully_relieved IS DISTINCT FROM true OR status::text = 'completed'::text AND ended_at IS NOT NULL AND end_work_date IS NOT NULL AND ended_at >= started_at AND end_work_date >= start_work_date AND duration_seconds IS NOT NULL AND duration_seconds >= 0 AND duration_seconds::numeric = floor(EXTRACT(epoch FROM ended_at - started_at)) AND end_action_key IS NOT NULL", name: "timekeeping_breaks_lifecycle_check"
-    t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'completed'::character varying::text])", name: "timekeeping_breaks_status_check"
+    t.check_constraint "status::text = 'active'::text AND ended_at IS NULL AND end_work_date IS NULL AND duration_seconds IS NULL AND end_action_key IS NULL AND end_capture_channel IS NULL AND qualifying_unpaid_meal = false AND fully_relieved IS DISTINCT FROM true AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'completed'::text AND ended_at IS NOT NULL AND end_work_date IS NOT NULL AND ended_at >= started_at AND end_work_date >= start_work_date AND duration_seconds IS NOT NULL AND duration_seconds >= 0 AND duration_seconds::numeric = floor(EXTRACT(epoch FROM ended_at - started_at)) AND end_action_key IS NOT NULL AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'undone'::text AND ended_at IS NOT NULL AND ended_at = started_at AND end_work_date IS NOT NULL AND end_work_date = start_work_date AND duration_seconds IS NOT NULL AND duration_seconds = 0 AND end_action_key IS NULL AND end_capture_channel IS NULL AND paid = false AND qualifying_unpaid_meal = false AND fully_relieved IS NULL AND undone_at IS NOT NULL AND undone_at >= started_at AND undone_action_key IS NOT NULL AND char_length(btrim(undone_action_key::text)) >= 1 AND char_length(btrim(undone_action_key::text)) <= 128", name: "timekeeping_breaks_lifecycle_check"
+    t.check_constraint "status::text = 'undone'::text OR ((break_type::text <> ALL (ARRAY['paid_rest'::character varying, 'on_duty_meal'::character varying]::text[])) OR paid = true AND qualifying_unpaid_meal = false) AND (break_type::text <> 'on_duty_meal'::text OR fully_relieved IS DISTINCT FROM true) AND (qualifying_unpaid_meal = false OR break_type::text = 'unpaid_meal'::text AND status::text = 'completed'::text AND fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval AND duration_seconds >= 1800 AND paid = false) AND (break_type::text <> 'unpaid_meal'::text OR status::text <> 'completed'::text OR qualifying_unpaid_meal = (fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval) AND paid = (NOT (fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval)))", name: "timekeeping_breaks_compensation_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'completed'::character varying, 'undone'::character varying]::text[])", name: "timekeeping_breaks_status_check"
+    t.check_constraint "undo_reopened_at IS NULL AND undo_reopened_action_key IS NULL OR undo_reopened_at IS NOT NULL AND undo_reopened_at >= started_at AND undo_reopened_action_key IS NOT NULL AND char_length(btrim(undo_reopened_action_key::text)) >= 1 AND char_length(btrim(undo_reopened_action_key::text)) <= 128", name: "timekeeping_breaks_undo_reopened_check"
     t.check_constraint "workweek_started_on <= start_work_date", name: "timekeeping_breaks_workweek_check"
     t.exclusion_constraint "company_id WITH =, shift_id WITH =, tsrange(started_at, ended_at, '[)'::text) WITH &&", using: :gist, name: "timekeeping_breaks_no_overlapping_intervals"
   end
@@ -8096,6 +8102,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.datetime "updated_at", null: false
     t.string "pin_lookup_digest"
     t.integer "pin_lookup_key_version", limit: 2
+    t.boolean "pin_self_set_pending", default: false, null: false
     t.index "company_id, lower(btrim((worker_code)::text))", name: "idx_tk_kiosk_creds_company_code", unique: true
     t.index ["company_id", "clock_subject_id"], name: "idx_tk_kiosk_creds_company_subject", unique: true
     t.index ["company_id", "employee_id"], name: "idx_tk_kiosk_creds_company_employee", unique: true
@@ -8179,11 +8186,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.datetime "created_at", null: false
     t.bigint "kiosk_device_id"
     t.bigint "kiosk_session_id"
+    t.datetime "undone_at"
+    t.string "undone_action_key", limit: 128
     t.index ["actor_user_id"], name: "index_timekeeping_punches_on_actor_user_id"
     t.index ["company_id", "clock_subject_id", "client_action_key"], name: "idx_timekeeping_punches_scoped_action_key", unique: true
     t.index ["company_id", "clock_subject_id", "occurred_at", "id"], name: "idx_timekeeping_punches_subject_history", order: { occurred_at: :desc, id: :desc }
+    t.index ["company_id", "clock_subject_id", "undone_action_key"], name: "idx_timekeeping_punches_scoped_undone_key", unique: true, where: "(undone_action_key IS NOT NULL)"
     t.index ["company_id", "kiosk_device_id"], name: "idx_tk_punches_company_kiosk_device", where: "(kiosk_device_id IS NOT NULL)"
-    t.index ["company_id", "shift_id", "punch_type"], name: "idx_timekeeping_punches_shift_type", unique: true
+    t.index ["company_id", "shift_id", "punch_type"], name: "idx_timekeeping_punches_shift_type", unique: true, where: "(undone_at IS NULL)"
     t.index ["employee_account_link_id"], name: "index_timekeeping_punches_on_employee_account_link_id"
     t.index ["id", "company_id", "clock_subject_id", "shift_id", "punch_type", "capture_channel", "client_action_key", "actor_user_id"], name: "idx_timekeeping_punches_action_target_key", unique: true
     t.index ["id", "company_id", "clock_subject_id", "shift_id", "punch_type", "capture_channel", "client_action_key"], name: "idx_tk_punches_action_identity_key", unique: true
@@ -8200,6 +8210,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL", name: "timekeeping_punches_link_employee_check"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "timekeeping_punches_metadata_check"
     t.check_constraint "punch_type::text = ANY (ARRAY['clock_in'::character varying::text, 'clock_out'::character varying::text])", name: "timekeeping_punches_type_check"
+    t.check_constraint "undone_at IS NULL AND undone_action_key IS NULL OR undone_at IS NOT NULL AND undone_at >= occurred_at AND undone_action_key IS NOT NULL AND char_length(btrim(undone_action_key::text)) >= 1 AND char_length(btrim(undone_action_key::text)) <= 128", name: "timekeeping_punches_undone_check"
     t.check_constraint "workweek_started_on <= work_date", name: "timekeeping_punches_workweek_check"
   end
 
@@ -8477,17 +8488,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.string "entry_source", default: "phone", null: false
     t.integer "paid_break_seconds", default: 0, null: false
     t.integer "unpaid_break_seconds", default: 0, null: false
+    t.datetime "undone_at"
+    t.string "undone_action_key", limit: 128
+    t.datetime "undo_reopened_at"
+    t.string "undo_reopened_action_key", limit: 128
     t.index ["company_id", "clock_in_work_date"], name: "idx_timekeeping_shifts_company_work_date"
     t.index ["company_id", "clock_subject_id", "clocked_in_at", "id"], name: "idx_timekeeping_shifts_subject_history", order: { clocked_in_at: :desc, id: :desc }
+    t.index ["company_id", "clock_subject_id", "undone_action_key"], name: "idx_timekeeping_shifts_scoped_undone_key", unique: true, where: "(undone_action_key IS NOT NULL)"
     t.index ["company_id", "clock_subject_id"], name: "idx_timekeeping_shifts_one_active_per_subject", unique: true, where: "((status)::text = ANY (ARRAY[('working'::character varying)::text, ('on_break'::character varying)::text]))"
     t.index ["id", "company_id", "clock_subject_id"], name: "idx_timekeeping_shifts_subject_key", unique: true
     t.index ["id", "company_id"], name: "idx_timekeeping_shifts_tenant_key", unique: true
     t.index ["module_switch_id", "company_id"], name: "idx_timekeeping_shifts_module_switch"
-    t.check_constraint "(status::text = ANY (ARRAY['working'::character varying::text, 'on_break'::character varying::text])) AND clocked_out_at IS NULL AND clock_out_work_date IS NULL AND worked_seconds IS NULL OR status::text = 'completed'::text AND clocked_out_at IS NOT NULL AND clock_out_work_date IS NOT NULL AND clocked_out_at >= clocked_in_at AND clock_out_work_date >= clock_in_work_date AND worked_seconds IS NOT NULL AND worked_seconds >= 0", name: "timekeeping_shifts_lifecycle_check"
+    t.check_constraint "(status::text = ANY (ARRAY['working'::character varying, 'on_break'::character varying]::text[])) AND clocked_out_at IS NULL AND clock_out_work_date IS NULL AND worked_seconds IS NULL AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'completed'::text AND clocked_out_at IS NOT NULL AND clock_out_work_date IS NOT NULL AND clocked_out_at >= clocked_in_at AND clock_out_work_date >= clock_in_work_date AND worked_seconds IS NOT NULL AND worked_seconds >= 0 AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'undone'::text AND clocked_out_at IS NOT NULL AND clocked_out_at = clocked_in_at AND clock_out_work_date IS NOT NULL AND clock_out_work_date = clock_in_work_date AND worked_seconds IS NOT NULL AND worked_seconds = 0 AND paid_break_seconds = 0 AND unpaid_break_seconds = 0 AND undone_at IS NOT NULL AND undone_at >= clocked_in_at AND undone_action_key IS NOT NULL AND char_length(btrim(undone_action_key::text)) >= 1 AND char_length(btrim(undone_action_key::text)) <= 128", name: "timekeeping_shifts_lifecycle_check"
     t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "timekeeping_shifts_timezone_check"
     t.check_constraint "entry_source::text = ANY (ARRAY['phone'::character varying::text, 'manual_recovery'::character varying::text])", name: "timekeeping_shifts_entry_source_check"
     t.check_constraint "paid_break_seconds >= 0", name: "timekeeping_shifts_paid_break_seconds_check"
-    t.check_constraint "status::text = ANY (ARRAY['working'::character varying::text, 'on_break'::character varying::text, 'completed'::character varying::text])", name: "timekeeping_shifts_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['working'::character varying, 'on_break'::character varying, 'completed'::character varying, 'undone'::character varying]::text[])", name: "timekeeping_shifts_status_check"
+    t.check_constraint "undo_reopened_at IS NULL AND undo_reopened_action_key IS NULL OR undo_reopened_at IS NOT NULL AND undo_reopened_at >= clocked_in_at AND undo_reopened_action_key IS NOT NULL AND char_length(btrim(undo_reopened_action_key::text)) >= 1 AND char_length(btrim(undo_reopened_action_key::text)) <= 128", name: "timekeeping_shifts_undo_reopened_check"
     t.check_constraint "unpaid_break_seconds >= 0", name: "timekeeping_shifts_unpaid_break_seconds_check"
     t.check_constraint "worked_seconds::numeric <= round(EXTRACT(epoch FROM clocked_out_at - clocked_in_at))", name: "timekeeping_shifts_worked_seconds_within_interval"
     t.check_constraint "workweek_started_on <= clock_in_work_date", name: "timekeeping_shifts_workweek_check"

@@ -14,6 +14,8 @@ class TimekeepingPunch < ApplicationRecord
   belongs_to :kiosk_device, class_name: "TimekeepingKioskDevice", optional: true
   belongs_to :kiosk_session, class_name: "TimekeepingKioskSession", optional: true
 
+  scope :not_undone, -> { where(undone_at: nil) }
+
   before_validation :assign_employee_from_subject
 
   validates :punch_type, inclusion: { in: PUNCH_TYPES }
@@ -28,6 +30,10 @@ class TimekeepingPunch < ApplicationRecord
   validate :channel_actor_fields_consistent
   validate :tenant_relations_match
   validate :workweek_on_or_before_work_date
+
+  def undone?
+    undone_at.present?
+  end
 
   private
 
