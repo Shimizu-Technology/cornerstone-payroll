@@ -132,7 +132,7 @@ class PayrollSourceFreshness
 
     if applies?(pay_period)
       company = Company.find(pay_period.company_id)
-      Organization.where(id: company.organization_id).lock("FOR KEY SHARE").load
+      OrganizationLock.acquire!(company.organization_id, mode: "FOR KEY SHARE")
       Company.lock.find(pay_period.company_id)
       locked_period = PayPeriod.lock.find(pay_period.id)
       new(locked_period).verify_for_release!(lock: true)

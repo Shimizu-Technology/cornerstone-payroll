@@ -489,7 +489,7 @@ module Api
             # Share the organization -> company -> period -> item order with
             # payment-method changes and check replacement, before reserving a
             # new number. The native-time release fence verifies once (p2.10).
-            Organization.where(id: company.organization_id).lock("FOR KEY SHARE").load
+            OrganizationLock.acquire!(company.organization_id, mode: "FOR KEY SHARE")
             company.lock!
             period.lock!
             @payroll_item.with_source_release_fence do

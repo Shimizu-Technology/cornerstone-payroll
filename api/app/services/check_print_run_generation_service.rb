@@ -241,7 +241,7 @@ class CheckPrintRunGenerationService
     PayPeriod.transaction do
       # Organization, then company, then period, then paychecks, as every
       # payroll change takes them.
-      Organization.where(id: pay_period.company.organization_id).lock("FOR KEY SHARE").load
+      OrganizationLock.acquire!(pay_period.company.organization_id, mode: "FOR KEY SHARE")
       Company.lock.find(pay_period.company_id)
       locked_period = PayPeriod.lock.find(pay_period.id)
       with_source_freshness(locked_period, fence: true) do
