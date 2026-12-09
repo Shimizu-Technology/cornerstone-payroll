@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261207180000_create_native_time_pay_applications")
+require Rails.root.join("db/migrate/20261209173000_create_native_time_pay_applications")
 
 RSpec.describe CreateNativeTimePayApplications do
   include EnforcedRlsHelpers

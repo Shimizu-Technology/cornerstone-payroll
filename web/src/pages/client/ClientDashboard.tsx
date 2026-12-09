@@ -4,17 +4,19 @@ import { Link, useNavigate } from 'react-router';
 import { CalendarDays, FileBarChart2, FolderOpen, Users } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { PayrollFilesEntry } from '@/components/payroll-submissions/PayrollFilesEntry';
-import { clientDocumentsApi, clientPayPeriodsApi, clientReportsApi, type ClientPayrollHistoryResponse } from '@/services/api';
+import { clientDashboardApi, clientDocumentsApi, clientPayPeriodsApi, clientReportsApi, type ClientDashboardSummary, type ClientPayrollHistoryResponse } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useCompany } from '@/contexts/CompanyContext';
-import { clientPayrollStatus, clientPayRunStatus } from '@/lib/clientPayrollStatus';
+import { clientPayrollStatus, clientPayRunStatus, clientRunPurposeLabel } from '@/lib/clientPayrollStatus';
 import { employeesPath, importedPayRunPath, newEmployeePath, payRunPath, payRunsPath } from '@/lib/routes';
 
 import { supportToken } from '@/support/grant';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { ClientAttentionCard, ClientNextActionCard } from './ClientDashboardNextAction';
 
 type ClientDashboardStats = Awaited<ReturnType<typeof clientReportsApi.dashboard>>['stats'];
 
@@ -23,6 +25,12 @@ interface ClientDashboardPayload {
   stats: ClientDashboardStats;
   documentCount: number;
 }
+
+// summary null: the request failed, so the existing dashboard shows.
+type SummaryResult = {
+  companyId: number | null;
+  summary: ClientDashboardSummary | null;
+};
 
 type PayrollResult = {
   companyId: number | null;
@@ -74,6 +82,12 @@ export function ClientDashboard(): ReactElement {
     ? payrollResult
     : null;
   const payroll = currentPayroll?.payroll;
+  const [summaryResult, setSummaryResult] = useState<SummaryResult | null>(null);
+  const currentSummary = summaryResult?.companyId === activeCompanyId ? summaryResult : null;
+  // payroll.firm_ops on: one server-chosen next action replaces the approval
+  // card and the files card, so the two can never disagree.
+  const firmOps = currentSummary?.summary?.enabled === true ? currentSummary.summary : null;
+  const summaryPending = activeCompanyId != null && !currentSummary;
   const attention = payroll?.pay_periods.filter(period => period.can_decide_payroll_review === true) ?? [];
   const open = payroll?.open_period;
   const openReview = payroll?.pay_periods.find(period => period.id === open?.review_pay_period_id);
@@ -135,6 +149,35 @@ export function ClientDashboard(): ReactElement {
     return (): void => { cancelled = true; };
   }, [activeCompanyId, payrollAttempt]);
 
+  useEffect((): (() => void) => {
+    if (activeCompanyId == null) return () => {};
+    let cancelled = false;
+    let version = 0;
+    const requestedCompanyId = activeCompanyId;
+    const loadSummary = async (): Promise<void> => {
+      const request = ++version;
+      try {
+        const summary = (await clientDashboardApi.summary(undefined, requestedCompanyId)).data;
+        if (!cancelled && request === version) setSummaryResult({ companyId: requestedCompanyId, summary });
+      } catch {
+        // First load falls back to the existing dashboard; a failed refresh keeps what is shown.
+        if (!cancelled && request === version) {
+          setSummaryResult(current => current?.companyId === requestedCompanyId ? current : { companyId: requestedCompanyId, summary: null });
+        }
+      }
+    };
+    void loadSummary();
+    // Same live triggers as the portal counts: new portal work, or coming back to the tab.
+    const refresh = (): void => { void loadSummary(); };
+    window.addEventListener('focus', refresh);
+    window.addEventListener('portal-work-changed', refresh);
+    return (): void => {
+      cancelled = true;
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('portal-work-changed', refresh);
+    };
+  }, [activeCompanyId]);
+
   return (
     <div>
       <Header
@@ -153,6 +196,25 @@ export function ClientDashboard(): ReactElement {
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />
         )}
 
+        {summaryPending ? (
+          <Card aria-busy="true">
+            <CardHeader>
+              <h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Needs your attention</h2>
+            </CardHeader>
+            <CardContent className="min-h-24 text-sm">
+              <p role="status">Checking for payroll approvals…</p>
+            </CardContent>
+          </Card>
+        ) : firmOps && activeCompanyId != null ? (
+          <div className="grid gap-4 sm:gap-6 lg:grid-cols-5">
+            <div className="lg:col-span-3">
+              <ClientNextActionCard action={firmOps.next_action ?? { kind: 'none' }} companyId={activeCompanyId} acceptsFiles={firmOps.accepts_files === true} readOnly={!firmOps.can_act} />
+            </div>
+            <div className="lg:col-span-2">
+              <ClientAttentionCard items={firmOps.attention_items} pendingChanges={firmOps.pending_changes} companyId={activeCompanyId} />
+            </div>
+          </div>
+        ) : (<>
         <Card>
           <CardHeader>
             <h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Needs your attention</h2>
@@ -170,15 +232,21 @@ export function ClientDashboard(): ReactElement {
             {payroll && (
               attention.length ? (
                 <ul className="space-y-3">
-                  {attention.map(period => (
+                  {attention.map(period => {
+                    const purposeLabel = clientRunPurposeLabel(period);
+                    return (
                     <li key={period.id}>
-                      <p className="font-medium">Payroll for {formatDateRange(period.start_date, period.end_date)} is ready for your approval.</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-medium">Payroll for {formatDateRange(period.start_date, period.end_date)} is ready for your approval.</p>
+                        {purposeLabel && <Badge variant="info">{purposeLabel}</Badge>}
+                      </div>
                       <p>Pay date {formatDate(period.pay_date)} · {clientPayRunStatus(period)}</p>
                       <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={payRunHref(period.id)}>
                         Open payroll preview
                       </Link>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
               ) : <p>No payroll needs your approval right now.</p>
             )}
@@ -195,6 +263,7 @@ export function ClientDashboard(): ReactElement {
         </Card>
 
         <PayrollFilesEntry />
+        </>)}
 
         {!supportToken && !viewOnly && (
           <div className="sm:hidden">
@@ -260,7 +329,9 @@ export function ClientDashboard(): ReactElement {
               <CardTitle>Recent payrolls</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
-              {stats.recent_payrolls.map((payroll) => (
+              {stats.recent_payrolls.map((payroll) => {
+                const purposeLabel = clientRunPurposeLabel(payroll);
+                return (
                 <button
                   key={payroll.key ?? payroll.id}
                   type="button"
@@ -268,14 +339,18 @@ export function ClientDashboard(): ReactElement {
                   className="flex w-full flex-wrap items-start justify-between gap-2 rounded-xl border border-transparent px-3 py-3 text-left transition-all hover:border-primary-200 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
                 >
                   <div className="min-w-0">
-                    <p className="font-medium text-neutral-900">{formatDateRange(payroll.start_date, payroll.end_date) || payroll.period_description}</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-medium text-neutral-900">{formatDateRange(payroll.start_date, payroll.end_date) || payroll.period_description}</p>
+                      {purposeLabel && <Badge variant="info">{purposeLabel}</Badge>}
+                    </div>
                     <p className="text-sm text-neutral-500">
-                      {formatDate(payroll.pay_date)} · {payroll.employee_count} employees · {clientPayrollStatus(payroll.record_type === 'imported' ? 'locked' : 'committed')}
+                      {formatDate(payroll.pay_date)} · {payroll.employee_count} {payroll.employee_count === 1 ? 'employee' : 'employees'} · {clientPayrollStatus(payroll.record_type === 'imported' ? 'locked' : 'committed')}
                     </p>
                   </div>
                   <p className="font-semibold text-success-600">{formatCurrency(payroll.total_net)}</p>
                 </button>
-              ))}
+                );
+              })}
             </CardContent>
           </Card>
         ) : null}

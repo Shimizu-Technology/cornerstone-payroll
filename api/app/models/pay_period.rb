@@ -3,6 +3,11 @@
 class PayPeriod < ApplicationRecord
   include TracksRecordCreation
 
+  # The company moved to another organization while with_financial_lock waited.
+  class OrganizationChanged < StandardError; end
+  # A finalized run's calculation and approval are history (invalidate_calculation!).
+  class FinalizedRunError < StandardError; end
+
   belongs_to :created_by, class_name: "User", optional: true
 
   # Retired: tax_sync_status, tax_sync_attempts, tax_sync_last_error,
@@ -11,6 +16,10 @@ class PayPeriod < ApplicationRecord
   # or writes them now. They stay in the table, still mapped, because evidence
   # checksums hash full PayPeriod attributes; drop them in a dedicated
   # migration that accounts for that.
+
+  # Operational columns added after evidence checksums were first stored. They
+  # change without changing payroll, so every full-attribute digest skips them.
+  EVIDENCE_EXCLUDED_COLUMNS = %w[rollback_review_required worksheet_revision].freeze
 
   # CPR-71: correction lifecycle
   CORRECTION_STATUSES = %w[voided correction].freeze
@@ -45,6 +54,9 @@ class PayPeriod < ApplicationRecord
   belongs_to :promoted_payment_prepared_by,
              class_name: "User",
              optional: true
+  belongs_to :supplemental_withholding_method_set_by,
+             class_name: "User",
+             optional: true
   has_many :training_replay_copies,
            class_name: "PayPeriod",
            foreign_key: :test_workspace_source_pay_period_id,
@@ -60,13 +72,18 @@ class PayPeriod < ApplicationRecord
   has_one :late_hours_run, class_name: "TimeTrackingLateHoursRun", foreign_key: :adjustment_pay_period_id, dependent: :restrict_with_error
   has_many :origin_late_hours_runs, class_name: "TimeTrackingLateHoursRun", foreign_key: :origin_pay_period_id, dependent: :restrict_with_error
   has_many :time_tracking_manual_allocations, dependent: :restrict_with_error
+  has_many :accounting_handoff_measurements, dependent: :restrict_with_error
   has_many :time_tracking_classification_reconciliations, dependent: :restrict_with_error
   # Source rows reference payroll items; remove them first, newest revision first.
   has_many :payroll_intake_sessions, -> { order(package_revision: :desc) }, dependent: :destroy
   has_many :payroll_items, dependent: :destroy
+  # After payroll_items, so the items' schedule lines (which reference these
+  # decisions) are deleted first (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md R2-N2).
+  has_many :loan_schedule_decisions, class_name: "PayPeriodLoanScheduleDecision", dependent: :delete_all
   has_many :pay_period_excluded_employees, dependent: :destroy
   has_many :excluded_employees, through: :pay_period_excluded_employees, source: :employee
   has_many :pay_period_verification_acknowledgements, dependent: :restrict_with_error
+  has_many :pay_period_fulfillment_steps, dependent: :restrict_with_error
   has_many :employee_readiness_overrides, dependent: :restrict_with_error
   has_many :time_tracking_imports, dependent: :destroy
   has_many :payroll_review_packages, dependent: :destroy
@@ -85,6 +102,7 @@ class PayPeriod < ApplicationRecord
   has_many :payroll_liability_obligation_due_dates, dependent: :restrict_with_error
   has_one :payroll_parallel_run_review, dependent: :restrict_with_error
   has_many :native_time_pay_applications, dependent: :restrict_with_error
+  has_one :worksheet_draft, class_name: "PayPeriodWorksheetDraft", inverse_of: :pay_period, dependent: :delete
 
   # Corrective paycheck linkage — original ←──── supplemental
   # A regular period may have many supplementals (one per correction).
@@ -139,6 +157,10 @@ class PayPeriod < ApplicationRecord
   validates :cycle, inclusion: { in: CYCLES }
   validates :run_purpose, inclusion: { in: RUN_PURPOSES }
   validates :run_purpose_source, inclusion: { in: RUN_PURPOSE_SOURCES }
+  validates :supplemental_withholding_method, inclusion: { in: SupplementalWithholding::METHODS }, allow_nil: true
+  validates :supplemental_withholding_method_reason, presence: true, length: { maximum: 1_000 },
+            if: -> { supplemental_withholding_method.present? }
+  validates :supplemental_withholding_method_reason, absence: true, unless: -> { supplemental_withholding_method.present? }
   validates :test_workspace_role, inclusion: { in: TEST_WORKSPACE_ROLES }, allow_nil: true
   validates :promotion_payment_disposition,
             inclusion: { in: PROMOTION_PAYMENT_DISPOSITIONS },
@@ -211,6 +233,7 @@ class PayPeriod < ApplicationRecord
   validate :supplemental_target_must_be_regular
   validate :off_cycle_tips_excludes_base_salary
   validate :purpose_fields_change_only_in_draft
+  validate :supplemental_withholding_method_changes_only_in_draft
   validate :parallel_run_marker_cannot_be_cleared
   validate :parallel_run_cannot_be_committed
   validate :intake_stale_session_matches_period
@@ -228,7 +251,7 @@ class PayPeriod < ApplicationRecord
                new_record? ||
                will_save_change_to_start_date? ||
                will_save_change_to_pay_date? ||
-               will_save_change_to_status?
+               (will_save_change_to_status? && !retreating_status_transition?)
            }
   validate :uses_current_historical_ytd_revision,
            if: lambda {
@@ -454,15 +477,32 @@ class PayPeriod < ApplicationRecord
     pay_date.present? && PriorProviderHistoryOnboarding.unresolved_reversed_for(company_id, tax_year: pay_date.year).exists?
   end
 
-  # Financial writers lock Company before PayPeriod so compensation changes
-  # cannot race payroll reads or writes. Acquire the two locks in this order.
+  # Financial writers lock Organization (FOR SHARE), then Company, then
+  # PayPeriod, so entitlement writers (Organization FOR NO KEY UPDATE) and
+  # compensation changes cannot race payroll reads or writes. Callers must not
+  # already hold a Company lock (unless Organization FOR SHARE or stronger is
+  # already held) or a weaker Organization lock.
   # FOR NO KEY UPDATE also lets foreign-key checks from source previews finish.
   def with_financial_lock(lock: true, **transaction_options)
     self.class.transaction(**transaction_options) do
-      Company.lock(lock).find(company_id)
+      organization_id = Company.where(id: company_id).pick(:organization_id)
+      OrganizationLock.acquire!(organization_id, mode: "FOR SHARE")
+      locked_company = Company.lock(lock).find(company_id)
+      if locked_company.organization_id != organization_id
+        raise OrganizationChanged,
+          "Company ##{company_id} organization changed from #{organization_id} to #{locked_company.organization_id} while acquiring locks"
+      end
       lock!(lock)
       yield
     end
+  end
+
+  # Only call while holding this run's row lock (PayPeriodWorksheetDrafts.with_lock).
+  def bump_worksheet_revision!
+    self.class.where(id: id).update_all("worksheet_revision = worksheet_revision + 1")
+    self.worksheet_revision = self.class.where(id: id).pick(:worksheet_revision)
+    clear_attribute_change(:worksheet_revision)
+    worksheet_revision
   end
 
   def can_edit?
@@ -508,6 +548,12 @@ class PayPeriod < ApplicationRecord
   end
 
   def invalidate_calculation!(reason:, at: Time.current)
+    # Every caller acts only on an editable run. Check the row too: a caller
+    # holding a stale copy must not turn a committed run back into a draft.
+    if committed? || committed_at.present? ||
+      (persisted? && self.class.where(id: id).where("status = 'committed' OR committed_at IS NOT NULL").exists?)
+      raise FinalizedRunError, "This payroll is finalized; its calculation can't be invalidated."
+    end
     return if draft? && calculated_at.blank? && payroll_review_packages.current.none?
 
     transaction do
@@ -832,6 +878,13 @@ class PayPeriod < ApplicationRecord
     errors.add(:run_purpose, "base salary, and recurring employee setup can only change while the pay period is a draft")
   end
 
+  def supplemental_withholding_method_changes_only_in_draft
+    return unless persisted? && will_save_change_to_supplemental_withholding_method?
+    return if status_in_database == "draft"
+
+    errors.add(:supplemental_withholding_method, "can only change while the pay period is a draft")
+  end
+
   def end_date_after_start_date
     return unless start_date && end_date
 
@@ -847,13 +900,34 @@ class PayPeriod < ApplicationRecord
     throw :abort
   end
 
+  STATUS_PROGRESSION = { "draft" => 0, "calculated" => 1, "approved" => 2, "committed" => 3 }.freeze
+
+  def retreating_status_transition?
+    return false unless persisted? && will_save_change_to_status?
+    return false if will_save_change_to_start_date? || will_save_change_to_pay_date?
+
+    from, to = status_change_to_be_saved
+    from_rank = STATUS_PROGRESSION[from]
+    to_rank = STATUS_PROGRESSION[to]
+    from_rank.present? && to_rank.present? && to_rank < from_rank
+  end
+
   def starts_after_historical_ytd_boundary
     return if retired_history?
     if company_id.present? && unresolved_prior_provider_history? && !paid_prior_provider_source?
       errors.add(:base, "Record and activate replacement prior-provider history before starting live payroll; the previous history was undone")
       return
     end
-    if PriorProviderHistoryOnboarding.where(company_id: company_id, status: "converted").exists?
+    # Converted history bound to admin activation (p3.03, #869) is activated
+    # and reversed within its own tax year, so it holds its own and later
+    # years and never an earlier one. Unbound single-year history is
+    # activated and reversed only once every other run is resolved, so it
+    # holds every year rather than let a run strand it.
+    converted = PriorProviderHistoryOnboarding.where(company_id: company_id, status: "converted")
+    if pay_date.present?
+      converted = converted.where(requires_admin_activation: false).or(converted.where(tax_year: ..pay_date.year))
+    end
+    if converted.exists?
       errors.add(:base, "Activate or reverse the converted prior-provider history before starting live payroll")
       return
     end
@@ -869,19 +943,28 @@ class PayPeriod < ApplicationRecord
                                    .to_a
     return if batches.empty?
 
-    bridges = batches.filter_map(&:latest_applied_historical_ytd_bridge)
-    unbridged_batch = batches.any? { |batch| batch.latest_applied_historical_ytd_bridge.nil? }
-    if company&.practice_copy? && validation_context == :payroll_calculation && unbridged_batch
+    # A later tax year's history never constrains this pay date; an earlier
+    # year's boundary still guards a work period that crosses into this year.
+    years = historical_batch_pay_years(batches)
+    scoped_batches = batches.select { |batch| historical_batch_in_year?(years[batch.id], :through) }
+    scoped_bridges = scoped_batches.filter_map(&:latest_applied_historical_ytd_bridge)
+    if company&.practice_copy? && validation_context == :payroll_calculation &&
+        scoped_batches.any? { |batch| batch.latest_applied_historical_ytd_bridge.nil? }
       errors.add(:base, "Activate the verified historical YTD opening balances before calculating practice payroll")
       return
     end
-    if unbridged_batch && !PayPeriod.where(company_id: company_id).where.not(status: "retired_history").exists?
+    # Any unbridged history, whatever its year, holds the client's first run:
+    # the bridge preview refuses once any run exists (YtdBridgePlan), so a
+    # first run in another year would strand it. Clients that already run
+    # payroll are never held, so earlier-year saves and corrections continue.
+    any_unbridged = batches.any? { |batch| batch.latest_applied_historical_ytd_bridge.nil? }
+    if any_unbridged && !PayPeriod.where(company_id: company_id).where.not(status: "retired_history").exists?
       errors.add(:base, "Activate the verified historical YTD opening balances before starting live payroll processing")
       return
     end
-    return if bridges.empty?
+    return if scoped_bridges.empty?
 
-    boundaries = bridges.map do |bridge|
+    boundaries = scoped_bridges.map do |bridge|
       summary = bridge.preview_summary.to_h
       begin
         [
@@ -895,13 +978,31 @@ class PayPeriod < ApplicationRecord
     end
     boundary_period_end = boundaries.map(&:first).max
     boundary_pay_date = boundaries.map(&:last).max
-    history_label = historical_boundary_label(batches.select(&:latest_applied_historical_ytd_bridge))
+    history_label = historical_boundary_label(scoped_batches.select(&:latest_applied_historical_ytd_bridge))
     if start_date.present? && start_date <= boundary_period_end
       errors.add(:start_date, "must be after the #{history_label} ending #{boundary_period_end.strftime('%m/%d/%Y')}")
     end
     if pay_date.present? && pay_date <= boundary_pay_date
       errors.add(:pay_date, "must be after the #{history_label} paid through #{boundary_pay_date.strftime('%m/%d/%Y')}")
     end
+  end
+
+  # Tax years each historical batch paid wages in, by its recorded pay dates.
+  def historical_batch_pay_years(batches)
+    return {} if batches.empty? || pay_date.blank?
+
+    HistoricalPayPeriod.where(company_id: company_id, historical_import_batch_id: batches.map(&:id))
+      .distinct.pluck(:historical_import_batch_id, Arel.sql("EXTRACT(YEAR FROM pay_date)::integer"))
+      .each_with_object(Hash.new { |hash, key| hash[key] = [] }) { |(batch_id, year), years| years[batch_id] << year }
+  end
+
+  # :same keeps batches that paid in this pay date's tax year; :through also
+  # keeps earlier years. Without a pay date, or for a batch with no recorded
+  # pay periods, every batch applies, as before tax-year scoping.
+  def historical_batch_in_year?(years, mode)
+    return true if pay_date.blank? || years.blank?
+
+    mode == :same ? years.include?(pay_date.year) : years.min <= pay_date.year
   end
 
   def historical_boundary_label(batches)
@@ -914,9 +1015,13 @@ class PayPeriod < ApplicationRecord
   def uses_current_historical_ytd_revision
     return if company_id.blank?
 
-    stale_batch = HistoricalImportBatch.where(company_id: company_id, status: "locked")
-                                       .includes(:historical_ytd_bridges, historical_paychecks: :historical_paycheck_adjustments)
-                                       .detect do |batch|
+    batches = HistoricalImportBatch.where(company_id: company_id, status: "locked")
+                                   .includes(:historical_ytd_bridges, historical_paychecks: :historical_paycheck_adjustments)
+                                   .to_a
+    # Only this pay date's tax year's revisions feed its YTD.
+    years = historical_batch_pay_years(batches)
+    stale_batch = batches.detect do |batch|
+      next false unless historical_batch_in_year?(years[batch.id], :same)
       next false unless batch.historical_paychecks.any? { |paycheck| paycheck.historical_paycheck_adjustments.any? }
 
       latest_applied = batch.historical_ytd_bridges.select(&:applied?).max_by { |bridge| [ bridge.revision, bridge.id ] }
@@ -960,8 +1065,8 @@ class PayPeriod < ApplicationRecord
     unless first_half || second_half
       errors.add(:base, "The fixed semimonthly schedule requires periods of the 1st–15th or 16th–month end")
     end
-    unless pay_date == schedule.scheduled_pay_date_for(end_date)
-      errors.add(:pay_date, "must be the scheduled month-end or following 15th; weekends and holidays do not shift it")
+    unless PaydayRule.pay_date_follows_schedule?(schedule, end_date, pay_date, pay_period: self)
+      errors.add(:pay_date, "must be the scheduled month-end or following 15th, or the date the company's payday rule moves it to")
     end
   end
 

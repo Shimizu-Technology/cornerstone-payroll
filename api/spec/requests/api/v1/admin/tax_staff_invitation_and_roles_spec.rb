@@ -79,9 +79,12 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
     ] - saved.keys).each { |key| ENV.delete(key) }
   end
 
+  include TaxStaffStepUpHelpers
+
   before do
     allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(true)
     allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(actor)
+    supply_fresh_second_factor!
     allow(ClerkInvitationService).to receive(:new).and_return(clerk_provider)
     allow(StagingOutboundPolicy).to receive(:staging?).and_return(false)
     allow(clerk_provider).to receive(:create_invitation).and_return(
@@ -439,7 +442,8 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
         invitation_status: "accepted",
         invite_nonce_digest: nil
       )
-      expect(response.parsed_body["roles"]).to eq("staff" => false, "client" => false, "employee_links_count" => 0, "tax_staff" => true)
+      expect(response.parsed_body["roles"]).to eq("staff" => false, "client" => false, "employee_links_count" => 0, "tax_staff" => true,
+        "tax_workspace_active" => false)
       expect(response.parsed_body.dig("user", "tax_staff_entrance_url")).to eq("#{tax_origin}/staff/sign-in")
       expect(response.parsed_body).to include("mfa_required" => true, "mfa_verified" => true)
 

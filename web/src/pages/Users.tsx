@@ -1,8 +1,12 @@
 import { formatGuamDateTime } from '@/lib/utils';
+import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { roleLabel } from '@/lib/role-labels';
 import { invitationNotSent, invitationOutcomeMessage } from '@/lib/invitationOutcome';
 import { useState, useEffect, useCallback, useId, useRef, Fragment, type Dispatch, type SetStateAction } from 'react';
+import { isReverificationCancelledError } from '@clerk/react/errors';
+import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
+import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { Plus, Check, X, AlertCircle, UserCheck, UserX, Mail, MailX, RefreshCw, Trash2, UserCircle, Activity, ShieldCheck, ArrowRightLeft, FlaskConical, ChevronDown } from 'lucide-react';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { Header } from '@/components/layout/Header';
@@ -22,7 +26,7 @@ import {
 } from '@/components/ui/table';
 import { usersApi, companiesApi, ApiError } from '@/services/api';
 import type { ClientAccessLevel, TaxStaffRole, User, UserRole } from '@/types';
-import type { CompanyListItem, InvitationDeliveryResponse } from '@/services/api';
+import type { CompanyListItem, InvitationDeliveryResponse, UserCreatePayload, UserUpdatePayload } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { ClientManagementDialog } from '@/components/users/ClientManagementDialog';
 import { UserActivityPanel } from '@/components/users/UserActivityPanel';
@@ -50,6 +54,7 @@ const allRoleOptions: RoleOption[] = [
   { value: 'accountant', label: 'Accountant', scope: 'Only assigned payroll clients', can: 'Run payroll, manage employees and payroll fields, view employee verification queues and assigned-client history, and create, select, or copy printer profiles.', cannot: 'Client management (including verifying client employee changes) is off by default. An administrator can grant it separately for each assigned client. This never grants Users, employee readiness overrides, source credentials, firm-wide settings, or another person’s printer-profile access.', assignment: 'At least one payroll client should be assigned.' },
   { value: 'client', label: 'Client Portal User', scope: 'Only assigned client portal workspaces', can: 'As a Client manager: add, edit, terminate, and rehire employees (directly in client-managed mode, where incomplete setup blocks pay unless an Organization Admin overrides it and Cornerstone verifies afterwards), upload documents, review payroll and reports, and submit approvals or change requests. A Client viewer can only view.', cannot: 'Cannot enter the internal payroll workspace, print checks, override incomplete setup, or see firm-wide settings and audit history.', assignment: 'Assign only the client companies this person represents.' },
   { value: 'tax_only', label: 'Tax-Only Staff', scope: 'Cornerstone Tax staff entrance only', can: 'Sign in at the Cornerstone Tax staff entrance with two-step sign-in (MFA) using an explicit Tax staff access grant.', cannot: 'Cannot open the Payroll console, access any payroll client company, view employee records, or see pay data.', assignment: 'No payroll client assignment allowed.' },
+  { value: 'time_supervisor', label: 'Time Supervisor', scope: 'Team time in assigned review groups at assigned companies', can: 'Review, correct and approve team shifts in the review groups an Organization Admin assigns, and open their own employee view with the same sign-in.', cannot: 'Cannot see pay, pay statements, identity or tax details, run payroll, change settings or open other companies.', assignment: 'Invite from a company’s Roles & access page.', separateInvite: true },
   { value: 'employee', label: 'Employee', scope: 'No payroll workspace access today', can: 'Reserved for a future employee self-service experience.', cannot: 'Cannot currently sign in to staff or client payroll workspaces.', assignment: 'Do not use for active access until the employee portal is released.' },
 ];
 
@@ -121,6 +126,8 @@ function TaxRoleField({ value, onChange, disabled }: { value: TaxStaffRole; onCh
 }
 
 type InviteFieldErrors = { email?: string; clients?: string; taxUserId?: string };
+const INVALID_EMAIL_MESSAGE = 'Enter a full email address, like name@example.com.';
+const DEMO_INVITE_NOTE = 'This person will see demo data and get emails from the demo.';
 const CLIENT_REQUIRED_MESSAGE = 'Choose at least one client for a client portal user.';
 const TAX_USER_ID_REQUIRED_MESSAGE = 'Enter a valid positive Tax User ID from Cornerstone Tax.';
 const TAX_USER_ID_HELPER_TEXT = 'Copy the Tax User ID from Cornerstone Tax → Admin → Users.';
@@ -136,10 +143,24 @@ function inviteFieldErrors(email: string, role: UserRole, companyIds: number[], 
   const errors: InviteFieldErrors = {};
   const trimmed = email.trim();
   if (!trimmed) errors.email = 'Enter the email address to send the invitation to.';
-  else if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmed)) errors.email = 'Enter a full email address, like name@example.com.';
+  else if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmed)) errors.email = INVALID_EMAIL_MESSAGE;
   if (role === 'client' && companyIds.length === 0) errors.clients = CLIENT_REQUIRED_MESSAGE;
   if (role === 'tax_only' && parsePositiveIntegerId(taxUserId) === null) errors.taxUserId = TAX_USER_ID_REQUIRED_MESSAGE;
   return errors;
+}
+
+const STEP_UP_CANCELLED_MESSAGE = 'Sign-in check cancelled. Nothing was changed.';
+
+/**
+ * A refused step-up request as an ApiError, so the usual field and notice
+ * handling applies. mfa_enrollment_required and mfa_required keep the
+ * server's own guidance; a reverification that wasn't completed reads as such.
+ */
+async function stepUpResponseError(response: Response, fallback: string): Promise<ApiError> {
+  const body: unknown = await response.json().catch(() => null);
+  const raw = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
+  const message = Array.isArray(raw) && raw.length > 0 ? raw.map(String).join(' ') : stepUpErrorMessage(body, fallback);
+  return new ApiError(message, response.status, undefined, body);
 }
 
 // Server refusals that name one field go under that field.
@@ -155,7 +176,14 @@ function inviteServerFieldErrors(err: ApiError): InviteFieldErrors {
   if (messages.some((message) => /already been taken/i.test(message))) {
     return { email: 'This email already has an account. Find it in the list below.' };
   }
-  return { email: messages.join(' ') };
+  return { email: emailErrorText(messages) };
+}
+
+// One sentence per problem, each on its own line. An address that isn't
+// valid gets only the format hint, since nothing else can be checked yet.
+function emailErrorText(messages: string[]): string {
+  if (messages.some((message) => /^Email is invalid\b/i.test(message))) return INVALID_EMAIL_MESSAGE;
+  return [...new Set(messages)].map((message) => (/[.!?]$/.test(message.trim()) ? message.trim() : `${message.trim()}.`)).join('\n');
 }
 
 export function Users() {
@@ -164,15 +192,23 @@ export function Users() {
   const inviteClientsId = useId();
   const inviteTaxUserIdId = useId();
   const isSuperAdmin = currentUser?.role === 'super_admin';
-  const roleOptions = isSuperAdmin
-    ? allRoleOptions
-    : allRoleOptions.filter((role) => role.value !== 'super_admin');
+  // Tax-only staff and Tax staff access grants are managed only by
+  // organization and platform admins, with their own fresh second factor (#970).
+  const canManageTaxStaff = isSuperAdmin || currentUser?.role === 'org_admin';
+  const roleOptions = allRoleOptions.filter((role) =>
+    (isSuperAdmin || role.value !== 'super_admin') && (canManageTaxStaff || role.value !== 'tax_only'));
+  const sendCreateWithStepUp = useOptionalStepUpRequest(useCallback(
+    (token: string, payload: UserCreatePayload) => usersApi.createWithToken(token, payload), []),
+  { notifyMfaRequired: false });
+  const sendUpdateWithStepUp = useOptionalStepUpRequest(useCallback(
+    (token: string, id: number, payload: UserUpdatePayload) => usersApi.updateWithToken(token, id, payload), []),
+  { notifyMfaRequired: false });
   // Organization admins can reset two-step sign-in, so only a super admin
   // grants, removes or resends Organization Admin or Super Admin (the API
   // enforces it).
   const roleAssignable = (role: UserRole | undefined) => isSuperAdmin || !PRIVILEGED_ROLES.includes(role as UserRole);
-  const invitationRoleOptions = roleOptions.filter((role) => !role.legacy && role.value !== 'employee' && roleAssignable(role.value));
-  const roleGuideOptions = roleOptions.filter((role) => !role.legacy);
+  const invitationRoleOptions = roleOptions.filter((role) => !role.legacy && !role.separateInvite && role.value !== 'employee' && roleAssignable(role.value));
+  const roleGuideOptions = roleOptions.filter((role) => !role.legacy && !role.separateInvite);
 
   const [users, setUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -227,8 +263,12 @@ export function Users() {
   const [editOpenedGrantUpdatedAt, setEditOpenedGrantUpdatedAt] = useState<string | null>(null);
   const [editError, setEditError, editErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+  // A time supervisor's role is fixed (invited from Roles & access): its option
+  // comes from the saved account, not the editor's draft, so it always shows.
+  const editOriginalRole = users.find((candidate) => candidate.id === editingId)?.role;
   const editRoleOptions = roleOptions.filter((role) =>
-    (!role.legacy && role.value !== 'employee' && roleAssignable(role.value)) || editRole === role.value);
+    (!role.legacy && !role.separateInvite && role.value !== 'employee' && roleAssignable(role.value))
+    || editRole === role.value || editOriginalRole === role.value);
 
   const [resendingId, setResendingId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
@@ -333,7 +373,9 @@ export function Users() {
 
   const handleAddNew = async (): Promise<void> => {
     const companyIds = assignmentCompanyIdsForRole(newRole, newClientIds, availableCompanies);
-    const fieldErrors = inviteFieldErrors(newEmail, newRole, companyIds, newTaxUserId);
+    const email = cleanEmailInput(newEmail);
+    setNewEmail(email);
+    const fieldErrors = inviteFieldErrors(email, newRole, companyIds, newTaxUserId);
     setNewFieldErrors(fieldErrors);
     setNewError(null);
     if (Object.keys(fieldErrors).length > 0) {
@@ -349,8 +391,8 @@ export function Users() {
     try {
       const parsedTaxUserId = newRole === 'tax_only' ? parsePositiveIntegerId(newTaxUserId) : null;
       const payload = {
-        email: newEmail.trim(),
-        name: newName.trim() || newEmail.trim().split('@')[0],
+        email,
+        name: newName.trim() || email.split('@')[0],
         role: newRole,
         ...(newRole === 'client' ? { client_access_level: newClientAccess } : {}),
         ...(newRole === 'tax_only' && parsedTaxUserId !== null
@@ -358,7 +400,14 @@ export function Users() {
           : {}),
         company_ids: companyIds,
       };
-      const response = await usersApi.create(payload);
+      let response: Awaited<ReturnType<typeof usersApi.create>>;
+      if (newRole === 'tax_only') {
+        const raw = await sendCreateWithStepUp(payload);
+        if (!raw.ok) throw await stepUpResponseError(raw, 'Could not create the user. Try again.');
+        response = await raw.json() as Awaited<ReturnType<typeof usersApi.create>>;
+      } else {
+        response = await usersApi.create(payload);
+      }
       setInviteWarning(null);
       if (invitationNeedsRetry(response)) {
         setSuccessMessage(null);
@@ -370,6 +419,10 @@ export function Users() {
       handleCancelAddNew();
       await fetchUsers();
     } catch (err) {
+      if (isReverificationCancelledError(err)) {
+        setNewError(STEP_UP_CANCELLED_MESSAGE);
+        return;
+      }
       const serverFieldErrors = err instanceof ApiError ? inviteServerFieldErrors(err) : {};
       if (Object.keys(serverFieldErrors).length > 0) setNewFieldErrors(serverFieldErrors);
       else setNewError(err instanceof ApiError ? err.message : 'Could not create the user. Try again.');
@@ -422,7 +475,7 @@ export function Users() {
 
     let nextGrantTaxUserId: number | null = editOpenedTaxUserId;
     let grantChanged = false;
-    if (editHadActiveTaxGrant) {
+    if (editHadActiveTaxGrant && canManageTaxStaff) {
       const trimmedTaxUserId = editTaxUserId.trim();
       if (trimmedTaxUserId === '') {
         if (editRole === 'tax_only') {
@@ -458,7 +511,8 @@ export function Users() {
         };
       } = {
         name: editName.trim(),
-        role: editRole,
+        // A time supervisor's role never changes from this editor.
+        role: editingUser?.role === 'time_supervisor' ? 'time_supervisor' : editRole,
         // Only an access level the admin changed is sent, with the level they
         // saw, so a stale form can't quietly undo someone else's change.
         ...(editRole === 'client' && editClientAccess !== loadedAccess
@@ -483,7 +537,12 @@ export function Users() {
         payload.company_ids = assignmentCompanyIdsForRole(editRole, editClientIds, availableCompanies);
       }
 
-      await usersApi.update(editingId, payload);
+      if (payload.tax_staff_access_grant) {
+        const raw = await sendUpdateWithStepUp(editingId, payload);
+        if (!raw.ok) throw await stepUpResponseError(raw, 'Failed to update user');
+      } else {
+        await usersApi.update(editingId, payload);
+      }
       setEditingId(null);
       setEditClientIds([]);
       setEditTaxUserId('');
@@ -493,7 +552,9 @@ export function Users() {
       setEditOpenedGrantUpdatedAt(null);
       fetchUsers();
     } catch (err) {
-      if (errorCode(err) === 'stale_tax_staff_access_grant') {
+      if (isReverificationCancelledError(err)) {
+        setEditError(STEP_UP_CANCELLED_MESSAGE);
+      } else if (errorCode(err) === 'stale_tax_staff_access_grant') {
         try {
           const refreshed = await usersApi.list();
           setUsers(refreshed.data);
@@ -683,7 +744,7 @@ export function Users() {
   ) : null;
 
   const renderTaxGrantEditPanel = (user: User) => {
-    if (!user.active_tax_staff_access_grant) return null;
+    if (!user.active_tax_staff_access_grant || !canManageTaxStaff) return null;
     return (
       <div className="rounded-lg border border-primary-200 bg-white p-3">
         <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-primary-700">
@@ -918,7 +979,9 @@ export function Users() {
             )}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 md:items-start">
               <Input id={inviteEmailId} label="Email address" type="email" autoComplete="off" required aria-required="true"
-                value={newEmail} error={newFieldErrors.email}
+                value={newEmail} error={newFieldErrors.email} className="min-h-11"
+                onPaste={(e) => pasteCleanEmail(e, (value) => { setNewEmail(value); setNewFieldErrors((current) => ({ ...current, email: undefined })); })}
+                onBlur={() => setNewEmail((value) => cleanEmailInput(value))}
                 onChange={(e) => { setNewEmail(e.target.value); setNewFieldErrors((current) => ({ ...current, email: undefined })); }} />
               <Input label="Name (optional)" value={newName} onChange={(e) => setNewName(e.target.value)} />
               <Select label="Role" value={newRole} onChange={(e) => handleNewRoleChange(e.target.value as UserRole)}>
@@ -968,6 +1031,12 @@ export function Users() {
                   newRole,
                   newClientIds.length > 0 ? `${newClientIds.length} client${newClientIds.length !== 1 ? 's' : ''} selected` : undefined
                 )}
+                {newRole === 'client' && availableCompanies.some((company) => company.demo && newClientIds.includes(company.id)) && (
+                  <p role="note" className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                    <FlaskConical className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                    {DEMO_INVITE_NOTE}
+                  </p>
+                )}
               </div>
             )}
 
@@ -1002,7 +1071,7 @@ export function Users() {
                       {editingId === user.id ? (
                         <div className="space-y-3">
                           <Input aria-label="Name" value={editName} onChange={(e) => setEditName(e.target.value)} />
-                          <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role)} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
+                          <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role) || user.role === 'time_supervisor'} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
                             {editRoleOptions.map((role) => (
                               <option key={role.value} value={role.value}>{role.label}</option>
                             ))}
@@ -1100,7 +1169,7 @@ export function Users() {
                       <TableCell className="min-w-[10rem] whitespace-normal">
                         {editingId === user.id ? (
                           <div className="space-y-2">
-                            <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role)} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
+                            <Select aria-label="Role" value={editRole} disabled={Boolean(user.practice_company_id) || !roleAssignable(user.role) || user.role === 'time_supervisor'} onChange={(e) => handleEditRoleChange(e.target.value as UserRole)}>
                               {editRoleOptions.map((role) => (
                                 <option key={role.value} value={role.value}>{role.label}</option>
                               ))}

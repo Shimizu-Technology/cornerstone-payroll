@@ -3,6 +3,7 @@ import { CircleAlert } from 'lucide-react';
 import { SignOutContext, useEmployeeAuth, type SignOutValue } from './contexts';
 import { clearSigningOut, markSigningOut } from './routing';
 import { forgetInviteToken } from './signupState';
+import { forgetWorkLineDrafts } from './workLineDrafts';
 import { EmpButton } from './ui';
 import { resetAnalytics } from '@/lib/analytics';
 
@@ -23,6 +24,7 @@ export function SignOutProvider({ children }: { children: ReactNode }): ReactEle
       forgetInviteToken();
     }
     resetAnalytics();
+    forgetWorkLineDrafts();
     try {
       await authSignOut(redirectTo);
       return true;

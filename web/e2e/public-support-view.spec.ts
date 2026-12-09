@@ -20,6 +20,15 @@ async function checkBanner(page: Page, name: string) {
   await expect(end).toBeInViewport();
   expect((await end.boundingBox())?.height).toBeGreaterThanOrEqual(page.viewportSize()!.width < 600 ? 44 : 40);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  // On phones the document scrolls; the bar stays pinned and the app's top bar sits below it.
+  const topBar = page.locator('[data-app-top-bar]');
+  if (page.viewportSize()!.width < 1024 && await topBar.count()) {
+    await page.evaluate(() => window.scrollTo({ top: document.scrollingElement!.scrollHeight, behavior: 'instant' }));
+    await expect(end).toBeInViewport();
+    const bar = (await banner.boundingBox())!;
+    expect((await topBar.boundingBox())!.y).toBeGreaterThan(bar.y + bar.height - 1);
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+  }
   return end;
 }
 
@@ -116,6 +125,11 @@ for (const width of [390, 1280]) {
           normalLinksCalls += 1;
           expect(request.headers()['x-view-as-grant']).toBeUndefined();
           return json(route, { links: [] });
+        }
+        if (path === '/employee/workspaces') {
+          expect(ended).toBe(true);
+          expect(request.headers()['x-view-as-grant']).toBeUndefined();
+          return json(route, { employee_app: false, staff_console_url: null, time_only_grants: [] });
         }
         expect(request.headers()['x-view-as-grant']).toBe(token);
         expect(request.headers().authorization).toBe('Bearer dev-preview-token');

@@ -205,3 +205,46 @@ RSpec.describe "Internal Tax staff verification request log filtering" do
     )
   end
 end
+
+RSpec.describe "Phone clock location request log filtering" do
+  it "masks location coordinates in filtered parameters and query strings while leaving request parameters intact" do
+    filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters)
+    filtered = filter.filter(
+      "site_id" => "31",
+      "work_category_id" => "7",
+      "location_label" => "Harbor Yard",
+      "location" => { "status" => "captured", "latitude" => 13.4746, "longitude" => 144.7506, "accuracy_meters" => 12 }
+    )
+
+    expect(filtered).to eq(
+      "site_id" => "31",
+      "work_category_id" => "7",
+      "location_label" => "Harbor Yard",
+      "location" => "[FILTERED]"
+    )
+
+    direct = filter.filter("latitude" => 13.4746, "longitude" => 144.7506, "accuracy_meters" => 12, "radius_meters" => 150)
+    expect(direct).to eq("latitude" => "[FILTERED]", "longitude" => "[FILTERED]", "accuracy_meters" => "[FILTERED]", "radius_meters" => 150)
+
+    environment = Rails.application.env_config.merge(
+      Rack::MockRequest.env_for(
+        "/api/v1/employee/clock/in?location%5Blatitude%5D=13.4746&location%5Blongitude%5D=144.7506&site_id=31",
+        method: "POST",
+        "CONTENT_TYPE" => "application/json",
+        input: {
+          site_id: "31",
+          work_category_id: "7",
+          location: { status: "captured", latitude: 13.4746, longitude: 144.7506, accuracy_meters: 12 }
+        }.to_json
+      )
+    )
+    request = ActionDispatch::Request.new(environment)
+
+    expect(request.filtered_path).not_to include("13.4746", "144.7506")
+    expect(request.filtered_path).to include("site_id=31")
+    expect(request.filtered_parameters).to include("site_id" => "31", "work_category_id" => "7", "location" => "[FILTERED]")
+    expect(request.request_parameters["location"]).to eq(
+      "status" => "captured", "latitude" => 13.4746, "longitude" => 144.7506, "accuracy_meters" => 12
+    )
+  end
+end

@@ -3,7 +3,17 @@
 require "set"
 
 class Company < ApplicationRecord
+  include ScannedUpload
+
+  scans_uploads(status_column: "brand_logo_scan_status", key_column: "brand_logo_storage_key") { brand_logo_storage_key }
+
   validates :kind_of_employer, inclusion: { in: %w[N F S T Y] }
+  # no_shift for companies that predate the payday rule; nil for later ones
+  # (PaydayRule.unset_rule_for). It applies before payday_rule_baseline_until
+  # (nil: always), the effective date staff reset the rule or adopted firm
+  # defaults for this company.
+  validates :payday_rule_baseline, inclusion: { in: %w[no_shift] }, allow_nil: true
+  validates :payday_rule_baseline_until, absence: true, unless: :payday_rule_baseline?
   validates :employment_code, inclusion: { in: %w[R F A M] }
   validates :establishment_number, length: { maximum: 4 }, format: { with: /\A[ -~]*\z/ }, allow_blank: true
   include TracksRecordCreation
@@ -120,9 +130,10 @@ class Company < ApplicationRecord
   has_many :agency_notice_documents, dependent: :restrict_with_error
   has_many :form_941x_corrections, dependent: :restrict_with_error
   has_many :w2c_correction_batches, dependent: :restrict_with_error
+  has_many :accounting_handoff_measurements, dependent: :restrict_with_error
   has_many :w2c_correction_items, dependent: :restrict_with_error
   has_many :historical_import_batches, dependent: :restrict_with_error
-  has_one :prior_provider_history_draft, dependent: :delete
+  has_many :prior_provider_history_drafts, dependent: :delete_all
   has_many :historical_import_source_files, dependent: :restrict_with_error
   has_many :historical_workers, dependent: :restrict_with_error
   has_many :historical_pay_periods, dependent: :restrict_with_error
@@ -455,6 +466,15 @@ class Company < ApplicationRecord
     return [] unless brand_logo_variants.is_a?(Hash)
 
     BRAND_LOGO_VARIANTS.filter_map { |name| brand_logo_variants[name].presence }
+  end
+
+
+  # The payday rule baseline in effect on a date, or nil once it no longer applies.
+  def payday_rule_baseline_on(date)
+    return if payday_rule_baseline.blank?
+    return payday_rule_baseline if payday_rule_baseline_until.nil? || date.nil?
+
+    date < payday_rule_baseline_until ? payday_rule_baseline : nil
   end
 
   private

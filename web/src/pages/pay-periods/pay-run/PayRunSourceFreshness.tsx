@@ -455,14 +455,15 @@ function LinkPayrollForm({ freshness, row, payPeriod, onLinked }: {
 
   // A refreshed target list can drop the payroll that was chosen (it got
   // committed, linked elsewhere or voided); never submit a stale choice.
+  const validTargetId = targets.some((target) => String(target.id) === targetId) ? targetId : '';
   useEffect(() => {
-    if (targetId && !targets.some((target) => String(target.id) === targetId)) setTargetId('');
-  }, [targetId, targets]);
+    if (targetId && !validTargetId) setTargetId('');
+  }, [targetId, validTargetId]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting.current || !payPeriod.company_id || !row.disposition_id) return;
-    if (!targetId) {
+    if (!validTargetId) {
       setError('Choose the payroll that pays this change.');
       return;
     }
@@ -470,7 +471,7 @@ function LinkPayrollForm({ freshness, row, payPeriod, onLinked }: {
     setSaving(true);
     setError('');
     try {
-      const response = await payPeriodsApi.linkLateCorrectionPayroll(payPeriod.id, payPeriod.company_id, row.disposition_id, Number(targetId));
+      const response = await payPeriodsApi.linkLateCorrectionPayroll(payPeriod.id, payPeriod.company_id, row.disposition_id, Number(validTargetId));
       setTargetId('');
       onLinked(response.source_freshness);
     } catch (err) {
@@ -491,7 +492,7 @@ function LinkPayrollForm({ freshness, row, payPeriod, onLinked }: {
   return (
     <form onSubmit={submit} noValidate className="flex flex-col gap-2 pt-1 sm:flex-row sm:items-end">
       <div className="min-w-0 flex-1">
-        <Select label={row.target_pay_period ? 'Link a different paying payroll' : 'Link the paying payroll'} value={targetId}
+        <Select label={row.target_pay_period ? 'Link a different paying payroll' : 'Link the paying payroll'} value={validTargetId}
           onChange={(event) => setTargetId(event.target.value)} className="min-h-11" error={error || undefined}
           options={[{ value: '', label: 'Choose a payroll' }, ...targets.map((target) => ({ value: String(target.id), label: targetLabel(target) }))]} />
       </div>

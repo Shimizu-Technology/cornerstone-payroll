@@ -218,6 +218,7 @@ module Form941x
     end
 
     def amendment_filing_record_payload(record)
+      proof_doc = latest_filing_proof_document(record)
       {
         id: record.id,
         sequence_number: record.sequence_number,
@@ -226,8 +227,20 @@ module Form941x
         status: record.status,
         confirmation_number: W2c::Fields.redact_ssn_text(record.confirmation_number),
         submitted_at: record.submitted_at&.iso8601,
-        resolved_at: record.resolved_at&.iso8601
+        resolved_at: record.resolved_at&.iso8601,
+        proof_document_id: proof_doc&.id,
+        proof_filename: proof_doc && W2c::Fields.redact_ssn_text(proof_doc.file_name)
       }
+    end
+
+    def latest_filing_proof_document(record)
+      events = if record.association(:events).loaded?
+        record.events.select { |ev| ev.evidence_document_id.present? }.sort_by { |ev| [ ev.occurred_at, ev.id ] }
+      else
+        record.events.where.not(evidence_document_id: nil).includes(:evidence_document).order(:occurred_at, :id).to_a
+      end
+      doc = events.last&.evidence_document
+      doc if doc && doc.company_id == record.company_id
     end
 
     def paired_sibling_record(correction)

@@ -19,7 +19,7 @@ module Timekeeping
   # DailyTimeRecord revision, which PayrollSourceFreshness (p2.10) then binds
   # to approval and commit.
   #
-  # Lock order: Organization (FOR KEY SHARE) -> Company (FOR UPDATE) ->
+  # Lock order: Organization (FOR SHARE) -> Company (FOR UPDATE) ->
   # module switches (FOR SHARE, sorted) -> PayPeriod (FOR UPDATE) ->
   # authorization (FOR SHARE) -> the preview's Employee, User and clock
   # subject locks -> PayrollItem (FOR UPDATE).
@@ -127,7 +127,7 @@ module Timekeeping
       fingerprint = Digest::SHA256.hexdigest(JSON.generate([ "native_time_pay_v1", @pay_period.id, expected ]))
 
       result = nil
-      ModuleSwitch.with_open_locks(@pay_period.company, LOCK_KEYS) do |locked|
+      ModuleSwitch.with_open_locks(@pay_period.company, LOCK_KEYS, organization_lock: "FOR SHARE") do |locked|
         company = locked.fetch(:company)
         unless company.demo? && locked.fetch(:activations).key?(SWITCH_KEY)
           raise Error.new("module_switched_off", "Phone clock is switched off for this company.", status: :not_found)

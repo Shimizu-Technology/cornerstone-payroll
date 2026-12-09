@@ -76,7 +76,7 @@ module Api
             snapshot_notice = AgencyNotice
               .includes(
                 :company, :assigned_to, :created_by, :resolved_by, :linked_filing_record,
-                :linked_w2c_batch, :linked_form_941x,
+                { linked_w2c_batch: %i[ssa_filing_record drt_filing_record] }, :linked_form_941x,
                 notice_documents: %i[attached_by client_document],
                 events: %i[actor client_document]
               )
@@ -246,9 +246,7 @@ module Api
           page_num = parsed_picker_page
           per_page = parsed_picker_per_page
           authorized_company_ids = accessible_companies_relation.where(id: company.id).select(:id)
-          scope = ClientDocument.where(company_id: authorized_company_ids)
-            .active
-            .where.not(scan_status: ClientDocumentScanner::BLOCKED_STATUSES)
+          scope = ClientDocumentScanner.usable(ClientDocument.where(company_id: authorized_company_ids).active)
             .recent_first
 
           if params[:search].present?
@@ -321,7 +319,8 @@ module Api
           return if performed?
 
           authorized_company_ids = accessible_companies_relation.where(id: company.id).select(:id)
-          w2c_scope = W2cCorrectionBatch.where(company_id: authorized_company_ids)
+          w2c_scope = W2cCorrectionBatch.includes(:ssa_filing_record, :drt_filing_record)
+            .where(company_id: authorized_company_ids)
             .order(tax_year: :desc, sequence_number: :desc, id: :desc)
             .limit(100)
           form_941x_scope = Form941xCorrection.where(company_id: authorized_company_ids)
@@ -408,7 +407,10 @@ module Api
           notice_id = parse_notice_id
           return render json: { error: "Agency notice not found" }, status: :not_found unless notice_id
 
-          @notice = AgencyNotice.includes(:company, :assigned_to, :created_by, :resolved_by, :linked_filing_record, :linked_w2c_batch, :linked_form_941x)
+          @notice = AgencyNotice.includes(
+            :company, :assigned_to, :created_by, :resolved_by, :linked_filing_record,
+            { linked_w2c_batch: %i[ssa_filing_record drt_filing_record] }, :linked_form_941x
+          )
             .where(company_id: accessible_companies_relation.select(:id))
             .find_by(id: notice_id)
           return if @notice

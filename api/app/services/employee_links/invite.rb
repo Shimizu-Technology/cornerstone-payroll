@@ -16,12 +16,17 @@ module EmployeeLinks
       new(...).call
     end
 
-    def initialize(employee:, actor:, delivery:, confirm_same_person_email: false, request: nil)
+    # explain_demo_refusal: a single emailed invite on a demo refuses an
+    # address that isn't on that demo's list with a message saying how to add
+    # it (DemoAccess). It never approves one: the address comes from the
+    # employee record, and a demo emails no one found only there.
+    def initialize(employee:, actor:, delivery:, confirm_same_person_email: false, request: nil, explain_demo_refusal: false)
       @employee = employee
       @actor = actor
       @delivery = delivery.to_s
       @confirm_same_person_email = ActiveModel::Type::Boolean.new.cast(confirm_same_person_email) == true
       @request = request
+      @explain_demo_refusal = explain_demo_refusal == true
     end
 
     def call
@@ -47,6 +52,7 @@ module EmployeeLinks
         raise Error, "The employee app isn't turned on for this company" unless link.portal_enabled?
 
         claim_user = route_login
+        explain_demo_refusal!(company)
         credentials = Credentials.issue(link, delivery: @delivery, email: @employee.email, issued_by_staff: EmployeeLinks.staff_management_allowed?(@actor, company))
         link.claim_user = claim_user
         link.save!
@@ -71,6 +77,12 @@ module EmployeeLinks
     end
 
     private
+
+    def explain_demo_refusal!(company)
+      return unless @explain_demo_refusal && @delivery == "email" && company.demo? && @employee.email.present?
+
+      raise Error, DemoAccess::NOT_APPROVED_SENTENCE unless DemoOutbound.listed?(company, @employee.email)
+    end
 
     # A bound employee-only login that had a link to this employee record
     # (or the record it replaced). Closed with its last link, it reactivates;

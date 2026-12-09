@@ -32,9 +32,9 @@ fi
 echo "✅ Unit tests: OK"
 echo ""
 
-# 4. Build
+# 4. Build (typecheck already passed in step 1; `npm run build` would run `tsc -b` again, ~40s)
 echo "🏗️  Building..."
-npm run build
+npm run build:bundle
 echo "✅ Build: OK"
 echo ""
 

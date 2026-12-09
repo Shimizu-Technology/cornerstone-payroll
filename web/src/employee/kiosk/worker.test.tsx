@@ -1,0 +1,1055 @@
+// @vitest-environment jsdom
+// W2 component tests (kiosk spec 11.2): the worker screen, the countdown, Still here,
+// delivery, the checks and the tap-safety matrix, through the real KioskScreen.
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { KioskScreen } from '../kiosk';
+import {
+  KIOSK_DEVICE_TOKEN_STORAGE_KEY,
+  kioskApi,
+  KioskApiError,
+  type KioskBreakEndResponse,
+  type KioskClockActionResponse,
+  type KioskSessionResponse,
+  type KioskShiftSummary,
+  type KioskWorker,
+} from '../kiosk-api';
+import { buildNextSession, buildSession, commitIsLate, lastActionNotice, NEXT_SESSION_MAX_MS } from './useKioskController';
+import { INPUT_LOCK_MS } from './tapGuard';
+
+const FAKE_TIMERS: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] };
+const TZ = 'Pacific/Guam';
+const NOW = '2026-12-07T09:00:00+10:00';
+
+const device = {
+  id: '10', name: 'Counter Tablet', company_name: 'Harbor Finch Kitchen', site_id: '5', site_name: 'Kitchen Main',
+  timezone: TZ, paired_at: '2026-12-01T08:00:00+10:00', expires_at: '2027-01-04T08:00:00+10:00',
+};
+
+const CATS = [
+  { id: '41', name: 'Line cook', code: 'LC' },
+  { id: '42', name: 'Prep', code: 'PR' },
+  { id: '43', name: 'Dish', code: 'DS' },
+];
+
+function shift(clockedInAt: string, over: Partial<KioskShiftSummary> = {}): KioskShiftSummary {
+  return {
+    id: '201', status: 'working', timezone: TZ, clocked_in_at: clockedInAt, clocked_out_at: null,
+    clock_in_work_date: clockedInAt.slice(0, 10), clock_out_work_date: null, workweek_started_on: '2026-12-06',
+    crosses_midnight: false, worked_seconds: null, open_check: { state: 'ok' }, ...over,
+  };
+}
+
+function session(worker: Partial<KioskWorker> = {}, extra: Partial<KioskSessionResponse> = {}): KioskSessionResponse {
+  return {
+    session_token: 'ses-luis',
+    expires_at: '2026-12-07T09:02:00+10:00',
+    ttl_seconds: 120,
+    timezone: TZ,
+    server_now: NOW,
+    local_date: '2026-12-07',
+    site: { id: '5', name: 'Kitchen Main', timezone: TZ },
+    worker: {
+      id: 'w-luis',
+      display_name: 'Luis R.',
+      status: 'clocked_out',
+      active_shift: null,
+      active_break: null,
+      last_action_problem: null,
+      assignment_version: 3,
+      allowed_work_categories: CATS,
+      break_types: ['paid_rest', 'unpaid_meal'],
+      ...worker,
+    },
+    session_max_expires_at: '2026-12-07T09:15:00+10:00',
+    commit_grant: { token: 'grant-luis', expires_at: '2026-12-07T09:20:00+10:00' },
+    ...extra,
+  };
+}
+
+const working = (clockedInAt = '2026-12-07T05:00:00+10:00', over: Partial<KioskShiftSummary> = {}): Partial<KioskWorker> => ({
+  status: 'working', active_shift: shift(clockedInAt, over),
+});
+
+function clockInResult(over: Partial<KioskClockActionResponse> = {}): KioskClockActionResponse {
+  return {
+    action: 'clock_in', action_key: 'k', saved: true, status: 'working', timezone: TZ, site: { id: '5', name: 'Kitchen Main' },
+    punch: { id: '101', punch_type: 'clock_in', capture_channel: 'kiosk', occurred_at: '2026-12-07T09:00:07+10:00', work_date: '2026-12-07', timezone: TZ },
+    shift: shift('2026-12-07T09:00:07+10:00'),
+    ...over,
+  };
+}
+
+function clockOutResult(over: Partial<KioskClockActionResponse> = {}): KioskClockActionResponse {
+  return {
+    action: 'clock_out', action_key: 'k', saved: true, status: 'completed', timezone: TZ, site: { id: '5', name: 'Kitchen Main' },
+    punch: { id: '102', punch_type: 'clock_out', capture_channel: 'kiosk', occurred_at: '2026-12-07T09:00:07+10:00', work_date: '2026-12-07', timezone: TZ },
+    shift: shift('2026-12-07T05:00:00+10:00', { status: 'completed', clocked_out_at: '2026-12-07T09:00:07+10:00', worked_seconds: 14_400 }),
+    ...over,
+  };
+}
+
+async function flush(ms = 0) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+}
+
+function typeSpaced(digits: string) {
+  for (const digit of digits) {
+    fireEvent.click(screen.getByRole('button', { name: digit }));
+    vi.advanceTimersByTime(200);
+  }
+}
+
+/** Waits out the forward lock, then clicks (the keyboard and assistive-technology path). */
+async function tap(name: string | RegExp) {
+  await flush(INPUT_LOCK_MS);
+  fireEvent.click(screen.getByRole('button', { name }));
+  await flush();
+}
+
+const heading = (name: string | RegExp) => screen.queryByRole('heading', { name });
+const greeting = () => heading('Hi, Luis R.');
+
+type Api = typeof kioskApi;
+let api: { [K in 'status' | 'startSession' | 'endSession' | 'extendSession' | 'sendIntent' | 'cancelIntent' | 'reportFailed' | 'clockIn' | 'clockOut' | 'startBreak' | 'endBreak' | 'reportLeaving' as Short<K>]: MockInstance<Api[K]> };
+type Short<K extends string> = K extends 'startSession' ? 'start' : K extends 'endSession' ? 'end' : K extends 'extendSession' ? 'extend'
+  : K extends 'sendIntent' ? 'intent' : K extends 'cancelIntent' ? 'cancel' : K extends 'reportFailed' ? 'failed' : K extends 'reportLeaving' ? 'leaving' : K;
+
+const punches = () => api.clockIn.mock.calls.length + api.clockOut.mock.calls.length + api.startBreak.mock.calls.length
+  + api.endBreak.mock.calls.length + api.leaving.mock.calls.length;
+
+async function boot() {
+  vi.useFakeTimers(FAKE_TIMERS);
+  window.localStorage.setItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY, 'dev-1');
+  api = {
+    status: vi.spyOn(kioskApi, 'status').mockResolvedValue({
+      device, timezone: TZ, server_now: NOW, local_date: '2026-12-07',
+      identification: { mode: 'pin_only', pin_length: 6 }, break_types: ['paid_rest', 'unpaid_meal'], lock: { state: 'open' },
+      renew_by: device.expires_at, phone_clock_allowed: true,
+    }),
+    start: vi.spyOn(kioskApi, 'startSession'),
+    end: vi.spyOn(kioskApi, 'endSession').mockResolvedValue({ ended: true }),
+    extend: vi.spyOn(kioskApi, 'extendSession'),
+    intent: vi.spyOn(kioskApi, 'sendIntent').mockResolvedValue({}),
+    cancel: vi.spyOn(kioskApi, 'cancelIntent').mockResolvedValue({}),
+    failed: vi.spyOn(kioskApi, 'reportFailed').mockResolvedValue({}),
+    clockIn: vi.spyOn(kioskApi, 'clockIn').mockResolvedValue(clockInResult()),
+    clockOut: vi.spyOn(kioskApi, 'clockOut').mockResolvedValue(clockOutResult()),
+    startBreak: vi.spyOn(kioskApi, 'startBreak'),
+    endBreak: vi.spyOn(kioskApi, 'endBreak'),
+    leaving: vi.spyOn(kioskApi, 'reportLeaving'),
+  };
+  render(<KioskScreen />);
+  await flush();
+}
+
+async function signIn(res: KioskSessionResponse = session()) {
+  api.start.mockResolvedValueOnce(res);
+  typeSpaced('246813');
+  await tap('Continue');
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  vi.restoreAllMocks();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  window.localStorage.clear();
+});
+
+describe('worker screen (4.5 to 4.7)', () => {
+  it('greets the worker, shows the status chip and the job tiles, paged 6 per page with a stable height', async () => {
+    await boot();
+    const many = Array.from({ length: 8 }, (_, i) => ({ id: String(50 + i), name: `Job ${i + 1}`, code: null }));
+    await signIn(session({ allowed_work_categories: many }));
+    expect(greeting()).toBeTruthy();
+    expect(screen.getByText("You're clocked out")).toBeTruthy();
+    expect(screen.getByText('Tap your job to clock in')).toBeTruthy();
+    expect(document.querySelectorAll('[data-kiosk-tile]')).toHaveLength(6);
+    expect(screen.getByText('Page 1 of 2')).toBeTruthy();
+    await tap('More jobs');
+    expect(document.querySelectorAll('[data-kiosk-tile]')).toHaveLength(2);
+    // The short last page keeps the full page's height, so the pager and Exit stay put.
+    expect(document.querySelectorAll('.k-tile-fill')).toHaveLength(4);
+    // Previous jobs sits where More jobs was, in the right half (the pager alternates, 4.22).
+    expect(document.querySelector('.k-pager')?.children[1]?.getAttribute('data-kiosk-page')).toBe('prev');
+    await tap('Previous jobs');
+    expect(screen.getByText('Page 1 of 2')).toBeTruthy();
+  });
+
+  it('auto-selects one category and shows it; working shows Clock out and Start break with the start day for an overnight shift', async () => {
+    await boot();
+    await signIn(session({ allowed_work_categories: [CATS[0]] }));
+    expect(screen.getByRole('button', { name: 'Clock in, Working as Line cook' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: "This isn't me. Clear the screen." }));
+    await flush();
+    // A normal overnight shift names the day it started, with no "yesterday" and no warning (4.5).
+    await signIn(session(working('2026-12-06T22:00:00+10:00')));
+    expect(screen.getByText("You're clocked in")).toBeTruthy();
+    expect(screen.getByText('since Sunday 10:00 PM · 11 h 0 min')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Start break' })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/yesterday/i);
+  });
+
+  it('a phone-started break offers Back to work and Go home, never plain Clock out (11.2 #8)', async () => {
+    await boot();
+    await signIn(session({
+      ...working(),
+      status: 'on_break',
+      active_break: { id: '88', break_type: 'on_duty_meal', started_at: '2026-12-07T08:40:00+10:00', open_check: { state: 'ok' } },
+    }));
+    expect(screen.getByText("You're on an on-duty meal")).toBeTruthy();
+    expect(screen.getByText('since 8:40 AM · 20 min')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Back to work, End my break' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Go home, End my break and clock out' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Clock out' })).toBeNull();
+  });
+
+  it('Go home sends one request with clock_out: true and success shows both lines (11.2 #9)', async () => {
+    await boot();
+    const result: KioskBreakEndResponse = {
+      action: 'break_end_clock_out', action_key: 'k', saved: true, status: 'completed', timezone: TZ, site: { id: '5', name: 'Kitchen Main' },
+      break: { id: '88', break_type: 'paid_rest', started_at: '2026-12-07T08:50:00+10:00', ended_at: '2026-12-07T09:00:07+10:00', duration_seconds: 607, paid: true },
+      shift: shift('2026-12-07T05:00:00+10:00', { status: 'completed', clocked_out_at: '2026-12-07T09:00:07+10:00', worked_seconds: 14_407 }),
+    };
+    api.endBreak.mockResolvedValue(result);
+    await signIn(session({
+      ...working(), status: 'on_break',
+      active_break: { id: '88', break_type: 'paid_rest', started_at: '2026-12-07T08:50:00+10:00', open_check: { state: 'ok' } },
+    }));
+    await tap('Go home, End my break and clock out');
+    expect(heading('Ending your break and clocking you out')).toBeTruthy();
+    expect(screen.getByRole('button', { name: "Cancel, Don't end my break or clock out" })).toBeTruthy();
+    await flush(5_000);
+    expect(api.endBreak).toHaveBeenCalledTimes(1);
+    expect(api.endBreak.mock.calls[0][2]).toMatchObject({ clockOut: true, breakId: '88', shiftId: '201' });
+    expect(heading("You're clocked out")).toBeTruthy();
+    expect(screen.getByText('Luis R. · Paid time this shift: 4 h 0 min')).toBeTruthy();
+    expect(screen.getByText('Rest break: 10 min · paid')).toBeTruthy();
+  });
+
+  it('one allowed break type starts the countdown with that type (11.2 #6)', async () => {
+    await boot();
+    api.startBreak.mockResolvedValue({
+      action: 'break_start', action_key: 'k', saved: true, status: 'on_break', timezone: TZ, site: { id: '5', name: 'Kitchen Main' },
+      break: { id: '90', break_type: 'paid_rest', started_at: '2026-12-07T09:00:07+10:00' }, shift: shift('2026-12-07T05:00:00+10:00'),
+    });
+    await signIn(session({ ...working(), break_types: ['paid_rest'] }));
+    await tap('Start break');
+    expect(heading('Starting your break')).toBeTruthy();
+    expect(document.querySelector('.k-cd-detail-top')?.textContent).toBe('Rest break · paid');
+    await tap('Start break now');
+    expect(api.startBreak.mock.calls[0][2]).toMatchObject({ breakType: 'paid_rest', shiftId: '201' });
+    expect(heading('Your break started')).toBeTruthy();
+  });
+});
+
+describe('countdown (4.10, 11.2 #10)', () => {
+  it('sends the intent at the start, nothing else before 5 s, then commits once; no Exit or This isn\'t me during the count', async () => {
+    await boot();
+    await signIn(session({ allowed_work_categories: [] }));
+    await tap('Clock in');
+    expect(heading('Clocking you in')).toBeTruthy();
+    expect(api.intent).toHaveBeenCalledTimes(1);
+    expect(api.intent.mock.calls[0][2]).toMatchObject({ kind: 'clock_in', elapsedMs: 0 });
+    expect(screen.queryByRole('button', { name: /Exit/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /This isn't me/ })).toBeNull();
+    expect(screen.getByText('Nothing is saved until the count ends. If you walk away, it saves then.')).toBeTruthy();
+    expect(document.querySelector('[data-kiosk-count]')?.textContent).toBe('5');
+    await flush(4_900);
+    expect(api.clockIn).not.toHaveBeenCalled();
+    await flush(100);
+    expect(api.clockIn).toHaveBeenCalledTimes(1);
+    expect(api.clockIn.mock.calls[0][2].actionKey).toBe(api.intent.mock.calls[0][2].actionKey);
+    expect(heading("You're clocked in")).toBeTruthy();
+  });
+
+  it('"now" sends at once, a double tap on it sends once, and "now" in the first second is absorbed with the fill showing', async () => {
+    await boot();
+    await signIn(session({ allowed_work_categories: [] }));
+    await tap('Clock in');
+    const now = screen.getByRole('button', { name: 'Clock in now' });
+    expect(document.querySelector('.kiosk')?.getAttribute('data-guard-phase')).toBe('locked');
+    fireEvent.click(now);
+    await flush();
+    expect(api.clockIn).not.toHaveBeenCalled();
+    expect(now.classList.contains('k-absorbed')).toBe(true);
+    await flush(INPUT_LOCK_MS);
+    expect(document.querySelector('.kiosk')?.getAttribute('data-guard-phase')).toBe('ready');
+    fireEvent.click(now);
+    fireEvent.click(now);
+    await flush();
+    expect(api.clockIn).toHaveBeenCalledTimes(1);
+    await flush(10_000);
+    expect(api.clockIn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([100, 200, 500, 900])('Cancel at %i ms cancels; nothing is sent at 5 s and the worker can choose again (11.2 #20)', async (at) => {
+    await boot();
+    await signIn(session(working()));
+    await tap('Clock out');
+    await flush(at);
+    fireEvent.click(screen.getByRole('button', { name: "Cancel, Don't clock out" }));
+    await flush();
+    expect(greeting()).toBeTruthy();
+    expect(screen.getByText('Canceled. Nothing was saved.')).toBeTruthy();
+    expect(screen.getByText("You're still clocked in.")).toBeTruthy();
+    expect(api.cancel.mock.calls[0][2]).toMatchObject({ reason: 'canceled' });
+    await flush(6_000);
+    expect(api.clockOut).not.toHaveBeenCalled();
+  });
+
+  it('Escape means Cancel during the count', async () => {
+    await boot();
+    await signIn(session(working()));
+    await tap('Clock out');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await flush(6_000);
+    expect(screen.getByText('Canceled. Nothing was saved.')).toBeTruthy();
+    expect(api.clockOut).not.toHaveBeenCalled();
+  });
+
+  it('a tablet that sleeps through the end of the count never commits late (11.2 #22)', async () => {
+    await boot();
+    await signIn(session(working()));
+    await tap('Clock out');
+    // The tab sleeps: monotonic time jumps 30 s while no timer runs.
+    const fakeNow = performance.now.bind(performance);
+    let skew = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => fakeNow() + skew);
+    skew = 30_000;
+    await flush(300);
+    expect(api.clockOut).not.toHaveBeenCalled();
+    expect(heading('Enter your PIN')).toBeTruthy();
+    expect(screen.getByText('Your clock-out was NOT saved.')).toBeTruthy();
+    expect(screen.getByText('The screen went to sleep before it saved. Sign in and try again.')).toBeTruthy();
+    expect(api.cancel.mock.calls[0][2]).toMatchObject({ reason: 'slept' });
+    await flush(10_000);
+    expect(api.clockOut).not.toHaveBeenCalled();
+  });
+
+  it('a tap with under 60 s left extends in the background, and the commit waits for that extend (4.10, 7.1)', async () => {
+    await boot();
+    let finishExtend!: () => void;
+    api.extend.mockImplementation(() => new Promise((resolve) => {
+      finishExtend = () => resolve({ expires_at: '2026-12-07T09:02:10+10:00', server_now: '2026-12-07T09:00:10+10:00', ttl_seconds: 120, session_max_expires_at: '2026-12-07T09:15:00+10:00' });
+    }));
+    await signIn(session(working(), { expires_at: '2026-12-07T09:00:55+10:00' }));
+    await flush(INPUT_LOCK_MS);
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Clock out' }));
+    expect(api.extend).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Clock out' }));
+    await flush();
+    expect(heading('Clocking you out')).toBeTruthy();
+    await flush(5_000);
+    expect(heading('Saving your clock-out…')).toBeTruthy();
+    expect(api.clockOut).not.toHaveBeenCalled();
+    finishExtend();
+    await flush();
+    expect(api.clockOut).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('stale shift and short shift (4.20, 4.21, 11.2 #19)', () => {
+  const stale = (over: Partial<KioskWorker> = {}) => session({
+    ...working('2026-12-06T07:02:00+10:00', { open_check: { state: 'stale', reason: 'elapsed', open_seconds: 93_480, occurrence: null } }),
+    ...over,
+  });
+
+  it('asks "Are you still working?" with the day; "No, I forgot to clock out" saves at once with a fresh session for a new shift', async () => {
+    await boot();
+    api.clockOut.mockResolvedValue(clockOutResult({
+      next_session: {
+        token: 'ses-new', expires_at: '2026-12-07T09:02:07+10:00', session_max_expires_at: '2026-12-07T09:15:07+10:00',
+        commit_grant: { token: 'grant-new', expires_at: '2026-12-07T09:20:07+10:00' },
+      },
+    }));
+    await signIn(stale());
+    expect(heading('Are you still working?')).toBeTruthy();
+    expect(screen.getByText('You clocked in on Sunday at 7:02 AM. That was 25 hours 58 minutes ago.')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('Clock out now');
+    await tap('No, I forgot to clock out');
+    expect(heading('Clocking you out')).toBeTruthy();
+    expect(screen.getByText('Your manager will fix the clock-out time.')).toBeTruthy();
+    await flush(5_000);
+    expect(api.clockOut.mock.calls[0][2]).toMatchObject({ shiftCheck: 'forgot_clock_out', shiftId: '201' });
+    expect(heading("You're clocked out")).toBeTruthy();
+    expect(screen.getByText('Your manager will check the clock-out time.')).toBeTruthy();
+    expect(screen.queryByText(/Paid time this shift/)).toBeNull();
+    // The old session was replaced by the server; nothing ends it here.
+    expect(api.end).not.toHaveBeenCalled();
+    await tap('Clock in for a new shift');
+    expect(greeting()).toBeTruthy();
+    expect(screen.getByText('Tap your job to clock in')).toBeTruthy();
+    expect(api.start).toHaveBeenCalledTimes(1);
+    // The new shift's clock-in uses the new session.
+    await tap('Line cook, Clock in');
+    await flush(5_000);
+    expect(api.clockIn.mock.calls[0][1]).toBe('ses-new');
+  });
+
+  it('"Yes, still working" shows the actions with the start day; nothing in the flow says "Clock out now"', async () => {
+    await boot();
+    await signIn(stale());
+    await tap('Yes, still working');
+    expect(screen.getByText('since Sunday 7:02 AM · 25 h 58 min')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('Clock out now');
+    await tap('Clock out');
+    await flush(5_000);
+    expect(api.clockOut.mock.calls[0][2]).toMatchObject({ shiftCheck: 'still_working' });
+  });
+
+  it('on a break, "No, I forgot to clock out" ends the break and clocks out in one save, with no meal question', async () => {
+    await boot();
+    api.endBreak.mockResolvedValue({
+      action: 'break_end_clock_out', action_key: 'k', saved: true, status: 'completed', timezone: TZ, site: { id: '5', name: 'Kitchen Main' },
+      break: { id: '88', break_type: 'unpaid_meal', started_at: '2026-12-06T12:00:00+10:00', ended_at: '2026-12-07T09:00:07+10:00', duration_seconds: 75_607, paid: true },
+      shift: shift('2026-12-06T07:02:00+10:00', { status: 'completed', clocked_out_at: '2026-12-07T09:00:07+10:00', worked_seconds: 18_000 }),
+    } satisfies KioskBreakEndResponse);
+    await signIn(stale({
+      status: 'on_break',
+      active_break: { id: '88', break_type: 'unpaid_meal', started_at: '2026-12-06T12:00:00+10:00', open_check: { state: 'long', open_seconds: 75_600, threshold_seconds: 5_400 } },
+    }));
+    expect(heading('Are you still working?')).toBeTruthy();
+    await tap('No, I forgot to clock out');
+    expect(heading('Ending your break and clocking you out')).toBeTruthy();
+    await flush(5_000);
+    expect(api.endBreak).toHaveBeenCalledTimes(1);
+    // The worker answered only the stale-shift check: the server records the long-break answer as "none" (4.20).
+    expect(api.endBreak.mock.calls[0][2]).toMatchObject({ clockOut: true, shiftCheck: 'forgot_clock_out', breakId: '88' });
+    expect(api.endBreak.mock.calls[0][2].breakCheck).toBeUndefined();
+    expect(api.endBreak.mock.calls[0][2].fullyRelieved).toBeUndefined();
+    expect(api.clockOut).not.toHaveBeenCalled();
+    expect(heading("You're clocked out")).toBeTruthy();
+    expect(screen.queryByText(/h \d+ min · /)).toBeNull();
+  });
+
+  it('a clock-out under 1 hour asks first; Clock out anyway counts down, Go back returns to the actions', async () => {
+    await boot();
+    await signIn(session(working('2026-12-07T08:48:00+10:00')));
+    await tap('Clock out');
+    expect(heading('This shift is only 12 min.')).toBeTruthy();
+    expect(screen.getByText('Did you mean to take a break instead?')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+    await flush();
+    expect(greeting()).toBeTruthy();
+    await tap('Clock out');
+    await tap('Clock out anyway');
+    expect(heading('Clocking you out')).toBeTruthy();
+  });
+});
+
+describe('Still here (4.13, 11.2 #11)', () => {
+  it('opens at 45 s; Yes extends and restarts; the cap shows one OK; at 0 the screen clears and the session ends', async () => {
+    await boot();
+    api.extend
+      .mockResolvedValueOnce({ expires_at: '2026-12-07T09:03:00+10:00', server_now: '2026-12-07T09:00:46+10:00', ttl_seconds: 120, session_max_expires_at: '2026-12-07T09:15:00+10:00' })
+      .mockRejectedValueOnce(new KioskApiError('x', 409, 'session_extension_limit'));
+    await signIn(session(working()));
+    await flush(44_000);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await flush(1_000);
+    const dialog = screen.getByRole('alertdialog');
+    expect(within(dialog).getByText('Still here?')).toBeTruthy();
+    expect(within(dialog).getByText('This screen will close soon to keep your information private.')).toBeTruthy();
+    expect(within(dialog).getByText('20')).toBeTruthy();
+    expect(within(dialog).getByText('seconds')).toBeTruthy();
+    expect(document.activeElement?.textContent).toBe("Yes, I'm still here");
+    fireEvent.click(within(dialog).getByRole('button', { name: "Yes, I'm still here" }));
+    await flush();
+    expect(api.extend).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await flush(44_000);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await flush(1_000);
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: "Yes, I'm still here" }));
+    await flush();
+    // At the 15-minute cap: one sentence and one button.
+    const limit = screen.getByRole('alertdialog');
+    expect(within(limit).getByText('Please sign in again')).toBeTruthy();
+    expect(within(limit).getByText('This screen has to close now. Nothing was changed.')).toBeTruthy();
+    expect(within(limit).getAllByRole('button').map((b) => b.textContent)).toEqual(['OK']);
+    await flush(20_000);
+    expect(heading('Enter your PIN')).toBeTruthy();
+    expect(screen.getByText('The screen closed to keep your information private.')).toBeTruthy();
+    expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
+  });
+
+  it('Exit in the dialog leaves with "Nothing was changed."', async () => {
+    await boot();
+    await signIn(session(working()));
+    await flush(45_000);
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Exit Change nothing' }));
+    await flush();
+    expect(screen.getByText('Nothing was changed.')).toBeTruthy();
+    expect(screen.getByText("You're still clocked in.")).toBeTruthy();
+  });
+});
+
+describe('when saving fails (4.15, 11.2 #12, #21, #23)', () => {
+  it('says it doesn\'t know, gives the time, retries on its own with the same key, and succeeds without a tap', async () => {
+    await boot();
+    api.clockIn.mockRejectedValueOnce(new TypeError('Network request failed')).mockResolvedValueOnce(clockInResult());
+    await signIn();
+    await tap('Line cook, Clock in');
+    await tap('Clock in now');
+    expect(heading("We don't know if your clock-in was saved.")).toBeTruthy();
+    expect(screen.getByText(/The internet may be down\. The time clock keeps trying on its own, even if you leave\. You won't be clocked in twice\./)).toBeTruthy();
+    expect(screen.getByText(/^Your clock-in time: 9:00 AM$/)).toBeTruthy();
+    expect(screen.getByText('Trying again in 2 seconds')).toBeTruthy();
+    await flush(1_000);
+    expect(screen.getByText('Trying again in 1 second')).toBeTruthy();
+    await flush(1_000);
+    expect(api.clockIn).toHaveBeenCalledTimes(2);
+    expect(api.clockIn.mock.calls[1][2].actionKey).toBe(api.clockIn.mock.calls[0][2].actionKey);
+    expect(heading("You're clocked in")).toBeTruthy();
+  });
+
+  it('with the grant running out while the card shows, the final card ends the session at once and clears at 60 s', async () => {
+    await boot();
+    api.clockIn.mockRejectedValue(new TypeError('Network request failed'));
+    await signIn(session({}, { commit_grant: { token: 'grant-luis', expires_at: '2026-12-07T09:00:30+10:00' } }));
+    await tap('Line cook, Clock in');
+    await tap('Clock in now');
+    expect(heading("We don't know if your clock-in was saved.")).toBeTruthy();
+    expect(api.end).not.toHaveBeenCalled();
+    await flush(30_000);
+    expect(screen.getByText('Remember this time and tell your manager. You can take a photo of this screen.')).toBeTruthy();
+    expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
+    expect(api.failed).toHaveBeenCalled();
+    await flush(57_000);
+    expect(screen.getByText('This screen closes in 1 second')).toBeTruthy();
+    await flush(1_000);
+    expect(heading('Enter your PIN')).toBeTruthy();
+    expect(screen.getByText("Sign in again to check. If it still doesn't work, tell your manager.")).toBeTruthy();
+  });
+
+  it('Exit keeps it retrying; a later save never touches the idle screen except to confirm, with no name', async () => {
+    await boot();
+    api.clockIn
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockResolvedValueOnce(clockInResult());
+    await signIn();
+    await tap('Line cook, Clock in');
+    await tap('Clock in now');
+    fireEvent.click(screen.getByRole('button', { name: 'Exit The time clock keeps trying' }));
+    await flush();
+    expect(screen.getByText("We don't know if your clock-in was saved.")).toBeTruthy();
+    expect(screen.getByText("The time clock keeps trying. If it can't save, we'll tell you next time you sign in.")).toBeTruthy();
+    // The retries go out unattended, on the commit grant.
+    await flush(2_000);
+    expect(api.clockIn.mock.calls[1][1]).toBeNull();
+    expect(api.clockIn.mock.calls[1][2]).toMatchObject({ commitGrant: 'grant-luis', attended: false });
+    // While the 15 s exit message shows, the landing turns it into "Your clock-in was saved."
+    await flush(4_000);
+    expect(screen.getByText('Your clock-in was saved.')).toBeTruthy();
+    expect(screen.getByText('It went through after you left the screen.')).toBeTruthy();
+    await flush(15_000);
+    expect(screen.getByText('A clock-in from 9:00 AM was saved.')).toBeTruthy();
+    expect(screen.queryByText(/Luis/)).toBeNull();
+  });
+
+  it('with the network down past the grant, idle shows the couldn\'t-save banner with no name and sends /failed when it can', async () => {
+    await boot();
+    api.clockIn.mockRejectedValue(new TypeError('Network request failed'));
+    api.failed.mockRejectedValueOnce(new TypeError('Network request failed')).mockResolvedValue({});
+    await signIn(session({}, { commit_grant: { token: 'grant-luis', expires_at: '2026-12-07T09:03:00+10:00' } }));
+    await tap('Line cook, Clock in');
+    await tap('Clock in now');
+    fireEvent.click(screen.getByRole('button', { name: 'Exit The time clock keeps trying' }));
+    await flush(20_000);
+    expect(screen.getByText('A clock-in from 9:00 AM is still sending. Sign in to check yours.')).toBeTruthy();
+    await flush(158_000);
+    expect(screen.getByText("A clock action at 9:00 AM couldn't be saved. If it was yours, tell your manager.")).toBeTruthy();
+    expect(screen.queryByText(/still sending/)).toBeNull();
+    expect(screen.queryByText(/Luis/)).toBeNull();
+    expect(api.failed).toHaveBeenCalledTimes(1);
+    await flush(2_000);
+    expect(api.failed).toHaveBeenCalledTimes(2);
+    expect(api.failed.mock.calls[1][1]).toEqual({ commitGrant: 'grant-luis' });
+  });
+
+  it('a refusal on screen is final: the work list redraws from the error, and the next tap uses a new key (11.2 #5)', async () => {
+    await boot();
+    api.clockIn.mockRejectedValueOnce(new KioskApiError('raw', 409, 'assignment_changed', undefined, {
+      worker: { assignment_version: 4, allowed_work_categories: [{ id: '60', name: 'Grill', code: null }, { id: '61', name: 'Bar', code: null }] },
+    }));
+    await signIn();
+    await tap('Line cook, Clock in');
+    await tap('Clock in now');
+    expect(greeting()).toBeTruthy();
+    expect(screen.getByText('Your clock-in was NOT saved.')).toBeTruthy();
+    expect(screen.getByText('Your work list just changed. Please choose again.')).toBeTruthy();
+    expect(screen.queryByText('raw')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Line cook, Clock in' })).toBeNull();
+    await tap('Grill, Clock in');
+    await tap('Clock in now');
+    expect(api.start).toHaveBeenCalledTimes(1);
+    const [first, second] = api.clockIn.mock.calls.map(([, , params]) => params);
+    expect(second.actionKey).not.toBe(first.actionKey);
+    expect(second).toMatchObject({ workCategoryId: '60', assignmentVersion: 4 });
+  });
+
+  it('a status refusal corrects the status from the error details', async () => {
+    await boot();
+    api.clockIn.mockRejectedValueOnce(new KioskApiError('raw', 409, 'already_clocked_in', undefined, {
+      worker_status: 'working', active_shift: shift('2026-12-07T08:30:00+10:00'),
+    }));
+    await signIn();
+    await tap('Line cook, Clock in');
+    await tap('Clock in now');
+    expect(screen.getByText("Your status just changed. Here's where you are now.")).toBeTruthy();
+    expect(screen.getByText("You're clocked in")).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
+  });
+});
+
+describe('the next sign-in (4.5, 4.15, 11.2 #24, #25)', () => {
+  it.each([
+    ['not_saved', 'err', 'Your clock-in at 7:00 AM on Monday was NOT saved.', 'Your manager can see this and will fix the time.'],
+    ['unknown', 'info', "We don't know yet if your clock-in at 7:00 AM was saved.", "The time clock is still trying. You don't need to do it again."],
+    ['saved_late', 'ok', 'Your clock-in at 7:00 AM was saved.', "It went through after you left. You don't need to do anything."],
+  ] as const)('last_action_problem %s shows the %s notice', async (state, tone, title, body) => {
+    await boot();
+    await signIn(session({ last_action_problem: { state, action_kind: 'clock_in', at: '2026-12-07T07:00:05+10:00', can_report_leaving: false } }));
+    const panel = document.querySelector('[data-kiosk-notice] .k-panel') as HTMLElement;
+    expect(panel.getAttribute('data-tone')).toBe(tone);
+    expect(panel.textContent).toContain(title);
+    expect(panel.textContent).toContain(body);
+    expect(screen.queryByRole('button', { name: /I'm going home now/ })).toBeNull();
+  });
+
+  it('a delivery for this worker still in memory shows the blue notice; a cancel shows nothing', async () => {
+    await boot();
+    api.clockIn.mockRejectedValue(new TypeError('Network request failed'));
+    await signIn();
+    await tap('Line cook, Clock in');
+    await tap('Clock in now');
+    fireEvent.click(screen.getByRole('button', { name: 'Exit The time clock keeps trying' }));
+    await flush(16_000);
+    await signIn();
+    expect(screen.getByText("We don't know yet if your clock-in at 9:00 AM was saved.")).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: "This isn't me. Clear the screen." }));
+    await flush();
+    await signIn(session({ id: 'w-ana', display_name: 'Ana C.', allowed_work_categories: [] }));
+    expect(document.querySelector('[data-kiosk-notice]')).toBeNull();
+  });
+
+  it('a lost clock-in 8 h old offers "I\'m going home now", which sends a leaving report, never a clock-in', async () => {
+    await boot();
+    api.leaving.mockResolvedValue({ reported_at: '2026-12-07T09:00:07+10:00' });
+    await signIn(session({ last_action_problem: { state: 'not_saved', action_kind: 'clock_in', at: '2026-12-07T01:00:05+10:00', can_report_leaving: true } }));
+    expect(screen.getByText(/Going home now\? Tap "I'm going home now"\. Starting work now\? Tap your job\./)).toBeTruthy();
+    // One row of tiles fewer while it shows.
+    expect(document.querySelectorAll('[data-kiosk-tile]')).toHaveLength(3);
+    await tap("I'm going home now, My clock-in didn't save");
+    expect(heading("Telling your manager you're leaving")).toBeTruthy();
+    expect(screen.getByRole('button', { name: "Cancel, Don't send" })).toBeTruthy();
+    expect(document.querySelector('.k-cd-detail-top')?.textContent).toBe("Luis R. · Your clock-in at 1:00 AM didn't save");
+    await tap('Send now');
+    expect(api.leaving).toHaveBeenCalledTimes(1);
+    expect(api.clockIn).not.toHaveBeenCalled();
+    expect(heading('Your manager will fix your time')).toBeTruthy();
+    expect(screen.getByText("We told your manager you're leaving now.")).toBeTruthy();
+    expect(screen.getByText('Nothing was clocked in or out. Tell your manager what time you started today.')).toBeTruthy();
+  });
+});
+
+describe('success (4.12)', () => {
+  it('shows Saved and the server\'s time; a tap restarts the 15 s with "More time added", up to 60 s; Done ends at once', async () => {
+    await boot();
+    await signIn();
+    await tap('Line cook, Clock in');
+    await tap('Clock in now');
+    expect(heading("You're clocked in")).toBeTruthy();
+    expect(screen.getByText('Saved')).toBeTruthy();
+    expect(screen.getByText('Luis R. · Line cook · Kitchen Main')).toBeTruthy();
+    expect(screen.getByText('This screen closes in 15 seconds')).toBeTruthy();
+    // A touch in the first second doesn't add time.
+    fireEvent.pointerDown(document.querySelector('main') as Element);
+    expect(screen.queryByText('More time added')).toBeNull();
+    await flush(10_000);
+    fireEvent.pointerDown(document.querySelector('main') as Element);
+    await flush();
+    expect(screen.getByText('More time added')).toBeTruthy();
+    await flush(1_200);
+    expect(screen.getByText('This screen closes in 14 seconds')).toBeTruthy();
+    await flush(13_800);
+    expect(heading('Enter your PIN')).toBeTruthy();
+  });
+});
+
+describe('tap safety matrix (4.22, 11.2 #20)', () => {
+  // jsdom has no layout: every control gets the same box, so a repeated tap at the same
+  // point is the worst case, where whatever the new screen shows sits under the finger.
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 200, bottom: 100, width: 200, height: 100, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+  });
+
+  function pointerTap(el: Element) {
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 60, clientY: 40, pointerId: 1, isPrimary: true }));
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 60, clientY: 40, pointerId: 1, isPrimary: true }));
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+  }
+
+  /** The worst case: the first forward control on the new screen, or any control at all. */
+  function underFinger(): Element {
+    return document.querySelector('[data-lock="fwd"]:not(:disabled)') ?? document.querySelector('.kiosk button:not(:disabled)') ?? document.body;
+  }
+
+  type Case = { name: string; setup: () => Promise<void>; trigger: () => Element; expectAfter: () => void };
+  const cases: Case[] = [
+    {
+      name: 'Start break (two types) → break type',
+      setup: () => signIn(session(working())),
+      trigger: () => screen.getByRole('button', { name: 'Start break' }),
+      expectAfter: () => expect(heading('Which break are you taking?')).toBeTruthy(),
+    },
+    {
+      name: 'Clock out (short shift) → short-shift step',
+      setup: () => signIn(session(working('2026-12-07T08:48:00+10:00'))),
+      trigger: () => screen.getByRole('button', { name: 'Clock out' }),
+      expectAfter: () => expect(heading('This shift is only 12 min.')).toBeTruthy(),
+    },
+    {
+      name: 'Back to work (meal of 34 min) → meal question',
+      setup: () => signIn(session({
+        ...working(), status: 'on_break',
+        active_break: { id: '88', break_type: 'unpaid_meal', started_at: '2026-12-07T08:26:00+10:00', open_check: { state: 'ok' } },
+      })),
+      trigger: () => screen.getByRole('button', { name: 'Back to work, End my break' }),
+      expectAfter: () => expect(heading('Did you do any work on your break?')).toBeTruthy(),
+    },
+    {
+      name: '"Yes, still working" → actions',
+      setup: () => signIn(session(working('2026-12-06T07:02:00+10:00', { open_check: { state: 'stale', reason: 'elapsed', open_seconds: 93_480, occurrence: null } }))),
+      trigger: () => screen.getByRole('button', { name: 'Yes, still working' }),
+      expectAfter: () => expect(greeting()).toBeTruthy(),
+    },
+    {
+      name: 'a job tile → countdown',
+      setup: () => signIn(),
+      trigger: () => screen.getByRole('button', { name: 'Line cook, Clock in' }),
+      expectAfter: () => expect(heading('Clocking you in')).toBeTruthy(),
+    },
+  ];
+
+  for (const c of cases) {
+    it.each([200, 500, 1_000, 1_200, 1_500])(`${c.name}: a second and third tap %i ms apart change nothing`, async (gap) => {
+      await boot();
+      await c.setup();
+      await flush(INPUT_LOCK_MS);
+      const before = punches();
+      pointerTap(c.trigger());
+      await flush();
+      c.expectAfter();
+      for (let i = 0; i < 2; i += 1) {
+        await flush(gap);
+        pointerTap(underFinger());
+        await flush();
+        c.expectAfter();
+      }
+      await flush(INPUT_LOCK_MS);
+      expect(punches()).toBe(before);
+    });
+  }
+
+  it.each([200, 500, 1_000, 1_200, 1_500])('Done → idle: taps %i ms apart on the keypad type nothing', async (gap) => {
+    await boot();
+    await signIn();
+    await tap('Line cook, Clock in');
+    await tap('Clock in now');
+    await flush(INPUT_LOCK_MS);
+    pointerTap(screen.getByRole('button', { name: 'Done' }));
+    await flush();
+    expect(heading('Enter your PIN')).toBeTruthy();
+    for (let i = 0; i < 2; i += 1) {
+      await flush(gap);
+      pointerTap(screen.getByRole('button', { name: '8' }));
+      await flush();
+    }
+    expect(screen.getByText('0 of 6 digits entered')).toBeTruthy();
+  });
+
+  it.each([200, 500, 1_000, 1_200, 1_500])('Yes on Still here: taps %i ms apart never answer what is under it', async (gap) => {
+    await boot();
+    await signIn(session(working('2026-12-06T07:02:00+10:00', { open_check: { state: 'stale', reason: 'elapsed', open_seconds: 93_480, occurrence: null } })));
+    api.extend.mockResolvedValue({ expires_at: '2026-12-07T09:03:00+10:00', server_now: '2026-12-07T09:00:46+10:00', ttl_seconds: 120, session_max_expires_at: '2026-12-07T09:15:00+10:00' });
+    await flush(45_000);
+    pointerTap(within(screen.getByRole('alertdialog')).getByRole('button', { name: "Yes, I'm still here" }));
+    await flush();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    for (let i = 0; i < 2; i += 1) {
+      await flush(gap);
+      pointerTap(underFinger());
+      await flush();
+    }
+    expect(heading('Are you still working?')).toBeTruthy();
+    expect(punches()).toBe(0);
+  });
+});
+
+
+// A tap with under 60 s left starts a background extend that stays in flight until the test settles it.
+function pendingExtend() {
+  const settle: { resolve: () => void; reject: (err: unknown) => void }[] = [];
+  api.extend.mockImplementation(() => new Promise((resolve, reject) => {
+    settle.push({
+      resolve: () => resolve({ expires_at: '2026-12-07T09:02:10+10:00', server_now: '2026-12-07T09:00:10+10:00', ttl_seconds: 120, session_max_expires_at: '2026-12-07T09:15:00+10:00' }),
+      reject,
+    });
+  }));
+  return settle;
+}
+
+const SHORT = { expires_at: '2026-12-07T09:00:55+10:00' };
+
+describe('extend and commit fences (4.10, 7.1)', () => {
+  it('an extend answered "session expired" during the count drops it and sends nothing', async () => {
+    await boot();
+    const extend = pendingExtend();
+    await signIn(session(working(), SHORT));
+    await flush(INPUT_LOCK_MS);
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Clock out' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clock out' }));
+    await flush();
+    expect(heading('Clocking you out')).toBeTruthy();
+    extend[0].reject(new KioskApiError('x', 401, 'kiosk_session_expired'));
+    await flush();
+    expect(heading('Enter your PIN')).toBeTruthy();
+    expect(api.cancel.mock.calls[0][2]).toMatchObject({ reason: 'closed_mid_count' });
+    await flush(10_000);
+    expect(api.clockOut).not.toHaveBeenCalled();
+  });
+
+  it('an extend in flight for one worker is never joined or cleared by the next worker\'s', async () => {
+    await boot();
+    pendingExtend();
+    await signIn(session(working(), SHORT));
+    await flush(INPUT_LOCK_MS);
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Clock out' }));
+    expect(api.extend).toHaveBeenCalledTimes(1);
+    expect(api.extend.mock.calls[0][1]).toBe('ses-luis');
+    fireEvent.click(screen.getByRole('button', { name: /^Exit/ }));
+    await flush(16_000);
+    await signIn(session({ id: 'w-ana', display_name: 'Ana C.' }, { session_token: 'ses-ana', ...SHORT }));
+    await flush(INPUT_LOCK_MS);
+    fireEvent.pointerDown(document.querySelector('main') as Element);
+    expect(api.extend).toHaveBeenCalledTimes(2);
+    expect(api.extend.mock.calls[1][1]).toBe('ses-ana');
+  });
+
+  it('a commit that waited for an extend never starts once the screen was stopped meanwhile', async () => {
+    await boot();
+    const extend = pendingExtend();
+    await signIn(session(working(), SHORT));
+    await flush(INPUT_LOCK_MS);
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Clock out' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clock out' }));
+    await flush(5_000);
+    expect(heading('Saving your clock-out…')).toBeTruthy();
+    // The site closes while the extend is still out: the stop screen replaces the session, and the device token stays.
+    extend[0].reject(new KioskApiError('x', 403, 'site_archived'));
+    await flush();
+    expect(heading('Saving your clock-out…')).toBeNull();
+    expect(api.clockOut).not.toHaveBeenCalled();
+    await flush(60_000);
+    expect(api.clockOut).not.toHaveBeenCalled();
+  });
+});
+
+describe('a sleep that spans the end of the count (4.10)', () => {
+  it('commitIsLate catches a 4.5 s sleep that overshot the end by only 500 ms', () => {
+    // Last tick at 1.0 s, the count ends at 5.0 s, the tablet wakes at 5.5 s: the timer is only 500 ms late.
+    expect(commitIsLate(5_500, 5_000, 1_000)).toBe(true);
+    expect(commitIsLate(5_000, 5_000, 4_800)).toBe(false);
+    expect(commitIsLate(5_100, 5_000, 4_850)).toBe(false);
+    // A timer that fires long after its time is late whatever the ticks say.
+    expect(commitIsLate(8_100, 5_000, 8_000)).toBe(true);
+  });
+});
+
+describe('"I\'m going home now" (8.10)', () => {
+  const lost = () => session({ last_action_problem: { state: 'not_saved', action_kind: 'clock_in', at: '2026-12-07T01:00:05+10:00', can_report_leaving: true } });
+
+  it('sends no intent and no cancel, and Cancel just goes back', async () => {
+    await boot();
+    await signIn(lost());
+    await tap("I'm going home now, My clock-in didn't save");
+    expect(heading("Telling your manager you're leaving")).toBeTruthy();
+    expect(api.intent).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: "Cancel, Don't send" }));
+    await flush(6_000);
+    expect(api.cancel).not.toHaveBeenCalled();
+    expect(api.leaving).not.toHaveBeenCalled();
+    expect(greeting()).toBeTruthy();
+  });
+
+  it('a saved report ends no session of its own: the server did, in the same transaction', async () => {
+    await boot();
+    api.leaving.mockResolvedValue({ reported_at: '2026-12-07T09:00:07+10:00' });
+    await signIn(lost());
+    await tap("I'm going home now, My clock-in didn't save");
+    await tap('Send now');
+    expect(heading('Your manager will fix your time')).toBeTruthy();
+    expect(api.leaving).toHaveBeenCalledTimes(1);
+    expect(api.end).not.toHaveBeenCalled();
+    expect(api.intent).not.toHaveBeenCalled();
+  });
+
+  it('when it can\'t be sent, Exit stops it: no grant retries, no failure report, no empty session token', async () => {
+    await boot();
+    api.leaving.mockRejectedValue(new TypeError('Network request failed'));
+    await signIn(lost());
+    await tap("I'm going home now, My clock-in didn't save");
+    await tap('Send now');
+    expect(heading("We don't know if your manager was told.")).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^Exit/ }));
+    await flush(120_000);
+    expect(api.leaving).toHaveBeenCalledTimes(1);
+    expect(api.leaving.mock.calls[0][1]).toBe('ses-luis');
+    expect(api.failed).not.toHaveBeenCalled();
+    expect(api.cancel).not.toHaveBeenCalled();
+    expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
+  });
+});
+
+describe('the in-memory notice never crosses workers (4.15)', () => {
+  it('a different worker with the same display name sees only the server\'s own news', async () => {
+    await boot();
+    api.clockIn.mockRejectedValue(new TypeError('Network request failed'));
+    await signIn();
+    await tap('Line cook, Clock in');
+    await tap('Clock in now');
+    fireEvent.click(screen.getByRole('button', { name: 'Exit The time clock keeps trying' }));
+    await flush(16_000);
+    await signIn(session({ id: 'w-other', allowed_work_categories: [] }, { session_token: 'ses-other' }));
+    expect(greeting()).toBeTruthy();
+    expect(document.querySelector('[data-kiosk-notice]')).toBeNull();
+    expect(screen.queryByText(/We don't know yet if your clock-in/)).toBeNull();
+  });
+
+  it('a save that lands while a namesake is signed in leaves their screen alone', async () => {
+    await boot();
+    api.clockIn.mockRejectedValue(new TypeError('Network request failed'));
+    await signIn();
+    await tap('Line cook, Clock in');
+    await tap('Clock in now');
+    fireEvent.click(screen.getByRole('button', { name: 'Exit The time clock keeps trying' }));
+    await flush(16_000);
+    await signIn(session({ id: 'w-other', allowed_work_categories: [] }, { session_token: 'ses-other' }));
+    const before = document.querySelector('main')?.innerHTML;
+    api.clockIn.mockResolvedValueOnce(clockInResult());
+    await flush(30_000);
+    expect(api.clockIn.mock.calls.at(-1)?.[2]).toMatchObject({ commitGrant: 'grant-luis', attended: false });
+    expect(greeting()).toBeTruthy();
+    expect(screen.queryByText(/was saved/)).toBeNull();
+    expect(document.querySelector('main')?.innerHTML).toBe(before);
+  });
+});
+
+describe('wake from sleep (9)', () => {
+  it('a tablet waking on the idle screen resumes an unattended delivery at once', async () => {
+    await boot();
+    api.clockIn.mockRejectedValue(new TypeError('Network request failed'));
+    await signIn();
+    await tap('Line cook, Clock in');
+    await tap('Clock in now');
+    fireEvent.click(screen.getByRole('button', { name: 'Exit The time clock keeps trying' }));
+    await flush();
+    expect(api.clockIn).toHaveBeenCalledTimes(1);
+    // The tablet sleeps for 10 s with every timer frozen, then wakes.
+    const fakeNow = performance.now.bind(performance);
+    vi.spyOn(performance, 'now').mockImplementation(() => fakeNow() + 10_000);
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(api.clockIn).toHaveBeenCalledTimes(2);
+    expect(api.clockIn.mock.calls[1][2]).toMatchObject({ commitGrant: 'grant-luis', attended: false });
+  });
+});
+
+describe('Still here and the "we don\'t know" card, closing details', () => {
+  it('Yes at the 15-minute cap opens the limit dialog at once, with no extend call', async () => {
+    await boot();
+    await signIn(session(working(), { session_max_expires_at: '2026-12-07T09:02:00+10:00' }));
+    await flush(45_000);
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: "Yes, I'm still here" }));
+    await flush();
+    expect(api.extend).not.toHaveBeenCalled();
+    const limit = screen.getByRole('alertdialog');
+    expect(within(limit).getByText('Please sign in again')).toBeTruthy();
+    expect(within(limit).getAllByRole('button').map((b) => b.textContent)).toEqual(['OK']);
+  });
+
+  it('closing the dialog gives focus back to where it was', async () => {
+    await boot();
+    api.extend.mockResolvedValue({ expires_at: '2026-12-07T09:03:00+10:00', server_now: '2026-12-07T09:00:46+10:00', ttl_seconds: 120, session_max_expires_at: '2026-12-07T09:15:00+10:00' });
+    await signIn(session(working()));
+    await flush(INPUT_LOCK_MS);
+    const clockOut = screen.getByRole('button', { name: 'Clock out' });
+    clockOut.focus();
+    await flush(45_000);
+    expect(document.activeElement?.textContent).toBe("Yes, I'm still here");
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: "Yes, I'm still here" }));
+    await flush();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(document.activeElement).toBe(clockOut);
+  });
+
+  it('Escape on the "we don\'t know" card is Exit: the retries keep going', async () => {
+    await boot();
+    api.clockIn.mockRejectedValue(new TypeError('Network request failed'));
+    await signIn();
+    await tap('Line cook, Clock in');
+    await tap('Clock in now');
+    expect(heading("We don't know if your clock-in was saved.")).toBeTruthy();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await flush();
+    expect(heading('Enter your PIN')).toBeTruthy();
+    expect(screen.getByText("The time clock keeps trying. If it can't save, we'll tell you next time you sign in.")).toBeTruthy();
+  });
+});
+
+describe('the next session after a forgotten clock-out (8.10)', () => {
+  const nextSession = {
+    token: 'ses-next',
+    expires_at: '2026-12-07T09:02:07+10:00',
+    session_max_expires_at: '2026-12-07T09:15:07+10:00',
+    commit_grant: { token: 'grant-next', expires_at: '2026-12-07T09:20:07+10:00' },
+  };
+  const result = clockOutResult({ next_session: nextSession } as Partial<KioskClockActionResponse>);
+  const base = buildSession(session(), 0, 0)!;
+
+  it('a prompt answer gets the 2 minutes it was issued', () => {
+    const next = buildNextSession(result, base, 1_000, 1_100)!;
+    expect(next.deadline).toBe(1_000 + NEXT_SESSION_MAX_MS);
+  });
+
+  it('a late retry counts the time already gone, so the deadline is never overestimated', () => {
+    // The request left 90 s after sign-in; the new session was issued at the clock-out, 83 s earlier.
+    const next = buildNextSession(result, base, 90_000, 90_100)!;
+    expect(next.deadline).toBe(90_000 + 37_000);
+    expect(next.serverAt?.serverMs).toBe(Date.parse('2026-12-07T09:01:30+10:00'));
+  });
+
+  it('a retry after the new session already ended offers no new shift', () => {
+    expect(buildNextSession(result, base, 200_000, 200_100)).toBeNull();
+  });
+});
+
+describe('the notice for a delivery with no usable time', () => {
+  it('never prints "at  on"', () => {
+    const worker = session().worker;
+    const notice = lastActionNotice({ state: 'unknown', action_kind: 'clock_in', at: '' }, worker, TZ)!;
+    expect(notice.titleKey).toBe('notice.lastUnknown.tNoTime');
+    expect(lastActionNotice({ state: 'not_saved', action_kind: 'clock_in', at: 'garbage' }, worker, TZ)!.titleKey).toBe('notice.lastNotSaved.tNoTime');
+    expect(lastActionNotice({ state: 'saved_late', action_kind: 'clock_in', at: '' }, worker, TZ)!.titleKey).toBe('notice.lastSavedLate.tNoTime');
+  });
+});

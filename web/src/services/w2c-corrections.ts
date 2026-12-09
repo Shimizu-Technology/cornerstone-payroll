@@ -59,6 +59,8 @@ export interface W2cFilingRecordSummary {
   confirmation_number: string;
   submitted_at: string | null;
   sequence_number: number;
+  proof_document_id?: number | null;
+  proof_filename?: string | null;
 }
 
 export interface W2cExternalReference {
@@ -268,7 +270,7 @@ export interface W2cBatchDetail extends W2cBatchSummary {
     boxes: Record<string, W2cTotalsRow>;
     box12: Record<string, W2cTotalsRow>;
   };
-  readiness: { review_blockers: string[]; ready_blockers: string[] };
+  readiness: { review_blockers: string[]; ready_blockers: string[]; efw2c_problems?: string[] };
   permissions: {
     writable: boolean;
     switch_on: boolean;
@@ -288,8 +290,12 @@ export interface W2cDetailResponse {
 export interface W2cEmployeeOption {
   id: number;
   name: string;
+  first_name?: string | null;
+  middle_name?: string | null;
+  last_name?: string | null;
   ssn_masked: string | null;
   active: boolean | null;
+  employment_type?: string | null;
 }
 
 export interface W2cSuggestion {

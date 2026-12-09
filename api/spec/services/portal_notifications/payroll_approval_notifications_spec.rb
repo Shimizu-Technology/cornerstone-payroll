@@ -33,7 +33,10 @@ RSpec.describe "Payroll approval notifications", :portal_notifications do
   end
 
   def dispatch_at(time)
-    travel_to(time) { PortalNotifications::Dispatcher.run! }
+    travel_to(time)
+    PortalNotifications::Dispatcher.run!
+  ensure
+    travel_back
   end
 
   describe "payroll ready for client review (payroll_review_published)" do
@@ -94,6 +97,15 @@ RSpec.describe "Payroll approval notifications", :portal_notifications do
 
 
   describe "Cornerstone override decisions" do
+    # Pin occurred_at to 02:00 UTC (noon Guam) so the client_viewer's digest deliver_after
+    # (next 7 AM Guam = 21:00 UTC) is never within the 3-minute dispatch window.
+    around do |e|
+      travel_to(Time.utc(2026, 11, 15, 2, 0))
+      e.run
+    ensure
+      travel_back
+    end
+
     let(:override_reason) { "Confidential adjustment explanation" }
     let(:super_admin) { create(:user, company: company, role: "super_admin", email: "supervisor@example.test") }
     let(:foreign_admin) { create(:user, role: "super_admin", email: "outside@example.test") }

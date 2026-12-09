@@ -132,11 +132,28 @@ module Timekeeping
       CompensableTime.new(net, net)
     end
 
+    # Recorded qualifying meals plus a correction's real meal intervals (spec 8.13);
+    # breaks those intervals replace never count.
     def matching_corrected_unpaid_breaks(shift, shift_end:, breaks:)
-      breaks.select do |brk|
+      (without_replaced_breaks(breaks, shift) + corrected_meal_interval_breaks(shift)).select do |brk|
         brk.completed? && !brk.paid? && brk.qualifying_unpaid_meal? && brk.started_at && brk.ended_at &&
           brk.started_at >= shift.clocked_in_at && brk.ended_at <= shift_end
       end
+    end
+
+    def replaced_break_ids(shift)
+      shift.respond_to?(:replaced_break_ids) ? shift.replaced_break_ids : []
+    end
+
+    def without_replaced_breaks(breaks, shift)
+      replaced = replaced_break_ids(shift)
+      return breaks if replaced.empty?
+
+      breaks.reject { |brk| brk.id.present? && replaced.include?(brk.id) }
+    end
+
+    def corrected_meal_interval_breaks(shift)
+      shift.respond_to?(:corrected_unpaid_meal_breaks) ? shift.corrected_unpaid_meal_breaks : []
     end
 
     def affected_work_dates(shift, now:, breaks: nil)
@@ -493,14 +510,11 @@ module Timekeeping
 
       day_worked = workday_eval[:max_workday_seconds]
       if shift.respond_to?(:corrected?) && shift.corrected?
-        qualifying_meals = breaks.select do |b|
-          b.completed? && b.qualifying_unpaid_meal? &&
-            b.started_at && b.ended_at &&
-            b.started_at >= shift.clocked_in_at && b.ended_at <= end_instant &&
-            shift.unpaid_break_seconds.to_i >= b.duration_seconds.to_i
+        qualifying_meals = matching_corrected_unpaid_breaks(shift, shift_end: end_instant, breaks: breaks).select do |b|
+          shift.unpaid_break_seconds.to_i >= b.duration_seconds.to_i
         end
         qualifying_unpaid_meal_taken = qualifying_meals.any?
-        on_duty_meal_taken = breaks.any? do |b|
+        on_duty_meal_taken = without_replaced_breaks(breaks, shift).any? do |b|
           b.completed? && b.on_duty_meal? &&
             b.started_at && b.ended_at &&
             b.started_at >= shift.clocked_in_at && b.ended_at <= end_instant
@@ -597,7 +611,7 @@ module Timekeeping
       return shift.association(:shift_exceptions).target if shift.association(:shift_exceptions).loaded?
       return [] if shift.new_record?
 
-      shift.shift_exceptions.includes(:actor_user).to_a
+      shift.shift_exceptions.includes(:actor_user, :kiosk_device).to_a
     end
 
     def unique_shifts(shifts)

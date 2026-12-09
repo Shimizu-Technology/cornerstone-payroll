@@ -13,6 +13,7 @@ class PayrollFilingEvidenceRecorder
     @attributes = attributes.to_h.with_indifferent_access
     @evidence_document = evidence_document
     @evidence_document_builder = evidence_document_builder
+    @built_evidence = nil
     @uploaded_file_digest = uploaded_file_digest.presence || evidence_document_binding_digest(evidence_document)
     @replayed = false
   end
@@ -95,7 +96,7 @@ class PayrollFilingEvidenceRecorder
       identity_records = locked_records.select { |row| row.agency == agency }
       legacy_originals = pre_2026_w2_split ? locked_records.select { |row| row.agency == "legacy" && row.original? } : []
 
-      if amendment?
+      recorded = if amendment?
         call_amendment!(
           locked_company: locked_company,
           switch_on: switch_on,
@@ -109,6 +110,9 @@ class PayrollFilingEvidenceRecorder
           identity_records: identity_records
         )
       end
+      # The uploaded evidence is linked now, so its scan can start.
+      @built_evidence&.start_scan_after_link!
+      recorded
     end
   rescue ActiveRecord::RecordInvalid => e
     raise Error, e.record.errors.full_messages.join(", ")
@@ -197,7 +201,7 @@ class PayrollFilingEvidenceRecorder
     download = submission_download!
     source = source_for(record)
     occurred_at = parse_occurred_at!
-    validate_chronology!(record, occurred_at)
+    occurred_at = validate_chronology!(record, occurred_at)
     retained_document, = retain_documents!(
       locked_company: locked_company,
       external_original_document_id: nil
@@ -309,7 +313,7 @@ class PayrollFilingEvidenceRecorder
     end
 
     ext_ref, ext_doc_id = resolve_amendment_external_origin!(head: head, retrying: false)
-    validate_chronology!(head, occurred_at)
+    occurred_at = validate_chronology!(head, occurred_at)
     retained_evidence, retained_ext_doc = retain_documents!(
       locked_company: locked_company,
       external_original_document_id: ext_doc_id
@@ -389,7 +393,7 @@ class PayrollFilingEvidenceRecorder
     end
 
     ext_ref, ext_doc_id = resolve_amendment_external_origin!(head: head, retrying: true)
-    validate_chronology!(head, occurred_at)
+    occurred_at = validate_chronology!(head, occurred_at)
     retained_evidence, retained_ext_doc = retain_documents!(
       locked_company: locked_company,
       external_original_document_id: ext_doc_id
@@ -475,7 +479,7 @@ class PayrollFilingEvidenceRecorder
       raise Error, "#{record.display_name} already has an amendment filed against it. Further corrections must proceed as a new amendment."
     end
 
-    validate_chronology!(record, occurred_at)
+    occurred_at = validate_chronology!(record, occurred_at)
     mef_rejection = normalized_mef_rejection!(occurred_at: occurred_at, record: record)
     retained_evidence, = retain_documents!(
       locked_company: locked_company,
@@ -1438,13 +1442,23 @@ class PayrollFilingEvidenceRecorder
 
   def validate_chronology!(record, occurred_at)
     if occurred_at > Time.current + 5.minutes
-      raise Error, "Occurred at cannot be in the future"
+      raise Error, "Filing date and time cannot be in the future"
     end
 
     previous_at = record&.events&.maximum(:occurred_at)
-    return if previous_at.blank? || occurred_at >= previous_at
+    return occurred_at if previous_at.blank?
 
-    raise Error, "Event date and time cannot be before the previous filing event"
+    if PayrollFilingEventRequestMatcher.date_only?(attributes[:occurred_at])
+      if PayrollBusinessClock.date_for(occurred_at) < PayrollBusinessClock.date_for(previous_at)
+        raise Error, "Filing date cannot be before the previous filing event"
+      end
+
+      [ occurred_at, previous_at ].max
+    elsif occurred_at < previous_at
+      raise Error, "Event date and time cannot be before the previous filing event"
+    else
+      occurred_at
+    end
   end
 
   def return_filing?
@@ -1487,8 +1501,8 @@ class PayrollFilingEvidenceRecorder
     if evidence_document.nil? && evidence_document_builder.present?
       validate_external_original_document!(ext_doc, locked_company: locked_company) if ext_doc.present?
 
-      built_evidence = evidence_document_builder.call(locked_company)
-      retained_evidence = retain_evidence_document!(built_evidence, locked_company: locked_company)
+      @built_evidence = evidence_document_builder.call(locked_company)
+      retained_evidence = retain_evidence_document!(@built_evidence, locked_company: locked_company)
       ext_doc.update!(evidence_retained: true) if ext_doc && !ext_doc.evidence_retained?
       return [ retained_evidence, ext_doc ]
     end
@@ -1524,7 +1538,7 @@ class PayrollFilingEvidenceRecorder
     raise Error, "Choose a filing-evidence document" unless ev.category == "filing_evidence"
     raise Error, "Filing evidence must be retained as an internal document" if ev.visible_to_client?
 
-    ev.ensure_usable_for!(:download, staff_read: false)
+    ev.ensure_linkable!
     ev.update!(evidence_retained: true) unless ev.evidence_retained?
     ev
   end

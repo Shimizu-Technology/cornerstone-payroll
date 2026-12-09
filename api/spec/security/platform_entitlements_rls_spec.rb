@@ -82,4 +82,39 @@ RSpec.describe "Platform entitlements RLS isolation", :rls, type: :model do
       expect(CompanyEntitlement.where(id: [ company_a_row.id, company_a2_row.id, company_b_row.id ]).count).to eq(3)
     end
   end
+
+  it "writes organization and company entitlements via Updater under payroll_app NOBYPASSRLS without 42501 errors" do
+    super_admin = create(:user, company: company_a, role: :super_admin)
+    updater = PlatformEntitlements::Updater.new(
+      actor: super_admin,
+      session_claims: { "two_factor_enabled" => true, "fva" => [ 0, 0 ], "iat" => Time.current.to_i }
+    )
+
+    enforce_as_runtime_role!
+
+    org_result = updater.update_organization!(
+      organization: org_a,
+      params: {
+        enforcement_mode: "advisory",
+        enabled_module_keys: %w[org.firm_ops],
+        limits: { client_limit: 10 },
+        reason: "RLS runtime role org write"
+      }
+    )
+    expect(org_result.record).to be_persisted
+    expect(org_result.record.version).to eq(1)
+    expect(org_a.reload.client_limit).to eq(10)
+
+    company_result = updater.update_company!(
+      company: company_a,
+      params: {
+        plan_key: "portals_hr",
+        enforcement_mode: "advisory",
+        reason: "RLS runtime role company write"
+      }
+    )
+    expect(company_result.record).to be_persisted
+    expect(company_result.record.version).to eq(1)
+    expect(company_result.record.plan_key).to eq("portals_hr")
+  end
 end

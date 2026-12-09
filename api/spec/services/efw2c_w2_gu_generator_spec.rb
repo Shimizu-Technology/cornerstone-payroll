@@ -632,4 +632,19 @@ RSpec.describe Efw2cW2GuGenerator do
         /Box 11 \(Nonqualified plans\) cannot be exported via automated EFW2C without separating Section 457 vs\. Non-Section 457 plans/
       )
   end
+
+  it "explains alphabetic SSA EFW2C name rules when a non-blank name contains only digits" do
+    W2cCorrectionItem.create!(
+      company: company,
+      w2c_correction_batch: batch,
+      employee: employee_one,
+      before_ssn: "123456789",
+      before_values: w2c_values(first_name: "Employee", last_name: "01"),
+      after_values: w2c_values(first_name: "Employee", last_name: "01", social_security_wages: "51000.00")
+    )
+
+    problems = described_class.new(batch: batch.reload, submitter: submitter).item_problems
+    expect(problems).to include(a_string_matching(/last name must contain letters \(A-Z\) for SSA EFW2C; numbers and symbols are not allowed/))
+    expect(problems).not_to include(a_string_matching(/first and last name are required/))
+  end
 end

@@ -858,6 +858,7 @@ FOR EACH ROW EXECUTE FUNCTION protect_aire_payroll_cutoff_override();
 -- 20261205170100_protect_agency_notice_retained_documents.rb
 -- 20261206020100_protect_form_941x_retained_documents.rb
 -- 20261206030100_protect_w2c_retained_documents.rb
+-- 20261207060100_protect_fulfillment_step_proof_documents.rb
 CREATE OR REPLACE FUNCTION protect_retained_client_documents() RETURNS trigger AS $$
 BEGIN
   IF OLD.evidence_retained = true OR
@@ -865,7 +866,9 @@ BEGIN
     EXISTS (SELECT 1 FROM agency_notice_documents WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
     EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
     EXISTS (SELECT 1 FROM form_941x_corrections WHERE company_id = OLD.company_id AND (external_original_document_id = OLD.id OR statute_extension_document_id = OLD.id)) OR
-    EXISTS (SELECT 1 FROM w2c_correction_batches WHERE company_id = OLD.company_id AND (ssa_external_original_document_id = OLD.id OR drt_external_original_document_id = OLD.id)) THEN
+    EXISTS (SELECT 1 FROM w2c_correction_batches WHERE company_id = OLD.company_id AND (ssa_external_original_document_id = OLD.id OR drt_external_original_document_id = OLD.id)) OR
+    EXISTS (SELECT 1 FROM pay_period_fulfillment_steps WHERE company_id = OLD.company_id AND proof_document_id = OLD.id) OR
+    EXISTS (SELECT 1 FROM pay_period_fulfillment_step_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) THEN
     RAISE EXCEPTION 'Retained compliance evidence cannot be deleted';
   END IF;
   IF OLD.archived_at IS NOT NULL OR
@@ -895,7 +898,9 @@ BEGIN
       EXISTS (SELECT 1 FROM agency_notice_documents WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
       EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
       EXISTS (SELECT 1 FROM form_941x_corrections WHERE company_id = OLD.company_id AND (external_original_document_id = OLD.id OR statute_extension_document_id = OLD.id)) OR
-      EXISTS (SELECT 1 FROM w2c_correction_batches WHERE company_id = OLD.company_id AND (ssa_external_original_document_id = OLD.id OR drt_external_original_document_id = OLD.id)) THEN
+      EXISTS (SELECT 1 FROM w2c_correction_batches WHERE company_id = OLD.company_id AND (ssa_external_original_document_id = OLD.id OR drt_external_original_document_id = OLD.id)) OR
+      EXISTS (SELECT 1 FROM pay_period_fulfillment_steps WHERE company_id = OLD.company_id AND proof_document_id = OLD.id) OR
+      EXISTS (SELECT 1 FROM pay_period_fulfillment_step_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) THEN
       RAISE EXCEPTION 'Retained compliance evidence cannot be archived';
     END IF;
   END IF;
@@ -3377,3 +3382,53 @@ DROP TRIGGER IF EXISTS form_941x_corrections_filed_guard ON form_941x_correction
 CREATE TRIGGER form_941x_corrections_filed_guard
   BEFORE UPDATE OR DELETE ON form_941x_corrections
   FOR EACH ROW EXECUTE FUNCTION guard_form_941x_filed_corrections();
+
+-- 20261206220000_create_employee_signed_form_upload_scans.rb
+CREATE OR REPLACE FUNCTION guard_employee_signed_form_upload_scan_change() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP <> 'UPDATE' THEN
+    RAISE EXCEPTION 'Signed form upload scan results must be retained' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.id IS DISTINCT FROM OLD.id
+    OR NEW.company_id IS DISTINCT FROM OLD.company_id
+    OR NEW.employee_signed_form_upload_id IS DISTINCT FROM OLD.employee_signed_form_upload_id
+    OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'Only the scan status of a signed form upload can change' USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.scan_status = 'infected' AND NEW.scan_status <> 'infected' THEN
+    RAISE EXCEPTION 'An infected signed form upload stays infected' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.scan_status = 'not_scanned' AND OLD.scan_status <> 'not_scanned' THEN
+    RAISE EXCEPTION 'A scanned signed form upload cannot return to not scanned' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS employee_signed_form_upload_scans_guard ON employee_signed_form_upload_scans;
+CREATE TRIGGER employee_signed_form_upload_scans_guard BEFORE UPDATE OR DELETE ON employee_signed_form_upload_scans
+  FOR EACH ROW EXECUTE FUNCTION guard_employee_signed_form_upload_scan_change();
+
+DROP TRIGGER IF EXISTS employee_signed_form_upload_scans_no_truncate ON employee_signed_form_upload_scans;
+CREATE TRIGGER employee_signed_form_upload_scans_no_truncate BEFORE TRUNCATE ON employee_signed_form_upload_scans
+  FOR EACH STATEMENT EXECUTE FUNCTION guard_employee_signed_form_upload_scan_change();
+
+-- 20261207060000_create_pay_period_fulfillment_steps.rb
+CREATE OR REPLACE FUNCTION prevent_pay_period_fulfillment_step_event_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'pay_period_fulfillment_step_events are append-only'
+    USING ERRCODE = 'check_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS pay_period_fulfillment_step_events_append_only ON pay_period_fulfillment_step_events;
+CREATE TRIGGER pay_period_fulfillment_step_events_append_only
+  BEFORE UPDATE OR DELETE ON pay_period_fulfillment_step_events
+  FOR EACH ROW EXECUTE FUNCTION prevent_pay_period_fulfillment_step_event_mutation();
+
+DROP TRIGGER IF EXISTS pay_period_fulfillment_step_events_no_truncate ON pay_period_fulfillment_step_events;
+CREATE TRIGGER pay_period_fulfillment_step_events_no_truncate
+  BEFORE TRUNCATE ON pay_period_fulfillment_step_events
+  FOR EACH STATEMENT EXECUTE FUNCTION prevent_pay_period_fulfillment_step_event_mutation();

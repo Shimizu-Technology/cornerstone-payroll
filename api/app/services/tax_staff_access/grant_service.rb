@@ -2,9 +2,14 @@
 
 module TaxStaffAccess
   class GrantService
-    INELIGIBLE_USER_ROLES = %w[client employee].freeze
+    # Client and employee identities never hold Tax staff access (#970).
+    INELIGIBLE_USER_ROLES = %w[client employee time_supervisor portal_employee].freeze
     MAX_TAX_USER_ID = (1 << 63) - 1
-    InviteResult = Data.define(:user, :grant)
+    InviteResult = Data.define(:user, :grant, :warnings) do
+      def initialize(user:, grant:, warnings: [])
+        super
+      end
+    end
 
     class Error < StandardError
       attr_reader :code, :status
@@ -16,16 +21,40 @@ module TaxStaffAccess
       end
     end
 
-    def initialize(actor:)
-      @actor = actor
+    # A refusal for want of the actor's own fresh second factor; controllers
+    # answer it with Clerk's reverification 403.
+    class StepUpRequired < Error
+      def initialize(message = "Confirm it's you with your second sign-in step to manage Tax staff access.")
+        super(message, code: "second_factor_required", status: :forbidden)
+      end
     end
 
-    # Atomically provisions a new tax_only Payroll identity and its initial
-    # active TaxStaffAccessGrant under the canonical Organization lock.
-    # Always requires an explicit valid tax_role ("admin" or "employee") and a
-    # positive integer tax_user_id, and enforces tax_user_id uniqueness before
-    # committing.
-    def invite_tax_only!(organization_id:, email:, tax_role:, name: nil, tax_user_id: nil, metadata: {})
+    # session_claims: the actor's verified Clerk session claims. Every grant
+    # create, invite, update and revoke needs an active organization or
+    # platform admin (:manage_tax_staff_access, never a plain Payroll admin)
+    # with a second factor verified within MfaPolicy::STEP_UP_MAX_AGE_MINUTES,
+    # whatever REQUIRE_MFA says, from their own session (#970).
+    def initialize(actor:, session_claims: nil)
+      @actor = actor
+      @session_claims = session_claims
+    end
+
+    # Atomically provisions a new standalone tax_only Payroll identity (no
+    # Payroll company, #970) and its initial active TaxStaffAccessGrant under
+    # the canonical Organization lock. Always requires an explicit valid
+    # tax_role ("admin" or "employee") and a positive integer tax_user_id, and
+    # enforces tax_user_id uniqueness before committing.
+    def invite_tax_only!(
+      organization_id:,
+      email:,
+      tax_role:,
+      name: nil,
+      tax_user_id: nil,
+      metadata: {},
+      override_seat_limit: false,
+      override_reason: nil
+    )
+      authorize_grant_management!
       normalized_tax_role = tax_role.to_s.strip
       if normalized_tax_role.blank?
         raise Error.new(
@@ -49,26 +78,29 @@ module TaxStaffAccess
       normalized_name = name.to_s.strip.presence || normalized_email.split("@").first.to_s.titleize
 
       ActiveRecord::Base.transaction do
-        organization = Organization.lock("FOR NO KEY UPDATE").find(organization_id)
+        organization = OrganizationLock.acquire!(organization_id, mode: "FOR NO KEY UPDATE")
         unless @actor.super_admin? || @actor.organization_id == organization.id
           raise Error.new("You do not have access to this organization", code: "organization_forbidden", status: :forbidden)
         end
 
-        home_company = resolve_home_company(organization)
-        unless home_company
-          raise Error.new(
-            "Organization has no live payroll company available for account home scope",
-            code: "organization_company_required",
-            status: :unprocessable_content
-          )
-        end
-
         ensure_tax_user_id_available!(parsed_tax_user_id)
+
+        seat_result = PlatformEntitlements::StaffSeatEnforcer.new(
+          organization: organization,
+          actor: @actor,
+          override_seat_limit: override_seat_limit,
+          override_reason: override_reason
+        ).check!(
+          was_active: false,
+          was_role: nil,
+          will_be_active: true,
+          will_be_role: "tax_only"
+        )
 
         now = ApplicationRecord.database_now
         user = User.create!(
           organization: organization,
-          company: home_company,
+          company: nil,
           email: normalized_email,
           name: normalized_name,
           role: "tax_only",
@@ -119,13 +151,16 @@ module TaxStaffAccess
           after_values: audit_snapshot(grant)
         )
 
-        InviteResult.new(user: user, grant: grant)
+        seat_result.record_override_audit!(target_user: user, action_source: "tax_staff_access#invite_tax_only")
+
+        InviteResult.new(user: user, grant: grant, warnings: seat_result.warnings)
       end
     rescue ActiveRecord::RecordNotUnique => e
       raise_uniqueness_conflict!(e)
     end
 
     def grant!(organization_id:, user_id:, tax_role:, tax_user_id: nil, metadata: {})
+      authorize_grant_management!
       parsed_tax_user_id = parse_optional_tax_user_id!(tax_user_id)
 
       with_canonical_locks(organization_id: organization_id, user_id: user_id, check_role_eligibility: true) do |organization, target_user, existing_grants|
@@ -165,6 +200,7 @@ module TaxStaffAccess
     end
 
     def update!(grant_id:, organization_id:, tax_role: :unset, tax_user_id: :unset, metadata: :unset, expected_updated_at: :unset)
+      authorize_grant_management!
       target = load_grant!(grant_id, organization_id)
 
       with_canonical_locks(organization_id: target.organization_id, user_id: target.user_id, check_role_eligibility: true) do |_organization, target_user, existing_grants|
@@ -188,6 +224,7 @@ module TaxStaffAccess
     # invalid tax_user_id, or uniqueness conflict so the caller's transaction
     # rolls back atomically.
     def apply_locked_grant_update!(grant:, target_user:, tax_role: :unset, tax_user_id: :unset, metadata: :unset, expected_updated_at: :unset)
+      authorize_grant_management!
       unless grant.active?
         raise Error.new("Cannot update a revoked Tax staff access grant", code: "grant_revoked", status: :unprocessable_content)
       end
@@ -235,6 +272,7 @@ module TaxStaffAccess
     end
 
     def revoke!(grant_id:, organization_id:, reason: nil)
+      authorize_grant_management!
       target = load_grant!(grant_id, organization_id)
 
       with_canonical_locks(organization_id: target.organization_id, user_id: target.user_id, check_role_eligibility: false) do |_organization, target_user, existing_grants|
@@ -265,38 +303,49 @@ module TaxStaffAccess
       end
     end
 
-    def update_shared_login_setting!(organization_id:, enabled:, reason: nil)
-      ActiveRecord::Base.transaction do
-        organization = Organization.lock("FOR NO KEY UPDATE").find(organization_id)
-        unless @actor.super_admin? || @actor.organization_id == organization.id
-          raise Error.new("You do not have access to this organization", code: "organization_forbidden", status: :forbidden)
-        end
-
-        before_values = { "tax_staff_shared_login_enabled" => organization.tax_staff_shared_login_enabled? }
-        organization.update!(tax_staff_shared_login_enabled: enabled)
-        after_values = { "tax_staff_shared_login_enabled" => organization.tax_staff_shared_login_enabled? }
-
-        AuditLog.record!(
-          user: @actor,
-          organization_id: organization.id,
-          company_id: nil,
-          action: "tax_staff_shared_login#updated",
-          record_type: "organizations",
-          record_id: organization.id,
-          subject_name: organization.name,
-          metadata: {
-            "before_values" => before_values,
-            "after_values" => after_values,
-            "reason" => reason.to_s.strip.presence
-          }.compact,
-          event_category: "security"
-        )
-
-        organization
+    def update_shared_login_setting!(organization_id:, enabled:, reason: nil, expected_id: :unset, session_claims: nil)
+      organization = Organization.find(organization_id)
+      unless @actor.super_admin? || @actor.organization_id == organization.id
+        raise Error.new("You do not have access to this organization", code: "organization_forbidden", status: :forbidden)
       end
+
+      if enabled
+        OrganizationModuleSwitchService.turn_on!(
+          organization,
+          OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY,
+          actor: @actor,
+          expected_id: expected_id,
+          reason: reason,
+          session_claims: session_claims
+        )
+      else
+        OrganizationModuleSwitchService.turn_off!(
+          organization,
+          OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY,
+          actor: @actor,
+          expected_id: expected_id,
+          reason: reason
+        )
+      end
+
+      organization.reload
     end
 
     private
+
+    def authorize_grant_management!
+      unless @actor&.active? && StaffRolePolicy.allowed?(@actor, :manage_tax_staff_access)
+        raise Error.new(StaffRolePolicy.error_message(:manage_tax_staff_access), code: "tax_staff_access_forbidden", status: :forbidden)
+      end
+      if Current.view_as_grant
+        raise Error.new("Tax staff access grants cannot be managed while viewing as another user.",
+          code: "view_as_forbidden", status: :forbidden)
+      end
+      return if @session_claims.is_a?(Hash) && !@session_claims.key?("act") &&
+        MfaPolicy.recently_verified_second_factor?(@session_claims)
+
+      raise StepUpRequired
+    end
 
     def load_grant!(grant_id, organization_id)
       target = TaxStaffAccessGrant.find_by(id: grant_id)
@@ -312,7 +361,7 @@ module TaxStaffAccess
     # Canonical lock order: Organization -> User -> TaxStaffAccessGrant.
     def with_canonical_locks(organization_id:, user_id:, check_role_eligibility: true)
       ActiveRecord::Base.transaction do
-        organization = Organization.lock("FOR NO KEY UPDATE").find(organization_id)
+        organization = OrganizationLock.acquire!(organization_id, mode: "FOR NO KEY UPDATE")
         unless @actor.super_admin? || @actor.organization_id == organization.id
           raise Error.new("You do not have access to this organization", code: "organization_forbidden", status: :forbidden)
         end
@@ -455,16 +504,6 @@ module TaxStaffAccess
       end
 
       raise error
-    end
-
-    def resolve_home_company(organization)
-      if @actor.company.present? && @actor.company.organization_id == organization.id && !@actor.company.contained?
-        return @actor.company
-      end
-
-      candidates = organization.companies.order(:id).to_a
-      candidates.find { |company| company.active? && !company.contained? } ||
-        candidates.find { |company| !company.contained? }
     end
 
     def normalized_metadata(value)

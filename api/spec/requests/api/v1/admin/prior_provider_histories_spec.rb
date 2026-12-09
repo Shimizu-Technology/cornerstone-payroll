@@ -65,7 +65,8 @@ RSpec.describe "Api::V1::Admin::PriorProviderHistories", type: :request do
     totals = response.parsed_body.dig("onboarding", "employee_totals")
     expect(totals.size).to eq(3)
     expect(totals.map { |row| row["gross_pay"].to_d }).to all(eq(2_000))
-    post "/api/v1/admin/prior_provider_histories/#{id}/activate", params: { acknowledgement: PriorProviderHistory::Activation::ACKNOWLEDGEMENT }
+    post "/api/v1/admin/prior_provider_histories/#{id}/activate", params: { acknowledgement: PriorProviderHistory::Activation::ACKNOWLEDGEMENT,
+      quarter_confirmation: history_quarter_confirmation }
     expect(response).to have_http_status(:ok), response.body
     expect(PriorProviderHistoryOnboarding.find(id).activated_by).to eq(@accountant)
     post "/api/v1/admin/prior_provider_histories/#{id}/reverse", params: { reason: "Provider sent a corrected register", acknowledgement: PriorProviderHistory::Reversal::ACKNOWLEDGEMENT }
@@ -147,7 +148,8 @@ RSpec.describe "Api::V1::Admin::PriorProviderHistories", type: :request do
     post "/api/v1/admin/reports/transmittal_log_pdf", params: { pay_period_id: @runs.first.id }
     expect(response).to have_http_status(:unprocessable_entity)
     expect(@runs.first.transmittal).to be_nil
-    post "/api/v1/admin/prior_provider_histories/#{id}/activate", params: { acknowledgement: PriorProviderHistory::Activation::ACKNOWLEDGEMENT }
+    post "/api/v1/admin/prior_provider_histories/#{id}/activate", params: { acknowledgement: PriorProviderHistory::Activation::ACKNOWLEDGEMENT,
+      quarter_confirmation: history_quarter_confirmation }
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.dig("onboarding", "status")).to eq("active")
     get "/api/v1/admin/prior_provider_histories"
@@ -237,6 +239,7 @@ RSpec.describe "Api::V1::Admin::PriorProviderHistories", type: :request do
     allow(scope).to receive(:count).and_return(61)
     allow(@company).to receive(:pay_periods).and_return(double(calculated: scope))
     allow_any_instance_of(Api::V1::Admin::PriorProviderHistoriesController).to receive(:current_company).and_return(@company)
+    allow(PriorProviderHistory::TaxYearScope).to receive(:other_year_activity?).and_return(false)
     get "/api/v1/admin/prior_provider_histories"
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body).to include("eligible_run_count" => 61, "candidates_overflow" => true)
