@@ -54,7 +54,7 @@ module Timekeeping
       # ModuleSwitch::Off / NotPracticeCompany when it no longer applies.
       def with_company_locks
         TimekeepingPracticeChoiceSync.transaction do
-          organization = Organization.lock("FOR SHARE").find(company.organization_id)
+          organization = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
           locked_company = Company.lock("FOR SHARE").find(company.id)
           unless locked_company.organization_id == organization.id && organization.active? && locked_company.active? &&
               locked_company.operating? && !locked_company.practice_copy?
