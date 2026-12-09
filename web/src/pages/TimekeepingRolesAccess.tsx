@@ -9,6 +9,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
 import { invitationNotSent, invitationOutcomeMessage } from '@/lib/invitationOutcome';
 import { useCompany } from '@/contexts/CompanyContext';
+import { PageContainer } from '@/components/layout/PageContainer';
 import { ApiError } from '@/services/api';
 import { timekeepingRolesAccessApi, type RolesAccessGuide } from '@/services/timekeeping-roles-access';
 
@@ -138,7 +139,7 @@ export default function TimekeepingRolesAccess(): ReactElement {
   }, [activeCompanyId]);
 
   return (
-    <div className="space-y-6">
+    <PageContainer className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold">Roles &amp; access</h1>
         <p className="text-sm text-muted-foreground">Who can see and change this company&apos;s time, and what stays private.</p>
@@ -157,6 +158,6 @@ export default function TimekeepingRolesAccess(): ReactElement {
           <RolesAccessGuidePanel guide={state.guide} />
         </>
       )}
-    </div>
+    </PageContainer>
   );
 }

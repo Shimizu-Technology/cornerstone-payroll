@@ -56,13 +56,16 @@ module Timekeeping
       steps == [ 0 ] || steps == [ 1 ] || steps == [ -1 ]
     end
 
-    # Redraws weak PINs and any PIN already in use in the company under a
-    # live key version. Callers hold the company's kiosk advisory lock, so
-    # no other assignment can take the same PIN before it is saved.
-    def generate!(company_id:, versions: live_versions(company_id), random: SecureRandom)
+    # Redraws weak PINs (including KioskPinPolicy common patterns and the
+    # worker's own number when known) and any PIN already in use in the company
+    # under a live key version. Callers hold the company's kiosk advisory lock,
+    # so no other assignment can take the same PIN before it is saved.
+    def generate!(company_id:, versions: live_versions(company_id), random: SecureRandom, worker_code: nil)
       MAX_DRAWS.times do
         pin = format("%06d", random.random_number(1_000_000))
-        next if weak?(pin) || matching(pin, company_id: company_id, versions: versions).exists?
+        next if weak?(pin) || KioskPinPolicy.weak?(pin) ||
+          (worker_code.present? && pin == worker_code.to_s) ||
+          matching(pin, company_id: company_id, versions: versions).exists?
 
         return pin
       end

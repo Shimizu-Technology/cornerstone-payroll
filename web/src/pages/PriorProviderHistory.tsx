@@ -1255,6 +1255,7 @@ function PeriodEditor({
       />
       <div className="space-y-2">
         <p className="text-xs text-neutral-600">Check numbers are optional. Enter the previous provider’s numbers, including any leading zeros. These never use Cornerstone’s check sequence.</p>
+        <div className="overflow-x-auto">
         <table className="w-full text-left text-sm">
           <caption className="sr-only">Previous provider’s checks for this pay date</caption>
           <thead><tr><th scope="col" className="w-1/2 py-2 pr-3">Employee</th><th scope="col" className="py-2">Check # / payment reference</th></tr></thead>
@@ -1263,6 +1264,7 @@ function PeriodEditor({
             <td className="py-2"><Input aria-label={`Check # / payment reference — ${row.source_employee_name}`} autoComplete="off" maxLength={255} value={row.provider_payment_reference ?? ""} onChange={(e) => onChange({ ...period, paychecks: period.paychecks.map((check, index) => index === rowIndex ? { ...check, provider_payment_reference: e.target.value } : check) })} /></td>
           </tr>)}</tbody>
         </table>
+        </div>
       </div>
       <div className="space-y-3">
         {period.paychecks.map((row, rowIndex) => (
