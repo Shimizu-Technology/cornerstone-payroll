@@ -65,8 +65,10 @@ import {
   MAX_REGISTER_NAME,
   periodDatesValid,
   registerTotalValid,
+  keptRegisterTotals,
 } from "./prior-provider/historyModel";
 import { appScroller } from '@/lib/app-scroll';
+import { RegisterImportPanel } from "./prior-provider/RegisterImportPanel";
 
 // The server keeps these phrases as its audit acknowledgement; people confirm
 // through a summary dialog and checkbox instead of typing them.
@@ -113,6 +115,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   const [notice, setNotice] = useState("");
   const [dialog, setDialog] = useState<"record" | "activate" | "reverse" | "discard" | null>(null);
   const [confirmFailures, setConfirmFailures] = useState<BulkConfirmFailure[] | null>(null);
+  const [importProblems, setImportProblems] = useState<{ message: string; items: string[] } | null>(null);
   const mounted = useRef(true);
   const loadRequestId = useRef(0);
   const dirty = useRef(false);
@@ -178,6 +181,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
       setFiles([]);
       setPreview(null);
       setConfirmFailures(null);
+      setImportProblems(null);
       setNotice(noticeAfterYearChange.current);
       noticeAfterYearChange.current = "";
     }
@@ -277,16 +281,65 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
     }
   };
 
+  const saveBlob = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   const download = async (record: HistoryOnboarding, file: HistoryOnboarding["source_files"][number]) =>
     perform(async () => {
       const blob = await priorProviderHistoryApi.sourceFile(record.id, file.id);
-      if (!mounted.current) return;
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = file.original_filename;
-      link.click();
-      URL.revokeObjectURL(url);
+      if (mounted.current) saveBlob(blob, file.original_filename);
+    });
+
+  const downloadTemplate = () =>
+    perform(async () => {
+      const blob = await priorProviderHistoryApi.registerTemplate();
+      if (mounted.current) saveBlob(blob, "cornerstone-register-template.csv");
+    });
+
+  // Stages a register file into the shown tax year's draft. A refused file
+  // lists its problems in the panel; nothing is saved or recorded then.
+  const importRegister = (file: File) =>
+    perform(async () => {
+      if (!page || !payload) return;
+      setImportProblems(null);
+      const generation = workspaceGeneration.current;
+      try {
+        const result = await priorProviderHistoryApi.importRegister(file, draftYearRef.current ?? page.tax_year ?? payload.tax_year, version, 0);
+        if (!mounted.current || generation !== workspaceGeneration.current) return;
+        setPayload(result.draft.payload);
+        setVersion(result.draft.lock_version);
+        draftYearRef.current = result.draft.tax_year;
+        setSavedAt(formatGuamDateTime(result.draft.updated_at, { second: undefined }));
+        dirty.current = false;
+        setSaveState("saved");
+        setPreview(null);
+        setConfirmFailures(null);
+        const summary = result.draft.payload.register_import;
+        const count = summary?.paycheck_count ?? 0;
+        setNotice(
+          count === 0
+            ? `Imported ${file.name}. None of its ${summary?.row_count ?? 0} paychecks matched this client’s employees yet; add them to employees below.`
+            : `Imported ${count} ${count === 1 ? "paycheck" : "paychecks"} from ${file.name}. Review what the file left for you below before moving on.`
+        );
+      } catch (err) {
+        // A year change since the upload started abandoned it; its error belongs to no page now.
+        if (!mounted.current || generation !== workspaceGeneration.current) return;
+        if (err instanceof ApiError) {
+          if (err.status === 409) setSaveState("conflict");
+          if (err.status === 422) {
+            const items = (err.data as { problems?: unknown } | undefined)?.problems;
+            setImportProblems({ message: err.message, items: Array.isArray(items) ? items.map(String) : [] });
+            return;
+          }
+        }
+        throw err;
+      }
     });
 
   // Confirms every pay date at once. The server re-checks every date and saves
@@ -312,6 +365,30 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
           if (mounted.current && Array.isArray(failures)) setConfirmFailures(failures);
           if (mounted.current && err.status === 409) setSaveState("conflict");
         }
+        throw err;
+      }
+    });
+
+  // The server owns the unmatched list, so adding or leaving out an employee
+  // applies to the saved draft and the page takes its result.
+  const resolveUnmatched = (sourceKey: string, resolution: "add" | "leave_out", employeeId?: number) =>
+    perform(async () => {
+      if (!page || !payload || version === undefined) return;
+      const generation = workspaceGeneration.current;
+      try {
+        const result = await priorProviderHistoryApi.resolveUnmatched(draftYearRef.current ?? page.tax_year ?? payload.tax_year, version, sourceKey, resolution, employeeId);
+        if (!mounted.current || generation !== workspaceGeneration.current) return;
+        setPayload(result.draft.payload);
+        setVersion(result.draft.lock_version);
+        draftYearRef.current = result.draft.tax_year;
+        setSavedAt(formatGuamDateTime(result.draft.updated_at, { second: undefined }));
+        dirty.current = false;
+        setSaveState("saved");
+        setPreview(null);
+        setConfirmFailures(null);
+      } catch (err) {
+        if (!mounted.current || generation !== workspaceGeneration.current) return;
+        if (err instanceof ApiError && err.status === 409) setSaveState("conflict");
         throw err;
       }
     });
@@ -440,6 +517,25 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                     {canManage && !crossYearBlocked && <SaveStatus state={saveState} savedAt={savedAt} onSave={() => void save()} />}
                   </div>
                   <fieldset disabled={!canManage || busy || crossYearBlocked} className="min-w-0 space-y-5">
+                    {step === 0 && !crossYearBlocked && ((registerImport && canManage) || payload.register_import) && (
+                      <RegisterImportPanel
+                        payload={payload}
+                        employees={page.employees}
+                        canImport={registerImport && canManage}
+                        blockedReason={
+                          saveState === "conflict"
+                            ? "Someone saved newer changes. Load the latest version before importing."
+                            : saveState === "unsaved" || saveState === "saving" || saveState === "error"
+                              ? "Save your changes before importing a register or resolving its employees."
+                              : undefined
+                        }
+                        problems={importProblems}
+                        onDownloadTemplate={() => void downloadTemplate()}
+                        onImport={(file) => void importRegister(file)}
+                        onResolve={(sourceKey, resolution, employeeId) => void resolveUnmatched(sourceKey, resolution, employeeId)}
+                        onChange={update}
+                      />
+                    )}
                     {step === 0 && <PayDatesStep page={page} payload={payload} onChange={update} />}
                     {step === 1 && <EmployeesStep employees={page.employees} payload={payload} onChange={update} />}
                     {step === 2 && (
@@ -1133,7 +1229,7 @@ function PeriodEditor({
   const problems = period.paychecks.map(paycheckProblems);
   const hasProblems = problems.some((row) => Object.keys(row).length > 0);
   const changeCheck = (rowIndex: number, next: HistoryCheck) =>
-    onChange({ ...period, paychecks: period.paychecks.map((row, i) => (i === rowIndex ? next : row)), register_totals: enterTotals ? period.register_totals : {} });
+    onChange({ ...period, paychecks: period.paychecks.map((row, i) => (i === rowIndex ? next : row)), register_totals: enterTotals ? period.register_totals : keptRegisterTotals(period) });
   // With "Totals are different" open, every register amount must be entered;
   // otherwise confirming would record a match for a value never entered.
   const invalidTotals = enterTotals ? REGISTER_KEYS.filter((key) => !registerTotalValid(period, key)) : [];
@@ -1176,11 +1272,11 @@ function PeriodEditor({
             problems={problems[rowIndex]}
             employees={manual ? employees : undefined}
             onChange={(next) => changeCheck(rowIndex, next)}
-            onRemove={manual ? () => onChange({ ...period, paychecks: period.paychecks.filter((_, i) => i !== rowIndex), register_totals: {} }) : undefined}
+            onRemove={manual ? () => onChange({ ...period, paychecks: period.paychecks.filter((_, i) => i !== rowIndex), register_totals: keptRegisterTotals(period) }) : undefined}
           />
         ))}
         {manual && employees[0] && (
-          <Button variant="outline" size="sm" onClick={() => onChange({ ...period, paychecks: [...period.paychecks, emptyCheck(employees[0])], register_totals: {} })}>
+          <Button variant="outline" size="sm" onClick={() => onChange({ ...period, paychecks: [...period.paychecks, emptyCheck(employees[0])], register_totals: keptRegisterTotals(period) })}>
             <Plus className="mr-2 h-4 w-4" aria-hidden /> Add a paycheck
           </Button>
         )}

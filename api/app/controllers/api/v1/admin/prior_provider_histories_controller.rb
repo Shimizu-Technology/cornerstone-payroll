@@ -21,6 +21,12 @@ module Api
         rescue_from PriorProviderHistoryDraft::YearTaken do |error|
           render json: { error: error.message }, status: :conflict
         end
+        # Declared after ArgumentError so the per-row problems are returned.
+        rescue_from PriorProviderHistory::RegisterFileParser::Invalid do |error|
+          render json: { error: error.message, problems: error.problems }, status: :unprocessable_entity
+        end
+
+        SERVER_OWNED_KEYS = [ PriorProviderHistory::RegisterConfirmation::ATTESTATIONS_KEY, PriorProviderHistory::RegisterImport::METADATA_KEY ].freeze
 
         def index
           register_import = register_import_on?
@@ -79,11 +85,12 @@ module Api
               conflict = record
               next
             end
-            # Register attestations are server-owned: a draft save can neither
-            # add, alter nor remove them.
-            attestations = record.persisted? ? record.payload[PriorProviderHistory::RegisterConfirmation::ATTESTATIONS_KEY] : nil
-            saved = payload.except(PriorProviderHistory::RegisterConfirmation::ATTESTATIONS_KEY)
-            saved[PriorProviderHistory::RegisterConfirmation::ATTESTATIONS_KEY] = attestations if attestations
+            # Register attestations and the imported register's summary
+            # (including its unmatched employees) are server-owned: a draft
+            # save can neither add, alter nor remove them.
+            saved = payload.except(*SERVER_OWNED_KEYS)
+            SERVER_OWNED_KEYS.each { |key| saved[key] = record.payload[key] if record.persisted? && record.payload.key?(key) }
+            ensure_held_pay_dates_unchanged!(saved)
             record.update!(payload: saved, step: step, tax_year: tax_year, updated_by: current_user)
             record
           end
@@ -107,6 +114,32 @@ module Api
             register_name: params[:register_name], acknowledgement: params[:acknowledgement],
             expected: params[:confirmed].respond_to?(:permit) ? params[:confirmed].permit(:period_count, :paycheck_count, :gross_pay, :net_pay).to_h : {}
           ).call
+          render json: { draft: serialize_draft(draft) }
+        end
+
+        # The blank Cornerstone Register CSV staff fill and import below.
+        def register_template
+          authorize_change!
+          raise ArgumentError, PriorProviderHistory::RegisterImport::SWITCH_OFF_ERROR unless register_import_on?
+
+          send_data PriorProviderHistory::RegisterTemplate.csv, filename: PriorProviderHistory::RegisterTemplate::FILENAME,
+            type: "text/csv", disposition: "attachment"
+        end
+
+        # Stages a Register CSV or QuickBooks Payroll Register into the named
+        # tax year's draft for review; it records nothing.
+        def import_register
+          draft = PriorProviderHistory::RegisterImport.new(company: current_company, actor: current_user, file: params[:file],
+            tax_year: params[:tax_year], lock_version: params[:lock_version].presence, step: params[:step]).call
+          render json: { draft: serialize_draft(draft) }
+        end
+
+        # Adds one unmatched register employee's paychecks to a roster
+        # employee, or leaves them out, in the saved draft.
+        def resolve_unmatched
+          draft = PriorProviderHistory::RegisterImportResolution.new(company: current_company, actor: current_user,
+            tax_year: params[:tax_year], lock_version: params[:lock_version], source_key: params[:source_key],
+            resolution: params[:resolution], employee_id: params[:employee_id]).call
           render json: { draft: serialize_draft(draft) }
         end
 
@@ -257,6 +290,35 @@ module Api
 
         def scoped_record
           PriorProviderHistoryOnboarding.where(company_id: current_company_id).find(params[:id])
+        end
+
+        # Changing a period's pay date while unmatched register paychecks are
+        # still held for that period would silently attach them to a different
+        # date than the operator reviewed.
+        def ensure_held_pay_dates_unchanged!(saved)
+          unmatched = Array(saved.dig(PriorProviderHistory::RegisterImport::METADATA_KEY, "unmatched_employees"))
+          return if unmatched.empty?
+
+          held_dates = {}
+          unmatched.each do |entry|
+            next unless entry.is_a?(Hash)
+
+            Array(entry["rows"]).each do |row|
+              next unless row.is_a?(Hash) && row["period_key"].present?
+
+              held_dates[row["period_key"].to_s] ||= row["pay_date"].to_s
+            end
+          end
+          return if held_dates.empty?
+
+          Array(saved["periods"]).each do |period|
+            next unless period.is_a?(Hash)
+
+            expected = held_dates[period["key"].to_s]
+            next unless expected && period["pay_date"].to_s != expected
+
+            raise ArgumentError, "Resolve the unmatched employees for #{expected} before changing its pay date"
+          end
         end
 
         def serialize(record)

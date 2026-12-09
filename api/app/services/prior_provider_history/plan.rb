@@ -44,6 +44,10 @@ module PriorProviderHistory
       raise ArgumentError, "Tax year must be 2000–2200 and match the takeover date" unless tax_year.in?(2000..2200) && takeover_on.year == tax_year
       raise ArgumentError, "Enter the previous provider's name" if payload["provider_name"].to_s.strip.blank? || payload["provider_name"].to_s.length > 200
       raise ArgumentError, "Confirm complete same-employer history and paid status" unless payload["complete_history_confirmed"] == true && payload["same_employer_confirmed"] == true
+      # The saved draft's unmatched list is server-owned, so it counts even if a submitted payload drops it.
+      stored = PriorProviderHistoryDraft.find_by(company_id: company.id, tax_year: tax_year)
+      unmatched = [ RegisterImport.unmatched_count(payload), RegisterImport.unmatched_count(stored&.payload) ].max
+      raise ArgumentError, RegisterImport.unmatched_error(unmatched) if unmatched.positive?
       raise ArgumentError, "A run can only be selected once" if run_ids.uniq.size != run_ids.size
       raise ArgumentError, "Each period requires a unique source key" if periods.any? { |row| row["key"].to_s.blank? || row["key"].to_s.length > 200 }
       raise ArgumentError, "Period source references must be unique" if periods.map { |p| p["key"] }.uniq.size != periods.size
