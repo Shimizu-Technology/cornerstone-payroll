@@ -1000,6 +1000,8 @@ Rails.application.routes.draw do
         resources :pay_periods do
           post :review_wage_warning, on: :member
           patch :supplemental_withholding_method, on: :member
+          patch :worksheet_draft, on: :member, action: :save_worksheet_draft
+          delete :worksheet_draft, on: :member, action: :discard_worksheet_draft
 
           resource :aire_payroll_calendar, only: [ :show ], controller: :aire_payroll_calendars do
             post :publish

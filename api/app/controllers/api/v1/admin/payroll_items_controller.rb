@@ -87,6 +87,7 @@ module Api
               missing_keys: readiness_blocker.missing_keys
             }, status: :unprocessable_entity
           end
+          preserve_worksheet_draft!(employee.id, worksheet_touched_fields)
 
           attrs = payroll_item_params
           fit_reason = fit_override_reason!(attrs)
@@ -138,12 +139,22 @@ module Api
           attrs.delete(:pay_rate)
           manual_change = HoursSources::Write.manual_change?(@payroll_item, regular: attrs[:hours_worked],
             overtime: attrs[:overtime_hours], allocations: wage_rate_hours)
+          kept_saved_hours = false
           if manual_change
             unless hours_source_write.accept?(@payroll_item, source: "manual")
+              kept_saved_hours = true
               attrs.except!(:hours_worked, :overtime_hours)
               wage_rate_hours = nil
             end
           end
+          touched_fields = worksheet_touched_fields
+          holiday_or_pto_changed = %w[holiday_hours pto_hours].any? do |field|
+            attrs.key?(field.to_sym) && attrs[field.to_sym].to_d != saved_hours[field].to_d
+          end
+          if kept_saved_hours && !holiday_or_pto_changed
+            touched_fields -= PayPeriodWorksheetDrafts::HOURS_FIELDS
+          end
+          preserve_worksheet_draft!(@payroll_item.employee_id, touched_fields)
           apply_wage_rate_hours(@payroll_item, wage_rate_hours, @payroll_item.employee) if wage_rate_hours.present?
           sync_pay_rate_from_employee(@payroll_item, @payroll_item.employee) unless wage_rate_hours.present?
           changed_hours = saved_hours.keys.select { |field| attrs.key?(field.to_sym) && attrs[field.to_sym].to_d != saved_hours[field].to_d }
@@ -225,6 +236,8 @@ module Api
           if (resolution = @payroll_item.status_removal_resolution)
             return render json: { errors: [ resolution ] }, status: :unprocessable_entity
           end
+          # Removing the row ends every saved draft edit for that employee.
+          preserve_worksheet_draft!(@payroll_item.employee_id, PayPeriodWorksheetDrafts::ALL_FIELDS)
 
           ActiveRecord::Base.transaction(requires_new: true) do
             PayPeriodExcludedEmployee.create_or_find_by!(
@@ -251,6 +264,7 @@ module Api
             return render json: { error: "Cannot modify a committed pay period" }, status: :unprocessable_entity
           end
           @payroll_item.reload
+          preserve_worksheet_draft!(@payroll_item.employee_id, [])
           PayrollCorrectionPayBasisGuard.validate!(@payroll_item)
 
           sync_pay_rate_from_employee(@payroll_item, @payroll_item.employee)
@@ -387,8 +401,30 @@ module Api
           Current.domain_audit_recorded = previous_domain_audit
         end
 
+        # Draft fields each single-item edit writes, for the B-06 overlap check.
+        WORKSHEET_DRAFT_FIELD_INPUTS = {
+          "hours" => %w[hours_worked overtime_hours holiday_hours pto_hours wage_rate_hours],
+          "salary_override" => %w[salary_override],
+          "bonus" => %w[bonus],
+          "tips" => %w[reported_tips],
+          "tips_paid_out" => %w[tips_paid_out],
+          "payroll_field_inputs" => %w[payroll_field_entries]
+        }.freeze
+
+        def worksheet_touched_fields
+          submitted = params.fetch(:payroll_item, {}).keys.map(&:to_s)
+          WORKSHEET_DRAFT_FIELD_INPUTS.select { |_field, inputs| submitted.intersect?(inputs) }.keys
+        end
+
+        # Any later 4xx rolls this back with the edit (see the lock below).
+        def preserve_worksheet_draft!(employee_id, fields)
+          touched = fields == PayPeriodWorksheetDrafts::ALL_FIELDS || fields.any? ? { employee_id => fields } : {}
+          @worksheet_drafts.preserve_through_change!(touched: touched, expectation: PayPeriodWorksheetDrafts.expectation(params))
+        end
+
         def with_financial_pay_period_lock
-          @pay_period.with_financial_lock(requires_new: true) do
+          PayPeriodWorksheetDrafts.with_lock(@pay_period, actor: current_user, requires_new: true) do |drafts|
+            @worksheet_drafts = drafts
             yield
             # Actions render calculation errors locally. Roll back the input
             # save too, so failed recalculation cannot leave old totals behind.

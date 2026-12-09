@@ -143,6 +143,9 @@ class PayPeriodCorrectionService
       # Unfinished fulfillment steps never outlive the run, whatever the
       # payroll.firm_ops switch says now.
       FulfillmentSteps::Canceller.cancel_open!(pay_period: locked, actor: actor, reason: :void)
+      # Runs whether or not payroll.firm_ops is on, so no stale worksheet draft
+      # can replay against a voided run.
+      PayPeriodWorksheetDrafts.new(pay_period: locked, firm_ops_on: false, actor: actor).authoritative_change!
 
       EmployeeDocument.posted.where(company_id: locked.company_id, payroll_item_id: locked.payroll_items.select(:id))
         .update_all(status: "withdrawn", withdrawal_reason: "rollback", updated_at: void_time)

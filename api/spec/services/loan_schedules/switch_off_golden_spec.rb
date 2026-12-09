@@ -152,7 +152,9 @@ RSpec.describe "Loan schedules switch-off golden output" do
     period.reload
     items = PayrollItem.where(pay_period_id: period.id)
     {
-      "pay_period" => period.attributes.except(*VOLATILE),
+      # Operational draft-hours revision column (#861) was added after the
+      # loan-schedules golden fixture was recorded and carries no payroll math.
+      "pay_period" => period.attributes.except(*VOLATILE, "worksheet_revision"),
       "payroll_items" => rows(items),
       "payroll_item_deductions" => rows(PayrollItemDeduction.where(payroll_item_id: items.select(:id))),
       "payroll_item_field_entries" => rows(PayrollItemFieldEntry.where(payroll_item_id: items.select(:id))),

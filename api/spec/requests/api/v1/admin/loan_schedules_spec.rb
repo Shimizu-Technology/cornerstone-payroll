@@ -123,6 +123,22 @@ RSpec.describe "Scheduled loan deductions admin API", type: :request do
         "scheduled" => "100.00", "paid" => "0.00", "waived" => "0.00", "open" => "100.00" } ])
     end
 
+    it "bumps worksheet_revision on draft and calculated runs without touching committed runs (§6.5)" do
+      committed = PayPeriod.find_by!(company: company, pay_date: Date.new(2026, 10, 31))
+      draft_run = semimonthly("2026-11-15")
+      calc_run = calculate_run!(semimonthly("2026-11-30"), [ employee ])
+      committed_before = committed.worksheet_revision
+      draft_before = draft_run.worksheet_revision
+      calc_before = calc_run.worksheet_revision
+
+      post "/api/v1/admin/employee_loans/#{loan.id}/waive_scheduled_carry",
+        params: { amount: "40", reason: "Synthetic hardship" }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(draft_run.reload.worksheet_revision).to eq(draft_before + 1)
+      expect(calc_run.reload.worksheet_revision).to eq(calc_before + 1)
+      expect(committed.reload.worksheet_revision).to eq(committed_before)
+    end
+
     it "applies manual payments to carried_amount when apply_to_carried_amount is true and leaves carry intact when false" do
       post "/api/v1/admin/employee_loans/#{loan.id}/record_payment",
         params: { amount: "40.00", apply_to_carried_amount: false }, as: :json
@@ -164,6 +180,7 @@ RSpec.describe "Scheduled loan deductions admin API", type: :request do
       expect(board).to include("enabled" => true, "payday_run" => false, "can_manage" => true)
       expect(board.fetch("collect")).to include("available" => true, "applied" => false)
 
+      revision_before = bonus.reload.worksheet_revision
       post "/api/v1/admin/pay_periods/#{bonus.id}/loan_schedule/decisions",
         params: { decision: "collect_carried_on_run", reason: "Collect on the bonus run" }, as: :json
       expect(response).to have_http_status(:created)
@@ -171,6 +188,7 @@ RSpec.describe "Scheduled loan deductions admin API", type: :request do
       expect(body.dig("decision", "decision")).to eq("collect_carried_on_run")
       expect(body.dig("loan_schedule", "collect", "applied")).to be(true)
       expect(bonus.reload.status).to eq("draft")
+      expect(bonus.worksheet_revision).to eq(revision_before + 1)
       expect(AuditLog.where(action: "pay_periods#loan_schedule_decision", record_id: bonus.id).count).to eq(1)
 
       post "/api/v1/admin/pay_periods/#{bonus.id}/loan_schedule/decisions",
@@ -183,6 +201,7 @@ RSpec.describe "Scheduled loan deductions admin API", type: :request do
         params: { reason: "Not this run after all" }, as: :json
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("decision", "revoke_reason")).to eq("Not this run after all")
+      expect(bonus.reload.worksheet_revision).to eq(revision_before + 2)
       expect(AuditLog.where(action: "pay_periods#revoke_loan_schedule_decision", record_id: bonus.id).count).to eq(1)
     end
 

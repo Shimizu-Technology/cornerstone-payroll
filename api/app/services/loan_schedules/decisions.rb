@@ -127,6 +127,9 @@ module LoanSchedules
 
     def invalidate!(locked, reason)
       locked.invalidate_calculation!(reason: reason) if locked.calculated?
+      # docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §6.5: bump worksheet_revision
+      # on the affected draft or calculated run under the pay period lock.
+      locked.bump_worksheet_revision!
     end
   end
 end

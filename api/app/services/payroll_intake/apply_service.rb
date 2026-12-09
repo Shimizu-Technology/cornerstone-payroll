@@ -35,9 +35,12 @@ module PayrollIntake
     # `overwrite_employee_ids` names the people staff confirmed in review.
     # When given, `force_overwrite` covers only them, so a row that started
     # needing the confirmation after the review was shown is still refused.
+    # `worksheet_expectation` carries the B-06 worksheet draft versions staff
+    # confirmed against (PayPeriodWorksheetDrafts.expectation).
     def initialize(session:, row_overrides: [], actor: nil, force_overwrite: false, acknowledge_warnings: false,
-                   overwrite_employee_ids: nil, hours_write: nil)
+                   overwrite_employee_ids: nil, hours_write: nil, worksheet_expectation: nil)
       @session = session
+      @worksheet_expectation = worksheet_expectation
       @pay_period = session.pay_period
       @company = session.company
       @row_overrides = Array(row_overrides)
@@ -55,178 +58,183 @@ module PayrollIntake
 
       results = { applied: [], skipped: [], errors: [] }
 
-      ActiveRecord::Base.transaction do
-        Company.lock.find(company.id)
-        pay_period.with_lock do
-          raise ArgumentError, "Cannot apply to a non-editable pay period" unless pay_period.can_edit?
-          if pay_period.pending_portal_submission? ||
-            PayrollImportRecord.where(payroll_intake_session_id: session.id).joins(:submission_imports).exists? ||
-            session.documents.where.not(payroll_submission_document_id: nil).exists?
-            raise ArgumentError, "Review portal sources through the payroll file import review before applying"
-          end
+      # Organization -> Company -> payroll.firm_ops switch -> pay run.
+      PayPeriodWorksheetDrafts.with_lock(pay_period, actor: actor) do |worksheet_drafts|
+        raise ArgumentError, "Cannot apply to a non-editable pay period" unless pay_period.can_edit?
+        if pay_period.pending_portal_submission? ||
+          PayrollImportRecord.where(payroll_intake_session_id: session.id).joins(:submission_imports).exists? ||
+          session.documents.where.not(payroll_submission_document_id: nil).exists?
+          raise ArgumentError, "Review portal sources through the payroll file import review before applying"
+        end
 
-          excluded_employee_ids = pay_period.pay_period_excluded_employees.pluck(:employee_id).to_set
+        excluded_employee_ids = pay_period.pay_period_excluded_employees.pluck(:employee_id).to_set
 
-          session.with_lock(requires_new: true) do
-            raise ArgumentError, "Only previewed payroll intake sessions can be applied" unless session.applyable?
-            validate_workweek_snapshot!
+        session.with_lock(requires_new: true) do
+          raise ArgumentError, "Only previewed payroll intake sessions can be applied" unless session.applyable?
+          validate_workweek_snapshot!
 
-            disposition_plan = PayrollIntake::DispositionPlan.new(
-              session: session,
-              row_overrides: row_overrides,
-              actor: actor
-            ).validate!
-            decisions = disposition_plan.decisions
-            duplicate_employee_ids = duplicate_employee_ids_for(decisions, excluded_employee_ids)
+          disposition_plan = PayrollIntake::DispositionPlan.new(
+            session: session,
+            row_overrides: row_overrides,
+            actor: actor
+          ).validate!
+          decisions = disposition_plan.decisions
+          duplicate_employee_ids = duplicate_employee_ids_for(decisions, excluded_employee_ids)
+          worksheet_touched = worksheet_touched_for(decisions, excluded_employee_ids)
+          # Check before writing: a refused import changes nothing.
+          worksheet_drafts.check_change!(touched: worksheet_touched, expectation: @worksheet_expectation)
 
-            decisions.each do |decision|
-              row = decision.row
-              override = decision.override
-              unless decision.included?
-                disposition_plan.apply!(decision, status: "skipped")
-                results[:skipped] << {
-                  row_id: row.id,
-                  source_employee_name: row.source_employee_name,
-                  reason: decision.disposition,
-                  target_pay_period_id: decision.target_pay_period&.id
-                }
-                next
-              end
+          decisions.each do |decision|
+            row = decision.row
+            override = decision.override
+            unless decision.included?
+              disposition_plan.apply!(decision, status: "skipped")
+              results[:skipped] << {
+                row_id: row.id,
+                source_employee_name: row.source_employee_name,
+                reason: decision.disposition,
+                target_pay_period_id: decision.target_pay_period&.id
+              }
+              next
+            end
 
-              if row.warnings_payload.any? && !acknowledged?(override)
-                results[:errors] << { row_id: row.id, source_employee_name: row.source_employee_name, error: "Review or acknowledge row warnings before applying." }
-                next
-              end
+            if row.warnings_payload.any? && !acknowledged?(override)
+              results[:errors] << { row_id: row.id, source_employee_name: row.source_employee_name, error: "Review or acknowledge row warnings before applying." }
+              next
+            end
 
-              employee = employee_for(row, override)
-              unless employee
-                results[:errors] << { row_id: row.id, source_employee_name: row.source_employee_name, error: "Employee mapping required" }
-                next
-              end
+            employee = employee_for(row, override)
+            unless employee
+              results[:errors] << { row_id: row.id, source_employee_name: row.source_employee_name, error: "Employee mapping required" }
+              next
+            end
 
-              if excluded_employee_ids.include?(employee.id)
-                results[:errors] << {
-                  row_id: row.id,
-                  employee_id: employee.id,
-                  source_employee_name: row.source_employee_name,
-                  error: "This employee is excluded from the pay period. Choose Excluded and record why."
-                }
-                next
-              end
-
-              if duplicate_employee_ids.include?(employee.id)
-                results[:errors] << { row_id: row.id, employee_id: employee.id, source_employee_name: row.source_employee_name, error: "Multiple included intake rows map to #{employee.full_name}. Exclude or remap duplicates before applying." }
-                next
-              end
-
-              existing_item = pay_period.payroll_items.find_by(employee_id: employee.id)
-              if (readiness_blocker = PayrollReadinessPolicy.readiness_blocker_for(pay_period: pay_period, employee: employee, payroll_item: existing_item))
-                disposition_plan.apply!(decision, status: "skipped")
-                results[:skipped] << {
-                  row_id: row.id,
-                  employee_id: employee.id,
-                  name: employee.full_name,
-                  source_employee_name: row.source_employee_name,
-                  reason: "Skipped — #{readiness_blocker.reason} Hours were not imported.",
-                  code: "employee_readiness_incomplete",
-                  missing_keys: readiness_blocker.missing_keys
-                }
-                next
-              end
-
-              unresolved_errors = unresolved_validation_errors(row, override, employee)
-              if unresolved_errors.any?
-                results[:errors] << {
-                  row_id: row.id,
-                  employee_id: employee.id,
-                  source_employee_name: row.source_employee_name,
-                  error: unresolved_errors.join(" ")
-                }
-                next
-              end
-
-              values = validated_values_for(row, override)
-              if values[:tips_paid_out].positive? && values[:reported_tips] < values[:tips_paid_out]
-                values[:reported_tips] = values[:tips_paid_out]
-              end
-              validate_contractor_fields!(employee, values)
-
-              payroll_item = pay_period.payroll_items.lock.find_or_initialize_by(employee_id: employee.id)
-              overwrite_error = overwrite_error_for(payroll_item)
-              if overwrite_error
-                results[:errors] << { row_id: row.id, employee_id: employee.id, source_employee_name: row.source_employee_name, error: overwrite_error }
-                next
-              end
-
-              if payroll_item.variable_salary_missing?
-                results[:errors] << { row_id: row.id, employee_id: employee.id, source_employee_name: row.source_employee_name, error: "Enter this employee's variable salary amount before applying payroll intake." }
-                next
-              end
-
-              unless @hours_write.accept?(payroll_item, source: session.source_type,
-                  reviewed_replace: reviewed_replace?(payroll_item))
-                disposition_plan.apply!(decision, status: "skipped")
-                results[:skipped] << { row_id: row.id, employee_id: employee.id, name: employee.full_name,
-                  reason: HoursSources::Write::KEPT_SAVED_HOURS }
-                next
-              end
-
-              # This row is about to be built and calculated. Recalculation
-              # rewrites scheduled loan lines, which an approved run freezes.
-              # A rolled-back or all-skipped apply keeps the approval.
-              LoanSchedules.release_frozen_lines!(pay_period, reason: "Payroll intake was applied after approval.")
-              apply_values!(payroll_item, employee, values)
-              row.update!(
-                employee: employee,
-                applied_payroll_item: payroll_item,
-                status: "applied",
-                excluded: false,
-                staff_overrides: override,
-                week1_hours: values[:week1_hours],
-                week2_hours: values[:week2_hours],
-                regular_hours: values[:regular_hours],
-                overtime_hours: values[:overtime_hours],
-                week1_tips: values[:week1_tips],
-                week2_tips: values[:week2_tips],
-                reported_tips: values[:reported_tips],
-                tips_paid_out: values[:tips_paid_out],
-                loan_deduction: values[:loan_deduction],
-                validation_errors: []
-              )
-              disposition_plan.apply!(
-                decision,
-                status: "applied",
-                employee: employee,
-                payroll_item: payroll_item,
-                staff_overrides: override
-              )
-
-              results[:applied] << {
+            if excluded_employee_ids.include?(employee.id)
+              results[:errors] << {
                 row_id: row.id,
                 employee_id: employee.id,
-                employee_name: employee.full_name,
-                regular_hours: payroll_item.hours_worked.to_f,
-                overtime_hours: payroll_item.overtime_hours.to_f,
-                pto_hours: payroll_item.pto_hours.to_f,
-                holiday_hours: payroll_item.holiday_hours.to_f,
-                reported_tips: payroll_item.reported_tips.to_f,
-                tips_paid_out: payroll_item.tips_paid_out.to_f,
-                bonus: payroll_item.bonus.to_f,
-                loan_deduction: payroll_item.loan_deduction.to_f
+                source_employee_name: row.source_employee_name,
+                error: "This employee is excluded from the pay period. Choose Excluded and record why."
               }
-            rescue ActiveRecord::RecordInvalid, ArgumentError => e
-              results[:errors] << { row_id: row.id, source_employee_name: row.source_employee_name, error: e.message }
+              next
             end
 
-            raise ActiveRecord::Rollback if results[:errors].any?
-
-            if results[:applied].any?
-              update_pay_period_after_apply!
-            elsif pay_period.intake_stale_session_id == session.id
-              pay_period.clear_intake_stale!
+            if duplicate_employee_ids.include?(employee.id)
+              results[:errors] << { row_id: row.id, employee_id: employee.id, source_employee_name: row.source_employee_name, error: "Multiple included intake rows map to #{employee.full_name}. Exclude or remap duplicates before applying." }
+              next
             end
-            finalize_session_after_apply!
+
+            existing_item = pay_period.payroll_items.find_by(employee_id: employee.id)
+            if (readiness_blocker = PayrollReadinessPolicy.readiness_blocker_for(pay_period: pay_period, employee: employee, payroll_item: existing_item))
+              disposition_plan.apply!(decision, status: "skipped")
+              results[:skipped] << {
+                row_id: row.id,
+                employee_id: employee.id,
+                name: employee.full_name,
+                source_employee_name: row.source_employee_name,
+                reason: "Skipped — #{readiness_blocker.reason} Hours were not imported.",
+                code: "employee_readiness_incomplete",
+                missing_keys: readiness_blocker.missing_keys
+              }
+              next
+            end
+
+            unresolved_errors = unresolved_validation_errors(row, override, employee)
+            if unresolved_errors.any?
+              results[:errors] << {
+                row_id: row.id,
+                employee_id: employee.id,
+                source_employee_name: row.source_employee_name,
+                error: unresolved_errors.join(" ")
+              }
+              next
+            end
+
+            values = validated_values_for(row, override)
+            if values[:tips_paid_out].positive? && values[:reported_tips] < values[:tips_paid_out]
+              values[:reported_tips] = values[:tips_paid_out]
+            end
+            validate_contractor_fields!(employee, values)
+
+            payroll_item = pay_period.payroll_items.lock.find_or_initialize_by(employee_id: employee.id)
+            overwrite_error = overwrite_error_for(payroll_item)
+            if overwrite_error
+              results[:errors] << { row_id: row.id, employee_id: employee.id, source_employee_name: row.source_employee_name, error: overwrite_error }
+              next
+            end
+
+            if payroll_item.variable_salary_missing?
+              results[:errors] << { row_id: row.id, employee_id: employee.id, source_employee_name: row.source_employee_name, error: "Enter this employee's variable salary amount before applying payroll intake." }
+              next
+            end
+
+            unless @hours_write.accept?(payroll_item, source: session.source_type,
+                reviewed_replace: reviewed_replace?(payroll_item))
+              disposition_plan.apply!(decision, status: "skipped")
+              results[:skipped] << { row_id: row.id, employee_id: employee.id, name: employee.full_name,
+                reason: HoursSources::Write::KEPT_SAVED_HOURS }
+              next
+            end
+
+            # This row is about to be built and calculated. Recalculation
+            # rewrites scheduled loan lines, which an approved run freezes.
+            # A rolled-back or all-skipped apply keeps the approval.
+            LoanSchedules.release_frozen_lines!(pay_period, reason: "Payroll intake was applied after approval.")
+            apply_values!(payroll_item, employee, values)
+            row.update!(
+              employee: employee,
+              applied_payroll_item: payroll_item,
+              status: "applied",
+              excluded: false,
+              staff_overrides: override,
+              week1_hours: values[:week1_hours],
+              week2_hours: values[:week2_hours],
+              regular_hours: values[:regular_hours],
+              overtime_hours: values[:overtime_hours],
+              week1_tips: values[:week1_tips],
+              week2_tips: values[:week2_tips],
+              reported_tips: values[:reported_tips],
+              tips_paid_out: values[:tips_paid_out],
+              loan_deduction: values[:loan_deduction],
+              validation_errors: []
+            )
+            disposition_plan.apply!(
+              decision,
+              status: "applied",
+              employee: employee,
+              payroll_item: payroll_item,
+              staff_overrides: override
+            )
+
+            results[:applied] << {
+              row_id: row.id,
+              employee_id: employee.id,
+              employee_name: employee.full_name,
+              regular_hours: payroll_item.hours_worked.to_f,
+              overtime_hours: payroll_item.overtime_hours.to_f,
+              pto_hours: payroll_item.pto_hours.to_f,
+              holiday_hours: payroll_item.holiday_hours.to_f,
+              reported_tips: payroll_item.reported_tips.to_f,
+              tips_paid_out: payroll_item.tips_paid_out.to_f,
+              bonus: payroll_item.bonus.to_f,
+              loan_deduction: payroll_item.loan_deduction.to_f
+            }
+          rescue ActiveRecord::RecordInvalid, ArgumentError => e
+            results[:errors] << { row_id: row.id, source_employee_name: row.source_employee_name, error: e.message }
           end
+
+          raise ActiveRecord::Rollback if results[:errors].any?
+
+          if results[:applied].any?
+            update_pay_period_after_apply!
+            applied_ids = results[:applied].map { |row| row[:employee_id] }.to_set
+            worksheet_drafts.preserve_through_change!(touched: worksheet_touched.select { |employee_id, _| applied_ids.include?(employee_id) },
+              expectation: @worksheet_expectation)
+          else
+            pay_period.clear_intake_stale! if pay_period.intake_stale_session_id == session.id
+            worksheet_drafts.preserve_through_change!(touched: {}, expectation: @worksheet_expectation) unless worksheet_drafts.firm_ops_on?
+          end
+          finalize_session_after_apply!
         end
       end
 
@@ -479,6 +487,22 @@ module PayrollIntake
       return nil if employee_id.blank?
 
       Employee.active.find_by(id: employee_id, company_id: company.id)
+    end
+
+    # Worksheet draft fields each included row will write, by employee. Rows
+    # the apply skips (excluded or not ready for payroll) are left out.
+    def worksheet_touched_for(decisions, excluded_employee_ids)
+      items = pay_period.payroll_items.index_by(&:employee_id)
+      decisions.each_with_object({}) do |decision, touched|
+        next unless decision.included?
+
+        employee = employee_for(decision.row, decision.override)
+        next if employee.blank? || excluded_employee_ids.include?(employee.id)
+        next if PayrollReadinessPolicy.readiness_blocker_for(pay_period: pay_period, employee: employee, payroll_item: items[employee.id])
+
+        components = decision.row.source_payload.to_h["payroll_components"]
+        touched[employee.id] = PayPeriodWorksheetDrafts.intake_fields(components)
+      end
     end
 
     def duplicate_employee_ids_for(decisions, excluded_employee_ids)

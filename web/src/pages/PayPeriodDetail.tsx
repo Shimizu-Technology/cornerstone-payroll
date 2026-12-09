@@ -23,6 +23,7 @@ import { PayRunReviewDialogs } from './pay-periods/pay-run/PayRunReviewDialogs';
 import { PayRunSummary } from './pay-periods/pay-run/PayRunSummary';
 import { PayRunProcessingActions } from './pay-periods/pay-run/PayRunProcessingActions';
 import { RefreshSetupDialog } from './pay-periods/pay-run/RefreshSetupDialog';
+import { WorksheetDraftGuardDialog } from './pay-periods/pay-run/WorksheetDraftControls';
 import { PayRunDialogs } from './pay-periods/pay-run/PayRunDialogs';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import type { PayRunWorkspaceTab } from '@/lib/routes';
@@ -152,7 +153,8 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
     ...(payPeriod.parallel_run ? [{ text: 'Parallel comparison · cannot commit', href: route('activity') }] : []),
   ];
   return <div>
-    <UnsavedPayrollChangesGuard dirty={(sections.processing.isDraft || sections.processing.isCalculated) && sections.hours.hasStagedWorksheetChanges} />
+    <UnsavedPayrollChangesGuard dirty={(sections.processing.isDraft || sections.processing.isCalculated) && sections.hours.hasUnsavedWorksheetChanges} />
+    <WorksheetDraftGuardDialog {...sections.worksheetDraftGuard} />
     <SourceCoverageDialog {...sections.coverage} />
     <PayRunReviewDialogs {...sections.reviewDialogs} />
     <RefreshSetupDialog {...sections.refreshDialog} />

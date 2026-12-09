@@ -25,6 +25,9 @@ module LoanSchedules
       end
 
       LoanSchedules.with_open_switch!(@loan.company) do
+        # Lock order (§6.2, §6.5): Organization -> Company -> activation ->
+        # affected draft/calculated PayPeriods (by id) -> EmployeeLoan.
+        affected_runs = PayPeriod.where(company_id: @loan.company_id, status: %w[draft calculated]).order(:id).lock.to_a
         @loan.lock!
         owed = Ledger.owed(@loan)
         raise Invalid, "#{@loan.name} has no carried amount to waive" unless owed.positive?
@@ -33,6 +36,7 @@ module LoanSchedules
         raise Invalid, "Waive at most #{LoanSchedules.money(owed)}, the carried amount" if amount > owed
 
         entry = Ledger.append!(@loan, entry_type: "waiver", amount: amount, reason: @reason, recorded_by: @actor)
+        affected_runs.each(&:bump_worksheet_revision!)
         AuditLog.record!(user: @actor, company_id: @loan.company_id, action: "employee_loans#waive_scheduled_carry",
           record_type: "EmployeeLoan", record_id: @loan.id, subject_name: @loan.name,
           metadata: { employee_loan_id: @loan.id, entry_id: entry.id, amount: format("%.2f", amount),

@@ -114,6 +114,7 @@ KIOSK_EXACT_PATHS = frozenset({
     "web/src/services/payrollSubmissions.ts",
     "web/src/services/platform-entitlements.ts",
     "web/src/services/w4-paper-entry.ts",
+    "web/src/services/worksheet-draft-prompt.ts",
     "web/src/services/write-maintenance.ts",
 })
 

@@ -15,11 +15,14 @@ module TimeTracking
     # The payday rule's scheduled_pay_date and pay_date_shift_reason describe
     # pay_date (already operational) and were added after evidence existed.
     PAYDAY_RULE_PERIOD_FIELDS = %w[scheduled_pay_date pay_date_shift_reason].freeze
+    # Draft hours worksheet revision (#861) changes only while a run is edited
+    # and was added after v1 evidence existed.
+    WORKSHEET_DRAFT_PERIOD_FIELDS = %w[worksheet_revision].freeze
     PERIOD_OPERATIONAL_FIELDS = (%w[rollback_review_required updated_at pay_date tax_sync_status tax_sync_attempts
-      tax_sync_idempotency_key tax_sync_last_error tax_synced_at] + SUPPLEMENTAL_WITHHOLDING_FIELDS + PAYDAY_RULE_PERIOD_FIELDS).freeze
-    # v1 evidence predates rollback_review_required, and may predate either
+      tax_sync_idempotency_key tax_sync_last_error tax_synced_at] + SUPPLEMENTAL_WITHHOLDING_FIELDS + PAYDAY_RULE_PERIOD_FIELDS + WORKSHEET_DRAFT_PERIOD_FIELDS).freeze
+    # v1 evidence predates rollback_review_required, and may predate any
     # later column group.
-    PERIOD_FIELDS_ADDED_AFTER_V1 = [ SUPPLEMENTAL_WITHHOLDING_FIELDS, PAYDAY_RULE_PERIOD_FIELDS ].freeze
+    PERIOD_FIELDS_ADDED_AFTER_V1 = [ SUPPLEMENTAL_WITHHOLDING_FIELDS, PAYDAY_RULE_PERIOD_FIELDS, WORKSHEET_DRAFT_PERIOD_FIELDS ].freeze
 
     def initialize(allocation:, source:, line:)
       @allocation = allocation
