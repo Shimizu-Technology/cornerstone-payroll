@@ -124,4 +124,30 @@ RSpec.describe "Prior-provider history drafts by tax year", type: :request do
     expect(onboarding.evidence.fetch(key).sole).to include("register_name" => "Register attested before the year change")
     expect(drafts.pluck(:tax_year)).to eq([ 2024 ])
   end
+
+  it "falls back to the client's sole draft when tax_year is omitted, and refuses a missing explicit tax_year" do
+    key = PriorProviderHistory::RegisterConfirmation::ATTESTATIONS_KEY
+    save(@payload.merge("tax_year" => 2025, "takeover_on" => "2025-11-01"))
+    staged = drafts.find_by!(tax_year: 2025)
+    staged.update_columns(payload: staged.payload.merge(key => [ { "register_name" => "Sole draft attestation" } ]))
+
+    plan = PriorProviderHistory::Plan.new(company: @company, payload: @payload).call
+    post "/api/v1/admin/prior_provider_histories", params: { payload: JSON.generate(@payload), preview_digest: plan.digest,
+      idempotency_key: "missing-explicit-draft", files: [ history_upload ], tax_year: 2024,
+      acknowledgement: PriorProviderHistory::Conversion::ACKNOWLEDGEMENT }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("saved draft for 2024 is no longer available")
+    expect(PriorProviderHistoryOnboarding.where(company: @company)).to be_empty
+    expect(drafts.pluck(:tax_year)).to eq([ 2025 ])
+
+    post "/api/v1/admin/prior_provider_histories", params: { payload: JSON.generate(@payload), preview_digest: plan.digest,
+      idempotency_key: "sole-draft-fallback", files: [ history_upload ],
+      acknowledgement: PriorProviderHistory::Conversion::ACKNOWLEDGEMENT }
+    expect(response).to have_http_status(:created), response.body
+
+    onboarding = PriorProviderHistoryOnboarding.find(response.parsed_body.dig("onboarding", "id"))
+    expect(onboarding.tax_year).to eq(2026)
+    expect(onboarding.evidence.fetch(key).sole).to include("register_name" => "Sole draft attestation")
+    expect(drafts).to be_empty
+  end
 end

@@ -266,6 +266,53 @@ describe("Prior-provider history", () => {
     expect(convert).toHaveBeenCalledWith(expect.objectContaining({ provider_name: "Prior Payroll Inc." }), "d", expect.any(String), expect.any(Array), "RECORD ALREADY PAID HISTORY", 2026);
   });
 
+  it("waits for an in-flight year-changing draft save and records using the returned draft year", async () => {
+    const data = recordablePage();
+    data.draft!.tax_year = 2025;
+    vi.mocked(priorProviderHistoryApi.get).mockResolvedValue(data);
+    vi.spyOn(priorProviderHistoryApi, "preview").mockResolvedValue({ ready: true, errors: [], digest: "d", totals: { gross_pay: "5800" } });
+    const convert = vi.spyOn(priorProviderHistoryApi, "convert").mockResolvedValue({ onboarding: onboarding() });
+
+    let finishSave!: (value: { draft: NonNullable<HistoryPage["draft"]> }) => void;
+    vi.mocked(priorProviderHistoryApi.saveDraft).mockImplementationOnce(
+      () => new Promise((resolve) => { finishSave = resolve; }),
+    );
+
+    open();
+    await screen.findByText(/Saved .* by Alex Example/);
+
+    // Mark dirty via a confirmation checkbox, then start a year-changing save
+    // (2025 -> 2026) that stays in flight while confirming Record.
+    const boxes = screen.getAllByRole("checkbox");
+    fireEvent.click(boxes[0]);
+    fireEvent.click(boxes[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Save progress" }));
+    expect(priorProviderHistoryApi.saveDraft).toHaveBeenCalledWith(expect.objectContaining({ tax_year: 2026 }), 3, 4, 2025);
+
+    const dialog = await openRecordDialog();
+    fireEvent.click(within(dialog).getByLabelText(/I checked these amounts/));
+
+    vi.mocked(priorProviderHistoryApi.get).mockResolvedValue({ ...page(), candidates: [], onboardings: [onboarding()] });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Record history" }));
+    await act(async () => {});
+    expect(convert).not.toHaveBeenCalled();
+
+    await act(async () => {
+      finishSave({
+        draft: {
+          ...data.draft!,
+          tax_year: 2026,
+          lock_version: 5,
+          updated_at: "2026-11-02T03:00:00Z",
+          updated_by_name: "Jordan Example",
+        },
+      });
+    });
+
+    await screen.findByText(/History recorded/);
+    expect(convert).toHaveBeenCalledWith(expect.objectContaining({ provider_name: "Prior Payroll Inc." }), "d", expect.any(String), expect.any(Array), "RECORD ALREADY PAID HISTORY", 2026);
+  });
+
   it("keeps the request key across a lost response but never reports an undone recording as recorded", async () => {
     vi.mocked(priorProviderHistoryApi.get).mockResolvedValue(recordablePage());
     vi.spyOn(priorProviderHistoryApi, "preview").mockResolvedValue({ ready: true, errors: [], digest: "d", totals: { gross_pay: "5800" } });

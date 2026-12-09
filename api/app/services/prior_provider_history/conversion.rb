@@ -39,6 +39,7 @@ module PriorProviderHistory
         plan = Plan.new(company: company, payload: payload).call
         raise ArgumentError, plan.errors.join("; ") unless plan.ready?
         raise ArgumentError, "History changed after reconciliation; preview it again" unless plan.digest == preview_digest
+        draft = find_draft!(plan)
         stored = retain_sources!(storage, plan)
         batch = HistoricalImportBatch.create!(
           company: company, created_by: actor, applied_by: actor, applied_at: Time.current,
@@ -54,7 +55,6 @@ module PriorProviderHistory
         )
         stored.each { |attributes| batch.historical_import_source_files.create!(attributes) }
         create_snapshots!(batch, plan)
-        draft = PriorProviderHistoryDraft.lock.find_by(company: company, tax_year: draft_tax_year || plan.tax_year)
         onboarding = PriorProviderHistoryOnboarding.create!(
           company: company, historical_import_batch: batch, created_by: actor, tax_year: plan.tax_year,
           takeover_on: plan.takeover_on, preview_digest: plan.digest, idempotency_key: idempotency_key,
@@ -81,6 +81,19 @@ module PriorProviderHistory
     private
 
     attr_reader :company, :actor, :payload, :preview_digest, :idempotency_key, :files, :acknowledgement, :draft_tax_year
+
+    # Explicit draft_tax_year must still exist so recording never silently drops
+    # staged register evidence. Single-year callers (omitted draft_tax_year)
+    # prefer the payload year's draft, else fall back to the client's only draft.
+    def find_draft!(plan)
+      drafts = PriorProviderHistoryDraft.lock.where(company: company).order(:tax_year).to_a
+      if draft_tax_year
+        drafts.find { |candidate| candidate.tax_year == draft_tax_year } ||
+          raise(ArgumentError, "The saved draft for #{draft_tax_year} is no longer available. Reload before recording.")
+      else
+        drafts.find { |candidate| candidate.tax_year == plan.tax_year } || (drafts.first if drafts.one?)
+      end
+    end
 
     # Copied from the server-owned draft, never from the submitted payload, and
     # marked with whether each attestation still describes the recorded dates.

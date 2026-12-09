@@ -101,7 +101,6 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   const [payload, setPayload] = useState<HistoryPayload | null>(null);
   const [step, setStep] = useState(0);
   const [version, setVersion] = useState<number | undefined>(undefined);
-  const [draftYear, setDraftYear] = useState<number | undefined>(undefined);
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [savedAt, setSavedAt] = useState<string>("");
   const [files, setFiles] = useState<File[]>([]);
@@ -115,6 +114,8 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   const loadRequestId = useRef(0);
   const dirty = useRef(false);
   const requestBusy = useRef(false);
+  const draftYearRef = useRef<number | undefined>(undefined);
+  const saveInFlight = useRef<Promise<{ ok: boolean; taxYear: number | undefined; error?: string }> | null>(null);
   const requestKeyPrefix = `prior-provider-history:${userId}:${companyId}:request:`;
 
   useEffect(() => {
@@ -134,7 +135,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
       setPayload(initialPayload(result));
       setStep(result.draft?.step ?? 0);
       setVersion(result.draft?.lock_version);
-      setDraftYear(result.draft?.tax_year);
+      draftYearRef.current = result.draft?.tax_year;
       setSavedAt(result.draft ? `${formatGuamDateTime(result.draft.updated_at, { second: undefined })} by ${result.draft.updated_by_name}` : "");
       setSaveState(result.draft ? "saved" : "idle");
       dirty.current = false;
@@ -151,36 +152,47 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   const active = page?.onboardings.find((record) => record.status !== "reversed");
 
   const save = useCallback(async () => {
-    if (!payload || !canManage || active) return;
+    if (!payload || !canManage || active) return { ok: true, taxYear: draftYearRef.current };
     setSaveState("saving");
     setError("");
     dirty.current = false;
-    try {
-      const result = await priorProviderHistoryApi.saveDraft(payload, Math.min(step, 3), version, draftYear);
-      if (!mounted.current) return;
-      setVersion(result.draft.lock_version);
-      setDraftYear(result.draft.tax_year);
-      setSavedAt(formatGuamDateTime(result.draft.updated_at, { second: undefined }));
-      setSaveState(dirty.current ? "unsaved" : "saved");
-    } catch (err) {
-      if (!mounted.current) return;
-      if (err instanceof ApiError && err.status === 409) {
-        setSaveState("conflict");
-        setError(err.message);
-      } else {
-        dirty.current = true;
-        setSaveState("error");
-        setError(err instanceof Error ? err.message : "Couldn’t save progress. Retry when you’re ready.");
+    const request = (async (): Promise<{ ok: boolean; taxYear: number | undefined; error?: string }> => {
+      try {
+        const result = await priorProviderHistoryApi.saveDraft(payload, Math.min(step, 3), version, draftYearRef.current);
+        if (!mounted.current) return { ok: true, taxYear: result.draft.tax_year };
+        setVersion(result.draft.lock_version);
+        draftYearRef.current = result.draft.tax_year;
+        setSavedAt(formatGuamDateTime(result.draft.updated_at, { second: undefined }));
+        setSaveState(dirty.current ? "unsaved" : "saved");
+        return { ok: true, taxYear: result.draft.tax_year };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Couldn’t save progress. Retry when you’re ready.";
+        if (!mounted.current) return { ok: false, taxYear: draftYearRef.current, error: message };
+        if (err instanceof ApiError && err.status === 409) {
+          setSaveState("conflict");
+          setError(err.message);
+        } else {
+          dirty.current = true;
+          setSaveState("error");
+          setError(message);
+        }
+        return { ok: false, taxYear: draftYearRef.current, error: message };
       }
+    })();
+    saveInFlight.current = request;
+    try {
+      return await request;
+    } finally {
+      if (saveInFlight.current === request) saveInFlight.current = null;
     }
-  }, [payload, step, version, draftYear, canManage, active]);
+  }, [payload, step, version, canManage, active]);
 
   // Autosave quietly after edits so work can be resumed at any step.
   useEffect(() => {
-    if (!dirty.current || saveState === "conflict" || saveState === "saving" || saveState === "error") return;
+    if (busy || !dirty.current || saveState === "conflict" || saveState === "saving" || saveState === "error") return;
     const timer = window.setTimeout(() => void save(), AUTOSAVE_MS);
     return () => window.clearTimeout(timer);
-  }, [payload, step, save, saveState]);
+  }, [busy, payload, step, save, saveState]);
 
   const update = (next: HistoryPayload) => {
     setPayload(next);
@@ -231,11 +243,11 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
       if (!payload) return;
       setConfirmFailures(null);
       try {
-        const result = await priorProviderHistoryApi.confirmRegisters(payload, Math.min(step, 3), version, registerName, summary, draftYear);
+        const result = await priorProviderHistoryApi.confirmRegisters(payload, Math.min(step, 3), version, registerName, summary, draftYearRef.current);
         if (!mounted.current) return;
         setPayload(result.draft.payload);
         setVersion(result.draft.lock_version);
-        setDraftYear(result.draft.tax_year);
+        draftYearRef.current = result.draft.tax_year;
         setSavedAt(formatGuamDateTime(result.draft.updated_at, { second: undefined }));
         dirty.current = false;
         setSaveState("saved");
@@ -424,12 +436,20 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
               onConfirm={() =>
                 void perform(async () => {
                   if (!preview?.ready) return;
+                  if (saveInFlight.current) {
+                    const saved = await saveInFlight.current;
+                    if (!mounted.current) return;
+                    if (!saved.ok) throw new Error(saved.error || "Couldn’t save progress before recording.");
+                  }
+                  if (saveState === "conflict") {
+                    throw new Error("Someone saved newer changes. Load the latest version before recording.");
+                  }
                   const requestKey = `${requestKeyPrefix}${preview.digest}`;
                   const key = sessionStorage.getItem(requestKey) || crypto.randomUUID();
                   sessionStorage.setItem(requestKey, key);
                   let recorded: HistoryOnboarding;
                   try {
-                    ({ onboarding: recorded } = await priorProviderHistoryApi.convert(payload, preview.digest, key, files, RECORD_ACK, draftYear));
+                    ({ onboarding: recorded } = await priorProviderHistoryApi.convert(payload, preview.digest, key, files, RECORD_ACK, draftYearRef.current));
                   } catch (err) {
                     // A 4xx means nothing was recorded under this key (or its
                     // recording was undone), so the next attempt needs a new key.
@@ -498,7 +518,11 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                     loading={busy}
                     onClick={() =>
                       void perform(async () => {
-                        await priorProviderHistoryApi.discardDraft(draftYear);
+                        if (saveInFlight.current) {
+                          await saveInFlight.current;
+                          if (!mounted.current) return;
+                        }
+                        await priorProviderHistoryApi.discardDraft(draftYearRef.current);
                         if (!mounted.current) return;
                         setDialog(null);
                         setFiles([]);

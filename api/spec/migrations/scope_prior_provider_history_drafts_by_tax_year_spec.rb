@@ -56,11 +56,15 @@ RSpec.describe ScopePriorProviderHistoryDraftsByTaxYear do
     expect(tax_year_index).to be_present
   end
 
-  it "falls back to the Guam save year when the payload year is outside 2000–2200" do
+  it "falls back to the Guam save year when the payload year is outside 2000–2200 and preserves normalized string years" do
     third_company = create(:company)
+    padded_company = create(:company)
+    zero_padded_company = create(:company)
     insert_draft!(company, tax_year: 2026, payload: { "tax_year" => "1999" }, updated_at: Time.utc(2026, 6, 1))
     insert_draft!(other_company, tax_year: 2026, payload: { "tax_year" => "2300" }, updated_at: Time.utc(2026, 12, 31, 15))
     insert_draft!(third_company, tax_year: 2026, payload: { "tax_year" => 2200 }, updated_at: Time.utc(2026, 6, 1))
+    insert_draft!(padded_company, tax_year: 2026, payload: { "tax_year" => " 2025 " }, updated_at: Time.utc(2026, 6, 1))
+    insert_draft!(zero_padded_company, tax_year: 2026, payload: { "tax_year" => "02025" }, updated_at: Time.utc(2026, 6, 1))
 
     in_rolled_back_savepoint do
       migration.suppress_messages { migration.down }
@@ -69,6 +73,8 @@ RSpec.describe ScopePriorProviderHistoryDraftsByTaxYear do
       expect(PriorProviderHistoryDraft.where(company: company).pluck(:tax_year)).to eq([ 2026 ])
       expect(PriorProviderHistoryDraft.where(company: other_company).pluck(:tax_year)).to eq([ 2027 ])
       expect(PriorProviderHistoryDraft.where(company: third_company).pluck(:tax_year)).to eq([ 2200 ])
+      expect(PriorProviderHistoryDraft.where(company: padded_company).pluck(:tax_year)).to eq([ 2025 ])
+      expect(PriorProviderHistoryDraft.where(company: zero_padded_company).pluck(:tax_year)).to eq([ 2025 ])
     end
     PriorProviderHistoryDraft.reset_column_information
   end

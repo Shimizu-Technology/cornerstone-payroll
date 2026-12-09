@@ -20,8 +20,8 @@ class ScopePriorProviderHistoryDraftsByTaxYear < ActiveRecord::Migration[8.1]
     execute <<~SQL.squish
       UPDATE #{TABLE}
       SET tax_year = CASE
-        WHEN payload->>'tax_year' ~ '^(20[0-9]{2}|21[0-9]{2}|2200)$'
-          THEN (payload->>'tax_year')::integer
+        WHEN btrim(payload->>'tax_year') ~ '^0*(20[0-9]{2}|21[0-9]{2}|2200)$'
+          THEN regexp_replace(btrim(payload->>'tax_year'), '^0+', '')::integer
         ELSE EXTRACT(YEAR FROM (updated_at AT TIME ZONE 'UTC') AT TIME ZONE 'Pacific/Guam')::integer
       END
     SQL
