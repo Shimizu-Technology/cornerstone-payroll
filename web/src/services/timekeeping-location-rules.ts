@@ -33,6 +33,7 @@ export interface LocationPolicy {
 export interface LocationRules {
   company_id: number;
   can_manage: boolean;
+  place_search_provider: 'nominatim' | 'google' | null;
   place_search_available: boolean;
   radius_bounds: { min_meters: number; max_meters: number };
   policy: LocationPolicy;
