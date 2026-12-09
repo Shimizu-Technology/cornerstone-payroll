@@ -766,7 +766,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
 
   if (switchedOff) {
     return (
-      <div className="space-y-4">
+      <div className={canAttest ? 'space-y-4 p-4 sm:p-6 lg:p-8' : 'space-y-4'}>
         <h1 className="text-2xl font-semibold">Shift review &amp; corrections</h1>
         <Alert tone="warning">
           {audience === 'supervisor'
@@ -779,7 +779,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
 
   if (unauthorizedMessage) {
     return (
-      <div className="space-y-4">
+      <div className={canAttest ? 'space-y-4 p-4 sm:p-6 lg:p-8' : 'space-y-4'}>
         <h1 className="text-2xl font-semibold">Shift review &amp; corrections</h1>
         <Alert tone="error">
           {unauthorizedMessage}
@@ -789,7 +789,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
   }
 
   return (
-    <div className="space-y-6">
+    <div className={canAttest ? 'space-y-6 p-4 sm:p-6 lg:p-8' : 'space-y-6'}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Shift review &amp; corrections</h1>
