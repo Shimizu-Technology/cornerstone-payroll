@@ -11,7 +11,6 @@ module Api
       class KioskPinController < BaseController
         include RecentVerification
 
-        before_action :set_no_store_headers!
         before_action :require_kiosk_pin_access!
         before_action :require_active_clock_worker!, only: %i[update generate]
         before_action :require_recent_verification!, only: %i[update generate]
@@ -53,11 +52,6 @@ module Api
         end
 
         private
-
-        def set_no_store_headers!
-          response.headers["Cache-Control"] = "private, no-store"
-          response.headers["Pragma"] = "no-cache"
-        end
 
         def service
           @service ||= Timekeeping::KioskPinHelp.new

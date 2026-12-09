@@ -20,6 +20,7 @@ require Rails.root.join("db/migrate/20261207140000_create_timekeeping_kiosk_acti
 require Rails.root.join("db/migrate/20261207140100_index_kiosk_intent_references")
 require Rails.root.join("db/migrate/20261207140200_link_kiosk_intents_to_clock_actions")
 require Rails.root.join("db/migrate/20261207140300_create_timekeeping_kiosk_leaving_reports")
+require Rails.root.join("db/migrate/20261209153000_add_kiosk_pin_self_set_and_worker_undo")
 
 RSpec.describe "Timekeeping kiosk rollback" do
   let(:organization) { create(:organization) }
@@ -36,6 +37,7 @@ RSpec.describe "Timekeeping kiosk rollback" do
   # Newest first, the order a rollback runs them.
   let(:migrations) do
     [
+      AddKioskPinSelfSetAndWorkerUndo.new,
       CreateTimekeepingKioskLeavingReports.new, LinkKioskIntentsToClockActions.new,
       KioskPlainIndexMigration.wrap(IndexKioskIntentReferences.new), CreateTimekeepingKioskActionIntents.new,
       AddRenewalRemindersToKioskDevices.new, AllowKioskSessionExtension.new,
@@ -63,6 +65,8 @@ RSpec.describe "Timekeeping kiosk rollback" do
     TimekeepingKioskDevice.reset_column_information
     TimekeepingKioskSetting.reset_column_information
     TimekeepingKioskWorkerCredential.reset_column_information
+    TimekeepingShift.reset_column_information
+    TimekeepingPunch.reset_column_information
     TimekeepingBreak.reset_column_information
     TimekeepingShiftException.reset_column_information
     TimekeepingKioskSession.reset_column_information
@@ -76,7 +80,9 @@ RSpec.describe "Timekeeping kiosk rollback" do
   end
 
   def kiosk_schema_intact?(connection)
-    connection.table_exists?(:timekeeping_kiosk_leaving_reports) &&
+    connection.column_exists?(:timekeeping_kiosk_worker_credentials, :pin_self_set_pending) &&
+      connection.column_exists?(:timekeeping_shifts, :undone_at) &&
+      connection.table_exists?(:timekeeping_kiosk_leaving_reports) &&
       connection.foreign_key_exists?(:timekeeping_kiosk_action_intents, name: :fk_tk_kiosk_intents_clock_action) &&
       connection.index_name_exists?(:timekeeping_clock_actions, "idx_timekeeping_clock_actions_tenant_key") &&
       connection.index_name_exists?(:timekeeping_kiosk_sessions, "idx_tk_kiosk_sessions_commit_grant_digest") &&

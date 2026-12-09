@@ -2,6 +2,7 @@
 
 require_relative "support/timekeeping_phone_clock_guards"
 require_relative "support/timekeeping_breaks_and_recovery_guards"
+require_relative "support/timekeeping_kiosk_guards"
 
 # Adds:
 # 1. pin_self_set_pending on timekeeping_kiosk_worker_credentials so an admin can
@@ -207,7 +208,9 @@ class AddKioskPinSelfSetAndWorkerUndo < ActiveRecord::Migration[8.1]
   end
 
   def down
+    execute "SET LOCAL lock_timeout = '5s'"
     execute "SET LOCAL row_security = off"
+    TimekeepingKioskGuards.refuse_retained_kiosk_state!(connection)
     execute <<~SQL
       LOCK TABLE timekeeping_punches, timekeeping_breaks, timekeeping_shifts, timekeeping_kiosk_worker_credentials
         IN ACCESS EXCLUSIVE MODE

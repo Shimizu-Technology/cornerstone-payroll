@@ -683,7 +683,7 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
 
       get "/api/v1/employee/kiosk_pin", headers: worker_headers(worker_a, link_a)
       expect(response).to have_http_status(:ok)
-      expect(response.headers["Cache-Control"]).to eq("private, no-store")
+      expect(response.headers["Cache-Control"]).to include("no-store")
       expect(response.parsed_body.fetch("kiosk_pin")).to include(
         "can_change" => true,
         "can_generate" => true,
@@ -718,7 +718,7 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       # Option A: "Get a new PIN" generates a strong 6-digit PIN shown once with no-store.
       post "/api/v1/employee/kiosk_pin/generate", headers: worker_headers(worker_a, link_a)
       expect(response).to have_http_status(:ok), response.body
-      expect(response.headers["Cache-Control"]).to eq("private, no-store")
+      expect(response.headers["Cache-Control"]).to include("no-store")
       generated = response.parsed_body.fetch("pin")
       expect(generated).to match(/\A\d{6}\z/)
       expect(Timekeeping::KioskPinVerifier.verify_pin(generated, credential_for(employee_a).pin_verifier)).to be(true)
