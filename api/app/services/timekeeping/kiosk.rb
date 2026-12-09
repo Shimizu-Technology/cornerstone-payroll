@@ -610,18 +610,25 @@ module Timekeeping
         assert_pin_only_capacity!(locked_company) if activating && settings.pin_only?
 
         now = Time.current
+        target_worker_code = if credential
+          clean_code && !settings.pin_only? ? clean_code : credential.worker_code
+        else
+          clean_code && !settings.pin_only? ? clean_code : next_worker_code(locked_company)
+        end
         returned_pin = nil
         attributes = case normalized_mode
         when "generate"
-          returned_pin = KioskPinLookup.generate!(company_id: locked_company.id)
+          returned_pin = KioskPinLookup.generate!(company_id: locked_company.id, worker_code: target_worker_code)
           system_pin_attributes(locked_company, returned_pin, actor: actor, now: now)
         when "custom"
           if KioskPinPolicy.weak?(pin) || KioskPinLookup.weak?(pin) ||
+              (target_worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, target_worker_code.to_s)) ||
               KioskPinLookup.matching(pin, company_id: locked_company.id).where.not(id: credential&.id).exists?
             raise ValidationError.new("pin_unavailable", PIN_UNAVAILABLE_MESSAGE)
           end
           system_pin_attributes(locked_company, pin, actor: actor, now: now)
         when "worker_self_set"
+          assert_worker_self_set_eligible!(locked_company, employee)
           self_set_pending_attributes(actor: actor, now: now)
         end
 
@@ -634,7 +641,7 @@ module Timekeeping
               company: locked_company,
               clock_subject: subject,
               employee: employee,
-              worker_code: (clean_code && !settings.pin_only?) ? clean_code : next_worker_code(locked_company)
+              worker_code: target_worker_code
             )
           )
         end
@@ -4164,6 +4171,24 @@ module Timekeeping
         disabled_at: nil,
         disabled_by_user: nil
       }
+    end
+
+    def assert_worker_self_set_eligible!(company, employee)
+      return if worker_self_set_eligible?(company, employee)
+
+      raise ValidationError.new(
+        "employee_portal_required",
+        "This worker needs an active employee portal account before they can set their own PIN. Generate or type a PIN instead."
+      )
+    end
+
+    def worker_self_set_eligible?(company, employee)
+      return false unless EmployeeAccountLink.portal_enabled_for?(company, retire_windows: false)
+
+      link = EmployeeAccountLink.includes(:user).find_by(company_id: company.id, employee_id: employee.id, status: "active")
+      return false unless link&.user&.active? && !link.activation_locked?
+
+      link.user.payroll_access_allowed?(deactivate_closed_practice: false)
     end
 
     def self_set_pending_attributes(actor:, now:)

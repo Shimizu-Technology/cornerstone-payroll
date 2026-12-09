@@ -188,7 +188,31 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body).to eq("code" => "pin_unavailable", "error" => "That PIN can't be used — try another.")
 
-      # 2. Admin chooses "Let them set it" (worker_self_set) for employee_a.
+      # Custom PIN matching the worker's 6-digit worker_code is rejected too.
+      TenantScope.with_company(company.id) do
+        TimekeepingKioskWorkerCredential.find_by!(employee_id: employee_b.id).update!(worker_code: "619384")
+      end
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_b.id}/pin",
+        params: { mode: "custom", pin: "619384" }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq("code" => "pin_unavailable", "error" => "That PIN can't be used — try another.")
+
+      # Unlinked worker (employee_b has no active employee portal link) cannot be put in worker_self_set,
+      # and their existing working PIN remains intact.
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_b.id}/pin",
+        params: { mode: "worker_self_set" }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("code")).to eq("employee_portal_required")
+      post "/api/v1/admin/timekeeping_kiosk_pins/workers/#{employee_b.id}/reset",
+        params: { mode: "worker_self_set" }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("code")).to eq("employee_portal_required")
+      expect(start_session!(device_token, "482917").dig("worker", "status")).to eq("clocked_out")
+
+      # 2. Admin chooses "Let them set it" (worker_self_set) for employee_a (who has an active portal link).
       post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/pin",
         params: { mode: "worker_self_set" }.to_json,
         headers: admin_headers
@@ -242,6 +266,39 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
         "today_completed_seconds" => 0,
         "week_completed_seconds" => 0
       )
+
+      # Changing or generating own PIN while an unexpired commit grant exists revokes the grant cleanly.
+      patch "/api/v1/employee/kiosk_pin",
+        params: { pin: "829416", pin_confirmation: "829416" }.to_json,
+        headers: worker_headers
+      expect(response).to have_http_status(:ok), response.body
+
+      revoked_reason = TenantScope.with_company(company.id) do
+        TimekeepingKioskSession.where(employee_id: employee_a.id).order(:id).last.commit_grant_revoked_reason
+      end
+      expect(revoked_reason).to eq("credential_updated")
+
+      start_session!(device_token, "829416")
+      post "/api/v1/employee/kiosk_pin/generate",
+        params: {}.to_json,
+        headers: worker_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("pin")).to match(/\A\d{6}\z/)
+
+      # KioskPinLookup.generate! skips KioskPinPolicy weak PINs (like 121212) and the worker's own code.
+      fake_random = Class.new do
+        def initialize(seq)
+          @seq = seq.dup
+        end
+
+        def random_number(_max)
+          @seq.shift
+        end
+      end.new([ 121_212, 619_384, 593_812 ])
+      generated = TenantScope.with_company(company.id) do
+        Timekeeping::KioskPinLookup.generate!(company_id: company.id, random: fake_random, worker_code: "619384")
+      end
+      expect(generated).to eq("593812")
     end
   end
 

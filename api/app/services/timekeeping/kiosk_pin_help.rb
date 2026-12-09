@@ -119,7 +119,7 @@ module Timekeeping
           company_id: locked_company.id, clock_subject_id: subject.id, status: "revoked", reason: "pin_changed", now: now
         )
         revoke_commit_grants_for_subject!(
-          company_id: locked_company.id, clock_subject_id: subject.id, reason: "pin_changed", now: now
+          company_id: locked_company.id, clock_subject_id: subject.id, reason: "credential_updated", now: now
         )
 
         AuditLog.record!(
@@ -177,7 +177,7 @@ module Timekeeping
 
         lock_events = clear_code_lock!(locked_company, credential, actor: fresh_user, now: now)
         if settings.pin_only?
-          pin = KioskPinLookup.generate!(company_id: locked_company.id)
+          pin = KioskPinLookup.generate!(company_id: locked_company.id, worker_code: credential.worker_code)
           credential.update!(system_pin_attributes(locked_company, pin, actor: fresh_user, now: now))
         else
           pin = KioskPinPolicy.generate_reset_pin(worker_code: credential.worker_code)
@@ -187,7 +187,7 @@ module Timekeeping
           company_id: locked_company.id, clock_subject_id: subject.id, status: "revoked", reason: "pin_changed", now: now
         )
         revoke_commit_grants_for_subject!(
-          company_id: locked_company.id, clock_subject_id: subject.id, reason: "pin_changed", now: now
+          company_id: locked_company.id, clock_subject_id: subject.id, reason: "credential_updated", now: now
         )
 
         AuditLog.record!(
@@ -309,7 +309,7 @@ module Timekeeping
         case normalized_mode
         when "generate"
           if settings.pin_only?
-            returned_pin = KioskPinLookup.generate!(company_id: locked_company.id)
+            returned_pin = KioskPinLookup.generate!(company_id: locked_company.id, worker_code: credential.worker_code)
             credential.update!(system_pin_attributes(locked_company, returned_pin, actor: actor, now: now))
           else
             returned_pin = KioskPinPolicy.generate_reset_pin(worker_code: credential.worker_code)
@@ -319,6 +319,7 @@ module Timekeeping
           if settings.pin_only?
             raise ValidationError.new("invalid_pin", "PIN must be 6 digits.") unless KioskPinLookup.valid_format?(pin)
             if KioskPinPolicy.weak?(pin) || KioskPinLookup.weak?(pin) ||
+                (credential.worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, credential.worker_code.to_s)) ||
                 KioskPinLookup.matching(pin, company_id: locked_company.id).where.not(id: credential.id).exists?
               raise ValidationError.new("pin_unavailable", Kiosk::PIN_UNAVAILABLE_MESSAGE)
             end
@@ -332,6 +333,7 @@ module Timekeeping
             credential.update!(new_pin_attributes(KioskPinVerifier.hash_pin(pin), actor: actor, now: now))
           end
         when "worker_self_set"
+          assert_worker_self_set_eligible!(locked_company, employee)
           credential.update!(self_set_pending_attributes(actor: actor, now: now))
         end
 

@@ -16,9 +16,6 @@ require_relative "support/timekeeping_kiosk_guards"
 class AddKioskPinSelfSetAndWorkerUndo < ActiveRecord::Migration[8.1]
   def up
     add_column :timekeeping_kiosk_worker_credentials, :pin_self_set_pending, :boolean, default: false, null: false
-    add_check_constraint :timekeeping_kiosk_worker_credentials,
-      "pin_self_set_pending = false OR (pin_lookup_digest IS NULL AND pin_lookup_key_version IS NULL)",
-      name: :tk_kiosk_creds_self_set_pending_check
 
     # --- timekeeping_shifts ---
     add_column :timekeeping_shifts, :undone_at, :datetime
@@ -57,8 +54,11 @@ class AddKioskPinSelfSetAndWorkerUndo < ActiveRecord::Migration[8.1]
         AND undone_action_key IS NULL
       ) OR (
         status = 'undone'
+        AND clocked_out_at IS NOT NULL
         AND clocked_out_at = clocked_in_at
+        AND clock_out_work_date IS NOT NULL
         AND clock_out_work_date = clock_in_work_date
+        AND worked_seconds IS NOT NULL
         AND worked_seconds = 0
         AND paid_break_seconds = 0
         AND unpaid_break_seconds = 0
@@ -122,8 +122,11 @@ class AddKioskPinSelfSetAndWorkerUndo < ActiveRecord::Migration[8.1]
         AND undone_action_key IS NULL
       ) OR (
         status = 'undone'
+        AND ended_at IS NOT NULL
         AND ended_at = started_at
+        AND end_work_date IS NOT NULL
         AND end_work_date = start_work_date
+        AND duration_seconds IS NOT NULL
         AND duration_seconds = 0
         AND end_action_key IS NULL
         AND end_capture_channel IS NULL
@@ -325,7 +328,6 @@ class AddKioskPinSelfSetAndWorkerUndo < ActiveRecord::Migration[8.1]
     remove_column :timekeeping_shifts, :undone_action_key
     remove_column :timekeeping_shifts, :undone_at
 
-    remove_check_constraint :timekeeping_kiosk_worker_credentials, name: :tk_kiosk_creds_self_set_pending_check
     remove_column :timekeeping_kiosk_worker_credentials, :pin_self_set_pending
   end
 end
