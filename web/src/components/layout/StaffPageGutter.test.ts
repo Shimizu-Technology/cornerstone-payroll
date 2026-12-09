@@ -16,9 +16,14 @@ const WRAPPER_COMPONENTS = new Set([
 // Components that only redirect or delegate rendering to another padded workspace component.
 const DELEGATE_ONLY = new Set(['Form500Page', 'PayRunWorkspace']);
 
-const PAD_RE = /\b(?:p-[1-9]|px-[1-9]|pl-[1-9]|p-\[|px-\[|pageClass\()/;
+// Minimum 16px mobile horizontal gutter (Tailwind scale 4+ or explicit >= 16px / >= 1rem).
+const PAD_RE = /\b(?:p-(?:[4-9]|1[0-2])|px-(?:[4-9]|1[0-2])|pl-(?:[4-9]|1[0-2])|p-\[(?:1[6-9]|[2-9]\d)px\]|px-\[(?:1[6-9]|[2-9]\d)px\]|p-\[(?:[1-9](?:\.\d+)?rem)\]|px-\[(?:[1-9](?:\.\d+)?rem)\]|pageClass\()/;
 
-function resolveRouteFiles(): Array<{ name: string; filePath: string; relPath: string }> {
+function resolveRouteFiles(): {
+  resolved: Array<{ name: string; filePath: string; relPath: string }>;
+  unresolved: string[];
+  routeCount: number;
+} {
   const imports = new Map<string, string>();
   for (const m of APP_TSX.matchAll(/import\s+(?:(\w+)|\{\s*([^}]+)\s*\})\s+from\s+['"](@\/[^'"]+)['"]/g)) {
     const target = m[3].replace('@/', '');
@@ -38,28 +43,42 @@ function resolveRouteFiles(): Array<{ name: string; filePath: string; relPath: s
   const start = APP_TSX.indexOf('<Layout />');
   const end = APP_TSX.indexOf('Catch-all redirect', start);
   const layoutBlock = APP_TSX.slice(start, end);
+  const routeCount = [...layoutBlock.matchAll(/<Route\b/g)].length;
   const names = [...new Set([...layoutBlock.matchAll(/<([A-Z]\w+)\b/g)].map((m) => m[1]))]
     .filter((name) => !WRAPPER_COMPONENTS.has(name) && !DELEGATE_ONLY.has(name))
     .sort();
 
   const resolved: Array<{ name: string; filePath: string; relPath: string }> = [];
+  const unresolved: string[] = [];
   for (const name of names) {
     const rel = imports.get(name);
-    if (!rel) continue;
+    if (!rel) {
+      unresolved.push(name);
+      continue;
+    }
     const direct = path.join(SRC_ROOT, `${rel}.tsx`);
     const indexed = path.join(SRC_ROOT, rel, 'index.tsx');
     const filePath = existsSync(direct) ? direct : existsSync(indexed) ? indexed : null;
     if (filePath) {
       resolved.push({ name, filePath, relPath: path.relative(SRC_ROOT, filePath) });
+    } else {
+      unresolved.push(`${name} -> ${rel}`);
     }
   }
-  return resolved;
+  return { resolved, unresolved, routeCount };
 }
 
 describe('Layout staff page mobile side gutter guard', () => {
-  it('ensures every routed component inside Layout provides horizontal page gutter', () => {
-    const routes = resolveRouteFiles();
-    expect(routes.length).toBeGreaterThan(60);
+  it('ensures PageContainer itself provides at least 16px mobile horizontal gutter', () => {
+    const containerSource = readFileSync(path.join(SRC_ROOT, 'components/layout/PageContainer.tsx'), 'utf8');
+    expect(PAD_RE.test(containerSource)).toBe(true);
+  });
+
+  it('ensures every routed component inside Layout resolves and provides at least 16px horizontal page gutter', () => {
+    const { resolved: routes, unresolved, routeCount } = resolveRouteFiles();
+    expect(unresolved).toEqual([]);
+    expect(routeCount).toBeGreaterThanOrEqual(90);
+    expect(routes.length).toBeGreaterThanOrEqual(70);
 
     const missing: string[] = [];
     for (const { name, filePath, relPath } of routes) {
@@ -93,7 +112,7 @@ describe('Layout staff page mobile side gutter guard', () => {
   });
 
   it('ensures raw HTML <table> elements in staff pages are wrapped in a horizontal scroll container', () => {
-    const routes = resolveRouteFiles();
+    const { resolved: routes } = resolveRouteFiles();
     const unwrapped: string[] = [];
 
     for (const { name, filePath, relPath } of routes) {
