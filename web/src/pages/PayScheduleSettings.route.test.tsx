@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   authLoading: false,
   companyLoading: false,
   hasCompany: true,
+  role: 'accountant' as 'accountant' | 'admin' | 'super_admin',
   capabilities: ['payroll_operations'] as string[],
   clientCapabilities: [] as string[],
   get: vi.fn<(params?: { effective_on?: string }) => Promise<PayScheduleSettingsResponse>>(),
@@ -35,8 +36,8 @@ const activeCompany: CompanyListItem = {
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({
     isLoading: mocks.authLoading,
-    isSuperAdmin: false,
-    user: { id: 4, role: 'accountant', company_capabilities: { '7': mocks.clientCapabilities } },
+    isSuperAdmin: mocks.role === 'super_admin',
+    user: { id: 4, role: mocks.role, company_capabilities: { '7': mocks.clientCapabilities } },
     hasCapability: (capability: string) => mocks.capabilities.includes(capability),
   }),
 }));
@@ -119,6 +120,7 @@ beforeEach(() => {
   mocks.authLoading = false;
   mocks.companyLoading = false;
   mocks.hasCompany = true;
+  mocks.role = 'accountant';
   mocks.capabilities = ['payroll_operations'];
   mocks.clientCapabilities = [];
   mocks.get.mockResolvedValue(nthWeekdayResponse);
@@ -174,4 +176,18 @@ describe('/pay-schedule-settings route access for accountants', () => {
     expect(screen.getByText('Loading workspace')).toBeTruthy();
     expect(mocks.get).not.toHaveBeenCalled();
   });
+
+  it.each(['super_admin', 'admin'] as const)(
+    'lets a %s with payroll_operations and manage_client_configuration edit /pay-schedule-settings',
+    async (role) => {
+      mocks.role = role;
+      mocks.capabilities = ['payroll_operations'];
+      mocks.clientCapabilities = ['manage_client_configuration'];
+      renderPayScheduleRoute();
+
+      expect(await screen.findByRole('button', { name: 'Confirm & save schedule' })).toBeTruthy();
+      expect(screen.queryByText('Redirected to dashboard')).toBeNull();
+      expect(screen.queryByText('Read-only schedule.')).toBeNull();
+    },
+  );
 });
