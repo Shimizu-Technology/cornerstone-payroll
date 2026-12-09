@@ -56,6 +56,7 @@ module PayrollSubmissions
       case target.period_rule
       when "weekly", "biweekly" then target.period_anchor_date.present?
       when "semimonthly" then true
+      when "semimonthly_nth_weekdays" then PaySchedule::NthWeekdayCalendar.configured?(target)
       else false
       end
     end
@@ -244,6 +245,19 @@ module PayrollSubmissions
     end
 
     def derived_ranges(target, reference)
+      if target.period_rule == "semimonthly_nth_weekdays"
+        ranges = []
+        cursor = reference
+        (DERIVED_PAST_PERIODS + 1).times do
+          period = PaySchedule::NthWeekdayCalendar.period_containing(target, cursor)
+          break unless period
+
+          ranges << period
+          cursor = period.first - 1
+        end
+        return ranges
+      end
+
       if target.period_rule == "semimonthly"
         cursor = reference.day <= 15 ? reference.beginning_of_month : reference.change(day: 16)
         ranges = []

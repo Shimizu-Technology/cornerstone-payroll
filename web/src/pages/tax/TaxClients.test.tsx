@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -59,13 +59,27 @@ describe('Tax client list', () => {
   });
 
   it('writes filter changes to the URL and resets the page', async () => {
-    renderList('/tax/clients?page=3');
-    await screen.findAllByText('Sample Taxpayer');
-    await userEvent.click(screen.getByRole('radio', { name: 'Individuals' }));
-    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/clients?type=individual'));
-    await userEvent.type(screen.getByRole('searchbox', { name: 'Search clients' }), 'tax');
-    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/clients?type=individual&q=tax'));
-    expect(mocks.listClients).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'tax', client_type: 'individual', page: 1 }), expect.any(AbortSignal));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    try {
+      renderList('/tax/clients?page=3');
+      await screen.findAllByText('Sample Taxpayer');
+      await user.click(screen.getByRole('radio', { name: 'Individuals' }));
+      await waitFor(() => {
+        expect(screen.getByTestId('where').textContent).toBe('/tax/clients?type=individual');
+        expect(mocks.listClients).toHaveBeenLastCalledWith(expect.objectContaining({ q: '', client_type: 'individual', page: 1 }), expect.any(AbortSignal));
+      });
+      await user.type(screen.getByRole('searchbox', { name: 'Search clients' }), 'tax');
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('where').textContent).toBe('/tax/clients?type=individual&q=tax');
+        expect(mocks.listClients).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'tax', client_type: 'individual', page: 1 }), expect.any(AbortSignal));
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('links each client to its own page and shows plain status labels', async () => {

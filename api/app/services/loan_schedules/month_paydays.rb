@@ -14,8 +14,9 @@ module LoanSchedules
     MAX_COMBINATIONS = 8
     SEMIMONTHLY_PRESET_LEAD_IN = 16
     PAYDAY_COLUMNS = %w[
-      frequency period_rule period_start_weekday period_anchor_date pay_date_rule pay_date_offset_days
-      payday_exception_ends_on
+      frequency period_rule period_start_weekday period_anchor_date
+      semimonthly_weekday semimonthly_first_ordinal semimonthly_second_ordinal
+      pay_date_rule pay_date_offset_days payday_exception_ends_on
     ].freeze
 
     # status: scheduled | not_scheduled | needs_review | duplicate_period
@@ -165,7 +166,9 @@ module LoanSchedules
         row[:status] != "recorded" && row[:period_end] < g && row[:candidates].any? { |date| in_month?(date) }
       end
       off_grid = recorded_runs.any? do |run|
-        run.start_date < g && run.end_date >= window_begin && !run_on_grid?(run, grid, schedule)
+        run.start_date < g && run.end_date >= window_begin &&
+          (in_month?(run.pay_date) || run.end_date >= g) &&
+          !run_on_grid?(run, grid, schedule)
       end
       return if !earlier_open && !off_grid
       return :first_row if segment[:first_row] && !off_grid
