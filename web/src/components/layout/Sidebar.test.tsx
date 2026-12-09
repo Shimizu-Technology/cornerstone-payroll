@@ -11,6 +11,7 @@ const actor = vi.hoisted(() => ({
   role: 'accountant',
   access: 'manager',
   mosa: false,
+  demo: false,
   queue: false,
   otherOpen: false,
   logoDigest: null as string | null,
