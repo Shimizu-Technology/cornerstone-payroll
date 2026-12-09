@@ -1070,25 +1070,27 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
             <Card className="lg:col-span-5">
               <CardHeader className="space-y-2">
                 <CardTitle>Assigned review queue</CardTitle>
-                {/* Always rendered so selecting a shift never moves the queue (UI-07). */}
-                <div className="flex items-center gap-2 overflow-x-auto text-sm [&>*]:shrink-0" data-scroll-row aria-label="Bulk review">
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      aria-label="Select every eligible shift on this page"
-                      checked={eligibleOnPage.length > 0 && eligibleOnPage.every((shift) => selectedIds.has(shift.id))}
-                      disabled={eligibleOnPage.length === 0}
-                      onChange={(e) => setSelectedIds(e.target.checked ? new Set(eligibleOnPage.map((shift) => shift.id)) : new Set())}
-                    />
-                    <span>{selectedIds.size} selected</span>
-                  </label>
-                  <Button type="button" size="sm" disabled={selectedIds.size === 0} onClick={() => setBulkStatus('approved')}>
-                    Approve selected
-                  </Button>
-                  <Button type="button" size="sm" variant="outline" disabled={selectedIds.size === 0} onClick={() => setBulkStatus('needs_correction')}>
-                    Send back selected
-                  </Button>
-                </div>
+                {canAttest && (
+                  /* Always rendered for staff so selecting a shift never moves the queue (UI-07). */
+                  <div className="flex items-center gap-2 overflow-x-auto text-sm [&>*]:shrink-0" data-scroll-row aria-label="Bulk review">
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        aria-label="Select every eligible shift on this page"
+                        checked={eligibleOnPage.length > 0 && eligibleOnPage.every((shift) => selectedIds.has(shift.id))}
+                        disabled={eligibleOnPage.length === 0}
+                        onChange={(e) => setSelectedIds(e.target.checked ? new Set(eligibleOnPage.map((shift) => shift.id)) : new Set())}
+                      />
+                      <span>{selectedIds.size} selected</span>
+                    </label>
+                    <Button type="button" size="sm" disabled={selectedIds.size === 0} onClick={() => setBulkStatus('approved')}>
+                      Approve selected
+                    </Button>
+                    <Button type="button" size="sm" variant="outline" disabled={selectedIds.size === 0} onClick={() => setBulkStatus('needs_correction')}>
+                      Send back selected
+                    </Button>
+                  </div>
+                )}
               </CardHeader>
               <CardContent className="space-y-2">
                 {loading ? (
@@ -1105,15 +1107,17 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                       const isSelected = selectedShift?.id === shift.id;
                       return (
                         <li key={shift.id} className="flex items-start gap-2 py-2">
-                          <input
-                            type="checkbox"
-                            className="mt-3"
-                            aria-label={`Select ${shift.employee?.full_name || `subject ${shift.clock_subject_id}`} on ${shift.effective.clock_in_work_date}`}
-                            checked={selectedIds.has(shift.id)}
-                            disabled={!isBulkEligible(shift)}
-                            title={shift.auto_closure && !shift.effective.corrected ? 'Correct the automatic close before approving it in bulk.' : undefined}
-                            onChange={(e) => toggleSelected(shift.id, e.target.checked)}
-                          />
+                          {canAttest && (
+                            <input
+                              type="checkbox"
+                              className="mt-3"
+                              aria-label={`Select ${shift.employee?.full_name || `subject ${shift.clock_subject_id}`} on ${shift.effective.clock_in_work_date}`}
+                              checked={selectedIds.has(shift.id)}
+                              disabled={!isBulkEligible(shift)}
+                              title={shift.auto_closure && !shift.effective.corrected ? 'Correct the automatic close before approving it in bulk.' : undefined}
+                              onChange={(e) => toggleSelected(shift.id, e.target.checked)}
+                            />
+                          )}
                           <button
                             type="button"
                             className={`w-full rounded-md p-2 text-left transition ${
@@ -1828,18 +1832,20 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
         </>
       )}
 
-      <BulkReviewDialog
-        open={bulkStatus !== null}
-        status={bulkStatus ?? 'approved'}
-        items={selectedItems}
-        onClose={(changed) => {
-          setBulkStatus(null);
-          if (changed) {
-            setSelectedIds(new Set());
-            void loadWorkspace({ preserveSelection: true });
-          }
-        }}
-      />
+      {canAttest && (
+        <BulkReviewDialog
+          open={bulkStatus !== null}
+          status={bulkStatus ?? 'approved'}
+          items={selectedItems}
+          onClose={(changed) => {
+            setBulkStatus(null);
+            if (changed) {
+              setSelectedIds(new Set());
+              void loadWorkspace({ preserveSelection: true });
+            }
+          }}
+        />
+      )}
     </div>
   );
 }
