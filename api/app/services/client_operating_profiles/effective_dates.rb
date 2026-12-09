@@ -3,6 +3,7 @@
 module ClientOperatingProfiles
   class EffectiveDates
     LIFECYCLE_AMEND_KEYS = %w[client_portal.employee_lifecycle_mode].freeze
+    PAYDAY_RULE_ONLY_KEYS = [ PaydayRule::RULE_SETTING ].freeze
 
     def initialize(company:, latest:, changed_keys: nil, changes: nil)
       @company = company
@@ -51,6 +52,10 @@ module ClientOperatingProfiles
         @changes["client_portal.employee_lifecycle_mode"] == "approval_first"
     end
 
+    def payday_rule_only?
+      @changed_keys == PAYDAY_RULE_ONLY_KEYS
+    end
+
     def periods_from(date)
       @company.pay_periods.where(end_date: date..)
     end
@@ -63,7 +68,7 @@ module ClientOperatingProfiles
         end
 
         if affected.any? { |period| period.start_date < date } ||
-            affected.none? { |period| period.start_date == date && period.status == "draft" }
+            (!payday_rule_only? && affected.none? { |period| period.start_date == date && period.status == "draft" })
           return "The effective date must be the start of a draft pay period."
         end
       end

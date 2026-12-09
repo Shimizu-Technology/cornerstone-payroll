@@ -9,6 +9,7 @@ require Rails.root.join("db/migrate/20261130140000_create_policies_and_credentia
 require Rails.root.join("db/migrate/20261202120000_add_w4_digital_module_switch_key")
 require Rails.root.join("db/migrate/20261202140000_add_signed_form_uploads_module_switch_key")
 require Rails.root.join("db/migrate/20261202140100_create_employee_signed_form_uploads")
+require Rails.root.join("db/migrate/20261206220000_create_employee_signed_form_upload_scans")
 require Rails.root.join("db/migrate/20261202160000_add_corrects_election_to_employee_w4_elections")
 require Rails.root.join("db/migrate/20261202180000_add_w9_digital_module_switch_key")
 require Rails.root.join("db/migrate/20261202180100_create_digital_w9_tables")
@@ -24,8 +25,57 @@ require Rails.root.join("db/migrate/20261205211000_create_timekeeping_assignment
 require Rails.root.join("db/migrate/20261205212000_create_timekeeping_kiosk_tables")
 require Rails.root.join("db/migrate/20261205212100_extend_timekeeping_clock_for_kiosk")
 require Rails.root.join("db/migrate/20261205213000_create_timekeeping_shift_review_tables")
+require Rails.root.join("db/migrate/20261207040000_add_payroll_firm_ops_module_switch_key")
+require Rails.root.join("db/migrate/20261207040050_validate_payroll_firm_ops_module_switch_key")
+require Rails.root.join("db/migrate/20261207100000_create_timekeeping_kiosk_lock_events")
+require Rails.root.join("db/migrate/20261207110000_create_timekeeping_kiosk_settings")
+require Rails.root.join("db/migrate/20261207110100_add_pin_lookup_digest_to_kiosk_credentials")
+require Rails.root.join("db/migrate/20261207110200_index_kiosk_credentials_pin_lookup")
+require Rails.root.join("db/migrate/20261207120000_add_kiosk_to_timekeeping_breaks")
+require Rails.root.join("db/migrate/20261207120100_index_kiosk_breaks_device")
+require Rails.root.join("db/migrate/20261207120200_validate_kiosk_break_constraints")
+require Rails.root.join("db/migrate/20261207120300_allow_review_exceptions")
+require Rails.root.join("db/migrate/20261207120400_index_review_exceptions")
+require Rails.root.join("db/migrate/20261207120500_validate_review_exception_constraints")
+require Rails.root.join("db/migrate/20261207130000_allow_kiosk_session_extension")
+require Rails.root.join("db/migrate/20261207130100_add_renewal_reminders_to_kiosk_devices")
+require Rails.root.join("db/migrate/20261207140000_create_timekeeping_kiosk_action_intents")
+require Rails.root.join("db/migrate/20261207140100_index_kiosk_intent_references")
+require Rails.root.join("db/migrate/20261207140200_link_kiosk_intents_to_clock_actions")
+require Rails.root.join("db/migrate/20261207140300_create_timekeeping_kiosk_leaving_reports")
+require Rails.root.join("db/migrate/20261208000000_add_site_location_rules")
+require Rails.root.join("db/migrate/20261208000100_add_location_blocked_recovery_source")
+require Rails.root.join("db/migrate/20261208200000_create_loan_deduction_schedules")
+require Rails.root.join("db/migrate/20261208200100_add_loan_deduction_schedules_module_switch_key")
+require Rails.root.join("db/migrate/20261208200200_validate_loan_deduction_schedules_module_switch_key")
+require Rails.root.join("db/migrate/20261209140000_add_payroll_register_import_module_switch_key")
+require Rails.root.join("db/migrate/20261209140050_validate_payroll_register_import_module_switch_key")
 
 RSpec.describe CreateCompanyModuleSwitches do
+  # The p1.08 kiosk migrations after the shift review tables, newest first:
+  # their keys reference the kiosk sessions, so they roll back before them.
+  def later_kiosk_migrations
+    [
+      AddLocationBlockedRecoverySource.new, AddSiteLocationRules.new,
+      CreateTimekeepingKioskLeavingReports.new, LinkKioskIntentsToClockActions.new,
+      KioskPlainIndexMigration.wrap(IndexKioskIntentReferences.new), CreateTimekeepingKioskActionIntents.new,
+      AddRenewalRemindersToKioskDevices.new, AllowKioskSessionExtension.new,
+      ValidateReviewExceptionConstraints.new, KioskPlainIndexMigration.wrap(IndexReviewExceptions.new),
+      AllowReviewExceptions.new, ValidateKioskBreakConstraints.new, KioskPlainIndexMigration.wrap(IndexKioskBreaksDevice.new),
+      AddKioskToTimekeepingBreaks.new
+    ]
+  end
+
+  # Loan deduction schedules, newest first as db:rollback runs them: the
+  # calculation lines reference the switch activation, so they roll back
+  # before the switch table. Brought back up oldest first.
+  def loan_schedule_migrations
+    [
+      ValidateLoanDeductionSchedulesModuleSwitchKey.new, AddLoanDeductionSchedulesModuleSwitchKey.new,
+      CreateLoanDeductionSchedules.new
+    ]
+  end
+
   [ false, true ].each do |enforced|
     it "installs the switch policy with enforcement #{enforced} to match the notification ledger" do
       ApplicationRecord.with_connection do |connection|
@@ -35,6 +85,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         end
 
         signed_uploads = CreateEmployeeSignedFormUploads.new
+
+        signed_upload_scans = CreateEmployeeSignedFormUploadScans.new
         signed_uploads_key = AddSignedFormUploadsModuleSwitchKey.new
         w4_digital_key = AddW4DigitalModuleSwitchKey.new
         policies_and_credentials = CreatePoliciesAndCredentials.new
@@ -54,9 +106,35 @@ RSpec.describe CreateCompanyModuleSwitches do
         assignments_tables = CreateTimekeepingAssignmentsTables.new
         shift_review_tables = CreateTimekeepingShiftReviewTables.new
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        later_kiosk = later_kiosk_migrations
+        loan_schedules = loan_schedule_migrations
+        # CreateLoanDeductionSchedules#down uses LOCK TABLE ... NOWAIT to fail
+        # fast against live payroll traffic; PostgreSQL does not cancel an
+        # active autovacuum/autoanalyze worker for NOWAIT locks. Acquire the
+        # same locks in canonical order with lock_timeout first so Postgres
+        # cancels any background autovacuum on this test database.
+        connection.execute("SET LOCAL lock_timeout = '5s'")
+        connection.execute("LOCK TABLE #{CreateLoanDeductionSchedules::ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE")
+        register_import_key = AddPayrollRegisterImportModuleSwitchKey.new
+        validate_register_import_key = ValidatePayrollRegisterImportModuleSwitchKey.new
+        validate_register_import_key.suppress_messages { validate_register_import_key.down }
+        register_import_key.suppress_messages { register_import_key.down }
+        loan_schedules.each { |migration| migration.suppress_messages { migration.down } }
+        later_kiosk.each { |migration| migration.suppress_messages { migration.down } }
         shift_review_tables.suppress_messages { shift_review_tables.down }
         kiosk_tables = CreateTimekeepingKioskTables.new
         kiosk_clock_evidence = ExtendTimekeepingClockForKiosk.new
+        kiosk_lock_events = CreateTimekeepingKioskLockEvents.new
+        kiosk_settings = CreateTimekeepingKioskSettings.new
+        kiosk_pin_lookup = AddPinLookupDigestToKioskCredentials.new
+        kiosk_pin_lookup_index = KioskPlainIndexMigration.wrap(IndexKioskCredentialsPinLookup.new)
+        firm_ops_key = AddPayrollFirmOpsModuleSwitchKey.new
+        validate_firm_ops_key = ValidatePayrollFirmOpsModuleSwitchKey.new
+        kiosk_pin_lookup_index.suppress_messages { kiosk_pin_lookup_index.down }
+        kiosk_pin_lookup.suppress_messages { kiosk_pin_lookup.down }
+        kiosk_settings.suppress_messages { kiosk_settings.down }
+        kiosk_lock_events.suppress_messages { kiosk_lock_events.down }
+        firm_ops_key.suppress_messages { firm_ops_key.down }
         kiosk_clock_evidence.suppress_messages { kiosk_clock_evidence.down }
         kiosk_tables.suppress_messages { kiosk_tables.down }
         assignments_tables.suppress_messages { assignments_tables.down }
@@ -71,6 +149,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         w9_tables.suppress_messages { w9_tables.down }
         w9_digital_key.suppress_messages { w9_digital_key.down }
         corrects.suppress_messages { corrects.down }
+        signed_upload_scans.suppress_messages { signed_upload_scans.down }
         signed_uploads.suppress_messages { signed_uploads.down }
         signed_uploads_key.suppress_messages { signed_uploads_key.down }
         w4_digital_key.suppress_messages { w4_digital_key.down }
@@ -89,6 +168,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         w4_digital_key.suppress_messages { w4_digital_key.up }
         signed_uploads_key.suppress_messages { signed_uploads_key.up }
         signed_uploads.suppress_messages { signed_uploads.up }
+        signed_upload_scans.suppress_messages { signed_upload_scans.up }
         corrects.suppress_messages { corrects.up }
         w9_digital_key.suppress_messages { w9_digital_key.up }
         w9_tables.suppress_messages { w9_tables.up }
@@ -126,17 +206,37 @@ RSpec.describe CreateCompanyModuleSwitches do
         assignments_tables.suppress_messages { assignments_tables.up }
         kiosk_tables.suppress_messages { kiosk_tables.up }
         kiosk_clock_evidence.suppress_messages { kiosk_clock_evidence.up }
+        kiosk_lock_events.suppress_messages { kiosk_lock_events.up }
+        kiosk_settings.suppress_messages { kiosk_settings.up }
+        kiosk_pin_lookup.suppress_messages { kiosk_pin_lookup.up }
+        kiosk_pin_lookup_index.suppress_messages { kiosk_pin_lookup_index.up }
         shift_review_tables.suppress_messages { shift_review_tables.up }
+        firm_ops_key.suppress_messages { firm_ops_key.up }
+        validate_firm_ops_key.suppress_messages { validate_firm_ops_key.up }
+        later_kiosk.reverse_each { |migration| migration.suppress_messages { migration.up } }
+        loan_schedules.reverse_each { |migration| migration.suppress_messages { migration.up } }
+        register_import_key.suppress_messages { register_import_key.up }
+        validate_register_import_key.suppress_messages { validate_register_import_key.up }
+        expect(connection.select_value(<<~SQL)).to include("payroll.register_import", "timekeeping.phone_clock", "payroll.filing_corrections_and_notices")
+          SELECT pg_get_constraintdef(oid) FROM pg_constraint
+          WHERE conrelid = 'company_module_switches'::regclass AND conname = 'company_module_switches_key_check' AND convalidated
+        SQL
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
           .to include("policy" => true, "enabled" => enforced, "forced" => enforced)
       ensure
-        ActiveRecord::Base.connection_pool.connections.each(&:clear_cache!)
-        ApplicationRecord.connection.clear_cache!
+        DdlStatementCache.reset!
         ClientDocument.reset_column_information
         User.reset_column_information
         CompanyModuleSwitch.reset_column_information
+        EmployeeLoan.reset_column_information
+        TimekeepingKioskWorkerCredential.reset_column_information
+        TimekeepingKioskSession.reset_column_information
+        TimekeepingKioskDevice.reset_column_information
+        TimekeepingBreak.reset_column_information
+        TimekeepingShiftException.reset_column_information
+        TimekeepingSite.reset_column_information
       end
     end
   end
@@ -154,15 +254,20 @@ RSpec.describe CreateCompanyModuleSwitches do
       tables = CreateTimekeepingPhoneClockTables::TABLES
       child_tables = CreateTimekeepingBreaksAndRecoveryTables::NEW_TABLES
       migration = CreateTimekeepingPhoneClockTables.new
-      dependent_migrations = [
+      dependent_migrations = later_kiosk_migrations + [
         CreateTimekeepingShiftReviewTables.new,
+        KioskPlainIndexMigration.wrap(IndexKioskCredentialsPinLookup.new),
+        AddPinLookupDigestToKioskCredentials.new,
+        CreateTimekeepingKioskSettings.new,
+        CreateTimekeepingKioskLockEvents.new,
         ExtendTimekeepingClockForKiosk.new,
         CreateTimekeepingKioskTables.new,
         CreateTimekeepingAssignmentsTables.new,
         CreateTimekeepingBreaksAndRecoveryTables.new
       ]
       all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES +
-        CreateTimekeepingKioskTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES
+        CreateTimekeepingKioskTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES +
+        [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s, AddSiteLocationRules::TABLE.to_s ]
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")
@@ -316,6 +421,69 @@ RSpec.describe CreateCompanyModuleSwitches do
           end
         end.to raise_error(ActiveRecord::IrreversibleMigration, /Unrecognized #{constraint_name}/)
         expect(connection.select_value(def_sql)).to eq(like_before)
+      end
+
+      raise ActiveRecord::Rollback
+    end
+  end
+
+  it "adds payroll.register_import NOT VALID, validates it, and rolls back while preserving sibling keys added in any order" do
+    ApplicationRecord.transaction(requires_new: true) do
+      ApplicationRecord.with_connection do |connection|
+        add_key = AddPayrollRegisterImportModuleSwitchKey.new
+        validate_key = ValidatePayrollRegisterImportModuleSwitchKey.new
+        def_sql = <<~SQL
+          SELECT pg_get_constraintdef(oid) FROM pg_constraint
+          WHERE conrelid = 'company_module_switches'::regclass AND conname = 'company_module_switches_key_check'
+        SQL
+        validate_key.suppress_messages { validate_key.down }
+        add_key.suppress_messages { add_key.down }
+        expect(connection.select_value(def_sql)).not_to include("payroll.register_import")
+
+        # A sibling key from a migration merged after this one (payroll.firm_ops).
+        siblings = connection.select_value(def_sql).scan(/'([a-z0-9_.]+)'/).flatten
+        connection.remove_check_constraint(:company_module_switches, name: "company_module_switches_key_check")
+        connection.add_check_constraint(:company_module_switches,
+          "key IN (#{(siblings + [ 'payroll.firm_ops' ]).map { |key| connection.quote(key) }.join(', ')})", name: "company_module_switches_key_check")
+
+        company = create(:company)
+        actor = create(:user, company: company, role: "org_admin")
+        ModuleSwitch.turn_on!(company, ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, actor: actor, expected_id: nil)
+
+        add_key.suppress_messages { add_key.up }
+        expect(connection.select_value(def_sql)).to include("payroll.register_import", "payroll.firm_ops", "timekeeping.phone_clock").and end_with("NOT VALID")
+        validate_key.suppress_messages { validate_key.up }
+        after_up = connection.select_value(def_sql)
+        expect(after_up).to include("payroll.register_import", "payroll.firm_ops", ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
+        expect(after_up).not_to include("NOT VALID")
+
+        activation = ModuleSwitch.turn_on!(company, ModuleSwitch::REGISTER_IMPORT_KEY, actor: actor, expected_id: nil)
+        [ validate_key, add_key ].each do |migration|
+          expect do
+            ApplicationRecord.transaction(requires_new: true) { migration.suppress_messages { migration.down } }
+          end.to raise_error(ActiveRecord::IrreversibleMigration, /Register import module history must be retained/)
+        end
+
+        connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
+        CompanyModuleSwitch.where(id: activation.id).delete_all
+        connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
+        validate_key.suppress_messages { validate_key.down }
+        add_key.suppress_messages { add_key.down }
+        after_down = connection.select_value(def_sql)
+        expect(after_down).to include("payroll.firm_ops", ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
+        expect(after_down).not_to include("payroll.register_import")
+        expect(after_down).not_to include("NOT VALID")
+        expect(CompanyModuleSwitch.where(company: company, key: ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY).count).to eq(1)
+
+        # A missing or unrecognized constraint is refused before any DDL.
+        connection.remove_check_constraint(:company_module_switches, name: "company_module_switches_key_check")
+        connection.add_check_constraint(:company_module_switches, "key LIKE 'hr.%'", name: "company_module_switches_key_check", validate: false)
+        [ add_key, validate_key ].each do |migration|
+          expect do
+            ApplicationRecord.transaction(requires_new: true) { migration.suppress_messages { migration.up } }
+          end.to raise_error(ActiveRecord::IrreversibleMigration, /Unrecognized company_module_switches_key_check/)
+        end
+        expect(connection.select_value(def_sql)).to include("~~ 'hr.%'")
       end
 
       raise ActiveRecord::Rollback

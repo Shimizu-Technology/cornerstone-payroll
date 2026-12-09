@@ -431,7 +431,7 @@ export function PayrollItemEditModal({
 
   return (
     <Dialog open={open} onOpenChange={handleDialogOpenChange} dismissOnEscape={!saving && !removing}>
-      <DialogContent className="dialog-wide w-full max-w-5xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="dialog-wide w-full max-w-5xl max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Edit Payroll Item</DialogTitle>
           <DialogDescription>

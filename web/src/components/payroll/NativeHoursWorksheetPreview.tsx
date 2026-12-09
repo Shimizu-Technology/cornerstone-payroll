@@ -12,6 +12,13 @@ interface NativeHoursWorksheetPreviewProps {
   payPeriodId: number;
 }
 
+type MealView = NonNullable<NativeHoursWorksheetPreviewResponse['meal_pay_reporting_mode']>;
+
+const MEAL_VIEWS: { value: MealView; label: string }[] = [
+  { value: 'separate', label: 'Separate' },
+  { value: 'combined', label: 'Combined' },
+];
+
 function formatMinutes(seconds: number): string {
   const mins = Math.round(seconds / 60);
   if (mins >= 60) {
@@ -62,6 +69,12 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
   const [projecting, setProjecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedEmployeeIds, setExpandedEmployeeIds] = useState<Record<number, boolean>>({});
+  // Per view and never saved: starts at the company's setting (memo 4.3). A
+  // choice belongs to the pay period it was made on, so switching periods
+  // starts again from the setting.
+  const [mealViewChoice, setMealViewChoice] = useState<{ payPeriodId: number; view: MealView } | null>(null);
+  const mealView: MealView =
+    (mealViewChoice?.payPeriodId === payPeriodId ? mealViewChoice.view : null) ?? data?.meal_pay_reporting_mode ?? 'separate';
 
   // Safe read-only GET on mount; never mutates DailyTimeRecord.
   const loadPreview = useCallback(async () => {
@@ -126,12 +139,37 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                 ` · ${data.manifest.difference_count} policy ${data.manifest.difference_count === 1 ? 'difference' : 'differences'}`}
             </p>
           )}
+          {data && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-neutral-600">
+              <span id="native-preview-meal-view-label" className="font-medium text-neutral-700">Show paid meals:</span>
+              <div
+                role="group"
+                aria-labelledby="native-preview-meal-view-label"
+                className="inline-grid grid-cols-2 rounded-lg border border-indigo-300 bg-white p-0.5"
+              >
+                {MEAL_VIEWS.map((view) => (
+                  <button
+                    key={view.value}
+                    type="button"
+                    aria-pressed={mealView === view.value}
+                    onClick={() => setMealViewChoice({ payPeriodId, view: view.value })}
+                    className={`min-h-9 min-w-[5.5rem] rounded-md px-3 text-xs font-medium transition-colors ${
+                      mealView === view.value ? 'bg-indigo-700 text-white' : 'text-indigo-800 hover:bg-indigo-50'
+                    }`}
+                  >
+                    {view.label}
+                  </button>
+                ))}
+              </div>
+              <span>Labels only. Pay totals are the same in either view.</span>
+            </div>
+          )}
         </div>
         <button
           type="button"
           onClick={() => void handleRefreshPreview()}
           disabled={busy}
-          className="shrink-0 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-medium text-indigo-800 transition-colors hover:bg-indigo-50 disabled:opacity-50"
+          className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border border-indigo-300 bg-white px-3.5 py-2 text-xs font-medium text-indigo-800 transition-colors hover:bg-indigo-50 disabled:opacity-50"
         >
           {busy ? 'Refreshing...' : 'Refresh preview'}
         </button>
@@ -270,7 +308,7 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                       type="button"
                       onClick={() => toggleEmployee(emp.employee_id)}
                       aria-expanded={expanded}
-                      className="shrink-0 rounded-lg border border-neutral-300 bg-neutral-50 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-100"
+                      className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border border-neutral-300 bg-neutral-50 px-3 py-2 text-xs font-medium text-neutral-700 hover:bg-neutral-100"
                     >
                       {expanded ? 'Hide day & revision trace' : `Trace ${emp.days.length} ${emp.days.length === 1 ? 'day' : 'days'} & revisions`}
                     </button>
@@ -424,16 +462,22 @@ export function NativeHoursWorksheetPreview({ payPeriodId }: NativeHoursWorkshee
                                       Paid rest: {formatMinutes(day.break_summary.paid_rest_seconds)}
                                     </span>
                                   )}
-                                  {day.break_summary && day.break_summary.on_duty_meal_seconds > 0 && (
+                                  {mealView === 'separate' && day.break_summary && day.break_summary.on_duty_meal_seconds > 0 && (
                                     <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
-                                      On-duty meal (paid): {formatMinutes(day.break_summary.on_duty_meal_seconds)}
+                                      On-duty meal (planned): {formatMinutes(day.break_summary.on_duty_meal_seconds)}
                                     </span>
                                   )}
-                                  {day.break_summary && day.break_summary.paid_meal_seconds > 0 && (
+                                  {mealView === 'separate' && day.break_summary && day.break_summary.paid_meal_seconds > 0 && (
                                     <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
-                                      Paid meal: {formatMinutes(day.break_summary.paid_meal_seconds)}
+                                      Paid meal (short or worked through): {formatMinutes(day.break_summary.paid_meal_seconds)}
                                     </span>
                                   )}
+                                  {mealView === 'combined' && day.break_summary &&
+                                    day.break_summary.on_duty_meal_seconds + day.break_summary.paid_meal_seconds > 0 && (
+                                      <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
+                                        Paid meals: {formatMinutes(day.break_summary.on_duty_meal_seconds + day.break_summary.paid_meal_seconds)}
+                                      </span>
+                                    )}
                                   {day.break_summary && day.break_summary.unpaid_meal_seconds > 0 && (
                                     <span className="rounded bg-white px-1.5 py-0.5 border border-neutral-200">
                                       Unpaid meal: {formatMinutes(day.break_summary.unpaid_meal_seconds)}

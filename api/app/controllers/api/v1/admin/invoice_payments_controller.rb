@@ -4,8 +4,13 @@ module Api
   module V1
     module Admin
       class InvoicePaymentsController < BaseController
+        include TaxPracticeInvoiceGuard
+
         before_action :require_admin!
         before_action :set_invoice
+        # Declared before the member lookup so its 404 on a Tax Practice
+        # invoice is recorded in tax_audit_logs too (#976).
+        around_action :audit_tax_practice_access
         before_action :set_payment, only: :reverse
 
         def create
@@ -46,8 +51,9 @@ module Api
         private
 
         def set_invoice
-          @invoice = Invoice.find_by(id: params[:invoice_id], finance_book_id: current_finance_book.id)
-          return if @invoice
+          # A Tax Practice invoice only for a Tax-cleared actor (#976).
+          @invoice = tax_visible(Invoice.find_by(id: params[:invoice_id], finance_book_id: current_finance_book.id))
+          return tax_practice_record!(@invoice) if @invoice
 
           render json: { error: "Invoice not found" }, status: :not_found
         end

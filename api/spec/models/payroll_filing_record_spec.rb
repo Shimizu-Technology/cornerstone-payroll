@@ -1215,4 +1215,18 @@ RSpec.describe PayrollFilingRecord do
       end
     end
   end
+
+  describe "#display_name" do
+    it "returns accurate labels for originals and amendments without assuming Schedule B" do
+      expect(quarterly_filing(filing_type: "federal_941").display_name).to eq("Federal Form 941")
+      expect(quarterly_filing(filing_type: "federal_941", filing_kind: "amendment", amendment_track: "adjustment").display_name).to eq("Form 941-X")
+      expect(filing(filing_type: "w2_gu_w3_ss", agency: "ssa").display_name).to eq("W-2GU / W-3SS wage submission")
+      expect(filing(filing_type: "w2_gu_w3_ss", agency: "ssa", filing_kind: "amendment").display_name).to eq("Form W-2c / W-3c (SSA)")
+      expect(filing(filing_type: "w2_gu_w3_ss", agency: "drt", filing_kind: "amendment").display_name).to eq("Form W-2cGU (Guam DRT)")
+      expect(quarterly_filing(filing_type: "w1").display_name).to eq("Guam W-1")
+      expect(quarterly_filing(filing_type: "swica").display_name).to eq("SWICA / SW-2")
+      expect(quarterly_filing(filing_type: "form_500_payment").display_name).to eq("Form 500 deposit")
+      expect(filing(filing_type: "form_1099_nec", agency: "drt").display_name).to eq("1099-NEC / 1096 information return")
+    end
+  end
 end

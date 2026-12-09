@@ -51,7 +51,7 @@ class WorkHourImport < ApplicationRecord
     transaction do
       # FOR NO KEY UPDATE serializes refreshes for the organization without
       # blocking unrelated inserts that only reference it (foreign keys).
-      organization.lock!(ORGANIZATION_LOCK)
+      OrganizationLock.acquire!(organization, mode: ORGANIZATION_LOCK)
       current = active.where(organization_id: organization.id).lock.first
       if current
         raise Busy, "A refresh is already running. Wait for it to finish." if current.lease_expires_at && current.lease_expires_at > now

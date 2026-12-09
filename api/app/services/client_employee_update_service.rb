@@ -160,6 +160,7 @@ class ClientEmployeeUpdateService
 
     ActiveRecord::Base.transaction do
       company.lock!
+      require_client_portal_in_lock!
       ensure_expected_lifecycle_mode_in_lock!
       configure_digital_w4_fields!(creation: true)
       direct_attrs = attrs.slice(*DIRECT_FIELDS)
@@ -241,6 +242,7 @@ class ClientEmployeeUpdateService
 
     ActiveRecord::Base.transaction do
       company.lock!
+      require_client_portal_in_lock!
       ensure_expected_lifecycle_mode_in_lock!
       if client_managed_employee_lifecycle?
         client_managed_result = update_client_managed_in_lock!
@@ -584,6 +586,13 @@ class ClientEmployeeUpdateService
     end
 
     @expected_lifecycle_mode ||= CompanyFeatures.for(company).employee_lifecycle_mode unless CompanyFeatures::LOCKED_OFF.include?("client_portal.employee_lifecycle_mode")
+  end
+
+  # The client portal entitlement, re-read under the company lock so a plan
+  # downgrade either commits first (and is seen here) or waits for this write.
+  # Staff callers aren't gated.
+  def require_client_portal_in_lock!
+    PlatformEntitlements.require_module!(company, PlatformEntitlements::CLIENT_PORTAL_MODULE) if requested_by&.client?
   end
 
   def ensure_expected_lifecycle_mode_in_lock!

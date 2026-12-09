@@ -37,7 +37,7 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
           onWheel={handleWheel}
         />
         {error && (
-          <p id={`${inputId}-error`} className="text-sm text-danger-600">
+          <p id={`${inputId}-error`} className="whitespace-pre-line text-sm text-danger-600">
             {error}
           </p>
         )}

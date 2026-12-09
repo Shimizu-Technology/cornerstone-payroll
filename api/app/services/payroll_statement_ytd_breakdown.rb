@@ -29,6 +29,15 @@ class PayrollStatementYtdBreakdown
     rows_for(:deduction)
   end
 
+  # Loan ids from the current paycheck's positive deduction entries behind a
+  # statement deduction row (covers both itemized deductions and path-2 field
+  # entries). Row and its serialized fields stay unchanged.
+  def deduction_loan_ids(row)
+    return [] unless row && row.current.to_d.nonzero?
+
+    current_deduction_loan_ids[[ normalized_label(row.label), row.semantic ]] || []
+  end
+
   def other_pay
     rows_for(:other_pay)
   end
@@ -91,6 +100,25 @@ class PayrollStatementYtdBreakdown
   def current_components(kind)
     @current_components ||= {}
     @current_components[kind] ||= components_for(payroll_item, kind)
+  end
+
+  def current_deduction_loan_ids
+    @current_deduction_loan_ids ||= begin
+      ids_by_key = Hash.new { |hash, key| hash[key] = [] }
+      report_data_for(payroll_item.pay_period).deduction_contribution_entries_for_item(payroll_item).each do |entry|
+        next unless entry.bucket.in?(%w[pre_tax post_tax]) && entry.employee_amount.to_d.nonzero?
+        next unless entry.employee_loan_id.present?
+
+        semantic = semantic_for_deduction_entry(entry)
+        label = display_label(
+          Component.new(label: statement_label_for_entry(entry), amount: entry.employee_amount.to_d, semantic: semantic),
+          :deduction
+        )
+        key = [ normalized_label(label), semantic ]
+        ids_by_key[key] << entry.employee_loan_id unless ids_by_key[key].include?(entry.employee_loan_id)
+      end
+      ids_by_key
+    end
   end
 
   def live_components(kind)

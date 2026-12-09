@@ -13,6 +13,7 @@ class AgencyNotice < ApplicationRecord
   }.freeze
   STATUSES = %w[open in_progress response_sent resolved closed_no_action].freeze
   ACTIVE_STATUSES = %w[open in_progress response_sent].freeze
+  RESPONSE_PENDING_STATUSES = %w[open in_progress].freeze
   CLOSED_STATUSES = %w[resolved closed_no_action].freeze
   DISPOSITIONS = %w[
     resolved_no_balance
@@ -69,6 +70,7 @@ class AgencyNotice < ApplicationRecord
 
   scope :active_status, -> { where(status: ACTIVE_STATUSES) }
   scope :closed_status, -> { where(status: CLOSED_STATUSES) }
+  scope :overdue, ->(today = PayrollBusinessClock.today) { where(status: RESPONSE_PENDING_STATUSES).where("agency_notices.response_due_on < ?", today) }
 
   def active?
     ACTIVE_STATUSES.include?(status)
@@ -79,11 +81,11 @@ class AgencyNotice < ApplicationRecord
   end
 
   def overdue?(today = PayrollBusinessClock.today)
-    active? && response_due_on.present? && response_due_on < today
+    RESPONSE_PENDING_STATUSES.include?(status) && response_due_on.present? && response_due_on < today
   end
 
   def due_soon?(today = PayrollBusinessClock.today)
-    active? && response_due_on.present? && response_due_on >= today && response_due_on <= today + DUE_SOON_DAYS
+    RESPONSE_PENDING_STATUSES.include?(status) && response_due_on.present? && response_due_on >= today && response_due_on <= today + DUE_SOON_DAYS
   end
 
   def eastern_time_cutoff_warning?

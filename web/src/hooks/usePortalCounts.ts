@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
-import { clientPortalThreadsApi } from '@/services/api';
+import { clientDashboardApi, clientPortalThreadsApi } from '@/services/api';
 import { subscribeToClientPortalThreads } from '@/services/clientPortalCable';
 import { clientInboxApi, type InboxCounts } from '@/services/clientInbox';
 
@@ -13,6 +13,22 @@ function notifyInboxConsumers(): void {
     pendingSignal = undefined;
     window.dispatchEvent(new Event('portal-work-changed'));
   }, 50);
+}
+
+// B-04: live pending changes for a client company with payroll.firm_ops on.
+// Off, or if the lookup fails, the count stays 0 as before.
+async function clientPendingChanges(companyId: number | null): Promise<number> {
+  try {
+    const summary = (await clientDashboardApi.summary({ fields: 'counts' }, companyId ?? undefined)).data;
+    return summary.enabled ? summary.pending_changes : 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function clientCounts(companyId: number | null): Promise<InboxCounts> {
+  const [unread, pendingChanges] = await Promise.all([clientPortalThreadsApi.unreadCount(), clientPendingChanges(companyId)]);
+  return { unread_count: unread.data.unread_count, waiting_count: 0, unread_messages: 0, unread_documents: 0, pending_changes: pendingChanges };
 }
 
 export function usePortalCounts(): InboxCounts | null {
@@ -32,7 +48,7 @@ export function usePortalCounts(): InboxCounts | null {
       const request = ++version;
       try {
         const data = role === 'client'
-          ? { unread_count: (await clientPortalThreadsApi.unreadCount()).data.unread_count, waiting_count: 0, unread_messages: 0, unread_documents: 0, pending_changes: 0 }
+          ? await clientCounts(activeCompanyId)
           : (await clientInboxApi.counts()).data;
         if (active && version === request) setCounts({ identity, data });
       } catch { if (active && version === request) setCounts(null); }

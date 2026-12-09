@@ -18,6 +18,10 @@ module EmployeeAppSwitch
   module Enforcement
     CACHE_SECONDS = 5
     ROLE_CACHE_SECONDS = 30
+    # A check that couldn't reach the database (pool exhausted, connection
+    # reset, timeout) is reused this long, measured from when it gave up, so
+    # a struggling pool isn't asked twice more on every employee request.
+    UNAVAILABLE_CACHE_SECONDS = 2
     # How long this process trusts the employee service's signed answer that
     # its guard runs in raise mode, and how long a missing answer is reused
     # before asking again.
@@ -44,6 +48,9 @@ module EmployeeAppSwitch
     DENIED_EVENT = "employee_app.runtime_protection_drift_denied"
     DENIAL_AUDIT_THROTTLE_SECONDS = 60
     DENIAL_AUDIT_CACHE_MAX_ENTRIES = 1_000
+
+    # retire_windows! called inside an open application transaction.
+    class EnclosingTransactionError < StandardError; end
 
     STATE_CACHE = Concurrent::AtomicReference.new
     ROLE_CACHE = Concurrent::AtomicReference.new
@@ -116,8 +123,7 @@ module EmployeeAppSwitch
 
       raw = database_state
       state = raw.slice(:phase, :enforced, :kill_switch_bypass, :unavailable).freeze
-      # Do not cache transient DB/pool errors so the next request can recover immediately.
-      STATE_CACHE.compare_and_set(cached, [ state, now + CACHE_SECONDS ].freeze) unless raw[:unavailable]
+      store_check!(STATE_CACHE, cached, [ state, cache_expiry(state[:unavailable], now, CACHE_SECONDS) ].freeze)
       state
     rescue StandardError => error
       Rails.logger.warn("[EmployeeAppSwitch] database state unavailable: #{error.class}")
@@ -139,7 +145,9 @@ module EmployeeAppSwitch
     # company.
     def demo_open?(company, today: PayrollBusinessClock.today, retire_windows: true)
       if verified?
-        retire_windows! if retire_windows
+        # Readers can run inside a payroll transaction; the system sweep
+        # retires those windows later instead.
+        retire_windows! if retire_windows && !enclosing_transaction?
         return true
       end
 
@@ -162,7 +170,9 @@ module EmployeeAppSwitch
     #
     # Uses cached per-process checks (STATE_CACHE 5s TTL, ROLE_CACHE 30s TTL)
     # and in-memory ENV checks, so warm requests add zero database queries.
-    # Transient DB/pool errors are not cached and report :rls_check_unavailable.
+    # Transient DB/pool errors report :rls_check_unavailable and are reused for
+    # only UNAVAILABLE_CACHE_SECONDS. A role check refused for lack of privilege
+    # is a verified-bad role (:rls_runtime_role_invalid).
     # Returns [] when allowed, or internal reason symbols for telemetry/audit
     # (never returned to callers).
     def live_runtime_gate_active?(env: ENV, environment: Rails.env)
@@ -225,7 +235,9 @@ module EmployeeAppSwitch
         request_id: request_id
       )
       return unless company || user
-      return unless should_audit_live_denial?(company: company, surface: surface, reasons: reason_strings)
+
+      audit_key = [ company&.id, surface.to_s, reason_strings.sort ].freeze
+      return unless live_denial_audit_due?(audit_key)
 
       record = lambda do
         AuditLog.record!(
@@ -250,26 +262,41 @@ module EmployeeAppSwitch
       else
         TenantScope.as_system(reason: "Record live employee app protection denial", &record)
       end
+      hold_live_denial_audit!(audit_key, DENIAL_AUDIT_THROTTLE_SECONDS)
     rescue StandardError => error
+      # A failed write (say, an exhausted pool) is retried after a brief
+      # backoff, so denials during an outage don't each wait on a checkout.
+      hold_live_denial_audit!(audit_key, UNAVAILABLE_CACHE_SECONDS) if audit_key
       Rails.logger.warn("[EmployeeAppSwitch::Enforcement] could not audit #{DENIED_ACTION}: #{error.class}")
     end
 
-    def should_audit_live_denial?(company:, surface:, reasons:)
-      key = [ company&.id, surface.to_s, reasons.sort ].freeze
+    # Audit rows are throttled per (company, surface, reasons), intentionally
+    # not per user: the first denied user in a company each minute gets the
+    # row, and telemetry logs every denial with its user. Two requests racing
+    # past the check can both write a row; an extra row is harmless.
+    # DENIAL_AUDIT_CACHE maps each key to when its next audit attempt is due.
+    def live_denial_audit_due?(key)
       now = monotonic_now
       DENIAL_AUDIT_LOCK.synchronize do
-        last_recorded_at = DENIAL_AUDIT_CACHE[key]
-        return false if last_recorded_at && (now - last_recorded_at) < DENIAL_AUDIT_THROTTLE_SECONDS
-
-        if DENIAL_AUDIT_CACHE.size >= DENIAL_AUDIT_CACHE_MAX_ENTRIES
-          DENIAL_AUDIT_CACHE.delete_if { |_k, recorded_at| (now - recorded_at) >= DENIAL_AUDIT_THROTTLE_SECONDS }
-          DENIAL_AUDIT_CACHE.clear if DENIAL_AUDIT_CACHE.size >= DENIAL_AUDIT_CACHE_MAX_ENTRIES
-        end
-        DENIAL_AUDIT_CACHE[key] = now
-        true
+        due_at = DENIAL_AUDIT_CACHE[key]
+        due_at.nil? || now >= due_at
       end
     end
-    private_class_method :should_audit_live_denial?
+    private_class_method :live_denial_audit_due?
+
+    # Never shortens a hold already set, so a racing failure doesn't cut a
+    # written row's window down to the failure backoff.
+    def hold_live_denial_audit!(key, seconds)
+      now = monotonic_now
+      DENIAL_AUDIT_LOCK.synchronize do
+        if DENIAL_AUDIT_CACHE.size >= DENIAL_AUDIT_CACHE_MAX_ENTRIES
+          DENIAL_AUDIT_CACHE.delete_if { |_k, due_at| now >= due_at }
+          DENIAL_AUDIT_CACHE.clear if DENIAL_AUDIT_CACHE.size >= DENIAL_AUDIT_CACHE_MAX_ENTRIES
+        end
+        DENIAL_AUDIT_CACHE[key] = [ DENIAL_AUDIT_CACHE[key], now + seconds ].compact.max
+      end
+    end
+    private_class_method :hold_live_denial_audit!
 
     # The full gate every reader uses (CompanyFeatures, so requests, jobs and
     # mail alike):
@@ -295,7 +322,16 @@ module EmployeeAppSwitch
 
     # Company and support reads can open the demo as soon as enforcement is
     # verified. The system sweep can retire any windows those reads leave open.
+    #
+    # Each organization gets its own short transaction holding a SKIP LOCKED
+    # Organization FOR KEY SHARE lock. Inside an enclosing transaction those
+    # locks would last until it ends, out of ascending order and too weak for
+    # a later FOR SHARE (OutOfOrderLockError, NestedUpgradeError), so callers
+    # must run it outside one; it raises EnclosingTransactionError otherwise.
     def retire_windows!(now: Time.current)
+      if enclosing_transaction?
+        raise EnclosingTransactionError, "Retire early access windows outside any open transaction"
+      end
       return 0 if TenantScope.current&.mode == "company" || Current.view_as_grant
 
       actor = AuditActor.system_job(name)
@@ -308,15 +344,24 @@ module EmployeeAppSwitch
       end
       Rails.logger.info("[EmployeeAppSwitch::Enforcement] retired early access windows=#{count}") if count.positive?
       count
+    rescue EnclosingTransactionError
+      raise
     rescue StandardError => error
       Rails.logger.warn("[EmployeeAppSwitch::Enforcement] could not retire early access: #{error.class}")
       0
     end
 
+    # A joinable transaction is one application code opened. The test
+    # framework's per-example transaction is not joinable, so transactional
+    # specs still count as outside one.
+    def enclosing_transaction?
+      EmployeeAppEarlyAccessWindow.connection.current_transaction.joinable?
+    end
+
     def retire_organization_window!(organization_id, now:, actor:)
       EmployeeAppEarlyAccessWindow.transaction(requires_new: true) do
         # Set, end, and emergency stop lock the organization before the window.
-        next 0 unless Organization.where(id: organization_id).lock("FOR KEY SHARE SKIP LOCKED").pick(:id)
+        next 0 unless OrganizationLock.acquire(organization_id, mode: "FOR KEY SHARE", skip_locked: true)
 
         window = EmployeeAppEarlyAccessWindow.open.lock("FOR UPDATE SKIP LOCKED").find_by(organization_id: organization_id)
         next 0 unless window
@@ -459,6 +504,30 @@ module EmployeeAppSwitch
       Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
 
+    # Verified answers keep their TTL from when the check started. An
+    # unavailable answer counts from now, since the check may have waited out
+    # a pool checkout timeout longer than UNAVAILABLE_CACHE_SECONDS.
+    def cache_expiry(unavailable, started_at, ttl)
+      unavailable ? monotonic_now + UNAVAILABLE_CACHE_SECONDS : started_at + ttl
+    end
+
+    # Keeps a sibling's answer if it landed first, except that a verified
+    # answer replaces a sibling's brief unavailable one rather than being
+    # dropped for UNAVAILABLE_CACHE_SECONDS.
+    def store_check!(cache, expected, entry)
+      return if cache.compare_and_set(expected, entry)
+      return if unavailable_check?(entry.first)
+
+      current = cache.get
+      cache.compare_and_set(current, entry) if current && unavailable_check?(current.first)
+    end
+    private_class_method :store_check!
+
+    def unavailable_check?(value)
+      value == :unavailable || (value.is_a?(Hash) && value[:unavailable] == true)
+    end
+    private_class_method :unavailable_check?
+
     # Only the network ask runs under the deadline; nothing here touches the
     # database.
     def fetch_attestation(env)
@@ -487,24 +556,27 @@ module EmployeeAppSwitch
       runtime_role_status(connection) == :valid
     end
 
-    # Returns :valid, :invalid (verified-bad role, cached for ROLE_CACHE_SECONDS),
-    # or :unavailable (transient DB/pool error, logged and not cached so the next
-    # request can recover immediately).
+    # Returns :valid, :invalid (verified-bad role, including a role check the
+    # database refuses for lack of privilege; cached for ROLE_CACHE_SECONDS),
+    # or :unavailable (transient DB/pool error, logged and cached for only
+    # UNAVAILABLE_CACHE_SECONDS).
     def runtime_role_status(connection = nil)
       cached = ROLE_CACHE.get
       now = monotonic_now
       return cached.first if cached && now < cached.last
 
-      status = if connection
-        verify_runtime_role(connection)
-      else
-        ActiveRecord::Base.connection_pool.with_connection { |conn| verify_runtime_role(conn) }
+      status = begin
+        if connection
+          verify_runtime_role(connection)
+        else
+          ActiveRecord::Base.connection_pool.with_connection { |conn| verify_runtime_role(conn) }
+        end
+      rescue StandardError => error
+        Rails.logger.warn("[EmployeeAppSwitch::Enforcement] runtime role check failed: #{error.class}")
+        :unavailable
       end
-      ROLE_CACHE.compare_and_set(cached, [ status, now + ROLE_CACHE_SECONDS ].freeze) unless status == :unavailable
+      store_check!(ROLE_CACHE, cached, [ status, cache_expiry(status == :unavailable, now, ROLE_CACHE_SECONDS) ].freeze)
       status
-    rescue StandardError => error
-      Rails.logger.warn("[EmployeeAppSwitch::Enforcement] runtime role check failed: #{error.class}")
-      :unavailable
     end
 
     def verify_runtime_role(connection)
@@ -512,9 +584,27 @@ module EmployeeAppSwitch
     rescue RlsDatabase::InvalidRuntimeRoleError
       :invalid
     rescue StandardError => error
+      if privilege_error?(error)
+        # For example payroll_app lost USAGE on rls_admin: the runtime role is
+        # misconfigured, not the database unreachable.
+        Rails.logger.warn("[EmployeeAppSwitch::Enforcement] runtime role check refused: #{error.class}")
+        return :invalid
+      end
+
       Rails.logger.warn("[EmployeeAppSwitch::Enforcement] runtime role check failed: #{error.class}")
       :unavailable
     end
     private_class_method :verify_runtime_role
+
+    # ActiveRecord wraps PG::InsufficientPrivilege in StatementInvalid.
+    def privilege_error?(error)
+      while error
+        return true if error.is_a?(PG::InsufficientPrivilege)
+
+        error = error.cause
+      end
+      false
+    end
+    private_class_method :privilege_error?
   end
 end

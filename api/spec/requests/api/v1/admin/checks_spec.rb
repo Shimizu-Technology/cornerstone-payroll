@@ -205,6 +205,20 @@ RSpec.describe "Api::V1::Admin::Checks", type: :request do
       }.to change { CheckEvent.where(event_type: "batch_downloaded").count }.by(2)
       expect(CheckEvent.where(event_type: "batch_downloaded").pluck(:company_id)).to eq([ pay_period.company_id ] * 2)
     end
+
+    it "loads scheduled loan stub lines for every check in one query" do
+      loan_line_queries = 0
+      counter = lambda do |*, payload|
+        next if payload[:cached] || payload[:name] == "SCHEMA"
+
+        loan_line_queries += 1 if payload[:sql].match?(/FROM "payroll_item_loan_schedule_lines"/)
+      end
+      ActiveSupport::Notifications.subscribed(counter, "sql.active_record") do
+        post "/api/v1/admin/pay_periods/#{pay_period.id}/checks/batch_pdf"
+      end
+      expect(response).to have_http_status(:ok)
+      expect(loan_line_queries).to eq(1)
+    end
   end
 
   describe "GET /api/v1/admin/pay_periods/:pay_period_id/checks/rehearsal_preview_pdf" do

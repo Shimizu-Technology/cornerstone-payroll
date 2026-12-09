@@ -1,6 +1,7 @@
 /** @vitest-environment node */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { build } from 'vite';
+import { REAL_BUILD_TIMEOUT_MS } from '../test-support/timeouts';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -326,7 +327,7 @@ describe('employee site deploy files', () => {
     expect(existsSync(path.join(outDir, 'manifest.json'))).toBe(false);
     expect(readFileSync(path.join(outDir, '_headers'), 'utf8')).toContain('Cache-Control: no-store');
     expect(existsSync(path.join(outDir, '_redirects'))).toBe(true);
-  }, 60_000);
+  }, REAL_BUILD_TIMEOUT_MS);
 });
 
 describe('shared Netlify configuration', () => {

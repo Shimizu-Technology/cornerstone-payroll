@@ -483,6 +483,36 @@ RSpec.describe MigrationPromotion::Apply do
     expect(record.reload.employment_event).to eq(event)
   end
 
+  describe "live loans on a deduction schedule (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8)" do
+    let!(:live_loan) { scheduled_loan!(target_employee, actor: actor, name: "Live truck loan") }
+
+    def synchronize!
+      mapping = MigrationPromotion::EmployeeMapper.new(rehearsal: rehearsal).call
+      MigrationPromotion::SetupSynchronizer.new(rehearsal: rehearsal, target_company: target_company,
+        actor: actor, mapping: mapping).call
+    end
+
+    # R3-S1: the rehearsal's copies are every payday, so they must never replace a scheduled live loan.
+    it "refuses to replace a live loan on a schedule even with no schedule history" do
+      expect { synchronize! }.to raise_error(ArgumentError, /deduct on the second payday of each month/)
+      expect(live_loan.reload).to have_attributes(deduction_schedule: "second_payday_of_month")
+    end
+
+    it "refuses to replace live loans with schedule entries or only schedule lines (N3, R2-S5)" do
+      live_loan.update!(deduction_schedule: "every_payday")
+      activation = schedule_activation!(target_company, actor)
+      item = create(:payroll_item, company: target_company, employee: target_employee, pay_period: replaceable_draft)
+      schedule_line!(item: item, loan: live_loan, activation: activation)
+      expect { synchronize! }.to raise_error(ArgumentError, /scheduled-deduction history/)
+
+      other = scheduled_loan!(target_employee, actor: actor, name: "Live tool loan", deduction_schedule: "every_payday")
+      PayrollItemLoanScheduleLine.where(employee_loan_id: live_loan.id).delete_all
+      due_entry!(other, pay_period: replaceable_draft)
+      expect { synchronize! }.to raise_error(ArgumentError, /scheduled-deduction history/)
+      expect(EmployeeLoan.where(id: [ live_loan.id, other.id ]).count).to eq(2)
+    end
+  end
+
   it "retains matching live retirement evidence instead of duplicating its opening balances" do
     values = { tax_year: 2026, employer_additions_before_system: 1_000, opening_balances_verified: true,
       source_reference: "Provider reconciliation", reason: "Initial annual review" }

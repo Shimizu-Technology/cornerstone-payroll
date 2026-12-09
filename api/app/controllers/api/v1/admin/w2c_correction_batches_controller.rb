@@ -74,17 +74,28 @@ module Api
         end
 
         def employee_options
-          employees = Employee.where(company_id: current_company.id).order(:last_name, :first_name, :id).limit(1000)
+          employees = Employee.where(company_id: current_company.id)
+            .where("COALESCE(employment_type, '') <> ?", "contractor")
+            .order(:last_name, :first_name, :id)
+            .limit(1000)
           render json: {
             data: employees.map do |employee|
-              { id: employee.id, name: employee.full_name, ssn_masked: W2c::Ssn.mask(employee.ssn_encrypted), active: employee.try(:active?) }
+              {
+                id: employee.id,
+                name: employee.full_name,
+                first_name: employee.first_name,
+                middle_name: employee.middle_name,
+                last_name: employee.last_name,
+                ssn_masked: W2c::Ssn.mask(employee.ssn_encrypted),
+                active: employee.try(:active?),
+                employment_type: employee.employment_type
+              }
             end
           }
         end
 
         def linkable_documents
-          scope = ClientDocument.where(company_id: current_company.id).active
-            .where.not(scan_status: ClientDocumentScanner::BLOCKED_STATUSES).recent_first
+          scope = ClientDocumentScanner.usable(ClientDocument.where(company_id: current_company.id).active).recent_first
           if params[:search].present?
             term = "%#{ClientDocument.sanitize_sql_like(params[:search].to_s.strip.first(200))}%"
             scope = scope.where("client_documents.title ILIKE :term OR client_documents.file_name ILIKE :term", term: term)

@@ -15,7 +15,8 @@ module DemoCompany
   # Safe to run again (a finished run is a no-op), safe if interrupted (each
   # step and period resumes), and serialized per organization. It writes only
   # to demo companies, creates no logins, sends no email and leaves every
-  # employee-app switch off.
+  # employee-app switch off. Inside an enforced organization each demo
+  # employer gets the demo plan (Entitlements) before anything is seeded.
   class Seed
     class Refused < StandardError; end
 
@@ -149,6 +150,7 @@ module DemoCompany
         end
       end
       demo!(company)
+      Entitlements.ensure!(company, actor: actor)
       company
     end
 
@@ -432,7 +434,11 @@ module DemoCompany
 
     # Returns true when the period was committed by this run.
     def run_and_commit!(period, employees, period_spec)
-      ModuleSwitch.with_open_locks(period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
+      ModuleSwitch.with_open_locks(
+        period.company,
+        ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
+        organization_lock: "FOR SHARE"
+      ) do |locked|
         locked_company = locked.fetch(:company)
         period.lock!
         demo!(locked_company)

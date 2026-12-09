@@ -99,6 +99,20 @@ RSpec.describe YearEnd::Checklist do
     expect(step(result, "employer")[:issues]).to include(a_hash_including(code: "EMPLOYER_CONTACT_NAME_MISSING"))
   end
 
+  it "shows a stored Social Security wage base that differs from the published SSA value as an employer issue" do
+    pay(Date.new(2026, 3, 6))
+    decide
+    config = AnnualTaxConfig.find_by(tax_year: 2026) || create(:annual_tax_config, tax_year: 2026)
+    config.update_columns(ss_wage_base: 200_000)
+
+    expect(step(checklist, "employer")[:issues]).to include(
+      a_hash_including(code: "EMPLOYER_EFILE_INVALID", message: a_string_including("$200,000.00", "$184,500.00"))
+    )
+
+    config.update_columns(ss_wage_base: 184_500)
+    expect(step(checklist, "employer")[:issues].pluck(:message).join).not_to include("published SSA value")
+  end
+
   it "contains an aggregator failure without logging private employee data" do
     pay(Date.new(2026, 3, 6))
     decide

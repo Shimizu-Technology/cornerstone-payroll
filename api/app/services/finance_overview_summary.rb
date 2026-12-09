@@ -9,7 +9,9 @@ class FinanceOverviewSummary
   def call
     totals = Hash.new { |hash, currency| hash[currency] = empty_totals }
 
-    Invoice.where(finance_book: @finance_book).includes(:payments, :credit_notes).find_in_batches(batch_size: 200) do |batch|
+    # Tax Practice invoices stay out of the overview, which finance API tokens
+    # read too (#976).
+    Invoice.payroll_visible.where(finance_book: @finance_book).includes(:payments, :credit_notes).find_in_batches(batch_size: 200) do |batch|
       batch.each do |invoice|
         row = totals[invoice.currency]
         row[:payments_received] += invoice.amount_paid

@@ -22,7 +22,8 @@ interface Fixture {
   unselected_employee_id: number;
 }
 interface Item { employee_id: number; hours_worked: string; overtime_hours: string; gross_pay: string; withholding_tax: string; net_pay: string; loan_payment: string; voided: boolean }
-interface Period { id: number; status: string; correction_status: string | null; rollback_review_required: boolean; source_pay_period_id: number | null; payroll_items: Item[] }
+interface Period { id: number; status: string; correction_status: string | null; rollback_review_required: boolean; source_pay_period_id: number | null; payroll_items: Item[];
+  wage_warnings?: { key: string; code: string; review: unknown }[] | null }
 
 if (process.env.E2E_REFRESH_LANE !== 'true') throw new Error('Payroll refresh tests require the isolated refresh lane.');
 const fixture = JSON.parse(readFileSync(process.env.E2E_FIXTURE_PATH || resolve('.e2e-fixtures/payroll-refresh.json'), 'utf8')) as Fixture;
@@ -108,7 +109,20 @@ test.describe('Synthetic payroll refresh and unpaid correction', () => {
     }
     await showPayrollTab(page, 'Payroll');
   }
+  // These back-pay runs are for new hires with no regular pay yet, so each is
+  // taxed on its own and approval needs its withholding warning reviewed
+  // (#1057), through the endpoint the pay run's Record review uses.
+  async function reviewWithholdingWarnings(id: number): Promise<void> {
+    const pending = ((await period(id)).wage_warnings ?? []).filter(warning => warning.code === 'supplemental_standalone' && !warning.review);
+    for (const warning of pending) {
+      const review = await api.post(`admin/pay_periods/${id}/review_wage_warning`, { data: {
+        warning_key: warning.key, reason: 'Synthetic QA: back pay for a new hire with no regular pay yet this year.',
+      } });
+      expect(review.ok(), await review.text()).toBeTruthy();
+    }
+  }
   async function finalize(page: Page, id: number, loanId: number): Promise<void> {
+    await reviewWithholdingWarnings(id);
     await page.locator('#payroll-results').getByRole('button', { name: 'Approve', exact: true }).filter({ visible: true }).click();
     await expect.poll(async () => (await period(id)).status, { timeout: 30_000 }).toBe('approved');
     await page.locator('#payroll-commit').getByRole('button', { name: 'Commit', exact: true }).filter({ visible: true }).click();
@@ -164,6 +178,7 @@ test.describe('Synthetic payroll refresh and unpaid correction', () => {
       expect(saved.payroll_items).toHaveLength(1);
       expect(Number(saved.payroll_items[0].loan_payment)).toBe(phone ? 40 : 340);
       expect(Number(saved.payroll_items[0].net_pay)).toBe(phone ? 1353.15 : 1053.15);
+      await reviewWithholdingWarnings(scenario.period_id);
       const approval = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith(`/pay_periods/${scenario.period_id}/approve`), { timeout: 60_000 });
       await page.locator('#payroll-results').getByRole('button', { name: 'Approve', exact: true }).filter({ visible: true }).click();
       const approvalResponse = await approval;
@@ -191,6 +206,7 @@ test.describe('Synthetic payroll refresh and unpaid correction', () => {
     } });
     expect(calculation.ok(), await calculation.text()).toBeTruthy();
     expect((await calculation.json()).results.errors).toHaveLength(0);
+    await reviewWithholdingWarnings(fixture.later_period_id);
     const approval = await api.post(`${laterPath}/approve`);
     expect(approval.ok(), await approval.text()).toBeTruthy();
     const commitment = await api.post(`${laterPath}/commit`);

@@ -251,7 +251,12 @@ describe('employee phone clock UI', () => {
     const clockInButton = await screen.findByRole('button', { name: 'Clock in' });
     await userEvent.click(clockInButton);
 
-    expect(await screen.findByText(/We couldn't confirm whether your punch saved/)).toBeTruthy();
+    const lostBanner = await screen.findByText(/We don't know if your punch saved/);
+    expect(screen.queryByText(/couldn't confirm/)).toBeNull();
+    // UI-07: the banner mounts below the primary action, so Clock in never moves (audit SF-3).
+    expect(clockInButton.compareDocumentPosition(lostBanner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The landing shows the live Guam date and time next to the zone label (audit SF-5).
+    expect(screen.getByTestId('clock-live-time').textContent).toBe('Sat, Dec 5, 9:00 AM ChST');
     const retryButton = screen.getByRole('button', { name: 'Retry clock in' });
     await userEvent.click(retryButton);
 
@@ -315,7 +320,7 @@ describe('employee phone clock UI', () => {
     const home = render(<EmployeeApp />);
     await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
     expect(await screen.findByText('Saving your punch…')).toBeTruthy();
-    expect(screen.queryByText(/wasn't confirmed before this page reloaded/)).toBeNull();
+    expect(screen.queryByText(/saved before this page reloaded/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Retry clock in' })).toBeNull();
 
     // The clock has moved on at the server while Home still shows the old state.
@@ -418,7 +423,7 @@ describe('employee phone clock UI', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
 
     expect(await screen.findByText(/Your punch was not saved\./)).toBeTruthy();
-    expect(screen.queryByText(/We couldn't confirm whether your punch saved/)).toBeNull();
+    expect(screen.queryByText(/We don't know if your punch saved/)).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Retry clock in' }));
 
     await waitFor(() => expect(seenKeys).toHaveLength(2));
@@ -615,14 +620,14 @@ describe('employee phone clock UI', () => {
 
     const firstRender = render(<EmployeeApp />);
     await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
-    expect(await screen.findByText(/We couldn't confirm whether your punch saved/)).toBeTruthy();
+    expect(await screen.findByText(/We don't know if your punch saved/)).toBeTruthy();
     expect(sessionStorage.getItem('emp-clock-pending:15')).toContain(seenKeys[0]);
 
     // Simulate a full page refresh: unmount and remount while sessionStorage persists.
     firstRender.unmount();
     render(<EmployeeApp />);
 
-    expect(await screen.findByText(/Your previous clock-in wasn't confirmed before this page reloaded/)).toBeTruthy();
+    expect(await screen.findByText(/We don't know if your previous clock-in saved before this page reloaded/)).toBeTruthy();
     const retryButton = await screen.findByRole('button', { name: 'Retry clock in' });
     await userEvent.click(retryButton);
 
@@ -878,6 +883,67 @@ describe('employee phone clock UI', () => {
     expect(await screen.findByText(/Paid rest ended \(15m\) · counted as paid work time/)).toBeTruthy();
     expect(screen.getByTestId('clock-status-chip').textContent).toBe('Clocked in');
     expect(screen.getAllByText(/Paid rest 15m/).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('says a long break is paid for now and lists its review as sent to the manager', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+    const totals = {
+      paid_rest_seconds: 0, unpaid_meal_seconds: 0, on_duty_meal_seconds: 0, qualifying_unpaid_meal_seconds: 0,
+      paid_break_seconds: 0, unpaid_break_seconds: 0, qualifying_unpaid_meal_count: 0,
+    };
+    const activeBreak = {
+      id: '970', break_type: 'paid_rest', capture_channel: 'phone', status: 'active',
+      started_at: '2026-12-05T10:00:00+10:00', ended_at: null, start_work_date: '2026-12-05', end_work_date: null,
+      workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam', duration_seconds: null, paid: true,
+      qualifying_unpaid_meal: false, fully_relieved: null, notes: null,
+    };
+    const completedBreak = { ...activeBreak, status: 'completed', ended_at: '2026-12-05T10:40:00+10:00', end_work_date: '2026-12-05', duration_seconds: 2400 };
+    const review = {
+      id: '980', shift_id: '960', exception_type: 'long_break_review', authority_kind: 'worker_report',
+      capture_channel: 'phone', related_shift_id: null, recorded_at: '2026-12-05T10:40:00+10:00',
+      work_date: '2026-12-05', workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam', worker_consented: false,
+      employer_consented: false, extraordinary_emergency: false,
+      reason: 'The break was longer than its limit, so it stays paid until a manager checks it.',
+      evidence_summary: 'Paid rest open 40 min; limit 30 min. Worker answer: none.',
+      actor_name: 'Ana Cruz', actor_label: 'Ana Cruz', authorization_status: 'not_applicable', effective_eligible: false,
+      metadata: { break_id: '970' },
+    };
+    const baseShift = {
+      id: '960', status: 'on_break', entry_source: 'phone', timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T08:00:00+10:00', clocked_out_at: null, clock_in_work_date: '2026-12-05',
+      clock_out_work_date: null, workweek_started_on: '2026-11-29', crosses_midnight: false, worked_seconds: null,
+      paid_break_seconds: 0, unpaid_break_seconds: 0, break_totals: totals, active_break: activeBreak,
+      punches: [{ id: '961', punch_type: 'clock_in', capture_channel: 'phone', occurred_at: '2026-12-05T08:00:00+10:00',
+        work_date: '2026-12-05', workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam' }],
+      breaks: [activeBreak], exceptions: [], recoveries: [],
+    };
+    let serverShift: Record<string, unknown> = baseShift;
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 16, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: serverShift.status, can_clock: true, timezone: 'Pacific/Guam', server_now: '2026-12-05T10:40:00+10:00',
+        local_date: '2026-12-05', active_shift: serverShift, recent_shifts: [serverShift],
+      }),
+      'POST /employee/clock/breaks/end': ({ body }) => {
+        serverShift = {
+          ...baseShift, status: 'working', active_break: null, breaks: [completedBreak], exceptions: [review],
+          paid_break_seconds: 2400, break_totals: { ...totals, paid_rest_seconds: 2400, paid_break_seconds: 2400 },
+        };
+        return Response.json({
+          action: 'break_end', action_key: body?.action_key, saved: true, status: 'working', timezone: 'Pacific/Guam',
+          break: completedBreak, shift: serverShift, review_exceptions: [{ id: '980', exception_type: 'long_break_review' }],
+        });
+      },
+    }));
+
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: 'End break' }));
+
+    expect(await screen.findByText(/Paid rest ended \(40m\) · paid for now\. Your manager will check it\./)).toBeTruthy();
+    expect(screen.getAllByText('Long break').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Sent to your manager to check').length).toBeGreaterThanOrEqual(1);
   });
 
   it.each(['reload', 'later failed punch'])('retains overnight outage recovery after a %s', async (scenario) => {
@@ -1403,7 +1469,9 @@ describe('employee phone clock UI', () => {
 
     const app = render(<EmployeeApp />);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: /Document waiver or split-shift exception/ }));
+    const waiverButton = await screen.findByRole('button', { name: /Document waiver or split-shift exception/ });
+    expect(waiverButton.className).toContain('min-h-[44px]'); // phone touch target (audit SF-4)
+    await user.click(waiverButton);
     await user.selectOptions(screen.getByLabelText(/Guam workday/), '2026-12-06');
     await user.click(screen.getByRole('checkbox', { name: /Worker explicitly agrees/ }));
     await user.type(screen.getByLabelText('Reason'), 'Mutual waiver');
