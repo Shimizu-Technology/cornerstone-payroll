@@ -57,6 +57,7 @@ class PayPeriodLifecycleService
         validate_employer_contribution_tracking!
         validate_payment_delivery!
         validate_source_earnings!
+        validate_applied_payroll_time!
         materialize_scoped_payment_delivery_methods!
         pay_period.update!(
           status: "approved",
@@ -146,6 +147,7 @@ class PayPeriodLifecycleService
         validate_payment_delivery!
         validate_source_earnings!
         validate_source_freshness!
+        validate_applied_payroll_time!(conflict: true)
         committed_items = pay_period.payroll_items.includes(
           :employee,
           payroll_item_deductions: :deduction_type,
@@ -369,6 +371,16 @@ class PayPeriodLifecycleService
     source_freshness.verify_for_commit!
   rescue PayrollSourceFreshness::StaleError => e
     raise CommitConflict.new(e.code, e.message, e.details)
+  end
+
+  # Payroll time hours must still match the native time they were applied from
+  # and stay authorized, at approval and again at commit.
+  def validate_applied_payroll_time!(conflict: false)
+    source_freshness.verify_applied_payroll_time!
+  rescue PayrollSourceFreshness::StaleError => e
+    raise CommitConflict.new(e.code, e.message, e.details) if conflict
+
+    raise InvalidTransitionError, e.message
   end
 
   def validate_client_approval!

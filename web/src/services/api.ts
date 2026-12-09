@@ -118,7 +118,12 @@ import { requestHoursSourceChoice, type HoursSourceChoice, type HoursSourceConfl
 import { requestWorksheetDraftConfirmation, type WorksheetDraftOverlapRow, type WorksheetDraftState } from './worksheet-draft-prompt';
 
 export const MFA_REQUIRED_EVENT = 'payroll:mfa-required';
-const SOURCE_TIME_CODES = new Set(['payroll_time_changed', 'payroll_source_changed', 'payroll_source_unsealed', 'payroll_revision_changed']);
+const SOURCE_TIME_CODES = new Set([
+  'payroll_time_changed', 'payroll_source_changed', 'payroll_source_unsealed', 'payroll_revision_changed',
+  // Apply Payroll time (p2.11) refusals carry their own next step.
+  'stale_manifest', 'already_on_another_run', 'projection_pending', 'payroll_approved', 'payroll_committed',
+  'payroll_time_stale', 'payroll_time_not_authorized',
+]);
 export const MFA_REQUIRED_CODES = new Set(['mfa_required', 'mfa_enrollment_required']);
 
 export function isMfaRequiredCode(code: unknown): code is 'mfa_required' | 'mfa_enrollment_required' {

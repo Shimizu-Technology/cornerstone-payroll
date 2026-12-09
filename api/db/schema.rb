@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_09_172000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_09_173000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -4153,6 +4153,52 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_172000) do
     t.check_constraint "source::text = ANY (ARRAY['opening_balance'::character varying::text, 'payroll'::character varying::text, 'manual'::character varying::text])", name: "loan_transactions_source_check"
   end
 
+  create_table "native_time_pay_applications", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.bigint "native_time_pay_authorization_id", null: false
+    t.string "idempotency_key", null: false
+    t.string "request_fingerprint", null: false
+    t.string "manifest_digest", null: false
+    t.string "source_digest", null: false
+    t.string "payable_revision_digest", null: false
+    t.integer "employee_count", null: false
+    t.integer "day_count", null: false
+    t.jsonb "evidence", default: {}, null: false
+    t.bigint "applied_by_id", null: false
+    t.datetime "applied_at", null: false
+    t.datetime "created_at", null: false
+    t.index ["applied_by_id"], name: "index_native_time_pay_applications_on_applied_by_id"
+    t.index ["company_id", "pay_period_id", "id"], name: "idx_native_time_pay_applications_period"
+    t.index ["native_time_pay_authorization_id"], name: "idx_native_time_pay_applications_authorization"
+    t.index ["pay_period_id", "idempotency_key"], name: "idx_native_time_pay_applications_idempotency", unique: true
+    t.check_constraint "char_length(idempotency_key::text) >= 8 AND char_length(idempotency_key::text) <= 128", name: "native_time_pay_applications_key_check"
+    t.check_constraint "employee_count >= 0 AND day_count >= 0", name: "native_time_pay_applications_count_check"
+    t.check_constraint "jsonb_typeof(evidence) = 'object'::text", name: "native_time_pay_applications_evidence_check"
+    t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text AND manifest_digest::text ~ '^[0-9a-f]{64}$'::text AND source_digest::text ~ '^[0-9a-f]{64}$'::text AND payable_revision_digest::text ~ '^[0-9a-f]{64}$'::text", name: "native_time_pay_applications_digest_check"
+  end
+
+  create_table "native_time_pay_authorizations", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.date "starts_on", null: false
+    t.date "ends_on"
+    t.string "reason", null: false
+    t.bigint "authorized_by_id", null: false
+    t.datetime "authorized_at", null: false
+    t.datetime "revoked_at"
+    t.bigint "revoked_by_id"
+    t.string "revoke_reason"
+    t.datetime "created_at", null: false
+    t.index ["authorized_by_id"], name: "index_native_time_pay_authorizations_on_authorized_by_id"
+    t.index ["company_id", "starts_on"], name: "idx_native_time_pay_authorizations_company_dates"
+    t.index ["id", "company_id"], name: "idx_native_time_pay_authorizations_tenant_key", unique: true
+    t.index ["revoked_by_id"], name: "index_native_time_pay_authorizations_on_revoked_by_id"
+    t.check_constraint "char_length(btrim(reason::text)) >= 10 AND char_length(btrim(reason::text)) <= 1000", name: "native_time_pay_authorizations_reason_check"
+    t.check_constraint "ends_on IS NULL OR ends_on >= starts_on", name: "native_time_pay_authorizations_dates_check"
+    t.check_constraint "revoked_at IS NULL AND revoked_by_id IS NULL AND revoke_reason IS NULL OR revoked_at IS NOT NULL AND revoked_by_id IS NOT NULL AND char_length(btrim(revoke_reason::text)) >= 10 AND char_length(btrim(revoke_reason::text)) <= 1000", name: "native_time_pay_authorizations_revoke_check"
+    t.exclusion_constraint "company_id WITH =, daterange(starts_on, ends_on, '[]'::text) WITH &&", where: "revoked_at IS NULL", using: :gist, name: "native_time_pay_authorizations_no_overlap"
+  end
+
   create_table "new_hire_report_submission_items", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "new_hire_report_submission_id"
@@ -5413,7 +5459,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_172000) do
     t.check_constraint "payment_delivery_method IS NULL OR (payment_delivery_method::text = ANY (ARRAY['paper_check'::character varying::text, 'direct_deposit'::character varying::text]))", name: "payroll_items_payment_delivery_method_check"
     t.check_constraint "payment_delivery_method::text IS DISTINCT FROM 'direct_deposit'::text OR check_number IS NULL", name: "payroll_items_direct_deposit_no_check_number"
     t.check_constraint "payroll_reversed_at IS NULL AND payroll_reversed_by_id IS NULL AND payroll_reversal_reason IS NULL OR payroll_reversed_at IS NOT NULL AND payroll_reversed_by_id IS NOT NULL AND payroll_reversal_reason IS NOT NULL", name: "check_payroll_item_reversal_fields"
-    t.check_constraint "timekeeping_source IS NULL OR (timekeeping_source::text = ANY (ARRAY['schedule'::character varying::text, 'import'::character varying::text, 'manual'::character varying::text, 'correction_reference'::character varying::text, 'production_backfill'::character varying::text]))", name: "payroll_items_timekeeping_source_check"
+    t.check_constraint "timekeeping_source IS NULL OR (timekeeping_source::text = ANY (ARRAY['schedule'::character varying, 'import'::character varying, 'manual'::character varying, 'correction_reference'::character varying, 'production_backfill'::character varying, 'native_time'::character varying]::text[]))", name: "payroll_items_timekeeping_source_check"
   end
 
   create_table "payroll_late_correction_deliveries", force: :cascade do |t|
@@ -5453,7 +5499,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_172000) do
     t.check_constraint "base_source_digest::text ~ '^[0-9a-f]{64}$'::text AND observed_source_digest::text ~ '^[0-9a-f]{64}$'::text AND base_source_digest::text <> observed_source_digest::text", name: "payroll_late_corrections_digest_check"
     t.check_constraint "char_length(btrim(reason::text)) >= 10 AND char_length(btrim(reason::text)) <= 1000", name: "payroll_late_corrections_reason_check"
     t.check_constraint "jsonb_typeof(changes_summary) = 'array'::text", name: "payroll_late_corrections_summary_check"
-    t.check_constraint "paying_path::text = ANY (ARRAY['next_regular_payroll'::character varying, 'corrective_paycheck'::character varying]::text[])", name: "payroll_late_corrections_paying_path_check"
+    t.check_constraint "paying_path::text = ANY (ARRAY['next_regular_payroll'::character varying::text, 'corrective_paycheck'::character varying::text])", name: "payroll_late_corrections_paying_path_check"
     t.check_constraint "target_pay_period_id IS NULL OR target_pay_period_id <> pay_period_id", name: "payroll_late_corrections_target_check"
   end
 
@@ -5690,7 +5736,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_172000) do
     t.check_constraint "jsonb_typeof(evidence) = 'object'::text", name: "payroll_source_seals_evidence_check"
     t.check_constraint "payable_revision_digest::text ~ '^[0-9a-f]{64}$'::text AND source_digest::text ~ '^[0-9a-f]{64}$'::text AND (native_manifest_digest IS NULL OR native_manifest_digest::text ~ '^[0-9a-f]{64}$'::text)", name: "payroll_source_seals_digest_check"
     t.check_constraint "spanning_started_on <= material_ended_on AND material_ended_on <= spanning_ended_on", name: "payroll_source_seals_range_check"
-    t.check_constraint "stage::text = ANY (ARRAY['staff_approval'::character varying, 'client_approval'::character varying, 'commit'::character varying]::text[])", name: "payroll_source_seals_stage_check"
+    t.check_constraint "stage::text = ANY (ARRAY['staff_approval'::character varying::text, 'client_approval'::character varying::text, 'commit'::character varying::text])", name: "payroll_source_seals_stage_check"
   end
 
   create_table "payroll_standing_changes", force: :cascade do |t|
@@ -5894,9 +5940,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_172000) do
     t.index ["employee_id"], name: "index_payroll_time_allocations_on_employee_id"
     t.index ["payroll_item_id", "daily_time_record_id"], name: "idx_payroll_time_allocations_unique", unique: true
     t.index ["payroll_item_id"], name: "index_payroll_time_allocations_on_payroll_item_id"
-    t.check_constraint "ledger_key::text = ANY (ARRAY['authoritative'::character varying::text, 'parallel'::character varying::text, 'test'::character varying::text, 'historical'::character varying::text])", name: "payroll_time_allocations_ledger_check"
+    t.check_constraint "(ledger_key::text = 'native_clock'::text) = (source::text = 'native_clock'::text)", name: "payroll_time_allocations_native_clock_pair_check"
+    t.check_constraint "ledger_key::text = ANY (ARRAY['authoritative'::character varying, 'parallel'::character varying, 'test'::character varying, 'historical'::character varying, 'native_clock'::character varying]::text[])", name: "payroll_time_allocations_ledger_check"
     t.check_constraint "scheduled_hours >= 0::numeric AND regular_hours >= 0::numeric AND overtime_hours >= 0::numeric AND pto_hours >= 0::numeric AND holiday_hours >= 0::numeric", name: "payroll_time_allocations_hours_check"
-    t.check_constraint "source::text = ANY (ARRAY['schedule'::character varying::text, 'import'::character varying::text, 'manual'::character varying::text, 'correction_reference'::character varying::text, 'production_backfill'::character varying::text])", name: "payroll_time_allocations_source_check"
+    t.check_constraint "source::text = ANY (ARRAY['schedule'::character varying, 'import'::character varying, 'manual'::character varying, 'correction_reference'::character varying, 'production_backfill'::character varying, 'native_clock'::character varying]::text[])", name: "payroll_time_allocations_source_check"
   end
 
   create_table "policy_acknowledgments", force: :cascade do |t|
@@ -10328,6 +10375,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_172000) do
   add_foreign_key "loan_transactions", "pay_periods"
   add_foreign_key "loan_transactions", "payroll_items"
   add_foreign_key "loan_transactions", "users", column: "recorded_by_id", on_delete: :nullify
+  add_foreign_key "native_time_pay_applications", "companies", on_delete: :restrict
+  add_foreign_key "native_time_pay_applications", "native_time_pay_authorizations", column: ["native_time_pay_authorization_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_native_time_pay_applications_authorization", on_delete: :restrict
+  add_foreign_key "native_time_pay_applications", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_native_time_pay_applications_pay_period", on_delete: :restrict
+  add_foreign_key "native_time_pay_applications", "users", column: "applied_by_id", on_delete: :restrict
+  add_foreign_key "native_time_pay_authorizations", "companies", on_delete: :restrict
+  add_foreign_key "native_time_pay_authorizations", "users", column: "authorized_by_id", on_delete: :restrict
+  add_foreign_key "native_time_pay_authorizations", "users", column: "revoked_by_id", on_delete: :restrict
   add_foreign_key "new_hire_report_submission_items", "companies", on_delete: :restrict
   add_foreign_key "new_hire_report_submission_items", "employee_hr_tasks", column: ["employee_hr_task_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_csed_item_task", on_delete: :restrict
   add_foreign_key "new_hire_report_submission_items", "employee_status_events", column: ["employment_event_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_csed_item_employment_event", on_delete: :restrict

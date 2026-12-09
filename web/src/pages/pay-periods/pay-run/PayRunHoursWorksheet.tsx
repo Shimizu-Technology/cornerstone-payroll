@@ -47,6 +47,7 @@ export function PayRunHoursWorksheet({
   hoursTableOpen,
   isCalculated,
   isDraft,
+  loadPayPeriod,
   loansMap,
   namedLoanDrafts,
   namedLoanOptions,
@@ -670,7 +671,12 @@ export function PayRunHoursWorksheet({
           </Card>
         )}
         {(isDraft || isCalculated) && payPeriod.native_hours_preview_available && (
-          <NativeHoursWorksheetPreview payPeriodId={payPeriod.id} />
+          <NativeHoursWorksheetPreview
+            payPeriodId={payPeriod.id}
+            payable={payPeriod.native_time_pay_available === true}
+            hasStagedChanges={hasUnsavedWorksheetChanges}
+            onApplied={() => void loadPayPeriod(payPeriod.id, true)}
+          />
         )}
     </>
   );

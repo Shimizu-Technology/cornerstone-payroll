@@ -667,6 +667,11 @@ describe('actionable API errors', () => {
     expect(apiErrorMessage({ code: 'payroll_source_changed', error: 'Time changed after Cornerstone approval.' }, 409)).toBe('Time changed after Cornerstone approval.');
     expect(apiErrorMessage({ error: 'Record changed.' }, 409)).toContain('Reload the record');
   });
+  it('keeps Payroll time apply conflicts free of the generic reload advice', () => {
+    for (const code of ['stale_manifest', 'already_on_another_run', 'projection_pending', 'payroll_approved', 'payroll_committed']) {
+      expect(apiErrorMessage({ code, error: 'Specific next step.' }, 409)).toBe('Specific next step.');
+    }
+  });
   it('retains validation details with readable field labels and deduplicates messages', () => {
     expect(apiErrorMessage({ error: 'Validation failed', errors: ['Validation failed'], details: { prior_year_fica_wages: ['must be verified'], plan_source_reference: ['is required'] } }, 422))
       .toBe('Validation failed; Prior-year Social Security wages: must be verified; Plan document or administrator reference: is required');

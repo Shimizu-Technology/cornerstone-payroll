@@ -101,6 +101,7 @@ class PayPeriod < ApplicationRecord
   has_many :payroll_liability_postings, dependent: :restrict_with_error
   has_many :payroll_liability_obligation_due_dates, dependent: :restrict_with_error
   has_one :payroll_parallel_run_review, dependent: :restrict_with_error
+  has_many :native_time_pay_applications, dependent: :restrict_with_error
   has_one :worksheet_draft, class_name: "PayPeriodWorksheetDraft", inverse_of: :pay_period, dependent: :delete
 
   # Corrective paycheck linkage — original ←──── supplemental

@@ -113,6 +113,8 @@ module HoursSources
       replacement_hold = if item.time_tracking_entry_allocations.exists? || item.time_tracking_manual_allocations.exists? ||
           item.pay_period.correction_run? || item.timekeeping_source == "correction_reference"
         "The saved hours have retained source evidence. Use payroll corrections to change those hours."
+      elsif saved == Timekeeping::NativePayApply::SOURCE_KEY
+        Timekeeping::NativePayApply::REPLACEMENT_HOLD
       end
       can_replace = replacement_hold.nil?
       # An earlier calculation can project hours from a schedule. Incoming
