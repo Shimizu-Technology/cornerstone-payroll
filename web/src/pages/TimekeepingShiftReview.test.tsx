@@ -893,6 +893,10 @@ describe('TimekeepingShiftReview', () => {
     expect(timekeepingReviewsApi.getWorkspace).not.toHaveBeenCalled();
     expect(screen.queryByText('Employer exception attestation')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Record employer attestation' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Approve selected' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Send back selected' })).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: /Select every eligible shift/i })).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: /Select Ana Cruz/i })).toBeNull();
     expect(screen.getByRole('button', { name: 'Save decision' })).toBeTruthy();
   });
 

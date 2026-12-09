@@ -7,6 +7,7 @@ module Api
         include RecentVerification
         include TimekeepingReviewActions
 
+        prepend_before_action :set_no_store_cache_headers
         before_action :forbid_impersonated_writes!, only: %i[create_decision bulk_decisions create_correction attest_exception]
 
         # Bulk approve (or send back) selected shifts with one reason (p2.09).
@@ -46,7 +47,12 @@ module Api
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed
           render json: result.payload, status: result.status_code
         end
+
         private
+
+        def set_no_store_cache_headers
+          response.headers["Cache-Control"] = "private, no-store"
+        end
 
         # View As keeps its own refusal; a Clerk "Sign in as" (an "act" claim)
         # session is read-only here, like locking and unlocking periods.
