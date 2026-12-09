@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261207170000_scope_prior_provider_history_drafts_by_tax_year")
+require Rails.root.join("db/migrate/20261209130000_scope_prior_provider_history_drafts_by_tax_year")
 
 RSpec.describe ScopePriorProviderHistoryDraftsByTaxYear do
   let(:company) { create(:company) }
