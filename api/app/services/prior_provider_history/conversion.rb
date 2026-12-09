@@ -11,9 +11,10 @@ module PriorProviderHistory
 
     # draft_tax_year names the staged draft being recorded when it was saved
     # under another year than the payload's (an unsaved takeover-year change).
-    def initialize(company:, actor:, payload:, preview_digest:, idempotency_key:, files:, acknowledgement:, draft_tax_year: nil)
+    def initialize(company:, actor:, payload:, preview_digest:, idempotency_key:, files:, acknowledgement:, draft_tax_year: nil, consume_draft: true)
       @company, @actor, @payload = company, actor, payload.deep_stringify_keys
       @draft_tax_year = draft_tax_year.presence && (PriorProviderHistoryDraft.parse_tax_year(draft_tax_year) || raise(ArgumentError, "Tax year must be 2000–2200"))
+      @consume_draft = consume_draft
       @preview_digest, @idempotency_key, @files, @acknowledgement = preview_digest, idempotency_key, Array(files), acknowledgement
     end
 
@@ -88,12 +89,16 @@ module PriorProviderHistory
 
     private
 
-    attr_reader :company, :actor, :payload, :preview_digest, :idempotency_key, :files, :acknowledgement, :draft_tax_year
+    attr_reader :company, :actor, :payload, :preview_digest, :idempotency_key, :files, :acknowledgement, :draft_tax_year, :consume_draft
 
     # Explicit draft_tax_year must still exist so recording never silently drops
     # staged register evidence. Single-year callers (omitted draft_tax_year)
     # prefer the payload year's draft, else fall back to the client's only draft.
+    # Programmatic callers (such as demo seeding) pass consume_draft: false so
+    # they never delete an operator's unrelated staged draft.
     def find_draft!(plan)
+      return nil unless consume_draft
+
       drafts = PriorProviderHistoryDraft.lock.where(company: company).order(:tax_year).to_a
       if draft_tax_year
         drafts.find { |candidate| candidate.tax_year == draft_tax_year } ||

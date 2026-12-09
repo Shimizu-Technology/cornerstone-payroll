@@ -172,7 +172,8 @@ module DemoCompany
 
         onboarding = with_register_file do |file|
           PriorProviderHistory::Conversion.new(company: company, actor: actor, payload: payload, preview_digest: plan.digest,
-            idempotency_key: IDEMPOTENCY_KEY, files: [ file ], acknowledgement: PriorProviderHistory::Conversion::ACKNOWLEDGEMENT).call
+            idempotency_key: IDEMPOTENCY_KEY, files: [ file ], acknowledgement: PriorProviderHistory::Conversion::ACKNOWLEDGEMENT,
+            consume_draft: false).call
         end
         recorded = true
       end

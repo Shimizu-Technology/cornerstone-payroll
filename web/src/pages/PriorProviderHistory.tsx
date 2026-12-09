@@ -160,12 +160,19 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   }, [companyId]);
 
   // Picking a year, Back and Forward all land here: nothing from the year
-  // shown before (files, preview, failures, notices) carries over.
+  // shown before (workspace, dialog, files, preview, failures, notices) carries over.
   useEffect(() => {
     if (shownUrlYear.current !== urlYear) {
       shownUrlYear.current = urlYear;
       workspaceGeneration.current += 1;
       dirty.current = false;
+      draftYearRef.current = undefined;
+      setPage(null);
+      setPayload(null);
+      setStep(0);
+      setVersion(undefined);
+      setSavedAt("");
+      setDialog(null);
       setSaveState("idle");
       setError("");
       setFiles([]);
@@ -369,7 +376,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
           </p>
         )}
         {!page || !payload ? (
-          <p role="status" className="text-sm text-neutral-600">Loading history…</p>
+          error ? null : <p role="status" className="text-sm text-neutral-600">Loading history…</p>
         ) : (
           <>
             {!canManage && (
@@ -580,6 +587,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
             {active && (
               <>
                 <ActivateDialog
+                  key={active.id}
                   open={dialog === "activate"}
                   record={active}
                   employees={page.employees}
@@ -596,6 +604,8 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                   }
                 />
                 <ReverseDialog
+                  key={active.id}
+                  recordId={active.id}
                   open={dialog === "reverse"}
                   busy={busy}
                   onClose={() => setDialog(null)}
@@ -1494,11 +1504,15 @@ function balancesFor(record: HistoryOnboarding, employees: HistoryEmployee[]): E
   }));
 }
 
-/** Clears a dialog's confirmation whenever it closes, however it was closed. */
-function useResetOnClose(open: boolean, reset: () => void) {
+/** Clears a dialog's confirmation whenever it closes or switches to another record. */
+function useResetOnClose(open: boolean, reset: () => void, resetKey?: number | string) {
+  const lastKey = useRef(resetKey);
   useEffect(() => {
-    if (!open) reset();
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!open || lastKey.current !== resetKey) {
+      lastKey.current = resetKey;
+      reset();
+    }
+  }, [open, resetKey]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 const MAX_RECEIPT_NOTES = 2000;
@@ -1513,7 +1527,7 @@ function ActivateDialog({ open, record, employees, busy, onClose, onConfirm }: {
   const midQuarter = record.mid_quarter_takeover === true;
   const notes = receiptNotes.trim();
   const quarterReady = !midQuarter || (filingParty !== "" && custody !== "" && notes.length > 0 && notes.length <= MAX_RECEIPT_NOTES);
-  useResetOnClose(open, () => { setChecked(false); setFilingParty(""); setCustody(""); setReceiptNotes(""); });
+  useResetOnClose(open, () => { setChecked(false); setFilingParty(""); setCustody(""); setReceiptNotes(""); }, record.id);
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!busy) { setChecked(false); if (!next) onClose(); } }}>
       <DialogContent className="dialog-wide w-full max-w-2xl sm:!mx-auto">
@@ -1573,10 +1587,10 @@ function ActivateDialog({ open, record, employees, busy, onClose, onConfirm }: {
   );
 }
 
-function ReverseDialog({ open, busy, onClose, onConfirm }: { open: boolean; busy: boolean; onClose: () => void; onConfirm: (reason: string) => void }) {
+function ReverseDialog({ recordId, open, busy, onClose, onConfirm }: { recordId: number; open: boolean; busy: boolean; onClose: () => void; onConfirm: (reason: string) => void }) {
   const [checked, setChecked] = useState(false);
   const [reason, setReason] = useState("");
-  useResetOnClose(open, () => { setChecked(false); setReason(""); });
+  useResetOnClose(open, () => { setChecked(false); setReason(""); }, recordId);
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!busy) { setChecked(false); if (!next) onClose(); } }}>
       <DialogContent>

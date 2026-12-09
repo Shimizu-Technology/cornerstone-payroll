@@ -31,13 +31,16 @@ class AddRegisterImportLifecycleFieldsToPriorProviderHistoryOnboardings < Active
     end
     add_index :prior_provider_history_onboardings, :takeover_quarter_confirmed_by_id,
       name: "idx_prior_provider_quarter_confirmed_by"
-    add_foreign_key :prior_provider_history_onboardings, :users, column: :takeover_quarter_confirmed_by_id
-    add_check_constraint :prior_provider_history_onboardings, <<~SQL.squish, name: CONFIRMATION_CONSTRAINT
+    add_foreign_key :prior_provider_history_onboardings, :users, column: :takeover_quarter_confirmed_by_id, validate: false
+    add_check_constraint :prior_provider_history_onboardings, <<~SQL.squish, name: CONFIRMATION_CONSTRAINT, validate: false
       (takeover_quarter_filing_party IS NULL AND takeover_quarter_deposit_custody IS NULL
         AND takeover_quarter_receipt_notes IS NULL AND takeover_quarter_confirmed_at IS NULL
         AND takeover_quarter_confirmed_by_id IS NULL)
-      OR (takeover_quarter_filing_party IN ('external_provider', 'cornerstone')
+      OR (takeover_quarter_filing_party IS NOT NULL
+        AND takeover_quarter_filing_party IN ('external_provider', 'cornerstone')
+        AND takeover_quarter_deposit_custody IS NOT NULL
         AND takeover_quarter_deposit_custody IN ('prior_provider', 'client')
+        AND takeover_quarter_receipt_notes IS NOT NULL
         AND char_length(btrim(takeover_quarter_receipt_notes)) BETWEEN 1 AND 2000
         AND takeover_quarter_confirmed_at IS NOT NULL AND takeover_quarter_confirmed_by_id IS NOT NULL)
     SQL

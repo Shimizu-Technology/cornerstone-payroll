@@ -93,6 +93,10 @@ module PriorProviderHistory
       last_pay = periods.map { |period| Date.iso8601(period.fetch("pay_date").to_s) }.max
       overlapping = others.where("pay_date < :takeover OR start_date <= :last_end OR pay_date <= :last_pay", takeover: takeover_on, last_end: last_end, last_pay: last_pay)
       raise ArgumentError, "Resolve every other #{tax_year} payroll run dated before the takeover or overlapping this history before converting it" if overlapping.exists?
+      approved = others.where(status: "approved").order(:pay_date).pluck(:pay_date)
+      if approved.any?
+        raise ArgumentError, "Unapprove the #{tax_year} pay periods #{approved.map(&:iso8601).join(', ')} before recording history, so they recalculate with this history"
+      end
     end
 
     def validate_period!(period, employees)

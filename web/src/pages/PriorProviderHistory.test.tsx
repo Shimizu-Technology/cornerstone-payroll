@@ -697,6 +697,81 @@ describe("Prior-provider history", () => {
       await screen.findByRole("heading", { name: /Prior Payroll Inc\. · 2025/ });
       expect(priorProviderHistoryApi.get).toHaveBeenLastCalledWith(2025);
     });
+
+    it("unmounts the previous year's workspace while the next year loads and keeps it uneditable if loading fails", async () => {
+      let rejectLoad!: (reason?: unknown) => void;
+      vi.mocked(priorProviderHistoryApi.get).mockImplementation((year?: number) => {
+        if (year === 2025) {
+          return new Promise((_, reject) => { rejectLoad = reject; });
+        }
+        return Promise.resolve({ ...page(), register_import_enabled: true, tax_year: 2026, business_date: "2026-12-07" });
+      });
+      openAt("/history?tax_year=2026");
+      const picker = (await screen.findByLabelText("Tax year")) as HTMLSelectElement;
+      expect(screen.getByLabelText("Previous payroll provider")).toBeTruthy();
+
+      fireEvent.change(picker, { target: { value: "2025" } });
+      await screen.findByText("Loading history…");
+      expect(screen.queryByLabelText("Previous payroll provider")).toBeNull();
+
+      await act(async () => rejectLoad(new Error("2025 load failed")));
+      await screen.findByText("2025 load failed");
+      expect(screen.queryByLabelText("Previous payroll provider")).toBeNull();
+      expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
+    });
+
+    it("closes and resets activation and reversal dialogs when switching tax years", async () => {
+      const record2026 = boundRecord({ id: 11, tax_year: 2026, takeover_on: "2026-02-01" });
+      const record2027 = boundRecord({ id: 12, tax_year: 2027, takeover_on: "2027-02-01" });
+      vi.mocked(priorProviderHistoryApi.get).mockImplementation(async (year?: number) => ({
+        ...page(),
+        candidates: [],
+        register_import_enabled: true,
+        can_administer: true,
+        tax_year: year ?? 2027,
+        business_date: "2027-02-10",
+        onboardings: [record2027, record2026],
+      }));
+      openAt("/history?tax_year=2027");
+      await screen.findByRole("heading", { name: /Prior Payroll Inc\. · 2027/ });
+
+      // Open ActivateDialog on 2027 and fill in all confirmation fields.
+      fireEvent.click(screen.getByRole("button", { name: "Turn on year-to-date…" }));
+      const activateDialog = await screen.findByRole("dialog");
+      fireEvent.click(within(activateDialog).getByLabelText("The previous provider files the quarter"));
+      fireEvent.click(within(activateDialog).getByLabelText("The client, directly"));
+      fireEvent.change(within(activateDialog).getByLabelText("Deposit receipt notes"), { target: { value: "2027 receipts" } });
+      fireEvent.click(within(activateDialog).getByLabelText(/I reviewed the recorded pay dates/));
+
+      // Switch to 2026 via Browser back / picker navigation: dialog closes and 2026 starts clean.
+      fireEvent.click(within(activateDialog).getByRole("button", { name: "Cancel" }));
+      fireEvent.change(screen.getByLabelText("Tax year"), { target: { value: "2026" } });
+      await screen.findByRole("heading", { name: /Prior Payroll Inc\. · 2026/ });
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Turn on year-to-date…" }));
+      const nextActivate = await screen.findByRole("dialog");
+      expect((within(nextActivate).getByLabelText("Deposit receipt notes") as HTMLTextAreaElement).value).toBe("");
+      expect((within(nextActivate).getByLabelText(/I reviewed the recorded pay dates/) as HTMLInputElement).checked).toBe(false);
+      expect((within(nextActivate).getByRole("button", { name: "Turn on year-to-date" }) as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(within(nextActivate).getByRole("button", { name: "Cancel" }));
+
+      // Open ReverseDialog on 2026, enter a reason, then navigate via Browser back while it is open.
+      fireEvent.click(screen.getByRole("button", { name: /Undo this history/ }));
+      const reverseDialog = await screen.findByRole("dialog");
+      fireEvent.change(within(reverseDialog).getByLabelText("Reason"), { target: { value: "Wrong 2026 totals" } });
+      fireEvent.click(within(reverseDialog).getByLabelText(/I understand the original pay dates/));
+
+      fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+      await screen.findByRole("heading", { name: /Prior Payroll Inc\. · 2027/ });
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: /Undo this history/ }));
+      const nextReverse = await screen.findByRole("dialog");
+      expect((within(nextReverse).getByLabelText("Reason") as HTMLInputElement).value).toBe("");
+      expect((within(nextReverse).getByLabelText(/I understand the original pay dates/) as HTMLInputElement).checked).toBe(false);
+      expect((within(nextReverse).getByRole("button", { name: "Undo history" }) as HTMLButtonElement).disabled).toBe(true);
+    });
   });
 
   it("saves progress and explains when someone else saved newer changes", async () => {

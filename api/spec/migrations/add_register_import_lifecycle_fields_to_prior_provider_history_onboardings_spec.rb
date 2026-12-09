@@ -2,11 +2,13 @@
 
 require "rails_helper"
 require Rails.root.join("db/migrate/20261209140100_add_register_import_lifecycle_fields_to_prior_provider_history_onboardings")
+require Rails.root.join("db/migrate/20261209140150_validate_register_import_lifecycle_constraints")
 
 RSpec.describe AddRegisterImportLifecycleFieldsToPriorProviderHistoryOnboardings do
   let(:company) { create(:company) }
   let(:actor) { create(:user, company: company, organization: company.organization, role: "admin") }
   let(:migration) { described_class.new }
+  let(:validation_migration) { ValidateRegisterImportLifecycleConstraints.new }
   let(:connection) { ApplicationRecord.connection }
 
   def onboarding!(owner: company, **attributes)
@@ -38,7 +40,25 @@ RSpec.describe AddRegisterImportLifecycleFieldsToPriorProviderHistoryOnboardings
       PriorProviderHistoryOnboarding.reset_column_information
       expect(record.reload).to have_attributes(requires_admin_activation: false, takeover_quarter_confirmed_at: nil)
       expect(connection.foreign_keys(:prior_provider_history_onboardings).map(&:column)).to include("takeover_quarter_confirmed_by_id")
+      # 140100 adds both constraints NOT VALID so existing rows aren't scanned under ACCESS EXCLUSIVE; 140150 validates them.
+      expect(constraint_validated?("prior_provider_takeover_quarter_confirmation")).to be(false)
+      expect(fk_validated?("takeover_quarter_confirmed_by_id")).to be(false)
+      validation_migration.suppress_messages { validation_migration.up }
+      expect(constraint_validated?("prior_provider_takeover_quarter_confirmation")).to be(true)
+      expect(fk_validated?("takeover_quarter_confirmed_by_id")).to be(true)
     end
+  end
+
+  def constraint_validated?(name)
+    connection.select_value(<<~SQL.squish)
+      SELECT convalidated FROM pg_constraint
+      WHERE conrelid = 'prior_provider_history_onboardings'::regclass AND conname = #{connection.quote(name)}
+    SQL
+  end
+
+  def fk_validated?(column)
+    fk = connection.foreign_keys(:prior_provider_history_onboardings).find { |entry| entry.column == column }
+    constraint_validated?(fk.name)
   end
 
   it "binds existing converted history whose client already has payroll or history in another tax year" do
@@ -76,17 +96,27 @@ RSpec.describe AddRegisterImportLifecycleFieldsToPriorProviderHistoryOnboardings
 
   it "accepts a takeover-quarter confirmation only when complete" do
     record = onboarding!
+    complete = {
+      takeover_quarter_filing_party: "external_provider",
+      takeover_quarter_deposit_custody: "prior_provider",
+      takeover_quarter_receipt_notes: "Receipts on file",
+      takeover_quarter_confirmed_at: Time.current,
+      takeover_quarter_confirmed_by_id: actor.id
+    }
     expect do
       in_rolled_back_savepoint { record.update_columns(takeover_quarter_filing_party: "cornerstone") }
     end.to raise_error(ActiveRecord::StatementInvalid, /prior_provider_takeover_quarter_confirmation/)
+    complete.each_key do |missing_column|
+      expect do
+        in_rolled_back_savepoint { record.update_columns(complete.merge(missing_column => nil)) }
+      end.to raise_error(ActiveRecord::StatementInvalid, /prior_provider_takeover_quarter_confirmation/)
+    end
     expect do
       in_rolled_back_savepoint do
-        record.update_columns(takeover_quarter_filing_party: "cornerstone", takeover_quarter_deposit_custody: "cornerstone",
-          takeover_quarter_receipt_notes: "Receipts on file", takeover_quarter_confirmed_at: Time.current, takeover_quarter_confirmed_by_id: actor.id)
+        record.update_columns(complete.merge(takeover_quarter_filing_party: "cornerstone", takeover_quarter_deposit_custody: "cornerstone"))
       end
     end.to raise_error(ActiveRecord::StatementInvalid, /prior_provider_takeover_quarter_confirmation/)
-    record.update_columns(takeover_quarter_filing_party: "external_provider", takeover_quarter_deposit_custody: "prior_provider",
-      takeover_quarter_receipt_notes: "Receipts on file", takeover_quarter_confirmed_at: Time.current, takeover_quarter_confirmed_by_id: actor.id)
+    record.update_columns(complete)
     expect(record.reload.takeover_quarter_deposit_custody).to eq("prior_provider")
   end
 

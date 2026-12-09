@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_09_140100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_09_140150) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6333,7 +6333,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_140100) do
     t.index ["reversed_by_id"], name: "index_prior_provider_history_onboardings_on_reversed_by_id"
     t.index ["takeover_quarter_confirmed_by_id"], name: "idx_prior_provider_quarter_confirmed_by"
     t.check_constraint "status::text = ANY (ARRAY['converted'::character varying::text, 'active'::character varying::text, 'reversed'::character varying::text])", name: "prior_provider_status"
-    t.check_constraint "takeover_quarter_filing_party IS NULL AND takeover_quarter_deposit_custody IS NULL AND takeover_quarter_receipt_notes IS NULL AND takeover_quarter_confirmed_at IS NULL AND takeover_quarter_confirmed_by_id IS NULL OR (takeover_quarter_filing_party::text = ANY (ARRAY['external_provider'::character varying, 'cornerstone'::character varying]::text[])) AND (takeover_quarter_deposit_custody::text = ANY (ARRAY['prior_provider'::character varying, 'client'::character varying]::text[])) AND char_length(btrim(takeover_quarter_receipt_notes)) >= 1 AND char_length(btrim(takeover_quarter_receipt_notes)) <= 2000 AND takeover_quarter_confirmed_at IS NOT NULL AND takeover_quarter_confirmed_by_id IS NOT NULL", name: "prior_provider_takeover_quarter_confirmation"
+    t.check_constraint "takeover_quarter_filing_party IS NULL AND takeover_quarter_deposit_custody IS NULL AND takeover_quarter_receipt_notes IS NULL AND takeover_quarter_confirmed_at IS NULL AND takeover_quarter_confirmed_by_id IS NULL OR takeover_quarter_filing_party IS NOT NULL AND (takeover_quarter_filing_party::text = ANY (ARRAY['external_provider'::character varying, 'cornerstone'::character varying]::text[])) AND takeover_quarter_deposit_custody IS NOT NULL AND (takeover_quarter_deposit_custody::text = ANY (ARRAY['prior_provider'::character varying, 'client'::character varying]::text[])) AND takeover_quarter_receipt_notes IS NOT NULL AND char_length(btrim(takeover_quarter_receipt_notes)) >= 1 AND char_length(btrim(takeover_quarter_receipt_notes)) <= 2000 AND takeover_quarter_confirmed_at IS NOT NULL AND takeover_quarter_confirmed_by_id IS NOT NULL", name: "prior_provider_takeover_quarter_confirmation"
     t.check_constraint "tax_year >= 2000 AND tax_year <= 2200 AND EXTRACT(year FROM takeover_on) = tax_year::numeric", name: "prior_provider_year"
   end
 

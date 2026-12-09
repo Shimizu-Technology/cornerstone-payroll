@@ -87,6 +87,19 @@ RSpec.describe DemoCompany::MultiYearHistory do
     expect(@company.employees.count).to eq(3)
   end
 
+  it "leaves an operator's unrelated staged draft untouched when recording the 2025 demo history" do
+    travel_to(Time.utc(2026, 12, 7, 2))
+    existing = create(:company, organization: organization, name: described_class::NAME, demo: true, payroll_environment: "live",
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => described_class::FIXTURE_KEY })
+    draft = PriorProviderHistoryDraft.create!(company: existing, updated_by: admin, tax_year: 2026, step: 1,
+      payload: { "tax_year" => 2026, "provider_name" => "Operator 2026 draft" })
+
+    result = seed!
+    expect(result).to have_attributes(company: existing, company_created: false, history_recorded: true)
+    expect(PriorProviderHistoryDraft.find_by(id: draft.id)).to have_attributes(tax_year: 2026,
+      payload: include("provider_name" => "Operator 2026 draft"))
+  end
+
   describe "tenant scopes" do
     include EnforcedRlsHelpers
 

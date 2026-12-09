@@ -161,25 +161,55 @@ RSpec.describe "Prior-provider register import across tax years" do
       february!
     end
 
-    it "refuses an already-approved 2027 run until it is unapproved" do
+    it "refuses an already-approved 2027 run upfront at plan and conversion, and lets an approved post-conversion run be unapproved through the lifecycle service" do
       approved = post_takeover_run!("approved")
+      plan = PriorProviderHistory::Plan.new(company: @company, payload: @payload).call
+      expect(plan.errors.join).to include("Unapprove the 2027 pay periods 2027-02-18")
+      expect {
+        PriorProviderHistory::Conversion.new(company: @company, actor: @admin, payload: @payload, preview_digest: plan.digest,
+          idempotency_key: "approved-2027-blocked", files: [ history_upload ],
+          acknowledgement: PriorProviderHistory::Conversion::ACKNOWLEDGEMENT).call
+      }.to raise_error(ArgumentError, /Unapprove the 2027 pay periods 2027-02-18/)
+      expect(PriorProviderHistoryOnboarding.where(company: @company)).to be_empty
+
+      # Unapprove before conversion so conversion succeeds, then simulate an approved run existing at activation.
+      PayPeriodLifecycleService.new(pay_period: approved, actor: @admin).unapprove!(reason: "Unapprove before history import")
       onboarding = convert_history(@company, @admin, @payload)
+      approved.update_columns(status: "approved", approved_at: Time.current, approved_by_id: @admin.id)
+
       expect { activate_history(onboarding, @admin, quarter_confirmation: confirmation) }
         .to raise_error(ArgumentError, /Unapprove the 2027 pay periods 2027-02-18/)
       expect(onboarding.reload.status).to eq("converted")
       expect(HistoricalYtdBridge.where(company: @company)).to be_empty
-      approved.update_columns(status: "draft", approved_at: nil, calculated_at: nil)
+
+      # Unapproving through the real lifecycle service succeeds even while the converted onboarding holds 2027.
+      PayPeriodLifecycleService.new(pay_period: approved, actor: @admin).unapprove!(reason: "Recalculate after history activation")
+      expect(approved.reload).to be_calculated
+
       activate_history(onboarding, @admin, quarter_confirmation: confirmation)
       expect(onboarding.reload.status).to eq("active")
+      expect(approved.reload).to have_attributes(status: "draft", calculated_at: nil)
     end
 
-    it "sends an already-calculated 2027 run after the takeover back to draft so its FICA caps recalculate" do
+    it "sends an already-calculated 2027 run back to draft during activation even when an earlier tax year still has a converted onboarding" do
       calculated = post_takeover_run!("calculated")
+      other_year_batch = HistoricalImportBatch.create!(company: @company, created_by: @admin, applied_by: @admin, applied_at: Time.current,
+        status: "applied", source_system: "prior_provider", source_label: "Earlier provider", bundle_digest: SecureRandom.hex(32),
+        importer_version: PriorProviderHistory::SourceAdapter::VERSION)
+      PriorProviderHistoryOnboarding.create!(company: @company, historical_import_batch: other_year_batch, created_by: @admin,
+        tax_year: 2026, takeover_on: Date.new(2026, 7, 1), preview_digest: SecureRandom.hex(32), idempotency_key: "converted-2026",
+        status: "converted", requires_admin_activation: true, evidence: { "payload" => {}, "source_run_ids" => [] })
+
       onboarding = convert_history(@company, @admin, @payload)
+      expect(calculated.valid?(:payroll_calculation)).to be(false)
+
       activate_history(onboarding, @admin, quarter_confirmation: confirmation)
+      expect(onboarding.reload.status).to eq("active")
       expect(calculated.reload).to have_attributes(status: "draft", calculated_at: nil)
       audit = AuditLog.find_by!(action: "prior_provider_history#activate", record_id: onboarding.id)
       expect(audit.metadata).to include("recalculation_required_pay_period_ids" => [ calculated.id ], "year_scoped" => true)
+      # Forward transitions remain blocked while the earlier year's history is still unactivated.
+      expect(calculated.valid?(:payroll_calculation)).to be(false)
     end
 
     it "refuses a 2027 run that overlaps the recorded history" do

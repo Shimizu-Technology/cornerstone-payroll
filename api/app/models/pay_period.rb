@@ -249,7 +249,7 @@ class PayPeriod < ApplicationRecord
                new_record? ||
                will_save_change_to_start_date? ||
                will_save_change_to_pay_date? ||
-               will_save_change_to_status?
+               (will_save_change_to_status? && !retreating_status_transition?)
            }
   validate :uses_current_historical_ytd_revision,
            if: lambda {
@@ -896,6 +896,18 @@ class PayPeriod < ApplicationRecord
 
     errors.add(:base, "Prior-provider source runs are retired read-only evidence; use the history reversal workflow")
     throw :abort
+  end
+
+  STATUS_PROGRESSION = { "draft" => 0, "calculated" => 1, "approved" => 2, "committed" => 3 }.freeze
+
+  def retreating_status_transition?
+    return false unless persisted? && will_save_change_to_status?
+    return false if will_save_change_to_start_date? || will_save_change_to_pay_date?
+
+    from, to = status_change_to_be_saved
+    from_rank = STATUS_PROGRESSION[from]
+    to_rank = STATUS_PROGRESSION[to]
+    from_rank.present? && to_rank.present? && to_rank < from_rank
   end
 
   def starts_after_historical_ytd_boundary
