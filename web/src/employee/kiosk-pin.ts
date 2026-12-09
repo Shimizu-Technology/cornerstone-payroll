@@ -13,6 +13,10 @@ export interface KioskPinStatus {
   lockedUntil: string | null;
   /** False when the time clock gives out PINs (PIN-only mode). */
   canChange: boolean;
+  canGenerate: boolean;
+  identificationMode: 'pin_only' | 'worker_code_and_pin';
+  pinLength: number;
+  pinSelfSetPending: boolean;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -34,6 +38,10 @@ export function parseKioskPin(data: unknown): KioskPinStatus | null {
     configuredAt,
     lockedUntil: text(row.locked_until),
     canChange: row.can_change === true,
+    canGenerate: row.can_generate === true,
+    identificationMode: row.identification_mode === 'pin_only' ? 'pin_only' : 'worker_code_and_pin',
+    pinLength: typeof row.pin_length === 'number' ? row.pin_length : (row.identification_mode === 'pin_only' ? 6 : 4),
+    pinSelfSetPending: row.pin_self_set_pending === true,
   };
 }
 
@@ -45,6 +53,14 @@ export async function changeKioskPin(api: EmployeeApi, linkId: string, pin: stri
   return parseKioskPin(await api.request<unknown>('/employee/kiosk_pin', {
     linkId, method: 'PATCH', body: { pin, pin_confirmation: confirmation }, stepUp: true,
   }));
+}
+
+export async function generateKioskPin(api: EmployeeApi, linkId: string): Promise<{ pin: string; status: KioskPinStatus | null }> {
+  const response = await api.request<unknown>('/employee/kiosk_pin/generate', { linkId, method: 'POST', body: {}, stepUp: true });
+  const row = record(response);
+  const pin = text(row?.pin);
+  if (!pin) throw new Error('The server did not return a PIN.');
+  return { pin, status: parseKioskPin(response) };
 }
 
 const PIN_FORMAT = /^\d{4,8}$/;
@@ -65,10 +81,10 @@ export interface KioskPinProblems {
   confirmation?: string;
 }
 
-export function kioskPinProblems(pin: string, confirmation: string, workerCode: string): KioskPinProblems {
-  if (!PIN_FORMAT.test(pin)) return { pin: 'Enter 4 to 8 digits.' };
+export function kioskPinProblems(pin: string, confirmation: string, workerCode: string, pinOnly = false): KioskPinProblems {
+  if (!(pinOnly ? /^\d{6}$/.test(pin) : PIN_FORMAT.test(pin))) return { pin: pinOnly ? 'Enter 6 digits.' : 'Enter 4 to 8 digits.' };
   if (isWeakPin(pin)) return { pin: "Choose a PIN that's harder to guess. Avoid repeated digits and counting up or down." };
-  if (pin === workerCode) return { pin: "Your PIN can't be the same as your worker number." };
+  if (!pinOnly && pin === workerCode) return { pin: "Your PIN can't be the same as your worker number." };
   if (pin !== confirmation) return { confirmation: "The two PINs don't match." };
   return {};
 }

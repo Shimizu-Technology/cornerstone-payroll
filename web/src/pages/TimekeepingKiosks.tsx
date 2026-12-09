@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
+import { Button } from '@/components/ui/button';
 import { staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import {
   timekeepingKiosksApi,
@@ -69,12 +70,15 @@ export default function TimekeepingKiosks() {
 
   // A new batch never replaces PINs still on screen: they can't be shown again.
   const showSlips = useCallback((next: KioskPinSlip[]) => {
+    const visible = workspace?.settings?.identification_mode === 'pin_only'
+      ? next.map((slip) => ({ ...slip, worker_code: null }))
+      : next;
     setSlips((current) => {
-      if (!current || current.length === 0) return next;
-      const incoming = new Set(next.map((slip) => slip.employee_id));
-      return [...current.filter((slip) => !incoming.has(slip.employee_id)), ...next];
+      if (!current || current.length === 0) return visible;
+      const incoming = new Set(visible.map((slip) => slip.employee_id));
+      return [...current.filter((slip) => !incoming.has(slip.employee_id)), ...visible];
     });
-  }, []);
+  }, [workspace?.settings?.identification_mode]);
 
   const notify = useCallback((tone: KioskToastTone, message: string) => {
     setToast({ tone, message, id: ++toastSeq.current });
@@ -142,6 +146,43 @@ export default function TimekeepingKiosks() {
     } finally {
       creatingRef.current = false;
       setCreating(false);
+    }
+  }
+
+  async function createFreshPairing(siteId: string, name: string, revokeId?: string): Promise<void> {
+    if (creatingRef.current) return;
+    creatingRef.current = true;
+    setCreating(true);
+    let revoked = false;
+    try {
+      if (revokeId) {
+        await timekeepingKiosksApi.revokeDevice(revokeId, 'Pairing code replaced', { pendingOnly: true });
+        revoked = true;
+      }
+      const result = await timekeepingKiosksApi.createDevice({ site_id: siteId, name });
+      setIssuedPairing(result);
+      await reloadWorkspace();
+    } catch (err) {
+      if (revoked) {
+        setIssuedPairing((current) => (current?.device.id === revokeId ? null : current));
+        await reloadWorkspace();
+        notify('error', `${errorText(err, 'Unable to create a fresh pairing code.')} The previous pending code was revoked; create a new code above.`);
+      } else {
+        notify('error', errorText(err, 'Unable to create a fresh pairing code.'));
+      }
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
+    }
+  }
+
+  async function copyKioskLink(url: string): Promise<void> {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(url);
+      notify('success', 'Time clock link copied.');
+    } catch {
+      notify('error', 'Could not copy automatically. Copy the link shown in Step 1.');
     }
   }
 
@@ -359,23 +400,45 @@ export default function TimekeepingKiosks() {
               )}
 
               {/* Below the form, so the new code never pushes the button down (UI-07). */}
-              {issuedPairing && (
+              {issuedPairing && (() => {
+                const liveDevice = workspace.devices.find((device) => device.id === issuedPairing.device.id);
+                const stillPending = !liveDevice || liveDevice.status === 'pending_pairing';
+                const kioskUrl = workspace.kiosk_url ?? null;
+                return (
                 <div
                   role="region"
                   aria-label="New kiosk pairing code"
                   className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-5"
                 >
                   <p className="text-sm font-semibold text-amber-900">
-                    One-time pairing code for {issuedPairing.device.name} ({issuedPairing.device.site_name})
+                    Step 2 of 3 · Type this pairing code for {issuedPairing.device.name} ({issuedPairing.device.site_name})
                   </p>
                   <p className="mt-2 font-mono text-2xl font-bold tracking-widest text-neutral-900">
                     {issuedPairing.pairing_code}
                   </p>
                   <p className="mt-1 text-xs text-amber-800">
-                    Shown once. On the shared tablet, open /kiosk on this company’s Employee App site and enter the code before it expires.
+                    Expires {new Date(issuedPairing.pairing_expires_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. Shown once.
                   </p>
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    {kioskUrl && (
+                      <Button type="button" variant="outline" onClick={() => { void copyKioskLink(kioskUrl); }}>
+                        Copy link
+                      </Button>
+                    )}
+                    {workspace.module_open && stillPending && (
+                      <Button type="button" variant="outline" disabled={creating} onClick={() => { void createFreshPairing(issuedPairing.device.site_id, issuedPairing.device.name, issuedPairing.device.id); }}>{creating ? 'Creating…' : 'New code'}</Button>
+                    )}
+                  </div>
+                  <p className="mt-4 text-sm text-neutral-800">
+                    <strong>Step 1:</strong>{' '}
+                    {kioskUrl
+                      ? <>Open <span className="break-all font-mono">{kioskUrl}</span> on the tablet or phone.</>
+                      : <>Open this company&apos;s employee time clock link (<span className="font-mono">/kiosk</span>) on the tablet or phone.</>}
+                  </p>
+                  <p className="mt-1 text-sm text-neutral-800"><strong>Step 3:</strong> When pairing completes, the device name appears quietly on its keypad.</p>
                 </div>
-              )}
+                );
+              })()}
             </section>
 
             <KioskDevicesPanel
@@ -384,6 +447,7 @@ export default function TimekeepingKiosks() {
               reload={reloadWorkspace}
               revokingId={revokingId}
               onRevoke={(device) => { void handleRevokeDevice(device); }}
+              onNewCode={(device) => { void createFreshPairing(device.site_id, device.name, device.id); }}
             />
         </div>
       )}

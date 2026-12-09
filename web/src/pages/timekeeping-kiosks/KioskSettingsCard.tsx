@@ -38,7 +38,7 @@ const modes = (
   {
     value: 'pin_only',
     label: pinOnlyDefault ? 'PIN only (default)' : 'PIN only',
-    help: `Workers type the ${digits}-digit PIN that Payroll gives them. Default for up to ${limit} workers.`,
+    help: `Workers type their ${digits}-digit PIN at the time clock (assigned by Payroll or chosen in the employee app). Default for up to ${limit} workers.`,
   },
   {
     value: 'worker_code_and_pin',
@@ -84,6 +84,13 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
   const active = activeCredentialCount(workspace);
   const modeOptions = modes(pinLength(workspace), limit, active <= limit);
   const nearLimit = active >= pinOnlyWarningAt(workspace);
+  const activeWorkers = workspace.workers.filter((worker) => worker.status === 'active');
+  // Matches assign_all_worker_pins! on the server: active credentials missing a PIN-only digest, excluding pending self-set.
+  const bulkAssignableCount = activeWorkers.filter((worker) => worker.credential?.status === 'active'
+    && worker.credential.pin_assigned === false
+    && !worker.credential.pin_self_set_pending).length;
+  const individualSetupCount = activeWorkers.filter((worker) => !worker.credential || worker.credential.status !== 'active').length;
+  const pendingSelfSetCount = activeWorkers.filter((worker) => worker.credential?.status === 'active' && worker.credential.pin_self_set_pending).length;
 
   if (!settings) {
     return (
@@ -189,6 +196,33 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
         )}
       </div>
 
+      {mode === 'pin_only' && (bulkAssignableCount > 0 || individualSetupCount > 0 || pendingSelfSetCount > 0) && (
+        <div role="status" className="mt-4 space-y-2 rounded-lg border-2 border-amber-400 bg-amber-50 p-4 text-sm text-amber-950">
+          {bulkAssignableCount > 0 && (
+            <>
+              <p className="font-semibold">
+                {bulkAssignableCount} active {bulkAssignableCount === 1 ? 'worker still needs' : 'workers still need'} a {pinLength(workspace)}-digit PIN before this sign-in setup is ready.
+              </p>
+              {moduleOpen && (
+                <Button type="button" onClick={() => { void handleGivePins(); }} loading={givingPins} loadingLabel="Giving PINs…">
+                  <KeyRound aria-hidden="true" className="mr-2 h-4 w-4" />Give PINs to workers who need one
+                </Button>
+              )}
+            </>
+          )}
+          {individualSetupCount > 0 && (
+            <p>
+              {individualSetupCount} active {individualSetupCount === 1 ? 'worker does' : 'workers do'} not have a time clock login yet. Set them up individually on the Workers tab.
+            </p>
+          )}
+          {pendingSelfSetCount > 0 && (
+            <p>
+              {pendingSelfSetCount} {pendingSelfSetCount === 1 ? 'worker is' : 'workers are'} waiting to set their own PIN in the employee app.
+            </p>
+          )}
+        </div>
+      )}
+
       <fieldset className="mt-5" disabled={!moduleOpen || saving}>
         <legend className="text-sm font-medium text-neutral-800">Breaks at the time clock</legend>
         <div className="mt-2 space-y-2">
@@ -247,17 +281,13 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
               blocker.missing > 0 ? `${blocker.missing} ${blocker.missing === 1 ? 'worker has' : 'workers have'} no PIN yet` : null,
               blocker.duplicate > 0 ? `${blocker.duplicate} ${blocker.duplicate === 1 ? 'worker shares' : 'workers share'} a PIN with someone else` : null,
             ].filter(Boolean).join(', and ')}
-            . Give them new PINs, hand out the slips, then save again.
+            . Give them PINs, hand out the slips, then save again.
           </p>
-          <Button
-            type="button"
-            className="mt-3"
-            onClick={() => { void handleGivePins(); }}
-            loading={givingPins}
-            loadingLabel="Giving PINs…"
-          >
-            <KeyRound aria-hidden="true" className="mr-2 h-4 w-4" />Give PINs to workers who need one
-          </Button>
+          {moduleOpen && bulkAssignableCount === 0 && (
+            <Button type="button" className="mt-3" onClick={() => { void handleGivePins(); }} loading={givingPins} loadingLabel="Giving PINs…">
+              <KeyRound aria-hidden="true" className="mr-2 h-4 w-4" />Give PINs to workers who need one
+            </Button>
+          )}
         </div>
       )}
 

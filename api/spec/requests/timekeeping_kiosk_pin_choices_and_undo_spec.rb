@@ -620,5 +620,32 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
       expect(response.parsed_body).to include("pin" => nil, "mode" => "worker_self_set")
       expect(response.parsed_body.dig("worker", "pin_self_set_pending")).to be(true)
     end
+
+    it "returns the company kiosk_url in workspace and refuses pending_only revoke on an already-paired device" do
+      allow(EmployeeLinks::AppUrl).to receive(:origin_for).with(company).and_return("https://harbor.example.test")
+
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("kiosk_url")).to eq("https://harbor.example.test/kiosk")
+
+      paired_device_id = response.parsed_body.fetch("devices").first.fetch("id")
+      post "/api/v1/admin/timekeeping_kiosks/#{paired_device_id}/revoke",
+        params: { reason: "Pairing code replaced", pending_only: true }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body.fetch("code")).to eq("already_paired")
+
+      post "/api/v1/admin/timekeeping_kiosks",
+        params: { site_id: site.id, name: "Pending Tablet" }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:created), response.body
+      pending_device_id = response.parsed_body.dig("device", "id")
+
+      post "/api/v1/admin/timekeeping_kiosks/#{pending_device_id}/revoke",
+        params: { reason: "Pairing code replaced", pending_only: true }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("device", "status")).to eq("revoked")
+    end
   end
 end
