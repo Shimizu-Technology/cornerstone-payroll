@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261207200100_add_register_import_lifecycle_fields_to_prior_provider_history_onboardings")
+require Rails.root.join("db/migrate/20261209140100_add_register_import_lifecycle_fields_to_prior_provider_history_onboardings")
 
 RSpec.describe AddRegisterImportLifecycleFieldsToPriorProviderHistoryOnboardings do
   let(:company) { create(:company) }

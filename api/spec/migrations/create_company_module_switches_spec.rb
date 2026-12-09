@@ -48,8 +48,8 @@ require Rails.root.join("db/migrate/20261208000100_add_location_blocked_recovery
 require Rails.root.join("db/migrate/20261208200000_create_loan_deduction_schedules")
 require Rails.root.join("db/migrate/20261208200100_add_loan_deduction_schedules_module_switch_key")
 require Rails.root.join("db/migrate/20261208200200_validate_loan_deduction_schedules_module_switch_key")
-require Rails.root.join("db/migrate/20261207200000_add_payroll_register_import_module_switch_key")
-require Rails.root.join("db/migrate/20261207200050_validate_payroll_register_import_module_switch_key")
+require Rails.root.join("db/migrate/20261209140000_add_payroll_register_import_module_switch_key")
+require Rails.root.join("db/migrate/20261209140050_validate_payroll_register_import_module_switch_key")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:

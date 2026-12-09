@@ -71,7 +71,7 @@ RSpec.describe OrganizationCompanyTransfer do
       assigner.assign_organization!(organization: source, enforcement_mode: "enforced", enabled_module_keys: %w[org.firm_ops])
       stub_open_switch_keys(%w[payroll.register_import])
 
-      expect(preview.fetch(:blockers)).to include(a_string_matching(/starts without it\): Register import\z/))
+      expect(preview.fetch(:blockers)).to include(a_string_matching(/starts without it\): Register import across tax years\z/))
       expect { transfer! }.to raise_error(described_class::Conflict, firm_ops_blocker)
 
       assigner.assign_company!(company: company, plan_key: "base", addon_module_keys: %w[company.register_import],

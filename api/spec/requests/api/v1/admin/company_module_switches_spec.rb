@@ -451,7 +451,6 @@ RSpec.describe "Staff module switches", type: :request do
     end
   end
 
-<<<<<<< HEAD
   # p1.08 B5: once the Phase 1 demo-only gate lifts, a real company still
   # needs the client's approval of the current wording revision.
   describe "timekeeping.phone_clock wording approval" do
@@ -484,13 +483,9 @@ RSpec.describe "Staff module switches", type: :request do
     end
   end
 
-  describe "turning on payroll.filing_corrections_and_notices" do
-    let(:key) { ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY }
-=======
   [ ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, ModuleSwitch::REGISTER_IMPORT_KEY ].each do |new_shape_key|
     describe "turning on #{new_shape_key}" do
       let(:key) { new_shape_key }
->>>>>>> ff1069704 (p3.03: address Pass 1 review findings (#869))
 
       it "allows live companies and refuses legacy-shape demos on turn-on while still allowing turn-off" do
         expect(ModuleSwitch::NEW_SHAPE_DEMO_ONLY_KEYS).to include(key)

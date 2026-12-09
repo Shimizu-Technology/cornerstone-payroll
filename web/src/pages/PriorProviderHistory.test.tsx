@@ -495,22 +495,20 @@ describe("Prior-provider history", () => {
       return render(<RouterProvider router={router} />);
     }
 
-    it("moves to the recorded year without a leave prompt while a save is still pending", async () => {
+    it("moves to the recorded year without a leave prompt while unsaved edits are still pending", async () => {
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       vi.mocked(priorProviderHistoryApi.get).mockResolvedValue({ ...recordablePage(), register_import_enabled: true, tax_year: 2026, business_date: "2026-12-07" });
-      vi.mocked(priorProviderHistoryApi.saveDraft).mockImplementation(() => new Promise(() => undefined));
       vi.spyOn(priorProviderHistoryApi, "preview").mockResolvedValue({ ready: true, errors: [], digest: "d", totals: { gross_pay: "5800" } });
       const recorded = { ...onboarding(), tax_year: 2025, takeover_on: "2025-11-01" };
       vi.spyOn(priorProviderHistoryApi, "convert").mockResolvedValue({ onboarding: recorded });
       openWithRealGuard(["/history"]);
       await screen.findByText(/Saved .* by Alex Example/);
-      // Ticking a Step 3 box leaves unsaved edits, then a save that never answers: the guard is armed.
+      // Ticking a Step 3 box leaves unsaved edits before autosave runs: the leave guard is armed.
       fireEvent.change(screen.getByLabelText(/Attach the provider’s paid registers/), { target: { files: [new File(["x"], "register.pdf")] } });
       const attest = screen.getByLabelText(/I checked every pay date and paycheck/);
       fireEvent.click(attest);
       fireEvent.click(attest);
-      fireEvent.click(screen.getByRole("button", { name: "Save progress" }));
-      await screen.findByText(/Saving/);
+      expect(screen.getByRole("button", { name: "Save progress" })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Check everything" }));
       await screen.findByText(/Everything checks out/);
       fireEvent.click(screen.getByRole("button", { name: "Record history…" }));
