@@ -310,8 +310,13 @@ for (const vp of VIEWPORTS) {
       const lost = await openKiosk(page, { worker: 'out', netDown: true });
       await walkAway(lost);
       await advance(page, 1_500_000 - AWAY_MS);
+      // One action is reported, and the tablet gives up on it once (delivery.test.ts pins that). The fake
+      // clock can run past the 10 s request timeout before the mock's real-time 202 lands; the tablet then
+      // resends the same report, as it must, since an aborted try may never have arrived. The server
+      // dedupes by action key (a repeat finds the intent already settled), so a resend is harmless.
       const failed = lost.calls.filter((c) => /^\/actions\/[^/]+\/failed$/.test(c.path));
-      expect(failed, 'one failure report').toHaveLength(1);
+      expect(failed.length, 'a failure report').toBeGreaterThanOrEqual(1);
+      expect(new Set(failed.map((c) => c.path)).size, 'every failure report is for the one action').toBe(1);
       expect(failed[0].path).toBe(`/actions/${encodeURIComponent(String(clockIns(lost)[0].body?.action_key))}/failed`);
       expect(failed[0].body?.kind).toBe('clock_in');
       await expect(page.locator('.kiosk')).toContainText(textPattern('idle.failBanner', { time: NINE_AM }));
