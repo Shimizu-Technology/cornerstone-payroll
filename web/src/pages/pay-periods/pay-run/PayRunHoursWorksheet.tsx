@@ -674,7 +674,7 @@ export function PayRunHoursWorksheet({
           <NativeHoursWorksheetPreview
             payPeriodId={payPeriod.id}
             payable={payPeriod.native_time_pay_available === true}
-            hasStagedChanges={hasStagedWorksheetChanges}
+            hasStagedChanges={hasUnsavedWorksheetChanges}
             onApplied={() => void loadPayPeriod(payPeriod.id, true)}
           />
         )}
