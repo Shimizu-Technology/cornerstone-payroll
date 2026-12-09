@@ -18,6 +18,7 @@ const actor = vi.hoisted(() => ({
 vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: vi.fn() } }));
 vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => null }));
 vi.mock('@/hooks/useW2cCorrectionsAvailability', () => ({ useW2cCorrectionsAvailability: () => false }));
+vi.mock('@/hooks/useAccountingHandoffAvailability', () => ({ useAccountingHandoffAvailability: () => false }));
 vi.mock('@/support/grant', () => ({
   get supportToken() { return actor.viewAs ? 'a'.repeat(43) : null; },
 }));

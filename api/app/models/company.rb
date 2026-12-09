@@ -130,6 +130,7 @@ class Company < ApplicationRecord
   has_many :agency_notice_documents, dependent: :restrict_with_error
   has_many :form_941x_corrections, dependent: :restrict_with_error
   has_many :w2c_correction_batches, dependent: :restrict_with_error
+  has_many :accounting_handoff_measurements, dependent: :restrict_with_error
   has_many :w2c_correction_items, dependent: :restrict_with_error
   has_many :historical_import_batches, dependent: :restrict_with_error
   has_many :prior_provider_history_drafts, dependent: :delete_all
