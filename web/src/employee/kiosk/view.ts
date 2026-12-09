@@ -3,7 +3,7 @@
 // the .tsx files so those export only components.
 
 import { useEffect, useRef, type RefObject } from 'react';
-import type { KioskBreakSummary, KioskBreakType } from '../kiosk-api';
+import type { KioskBreakSummary, KioskBreakType, KioskWorker } from '../kiosk-api';
 import { durationLive, durationShort, durationWords, formatClock, formatWeekday, siteDateKey, t } from './i18n';
 import { PAGE_TILES, type ActionResult, type PendingAction, type Session, type WorkerState } from './state';
 
@@ -34,6 +34,21 @@ export function sinceLine(startIso: string | null | undefined, serverNow: number
     return t('status.sinceDay', { day: formatWeekday(start, timeZone), time, dur });
   }
   return t('status.since', { time, dur });
+}
+
+/**
+ * Today and this-week totals from the server's completed hours_summary plus any active shift's
+ * live elapsed seconds (computed from the server clock offset, never the tablet's wall clock).
+ */
+export function workerHoursTotals(worker: KioskWorker, serverNow: number | null): { today: string; week: string } | null {
+  const summary = worker.hours_summary;
+  if (!summary) return null;
+  const shiftStart = worker.status !== 'clocked_out' ? isoMs(worker.active_shift?.clocked_in_at) : null;
+  const activeSec = shiftStart !== null && serverNow !== null ? Math.max(0, (serverNow - shiftStart) / 1000) : 0;
+  return {
+    today: durationShort(Math.max(0, summary.today_completed_seconds) + activeSec),
+    week: durationShort(Math.max(0, summary.week_completed_seconds) + activeSec),
+  };
 }
 
 /** The check's fact, by the server's clock: "You clocked in on Sunday at 7:02 AM. That was 26 hours 3 minutes ago." */

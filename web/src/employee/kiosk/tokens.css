@@ -67,7 +67,9 @@
   .kiosk { --k-key-h: 72px; --k-key-gap: 12px; --k-btn-h: 72px; --k-btn2-h: 64px; --k-fs-clock: 56px; --k-pad: 24px; --k-tile-h: 72px; --k-fs-time: 52px; --k-fs-count: 72px; }
 }
 @media (min-width: 900px) and (orientation: landscape) and (max-height: 760px) {
-  .kiosk { --k-q-lift: 52px; }
+  .kiosk { --k-q-lift: 0px; }
+  .k-btn-brk { min-height: 64px; padding: 8px 14px; }
+  .k-btn-brk .k-sub { font-size: 16px; line-height: 1.2; }
 }
 /* Short phones (375×667, or iOS Safari with toolbars shown) */
 @media (max-width: 599px) and (max-height: 740px) {
@@ -357,7 +359,24 @@
 /* ===== Punch buttons, answers and exits ===== */
 .k-btn-in { background: var(--k-in); color: #fff; }
 .k-btn-out { background: var(--k-out); color: #fff; }
-.k-btn-brk { background: var(--k-brk-ink); color: #fff; }
+.k-btn-brk { background: var(--k-brk-tint); color: var(--k-brk-ink); border-color: var(--k-brk-line); justify-content: flex-start; text-align: left; }
+.k-btn-brk:active:not(:disabled) { background: #fde68a; }
+.k-btn-undo { background: var(--k-err-tint); color: var(--k-err-ink); border-color: var(--k-err-line); }
+.k-btn-undo:active:not(:disabled) { background: #fee2e2; }
+.k-break-row, .k-break-single { display: flex; flex-direction: column; gap: var(--k-tile-gap); }
+@media (min-width: 900px) and (orientation: landscape) {
+  .k-break-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--k-tile-gap); align-items: stretch; }
+}
+.k-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.k-metric { display: flex; flex-direction: column; gap: 2px; background: var(--k-surface); border: 2px solid var(--k-line); border-radius: 12px; padding: 10px 14px; min-width: 0; }
+@media (max-width: 599px) {
+  .k-metrics { gap: 8px; margin-top: 8px; }
+  .k-metric { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 6px; padding: 6px 10px; }
+  .k-metric-val { font-size: var(--k-fs-body); }
+}
+.k-metric-lbl { font-size: var(--k-fs-meta); font-weight: 700; color: var(--k-ink-2); }
+.k-metric-val { font: 800 var(--k-fs-btn)/1.2 var(--k-display); font-variant-numeric: tabular-nums; color: var(--k-ink); }
+.k-undo-error { margin: 0; font-size: var(--k-fs-meta); font-weight: 700; color: var(--k-err-ink); text-align: center; }
 .k-btn-in:active:not(:disabled) { background: #00422f; }
 .k-btn-out:active:not(:disabled) { background: #083a66; }
 .k-btn-line.k-tall { min-height: var(--k-btn-h); }
@@ -396,22 +415,22 @@
   .k-wk-actions > .k-info { justify-content: flex-start; }
 }
 @media (max-width: 899px), (orientation: portrait) {
-  .k-wk { justify-content: flex-start; }
-  .k-wk-actions > .k-info, .k-res > .k-info { min-height: var(--k-a-top); }
+  .k-wk { justify-content: flex-start; gap: 16px; }
+  .k-res > .k-info { min-height: var(--k-a-top); }
 }
 @media (min-width: 600px) and (max-width: 899px), (min-width: 600px) and (orientation: portrait) {
-  .k-wk > .k-act { margin-top: 24px; }
+  .k-wk > .k-act { margin-top: 8px; }
 }
-/* Phones: working and on-break actions sit just above band B; answers sit right under the question,
-   side by side; job tiles start below the countdown's "now". */
+/* SaveFailed: place Try now lower in the action column, clear of Clock out in Band A and Done in Band B. */
+.k-res-failed .k-band-a { margin-top: auto; }
+.k-res-failed .k-row-b { margin-top: 16px; }
+/* Phones: working and on-break actions sit below Band Q (clear of question answers);
+   margin-top: auto absorbs notices in .k-info so action buttons stay put (4.22, UI-07). */
 @media (max-width: 599px) {
   .k-wk-busy > .k-info { min-height: 0; }
-  /* An auto margin, not flex-end: when a long notice leaves no room, band A moves down (the short-phone
-     safety scroll takes it) instead of overflowing up under the notice. */
   .k-wk-busy .k-band-a { margin-top: auto; }
-  /* The spacer adds one more flex gap, so it takes that gap off the lift. */
-  .k-wk-busy .k-a-lift { display: block; flex: 0 1 calc(var(--k-a-lift) - var(--k-key-gap)); min-height: 0; }
-  .k-wk-busy .k-row-b { margin-top: 0; }
+  .k-wk-busy .k-a-lift { display: none; }
+  .k-wk-busy .k-row-b { margin-top: 12px; }
   .k-wk-q > .k-info { min-height: var(--k-q-top); }
   .k-wk-q .k-answers { margin-top: 0; flex-direction: row; }
   .k-wk-q .k-row-b { margin-top: auto; }
@@ -427,6 +446,27 @@
 .k-st-in { background: var(--k-in-tint); color: var(--k-in); }
 .k-st-brk { background: var(--k-brk-tint); color: var(--k-brk-ink); }
 .k-detail { margin: 10px 0 0; color: var(--k-ink-2); font-size: var(--k-fs-body); font-variant-numeric: tabular-nums; }
+@media (max-width: 599px) {
+  .k-wk-busy .k-band-a { gap: 10px; }
+  .k-wk-busy .k-break-row, .k-wk-busy .k-break-single { gap: 10px; }
+  .k-wk-busy .k-band-a .k-btn { min-height: 60px; padding: 10px 16px; }
+  .k-wk-busy .k-row-b { padding-top: 10px; margin-top: 8px; }
+}
+@media (max-width: 599px) and (max-height: 740px) {
+  .k-wk-busy { gap: 4px; }
+  .k-wk-busy .k-hi { font-size: 22px; line-height: 1.1; }
+  .k-wk-busy .k-status { margin-top: 4px; padding: 4px 12px; }
+  .k-wk-busy .k-detail { margin-top: 2px; }
+  .k-wk-busy .k-metrics { margin-top: 4px; }
+  .k-wk-busy .k-metric { padding: 4px 10px; }
+  .k-wk-busy .k-notice { margin-top: 4px; }
+  .k-wk-busy .k-notice .k-panel { padding: 4px 10px; }
+  .k-wk-busy .k-band-a { gap: 6px; }
+  .k-wk-busy .k-break-row, .k-wk-busy .k-break-single { gap: 6px; }
+  .k-wk-busy .k-band-a .k-btn { min-height: 56px; padding: 6px 12px; }
+  .k-wk-busy .k-btn-brk .k-sub { font-size: 16px; line-height: 1.15; }
+  .k-wk-busy .k-row-b { padding-top: 6px; margin-top: 6px; }
+}
 .k-section-h { margin: 0 0 4px; font: 800 var(--k-fs-btn)/1.2 var(--k-display); }
 .k-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--k-tile-gap); padding: 2px; }
 @media (max-width: 599px) { .k-tiles { grid-template-columns: 1fr; } }

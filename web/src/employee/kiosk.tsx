@@ -331,10 +331,14 @@ function KioskBody({
             clearsAt={state.clearsAt}
             bumpUntil={state.bumpUntil}
             newShift={state.nextSession !== null}
+            canUndo={state.canUndo}
+            undoing={state.undoing}
+            undoError={state.undoError}
             now={now}
             focusSeq={model.screenSeq}
             onDone={controller.done}
             onNewShift={controller.newShift}
+            onUndo={controller.undo}
           />
         </Frame>
       );
@@ -414,6 +418,7 @@ function WorkerViews({ state, controller, now }: { state: WorkerState; controlle
           onClockIn={controller.clockIn}
           onClockOut={controller.clockOut}
           onStartBreak={controller.startBreak}
+          onStartBreakType={controller.chooseBreakType}
           onEndBreak={controller.endBreak}
           onLeaving={controller.reportLeaving}
           onPage={controller.page}

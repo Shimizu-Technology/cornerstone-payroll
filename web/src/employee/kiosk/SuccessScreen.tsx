@@ -2,41 +2,56 @@ import type { ReactElement } from 'react';
 import { secondsWords, t } from './i18n';
 import { Icon } from './icons';
 import { BottomRow } from './parts';
-import { SUCCESS_MS } from './state';
+import { SUCCESS_MS, SUCCESS_UNDO_MS } from './state';
+import type { StringKey } from './strings.en';
 import { useHeadingFocus, type SuccessContent } from './view';
 
 /**
- * Success (4.12): the confirmation in the information zone, the closing bar in the action
- * zone, and Done in band B over idle's disabled Continue. Clock in for a new shift takes the
- * left half, which is empty on the worker screen it opens. Both are locked for the first second.
+ * Success (4.12): the confirmation in the information zone, the auto-return bar in the action
+ * zone, and Done (plus Undo when the action was just saved) in band B.
  */
 export function SuccessScreen({
   content,
   clearsAt,
   bumpUntil,
   newShift,
+  canUndo = false,
+  undoing = false,
+  undoError = null,
   now,
   focusSeq,
   onDone,
   onNewShift,
+  onUndo,
 }: {
   content: SuccessContent;
   clearsAt: number;
   bumpUntil: number | null;
   newShift: boolean;
+  canUndo?: boolean;
+  undoing?: boolean;
+  undoError?: StringKey | null;
   now: number;
   focusSeq: number;
   onDone: () => void;
   onNewShift: () => void;
+  onUndo?: () => void;
 }): ReactElement {
   const headingRef = useHeadingFocus(focusSeq);
+  const totalMs = canUndo ? SUCCESS_UNDO_MS : SUCCESS_MS;
   const leftMs = Math.max(0, clearsAt - now);
   const bump = bumpUntil !== null && now < bumpUntil;
   const done = (
-    <button type="button" className="k-btn k-btn-ink" data-lock="fwd" data-kiosk-done="" onClick={onDone}>
+    <button type="button" className="k-btn k-btn-ink" data-lock="fwd" data-kiosk-done="" disabled={undoing} onClick={onDone}>
       <Icon name="check" /> {t('success.done')}
     </button>
   );
+  const undoButton = canUndo && onUndo ? (
+    // Undo is never forward-locked so a worker who immediately sees a wrong tap can undo it at once.
+    <button type="button" className="k-btn k-btn-undo" data-kiosk-undo="" disabled={undoing} onClick={onUndo}>
+      <Icon name="left" /> {undoing ? t('success.undoing') : t('success.undo')}
+    </button>
+  ) : null;
   return (
     <main className="k-body k-wk k-res" data-kiosk-screen="success">
       <section className="k-info k-res-info" data-kiosk-zone="info">
@@ -50,12 +65,20 @@ export function SuccessScreen({
       </section>
       <section className="k-act" data-kiosk-zone="action">
         <div className={`k-bar${bump ? ' k-bump' : ''}`} aria-hidden="true">
-          <i style={{ width: `${Math.min(100, (leftMs / SUCCESS_MS) * 100)}%` }} />
+          <i style={{ width: `${Math.min(100, (leftMs / totalMs) * 100)}%` }} />
         </div>
         <p className="k-bar-label" data-kiosk-clears="">
-          {bump ? t('success.moreTime') : t('success.clears', { time: secondsWords(leftMs / 1000) })}
+          {undoing
+            ? t('success.undoing')
+            : bump
+              ? t('success.moreTime')
+              : t('success.clears', { time: secondsWords(leftMs / 1000) })}
         </p>
-        <p className="k-fix-later">{t('success.fixLater')}</p>
+        {undoError ? (
+          <p className="k-undo-error" role="alert" data-kiosk-undo-error="">{t(undoError)}</p>
+        ) : (
+          <p className="k-fix-later">{canUndo ? t('success.undoHint') : t('success.fixLater')}</p>
+        )}
         {newShift ? (
           <BottomRow
             left={(
@@ -65,6 +88,8 @@ export function SuccessScreen({
             )}
             right={done}
           />
+        ) : undoButton ? (
+          <BottomRow left={undoButton} right={done} />
         ) : <BottomRow full={done} />}
       </section>
     </main>

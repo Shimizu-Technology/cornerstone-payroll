@@ -192,7 +192,8 @@ describe('worker screen (4.5 to 4.7)', () => {
     expect(screen.getByText("You're clocked in")).toBeTruthy();
     expect(screen.getByText('since Sunday 10:00 PM · 11:00:00')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Start break' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Start rest break, Paid break' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Start meal break, Paid if under 30 minutes or you do any work' })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/yesterday/i);
   });
 
@@ -223,9 +224,6 @@ describe('worker screen (4.5 to 4.7)', () => {
       active_break: { id: '88', break_type: 'paid_rest', started_at: '2026-12-07T08:50:00+10:00', open_check: { state: 'ok' } },
     }));
     await tap('Go home, End my break and clock out');
-    expect(heading('Ending your break and clocking you out')).toBeTruthy();
-    expect(screen.getByRole('button', { name: "Cancel, Don't end my break or clock out" })).toBeTruthy();
-    await flush(5_000);
     expect(api.endBreak).toHaveBeenCalledTimes(1);
     expect(api.endBreak.mock.calls[0][2]).toMatchObject({ clockOut: true, breakId: '88', shiftId: '201' });
     expect(heading("You're clocked out")).toBeTruthy();
@@ -233,107 +231,75 @@ describe('worker screen (4.5 to 4.7)', () => {
     expect(screen.getByText('Rest break: 10 min · paid')).toBeTruthy();
   });
 
-  it('one allowed break type starts the countdown with that type (11.2 #6)', async () => {
+  it('one allowed break type renders that break button and saves immediately on tap (11.2 #6)', async () => {
     await boot();
     api.startBreak.mockResolvedValue({
       action: 'break_start', action_key: 'k', saved: true, status: 'on_break', timezone: TZ, site: { id: '5', name: 'Kitchen Main' },
       break: { id: '90', break_type: 'paid_rest', started_at: '2026-12-07T09:00:07+10:00' }, shift: shift('2026-12-07T05:00:00+10:00'),
     });
     await signIn(session({ ...working(), break_types: ['paid_rest'] }));
-    await tap('Start break');
-    expect(heading('Starting your break')).toBeTruthy();
-    expect(document.querySelector('.k-cd-detail-top')?.textContent).toBe('Rest break · paid');
-    await tap('Start break now');
+    await tap('Start rest break, Paid break');
     expect(api.startBreak.mock.calls[0][2]).toMatchObject({ breakType: 'paid_rest', shiftId: '201' });
     expect(heading('Your break started')).toBeTruthy();
   });
 });
 
-describe('countdown (4.10, 11.2 #10)', () => {
-  it('sends the intent at the start, nothing else before 5 s, then commits once; no Exit or This isn\'t me during the count', async () => {
+describe('immediate tap-time save and audited Undo (Item 5)', () => {
+  it('saves immediately at tap time without pre-save delay, keeps session open for 5 s Undo, and closes on timeout', async () => {
     await boot();
     await signIn(session({ allowed_work_categories: [] }));
     await tap('Clock in');
-    expect(heading('Clocking you in')).toBeTruthy();
-    expect(api.intent).toHaveBeenCalledTimes(1);
-    expect(api.intent.mock.calls[0][2]).toMatchObject({ kind: 'clock_in', elapsedMs: 0 });
-    expect(screen.queryByRole('button', { name: /Exit/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: /This isn't me/ })).toBeNull();
-    expect(screen.getByText('Nothing is saved until the count ends. If you walk away, it saves then.')).toBeTruthy();
-    expect(document.querySelector('[data-kiosk-count]')?.textContent).toBe('5');
-    await flush(4_900);
-    expect(api.clockIn).not.toHaveBeenCalled();
-    await flush(100);
     expect(api.clockIn).toHaveBeenCalledTimes(1);
-    expect(api.clockIn.mock.calls[0][2].actionKey).toBe(api.intent.mock.calls[0][2].actionKey);
     expect(heading("You're clocked in")).toBeTruthy();
-  });
-
-  it('"now" sends at once, a double tap on it sends once, and "now" in the first second is absorbed with the fill showing', async () => {
-    await boot();
-    await signIn(session({ allowed_work_categories: [] }));
-    await tap('Clock in');
-    const now = screen.getByRole('button', { name: 'Clock in now' });
-    expect(document.querySelector('.kiosk')?.getAttribute('data-guard-phase')).toBe('locked');
-    fireEvent.click(now);
-    await flush();
-    expect(api.clockIn).not.toHaveBeenCalled();
-    expect(now.classList.contains('k-absorbed')).toBe(true);
-    await flush(INPUT_LOCK_MS);
-    expect(document.querySelector('.kiosk')?.getAttribute('data-guard-phase')).toBe('ready');
-    fireEvent.click(now);
-    fireEvent.click(now);
-    await flush();
-    expect(api.clockIn).toHaveBeenCalledTimes(1);
-    await flush(10_000);
-    expect(api.clockIn).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([100, 200, 500, 900])('Cancel at %i ms cancels; nothing is sent at 5 s and the worker can choose again (11.2 #20)', async (at) => {
-    await boot();
-    await signIn(session(working()));
-    await tap('Clock out');
-    await flush(at);
-    fireEvent.click(screen.getByRole('button', { name: "Cancel, Don't clock out" }));
-    await flush();
-    expect(greeting()).toBeTruthy();
-    expect(screen.getByText('Canceled. Nothing was saved.')).toBeTruthy();
-    expect(screen.getByText("You're still clocked in.")).toBeTruthy();
-    expect(api.cancel.mock.calls[0][2]).toMatchObject({ reason: 'canceled' });
-    await flush(6_000);
-    expect(api.clockOut).not.toHaveBeenCalled();
-  });
-
-  it('Escape means Cancel during the count', async () => {
-    await boot();
-    await signIn(session(working()));
-    await tap('Clock out');
-    fireEvent.keyDown(document, { key: 'Escape' });
-    await flush(6_000);
-    expect(screen.getByText('Canceled. Nothing was saved.')).toBeTruthy();
-    expect(api.clockOut).not.toHaveBeenCalled();
-  });
-
-  it('a tablet that sleeps through the end of the count never commits late (11.2 #22)', async () => {
-    await boot();
-    await signIn(session(working()));
-    await tap('Clock out');
-    // The tab sleeps: monotonic time jumps 30 s while no timer runs.
-    const fakeNow = performance.now.bind(performance);
-    let skew = 0;
-    vi.spyOn(performance, 'now').mockImplementation(() => fakeNow() + skew);
-    skew = 30_000;
-    await flush(300);
-    expect(api.clockOut).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    expect(screen.getByText('This screen closes in 5 seconds')).toBeTruthy();
+    expect(api.end).not.toHaveBeenCalled();
+    await flush(5_000);
     expect(heading('Enter your PIN')).toBeTruthy();
-    expect(screen.getByText('Your clock-out was NOT saved.')).toBeTruthy();
-    expect(screen.getByText('The screen went to sleep before it saved. Sign in and try again.')).toBeTruthy();
-    expect(api.cancel.mock.calls[0][2]).toMatchObject({ reason: 'slept' });
-    await flush(10_000);
-    expect(api.clockOut).not.toHaveBeenCalled();
+    expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
   });
 
-  it('a tap with under 60 s left extends in the background, and the commit waits for that extend (4.10, 7.1)', async () => {
+  it('tapping Undo reverses the just-saved punch via undoAction and restores the worker screen', async () => {
+    await boot();
+    const undoSpy = vi.spyOn(kioskApi, 'undoAction').mockResolvedValue({
+      undone: true,
+      undone_action: 'clock_out',
+      original_action_key: 'k',
+      server_now: NOW,
+      worker: {
+        status: 'working',
+        active_shift: shift('2026-12-07T05:00:00+10:00'),
+        active_break: null,
+        assignment_version: 3,
+        allowed_work_categories: CATS,
+        break_types: ['paid_rest', 'unpaid_meal'],
+      },
+    });
+    await signIn(session(working()));
+    await tap('Clock out');
+    expect(api.clockOut).toHaveBeenCalledTimes(1);
+    const key = api.clockOut.mock.calls[0][2].actionKey;
+    expect(heading("You're clocked out")).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(undoSpy).toHaveBeenCalledWith('dev-1', 'ses-luis', { actionKey: key });
+    expect(greeting()).toBeTruthy();
+    expect(screen.getByText('Undone.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
+  });
+
+  it('shows a clear alert if Undo expires on the server', async () => {
+    await boot();
+    vi.spyOn(kioskApi, 'undoAction').mockRejectedValue(new KioskApiError('expired', 409, 'undo_window_expired'));
+    await signIn(session(working()));
+    await tap('Clock out');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(screen.getByRole('alert').textContent).toContain('Too late to undo here');
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+
+  it('a tap with under 60 s left extends in the background, and the immediate save waits for that extend (4.10, 7.1)', async () => {
     await boot();
     let finishExtend!: () => void;
     api.extend.mockImplementation(() => new Promise((resolve) => {
@@ -345,8 +311,6 @@ describe('countdown (4.10, 11.2 #10)', () => {
     expect(api.extend).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Clock out' }));
     await flush();
-    expect(heading('Clocking you out')).toBeTruthy();
-    await flush(5_000);
     expect(heading('Saving your clock-out…')).toBeTruthy();
     expect(api.clockOut).not.toHaveBeenCalled();
     finishExtend();
@@ -374,9 +338,6 @@ describe('stale shift and short shift (4.20, 4.21, 11.2 #19)', () => {
     expect(screen.getByText('You clocked in on Sunday at 7:02 AM. That was 25 hours 58 minutes ago.')).toBeTruthy();
     expect(document.body.textContent).not.toContain('Clock out now');
     await tap('No, I forgot to clock out');
-    expect(heading('Clocking you out')).toBeTruthy();
-    expect(screen.getByText('Your manager will fix the clock-out time.')).toBeTruthy();
-    await flush(5_000);
     expect(api.clockOut.mock.calls[0][2]).toMatchObject({ shiftCheck: 'forgot_clock_out', shiftId: '201' });
     expect(heading("You're clocked out")).toBeTruthy();
     expect(screen.getByText('Your manager will check the clock-out time.')).toBeTruthy();
@@ -389,7 +350,6 @@ describe('stale shift and short shift (4.20, 4.21, 11.2 #19)', () => {
     expect(api.start).toHaveBeenCalledTimes(1);
     // The new shift's clock-in uses the new session.
     await tap('Line cook, Clock in');
-    await flush(5_000);
     expect(api.clockIn.mock.calls[0][1]).toBe('ses-new');
   });
 
@@ -400,7 +360,6 @@ describe('stale shift and short shift (4.20, 4.21, 11.2 #19)', () => {
     expect(screen.getByText('since Sunday 7:02 AM · 25:58:01')).toBeTruthy();
     expect(document.body.textContent).not.toContain('Clock out now');
     await tap('Clock out');
-    await flush(5_000);
     expect(api.clockOut.mock.calls[0][2]).toMatchObject({ shiftCheck: 'still_working' });
   });
 
@@ -417,8 +376,6 @@ describe('stale shift and short shift (4.20, 4.21, 11.2 #19)', () => {
     }));
     expect(heading('Are you still working?')).toBeTruthy();
     await tap('No, I forgot to clock out');
-    expect(heading('Ending your break and clocking you out')).toBeTruthy();
-    await flush(5_000);
     expect(api.endBreak).toHaveBeenCalledTimes(1);
     // The worker answered only the stale-shift check: the server records the long-break answer as "none" (4.20).
     expect(api.endBreak.mock.calls[0][2]).toMatchObject({ clockOut: true, shiftCheck: 'forgot_clock_out', breakId: '88' });
@@ -429,7 +386,7 @@ describe('stale shift and short shift (4.20, 4.21, 11.2 #19)', () => {
     expect(screen.queryByText(/h \d+ min · /)).toBeNull();
   });
 
-  it('a clock-out under 1 hour asks first; Clock out anyway counts down, Go back returns to the actions', async () => {
+  it('a clock-out under 1 hour asks first; Clock out anyway saves immediately, Go back returns to the actions', async () => {
     await boot();
     await signIn(session(working('2026-12-07T08:48:00+10:00')));
     await tap('Clock out');
@@ -440,7 +397,8 @@ describe('stale shift and short shift (4.20, 4.21, 11.2 #19)', () => {
     expect(greeting()).toBeTruthy();
     await tap('Clock out');
     await tap('Clock out anyway');
-    expect(heading('Clocking you out')).toBeTruthy();
+    expect(api.clockOut).toHaveBeenCalledTimes(1);
+    expect(heading("You're clocked out")).toBeTruthy();
   });
 });
 
@@ -497,7 +455,6 @@ describe('when saving fails (4.15, 11.2 #12, #21, #23)', () => {
     api.clockIn.mockRejectedValueOnce(new TypeError('Network request failed')).mockResolvedValueOnce(clockInResult());
     await signIn();
     await tap('Line cook, Clock in');
-    await tap('Clock in now');
     expect(heading("We don't know if your clock-in was saved.")).toBeTruthy();
     expect(screen.getByText(/The internet may be down\. The time clock keeps trying on its own, even if you leave\. You won't be clocked in twice\./)).toBeTruthy();
     expect(screen.getByText(/^Your clock-in time: 9:00 AM$/)).toBeTruthy();
@@ -515,14 +472,13 @@ describe('when saving fails (4.15, 11.2 #12, #21, #23)', () => {
     api.clockIn.mockRejectedValue(new TypeError('Network request failed'));
     await signIn(session({}, { commit_grant: { token: 'grant-luis', expires_at: '2026-12-07T09:00:30+10:00' } }));
     await tap('Line cook, Clock in');
-    await tap('Clock in now');
     expect(heading("We don't know if your clock-in was saved.")).toBeTruthy();
     expect(api.end).not.toHaveBeenCalled();
     await flush(30_000);
     expect(screen.getByText('Remember this time and tell your manager. You can take a photo of this screen.')).toBeTruthy();
     expect(api.end).toHaveBeenCalledWith('dev-1', 'ses-luis');
     expect(api.failed).toHaveBeenCalled();
-    await flush(57_000);
+    await flush(58_000);
     expect(screen.getByText('This screen closes in 1 second')).toBeTruthy();
     await flush(1_000);
     expect(heading('Enter your PIN')).toBeTruthy();
@@ -537,7 +493,6 @@ describe('when saving fails (4.15, 11.2 #12, #21, #23)', () => {
       .mockResolvedValueOnce(clockInResult());
     await signIn();
     await tap('Line cook, Clock in');
-    await tap('Clock in now');
     fireEvent.click(screen.getByRole('button', { name: 'Exit The time clock keeps trying' }));
     await flush();
     expect(screen.getByText("We don't know if your clock-in was saved.")).toBeTruthy();
@@ -561,11 +516,10 @@ describe('when saving fails (4.15, 11.2 #12, #21, #23)', () => {
     api.failed.mockRejectedValueOnce(new TypeError('Network request failed')).mockResolvedValue({});
     await signIn(session({}, { commit_grant: { token: 'grant-luis', expires_at: '2026-12-07T09:03:00+10:00' } }));
     await tap('Line cook, Clock in');
-    await tap('Clock in now');
     fireEvent.click(screen.getByRole('button', { name: 'Exit The time clock keeps trying' }));
     await flush(20_000);
     expect(screen.getByText('A clock-in from 9:00 AM is still sending. Sign in to check yours.')).toBeTruthy();
-    await flush(158_000);
+    await flush(159_000);
     expect(screen.getByText("A clock action at 9:00 AM couldn't be saved. If it was yours, tell your manager.")).toBeTruthy();
     expect(screen.queryByText(/still sending/)).toBeNull();
     expect(screen.queryByText(/Luis/)).toBeNull();
@@ -582,14 +536,12 @@ describe('when saving fails (4.15, 11.2 #12, #21, #23)', () => {
     }));
     await signIn();
     await tap('Line cook, Clock in');
-    await tap('Clock in now');
     expect(greeting()).toBeTruthy();
     expect(screen.getByText('Your clock-in was NOT saved.')).toBeTruthy();
     expect(screen.getByText('Your work list just changed. Please choose again.')).toBeTruthy();
     expect(screen.queryByText('raw')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Line cook, Clock in' })).toBeNull();
     await tap('Grill, Clock in');
-    await tap('Clock in now');
     expect(api.start).toHaveBeenCalledTimes(1);
     const [first, second] = api.clockIn.mock.calls.map(([, , params]) => params);
     expect(second.actionKey).not.toBe(first.actionKey);
@@ -603,7 +555,6 @@ describe('when saving fails (4.15, 11.2 #12, #21, #23)', () => {
     }));
     await signIn();
     await tap('Line cook, Clock in');
-    await tap('Clock in now');
     expect(screen.getByText("Your status just changed. Here's where you are now.")).toBeTruthy();
     expect(screen.getByText("You're clocked in")).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
@@ -630,7 +581,6 @@ describe('the next sign-in (4.5, 4.15, 11.2 #24, #25)', () => {
     api.clockIn.mockRejectedValue(new TypeError('Network request failed'));
     await signIn();
     await tap('Line cook, Clock in');
-    await tap('Clock in now');
     fireEvent.click(screen.getByRole('button', { name: 'Exit The time clock keeps trying' }));
     await flush(16_000);
     await signIn();
@@ -641,7 +591,7 @@ describe('the next sign-in (4.5, 4.15, 11.2 #24, #25)', () => {
     expect(document.querySelector('[data-kiosk-notice]')).toBeNull();
   });
 
-  it('a lost clock-in 8 h old offers "I\'m going home now", which sends a leaving report, never a clock-in', async () => {
+  it('a lost clock-in 8 h old offers "I\'m going home now", which sends a leaving report immediately, never a clock-in', async () => {
     await boot();
     api.leaving.mockResolvedValue({ reported_at: '2026-12-07T09:00:07+10:00' });
     await signIn(session({ last_action_problem: { state: 'not_saved', action_kind: 'clock_in', at: '2026-12-07T01:00:05+10:00', can_report_leaving: true } }));
@@ -649,38 +599,34 @@ describe('the next sign-in (4.5, 4.15, 11.2 #24, #25)', () => {
     // One row of tiles fewer while it shows.
     expect(document.querySelectorAll('[data-kiosk-tile]')).toHaveLength(3);
     await tap("I'm going home now, My clock-in didn't save");
-    expect(heading("Telling your manager you're leaving")).toBeTruthy();
-    expect(screen.getByRole('button', { name: "Cancel, Don't send" })).toBeTruthy();
-    expect(document.querySelector('.k-cd-detail-top')?.textContent).toBe("Luis R. · Your clock-in at 1:00 AM didn't save");
-    await tap('Send now');
     expect(api.leaving).toHaveBeenCalledTimes(1);
     expect(api.clockIn).not.toHaveBeenCalled();
     expect(heading('Your manager will fix your time')).toBeTruthy();
     expect(screen.getByText("We told your manager you're leaving now.")).toBeTruthy();
     expect(screen.getByText('Nothing was clocked in or out. Tell your manager what time you started today.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
   });
 });
 
 describe('success (4.12)', () => {
-  it('shows Saved and the server\'s time; a tap restarts the 15 s with "More time added", up to 60 s; Done ends at once', async () => {
+  it('shows Saved, the server\'s time, and Undo; a tap restarts the 5 s with "More time added"; auto-returns to idle', async () => {
     await boot();
     await signIn();
     await tap('Line cook, Clock in');
-    await tap('Clock in now');
     expect(heading("You're clocked in")).toBeTruthy();
     expect(screen.getByText('Saved')).toBeTruthy();
     expect(screen.getByText('Luis R. · Line cook · Kitchen Main')).toBeTruthy();
-    expect(screen.getByText('This screen closes in 15 seconds')).toBeTruthy();
+    expect(screen.getByText('This screen closes in 5 seconds')).toBeTruthy();
     // A touch in the first second doesn't add time.
     fireEvent.pointerDown(document.querySelector('main') as Element);
     expect(screen.queryByText('More time added')).toBeNull();
-    await flush(10_000);
+    await flush(3_000);
     fireEvent.pointerDown(document.querySelector('main') as Element);
     await flush();
     expect(screen.getByText('More time added')).toBeTruthy();
     await flush(1_200);
-    expect(screen.getByText('This screen closes in 14 seconds')).toBeTruthy();
-    await flush(13_800);
+    expect(screen.getByText('This screen closes in 4 seconds')).toBeTruthy();
+    await flush(3_800);
     expect(heading('Enter your PIN')).toBeTruthy();
   });
 });
@@ -705,14 +651,8 @@ describe('tap safety matrix (4.22, 11.2 #20)', () => {
     return document.querySelector('[data-lock="fwd"]:not(:disabled)') ?? document.querySelector('.kiosk button:not(:disabled)') ?? document.body;
   }
 
-  type Case = { name: string; setup: () => Promise<void>; trigger: () => Element; expectAfter: () => void };
+  type Case = { name: string; setup: () => Promise<void>; trigger: () => Element; expectAfter: () => void; sends?: number };
   const cases: Case[] = [
-    {
-      name: 'Start break (two types) → break type',
-      setup: () => signIn(session(working())),
-      trigger: () => screen.getByRole('button', { name: 'Start break' }),
-      expectAfter: () => expect(heading('Which break are you taking?')).toBeTruthy(),
-    },
     {
       name: 'Clock out (short shift) → short-shift step',
       setup: () => signIn(session(working('2026-12-07T08:48:00+10:00'))),
@@ -735,10 +675,11 @@ describe('tap safety matrix (4.22, 11.2 #20)', () => {
       expectAfter: () => expect(greeting()).toBeTruthy(),
     },
     {
-      name: 'a job tile → countdown',
+      name: 'a job tile → success',
       setup: () => signIn(),
       trigger: () => screen.getByRole('button', { name: 'Line cook, Clock in' }),
-      expectAfter: () => expect(heading('Clocking you in')).toBeTruthy(),
+      expectAfter: () => expect(heading("You're clocked in")).toBeTruthy(),
+      sends: 1,
     },
   ];
 
@@ -758,7 +699,7 @@ describe('tap safety matrix (4.22, 11.2 #20)', () => {
         c.expectAfter();
       }
       await flush(INPUT_LOCK_MS);
-      expect(punches()).toBe(before);
+      expect(punches()).toBe(before + (c.sends ?? 0));
     });
   }
 
@@ -766,7 +707,6 @@ describe('tap safety matrix (4.22, 11.2 #20)', () => {
     await boot();
     await signIn();
     await tap('Line cook, Clock in');
-    await tap('Clock in now');
     await flush(INPUT_LOCK_MS);
     pointerTap(screen.getByRole('button', { name: 'Done' }));
     await flush();
@@ -813,7 +753,7 @@ function pendingExtend() {
 const SHORT = { expires_at: '2026-12-07T09:00:55+10:00' };
 
 describe('extend and commit fences (4.10, 7.1)', () => {
-  it('an extend answered "session expired" during the count drops it and sends nothing', async () => {
+  it('an extend answered "session expired" while waiting to save clears to idle and sends nothing', async () => {
     await boot();
     const extend = pendingExtend();
     await signIn(session(working(), SHORT));
@@ -821,11 +761,10 @@ describe('extend and commit fences (4.10, 7.1)', () => {
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Clock out' }));
     fireEvent.click(screen.getByRole('button', { name: 'Clock out' }));
     await flush();
-    expect(heading('Clocking you out')).toBeTruthy();
+    expect(heading('Saving your clock-out…')).toBeTruthy();
     extend[0].reject(new KioskApiError('x', 401, 'kiosk_session_expired'));
     await flush();
     expect(heading('Enter your PIN')).toBeTruthy();
-    expect(api.cancel.mock.calls[0][2]).toMatchObject({ reason: 'closed_mid_count' });
     await flush(10_000);
     expect(api.clockOut).not.toHaveBeenCalled();
   });
@@ -854,7 +793,7 @@ describe('extend and commit fences (4.10, 7.1)', () => {
     await flush(INPUT_LOCK_MS);
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Clock out' }));
     fireEvent.click(screen.getByRole('button', { name: 'Clock out' }));
-    await flush(5_000);
+    await flush();
     expect(heading('Saving your clock-out…')).toBeTruthy();
     // The site closes while the extend is still out: the stop screen replaces the session, and the device token stays.
     extend[0].reject(new KioskApiError('x', 403, 'site_archived'));
@@ -880,25 +819,11 @@ describe('a sleep that spans the end of the count (4.10)', () => {
 describe('"I\'m going home now" (8.10)', () => {
   const lost = () => session({ last_action_problem: { state: 'not_saved', action_kind: 'clock_in', at: '2026-12-07T01:00:05+10:00', can_report_leaving: true } });
 
-  it('sends no intent and no cancel, and Cancel just goes back', async () => {
-    await boot();
-    await signIn(lost());
-    await tap("I'm going home now, My clock-in didn't save");
-    expect(heading("Telling your manager you're leaving")).toBeTruthy();
-    expect(api.intent).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: "Cancel, Don't send" }));
-    await flush(6_000);
-    expect(api.cancel).not.toHaveBeenCalled();
-    expect(api.leaving).not.toHaveBeenCalled();
-    expect(greeting()).toBeTruthy();
-  });
-
   it('a saved report ends no session of its own: the server did, in the same transaction', async () => {
     await boot();
     api.leaving.mockResolvedValue({ reported_at: '2026-12-07T09:00:07+10:00' });
     await signIn(lost());
     await tap("I'm going home now, My clock-in didn't save");
-    await tap('Send now');
     expect(heading('Your manager will fix your time')).toBeTruthy();
     expect(api.leaving).toHaveBeenCalledTimes(1);
     expect(api.end).not.toHaveBeenCalled();
@@ -910,7 +835,6 @@ describe('"I\'m going home now" (8.10)', () => {
     api.leaving.mockRejectedValue(new TypeError('Network request failed'));
     await signIn(lost());
     await tap("I'm going home now, My clock-in didn't save");
-    await tap('Send now');
     expect(heading("We don't know if your manager was told.")).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /^Exit/ }));
     await flush(120_000);
@@ -928,7 +852,6 @@ describe('the in-memory notice never crosses workers (4.15)', () => {
     api.clockIn.mockRejectedValue(new TypeError('Network request failed'));
     await signIn();
     await tap('Line cook, Clock in');
-    await tap('Clock in now');
     fireEvent.click(screen.getByRole('button', { name: 'Exit The time clock keeps trying' }));
     await flush(16_000);
     await signIn(session({ id: 'w-other', allowed_work_categories: [] }, { session_token: 'ses-other' }));
@@ -942,7 +865,6 @@ describe('the in-memory notice never crosses workers (4.15)', () => {
     api.clockIn.mockRejectedValue(new TypeError('Network request failed'));
     await signIn();
     await tap('Line cook, Clock in');
-    await tap('Clock in now');
     fireEvent.click(screen.getByRole('button', { name: 'Exit The time clock keeps trying' }));
     await flush(16_000);
     await signIn(session({ id: 'w-other', allowed_work_categories: [] }, { session_token: 'ses-other' }));
@@ -962,7 +884,6 @@ describe('wake from sleep (9)', () => {
     api.clockIn.mockRejectedValue(new TypeError('Network request failed'));
     await signIn();
     await tap('Line cook, Clock in');
-    await tap('Clock in now');
     fireEvent.click(screen.getByRole('button', { name: 'Exit The time clock keeps trying' }));
     await flush();
     expect(api.clockIn).toHaveBeenCalledTimes(1);
@@ -1008,7 +929,6 @@ describe('Still here and the "we don\'t know" card, closing details', () => {
     api.clockIn.mockRejectedValue(new TypeError('Network request failed'));
     await signIn();
     await tap('Line cook, Clock in');
-    await tap('Clock in now');
     expect(heading("We don't know if your clock-in was saved.")).toBeTruthy();
     fireEvent.keyDown(document, { key: 'Escape' });
     await flush();

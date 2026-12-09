@@ -154,6 +154,12 @@ function sessionFor(state: MockState) {
       assignment_version: 3,
       allowed_work_categories: CATEGORIES,
       break_types: ['paid_rest', 'unpaid_meal'],
+      hours_summary: {
+        today_date: '2026-12-07',
+        week_start_date: '2026-12-06',
+        today_completed_seconds: 0,
+        week_completed_seconds: 50_400,
+      },
       ...state.worker,
     },
     session_max_expires_at: iso(900_000),
@@ -165,14 +171,14 @@ function punchResult(action: string, body: Record<string, unknown> | null) {
   if (action === 'leaving') return { reported_at: NOW };
   const result: Record<string, unknown> = {
     action,
-    action_key: 'k',
+    action_key: typeof body?.action_key === 'string' ? body.action_key : 'k',
     saved: true,
     status: action === 'clock_out' || action === 'break_end_clock_out' ? 'clocked_out' : action === 'break_start' ? 'on_break' : 'working',
     timezone: TZ,
     site: { id: '5', name: 'Kitchen Main' },
     punch: { id: '1', punch_type: action === 'clock_out' ? 'clock_out' : 'clock_in', capture_channel: 'kiosk', occurred_at: NOW, work_date: '2026-12-07', timezone: TZ },
     shift: shift('2026-12-07T05:00:00+10:00', { status: 'completed', clocked_out_at: NOW, worked_seconds: 14_400 }),
-    break: { id: '88', break_type: 'paid_rest', started_at: '2026-12-07T08:50:00+10:00', ended_at: NOW, duration_seconds: 600, paid: true },
+    break: { id: '88', break_type: typeof body?.break_type === 'string' ? body.break_type : 'paid_rest', started_at: '2026-12-07T08:50:00+10:00', ended_at: NOW, duration_seconds: 600, paid: body?.break_type !== 'unpaid_meal' },
   };
   if (body?.shift_check === 'forgot_clock_out') {
     result.next_session = { token: 'e2e-session-2', expires_at: iso(120_000), session_max_expires_at: iso(900_000), commit_grant: { token: 'e2e-grant-2', expires_at: iso(1_200_000) } };
@@ -234,6 +240,10 @@ async function handle(route: Route, holder: Holder): Promise<void> {
       return json(401, { code: 'invalid_credentials', error: 'raw' });
     }
     return json(201, sessionFor(state));
+  }
+  if (/^\/actions\/[^/]+\/undo$/.test(path)) {
+    const actionKey = decodeURIComponent(path.split('/')[2] ?? 'k');
+    return json(200, { undone: true, action_key: actionKey, server_now: NOW, worker: sessionFor(state).worker });
   }
   if (path === '/sessions/end' || path.startsWith('/actions/')) return json(202, {});
   if (path === '/sessions/extend') {

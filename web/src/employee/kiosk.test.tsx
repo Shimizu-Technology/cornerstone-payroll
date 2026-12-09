@@ -203,19 +203,19 @@ describe('KioskScreen', () => {
     expect(screen.getByText(/Tamuning Clinic/)).toBeTruthy();
     expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBe('kiosk_dev_test_token');
 
-    // Worker 1 signs in, clocks in through the 5 s count, and taps Done.
+    // Worker 1 signs in, clocks in with 1 tap (saved immediately at tap time), and taps Done.
     await signIn('101', 'Ana C.');
     await tapForward('Clock in');
-    expect(screen.getByRole('heading', { name: 'Clocking you in' })).toBeTruthy();
-    expect(clockIn).not.toHaveBeenCalled();
-    await flush(5_000);
     expect(clockIn).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('heading', { name: "You're clocked in" })).toBeTruthy();
     expect(screen.getByText('Saved')).toBeTruthy();
     expect(document.querySelector('[data-kiosk-time]')?.textContent).toBe('8:01 AM');
-    expect(endSpy).toHaveBeenCalledWith('kiosk_dev_test_token', 'kiosk_ses_ana');
+    // Session stays open during the 5 s Undo window and closes cleanly when Done is tapped.
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    expect(endSpy).not.toHaveBeenCalled();
 
     await tapForward('Done');
+    expect(endSpy).toHaveBeenCalledWith('kiosk_dev_test_token', 'kiosk_ses_ana');
     expect(greeting('Ana C.')).toBeNull();
     expect(screen.getByRole('heading', { name: 'Enter your worker number' })).toBeTruthy();
 
@@ -224,6 +224,71 @@ describe('KioskScreen', () => {
     expect(greeting('Ben S.')).toBeTruthy();
     expect(screen.queryByText(/Ana C\./)).toBeNull();
     expect(startSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows live hours_summary totals and lets a worker Undo a just-saved punch within 5 seconds', async () => {
+    await renderPairedKiosk();
+    vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana', {
+      worker: {
+        display_name: 'Ana C.',
+        status: 'clocked_out',
+        active_shift: null,
+        assignment_version: 1,
+        allowed_work_categories: [],
+        hours_summary: {
+          today_date: '2026-12-05',
+          week_start_date: '2026-12-01',
+          today_completed_seconds: 3_600,
+          week_completed_seconds: 28_800,
+        },
+      },
+    }));
+    const clockIn = vi.spyOn(kioskApi, 'clockIn').mockResolvedValue(fixtureClockIn);
+    const undoSpy = vi.spyOn(kioskApi, 'undoAction').mockResolvedValue({
+      undone: true,
+      undone_action: 'clock_in',
+      original_action_key: 'k',
+      server_now: '2026-12-05T08:01:02.000+10:00',
+      worker: {
+        status: 'clocked_out',
+        active_shift: null,
+        active_break: null,
+        assignment_version: 1,
+        allowed_work_categories: [],
+        break_types: ['paid_rest', 'unpaid_meal'],
+        hours_summary: {
+          today_date: '2026-12-05',
+          week_start_date: '2026-12-01',
+          today_completed_seconds: 3_600,
+          week_completed_seconds: 28_800,
+        },
+      },
+    });
+    const endSpy = vi.spyOn(kioskApi, 'endSession').mockResolvedValue({ ended: true });
+
+    await signIn('101', 'Ana C.');
+    expect(document.querySelector('[data-kiosk-today-hours]')?.textContent).toBe('1 h 0 min');
+    expect(document.querySelector('[data-kiosk-week-hours]')?.textContent).toBe('8 h 0 min');
+
+    await tapForward('Clock in');
+    expect(clockIn).toHaveBeenCalledTimes(1);
+    const sentKey = clockIn.mock.calls[0][2].actionKey;
+    expect(screen.getByRole('heading', { name: "You're clocked in" })).toBeTruthy();
+
+    // Tap Undo immediately (no 1 s forward lock on Undo).
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(undoSpy).toHaveBeenCalledWith('kiosk_dev_fixture', 'kiosk_ses_ana', { actionKey: sentKey });
+    expect(greeting('Ana C.')).toBeTruthy();
+    expect(screen.getByText('Undone.')).toBeTruthy();
+    expect(endSpy).not.toHaveBeenCalled();
+
+    // Clock in again and let the 5-second auto-return clear to idle and end the session.
+    await tapForward('Clock in');
+    expect(screen.getByRole('heading', { name: "You're clocked in" })).toBeTruthy();
+    await flush(5_200);
+    expect(endSpy).toHaveBeenCalledWith('kiosk_dev_fixture', 'kiosk_ses_ana');
+    expect(screen.getByRole('heading', { name: 'Enter your worker number' })).toBeTruthy();
   });
 
   it('clears the stored device token and shows the turned-off stop screen, with setup only for managers, when revoked', async () => {
@@ -278,9 +343,7 @@ describe('KioskScreen', () => {
 
     await signIn('101', 'Ana C.');
     await tapForward('Cleaning, Clock in');
-    expect(document.querySelector('.k-cd-detail-top')?.textContent).toBe('Ana C. · Cleaning · Tamuning Clinic');
-    await flush(5_000);
-    // Saving: no tiles, no exits, nothing to change the choice with.
+    // Saving immediately at tap time: no tiles, no exits, nothing to change the choice with.
     expect(screen.getByRole('heading', { name: 'Saving your clock-in…' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Clock in/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Exit/ })).toBeNull();
@@ -391,7 +454,6 @@ describe('KioskScreen', () => {
 
     await signIn('101', 'Ana C.');
     await tapForward('Front desk, Clock in');
-    await tapForward('Clock in now');
     expect(screen.getByRole('heading', { name: "We don't know if your clock-in was saved." })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Exit The time clock keeps trying' }));
     await flush();
@@ -428,7 +490,6 @@ describe('KioskScreen', () => {
 
     await signIn('101', 'Ana C.');
     await tapForward('Cleaning, Clock in');
-    await tapForward('Clock in now');
     expect(screen.getByText('Trying again in 2 seconds')).toBeTruthy();
 
     // Try now resends the same key and body, at once.
@@ -450,7 +511,6 @@ describe('KioskScreen', () => {
     await flush();
     await signIn('101', 'Ana C.');
     await tapForward('Front desk, Clock in');
-    await tapForward('Clock in now');
     const fresh = clockIn.mock.calls.find(([, session]) => session === 'kiosk_ses_ana_2');
     expect(fresh).toBeTruthy();
     expect(fresh?.[2].actionKey).not.toBe(firstParams.actionKey);
