@@ -89,7 +89,7 @@ RSpec.describe "Practice operations database guards", :rls do
   it "registers six isolated Tax tables and their guards outside every Payroll set" do
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include(*PracticeOperationsGuards::TABLES)
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(22)
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(250)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(255)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES).to be_empty
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(5)
     expect(RlsTables::PROTECTED_TABLES & PracticeOperationsGuards::TABLES).to be_empty

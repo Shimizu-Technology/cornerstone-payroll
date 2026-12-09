@@ -20,9 +20,7 @@ module WorkspaceDestinations
   # The destination may be the only origin where the link opens (for a demo),
   # so this looks past the current request's origin.
   def employee_app_url(user)
-    companies = user.employee_account_links.portal_eligible.active.includes(company: :organization).filter_map do |link|
-      link.company if link.portal_enabled? && EmployeeLinks.demo_boundary_allows?(user, link.company)
-    end.uniq
+    companies = EmployeeLinks::AppUrl.employee_companies_for_login(user)
     EmployeeLinks::AppUrl.origin_for(companies.first) if companies.one?
   end
 
