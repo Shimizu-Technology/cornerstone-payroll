@@ -19,6 +19,10 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
   end
   let(:cleared) do
     enrolled.merge("two_factor_enabled" => false, "totp_enabled" => false, "backup_code_enabled" => false,
+      "phone_numbers" => [], "passkeys" => [])
+  end
+  let(:leftover_phone) do
+    enrolled.merge("two_factor_enabled" => false, "totp_enabled" => false, "backup_code_enabled" => false,
       "phone_numbers" => [ { "id" => "idn_phone", "reserved_for_second_factor" => false } ], "passkeys" => [])
   end
   let(:all_removed) { TwoStepSignInReset::CATEGORIES.index_with { "removed" } }
@@ -59,6 +63,18 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       accounts[subject] ? { user: accounts[subject].deep_dup } : { missing: true }
     end
     allow(clerk).to receive(:disable_mfa) { |subject| second_factors_off(accounts[subject]) && true }
+    allow(clerk).to receive(:delete_phone_number) do |id|
+      next false if @kept_phone_numbers&.include?(id)
+
+      owners = accounts.values.select { |account| account["phone_numbers"].any? { |phone| phone["id"] == id } }
+      next :absent if owners.empty?
+
+      owners.each do |owner|
+        touch(owner)
+        owner["phone_numbers"].reject! { |phone| phone["id"] == id }
+      end
+      :deleted
+    end
     allow(clerk).to receive(:delete_passkey) do |subject, id|
       next false if @kept_passkeys&.include?(id)
       next :absent unless accounts[subject]["passkeys"].any? { |passkey| passkey["id"] == id }
@@ -316,8 +332,9 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       expect(response).to have_http_status(:ok), response.body
       data = response.parsed_body.fetch("data")
       expect(data.fetch("factors")).to eq(
-        "text_codes" => { "state" => "set_up", "count" => 1 }, "authenticator_app" => { "state" => "set_up" },
-        "backup_codes" => { "state" => "set_up" }, "passkeys" => { "state" => "set_up", "count" => 2 }
+        "text_codes" => { "state" => "set_up", "count" => 1 }, "phone_numbers" => { "state" => "set_up", "count" => 1 },
+        "authenticator_app" => { "state" => "set_up" }, "backup_codes" => { "state" => "set_up" },
+        "passkeys" => { "state" => "set_up", "count" => 2 }
       )
       expect(data.fetch("sessions")).to include("state" => "known")
       expect(data.dig("sessions", "items").pluck("id", "status")).to eq([ %w[sess_phone active], %w[sess_task pending] ])
@@ -386,7 +403,8 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.fetch("data")).to eq(
         "operation_id" => operation_id, "action" => "reset", "outcome" => "completed", "factors" => all_removed,
-        "passkeys_removed" => 2, "sign_out" => { "status" => "signed_out", "sessions" => ended_sessions.map(&:stringify_keys) }
+        "phone_numbers_removed" => 1, "passkeys_removed" => 2,
+        "sign_out" => { "status" => "signed_out", "sessions" => ended_sessions.map(&:stringify_keys) }
       )
       expect(clerk).to have_received(:disable_mfa).with("user_target").once
       expect(clerk).to have_received(:delete_passkey).with("user_target", "pk_one")
@@ -407,8 +425,8 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
         "target_organization_id" => organization.id, "target_role" => "accountant", "target_clerk_id" => "user_target",
         "identity_verified" => true, "identity_check_method" => "in_person", "actor_session_check" => "clerk_backend_api",
         "sign_out_requested" => true,
-        "confirmed_setup" => { "text_codes" => [ "idn_phone" ], "authenticator_app" => true, "backup_codes" => true,
-                               "passkeys" => %w[pk_one pk_two] },
+        "confirmed_setup" => { "text_codes" => [ "idn_phone" ], "phone_numbers" => [ "idn_phone" ],
+                               "authenticator_app" => true, "backup_codes" => true, "passkeys" => %w[pk_one pk_two] },
         "confirmed_factor_revision" => TwoStepSignInReset.factor_revision(enrolled)
       )
       expect(outcome.action).to eq(outcome_action)
@@ -470,9 +488,9 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       expect(response).to have_http_status(:bad_gateway)
       expect(response.parsed_body).to include("code" => "two_step_reset_incomplete")
       expect(response.parsed_body.fetch("data")).to include(
-        "outcome" => "incomplete", "passkeys_removed" => 1,
-        "factors" => { "text_codes" => "removed", "authenticator_app" => "still_present", "backup_codes" => "not_set_up",
-                       "passkeys" => "still_present" }
+        "outcome" => "incomplete", "phone_numbers_removed" => 1, "passkeys_removed" => 1,
+        "factors" => { "text_codes" => "removed", "phone_numbers" => "removed", "authenticator_app" => "still_present",
+                       "backup_codes" => "not_set_up", "passkeys" => "still_present" }
       )
       expect(response.parsed_body.dig("data", "sign_out", "status")).to eq("incomplete")
       expect(response.parsed_body.dig("data", "sign_out", "sessions").pluck("result")).to eq(%w[ended still_live])
@@ -490,7 +508,8 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
 
       expect(response).to have_http_status(:bad_gateway)
       expect(response.parsed_body.dig("data", "factors")).to eq(
-        "text_codes" => "removed", "authenticator_app" => "unknown", "backup_codes" => "removed", "passkeys" => "unknown"
+        "text_codes" => "removed", "phone_numbers" => "removed", "authenticator_app" => "unknown",
+        "backup_codes" => "removed", "passkeys" => "unknown"
       )
 
       clerk_account("user_target")
@@ -649,7 +668,7 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       expect(clerk).to have_received(:disable_mfa).twice
       expect(clerk).to have_received(:delete_passkey).with("user_target", "pk_two").twice
       expect(events(intent_action).last.metadata.fetch("confirmed_setup")).to eq(
-        "text_codes" => [], "authenticator_app" => true, "backup_codes" => false, "passkeys" => [ "pk_two" ]
+        "text_codes" => [], "phone_numbers" => [], "authenticator_app" => true, "backup_codes" => false, "passkeys" => [ "pk_two" ]
       )
       expect(events(intent_action).count).to eq(2)
       expect(events(outcome_action).pluck(Arel.sql("metadata ->> 'outcome'"))).to eq(%w[incomplete completed])
@@ -981,6 +1000,140 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       expect(response.parsed_body).to include("code" => "clerk_unavailable", "nothing_changed" => true)
       expect(clerk).not_to have_received(:disable_mfa)
       expect(all_events).to be_empty
+    end
+  end
+
+  describe "freeing phone numbers on reset" do
+    it "deletes attached phone numbers so they can be reused on another login" do
+      reset
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(clerk).to have_received(:delete_phone_number).with("idn_phone")
+      expect(accounts["user_target"]["phone_numbers"]).to be_empty
+      expect(response.parsed_body.dig("data", "factors", "phone_numbers")).to eq("removed")
+      expect(response.parsed_body.dig("data", "phone_numbers_removed")).to eq(1)
+    end
+
+    it "still removes a leftover unreserved phone number from an earlier reset (user 25 case)" do
+      clerk_account("user_target", leftover_phone)
+
+      current_setup
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "factors", "text_codes", "state")).to eq("not_set_up")
+      expect(response.parsed_body.dig("data", "factors", "phone_numbers")).to eq("state" => "set_up", "count" => 1)
+
+      reset(sign_out: false)
+      expect(response).to have_http_status(:ok), response.body
+      expect(clerk).to have_received(:delete_phone_number).with("idn_phone")
+      expect(accounts["user_target"]["phone_numbers"]).to be_empty
+      expect(response.parsed_body.dig("data", "factors", "phone_numbers")).to eq("removed")
+    end
+
+    it "marks the reset incomplete when Clerk leaves the phone number on the account" do
+      @kept_phone_numbers = [ "idn_phone" ]
+
+      reset
+
+      expect(response).to have_http_status(:bad_gateway)
+      expect(response.parsed_body).to include("code" => "two_step_reset_incomplete")
+      expect(response.parsed_body.dig("data", "factors", "phone_numbers")).to eq("still_present")
+    end
+  end
+
+  describe "POST /api/v1/admin/users/lookup_phone_number" do
+    before do
+      allow(clerk).to receive(:configured?).and_return(true)
+      allow(clerk).to receive(:users_with_phone_number).and_return([])
+    end
+
+    it "normalizes a 10-digit Guam/US phone number, returns matching manageable logins, and audits only last 4" do
+      allow(clerk).to receive(:users_with_phone_number).with("+16715550108").and_return([
+        {
+          "id" => target.clerk_id,
+          "phone_numbers" => [ { "id" => "idn_phone", "phone_number" => "+16715550108", "reserved_for_second_factor" => false } ]
+        }
+      ])
+
+      post "/api/v1/admin/users/lookup_phone_number",
+        params: { phone_number: "(671) 555-0108" },
+        headers: stepped_up(org_admin),
+        as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.headers["Cache-Control"]).to include("no-store")
+      data = response.parsed_body.fetch("data")
+      expect(data["phone_number"]).to eq("+16715550108")
+      expect(data["matches"]).to eq([
+        {
+          "in_payroll" => true,
+          "outside_scope" => false,
+          "id" => target.id,
+          "name" => target.name,
+          "email" => target.email,
+          "role" => target.role,
+          "active" => true,
+          "can_reset_two_step" => true,
+          "reserved_for_second_factor" => false
+        }
+      ])
+
+      audit = AuditLog.find_by!(action: "users#phone_number_lookup")
+      expect(audit.metadata).to include("phone_last_4" => "0108", "match_count" => 1)
+      expect(audit.metadata.to_json).not_to include("6715550108")
+    end
+
+    it "does not leak outside-scope logins to org_admin while allowing super_admin to see Clerk-only logins" do
+      allow(clerk).to receive(:users_with_phone_number).with("+16715550199").and_return([
+        {
+          "id" => "user_external_super",
+          "first_name" => "Outside",
+          "last_name" => "Owner",
+          "primary_email_address_id" => "em_1",
+          "email_addresses" => [ { "id" => "em_1", "email_address" => "owner@other.test" } ],
+          "phone_numbers" => [ { "id" => "idn_9", "phone_number" => "+16715550199", "reserved_for_second_factor" => true } ]
+        }
+      ])
+
+      post "/api/v1/admin/users/lookup_phone_number",
+        params: { phone_number: "671-555-0199" },
+        headers: stepped_up(org_admin),
+        as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "matches")).to eq([
+        { "in_payroll" => false, "outside_scope" => true }
+      ])
+
+      post "/api/v1/admin/users/lookup_phone_number",
+        params: { phone_number: "+16715550199" },
+        headers: stepped_up(super_admin),
+        as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "matches")).to eq([
+        {
+          "in_payroll" => false,
+          "outside_scope" => false,
+          "name" => "Outside Owner",
+          "email" => "owner@other.test",
+          "reserved_for_second_factor" => true
+        }
+      ])
+    end
+
+    it "forbids non-admin roles and rejects invalid phone numbers" do
+      post "/api/v1/admin/users/lookup_phone_number",
+        params: { phone_number: "671-555-0108" },
+        headers: stepped_up(target),
+        as: :json
+      expect(response).to have_http_status(:forbidden)
+
+      post "/api/v1/admin/users/lookup_phone_number",
+        params: { phone_number: "not-a-phone" },
+        headers: stepped_up(org_admin),
+        as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("invalid_phone_number")
     end
   end
 end

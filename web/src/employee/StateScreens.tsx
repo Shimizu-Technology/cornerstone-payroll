@@ -297,15 +297,15 @@ function SetUpTwoStepScreen({ onRetry, onSignOut, auto }: { onRetry: () => void;
   }, [secondStepSetUp, auto, retryFresh]);
 
   return (
-    <FullScreenState icon={ShieldCheck} title="Add your phone to keep your pay secure" actions={<>
+    <FullScreenState icon={ShieldCheck} title="Set up two-step sign-in to keep your pay secure" actions={<>
       <EmpButtonLink block to={SECURITY_PATH}>Set up now</EmpButtonLink>
       <EmpButton block variant="secondary" onClick={retryFresh}>I've set it up</EmpButton>
       <TroubleLink onSignOut={onSignOut} />
     </>}>
-      <p className="emp-lead">This first time, we'll text you two codes. After that, it's one code each time you sign in.</p>
-      <p className="text-neutral-700">Tap Set up now and add your mobile number. Enter the first code we text you to confirm it's yours.</p>
+      <p className="emp-lead">Choose text codes on your mobile phone or an authenticator app (like Apple Passwords, Google Authenticator, or 1Password).</p>
+      <p className="text-neutral-700">Tap Set up now, open Two-step verification, and choose SMS code or Authenticator application.</p>
       <p className="text-neutral-700">Copy or print your backup codes, and keep them somewhere safe.</p>
-      <p className="text-neutral-700">When you're done, tap Done. Enter the second code we text you to finish signing in.</p>
+      <p className="text-neutral-700">When you're done, tap Done and enter a code to finish signing in.</p>
       <p className="text-neutral-600">{askManager(brand, 'Lost your phone? Use a backup code, or ask your manager')}</p>
     </FullScreenState>
   );
