@@ -242,6 +242,15 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
       expect(response.parsed_body.fetch("pins").map { |s| s["employee_id"] }).to eq([ employee_b.id.to_s ])
       expect(TenantScope.with_company(company.id) { TimekeepingKioskWorkerCredential.find_by!(employee_id: employee_a.id).pin_self_set_pending? }).to be(true)
 
+      # Model validation stays fail-closed if pin_self_set_pending is true alongside a lookup digest.
+      TenantScope.with_company(company.id) do
+        pending_cred = TimekeepingKioskWorkerCredential.find_by!(employee_id: employee_a.id)
+        pending_cred.pin_lookup_digest = "a" * 64
+        pending_cred.pin_lookup_key_version = 1
+        expect(pending_cred).not_to be_valid
+        expect(pending_cred.errors[:pin_lookup_digest]).to be_present
+      end
+
       # Worker sees pin_self_set_pending: true in employee app and chooses their own 6-digit PIN.
       get "/api/v1/employee/kiosk_pin", headers: worker_headers
       expect(response).to have_http_status(:ok), response.body

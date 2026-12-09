@@ -38,7 +38,7 @@ class TimekeepingKioskWorkerCredential < ApplicationRecord
   end
 
   def pin_self_set_pending?
-    pin_self_set_pending == true && pin_lookup_digest.blank?
+    pin_self_set_pending == true
   end
 
   # The kiosk keypad has digits only (spec 6.3).
