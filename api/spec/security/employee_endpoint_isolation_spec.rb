@@ -113,6 +113,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "PATCH",  "/api/v1/employee/kiosk_pin" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/kiosk_pin/generate" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/links" ] =>
       { kind: :account, access: :read, feature: :portal },
     [ "POST",   "/api/v1/employee/links/claim" ] =>
@@ -466,6 +468,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       }
     when "/api/v1/employee/kiosk_pin"
       { pin: "5821", pin_confirmation: "5821" }
+    when "/api/v1/employee/kiosk_pin/generate"
+      {}
     when "/api/v1/employee/clock/in"
       { action_key: "ck-iso-in-#{SecureRandom.hex(6)}" }
     when "/api/v1/employee/clock/out"
@@ -1033,6 +1037,16 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
           expect(TimekeepingKioskWorkerCredential.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
         end
         expect(response.body).not_to include("5821")
+      },
+      [ "POST", "/api/v1/employee/kiosk_pin/generate" ] => lambda {
+        generated_pin = response.parsed_body.fetch("pin")
+        expect(generated_pin).to match(/\A\d{6}\z/)
+        TenantScope.with_company(clock_demo_alpha.id) do
+          credential_a = TimekeepingKioskWorkerCredential.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+          expect(credential_a.configured_by_user_id).to eq(clock_worker_a.id)
+          expect(Timekeeping::KioskPinVerifier.verify_pin(generated_pin, credential_a.pin_verifier)).to be(true)
+          expect(TimekeepingKioskWorkerCredential.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+        end
       }
     }
     locked_writes = link_routes.select { |route| ENDPOINT_MANIFEST.fetch(route).values_at(:access, :signing_locked) == [ :write, true ] }

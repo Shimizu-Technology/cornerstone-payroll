@@ -315,6 +315,19 @@ class ClerkInvitationService
     data
   end
 
+  E164_PHONE_PATTERN = /\A\+\d{7,15}\z/
+
+  # The Clerk users that hold this phone number (E.164), or nil when Clerk can't be asked.
+  def users_with_phone_number(phone_number)
+    return unless configured? && phone_number.is_a?(String) && E164_PHONE_PATTERN.match?(phone_number)
+
+    data = get_json("/users?#{URI.encode_www_form("phone_number[]" => phone_number, limit: 100)}")
+    data = data["data"] if data.is_a?(Hash)
+    return unless data.is_a?(Array) && data.all? { |user| user.is_a?(Hash) && valid_subject?(user["id"]) }
+
+    data
+  end
+
   # Deletes a Clerk user (one already gone counts as deleted). email: the
   # address it was made for, for the staging tester gate.
   def delete_user(subject, email:)
@@ -358,12 +371,28 @@ class ClerkInvitationService
   end
 
   PASSKEY_PATTERN = /\A[a-zA-Z0-9_-]+\z/
+  PHONE_NUMBER_PATTERN = /\A[a-zA-Z0-9_-]+\z/
 
   # :deleted, :absent (already gone, so not deleted by this call), or false.
   def delete_passkey(subject, passkey_id)
     return false unless passkey_id.is_a?(String) && PASSKEY_PATTERN.match?(passkey_id)
 
     delete_user_part(subject, "/passkeys/#{passkey_id}", gone_ok: true)
+  end
+
+  # Deletes a Clerk phone number resource so the number can be used on another
+  # sign-in (Clerk's DELETE /v1/mfa disables text codes but leaves the phone
+  # number attached to the user). :deleted, :absent (404), or false.
+  def delete_phone_number(phone_number_id)
+    return false unless phone_number_id.is_a?(String) && PHONE_NUMBER_PATTERN.match?(phone_number_id) && configured?
+
+    response = request_json("/phone_numbers/#{phone_number_id}", Net::HTTP::Delete)
+    return :deleted if response.is_a?(Net::HTTPSuccess)
+
+    response.code.to_i == 404 ? :absent : false
+  rescue *REQUEST_ERRORS => e
+    Rails.logger.warn("[ClerkInvitation] Clerk phone number delete failed: #{e.class}")
+    false
   end
 
   def invitation_status(invitation_id)

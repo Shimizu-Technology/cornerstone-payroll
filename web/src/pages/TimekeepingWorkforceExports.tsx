@@ -160,9 +160,11 @@ function WorkforceExportsPage({
     </div>
   );
 
+  const pageClass = (space: 'space-y-4' | 'space-y-6') => (audience === 'staff' ? `${space} p-4 sm:p-6 lg:p-8` : space);
+
   if (state.status === 'switched_off') {
     return (
-      <div className="space-y-4">
+      <div className={pageClass('space-y-4')}>
         {heading}
         <Alert tone="warning">
           {audience === 'supervisor' ? 'Team time is not switched on for this company yet.' : 'The phone clock is switched off for this company.'}
@@ -172,7 +174,7 @@ function WorkforceExportsPage({
   }
   if (state.status === 'denied') {
     return (
-      <div className="space-y-4">
+      <div className={pageClass('space-y-4')}>
         {heading}
         <Alert tone="error">{state.message}</Alert>
       </div>
@@ -186,7 +188,7 @@ function WorkforceExportsPage({
   const downloadsDisabled = downloading !== null || !previewIsCurrent || !!invalidRange;
 
   return (
-    <div className="space-y-6">
+    <div className={pageClass('space-y-6')}>
       {heading}
 
       <Card>

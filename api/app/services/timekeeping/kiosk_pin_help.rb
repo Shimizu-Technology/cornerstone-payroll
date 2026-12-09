@@ -16,8 +16,11 @@ module Timekeeping
     SCOPES = [ STAFF_SCOPE, SUPERVISOR_SCOPE ].freeze
 
     # A worker's own changes per rolling 24 hours, counted from the audit trail.
+    # Rejected attempts in PIN-only mode count toward this same cap so a worker
+    # cannot probe coworker PINs.
     SELF_CHANGES_PER_DAY = 5
     SELF_CHANGE_ACTION = "timekeeping_kiosk#worker_pin_changed_by_worker"
+    SELF_CHANGE_REJECTED_ACTION = "timekeeping_kiosk#worker_pin_change_rejected"
     RESET_ACTION = "timekeeping_kiosk#worker_pin_reset"
 
     class << self
@@ -40,17 +43,17 @@ module Timekeeping
     # The worker is already signed in, so the current PIN is not asked for: a
     # forgotten PIN is the main reason to be here. The controller requires a
     # recent sign-in check first.
+    #
+    # In PIN-only mode (Option B): 6 digits required; weak PINs, worker-number
+    # matches, and duplicates all return the same neutral error
+    # ("That PIN can't be used — try another.") and record a security audit row
+    # that counts against the 5-per-24h cap so coworker PINs cannot be probed.
     def change_own_pin!(link:, user:, pin:, pin_confirmation:, impersonated: false, verified_session: nil,
                         verified_assisted_fence_generation: nil)
-      KioskPinPolicy.validate_chosen_pin!(pin, confirmation: pin_confirmation)
-      verifier = KioskPinVerifier.hash_pin(pin)
-
-      with_locked_worker(link: link, user: user, impersonated: impersonated, verified_session: verified_session,
+      rejection_to_raise = nil
+      payload = with_locked_worker(link: link, user: user, impersonated: impersonated, verified_session: verified_session,
         verified_assisted_fence_generation: verified_assisted_fence_generation) do |locked_company, employee, fresh_user|
-        if identification_mode_for(locked_company) == "pin_only"
-          raise ConflictError.new("pin_assigned_by_system",
-            "Your company's time clock gives out PINs automatically, so you can't choose your own. Ask your manager for a new one.")
-        end
+        settings = KioskSettings.lock!(locked_company)
 
         subject = lock_clock_subject!(locked_company, employee, create_if_missing: false)
         credential = if subject
@@ -60,15 +63,63 @@ module Timekeeping
         end
         raise NotFoundError unless credential&.active?
 
-        KioskPinPolicy.assert_not_worker_number!(pin, credential.worker_code)
         now = Time.current
-        assert_self_change_allowance!(locked_company, credential, now)
+        if settings.pin_only?
+          unless KioskPinLookup.valid_format?(pin)
+            raise ValidationError.new("invalid_pin", "Your PIN must be 6 digits.")
+          end
+          unless pin_confirmation.is_a?(String) && ActiveSupport::SecurityUtils.secure_compare(pin, pin_confirmation)
+            raise ValidationError.new("pin_confirmation_mismatch", "The two PINs don't match.")
+          end
 
-        # The old guesses no longer matter once the PIN changes.
-        lock_events = clear_code_lock!(locked_company, credential, actor: fresh_user, now: now)
-        credential.update!(new_pin_attributes(verifier, actor: fresh_user, now: now))
+          assert_self_change_allowance!(locked_company, credential, now)
+
+          reject_reason = if KioskPinPolicy.weak?(pin) || KioskPinLookup.weak?(pin)
+            "weak"
+          elsif credential.worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, credential.worker_code.to_s)
+            "matches_worker_number"
+          elsif KioskPinLookup.matching(pin, company_id: locked_company.id).where.not(id: credential.id).exists?
+            "duplicate"
+          end
+
+          if reject_reason
+            AuditLog.record!(
+              user: fresh_user,
+              organization_id: locked_company.organization_id,
+              company_id: locked_company.id,
+              action: SELF_CHANGE_REJECTED_ACTION,
+              record_type: "TimekeepingKioskWorkerCredential",
+              record_id: credential.id,
+              event_category: "security",
+              metadata: {
+                credential_id: credential.id,
+                employee_id: employee.id,
+                clock_subject_id: subject.id,
+                identification_mode: settings.identification_mode,
+                reason: reject_reason
+              }
+            )
+            rejection_to_raise = ValidationError.new("pin_unavailable", Kiosk::PIN_UNAVAILABLE_MESSAGE)
+            next nil
+          end
+
+          lock_events = clear_code_lock!(locked_company, credential, actor: fresh_user, now: now)
+          credential.update!(system_pin_attributes(locked_company, pin, actor: fresh_user, now: now))
+        else
+          KioskPinPolicy.validate_chosen_pin!(pin, confirmation: pin_confirmation)
+          KioskPinPolicy.assert_not_worker_number!(pin, credential.worker_code)
+          assert_self_change_allowance!(locked_company, credential, now)
+
+          lock_events = clear_code_lock!(locked_company, credential, actor: fresh_user, now: now)
+          verifier = KioskPinVerifier.hash_pin(pin)
+          credential.update!(new_pin_attributes(verifier, actor: fresh_user, now: now))
+        end
+
         closed_count = close_active_sessions_for_subject!(
           company_id: locked_company.id, clock_subject_id: subject.id, status: "revoked", reason: "pin_changed", now: now
+        )
+        revoke_commit_grants_for_subject!(
+          company_id: locked_company.id, clock_subject_id: subject.id, reason: "credential_updated", now: now
         )
 
         AuditLog.record!(
@@ -83,12 +134,85 @@ module Timekeeping
             credential_id: credential.id,
             employee_id: employee.id,
             clock_subject_id: subject.id,
+            identification_mode: settings.identification_mode,
+            generation_mode: "chosen",
             lock_event_ids: lock_events.map(&:id),
             closed_sessions_count: closed_count
           }
         )
 
-        serialize_worker_pin(locked_company, credential, user_id: fresh_user.id)
+        serialize_worker_pin(locked_company, credential, user_id: fresh_user.id, settings: settings)
+      end
+
+      raise rejection_to_raise if rejection_to_raise
+
+      payload
+    rescue ActiveRecord::RecordNotUnique => error
+      if error.message.to_s.include?("idx_tk_kiosk_creds_pin_lookup")
+        raise ValidationError.new("pin_unavailable", Kiosk::PIN_UNAVAILABLE_MESSAGE)
+      end
+
+      raise
+    end
+
+    # Option A ("Get a new PIN"): generates a strong, collision-free 6-digit PIN
+    # for the worker, shown once in the employee app. Counts against the same
+    # 5-per-24h self-change cap and is audited without ever storing the raw PIN.
+    def generate_own_pin!(link:, user:, impersonated: false, verified_session: nil,
+                          verified_assisted_fence_generation: nil)
+      with_locked_worker(link: link, user: user, impersonated: impersonated, verified_session: verified_session,
+        verified_assisted_fence_generation: verified_assisted_fence_generation) do |locked_company, employee, fresh_user|
+        settings = KioskSettings.lock!(locked_company)
+
+        subject = lock_clock_subject!(locked_company, employee, create_if_missing: false)
+        credential = if subject
+          TimekeepingKioskWorkerCredential.where(company_id: locked_company.id, employee_id: employee.id, clock_subject_id: subject.id)
+            .lock("FOR UPDATE")
+            .first
+        end
+        raise NotFoundError unless credential&.active?
+
+        now = Time.current
+        assert_self_change_allowance!(locked_company, credential, now)
+
+        lock_events = clear_code_lock!(locked_company, credential, actor: fresh_user, now: now)
+        if settings.pin_only?
+          pin = KioskPinLookup.generate!(company_id: locked_company.id, worker_code: credential.worker_code)
+          credential.update!(system_pin_attributes(locked_company, pin, actor: fresh_user, now: now))
+        else
+          pin = KioskPinPolicy.generate_reset_pin(worker_code: credential.worker_code)
+          credential.update!(new_pin_attributes(KioskPinVerifier.hash_pin(pin), actor: fresh_user, now: now))
+        end
+        closed_count = close_active_sessions_for_subject!(
+          company_id: locked_company.id, clock_subject_id: subject.id, status: "revoked", reason: "pin_changed", now: now
+        )
+        revoke_commit_grants_for_subject!(
+          company_id: locked_company.id, clock_subject_id: subject.id, reason: "credential_updated", now: now
+        )
+
+        AuditLog.record!(
+          user: fresh_user,
+          organization_id: locked_company.organization_id,
+          company_id: locked_company.id,
+          action: SELF_CHANGE_ACTION,
+          record_type: "TimekeepingKioskWorkerCredential",
+          record_id: credential.id,
+          event_category: "security",
+          metadata: {
+            credential_id: credential.id,
+            employee_id: employee.id,
+            clock_subject_id: subject.id,
+            identification_mode: settings.identification_mode,
+            generation_mode: "generated",
+            lock_event_ids: lock_events.map(&:id),
+            closed_sessions_count: closed_count
+          }
+        )
+
+        {
+          pin: pin,
+          kiosk_pin: serialize_worker_pin(locked_company, credential, user_id: fresh_user.id, settings: settings)
+        }
       end
     end
 
@@ -161,14 +285,16 @@ module Timekeeping
       end
     end
 
-    # A new PIN, shown once (spec 6.2). In worker number + PIN mode it is a
-    # random 6-digit PIN; in PIN-only mode it is a collision-free system PIN
-    # with its lookup digest, as Site kiosks gives out. Either way it clears the
-    # worker's locks and ends their open kiosk sessions, so they can sign in
-    # with it straight away.
-    def reset_worker_pin!(company:, employee_id:, scope:, authorize:)
+    # A new PIN, shown once when generated (spec 6.2), or a custom admin/supervisor
+    # PIN, or "Let them set it" (worker_self_set). Clears the worker's locks and
+    # ends their open kiosk sessions and commit grants.
+    def reset_worker_pin!(company:, employee_id:, scope:, authorize:, mode: nil, pin: nil)
       assert_scope!(scope)
       parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Invalid worker ID.")
+      normalized_mode = mode.nil? || mode.to_s.strip.empty? ? "generate" : mode.to_s.strip
+      unless Kiosk::PIN_ASSIGN_MODES.include?(normalized_mode)
+        raise ValidationError.new("invalid_pin_mode", "Choose generate, custom, or worker_self_set.")
+      end
 
       with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, actor|
         # The order Site kiosks takes: advisory lock, settings row, then workers.
@@ -178,15 +304,44 @@ module Timekeeping
         employee, subject, credential = lock_helpable_worker!(locked_company, actor, parsed_employee_id, scope)
         now = Time.current
         lock_events = clear_code_lock!(locked_company, credential, actor: actor, now: now, force: true)
-        if settings.pin_only?
-          pin = KioskPinLookup.generate!(company_id: locked_company.id)
-          credential.update!(system_pin_attributes(locked_company, pin, actor: actor, now: now))
-        else
-          pin = KioskPinPolicy.generate_reset_pin(worker_code: credential.worker_code)
-          credential.update!(new_pin_attributes(KioskPinVerifier.hash_pin(pin), actor: actor, now: now))
+        returned_pin = nil
+
+        case normalized_mode
+        when "generate"
+          if settings.pin_only?
+            returned_pin = KioskPinLookup.generate!(company_id: locked_company.id, worker_code: credential.worker_code)
+            credential.update!(system_pin_attributes(locked_company, returned_pin, actor: actor, now: now))
+          else
+            returned_pin = KioskPinPolicy.generate_reset_pin(worker_code: credential.worker_code)
+            credential.update!(new_pin_attributes(KioskPinVerifier.hash_pin(returned_pin), actor: actor, now: now))
+          end
+        when "custom"
+          if settings.pin_only?
+            raise ValidationError.new("invalid_pin", "PIN must be 6 digits.") unless KioskPinLookup.valid_format?(pin)
+            if KioskPinPolicy.weak?(pin) || KioskPinLookup.weak?(pin) ||
+                (credential.worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, credential.worker_code.to_s)) ||
+                KioskPinLookup.matching(pin, company_id: locked_company.id).where.not(id: credential.id).exists?
+              raise ValidationError.new("pin_unavailable", Kiosk::PIN_UNAVAILABLE_MESSAGE)
+            end
+            credential.update!(system_pin_attributes(locked_company, pin, actor: actor, now: now))
+          else
+            raise ValidationError.new("invalid_pin", "PIN must be 4 to 8 digits.") unless KioskPinVerifier.valid_pin_format?(pin)
+            if KioskPinPolicy.weak?(pin)
+              raise ValidationError.new("weak_pin", "Choose a PIN that's harder to guess. Avoid repeated digits and counting up or down.")
+            end
+            KioskPinPolicy.assert_not_worker_number!(pin, credential.worker_code)
+            credential.update!(new_pin_attributes(KioskPinVerifier.hash_pin(pin), actor: actor, now: now))
+          end
+        when "worker_self_set"
+          assert_worker_self_set_eligible!(locked_company, employee)
+          credential.update!(self_set_pending_attributes(actor: actor, now: now))
         end
+
         closed_count = close_active_sessions_for_subject!(
           company_id: locked_company.id, clock_subject_id: subject.id, status: "revoked", reason: "pin_reset", now: now
+        )
+        revoke_commit_grants_for_subject!(
+          company_id: locked_company.id, clock_subject_id: subject.id, reason: "pin_reset", now: now
         )
 
         AuditLog.record!(
@@ -203,13 +358,24 @@ module Timekeeping
             clock_subject_id: subject.id,
             actor_scope: scope.to_s,
             identification_mode: settings.identification_mode,
+            mode: normalized_mode,
             lock_event_ids: lock_events.map(&:id),
             closed_sessions_count: closed_count
           }
         )
 
-        { pin: pin, worker: serialize_help_worker(credential, code_lockout_for(locked_company, settings: settings)) }
+        {
+          pin: returned_pin,
+          mode: normalized_mode,
+          worker: serialize_help_worker(credential, code_lockout_for(locked_company, settings: settings))
+        }
       end
+    rescue ActiveRecord::RecordNotUnique => error
+      if error.message.to_s.include?("idx_tk_kiosk_creds_pin_lookup")
+        raise ValidationError.new("pin_unavailable", Kiosk::PIN_UNAVAILABLE_MESSAGE)
+      end
+
+      raise
     end
 
     private
@@ -322,6 +488,7 @@ module Timekeeping
         # so a later switch to PIN only counts this worker as needing a PIN.
         pin_lookup_digest: nil,
         pin_lookup_key_version: nil,
+        pin_self_set_pending: false,
         configured_by_user: actor,
         configured_at: now,
         failed_attempts: 0,
@@ -359,7 +526,7 @@ module Timekeeping
     def assert_self_change_allowance!(locked_company, credential, now)
       recent = AuditLog.where(
         company_id: locked_company.id,
-        action: SELF_CHANGE_ACTION,
+        action: [ SELF_CHANGE_ACTION, SELF_CHANGE_REJECTED_ACTION ],
         record_type: "TimekeepingKioskWorkerCredential",
         record_id: credential.id
       ).where("created_at > ?", now - 24.hours).order(created_at: :desc).limit(SELF_CHANGES_PER_DAY).pluck(:created_at)
@@ -367,7 +534,7 @@ module Timekeeping
 
       raise RateLimitError.new(
         "pin_change_limited",
-        "You've changed your PIN #{SELF_CHANGES_PER_DAY} times today. Try again tomorrow, or ask your manager.",
+        "You've tried changing your PIN #{SELF_CHANGES_PER_DAY} times today. Try again tomorrow, or ask your manager.",
         retry_after: [ (recent.last + 24.hours - now).ceil, 1 ].max
       )
     end
@@ -382,17 +549,22 @@ module Timekeeping
         employee_id: credential.employee_id.to_s,
         full_name: credential.employee.full_name,
         worker_code: credential.worker_code,
+        pin_self_set_pending: credential.pin_self_set_pending?,
         locked_until: help_locked_until(credential, lockout)&.iso8601
       }
     end
 
-    def serialize_worker_pin(company, credential, user_id:)
+    def serialize_worker_pin(company, credential, user_id:, settings: KioskSettings.for(company))
       {
         worker_code: credential.worker_code,
         set_by: credential.configured_by_user_id == user_id ? "you" : "staff",
         configured_at: credential.configured_at.iso8601,
-        locked_until: help_locked_until(credential, code_lockout_for(company))&.iso8601,
-        can_change: identification_mode_for(company) != "pin_only"
+        locked_until: help_locked_until(credential, code_lockout_for(company, settings: settings))&.iso8601,
+        can_change: true,
+        can_generate: true,
+        identification_mode: settings.identification_mode,
+        pin_length: settings.pin_only? ? settings.pin_length : nil,
+        pin_self_set_pending: credential.pin_self_set_pending?
       }
     end
   end

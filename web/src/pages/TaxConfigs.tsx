@@ -658,6 +658,7 @@ export default function TaxConfigs() {
                         Edit Brackets
                       </button>
                     </div>
+                    <div className="overflow-x-auto">
                     <table className="min-w-full">
                       <thead>
                         <tr className="text-xs font-medium text-neutral-600">
@@ -690,6 +691,7 @@ export default function TaxConfigs() {
                         ))}
                       </tbody>
                     </table>
+                    </div>
                   </>
                 )}
 
@@ -717,6 +719,7 @@ export default function TaxConfigs() {
                         </button>
                       </div>
                     </div>
+                    <div className="overflow-x-auto">
                     <table className="min-w-full">
                       <thead>
                         <tr className="text-xs font-medium text-neutral-600">
@@ -762,6 +765,7 @@ export default function TaxConfigs() {
                         ))}
                       </tbody>
                     </table>
+                    </div>
                     <p className="mt-2 text-xs text-neutral-600">
                       Leave "Max Income" empty for the top bracket (no upper limit).
                     </p>

@@ -178,7 +178,7 @@ module Timekeeping
         related_context = []
 
         if subject
-          shifts = subject.shifts.where(company_id: company.id)
+          shifts = subject.shifts.not_undone.where(company_id: company.id)
           recent_ids = shifts.recent_first.limit(RECENT_SHIFTS_LIMIT).select(:id)
           snapshot = shifts.where(id: recent_ids).or(shifts.active).recent_first
             .eager_load(:punches)
@@ -936,7 +936,7 @@ module Timekeeping
           next replayed
         end
 
-        shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+        shift = TimekeepingShift.not_undone.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .lock("FOR UPDATE").find_by(id: requested_shift_id)
         recorded_at = capture_punch_at!(fresh_employee)
 
@@ -956,7 +956,7 @@ module Timekeeping
         end
 
         related = load_related_shifts(locked_company, subject, shift, recorded_at)
-        shift_breaks = shift.breaks.where(company_id: locked_company.id).chronological.to_a
+        shift_breaks = shift.breaks.not_undone.where(company_id: locked_company.id).chronological.to_a
         evaluated = evaluate_worker_exception(
           exc_spec: exc_spec,
           shift: shift,
@@ -1438,7 +1438,7 @@ module Timekeeping
         shift.work_choice_record
       end
 
-      punches = existing_punches ? existing_punches + [ punch ] : shift.punches.order(:occurred_at, :id).to_a
+      punches = existing_punches ? existing_punches + [ punch ] : shift.punches.not_undone.order(:occurred_at, :id).to_a
       related = load_related_shifts(company, subject, shift, occurred_at)
       payload = build_outcome_payload(
         action: action_type,
@@ -2624,7 +2624,7 @@ module Timekeeping
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
               # Unlocked read to discover the worker (employee_id) before taking the
               # canonical Employee -> User -> CompanyAssignment -> Reviewer -> Subject -> Shift locks.
-              shift_probe = TimekeepingShift.where(company_id: locked_company.id)
+              shift_probe = TimekeepingShift.not_undone.where(company_id: locked_company.id)
                 .joins(:clock_subject)
                 .where(id: requested_shift_id)
                 .pick(:clock_subject_id, "timekeeping_clock_subjects.employee_id")
@@ -2693,7 +2693,7 @@ module Timekeeping
                 requested_shift_id,
                 (requested_related_shift_id if normalized_type == "split_shift_emergency")
               ].compact.uniq.sort
-              locked_shifts = TimekeepingShift.where(
+              locked_shifts = TimekeepingShift.not_undone.where(
                 company_id: locked_company.id,
                 clock_subject_id: subject.id,
                 id: shift_ids_to_lock
@@ -2844,7 +2844,7 @@ module Timekeeping
               end
 
               now = Time.current.floor(6)
-              shift_breaks = shift.breaks.where(company_id: locked_company.id).chronological.to_a
+              shift_breaks = shift.breaks.not_undone.where(company_id: locked_company.id).chronological.to_a
               snapshot = Timekeeping::ShiftReview.new.material_snapshot_for_shift(
                 company: locked_company,
                 shift: shift,
@@ -3201,7 +3201,7 @@ module Timekeeping
       window_start = [ first_day_start, effective_shift.clocked_in_at - 24.hours ].min
       window_end = [ last_day_end, anchor_end + 24.hours ].max
 
-      rows = subject.shifts.where(company_id: locked_company.id)
+      rows = subject.shifts.not_undone.where(company_id: locked_company.id)
         .joins(
           "LEFT JOIN LATERAL (" \
           "  SELECT c.corrected_clocked_in_at, c.corrected_clocked_out_at " \
@@ -3233,7 +3233,7 @@ module Timekeeping
       window_start = [ first_day_start, starts_at - 24.hours ].min
       window_end = [ last_day_end, ends_at + 24.hours ].max
 
-      scope = subject.shifts.where(company_id: company_id)
+      scope = subject.shifts.not_undone.where(company_id: company_id)
         .where("clocked_in_at < ? AND (clocked_out_at IS NULL OR clocked_out_at > ?)", window_end, window_start)
       scope = scope.where.not(id: exclude_shift_id) if exclude_shift_id
       scope.includes(:breaks, { shift_exceptions: %i[actor_user kiosk_device] }).to_a
@@ -3253,7 +3253,7 @@ module Timekeeping
       window_end = [ last_day_end, max_end + 24.hours ].max
 
       snapshot_ids = snapshot.map(&:id)
-      extra = subject.shifts.where(company_id: company_id)
+      extra = subject.shifts.not_undone.where(company_id: company_id)
         .where.not(id: snapshot_ids)
         .where("clocked_in_at < ? AND (clocked_out_at IS NULL OR clocked_out_at > ?)", window_end, window_start)
         .includes(:breaks, { shift_exceptions: %i[actor_user kiosk_device] })
@@ -3718,7 +3718,7 @@ module Timekeeping
       return shift.entry_source unless shift.entry_source == "phone"
 
       opening = punch_rows.find { |row| row.punch_type == "clock_in" }
-      channel = opening ? opening.capture_channel : shift.punches.where(punch_type: "clock_in").order(:occurred_at, :id).pick(:capture_channel)
+      channel = opening ? opening.capture_channel : shift.punches.not_undone.where(punch_type: "clock_in").order(:occurred_at, :id).pick(:capture_channel)
       channel == "kiosk" ? "kiosk" : shift.entry_source
     end
 
@@ -3735,9 +3735,9 @@ module Timekeeping
     end
 
     def serialize_shift(shift, punches: nil, breaks: nil, exceptions: nil, recoveries: nil, related_shifts: nil, now: Time.current, work_choice: :load, policy_shift: nil, policy_related_shifts: nil, extra_exceptions: nil)
-      punch_rows = punches || shift.punches.sort_by { |row| [ row.occurred_at, row.id ] }
+      punch_rows = (punches || shift.punches.sort_by { |row| [ row.occurred_at, row.id ] }).reject(&:undone?)
       choice_row = work_choice == :load ? shift.work_choice_record : work_choice
-      break_rows = breaks || shift.breaks.sort_by { |row| [ row.started_at, row.id ] }
+      break_rows = (breaks || shift.breaks.sort_by { |row| [ row.started_at, row.id ] }).reject(&:undone?)
       own_exception_rows = exceptions || begin
         scope = shift.association(:shift_exceptions).loaded? ? shift.shift_exceptions : shift.shift_exceptions.includes(:actor_user, :kiosk_device)
         scope.sort_by { |row| [ row.recorded_at, row.id ] }

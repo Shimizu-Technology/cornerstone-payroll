@@ -247,7 +247,7 @@ module Timekeeping
           latest_correction
         end
 
-        break_rows = breaks || (shift.association(:breaks).loaded? ? shift.breaks.target : shift.breaks.to_a)
+        break_rows = breaks || (shift.association(:breaks).loaded? ? shift.breaks.target.reject(&:undone?) : shift.breaks.not_undone.to_a)
         exc_rows = exceptions || (shift.association(:shift_exceptions).loaded? ? shift.shift_exceptions.target : shift.shift_exceptions.to_a)
 
         if correction
@@ -473,7 +473,7 @@ module Timekeeping
         )
       end
 
-      shift = TimekeepingShift.where(company_id: company.id)
+      shift = TimekeepingShift.not_undone.where(company_id: company.id)
         .includes(
           :breaks,
           :punches,
@@ -614,8 +614,8 @@ module Timekeeping
 
         latest_correction = shift.corrections.where(company_id: locked_company.id).latest_first.first
         latest_decision = shift.review_decisions.where(company_id: locked_company.id).latest_first.first
-        breaks = shift.breaks.where(company_id: locked_company.id).chronological.to_a
-        punches = shift.punches.where(company_id: locked_company.id).order(:occurred_at, :id).to_a
+        breaks = shift.breaks.not_undone.where(company_id: locked_company.id).chronological.to_a
+        punches = shift.punches.not_undone.where(company_id: locked_company.id).order(:occurred_at, :id).to_a
         recovery_events = shift.recovery_events.where(company_id: locked_company.id).order(:occurred_at, :id).to_a
         exceptions = shift.shift_exceptions.where(company_id: locked_company.id).order(:recorded_at, :id).to_a
         subject_shifts = load_effective_context_shifts_by_subject(
@@ -850,8 +850,8 @@ module Timekeeping
 
         latest_correction = shift.corrections.where(company_id: locked_company.id).latest_first.first
         latest_decision = shift.review_decisions.where(company_id: locked_company.id).latest_first.first
-        breaks = shift.breaks.where(company_id: locked_company.id).chronological.to_a
-        punches = shift.punches.where(company_id: locked_company.id).order(:occurred_at, :id).to_a
+        breaks = shift.breaks.not_undone.where(company_id: locked_company.id).chronological.to_a
+        punches = shift.punches.not_undone.where(company_id: locked_company.id).order(:occurred_at, :id).to_a
         recovery_events = shift.recovery_events.where(company_id: locked_company.id).order(:occurred_at, :id).to_a
         exceptions = shift.shift_exceptions.where(company_id: locked_company.id).order(:recorded_at, :id).to_a
         subject_shifts = load_effective_context_shifts_by_subject(
@@ -1107,8 +1107,8 @@ module Timekeeping
     def material_snapshot_for_shift(company:, shift:, now:, breaks: nil)
       latest_correction = shift.corrections.where(company_id: company.id).latest_first.first
       latest_decision = shift.review_decisions.where(company_id: company.id).latest_first.first
-      break_rows = breaks || shift.breaks.where(company_id: company.id).chronological.to_a
-      punches = shift.punches.where(company_id: company.id).order(:occurred_at, :id).to_a
+      break_rows = breaks || shift.breaks.not_undone.where(company_id: company.id).chronological.to_a
+      punches = shift.punches.not_undone.where(company_id: company.id).order(:occurred_at, :id).to_a
       recovery_events = shift.recovery_events.where(company_id: company.id).order(:occurred_at, :id).to_a
       exceptions = shift.shift_exceptions.where(company_id: company.id).order(:recorded_at, :id).to_a
       subject_shifts = load_effective_context_shifts_by_subject(
@@ -1198,8 +1198,8 @@ module Timekeeping
           latest_decision: latest_decision,
           subject_shifts: subject_shifts,
           dated_meal_waivers: dated_waivers_by_subject[shift.clock_subject_id] || [],
-          breaks: shift.breaks.sort_by { |b| [ b.started_at, b.id ] },
-          punches: shift.punches.sort_by { |p| [ p.occurred_at, p.id ] },
+          breaks: shift.breaks.reject(&:undone?).sort_by { |b| [ b.started_at, b.id ] },
+          punches: shift.punches.reject(&:undone?).sort_by { |p| [ p.occurred_at, p.id ] },
           recovery_events: shift.recovery_events.sort_by { |r| [ r.occurred_at, r.id ] },
           exceptions: shift.shift_exceptions.sort_by { |e| [ e.recorded_at, e.id ] },
           now: now
@@ -1287,7 +1287,7 @@ module Timekeeping
     def build_authorized_shifts_scope(company_id:, target_group_ids:, employee_id:, from_date:, to_date:, cursor: nil)
       resolved_group_sql = "(CASE WHEN wcr.id IS NOT NULL THEN wcr.review_group_id ELSE hist_wa.review_group_id END)"
 
-      scope = TimekeepingShift.where(company_id: company_id)
+      scope = TimekeepingShift.not_undone.where(company_id: company_id)
         .joins(
           "LEFT JOIN timekeeping_work_choice_records wcr " \
           "ON wcr.shift_id = timekeeping_shifts.id AND wcr.company_id = timekeeping_shifts.company_id"
@@ -1430,7 +1430,7 @@ module Timekeeping
         )
       end
 
-      base_scope = TimekeepingShift.where(company_id: company_id).with_latest_correction_bounds
+      base_scope = TimekeepingShift.not_undone.where(company_id: company_id).with_latest_correction_bounds
 
       combined_scope = nil
       windows_by_subject.each do |subject_id, intervals|
@@ -1518,7 +1518,7 @@ module Timekeeping
     end
 
     def find_overlapping_effective_shift(company_id:, clock_subject_id:, exclude_shift_id:, in_at:, out_at:)
-      TimekeepingShift.where(company_id: company_id, clock_subject_id: clock_subject_id)
+      TimekeepingShift.not_undone.where(company_id: company_id, clock_subject_id: clock_subject_id)
         .where.not(id: exclude_shift_id)
         .overlapping_effective_interval(in_at, out_at)
         .includes(:work_choice_record)
@@ -1550,7 +1550,7 @@ module Timekeeping
             locked_company.association(:organization).target = locked_organization
 
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
-              shift_probe = TimekeepingShift.where(company_id: locked_company.id)
+              shift_probe = TimekeepingShift.not_undone.where(company_id: locked_company.id)
                 .joins(:clock_subject)
                 .where(id: shift_id)
                 .pick(:clock_subject_id, "timekeeping_clock_subjects.employee_id")
@@ -1606,7 +1606,7 @@ module Timekeeping
                 )
               end
 
-              shift = TimekeepingShift.where(
+              shift = TimekeepingShift.not_undone.where(
                 company_id: locked_company.id,
                 clock_subject_id: subject.id
               ).lock("FOR UPDATE").find_by(id: shift_id)
@@ -1770,8 +1770,8 @@ module Timekeeping
       decisions = shift.review_decisions.sort_by { |d| [ d.decision_number, d.id ] }
       latest_correction = corrections.last
       latest_decision = decisions.last
-      breaks = shift.breaks.sort_by { |b| [ b.started_at, b.id ] }
-      punches = shift.punches.sort_by { |p| [ p.occurred_at, p.id ] }
+      breaks = shift.breaks.reject(&:undone?).sort_by { |b| [ b.started_at, b.id ] }
+      punches = shift.punches.reject(&:undone?).sort_by { |p| [ p.occurred_at, p.id ] }
       exceptions = shift.shift_exceptions.sort_by { |e| [ e.recorded_at, e.id ] }
       recovery_events = shift.recovery_events.sort_by { |r| [ r.occurred_at, r.id ] }
 
