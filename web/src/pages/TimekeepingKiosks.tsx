@@ -1,57 +1,123 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router';
+import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
+import { staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import {
   timekeepingKiosksApi,
   type AdminKioskDevice,
   type CreateKioskDeviceResponse,
+  type KioskPinSlip,
+  type KioskUnsavedState,
+  type UpdateKioskSettingsResponse,
   type TimekeepingKiosksWorkspace,
 } from '@/services/timekeeping-kiosks';
+import { KioskDevicesPanel } from './timekeeping-kiosks/KioskDevicesPanel';
+import { KioskSettingsCard } from './timekeeping-kiosks/KioskSettingsCard';
+import { KioskWorkersPanel } from './timekeeping-kiosks/KioskWorkersPanel';
+import { PinSlipsDialog } from './timekeeping-kiosks/PinSlipsDialog';
+import { UnsavedActionsPanel } from './timekeeping-kiosks/UnsavedActionsPanel';
+import { devicePause, errorText, pinsMayHaveChanged, type KioskToastTone } from './timekeeping-kiosks/kiosk-admin';
 
-function deviceStatusLabel(device: AdminKioskDevice): string {
-  if (device.status === 'revoked') return 'Revoked';
-  if (device.re_pair_required) return 'Re-pair required';
-  if (device.status === 'paired') return device.expired ? 'Expired' : 'Paired';
-  return device.pairing_expired ? 'Pairing expired' : 'Pending pairing';
+type KioskTab = 'devices' | 'workers' | 'settings' | 'unsaved';
+const TABS: KioskTab[] = ['devices', 'workers', 'settings', 'unsaved'];
+
+function readTab(value: string | null): KioskTab {
+  return TABS.includes(value as KioskTab) ? value as KioskTab : 'devices';
 }
+
+const toastStyles: Record<KioskToastTone, { icon: typeof Info; style: string }> = {
+  success: { icon: CheckCircle2, style: 'border-emerald-300 text-emerald-950' },
+  error: { icon: AlertCircle, style: 'border-red-300 text-red-950' },
+  info: { icon: Info, style: 'border-blue-300 text-blue-950' },
+};
 
 export default function TimekeepingKiosks() {
   const [workspace, setWorkspace] = useState<TimekeepingKiosksWorkspace | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ tone: KioskToastTone; message: string; id: number } | null>(null);
+  const toastSeq = useRef(0);
+
+  // Tab and filter live in the URL so they survive back and reload (UX-05).
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = readTab(searchParams.get('tab'));
+  // Panels stay mounted once opened, so a PIN request started in one keeps its
+  // in-flight guard and result when the admin switches tabs.
+  const [visited, setVisited] = useState<KioskTab[]>([tab]);
+  if (!visited.includes(tab)) setVisited([...visited, tab]);
+  const unsavedFilter: KioskUnsavedState = searchParams.get('unsaved') === 'handled' ? 'handled' : 'open';
+  const setParam = useCallback((key: string, value: string | null) => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      if (value === null) next.delete(key);
+      else next.set(key, value);
+      return next;
+    }, { replace: true });
+  }, [setSearchParams]);
 
   const [selectedSiteId, setSelectedSiteId] = useState('');
   const [deviceName, setDeviceName] = useState('');
   const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
   const [issuedPairing, setIssuedPairing] = useState<CreateKioskDeviceResponse | null>(null);
-
   const [revokingId, setRevokingId] = useState<string | null>(null);
-  const [editingWorkerId, setEditingWorkerId] = useState<string | null>(null);
-  const [workerCode, setWorkerCode] = useState('');
-  const [workerPin, setWorkerPin] = useState('');
-  const [savingWorker, setSavingWorker] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  // Raw PINs stay in memory only until the slip dialog closes (spec 6.2).
+  const [slips, setSlips] = useState<KioskPinSlip[] | null>(null);
+  // Bumped when worker PINs, settings, or kiosk pauses change here, so the PIN help panel reloads.
+  const [pinHelpRefresh, setPinHelpRefresh] = useState(0);
+
+  // A new batch never replaces PINs still on screen: they can't be shown again.
+  const showSlips = useCallback((next: KioskPinSlip[]) => {
+    setSlips((current) => {
+      if (!current || current.length === 0) return next;
+      const incoming = new Set(next.map((slip) => slip.employee_id));
+      return [...current.filter((slip) => !incoming.has(slip.employee_id)), ...next];
+    });
+  }, []);
+
+  const notify = useCallback((tone: KioskToastTone, message: string) => {
+    setToast({ tone, message, id: ++toastSeq.current });
+  }, []);
+
+  useEffect(() => {
+    if (!toast || toast.tone === 'error') return;
+    const timer = window.setTimeout(() => setToast((current) => (current?.id === toast.id ? null : current)), 8000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   // Only the latest load may update the page, so an older response cannot
   // replace data refreshed after a revoke or save.
   const loadSeqRef = useRef(0);
+  const loadedRef = useRef(false);
   const loadWorkspace = useCallback(async () => {
     const seq = ++loadSeqRef.current;
     setLoading(true);
-    setError(null);
     try {
       const data = await timekeepingKiosksApi.getWorkspace();
       if (seq !== loadSeqRef.current) return;
+      loadedRef.current = true;
       setWorkspace(data);
+      setLoadError(null);
       const firstActiveSite = data.sites.find((s) => s.status === 'active');
       if (firstActiveSite) {
         setSelectedSiteId((current) => current || firstActiveSite.id);
       }
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
-      setError(err instanceof Error ? err.message : 'Unable to load site kiosks.');
+      const message = errorText(err, 'Unable to load site kiosks.');
+      // After the first load a failed refresh keeps the page and says so.
+      if (loadedRef.current) notify('error', message);
+      else setLoadError(message);
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, []);
+  }, [notify]);
+
+  const reloadWorkspace = useCallback(async () => {
+    setPinHelpRefresh((count) => count + 1);
+    await loadWorkspace();
+  }, [loadWorkspace]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -59,10 +125,10 @@ export default function TimekeepingKiosks() {
 
   async function handleCreateDevice(event: FormEvent) {
     event.preventDefault();
-    if (!selectedSiteId || !deviceName.trim()) return;
+    // A second Enter must not issue a second pairing code while the first is in flight.
+    if (!selectedSiteId || !deviceName.trim() || creatingRef.current) return;
+    creatingRef.current = true;
     setCreating(true);
-    setError(null);
-    setNotice(null);
     try {
       const res = await timekeepingKiosksApi.createDevice({
         site_id: selectedSiteId,
@@ -70,18 +136,17 @@ export default function TimekeepingKiosks() {
       });
       setIssuedPairing(res);
       setDeviceName('');
-      await loadWorkspace();
+      await reloadWorkspace();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to create kiosk pairing code.');
+      notify('error', errorText(err, 'Unable to create kiosk pairing code.'));
     } finally {
+      creatingRef.current = false;
       setCreating(false);
     }
   }
 
   async function handleRevokeDevice(device: AdminKioskDevice) {
     setRevokingId(device.id);
-    setError(null);
-    setNotice(null);
     try {
       await timekeepingKiosksApi.revokeDevice(
         device.id,
@@ -89,309 +154,307 @@ export default function TimekeepingKiosks() {
       );
       // A newer pairing issued while this revoke ran stays on screen.
       setIssuedPairing((current) => (current?.device.id === device.id ? null : current));
-      setNotice(device.re_pair_required ? `Removed old pairing for "${device.name}".` : `Revoked kiosk "${device.name}".`);
-      await loadWorkspace();
+      notify('success', device.re_pair_required ? `Removed old pairing for "${device.name}".` : `Revoked kiosk "${device.name}".`);
+      await reloadWorkspace();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to revoke kiosk.');
+      notify('error', errorText(err, 'Unable to revoke kiosk.'));
     } finally {
       setRevokingId(null);
     }
   }
 
-  async function handleSaveWorkerCredential(event: FormEvent) {
-    event.preventDefault();
-    if (!editingWorkerId) return;
-    setSavingWorker(true);
-    setError(null);
-    setNotice(null);
+  // Give PINs to workers who need one: only missing or duplicate PINs change.
+  const givePins = useCallback(async (): Promise<boolean> => {
     try {
-      await timekeepingKiosksApi.configureWorkerCredential(editingWorkerId, {
-        worker_code: workerCode.trim().toUpperCase(),
-        pin: workerPin,
-      });
-      setNotice('Saved worker kiosk credential.');
-      setEditingWorkerId(null);
-      setWorkerCode('');
-      setWorkerPin('');
-      await loadWorkspace();
+      const res = await timekeepingKiosksApi.assignAllWorkerPins();
+      if (res.pins.length > 0) showSlips(res.pins);
+      else notify('info', 'Every worker with a time clock sign-in already has a PIN.');
+      await reloadWorkspace();
+      return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save worker kiosk credential.');
-    } finally {
-      setSavingWorker(false);
+      if (pinsMayHaveChanged(err)) {
+        notify('error', 'Couldn’t confirm the result. Some PINs may already have changed. Check the Workers list before trying again.');
+        void reloadWorkspace();
+      } else {
+        notify('error', errorText(err, 'Unable to give PINs.'));
+      }
+      return false;
     }
-  }
+  }, [reloadWorkspace, notify, showSlips]);
 
-  async function handleDisableWorkerCredential(employeeId: string) {
-    setError(null);
-    setNotice(null);
+  const switchToWorkerCode = useCallback(async (): Promise<boolean> => {
     try {
-      await timekeepingKiosksApi.disableWorkerCredential(employeeId);
-      setNotice('Disabled worker kiosk credential.');
-      await loadWorkspace();
+      await timekeepingKiosksApi.updateSettings({ identification_mode: 'worker_code_and_pin' });
+      notify('success', 'Switched to worker number + PIN. Existing PINs keep working; workers also type their number.');
+      await reloadWorkspace();
+      return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to disable worker kiosk credential.');
+      notify('error', errorText(err, 'Unable to switch the sign-in setting.'));
+      return false;
     }
-  }
+  }, [reloadWorkspace, notify]);
+
+  const handleSettingsSaved = useCallback(async (response: UpdateKioskSettingsResponse) => {
+    // The accepted response is the truth even if the refresh below fails.
+    setWorkspace((current) => (current ? { ...current, settings: response.settings } : current));
+    await reloadWorkspace();
+  }, [reloadWorkspace]);
+
+  const handleUnsavedHandled = useCallback((alreadyHandled: boolean) => {
+    // Any load started before this change would bring back the old count.
+    loadSeqRef.current += 1;
+    setLoading(false);
+    if (alreadyHandled) {
+      void loadWorkspace();
+      return;
+    }
+    setWorkspace((current) => (current && current.unsaved_open_count !== undefined
+      ? { ...current, unsaved_open_count: Math.max(0, current.unsaved_open_count - 1) }
+      : current));
+  }, [loadWorkspace]);
+
+  const handleOpenCountChange = useCallback((count: number) => {
+    setWorkspace((current) => (current && current.unsaved_open_count !== undefined && current.unsaved_open_count !== count
+      ? { ...current, unsaved_open_count: count }
+      : current));
+  }, []);
 
   if (loading && !workspace) {
     return (
       <div className="p-6">
-        <p role="status" className="text-sm text-slate-600">Loading site kiosks…</p>
+        <p role="status" className="text-sm text-neutral-600">Loading site kiosks…</p>
       </div>
     );
   }
 
-  const activeSites = workspace?.sites.filter((s) => s.status === 'active') ?? [];
-  const moduleOpen = workspace?.module_open ?? false;
+  if (!workspace) {
+    return (
+      <div className="p-6">
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          {loadError ?? 'Unable to load site kiosks.'}
+        </div>
+      </div>
+    );
+  }
+
+  const activeSites = workspace.sites.filter((s) => s.status === 'active');
+  const moduleOpen = workspace.module_open;
+  const now = new Date();
+  const pausedCount = workspace.devices.filter((device) => devicePause(device, workspace.company_lock, now)).length;
+  const openCount = workspace.unsaved_open_count;
+  const tabLabels: Record<KioskTab, { label: string; count?: number; tone?: 'danger' | 'neutral' }> = {
+    devices: { label: 'Time clocks', count: pausedCount || undefined, tone: 'danger' },
+    workers: { label: 'Workers' },
+    settings: { label: 'Settings' },
+    unsaved: { label: 'Didn’t save', count: openCount || undefined, tone: 'danger' },
+  };
+  const ToastIcon = toast ? toastStyles[toast.tone].icon : null;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6 p-6">
+    <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
       <header>
-        <h1 className="text-2xl font-bold text-slate-900">Site Kiosks</h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Pair and revoke site-bound shared kiosks and configure worker kiosk PIN credentials for demo testing.
+        <h1 className="text-2xl font-bold text-neutral-900">Site Kiosks</h1>
+        <p className="mt-1 text-sm text-neutral-600">
+          Pair shared time clocks, choose how workers sign in, give PINs, unlock paused time clocks and follow up on clock actions that didn’t save.
         </p>
       </header>
 
-      {error && (
-        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
-          {error}
-        </div>
-      )}
-
-      {notice && (
-        <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-          {notice}
-        </div>
-      )}
-
-      {workspace && !moduleOpen && (
+      {!moduleOpen && (
         <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          Phone clock is paused for this company. You can still revoke kiosks and disable worker PINs.
+          Phone clock is paused for this company. You can still revoke kiosks, unlock them and disable worker PINs.
           Kiosks paired before the pause must be paired again after it reopens.
         </div>
       )}
 
-      {issuedPairing && (
-        <section
-          aria-label="New kiosk pairing code"
-          className="rounded-xl border border-amber-300 bg-amber-50 p-5"
-        >
-          <p className="text-sm font-semibold text-amber-900">
-            One-time pairing code for {issuedPairing.device.name} ({issuedPairing.device.site_name})
-          </p>
-          <p className="mt-2 font-mono text-2xl font-bold tracking-widest text-slate-900">
-            {issuedPairing.pairing_code}
-          </p>
-          <p className="mt-1 text-xs text-amber-800">
-            Shown once. On the shared tablet, open /kiosk on this company’s Employee App site and enter the code before it expires.
-          </p>
-        </section>
+      {/* One horizontal row that scrolls instead of wrapping (UI-01). */}
+      <div role="tablist" aria-label="Site kiosks sections" data-scroll-row className="-mx-4 flex flex-nowrap gap-1 overflow-x-auto border-b border-neutral-200 px-4 sm:mx-0 sm:px-0">
+        {TABS.map((key) => {
+          const { label, count } = tabLabels[key];
+          const selected = tab === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              id={`kiosk-tab-${key}`}
+              aria-selected={selected}
+              aria-controls={`kiosk-panel-${key}`}
+              onClick={() => setParam('tab', key === 'devices' ? null : key)}
+              className={`-mb-px inline-flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 text-sm font-medium ${selected ? 'border-primary-600 text-primary-800' : 'border-transparent text-neutral-600 hover:text-neutral-900'}`}
+            >
+              {label}
+              {count !== undefined && (
+                <span
+                  data-testid={`kiosk-tab-count-${key}`}
+                  aria-label={key === 'unsaved' ? `${count} open` : `${count} paused`}
+                  className="inline-flex min-w-5 items-center justify-center rounded-full bg-red-600 px-1.5 text-xs font-semibold text-white"
+                >
+                  {count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {visited.includes('devices') && (
+        <div role="tabpanel" id="kiosk-panel-devices" aria-labelledby="kiosk-tab-devices" hidden={tab !== 'devices'} className="space-y-6">
+            <section className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
+              <h2 className="text-lg font-semibold text-neutral-900">Pair a new kiosk</h2>
+              {!moduleOpen ? (
+                <p className="mt-2 text-sm text-neutral-600">
+                  Turn phone clock back on to pair a new kiosk.
+                </p>
+              ) : activeSites.length === 0 ? (
+                <p className="mt-2 text-sm text-neutral-600">
+                  Create an active site in Schedules &amp; work choices before pairing a kiosk.
+                </p>
+              ) : (
+                <form onSubmit={(e) => { void handleCreateDevice(e); }} className="mt-4 grid gap-4 sm:grid-cols-3">
+                  <div>
+                    <label htmlFor="kiosk-site-select" className="block text-sm font-medium text-neutral-700">
+                      Site
+                    </label>
+                    <select
+                      id="kiosk-site-select"
+                      value={selectedSiteId}
+                      onChange={(e) => setSelectedSiteId(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm"
+                    >
+                      {activeSites.map((site) => (
+                        <option key={site.id} value={site.id}>
+                          {site.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label htmlFor="kiosk-device-name" className="block text-sm font-medium text-neutral-700">
+                      Kiosk name
+                    </label>
+                    <input
+                      id="kiosk-device-name"
+                      type="text"
+                      value={deviceName}
+                      onChange={(e) => setDeviceName(e.target.value)}
+                      readOnly={creating}
+                      placeholder="e.g. Front Desk Tablet"
+                      className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+
+                  <div className="flex items-end">
+                    <button
+                      type="submit"
+                      disabled={creating || !selectedSiteId || !deviceName.trim()}
+                      className="grid w-full rounded-lg bg-neutral-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                    >
+                      {/* Both labels share one cell so the button never resizes (UI-07). */}
+                      <span className={`col-start-1 row-start-1 ${creating ? 'invisible' : ''}`} aria-hidden={creating || undefined}>Create pairing code</span>
+                      <span className={`col-start-1 row-start-1 ${creating ? '' : 'invisible'}`} aria-hidden={!creating || undefined}>Creating…</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* Below the form, so the new code never pushes the button down (UI-07). */}
+              {issuedPairing && (
+                <div
+                  role="region"
+                  aria-label="New kiosk pairing code"
+                  className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-5"
+                >
+                  <p className="text-sm font-semibold text-amber-900">
+                    One-time pairing code for {issuedPairing.device.name} ({issuedPairing.device.site_name})
+                  </p>
+                  <p className="mt-2 font-mono text-2xl font-bold tracking-widest text-neutral-900">
+                    {issuedPairing.pairing_code}
+                  </p>
+                  <p className="mt-1 text-xs text-amber-800">
+                    Shown once. On the shared tablet, open /kiosk on this company’s Employee App site and enter the code before it expires.
+                  </p>
+                </div>
+              )}
+            </section>
+
+            <KioskDevicesPanel
+              workspace={workspace}
+              notify={notify}
+              reload={reloadWorkspace}
+              revokingId={revokingId}
+              onRevoke={(device) => { void handleRevokeDevice(device); }}
+            />
+        </div>
       )}
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-lg font-semibold text-slate-900">Pair a new kiosk</h2>
-        {!moduleOpen ? (
-          <p className="mt-2 text-sm text-slate-600">
-            Turn phone clock back on to pair a new kiosk.
-          </p>
-        ) : activeSites.length === 0 ? (
-          <p className="mt-2 text-sm text-slate-600">
-            Create an active site in Schedules &amp; work choices before pairing a kiosk.
-          </p>
-        ) : (
-          <form onSubmit={(e) => { void handleCreateDevice(e); }} className="mt-4 grid gap-4 sm:grid-cols-3">
-            <div>
-              <label htmlFor="kiosk-site-select" className="block text-sm font-medium text-slate-700">
-                Site
-              </label>
-              <select
-                id="kiosk-site-select"
-                value={selectedSiteId}
-                onChange={(e) => setSelectedSiteId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-              >
-                {activeSites.map((site) => (
-                  <option key={site.id} value={site.id}>
-                    {site.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+      {visited.includes('workers') && (
+        <div role="tabpanel" id="kiosk-panel-workers" aria-labelledby="kiosk-tab-workers" hidden={tab !== 'workers'} className="space-y-6">
+          <KioskWorkersPanel
+            workspace={workspace}
+            notify={notify}
+            reload={reloadWorkspace}
+            showSlips={showSlips}
+            givePins={givePins}
+            switchToWorkerCode={switchToWorkerCode}
+          />
+        </div>
+      )}
 
-            <div>
-              <label htmlFor="kiosk-device-name" className="block text-sm font-medium text-slate-700">
-                Kiosk name
-              </label>
-              <input
-                id="kiosk-device-name"
-                type="text"
-                value={deviceName}
-                onChange={(e) => setDeviceName(e.target.value)}
-                placeholder="e.g. Front Desk Tablet"
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
-            </div>
+      {visited.includes('settings') && (
+        <div role="tabpanel" id="kiosk-panel-settings" aria-labelledby="kiosk-tab-settings" hidden={tab !== 'settings'} className="space-y-6">
+          <KioskSettingsCard
+            workspace={workspace}
+            onSaved={handleSettingsSaved}
+            onGivePins={givePins}
+          />
+        </div>
+      )}
 
-            <div className="flex items-end">
-              <button
-                type="submit"
-                disabled={creating || !selectedSiteId || !deviceName.trim()}
-                className="w-full rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
-              >
-                {creating ? 'Creating…' : 'Create pairing code'}
-              </button>
-            </div>
-          </form>
-        )}
-      </section>
+      {visited.includes('unsaved') && (
+        <div role="tabpanel" id="kiosk-panel-unsaved" aria-labelledby="kiosk-tab-unsaved" hidden={tab !== 'unsaved'} className="space-y-6">
+          <UnsavedActionsPanel
+            sites={workspace.sites}
+            openCount={openCount}
+            filter={unsavedFilter}
+            onFilterChange={(value) => setParam('unsaved', value === 'open' ? null : value)}
+            notify={notify}
+            onHandled={handleUnsavedHandled}
+            onOpenCountChange={handleOpenCountChange}
+          />
+        </div>
+      )}
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-lg font-semibold text-slate-900">Paired and pending kiosks</h2>
-        {!workspace || workspace.devices.length === 0 ? (
-          <p className="mt-2 text-sm text-slate-600">No kiosks paired yet.</p>
-        ) : (
-          <div className="mt-4 divide-y divide-slate-100">
-            {workspace.devices.map((device) => (
-              <div key={device.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                <div>
-                  <p className="font-medium text-slate-900">{device.name}</p>
-                  <p className="text-xs text-slate-600">
-                    Site: {device.site_name ?? 'Unknown'} · Status: {deviceStatusLabel(device)}
-                  </p>
-                  {device.re_pair_required && device.status !== 'revoked' && (
-                    <p className="mt-1 text-xs text-amber-800">
-                      This pairing was made before the phone clock was paused and no longer works. Remove it, then create a new pairing code for the tablet.
-                    </p>
-                  )}
-                </div>
-                {device.status !== 'revoked' && (
-                  <button
-                    type="button"
-                    disabled={revokingId === device.id}
-                    onClick={() => { void handleRevokeDevice(device); }}
-                    className="rounded-lg border border-red-300 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
-                  >
-                    {revokingId === device.id
-                      ? 'Revoking…'
-                      : device.re_pair_required ? 'Remove old pairing' : 'Revoke kiosk'}
-                  </button>
-                )}
-              </div>
-            ))}
+      <KioskPinHelpPanel helpApi={staffKioskPinHelpApi} audience="staff" refreshKey={pinHelpRefresh} />
+
+      <PinSlipsDialog slips={slips} onClose={() => setSlips(null)} />
+
+      {/* Fixed toast at the top, so it never covers the action buttons at the bottom of a phone screen
+          and nothing moves (UI-07). The live region stays mounted so screen readers announce each message. */}
+      <div
+        role="status"
+        aria-live="polite"
+        className="pointer-events-none fixed inset-x-4 top-4 z-50 flex justify-end sm:left-auto sm:right-6"
+        data-testid="kiosk-toast-region"
+      >
+        {toast && ToastIcon && (
+          <div
+            key={toast.id}
+            className={`pointer-events-auto flex w-full max-w-md items-start gap-3 rounded-xl border bg-white p-3 text-sm shadow-lg ${toastStyles[toast.tone].style}`}
+          >
+            <ToastIcon aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0" />
+            <p className="min-w-0 flex-1">{toast.message}</p>
+            <button
+              type="button"
+              aria-label="Dismiss"
+              onClick={() => setToast(null)}
+              className="-m-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100"
+            >
+              <X aria-hidden="true" className="h-4 w-4" />
+            </button>
           </div>
         )}
-      </section>
-
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-lg font-semibold text-slate-900">Worker kiosk credentials</h2>
-        <p className="mt-1 text-sm text-slate-600">
-          Assign a worker code and PIN for demo kiosk clock-in. Workers must also be assigned to the kiosk&apos;s site.
-        </p>
-
-        {!workspace || workspace.workers.length === 0 ? (
-          <p className="mt-3 text-sm text-slate-600">No workers found in this company.</p>
-        ) : (
-          <div className="mt-4 divide-y divide-slate-100">
-            {workspace.workers.map((worker) => (
-              <div key={worker.employee_id} className="py-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="font-medium text-slate-900">{worker.full_name}</p>
-                    <p className="text-xs text-slate-600">
-                      Sites: {worker.assigned_sites.length > 0 ? worker.assigned_sites.map((s) => s.name).join(', ') : 'None assigned'}
-                      {' · '}
-                      Credential:{' '}
-                      {worker.credential
-                        ? `${worker.credential.worker_code} (${worker.credential.status})`
-                        : 'Not configured'}
-                    </p>
-                  </div>
-                  <div className="flex gap-2">
-                    {moduleOpen && (
-                      <button
-                        type="button"
-                        // Switching editors mid-save would let the save clear the other worker's input.
-                        disabled={savingWorker}
-                        onClick={() => {
-                          setEditingWorkerId(worker.employee_id);
-                          setWorkerCode(worker.credential?.worker_code ?? '');
-                          setWorkerPin('');
-                        }}
-                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 disabled:opacity-50"
-                      >
-                        {worker.credential ? 'Update PIN' : 'Set PIN'}
-                      </button>
-                    )}
-                    {worker.credential?.status === 'active' && (
-                      <button
-                        type="button"
-                        onClick={() => { void handleDisableWorkerCredential(worker.employee_id); }}
-                        className="rounded-lg border border-amber-300 px-3 py-1.5 text-sm font-medium text-amber-800"
-                      >
-                        Disable
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {moduleOpen && editingWorkerId === worker.employee_id && (
-                  <form
-                    onSubmit={(e) => { void handleSaveWorkerCredential(e); }}
-                    className="mt-3 grid gap-3 rounded-lg bg-slate-50 p-3 sm:grid-cols-3"
-                  >
-                    <div>
-                      <label htmlFor={`worker-code-${worker.employee_id}`} className="block text-xs font-medium text-slate-700">
-                        Worker code
-                      </label>
-                      <input
-                        id={`worker-code-${worker.employee_id}`}
-                        type="text"
-                        value={workerCode}
-                        onChange={(e) => setWorkerCode(e.target.value)}
-                        placeholder="W101"
-                        className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-sm uppercase"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor={`worker-pin-${worker.employee_id}`} className="block text-xs font-medium text-slate-700">
-                        PIN (4–8 digits)
-                      </label>
-                      <input
-                        id={`worker-pin-${worker.employee_id}`}
-                        type="password"
-                        inputMode="numeric"
-                        maxLength={8}
-                        value={workerPin}
-                        onChange={(e) => setWorkerPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
-                        placeholder="1234"
-                        className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-sm"
-                      />
-                    </div>
-                    <div className="flex items-end gap-2">
-                      <button
-                        type="submit"
-                        disabled={savingWorker || !workerCode.trim() || workerPin.length < 4}
-                        className="rounded-md bg-slate-900 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50"
-                      >
-                        {savingWorker ? 'Saving…' : 'Save'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingWorker}
-                        onClick={() => { setEditingWorkerId(null); setWorkerPin(''); }}
-                        className="rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-700 disabled:opacity-50"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+      </div>
     </div>
   );
 }

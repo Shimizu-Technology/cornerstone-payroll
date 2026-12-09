@@ -39,14 +39,17 @@ class PayPeriodLifecycleService
         unless pay_period.calculated?
           raise InvalidTransitionError, "Can only approve a calculated pay period"
         end
+        worksheet_drafts.guard_pending!("Approval")
 
         validate_go_live_gate!
         validate_run_eligibility!
         validate_expected_entries!
+        validate_loan_schedule_lines!
         validate_payroll_participation!
         validate_variable_period_pay!
         validate_employee_readiness!
         validate_paycheck_input_freshness!(stage: :approve)
+        validate_supplemental_withholding!
         validate_w4_review_deadlines!
         validate_employee_document_readiness!
         validate_annual_fica_context!
@@ -74,6 +77,8 @@ class PayPeriodLifecycleService
       unless pay_period.approved?
         raise InvalidTransitionError, "Can only unapprove an approved pay period"
       end
+      # Unapprove writes no worksheet inputs, so saved draft edits never overlap.
+      worksheet_drafts.preserve_through_change!(touched: {})
 
       PayrollReview::RevisionService.new(pay_period: pay_period, actor: actor).withdraw!
       pay_period.update!(
@@ -105,11 +110,13 @@ class PayPeriodLifecycleService
         unless pay_period.approved?
           raise InvalidTransitionError, "Can only commit an approved pay period"
         end
+        worksheet_drafts.guard_pending!("Commit")
         if pay_period.parallel_run? || pay_period.payroll_parallel_run_review.present?
           raise InvalidTransitionError, "Parallel comparison payroll cannot be committed. Create a new live payroll after go-live approval."
         end
         validate_run_eligibility!
         validate_expected_entries!
+        validate_loan_schedule_cards!
         unless pay_period.payroll_items.exists?
           raise EmptyPayPeriodError, "Cannot commit pay period with no payroll items"
         end
@@ -119,6 +126,7 @@ class PayPeriodLifecycleService
         validate_variable_period_pay!
         validate_employee_readiness!
         validate_paycheck_input_freshness!(stage: :commit)
+        validate_supplemental_withholding!
         validate_w4_review_deadlines!
         validate_employee_document_readiness!
         validate_annual_fica_context!
@@ -163,6 +171,9 @@ class PayPeriodLifecycleService
         created_receipt = create_commit_receipt! if @open_module_switches&.key?(ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
         create_fit_tax_deposit_check!(committed_items) if pay_period.company.auto_create_fit_check?
         record_correction_commit! if pay_period.correction_run?
+        CloseoutChecklists::RunGenerator.generate!(pay_period: pay_period, company: @locked_company, actor: actor)
+        FulfillmentSteps::Generator.generate!(pay_period: pay_period, company: @locked_company,
+          activations: @open_module_switches, actor: actor)
         recorded_acknowledgements = record_aire_processing_acknowledgements
         acknowledgement_ids[:batch].concat(recorded_acknowledgements[:batch])
         acknowledgement_ids[:entries].concat(recorded_acknowledgements[:entries])
@@ -215,6 +226,25 @@ class PayPeriodLifecycleService
     return if outstanding.empty?
 
     raise InvalidTransitionError, "Resolve expected entries before approval or commit: #{outstanding.join('; ')}."
+  end
+
+  # docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §5.5: approve refuses a run with
+  # a scheduled-loan question or hard blocker, then checks the saved lines
+  # against a fresh computation (commit step 1, without the loan locks).
+  def validate_loan_schedule_lines!
+    validate_loan_schedule_cards!
+    LoanSchedules::CommitEffects.new(pay_period).validate!
+  rescue LoanSchedules::CommitEffects::Changed, ArgumentError => e
+    raise InvalidTransitionError, e.message
+  end
+
+  def validate_loan_schedule_cards!
+    blocked = PayrollItemLoanScheduleLine.where(pay_period_id: pay_period.id, slot_status: %w[needs_review blocked])
+    return unless blocked.exists?
+
+    messages = LoanSchedules::RunBoard.new(pay_period).blocking_messages
+    messages = [ "Scheduled loan deductions need review on this payroll." ] if messages.empty?
+    raise InvalidTransitionError, "Resolve scheduled loan deductions before approval or commit: #{messages.join(' ')}"
   end
 
   def validate_employer_contribution_tracking!
@@ -287,12 +317,22 @@ class PayPeriodLifecycleService
   end
 
   def with_financial_pay_period_lock
-    ModuleSwitch.with_open_locks(pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do |locked|
+    ModuleSwitch.with_open_locks(
+      pay_period.company,
+      ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
+      organization_lock: "FOR SHARE"
+    ) do |locked|
       @locked_company = locked.fetch(:company)
       @open_module_switches = locked.fetch(:activations)
       pay_period.lock!
+      @worksheet_drafts = PayPeriodWorksheetDrafts.new(pay_period: pay_period,
+        firm_ops_on: @open_module_switches.key?(ModuleSwitch::FIRM_OPS_KEY), actor: actor)
       yield
     end
+  end
+
+  def worksheet_drafts
+    @worksheet_drafts
   end
 
   def validate_variable_period_pay!
@@ -376,6 +416,28 @@ class PayPeriodLifecycleService
 
     names = stale.map { |entry| entry.fetch(:name) }.uniq.join(", ")
     raise InvalidTransitionError, "#{PayrollReadinessPolicy::STALE_ERROR_PREFIX}: #{names}."
+  end
+
+  # Aggregate withholding and the $1M limit read other paychecks, so a change
+  # to one after calculation needs a recalculation; and a supplemental
+  # payment taxed on its own (it may withhold $0) needs a reviewed warning.
+  def validate_supplemental_withholding!
+    stale = SupplementalWithholding.stale_items(pay_period)
+    if stale.any?
+      names = stale.map { |item| item.employee.full_name }.uniq.join(", ")
+      raise InvalidTransitionError, "#{PayrollReadinessPolicy::STALE_ERROR_PREFIX}: #{names}. " \
+        "A regular paycheck or earlier supplemental pay this bonus withholding used has changed."
+    end
+    return unless SupplementalWithholding.applies_to_run?(pay_period)
+
+    logs = AuditLog.where(company_id: pay_period.company_id, record_type: "pay_periods", record_id: pay_period.id,
+      action: PayrollWageWarnings::REVIEW_ACTION).to_a
+    unreviewed = PayrollWageWarnings.new(pay_period).warnings(audit_logs: logs).select do |warning|
+      warning.fetch(:code) == PayrollWageWarnings::SUPPLEMENTAL_STANDALONE && warning[:review].nil?
+    end
+    return if unreviewed.empty?
+
+    raise InvalidTransitionError, "Review the bonus withholding warnings first: #{unreviewed.map { |warning| warning.fetch(:message) }.join(' ')}"
   end
 
   def materialize_scoped_payment_delivery_methods!
@@ -535,9 +597,17 @@ class PayPeriodLifecycleService
     employee_ytds.values.sort_by(&:employee_id).each(&:lock!)
     company_ytd.lock!
     EmployeeLoan.where(employee_id: employee_ids).order(:employee_id, :id).lock.load
+    # Scheduled loans (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §5.5): step 1
+    # checks every line under these locks, step 2 writes the dues; each
+    # paycheck's payments then use the checked lines.
+    schedule_lines = begin
+      LoanSchedules::CommitEffects.new(pay_period).apply!
+    rescue LoanSchedules::CommitEffects::Changed, ArgumentError => e
+      raise InvalidTransitionError, e.message
+    end
 
     committed_items.each do |item|
-      PayrollCalculator.for(item.employee, item).apply_loan_payments!(actor: actor)
+      PayrollCalculator.for(item.employee, item).apply_loan_payments!(actor: actor, schedule_lines: schedule_lines.fetch(item.id, {}))
       employee_ytds.fetch(item.employee_id).add_payroll_item!(item)
       company_ytd.add_payroll_item!(item)
     end

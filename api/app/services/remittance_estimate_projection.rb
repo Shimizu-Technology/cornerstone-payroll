@@ -41,7 +41,7 @@ class RemittanceEstimateProjection
       next unless period
 
       schedule = period.company_pay_schedule || fallback_schedules.fetch(period.start_date)
-      payday = schedule.scheduled_pay_date_for(period.end_date) if schedule&.confirmed?
+      payday = PaydayRule.recorded_payday(schedule, period) if schedule&.confirmed?
       project_row(row, period, row.fetch(:entry_ids).filter_map { |id| entries[id] }, payday)
     end
   end

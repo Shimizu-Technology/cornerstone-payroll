@@ -23,6 +23,32 @@ import {
 import { payrollReminderApi } from '@/services/api';
 import type { PayrollReminderConfig, PayrollReminderLog } from '@/services/api';
 
+const REMINDER_TYPES: Record<string, { label: string; variant: 'danger' | 'info' | 'warning' | 'default' }> = {
+  overdue: { label: 'Overdue', variant: 'danger' },
+  create_payroll: { label: 'Create Payroll', variant: 'info' },
+  upcoming: { label: 'Upcoming', variant: 'warning' },
+  files_due: { label: 'Files due', variant: 'info' },
+  approval_due: { label: 'Approve by', variant: 'warning' },
+};
+
+function reminderType(type: string) {
+  return REMINDER_TYPES[type] ?? { label: 'Reminder', variant: 'default' as const };
+}
+
+// Files due and Approve by keep the payday they were sent for; the pay
+// period's current payday is shown alongside only when it has since changed.
+function reminderPayday(log: PayrollReminderLog): { sent: string | null; current: string | null } {
+  const current = log.pay_period?.pay_date ?? null;
+  const sent = log.scheduled_pay_date ?? current ?? log.expected_pay_date;
+  return { sent, current: log.scheduled_pay_date && current && current !== log.scheduled_pay_date ? current : null };
+}
+
+function reminderPeriod(log: PayrollReminderLog): string | null {
+  if (log.pay_period) return formatDateRange(log.pay_period.start_date, log.pay_period.end_date);
+  if (log.cycle_start_date && log.cycle_end_date) return formatDateRange(log.cycle_start_date, log.cycle_end_date);
+  return null;
+}
+
 export default function PayrollReminders() {
   const { activeCompany, activeCompanyId } = useCompany();
   const [scopeCompanyId] = useState(activeCompanyId);
@@ -299,10 +325,12 @@ export default function PayrollReminders() {
                   className="w-20"
                   inputMode="numeric"
                 />
-                <span className="text-sm text-neutral-600">day(s) before the pay date</span>
+                <span className="text-sm text-neutral-600">{config?.firm_ops_enabled ? 'day(s) before Files due and Approve by' : 'day(s) before the pay date'}</span>
               </div>
               <p className="text-xs text-neutral-400">
-                A single reminder is sent when the pay date is within this window and payroll hasn't been committed.
+                {config?.firm_ops_enabled
+                  ? 'One Files due and one Approve by reminder is sent per pay period when its deadline is within this window.'
+                  : "A single reminder is sent when the pay date is within this window and payroll hasn't been committed."}
               </p>
             </div>
 
@@ -339,6 +367,7 @@ export default function PayrollReminders() {
                     <li><strong>Upcoming</strong> — sent when a pay period exists but hasn't been committed, and the pay date is approaching.</li>
                     <li><strong>Overdue</strong> — sent if payroll is still not committed after the pay date.</li>
                     <li>Each reminder type is sent once per pay period — no duplicate emails.</li>
+                    <li>With firm run deadlines turned on for this company, <strong>Files due</strong> and <strong>Approve by</strong> replace Create Payroll and Upcoming. Each is sent once per pay period, the set number of days before that deadline.</li>
                   </ul>
                 </div>
               </div>
@@ -388,17 +417,23 @@ export default function PayrollReminders() {
               ) : (
                 <>
                 <div className="space-y-3 sm:hidden">
-                  {logs.map((log) => (
-                    <div key={log.id} className="rounded-xl border border-neutral-200 p-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <Badge variant={log.reminder_type === 'overdue' ? 'danger' : log.reminder_type === 'create_payroll' ? 'info' : 'warning'}>{log.reminder_type === 'overdue' ? 'Overdue' : log.reminder_type === 'create_payroll' ? 'Create Payroll' : 'Upcoming'}</Badge>
-                        <span className="text-right text-xs text-neutral-500">{formatGuamDateTime(log.sent_at)}</span>
+                  {logs.map((log) => {
+                    const type = reminderType(log.reminder_type);
+                    const payday = reminderPayday(log);
+                    const period = reminderPeriod(log);
+                    return (
+                      <div key={log.id} className="rounded-xl border border-neutral-200 p-4">
+                        <div className="flex items-start justify-between gap-3">
+                          <Badge variant={type.variant}>{type.label}</Badge>
+                          <span className="text-right text-xs text-neutral-500">{formatGuamDateTime(log.sent_at)}</span>
+                        </div>
+                        <p className="mt-3 text-sm text-neutral-700">Pay date: {payday.sent ? formatDate(payday.sent) : '—'}</p>
+                        {payday.current && <p className="mt-1 text-xs text-neutral-500">Pay date is now {formatDate(payday.current)}</p>}
+                        <p className="mt-1 text-sm text-neutral-700">Period: {period ?? 'Not yet created'}{!log.pay_period && period ? ' (pay period not created when sent)' : ''}</p>
+                        <p className="mt-3 break-all text-xs text-neutral-500">Sent to {log.recipients_snapshot.join(', ')}</p>
                       </div>
-                      <p className="mt-3 text-sm text-neutral-700">Pay date: {log.pay_period ? formatDate(log.pay_period.pay_date) : log.expected_pay_date ? formatDate(log.expected_pay_date) : '—'}</p>
-                      <p className="mt-1 text-sm text-neutral-700">Period: {log.pay_period ? formatDateRange(log.pay_period.start_date, log.pay_period.end_date) : 'Not yet created'}</p>
-                      <p className="mt-3 break-all text-xs text-neutral-500">Sent to {log.recipients_snapshot.join(', ')}</p>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
                 <div className="hidden overflow-x-auto sm:block">
                   <Table>
@@ -413,35 +448,28 @@ export default function PayrollReminders() {
                     </TableHeader>
                     <TableBody>
                       {logs.map((log) => {
-                        const typeLabel =
-                          log.reminder_type === 'overdue' ? 'Overdue' :
-                          log.reminder_type === 'create_payroll' ? 'Create Payroll' :
-                          'Upcoming';
-                        const typeVariant =
-                          log.reminder_type === 'overdue' ? 'danger' as const :
-                          log.reminder_type === 'create_payroll' ? 'info' as const :
-                          'warning' as const;
+                        const type = reminderType(log.reminder_type);
+                        const payday = reminderPayday(log);
+                        const period = reminderPeriod(log);
 
                         return (
                           <TableRow key={log.id}>
                             <TableCell>
-                              <Badge variant={typeVariant}>{typeLabel}</Badge>
+                              <Badge variant={type.variant}>{type.label}</Badge>
                             </TableCell>
                             <TableCell className="text-sm">
-                              {log.pay_period ? (
+                              {period ? (
                                 <>
-                                  {formatDateRange(log.pay_period.start_date, log.pay_period.end_date)}
+                                  {period}
+                                  {!log.pay_period && <span className="block text-xs text-neutral-500">Pay period not created when sent</span>}
                                 </>
                               ) : (
                                 <span className="text-neutral-400 italic">Not yet created</span>
                               )}
                             </TableCell>
                             <TableCell className="text-sm">
-                              {log.pay_period
-                                ? formatDate(log.pay_period.pay_date)
-                                : log.expected_pay_date
-                                  ? formatDate(log.expected_pay_date)
-                                  : '—'}
+                              {payday.sent ? formatDate(payday.sent) : '—'}
+                              {payday.current && <span className="block text-xs text-neutral-500">Now {formatDate(payday.current)}</span>}
                             </TableCell>
                             <TableCell className="text-sm text-neutral-500">
                               {formatGuamDateTime(log.sent_at)}

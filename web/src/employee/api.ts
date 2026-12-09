@@ -1,6 +1,7 @@
 // Client for /api/v1/employee/*. Every call carries the Clerk session token
 // (except sign-up's activation, made before any session); every call except
-// links, claim and reactivate also carries X-Employee-Link-Id.
+// links, claim, reactivate, workspaces and time entry also carries
+// X-Employee-Link-Id. Time entry carries X-Time-Only-Grant-Id instead.
 // The API answers every employee failure with a bare 404 so it never reveals
 // whether a person or record exists. Recheck the link before using a scoped
 // 404 to close the session. The client still never distinguishes inaccessible
@@ -10,13 +11,17 @@ import { W4ApiProblem, type W4Confirmation, type W4Draft, type W4DraftState, typ
   type W4PaperCopy, type W4Receipt, type W4Step } from './w4-contracts';
 import { SUPPORT_HEADER } from '@/support/grant';
 import {
+  parseTimeOnlyEntryResult, parseTimeOnlyState, parseWorkspaces,
+  type TimeOnlyEntry, type TimeOnlyState, type WorkspaceDestinations,
+} from './time-only-contracts';
+import {
   parseWorkerScheduleState,
   type WorkerScheduleState,
 } from './schedule-contracts';
 import {
-  accessDay, addressBody, identityBody, isoDate, parseActivation, parseClockActionResult, parseClockState, parseContext, parseDeliveryConsents, parseHelpContacts, parseJob,
+  accessDay, addressBody, identityBody, isoDate, locationBody, parseActivation, parseClockActionResult, parseClockState, parseContext, parseDeliveryConsents, parseHelpContacts, parseJob,
   parseProfile, parseStatementDetail, parseStatementPage, parseTaxForms, parseW2GuAccessProof, verificationIdFrom,
-  type ActivationOutcome, type Address, type ClockBreakType, type ClockExceptionType, type ClockRecoveryKind,
+  type ActivationOutcome, type Address, type ClockBreakType, type ClockExceptionType, type ClockLocationReading, type ClockRecoveryKind,
   type ClockRecoverySource, type DeliveryConsentKind, type DeliveryConsentsState, type EmployeeContextInfo,
   type EmployeeJob, type EmployeeProfile, type HelpContact, type IdentityCheck, type PhoneClockActionResult, type PhoneClockState,
   type StatementDetail, type StatementPage, type TaxForm, type W2GuAccessProofChallenge,
@@ -51,7 +56,9 @@ export type EmployeeApiErrorKind =
   | 'work_category_not_assigned' | 'work_category_archived' | 'no_active_assignment'
   | 'incomplete_work_choice'
   | 'work_choice_retired' | 'work_choice_merged' | 'work_choices_unavailable'
-  | 'invalid_work_choice' | 'client_required' | 'category_required_for_task' | 'category_not_for_client';
+  | 'invalid_work_choice' | 'client_required' | 'category_required_for_task' | 'category_not_for_client'
+  | 'invalid_minutes' | 'invalid_description' | 'time_entry_key_reused'
+  | 'location_outside_site' | 'location_refused' | 'location_unavailable' | 'invalid_location' | 'location_rules_off';
 
 export class EmployeeApiError extends Error {
   readonly kind: EmployeeApiErrorKind;
@@ -128,6 +135,8 @@ export interface EmployeeApiOptions {
 
 interface RequestOptions {
   linkId?: string;
+  /** A time-only contributor's grant (p2.01), sent in place of a link. */
+  timeOnlyGrantId?: string;
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   body?: unknown;
   signal?: AbortSignal;
@@ -194,6 +203,10 @@ export function errorForStatus(
     || code === 'client_required'
     || code === 'category_required_for_task'
     || code === 'category_not_for_client'
+    || code === 'invalid_minutes'
+    || code === 'invalid_description'
+    || code === 'invalid_location'
+    || code === 'location_rules_off'
   )) {
     return new EmployeeApiError(code, status);
   }
@@ -228,6 +241,10 @@ export function errorForStatus(
     || code === 'work_choice_retired'
     || code === 'work_choice_merged'
     || code === 'work_choices_unavailable'
+    || code === 'time_entry_key_reused'
+    || code === 'location_outside_site'
+    || code === 'location_refused'
+    || code === 'location_unavailable'
   )) {
     return new EmployeeApiError(code, status, null, code === 'work_choice_merged' ? replacementName(body) : null);
   }
@@ -350,14 +367,16 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     return token;
   }
 
-  async function send(url: URL, { linkId, method = 'GET', body, signal, stepUp = false, anonymous = false }: RequestOptions, accept: string): Promise<Response> {
+  async function send(url: URL, { linkId, timeOnlyGrantId, method = 'GET', body, signal, stepUp = false, anonymous = false }: RequestOptions, accept: string): Promise<Response> {
     if (linkId !== undefined && !isLinkId(linkId)) throw new EmployeeApiError('not_found');
+    if (timeOnlyGrantId !== undefined && !isLinkId(timeOnlyGrantId)) throw new EmployeeApiError('not_found');
     if (!isOnline()) throw new EmployeeApiError('offline');
 
     const headers: Record<string, string> = { Accept: accept };
     if (!anonymous) headers.Authorization = `Bearer ${await sessionToken(stepUp)}`;
     if (grantToken) headers[SUPPORT_HEADER] = grantToken;
     else if (linkId !== undefined) headers['X-Employee-Link-Id'] = linkId;
+    else if (timeOnlyGrantId !== undefined) headers['X-Time-Only-Grant-Id'] = timeOnlyGrantId;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
 
     let response: Response;
@@ -433,6 +452,33 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     request,
     async links(signal?: AbortSignal): Promise<EmployeeLink[]> {
       return parseLinks(await request<unknown>('/employee/links', { signal }));
+    },
+    /** Other destinations for this login (staff console, time entry). Never stops the employee app from opening. */
+    async workspaces(signal?: AbortSignal): Promise<WorkspaceDestinations> {
+      return parseWorkspaces(await request<unknown>('/employee/workspaces', { signal }));
+    },
+    async timeOnly(grantId: string, signal?: AbortSignal): Promise<TimeOnlyState> {
+      const parsed = parseTimeOnlyState(await request<unknown>('/employee/time_only', { timeOnlyGrantId: grantId, signal }));
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async submitTimeOnlyEntry(
+      grantId: string,
+      actionKey: string,
+      entry: { workDate: string; minutes: number; description: string },
+    ): Promise<{ entry: TimeOnlyEntry; replayed: boolean }> {
+      const response = await send(
+        employeeUrl(base, '/employee/time_only/entries'),
+        {
+          timeOnlyGrantId: grantId,
+          method: 'POST',
+          body: { action_key: actionKey, work_date: entry.workDate, minutes: entry.minutes, description: entry.description },
+        },
+        'application/json',
+      );
+      const parsed = parseTimeOnlyEntryResult(await readJson<unknown>(response));
+      if (!parsed) throw new EmployeeApiError('server');
+      return { entry: parsed, replayed: response.headers.get('X-Idempotent-Replay') === 'true' };
     },
     async context(linkId: string, signal?: AbortSignal): Promise<EmployeeContextInfo> {
       return parseContext(await request<unknown>('/employee/context', { linkId, signal }));
@@ -542,6 +588,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       actionKey: string,
       workChoice?: { siteId?: string | null; workCategoryId?: string | null; assignmentVersion?: number | null },
       practiceChoice?: { clientId: string; categoryId?: string | null; taskId?: string | null },
+      location?: ClockLocationReading | null,
     ): Promise<PhoneClockActionResult> {
       const body: Record<string, unknown> = { action_key: actionKey };
       if (practiceChoice?.clientId) {
@@ -551,6 +598,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
           ...(practiceChoice.taskId ? { task_id: practiceChoice.taskId } : {}),
         };
       }
+      if (location) body.location = locationBody(location);
       if (workChoice?.siteId) body.site_id = workChoice.siteId;
       if (workChoice?.workCategoryId) body.work_category_id = workChoice.workCategoryId;
       if (workChoice?.assignmentVersion !== undefined && workChoice?.assignmentVersion !== null) {
@@ -819,7 +867,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
 export type EmployeeApi = ReturnType<typeof createEmployeeApi>;
 
 /** What the signed-in shell shows when it can't open the employee's pay. */
-export type EmployeeProblem = 'unavailable' | 'ended' | 'signed_out' | 'rate_limited' | 'offline' | 'network' | 'error' | 'mfa_setup' | 'mfa_required' | 'employee_app_unavailable';
+export type EmployeeProblem = 'unavailable' | 'unlinked' | 'ended' | 'signed_out' | 'rate_limited' | 'offline' | 'network' | 'error' | 'mfa_setup' | 'mfa_required' | 'employee_app_unavailable';
 
 /**
  * A failed link check means "isn't available" during setup and "access ended"
@@ -843,13 +891,13 @@ export function problemFor(error: unknown, { opened }: { opened: boolean }): Emp
 /**
  * The links this person can open here. On a client subdomain (`tenantSlug`)
  * only that client's links count, even if the API returns others, and with
- * none the app is "unavailable" there: it never opens another company's pay
- * under this company's branding. Former links stay usable until their access
- * date passes.
+ * none the signed-in login is "unlinked" here: it never opens another
+ * company's pay under this company's branding. Former links stay usable until
+ * their access date passes.
  */
 export function usableLinks(links: EmployeeLink[], today: string, tenantSlug: string | null): EmployeeLink[] | EmployeeProblem {
   const here = tenantSlug ? links.filter((link) => link.subdomainSlug === tenantSlug) : links;
-  if (here.length === 0) return 'unavailable';
+  if (here.length === 0) return 'unlinked';
   const usable = here.filter((link) => link.status !== 'former' || !link.formerAccessUntil || link.formerAccessUntil >= today);
   if (usable.length === 0) return 'ended';
   // Current jobs first, then former ones.

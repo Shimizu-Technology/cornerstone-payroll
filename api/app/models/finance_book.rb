@@ -32,7 +32,7 @@ class FinanceBook < ApplicationRecord
   end
 
   def self.default_for!(organization)
-    organization.with_lock do
+    OrganizationLock.with_lock(organization, mode: "FOR UPDATE") do
       organization.finance_books.find_or_create_by!(is_default: true) do |book|
         book.name = organization.name
         book.legal_name = organization.name

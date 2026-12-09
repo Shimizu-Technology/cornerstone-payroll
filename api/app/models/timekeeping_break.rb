@@ -2,7 +2,7 @@
 
 class TimekeepingBreak < ApplicationRecord
   BREAK_TYPES = %w[paid_rest unpaid_meal on_duty_meal].freeze
-  CAPTURE_CHANNELS = %w[phone manual_recovery].freeze
+  CAPTURE_CHANNELS = %w[phone manual_recovery kiosk].freeze
   STATUSES = %w[active completed].freeze
   QUALIFYING_UNPAID_MEAL_SECONDS = 30 * 60
 
@@ -11,8 +11,10 @@ class TimekeepingBreak < ApplicationRecord
   belongs_to :employee, optional: true
   belongs_to :shift, class_name: "TimekeepingShift"
   belongs_to :module_switch, class_name: "CompanyModuleSwitch"
-  belongs_to :actor_user, class_name: "User"
+  belongs_to :actor_user, class_name: "User", optional: true
   belongs_to :employee_account_link, optional: true
+  belongs_to :kiosk_device, class_name: "TimekeepingKioskDevice", optional: true
+  belongs_to :kiosk_session, class_name: "TimekeepingKioskSession", optional: true
 
   scope :active, -> { where(status: "active") }
   scope :completed, -> { where(status: "completed") }
@@ -25,6 +27,7 @@ class TimekeepingBreak < ApplicationRecord
 
   validates :break_type, inclusion: { in: BREAK_TYPES }
   validates :capture_channel, inclusion: { in: CAPTURE_CHANNELS }
+  validates :end_capture_channel, inclusion: { in: CAPTURE_CHANNELS }, allow_nil: true
   validates :status, inclusion: { in: STATUSES }
   validates :started_at, :start_work_date, :workweek_started_on, :timezone, :start_action_key, presence: true
   validates :timezone, length: { maximum: 64 }
@@ -32,7 +35,10 @@ class TimekeepingBreak < ApplicationRecord
   validates :end_action_key, length: { maximum: 128 }, allow_nil: true
   validates :notes, length: { maximum: 500 }, allow_nil: true
   validates :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
+  validates :actor_user, presence: true, unless: -> { capture_channel == "kiosk" }
+  validates :kiosk_device, :kiosk_session, :employee, presence: true, if: -> { capture_channel == "kiosk" }
   validates :employee, presence: true, if: -> { employee_account_link_id.present? }
+  validate :channel_actor_fields_consistent
   validate :tenant_relations_match
   validate :lifecycle_fields_consistent
   validate :compensation_fields_consistent
@@ -96,6 +102,16 @@ class TimekeepingBreak < ApplicationRecord
     self.employee_id ||= clock_subject&.employee_id
   end
 
+  def channel_actor_fields_consistent
+    if capture_channel == "kiosk"
+      errors.add(:actor_user, "must be blank for kiosk breaks") if actor_user_id.present?
+      errors.add(:employee_account_link, "must be blank for kiosk breaks") if employee_account_link_id.present?
+    else
+      errors.add(:kiosk_device, "must be blank for non-kiosk breaks") if kiosk_device_id.present?
+      errors.add(:kiosk_session, "must be blank for non-kiosk breaks") if kiosk_session_id.present?
+    end
+  end
+
   def tenant_relations_match
     if clock_subject && company_id && clock_subject.company_id != company_id
       errors.add(:clock_subject, "must belong to the same company")
@@ -108,6 +124,16 @@ class TimekeepingBreak < ApplicationRecord
     end
     if module_switch && company_id && module_switch.company_id != company_id
       errors.add(:module_switch, "must belong to the same company")
+    end
+    if kiosk_device && company_id && kiosk_device.company_id != company_id
+      errors.add(:kiosk_device, "must belong to the same company")
+    end
+    if kiosk_session && company_id
+      if kiosk_session.company_id != company_id ||
+          (kiosk_device_id && kiosk_session.kiosk_device_id != kiosk_device_id) ||
+          (clock_subject_id && kiosk_session.clock_subject_id != clock_subject_id)
+        errors.add(:kiosk_session, "must match company, kiosk device, and clock subject")
+      end
     end
     if employee_account_link && company_id
       if employee_account_link.company_id != company_id
@@ -128,6 +154,7 @@ class TimekeepingBreak < ApplicationRecord
       errors.add(:end_work_date, "must be blank while break is active") if end_work_date.present?
       errors.add(:duration_seconds, "must be blank while break is active") unless duration_seconds.nil?
       errors.add(:end_action_key, "must be blank while break is active") if end_action_key.present?
+      errors.add(:end_capture_channel, "must be blank while break is active") if end_capture_channel.present?
       errors.add(:qualifying_unpaid_meal, "must be false while break is active") if qualifying_unpaid_meal?
       errors.add(:fully_relieved, "cannot be true while break is active") if fully_relieved == true
     elsif completed?

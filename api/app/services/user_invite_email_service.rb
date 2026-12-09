@@ -5,6 +5,7 @@ require "digest"
 
 class UserInviteEmailService
   BRAND_NAME = "Cornerstone Payroll"
+  TAX_STAFF_BRAND_NAME = "Cornerstone Tax"
   IDEMPOTENCY_KEY_PREFIX = "user-invite-v1-"
   ROLE_LABELS = {
     "super_admin" => "Super Admin",
@@ -13,7 +14,8 @@ class UserInviteEmailService
     "manager" => "Manager",
     "accountant" => "Accountant",
     "employee" => "Employee",
-    "portal_employee" => "Employee"
+    "portal_employee" => "Employee",
+    "tax_only" => "Cornerstone Tax Staff"
   }.freeze
   EMAIL_STATUSES = %w[queued sent captured refused skipped failed].freeze
 
@@ -35,7 +37,9 @@ class UserInviteEmailService
     def send_invite(user:, invited_by:, invitation_url: nil, clerk_invitation_id: nil)
       record = ->(outcome) { record_email_status(user, outcome, clerk_invitation_id: clerk_invitation_id) }
       demo_company = DemoOutbound.demo_company_for(user)
-      if demo_company && !DemoOutbound.permit?(company: demo_company, email: user.email, channel: "user_invite_email", user: user)
+      demo_organization = DemoOutbound.demo_organization_for(user)
+      if (demo_company || demo_organization) && !DemoOutbound.permit?(company: demo_company, organization: demo_organization,
+          email: user.email, channel: "user_invite_email", user: user)
         return record.call(:refused)
       end
       unless acceptance_url?(invitation_url)
@@ -51,12 +55,12 @@ class UserInviteEmailService
       display_url = invitation_url
 
       key = idempotency_key(user: user, clerk_invitation_id: clerk_invitation_id, invitation_url: invitation_url)
-      response = DemoOutbound.scoped(demo_company) do
+      response = DemoOutbound.scoped(demo_company, organization: demo_organization) do
         StagingMailTransport.deliver(
           {
             from: from_email,
             to: user.email,
-            subject: "You're invited to #{BRAND_NAME}",
+            subject: invite_subject(user),
             html: invite_html(user: user, invited_by: invited_by, button_link: button_link, display_url: display_url)
           },
           options: { idempotency_key: key }
@@ -159,15 +163,114 @@ class UserInviteEmailService
       CGI.escapeHTML(value.to_s)
     end
 
+    def invite_subject(user)
+      return "You're invited to #{TAX_STAFF_BRAND_NAME} Staff Access" if user.tax_only?
+
+      "You're invited to #{BRAND_NAME}"
+    end
+
     def role_label(user)
       if user.client?
         user.client_viewer? ? "Client viewer" : "Client manager"
+      elsif user.tax_only?
+        grant = TaxStaffAccessGrant.active_grant_for_user(user)
+        tax_role_label = case grant&.tax_role
+        when "admin" then "Admin"
+        when "employee" then "Employee"
+        end
+        tax_role_label ? "Cornerstone Tax Staff (#{tax_role_label})" : ROLE_LABELS.fetch("tax_only")
       else
         ROLE_LABELS.fetch(user.role.to_s) { user.role.to_s.tr("_", " ").split.map(&:capitalize).join(" ") }
       end
     end
 
     def invite_html(user:, invited_by:, button_link:, display_url:)
+      if user.tax_only?
+        render_invite_template(
+          user: user,
+          invited_by: invited_by,
+          button_link: button_link,
+          display_url: display_url,
+          title: "#{TAX_STAFF_BRAND_NAME} Staff Invitation",
+          monogram: "CT",
+          brand_heading: "#{TAX_STAFF_BRAND_NAME} Staff",
+          eyebrow: "Tax Staff Invitation",
+          heading_html: "Set up your sign-in for<br>#{h(TAX_STAFF_BRAND_NAME)}",
+          info_body_html: tax_only_info_body_html(user),
+          footer_first_line: "Complete account and two-step sign-in setup first, then sign in at the Cornerstone Tax staff entrance."
+        )
+      else
+        render_invite_template(
+          user: user,
+          invited_by: invited_by,
+          button_link: button_link,
+          display_url: display_url,
+          title: "#{BRAND_NAME} Invitation",
+          monogram: "CP",
+          brand_heading: BRAND_NAME,
+          eyebrow: "Team Invitation",
+          heading_html: "You've been invited to join<br>#{h(BRAND_NAME)}",
+          info_body_html: payroll_info_body_html(user),
+          footer_first_line: "If you already have an account, sign in normally."
+        )
+      end
+    end
+
+    def payroll_info_body_html(user)
+      <<~SNIPPET
+        <p style="margin: 0; font-size: 13px; line-height: 1.7; color: #374151;">
+          Click the button below to finish setting up your account for
+          <strong style="color: #111827;">#{h(user.email)}</strong>.
+          This link opens account setup directly.
+        </p>
+      SNIPPET
+    end
+
+    def tax_only_info_body_html(user)
+      entrance_url = TaxStaffAccess::EntranceUrl.resolve
+      entrance_block = if entrance_url.present?
+        <<~SNIPPET
+          <p style="margin: 10px 0 0 0; font-size: 13px; line-height: 1.7; color: #374151;">
+            After completing account and two-step sign-in setup, sign in at the
+            <strong style="color: #111827;">Cornerstone Tax staff entrance</strong>:
+            <a href="#{h(entrance_url)}" target="_blank" style="color: #2563eb; text-decoration: none; word-break: break-all;">#{h(entrance_url)}</a>
+          </p>
+        SNIPPET
+      else
+        <<~SNIPPET
+          <p style="margin: 10px 0 0 0; font-size: 13px; line-height: 1.7; color: #374151;">
+            After completing account and two-step sign-in setup, sign in at the
+            <strong style="color: #111827;">Cornerstone Tax staff entrance</strong> to access your approved Tax practice work.
+          </p>
+        SNIPPET
+      end
+
+      <<~SNIPPET
+        <p style="margin: 0; font-size: 13px; line-height: 1.7; color: #374151;">
+          Click the button below to complete your Payroll identity account setup and enroll in two-step sign-in (MFA) for
+          <strong style="color: #111827;">#{h(user.email)}</strong>.
+          This link opens account setup directly.
+        </p>
+        #{entrance_block}
+        <p style="margin: 10px 0 0 0; font-size: 12px; line-height: 1.6; color: #4b5563;">
+          This Tax-only sign-in is for Cornerstone Tax staff access only and does not open the Payroll console or payroll records.
+        </p>
+      SNIPPET
+    end
+
+    def render_invite_template(
+      user:,
+      invited_by:,
+      button_link:,
+      display_url:,
+      title:,
+      monogram:,
+      brand_heading:,
+      eyebrow:,
+      heading_html:,
+      info_body_html:,
+      footer_first_line:
+    )
       inviter = h(invited_by&.name.presence || invited_by&.email.presence || "An administrator")
       role = h(role_label(user))
 
@@ -177,7 +280,7 @@ class UserInviteEmailService
           <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>#{h(BRAND_NAME)} Invitation</title>
+            <title>#{h(title)}</title>
           </head>
           <body style="margin: 0; padding: 0; background-color: #f3f4f6; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; -webkit-font-smoothing: antialiased;">
             <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f3f4f6;">
@@ -196,10 +299,10 @@ class UserInviteEmailService
                         <table role="presentation" cellspacing="0" cellpadding="0" style="margin: 0 auto;">
                           <tr>
                             <td style="width: 36px; height: 36px; background-color: #2563eb; border-radius: 8px; text-align: center; vertical-align: middle;">
-                              <span style="color: #ffffff; font-weight: bold; font-size: 16px; line-height: 36px;">CP</span>
+                              <span style="color: #ffffff; font-weight: bold; font-size: 16px; line-height: 36px;">#{h(monogram)}</span>
                             </td>
                             <td style="padding-left: 10px; vertical-align: middle;">
-                              <span style="font-size: 18px; font-weight: 700; color: #111827;">#{h(BRAND_NAME)}</span>
+                              <span style="font-size: 18px; font-weight: 700; color: #111827;">#{h(brand_heading)}</span>
                             </td>
                           </tr>
                         </table>
@@ -219,10 +322,10 @@ class UserInviteEmailService
                     <tr>
                       <td style="padding: 28px 32px 0 32px; text-align: center;">
                         <p style="margin: 0 0 10px 0; color: #2563eb; font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase; font-weight: 700;">
-                          Team Invitation
+                          #{h(eyebrow)}
                         </p>
                         <h1 style="margin: 0; color: #111827; font-size: 22px; line-height: 1.4; font-weight: 700;">
-                          You've been invited to join<br>#{h(BRAND_NAME)}
+                          #{heading_html}
                         </h1>
                       </td>
                     </tr>
@@ -245,11 +348,7 @@ class UserInviteEmailService
                               <p style="margin: 0 0 4px 0; color: #2563eb; font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; font-weight: 700;">
                                 Getting started
                               </p>
-                              <p style="margin: 0; font-size: 13px; line-height: 1.7; color: #374151;">
-                                Click the button below to finish setting up your account for
-                                <strong style="color: #111827;">#{h(user.email)}</strong>.
-                                This link opens account setup directly.
-                              </p>
+                              #{info_body_html}
                             </td>
                           </tr>
                         </table>
@@ -288,7 +387,7 @@ class UserInviteEmailService
                           <tr><td style="height: 1px; background-color: #e5e7eb; font-size: 0;">&nbsp;</td></tr>
                         </table>
                         <p style="margin: 16px 0 0 0; font-size: 11px; line-height: 1.6; color: #6b7280; text-align: center;">
-                          If you already have an account, sign in normally.<br>
+                          #{h(footer_first_line)}<br>
                           If you were not expecting this invite, you can ignore this email.
                         </p>
                       </td>

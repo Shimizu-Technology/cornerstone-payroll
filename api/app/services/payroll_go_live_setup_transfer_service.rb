@@ -134,6 +134,7 @@ class PayrollGoLiveSetupTransferService
       effective_on: review.effective_on,
       schedule_attributes: source_schedule.attributes.symbolize_keys.slice(
         :frequency, :period_rule, :period_start_weekday, :period_anchor_date,
+        :semimonthly_weekday, :semimonthly_first_ordinal, :semimonthly_second_ordinal,
         :pay_date_rule, :pay_date_offset_days, :timezone
       ).merge(notes: "Confirmed from reviewed predecessor client #{review.source_company.name}"),
       workweek_attributes: source_workweek.attributes.symbolize_keys.slice(

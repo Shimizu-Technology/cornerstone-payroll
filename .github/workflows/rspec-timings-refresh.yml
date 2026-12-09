@@ -1,0 +1,87 @@
+name: RSpec timings refresh
+
+# Quality's backend job saves tmp/quality-rspec/timings.json under quality-rspec-timings-<run>-<attempt>,
+# but a cache written from a pull_request or merge_group ref is visible only to that ref. Every
+# other run therefore falls back to the newest cache on main, which went stale on 2026-12-02
+# when MERGE_QUEUE_ENABLED stopped Quality from running backend on pushes to main. That skewed
+# the two RSpec groups by about three minutes.
+#
+# workflow_run workflows run on main's ref, so a cache saved here lands in main's scope and is the
+# newest one every PR and merge group restores. It copies the timings a successful merge-group
+# run already measured, so no spec runs again, and it never runs for pull_request runs.
+on:
+  workflow_run:
+    workflows: [Quality]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Quality run id whose backend-coverage-proof artifact holds the timings
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  refresh:
+    name: Save fresh RSpec timings on main
+    # At job level, so the many skipped runs (every pull_request Quality completion) never take or
+    # displace the single pending slot of a real merge-group refresh.
+    concurrency:
+      group: rspec-timings-refresh
+      cancel-in-progress: false
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.event == 'merge_group' &&
+         github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.repository.full_name == github.repository))
+    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    env:
+      ARTIFACT_RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # Only timings a merge group measured on main's queue may reach main's cache scope, whether this
+      # run came from workflow_run or a manual dispatch.
+      - name: Require a successful merge-group run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::Run id is not a number."; exit 1; }
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ARTIFACT_RUN_ID" --jq '[.path, .event, .conclusion, .head_branch] | @tsv')"
+          IFS=$'\t' read -r path event conclusion branch <<<"$run"
+          if [[ "$path" != ".github/workflows/quality.yml" || "$event" != "merge_group" || "$conclusion" != "success" || "$branch" != gh-readonly-queue/main/* ]]; then
+            echo "::error::Run $ARTIFACT_RUN_ID is not a successful merge-group Quality run on main (path=$path event=$event conclusion=$conclusion branch=$branch)."
+            exit 1
+          fi
+      - name: Download the measured timings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/download-run-artifacts.sh backend-coverage-proof tmp/quality-rspec --merge
+      - name: Validate the timings
+        run: python3 -I .github/scripts/quality_rspec.py check-timings --path tmp/quality-rspec/timings.json
+      # The path is part of a cache's version, so it must match the restore in quality.yml exactly.
+      - uses: actions/cache/save@v4
+        with:
+          path: tmp/quality-rspec/timings.json
+          # This run's id keeps a rerun of the same Quality run from colliding with an existing (immutable) key.
+          key: quality-rspec-timings-${{ env.ARTIFACT_RUN_ID }}-refresh-${{ github.run_id }}-${{ github.run_attempt }}
+      # A denied or skipped cache write only warns, so prove the entry exists on main.
+      - name: Verify the cache entry landed on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY: quality-rspec-timings-${{ env.ARTIFACT_RUN_ID }}-refresh-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          found="$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=$CACHE_KEY&ref=refs/heads/main" --jq '.total_count')"
+          if [[ "$found" -lt 1 ]]; then
+            echo "::error::Cache $CACHE_KEY was not written to refs/heads/main; the RSpec timings are still stale."
+            exit 1
+          fi
+          echo "Cache $CACHE_KEY is on refs/heads/main."

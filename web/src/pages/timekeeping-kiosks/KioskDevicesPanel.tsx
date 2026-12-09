@@ -1,0 +1,269 @@
+import { useState } from 'react';
+import { CalendarClock, LockOpen, ShieldAlert } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  timekeepingKiosksApi,
+  type AdminKioskDevice,
+  type TimekeepingKiosksWorkspace,
+} from '@/services/timekeeping-kiosks';
+import {
+  apiErrorCode,
+  devicePause,
+  deviceStatusLabel,
+  errorText,
+  formatDate,
+  isCompanyPaused,
+  isConflict,
+  pauseAlerted,
+  pauseCountText,
+  pauseDetail,
+  renewBlockedReason,
+  renewRefusalText,
+  setupEndsInDays,
+  setupEndsText,
+  showRenew,
+  type KioskNotify,
+} from './kiosk-admin';
+
+interface KioskDevicesPanelProps {
+  workspace: TimekeepingKiosksWorkspace;
+  notify: KioskNotify;
+  reload: () => Promise<void>;
+  revokingId: string | null;
+  onRevoke: (device: AdminKioskDevice) => void;
+}
+
+const ALERT_NOTE = 'Kiosk admins were emailed about possible PIN guessing. Each unlock is recorded.';
+
+export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRevoke }: KioskDevicesPanelProps) {
+  const now = new Date();
+  const timeZoneBySite = new Map(workspace.sites.map((site) => [site.id, site.timezone]));
+  const companyLock = workspace.company_lock;
+  const companyPaused = isCompanyPaused(companyLock) ? companyLock : null;
+  const liveDevices = workspace.devices.filter((device) => device.status !== 'revoked');
+
+  const [busy, setBusy] = useState<{ deviceId: string; action: 'unlock' | 'renew' } | null>(null);
+  // One per row, so a tap on another row never shifts this one (UI-07).
+  const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
+  const [unlockingAll, setUnlockingAll] = useState(false);
+
+  function setRowError(deviceId: string, text: string | null) {
+    setRowErrors((current) => {
+      const next = { ...current };
+      if (text) next[deviceId] = text;
+      else delete next[deviceId];
+      return next;
+    });
+  }
+
+  async function unlockDevice(device: AdminKioskDevice) {
+    setBusy({ deviceId: device.id, action: 'unlock' });
+    setRowError(device.id, null);
+    try {
+      await timekeepingKiosksApi.unlockDevice(device.id);
+      notify('success', `Unlocked "${device.name}". It takes sign-ins again.`);
+      await reload();
+    } catch (err) {
+      setRowError(device.id, errorText(err, 'Unable to unlock this time clock.'));
+      if (isConflict(err)) void reload();
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function renewDevice(device: AdminKioskDevice) {
+    setBusy({ deviceId: device.id, action: 'renew' });
+    setRowError(device.id, null);
+    try {
+      const res = await timekeepingKiosksApi.renewDevice(device.id);
+      const expiresAt = res.device?.expires_at;
+      notify('success', expiresAt
+        ? `Renewed "${device.name}". Setup now ends ${formatDate(expiresAt, timeZoneBySite.get(device.site_id))}.`
+        : `Renewed "${device.name}".`);
+      await reload();
+    } catch (err) {
+      setRowError(
+        device.id,
+        apiErrorCode(err) === 'renew_not_allowed' ? renewRefusalText(err) : errorText(err, 'Unable to renew this time clock.'),
+      );
+      // The tablet may have been revoked, expired or re-paired meanwhile, so show it as it is now.
+      if (isConflict(err)) void reload();
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function unlockAll() {
+    setUnlockingAll(true);
+    try {
+      const res = await timekeepingKiosksApi.unlockAllDevices();
+      notify('success', `Unlocked all time clocks (${res.devices_count}). They take sign-ins again.`);
+      await reload();
+    } catch (err) {
+      notify('error', errorText(err, 'Unable to unlock the time clocks.'));
+    } finally {
+      setUnlockingAll(false);
+    }
+  }
+
+  return (
+    <section aria-labelledby="kiosk-devices-heading" className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h2 id="kiosk-devices-heading" className="text-lg font-semibold text-neutral-900">Paired and pending kiosks</h2>
+          <p className="mt-1 text-sm text-neutral-600">A time clock pauses after too many wrong PINs. Unlock it here once you know why.</p>
+        </div>
+        {(liveDevices.length > 0 || Boolean(companyPaused)) && (
+          <Button
+            type="button"
+            variant={companyPaused ? 'danger' : 'outline'}
+            onClick={() => { void unlockAll(); }}
+            loading={unlockingAll}
+            loadingLabel="Unlocking…"
+          >
+            <LockOpen aria-hidden="true" className="mr-2 h-4 w-4" />Unlock all time clocks
+          </Button>
+        )}
+      </div>
+
+      {companyPaused && (
+        <div role="alert" className="mt-4 rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-900">
+          <p className="flex items-center gap-2 font-semibold">
+            <ShieldAlert aria-hidden="true" className="h-4 w-4" />All time clocks are paused
+          </p>
+          <p className="mt-1">
+            Too many wrong PINs across the company. {pauseDetail(companyPaused)}.
+            {pauseCountText(companyLock?.pause_count_24h) ? ` ${pauseCountText(companyLock?.pause_count_24h)}.` : ''}
+          </p>
+          <p className="mt-1">{ALERT_NOTE}</p>
+        </div>
+      )}
+
+      {workspace.devices.length === 0 ? (
+        <p className="mt-2 text-sm text-neutral-600">No kiosks paired yet.</p>
+      ) : (
+        <div className="mt-4 max-h-[70dvh] overflow-auto rounded-lg border border-neutral-200" data-testid="devices-table-scroll">
+          <table className="w-full min-w-[820px] border-separate border-spacing-0 text-sm">
+            <caption className="sr-only">Time clocks</caption>
+            <thead>
+              <tr>
+                {/* Sticky header and first column (UI-03). */}
+                <th scope="col" className="sticky left-0 top-0 z-20 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Time clock</th>
+                <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Site</th>
+                <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Status</th>
+                <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Setup ends</th>
+                <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {workspace.devices.map((device) => {
+                const timeZone = timeZoneBySite.get(device.site_id);
+                const pause = devicePause(device, companyLock, now);
+                const ownPause = pause?.scope === 'device';
+                const delay = device.lock?.state === 'delay';
+                const endsIn = setupEndsInDays(device, now);
+                const renewReason = renewBlockedReason(device, now, timeZone);
+                const rowBusy = busy?.deviceId === device.id ? busy.action : null;
+                const countText = pauseCountText(device.pause_count_24h);
+                return (
+                  <tr key={device.id} data-testid={`device-row-${device.id}`} className="align-top">
+                    <th scope="row" className="sticky left-0 z-10 border-b border-neutral-100 bg-white px-3 py-3 text-left font-medium text-neutral-900">
+                      {device.name}
+                    </th>
+                    <td className="border-b border-neutral-100 px-3 py-3 text-neutral-700">{device.site_name ?? 'Unknown'}</td>
+                    <td className="border-b border-neutral-100 px-3 py-3 text-neutral-700">
+                      <p data-testid={`device-status-${device.id}`}>{deviceStatusLabel(device)}</p>
+                      <div className="mt-1 flex flex-col items-start gap-1">
+                        {pause && (
+                          <>
+                            <Badge variant="danger" className="bg-red-600 text-white">
+                              <ShieldAlert aria-hidden="true" className="mr-1 h-3.5 w-3.5" />Paused
+                            </Badge>
+                            <p className="text-xs text-red-800">
+                              {pause.scope === 'company' ? 'All time clocks paused. ' : ''}{pauseDetail(pause, timeZone)}
+                            </p>
+                            {countText && <p className="text-xs text-red-800">{countText}</p>}
+                            {ownPause && pauseAlerted(pause) && <p className="max-w-xs text-xs text-red-800">{ALERT_NOTE}</p>}
+                          </>
+                        )}
+                        {!pause && countText && <p className="text-xs text-neutral-600">{countText}</p>}
+                        {endsIn !== null && (
+                          <Badge variant="warning">
+                            <CalendarClock aria-hidden="true" className="mr-1 h-3.5 w-3.5" />{setupEndsText(endsIn)}
+                          </Badge>
+                        )}
+                      </div>
+                      {device.re_pair_required && device.status !== 'revoked' && (
+                        <p className="mt-1 max-w-xs text-xs text-amber-800">
+                          This pairing was made before the phone clock was paused and no longer works. Remove it, then create a new pairing code for the tablet.
+                        </p>
+                      )}
+                    </td>
+                    <td className="border-b border-neutral-100 px-3 py-3 text-neutral-700">
+                      {device.status === 'paired' && device.expires_at ? formatDate(device.expires_at, timeZone) : '—'}
+                    </td>
+                    <td className="border-b border-neutral-100 px-3 py-3">
+                      <div className="flex items-start gap-2">
+                        {(ownPause || delay) && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="danger"
+                            disabled={busy !== null}
+                            loading={rowBusy === 'unlock'}
+                            loadingLabel="Unlocking…"
+                            onClick={() => { void unlockDevice(device); }}
+                          >
+                            <LockOpen aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />Unlock
+                          </Button>
+                        )}
+                        {workspace.module_open && showRenew(device) && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy !== null || renewReason !== null}
+                            loading={rowBusy === 'renew'}
+                            loadingLabel="Renewing…"
+                            onClick={() => { void renewDevice(device); }}
+                          >
+                            Renew
+                          </Button>
+                        )}
+                        {device.status !== 'revoked' && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="border-red-300 text-red-700"
+                            disabled={revokingId !== null}
+                            loading={revokingId === device.id}
+                            loadingLabel="Revoking…"
+                            onClick={() => onRevoke(device)}
+                          >
+                            {device.re_pair_required ? 'Remove old pairing' : 'Revoke kiosk'}
+                          </Button>
+                        )}
+                      </div>
+                      {/* Reserved under the buttons so a refusal never moves them (UI-07). */}
+                      <p role="status" aria-live="polite" data-testid={`device-feedback-${device.id}`} className="mt-1 min-h-5 max-w-sm text-xs text-red-700">
+                        {rowErrors[device.id] ?? ''}
+                      </p>
+                      {pause?.scope === 'company' && (
+                        <p className="max-w-sm text-xs text-neutral-600">Use Unlock all time clocks to reopen it.</p>
+                      )}
+                      {showRenew(device) && renewReason && (
+                        <p className="max-w-sm text-xs text-neutral-600">{renewReason}</p>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}

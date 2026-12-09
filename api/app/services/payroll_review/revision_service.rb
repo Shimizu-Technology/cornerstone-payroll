@@ -203,8 +203,12 @@ module PayrollReview
 
     attr_reader :pay_period, :actor
 
+    # A client decision re-reads the client portal entitlement under the
+    # company lock; staff-recorded approvals and overrides aren't gated.
     def with_decision_lock
-      Company.find(pay_period.company_id).with_lock(requires_new: true) do
+      company = Company.find(pay_period.company_id)
+      company.with_lock(requires_new: true) do
+        PlatformEntitlements.require_module!(company, PlatformEntitlements::CLIENT_PORTAL_MODULE) if actor&.client?
         pay_period.with_lock { yield }
       end
     end

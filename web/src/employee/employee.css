@@ -10,6 +10,7 @@
 @import "../theme.css";
 @source "./";
 @source "../EmployeeApp.tsx";
+@source "../components/AppErrorFallback.tsx";
 @source "../components/account";
 
 /* As in index.css: a bare border uses the light line color, not the text color. */
@@ -32,6 +33,16 @@ body,
 
 html,
 body {
+  overflow-x: hidden;
+  /* clip, not hidden: hidden makes body a scroll box, and the sticky header then scrolls away. */
+  overflow-x: clip;
+}
+
+/* The time clock is its own full-screen frame (.kiosk, 100dvh, overflow hidden) and
+   keeps the overflow it was built and tested with; the document-scroll shell is not
+   its layout. */
+html:has(.kiosk),
+html:has(.kiosk) body {
   overflow-x: hidden;
 }
 
@@ -141,15 +152,42 @@ body {
  * Phone (under 600px): header, content, and the five tabs fixed at the bottom.
  * 600px and up: a top bar with the tabs and Sign out, content centered at 1120px.
  * 1024px and up: two-column Home and list-and-detail Pay.
+ * The document scrolls, not <main>: a fixed-height shell ended short of iOS
+ * Safari's toolbar and left a dead strip, and kept the toolbars from collapsing.
  */
 .emp-shell {
   --emp-tabbar-height: 56px;
   display: flex;
   flex-direction: column;
-  height: 100vh;
-  height: 100dvh;
+  min-height: 100vh;
+  min-height: 100dvh;
   width: 100%;
   background: var(--emp-bg);
+}
+
+/* The banner, header, and status bars stay on screen while the page scrolls. */
+.emp-top {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+/* Anchor jumps and focused fields land below the sticky top (height set in Shell.tsx). */
+html:has(.emp-shell) {
+  scroll-padding-top: var(--emp-top-height, 0px);
+}
+
+/* While a dialog is open, the page behind it holds still (not in print, which paginates). */
+@media screen {
+  html:has(.emp-shell):has(.emp-dialog-backdrop, [data-dialog-portal], [aria-modal="true"], [data-scroll-lock]) {
+    overflow: hidden;
+  }
+}
+
+/* Clerk's account modal sizes to 100vh, which runs under the browser toolbar on phones. */
+.cl-modalBackdrop {
+  height: 100dvh !important;
+  overscroll-behavior: contain;
 }
 
 .emp-header {
@@ -246,6 +284,57 @@ body {
   background: #f1f5f9;
 }
 
+/* Time for costing: a frame outside the link session, so Sign out shows at every width. */
+.emp-time-signout {
+  flex: none;
+  margin-left: auto;
+}
+
+/* Hidden until a keyboard user tabs to it. */
+.emp-skip-link {
+  position: absolute;
+  top: 8px;
+  left: 16px;
+  z-index: 60;
+  padding: 10px 16px;
+  min-height: 44px;
+  border-radius: 10px;
+  background: #fff;
+  color: var(--action);
+  font-weight: 600;
+  box-shadow: 0 2px 10px rgb(15 23 42 / 0.18);
+  transform: translateY(-200%);
+}
+
+.emp-skip-link:focus {
+  transform: none;
+}
+
+.emp-time-textarea {
+  min-height: 96px;
+  padding: 12px 14px;
+  resize: vertical;
+}
+
+.emp-time-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.emp-time-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-top: 1px solid #eef2f6;
+}
+
+.emp-time-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
 .emp-brand-text {
   display: flex;
   flex-direction: column;
@@ -255,7 +344,7 @@ body {
 .emp-brand-name-row {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
 }
@@ -278,9 +367,9 @@ body {
 
 .emp-brand-name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* Wrap instead of truncating so the company name survives large text sizes (audit SF-5). */
+  overflow-wrap: anywhere;
+  white-space: normal;
   font-family: "Plus Jakarta Sans", "Source Sans 3", system-ui, sans-serif;
   font-size: 1.06rem;
   font-weight: 800;
@@ -294,10 +383,6 @@ body {
 
 .emp-main {
   flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
   padding: 0 env(safe-area-inset-right, 0px) calc(var(--emp-tabbar-height) + env(safe-area-inset-bottom, 0px)) env(safe-area-inset-left, 0px);
 }
 
@@ -463,7 +548,7 @@ body {
     max-width: 1120px;
     min-height: 68px;
     margin: 0 auto;
-    padding: 0 24px;
+    padding: 6px 24px;
     gap: 24px;
   }
 
@@ -482,8 +567,11 @@ body {
     color: #475569;
   }
 
+  /* Supervisor view and Sign out stay together on the right. */
   .emp-header .emp-header-signout {
-    display: inline-flex;
+    display: flex;
+    align-items: center;
+    gap: 8px;
     margin-left: auto;
     flex: none;
   }
@@ -534,6 +622,28 @@ body {
   .emp-narrow-button {
     width: auto;
     align-self: flex-start;
+  }
+}
+
+/* View switch (p2.01): brand, tabs, both switch links and Sign out don't fit the
+   top bar beside a long employer name, so a login with a switch keeps the Account
+   menu, which lists the switch links and Sign out, at every width. */
+@media (min-width: 600px) {
+  .emp-shell[data-switch="true"] .emp-header-account-wrap {
+    display: block;
+    margin-left: auto;
+  }
+
+  .emp-shell[data-switch="true"] .emp-header .emp-header-signout {
+    display: none;
+  }
+}
+
+/* From 900px the employer's name shows, and a long one shortens with an ellipsis
+   instead of wrapping the tab labels onto two lines. */
+@media (min-width: 900px) {
+  .emp-tab {
+    white-space: nowrap;
   }
 }
 
@@ -1684,9 +1794,14 @@ select.emp-input {
     box-shadow: none !important;
   }
 
+  .emp-top {
+    position: static !important;
+  }
+
   .emp-shell,
   .emp-main {
     height: auto !important;
+    min-height: 0 !important;
     overflow: visible !important;
     background: #fff !important;
     padding: 0 !important;

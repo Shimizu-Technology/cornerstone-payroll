@@ -89,6 +89,25 @@ export function posthogOrigins(env = {}) {
   )
 }
 
+const SENTRY_INGEST_HOST_PATTERN = /^(?:(?:[a-z0-9-]+\.)?ingest(?:\.[a-z0-9-]+)?\.sentry\.io|sentry\.io)$/i
+
+export function sentryOrigin(env = {}) {
+  if (env.VITE_DEPLOYMENT_ENV === 'local') return null
+  const rawDsn = String(env.VITE_SENTRY_DSN ?? '').trim()
+  if (!rawDsn) return null
+
+  let url
+  try {
+    url = new URL(rawDsn)
+  } catch {
+    throw new Error('VITE_SENTRY_DSN must be a valid Sentry HTTPS DSN URL')
+  }
+  if (url.protocol !== 'https:' || url.port || !SENTRY_INGEST_HOST_PATTERN.test(url.hostname)) {
+    throw new Error('VITE_SENTRY_DSN must use an official Sentry HTTPS ingest host')
+  }
+  return `https://${url.hostname.toLowerCase()}`
+}
+
 // Same host rule as ClerkTokenVerifier::HOSTNAME_PATTERN (api/app/services/clerk_token_verifier.rb),
 // so the build accepts exactly the frontend API hosts the API would verify tokens for.
 const CLERK_HOSTNAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i
@@ -120,11 +139,12 @@ export function clerkFrontendOrigin(publishableKey, { production = false } = {})
 // origins (e.g. https://us.i.posthog.com and https://us-assets.i.posthog.com). Custom hosts
 // are rejected so script-src is never opened to arbitrary third-party domains.
 // The only wildcards allowed are the documented Clerk ones (employeeSurfaceDeploy.test.ts enforces that).
-export function contentSecurityPolicy({ apiOrigin: api, clerkOrigin, posthog = null }) {
+export function contentSecurityPolicy({ apiOrigin: api, clerkOrigin, posthog = null, sentry = null }) {
   const posthogScriptSources = posthog ? [posthog.assetsOrigin] : []
   const posthogConnectSources = posthog
     ? Array.from(new Set([posthog.apiOrigin, posthog.assetsOrigin]))
     : []
+  const sentryConnectSources = sentry ? [sentry] : []
   const scriptSrc = [
     "'self'",
     clerkOrigin,
@@ -140,6 +160,7 @@ export function contentSecurityPolicy({ apiOrigin: api, clerkOrigin, posthog = n
     'https://clerk-telemetry.com',
     'https://*.clerk-telemetry.com',
     ...posthogConnectSources,
+    ...sentryConnectSources,
   ].join(' ')
 
   return [
@@ -184,6 +205,7 @@ export function finalizeEmployeeDist({ distDir, deployDir, env }) {
       production: env.VITE_DEPLOYMENT_ENV === 'production',
     }),
     posthog: posthogOrigins(env),
+    sentry: sentryOrigin(env),
   }
   writeFileSync(
     path.join(distDir, '_headers'),
@@ -199,11 +221,12 @@ export function finalizeEmployeeDist({ distDir, deployDir, env }) {
   return origins
 }
 
-export function staffReportOnlyCsp({ apiOrigin: api, apiWsOrigin, clerkOrigin, posthog = null }) {
+export function staffReportOnlyCsp({ apiOrigin: api, apiWsOrigin, clerkOrigin, posthog = null, sentry = null }) {
   const posthogScriptSources = posthog ? [posthog.assetsOrigin] : []
   const posthogConnectSources = posthog
     ? Array.from(new Set([posthog.apiOrigin, posthog.assetsOrigin]))
     : []
+  const sentryConnectSources = sentry ? [sentry] : []
   const scriptSrc = [
     "'self'",
     clerkOrigin,
@@ -221,6 +244,7 @@ export function staffReportOnlyCsp({ apiOrigin: api, apiWsOrigin, clerkOrigin, p
     'https://*.clerk-telemetry.com',
     'https://*.r2.cloudflarestorage.com',
     ...posthogConnectSources,
+    ...sentryConnectSources,
   ].join(' ')
 
   return [
@@ -267,7 +291,8 @@ export function finalizeStaffDist({ distDir, env }) {
   const posthog = posthogOrigins(env) ?? (['staging', 'local'].includes(env.VITE_DEPLOYMENT_ENV)
     ? null
     : { apiOrigin: DEFAULT_POSTHOG_HOST, assetsOrigin: 'https://us-assets.i.posthog.com' })
-  const origins = { apiOrigin: httpOrigin, apiWsOrigin: wsOrigin, clerkOrigin, posthog }
+  const sentry = sentryOrigin(env)
+  const origins = { apiOrigin: httpOrigin, apiWsOrigin: wsOrigin, clerkOrigin, posthog, sentry }
   writeFileSync(path.join(distDir, '_headers'), renderStaffHeaders(origins))
   const staffRedirects = readFileSync(path.join(webDir, 'public', '_redirects'), 'utf8')
   const apiUrl = String(env.VITE_API_URL ?? '').trim()

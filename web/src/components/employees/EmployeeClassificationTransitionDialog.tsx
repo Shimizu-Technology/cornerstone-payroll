@@ -198,7 +198,7 @@ export function EmployeeClassificationTransitionDialog({
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => !saving && onOpenChange(nextOpen)}>
-      <DialogContent className="max-h-[calc(100vh-2rem)] max-w-2xl overflow-y-auto rounded-3xl p-0">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl overflow-y-auto rounded-3xl p-0">
         <div className="border-b border-neutral-200 bg-neutral-950 px-6 py-5 text-white sm:rounded-t-3xl">
           <DialogHeader>
             <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl bg-white/10 ring-1 ring-white/15">

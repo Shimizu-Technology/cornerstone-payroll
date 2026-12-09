@@ -7,6 +7,7 @@ module Api
         include CompanyRlsScoped
         include Auditable
         include ExplicitCompanyAccess
+        include FirmOperationsWriteGuard
 
         class CompanyWriteAccessChanged < StandardError; end
         rescue_from CompanyWriteAccessChanged do
@@ -20,6 +21,11 @@ module Api
           render json: { error: error.message, code: "hours_source_conflict", hours_source_conflict: error.details }, status: :conflict
         end
 
+        # Raised inside the pay-run lock, so the transaction has rolled back.
+        rescue_from PayPeriodWorksheetDrafts::Error do |error|
+          render json: error.as_json, status: error.status
+        end
+
         before_action :require_staff_access!
         before_action :enforce_finance_context!
         before_action :enforce_finance_book_context!
@@ -27,6 +33,7 @@ module Api
         before_action :enforce_test_workspace_access!
         before_action :enforce_contained_company_safety!
         before_action :enforce_high_impact_role_policy!
+        before_action :enforce_firm_ops_entitlement!, if: :firm_ops_request?
 
         private
 
@@ -42,6 +49,17 @@ module Api
 
         def rls_system_reason
           "Organization finance book operations" if finance_request?
+        end
+
+        def firm_ops_request?
+          PlatformEntitlements::FirmOperations.controller?(controller_path)
+        end
+
+        # Finance requests name their organization; company-scoped Firm
+        # Operations surfaces (general transmittals) act for the selected
+        # company's organization.
+        def firm_ops_organization
+          finance_request? ? current_organization : current_company&.organization
         end
 
         # Call after locking the company, inside the business write transaction.
@@ -193,7 +211,10 @@ module Api
           # Company routes identify their resource independently of the header.
           target_id = if controller_path == "api/v1/admin/companies"
             params[:id]
-          elsif controller_path.in?(%w[api/v1/admin/client_operating_profiles api/v1/admin/company_module_switches api/v1/admin/hr_offboarding_options])
+          elsif controller_path.in?(%w[
+            api/v1/admin/client_operating_profiles api/v1/admin/company_module_switches api/v1/admin/hr_offboarding_options
+            api/v1/admin/companies/entitlements api/v1/admin/companies/checklist_items
+          ])
             params[:company_id]
           elsif controller_path == "api/v1/admin/employee_contact_hygiene" && params[:company_id].present?
             params[:company_id]
