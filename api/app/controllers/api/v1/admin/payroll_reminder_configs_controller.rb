@@ -109,7 +109,12 @@ module Api
                 reminder_type: log.reminder_type,
                 sent_at: log.sent_at,
                 recipients_snapshot: log.recipients_snapshot,
-                expected_pay_date: log.expected_pay_date
+                expected_pay_date: log.expected_pay_date,
+                # The payday a files_due / approval_due reminder was sent for,
+                # kept even if the pay period's payday changes later.
+                scheduled_pay_date: log.scheduled_pay_date,
+                cycle_start_date: log.cycle_start_date,
+                cycle_end_date: log.cycle_end_date
               }
 
               if log.pay_period
@@ -140,6 +145,8 @@ module Api
             recipients: config.recipients || [],
             days_before_due: config.days_before_due,
             send_overdue_alerts: config.send_overdue_alerts,
+            # Files due / Approve by replace Create payroll / Upcoming while on.
+            firm_ops_enabled: ModuleSwitch.on?(current_company, ModuleSwitch::FIRM_OPS_KEY),
             created_at: config.created_at,
             updated_at: config.updated_at
           }

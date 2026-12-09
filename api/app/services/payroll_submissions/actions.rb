@@ -70,7 +70,7 @@ module PayrollSubmissions
 
       message = nil
       replayed = false
-      ModuleSwitch.with_open_locks(@company, [], expected_organization_id: expected_organization_id) do
+      PlatformEntitlements.with_portal_write_locks(@company, actor: @actor, expected_organization_id: expected_organization_id) do
         period = @catalog.materialize!(entry)
         period.lock!
         thread = period.client_portal_thread
@@ -97,7 +97,7 @@ module PayrollSubmissions
     end
 
     def locked(period)
-      ModuleSwitch.with_open_locks(@company, [], expected_organization_id: expected_organization_id) do
+      PlatformEntitlements.with_portal_write_locks(@company, actor: @actor, expected_organization_id: expected_organization_id) do
         period.lock!
         yield
       end

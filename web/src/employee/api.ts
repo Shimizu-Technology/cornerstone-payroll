@@ -21,9 +21,9 @@ import {
   type WorkerScheduleState,
 } from './schedule-contracts';
 import {
-  accessDay, addressBody, identityBody, isoDate, parseActivation, parseClockActionResult, parseClockState, parseContext, parseDeliveryConsents, parseHelpContacts, parseJob,
+  accessDay, addressBody, identityBody, isoDate, locationBody, parseActivation, parseClockActionResult, parseClockState, parseContext, parseDeliveryConsents, parseHelpContacts, parseJob,
   parseProfile, parseStatementDetail, parseStatementPage, parseTaxForms, parseW2GuAccessProof, verificationIdFrom,
-  type ActivationOutcome, type Address, type ClockBreakType, type ClockExceptionType, type ClockRecoveryKind,
+  type ActivationOutcome, type Address, type ClockBreakType, type ClockExceptionType, type ClockLocationReading, type ClockRecoveryKind,
   type ClockRecoverySource, type DeliveryConsentKind, type DeliveryConsentsState, type EmployeeContextInfo,
   type EmployeeJob, type EmployeeProfile, type HelpContact, type IdentityCheck, type PhoneClockActionResult, type PhoneClockState,
   type StatementDetail, type StatementPage, type TaxForm, type W2GuAccessProofChallenge,
@@ -61,7 +61,8 @@ export type EmployeeApiErrorKind =
   | 'invalid_work_choice' | 'client_required' | 'category_required_for_task' | 'category_not_for_client'
   | 'invalid_minutes' | 'invalid_description' | 'time_entry_key_reused'
   | 'work_details_required' | 'invalid_service_period' | 'invalid_lines' | 'split_total_mismatch' | 'session_too_old'
-  | 'session_too_short' | 'work_lines_unavailable' | 'shift_already_split' | 'shift_not_completed' | 'work_log_key_reused';
+  | 'session_too_short' | 'work_lines_unavailable' | 'shift_already_split' | 'shift_not_completed' | 'work_log_key_reused'
+  | 'location_outside_site' | 'location_refused' | 'location_unavailable' | 'invalid_location' | 'location_rules_off';
 
 /** Work line refusals whose body says which line and what it needs (p2.03). */
 const WORK_LINE_DETAIL_CODES = new Set(['work_details_required', 'invalid_service_period', 'invalid_minutes', 'invalid_description',
@@ -223,6 +224,8 @@ export function errorForStatus(
     || code === 'split_total_mismatch'
     || code === 'session_too_old'
     || code === 'session_too_short'
+    || code === 'invalid_location'
+    || code === 'location_rules_off'
   )) {
     return new EmployeeApiError(code, status, null, null, WORK_LINE_DETAIL_CODES.has(code) ? record(body) : null);
   }
@@ -262,6 +265,9 @@ export function errorForStatus(
     || code === 'shift_already_split'
     || code === 'shift_not_completed'
     || code === 'work_log_key_reused'
+    || code === 'location_outside_site'
+    || code === 'location_refused'
+    || code === 'location_unavailable'
   )) {
     return new EmployeeApiError(code, status, null, code === 'work_choice_merged' ? replacementName(body) : null,
       WORK_LINE_DETAIL_CODES.has(code) ? record(body) : null);
@@ -632,6 +638,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       actionKey: string,
       workChoice?: { siteId?: string | null; workCategoryId?: string | null; assignmentVersion?: number | null },
       practiceChoice?: { clientId: string; categoryId?: string | null; taskId?: string | null },
+      location?: ClockLocationReading | null,
     ): Promise<PhoneClockActionResult> {
       const body: Record<string, unknown> = { action_key: actionKey };
       if (practiceChoice?.clientId) {
@@ -641,6 +648,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
           ...(practiceChoice.taskId ? { task_id: practiceChoice.taskId } : {}),
         };
       }
+      if (location) body.location = locationBody(location);
       if (workChoice?.siteId) body.site_id = workChoice.siteId;
       if (workChoice?.workCategoryId) body.work_category_id = workChoice.workCategoryId;
       if (workChoice?.assignmentVersion !== undefined && workChoice?.assignmentVersion !== null) {
@@ -909,7 +917,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
 export type EmployeeApi = ReturnType<typeof createEmployeeApi>;
 
 /** What the signed-in shell shows when it can't open the employee's pay. */
-export type EmployeeProblem = 'unavailable' | 'ended' | 'signed_out' | 'rate_limited' | 'offline' | 'network' | 'error' | 'mfa_setup' | 'mfa_required' | 'employee_app_unavailable';
+export type EmployeeProblem = 'unavailable' | 'unlinked' | 'ended' | 'signed_out' | 'rate_limited' | 'offline' | 'network' | 'error' | 'mfa_setup' | 'mfa_required' | 'employee_app_unavailable';
 
 /**
  * A failed link check means "isn't available" during setup and "access ended"
@@ -933,13 +941,13 @@ export function problemFor(error: unknown, { opened }: { opened: boolean }): Emp
 /**
  * The links this person can open here. On a client subdomain (`tenantSlug`)
  * only that client's links count, even if the API returns others, and with
- * none the app is "unavailable" there: it never opens another company's pay
- * under this company's branding. Former links stay usable until their access
- * date passes.
+ * none the signed-in login is "unlinked" here: it never opens another
+ * company's pay under this company's branding. Former links stay usable until
+ * their access date passes.
  */
 export function usableLinks(links: EmployeeLink[], today: string, tenantSlug: string | null): EmployeeLink[] | EmployeeProblem {
   const here = tenantSlug ? links.filter((link) => link.subdomainSlug === tenantSlug) : links;
-  if (here.length === 0) return 'unavailable';
+  if (here.length === 0) return 'unlinked';
   const usable = here.filter((link) => link.status !== 'former' || !link.formerAccessUntil || link.formerAccessUntil >= today);
   if (usable.length === 0) return 'ended';
   // Current jobs first, then former ones.

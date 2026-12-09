@@ -29,6 +29,7 @@ RSpec.describe "Practice filing profile", type: :request do
     company.update_columns(payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox", migration_source_company_id: create(:company).id, migration_rehearsal_status: "ready", test_workspace_expires_at: 1.day.from_now, migration_rehearsal_created_by_id: user.id)
     patch "/api/v1/admin/filing_submitter", params: { profile: { name: "Changed" } }
     expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body).to include("code" => Company::CONTAINED_COMPANY_RESTRICTED_CODE)
     expect(FilingSubmitter.where(organization: company.organization)).to be_empty
   end
 
@@ -52,5 +53,24 @@ RSpec.describe "Practice filing profile", type: :request do
     patch "/api/v1/admin/filing_submitter", params: { profile: { name: "Changed" } }
     expect(response).to have_http_status(:forbidden)
     expect(profile.reload.name).to eq("Practice")
+  end
+
+  it "flags contained_company and blocks updates when an admin views a demo company" do
+    demo_company = create(:company, organization: company.organization, demo: true)
+    allow_any_instance_of(Api::V1::Admin::FilingSubmittersController).to receive(:current_company_id).and_return(demo_company.id)
+    get "/api/v1/admin/filing_submitter"
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include(
+      "can_edit" => false,
+      "contained_company" => true,
+      "can_manage_organization" => true
+    )
+    patch "/api/v1/admin/filing_submitter", params: { profile: { name: "Blocked Demo Update" } }
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body).to include(
+      "code" => Company::CONTAINED_COMPANY_RESTRICTED_CODE,
+      "error" => Company::DEMO_UNAVAILABLE_MESSAGE
+    )
+    expect(FilingSubmitter.where(organization: company.organization)).to be_empty
   end
 end

@@ -28,6 +28,7 @@ import { PayrollLiabilityCenter } from '@/components/payroll/PayrollLiabilityCen
 import { CheckRegister } from '@/components/checks/CheckRegister';
 import { formatDateRange, formatGuamDate } from '@/lib/utils';
 import { guamBusinessDate, guamTaxPeriod } from '@/lib/payrollBusinessDate';
+import { appScroller } from '@/lib/app-scroll';
 
 const CHECK_TYPE_LABELS: Record<NonEmployeeCheckType, string> = {
   contractor: 'Contractor',
@@ -337,7 +338,7 @@ export function ChecksPayments() {
     setError(null);
     setShowForm(true);
     setForm(cloneFormState(check));
-    window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
+    window.requestAnimationFrame(() => appScroller().scrollTo({ top: 0, behavior: 'smooth' }));
   };
 
   const handleSavedCheck = (updated: NonEmployeeCheck) => {
@@ -369,7 +370,7 @@ export function ChecksPayments() {
         amount: Math.max(obligation.unreserved_amount, 0).toFixed(2),
       })),
     });
-    window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
+    window.requestAnimationFrame(() => appScroller().scrollTo({ top: 0, behavior: 'smooth' }));
   };
 
   const handleMarkPrinted = async (check: NonEmployeeCheck) => {

@@ -1,8 +1,11 @@
 # frozen_string_literal: true
 
 class InvoiceRecurrenceGenerator
-  def self.generate_due!(today: nil)
-    InvoiceRecurrence.where(active: true).where("next_on <= ?", today || PayrollBusinessClock.today + 1).order(:id).pluck(:id).each do |id|
+  # Recurrences of organizations in except_organization_ids are left as they
+  # are (Firm Operations not entitled) and resume if the module returns.
+  def self.generate_due!(today: nil, except_organization_ids: [])
+    InvoiceRecurrence.where(active: true).where("next_on <= ?", today || PayrollBusinessClock.today + 1)
+                     .where.not(organization_id: except_organization_ids).order(:id).pluck(:id).each do |id|
       begin
         120.times { break unless generate!(id, today: today) }
       rescue StandardError => e
@@ -44,7 +47,10 @@ class InvoiceRecurrenceGenerator
 
       date = recurrence.next_on
       source = recurrence.source_invoice
-      unless source.origin == "native" && source.issued? && !source.voided? && usable_source?(source)
+      # A Tax Practice source never recurs (#976); the database refuses such a
+      # recurrence, so this only ends one that predates the guard.
+      unless source.origin == "native" && source.issued? && !source.voided? && usable_source?(source) &&
+             !source.tax_practice_restricted?
         recurrence.update!(active: false)
         return
       end
@@ -63,6 +69,9 @@ class InvoiceRecurrenceGenerator
           invoice_billing_profile: source.invoice_billing_profile,
           invoice_recipient: source.invoice_recipient,
           invoice_recurrence: recurrence,
+          # Never drop the tag, so a generated invoice can't surface a Tax
+          # Practice recipient (the model then refuses the recurrence).
+          tax_practice_origin: source.tax_practice_restricted?,
           recurrence_on: date,
           invoice_date: date,
           due_date: date + due_days,

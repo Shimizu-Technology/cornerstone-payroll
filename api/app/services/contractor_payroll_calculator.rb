@@ -26,6 +26,7 @@ class ContractorPayrollCalculator < PayrollCalculator
     clear_deduction_state
     zero_out_taxes
     record_payroll_field_employee_deductions
+    apply_contractor_named_loan_repayments!
     record_payroll_field_employer_contributions
     calculate_totals
     calculate_net_pay
@@ -34,6 +35,17 @@ class ContractorPayrollCalculator < PayrollCalculator
   end
 
   private
+
+  # A worksheet amount (named_loan_payments) suppresses the linked field's
+  # mirror (record_payroll_field_employee_deductions), so it posts as the
+  # loan's own row, as on a W-2 paycheck: one row at the validated amount; an
+  # explicit 0 skips the loan, and without one the field posts the default.
+  # Historical recalculations keep the saved rows, as on a W-2 paycheck.
+  def apply_contractor_named_loan_repayments!
+    return if historical_calculation?
+
+    apply_named_loan_repayments!
+  end
 
   def calculate_gross_pay
     if pay_period.off_cycle_tips_run?

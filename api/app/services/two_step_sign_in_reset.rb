@@ -384,7 +384,7 @@ class TwoStepSignInReset
       # takes them in, so a transfer and a reset wait for each other instead
       # of deadlocking. A user who moved since this read is refused below.
       organization_ids = User.where(id: [ @actor.id, @user.id ]).pluck(:organization_id).compact.uniq
-      statuses = Organization.where(id: organization_ids).order(:id).lock("FOR SHARE").pluck(:id, :status).to_h
+      statuses = OrganizationLock.lock_all!(organization_ids, mode: "FOR SHARE").to_h { |org| [ org.id, org.status ] }
       # FOR NO KEY UPDATE blocks role, status, organization and Clerk binding
       # changes, but not other requests' rows that merely reference these.
       rows = User.where(id: [ @actor.id, @user.id ]).order(:id).lock("FOR NO KEY UPDATE").index_by(&:id)

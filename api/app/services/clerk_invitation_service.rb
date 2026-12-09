@@ -49,7 +49,9 @@ class ClerkInvitationService
 
   def create_invitation(email:, redirect_url: nil, public_metadata: {}, ignore_existing: false)
     scope = DemoOutbound.scope_company
-    if scope && !DemoOutbound.permit?(company: scope, email: email, channel: "clerk_invitation")
+    organization_scope = DemoOutbound.scope_organization
+    if (scope || organization_scope) &&
+        !DemoOutbound.permit?(company: scope, organization: organization_scope, email: email, channel: "clerk_invitation")
       return { success: false, error: Company::DEMO_RECIPIENT_REFUSED_MESSAGE, refused: :recipient_not_allowed }
     end
     StagingOutboundPolicy.clerk_target!(email: email)

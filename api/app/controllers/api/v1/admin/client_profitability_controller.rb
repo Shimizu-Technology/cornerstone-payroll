@@ -9,7 +9,9 @@ module Api
       class ClientProfitabilityController < BaseController
         BOOLEAN = ActiveModel::Type::Boolean.new
 
+        skip_before_action :enforce_firm_ops_entitlement!
         before_action :resolve_profitability_organization!
+        before_action :enforce_firm_ops_entitlement!
 
         def show
           render json: overview
@@ -85,7 +87,8 @@ module Api
           link = WorkHourClientLink.find_or_initialize_by(organization: current_organization, tax_client_id: tax_id(:tax_client_id))
           disposition = params[:disposition].to_s
           company = disposition == "company" ? Company.find_by(id: params[:company_id], organization_id: current_organization.id) : nil
-          recipient = disposition == "recipient" ? InvoiceRecipient.find_by(id: params[:invoice_recipient_id], organization_id: current_organization.id) : nil
+          # A Tax Practice recipient reads as missing (#976).
+          recipient = disposition == "recipient" ? InvoiceRecipient.payroll_visible.find_by(id: params[:invoice_recipient_id], organization_id: current_organization.id) : nil
           link.assign_attributes(active: true, disposition: disposition, company: company, invoice_recipient: recipient, linked_by: current_user,
                                  tax_client_name: params[:tax_client_name].to_s.strip.presence || link.tax_client_name)
           save_link(link)
@@ -169,6 +172,8 @@ module Api
           @profitability_organization
         end
 
+        alias firm_ops_organization current_organization
+
         def settings
           @settings ||= ClientProfitabilitySetting.for(current_organization)
         end
@@ -240,13 +245,15 @@ module Api
         end
 
         # Saved services from the book's senders plus product/service names
-        # already used on issued fee lines, for choosing what is tax prep.
+        # already used on issued fee lines, for choosing what is tax prep. Fee
+        # lines on Tax Practice invoices never appear (#976).
         def service_names(book)
           return [] unless book
 
           catalog = book.invoice_billing_profiles.flat_map { |profile| Array(profile.service_catalog) }
                         .filter_map { |entry| entry["name"] if entry.is_a?(Hash) && entry["line_kind"] == "service_fee" }
-          used = InvoiceLineItem.joins(:invoice).where(invoices: { finance_book_id: book.id }, line_kind: "service_fee")
+          used = InvoiceLineItem.joins(:invoice).merge(Invoice.payroll_visible)
+                                .where(invoices: { finance_book_id: book.id }, line_kind: "service_fee")
                                 .where.not(item_name: "").distinct.limit(200).pluck(:item_name)
           (catalog + used).map(&:squish).uniq { |name| name.downcase }.sort_by(&:downcase)
         end

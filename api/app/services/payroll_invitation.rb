@@ -49,7 +49,9 @@ class PayrollInvitation
       # A demo login is invited only at an allow-listed address, checked before
       # any token or Clerk invitation exists and before an earlier one is closed.
       demo_company = DemoOutbound.demo_company_for(user)
-      if demo_company && !DemoOutbound.permit?(company: demo_company, email: email, channel: "payroll_invitation", user: user)
+      demo_organization = DemoOutbound.demo_organization_for(user)
+      if (demo_company || demo_organization) && !DemoOutbound.permit?(company: demo_company, organization: demo_organization,
+          email: email, channel: "payroll_invitation", user: user)
         return { success: false, error: Company::DEMO_RECIPIENT_REFUSED_MESSAGE, refused: :recipient_not_allowed }
       end
       if user.clerk_invitation_id.present?
@@ -58,7 +60,7 @@ class PayrollInvitation
       end
 
       nonce = SecureRandom.hex(32)
-      result = DemoOutbound.scoped(demo_company) do
+      result = DemoOutbound.scoped(demo_company, organization: demo_organization) do
         @clerk.create_invitation(
           email: email,
           redirect_url: redirect_url,
@@ -225,9 +227,12 @@ class PayrollInvitation
   # login's own email and the Clerk account's verified primary email.
   def refuse_demo_binding!(user, emails, channel:)
     company = DemoOutbound.demo_company_for(user)
-    return unless company
+    organization = DemoOutbound.demo_organization_for(user)
+    return unless company || organization
 
-    allowed = emails.all? { |email| email.present? && DemoOutbound.permit?(company: company, email: email, channel: channel, user: user) }
+    allowed = emails.all? do |email|
+      email.present? && DemoOutbound.permit?(company: company, organization: organization, email: email, channel: channel, user: user)
+    end
     raise BindingRefused, Company::DEMO_RECIPIENT_REFUSED_MESSAGE unless allowed
   end
 

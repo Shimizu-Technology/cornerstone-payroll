@@ -3,6 +3,7 @@
 require_relative "../db/migrate/support/m3_7_child_companies"
 require_relative "../db/migrate/support/login_link_decision_function"
 require_relative "../db/migrate/support/login_eligible_link_function"
+require_relative "../db/migrate/support/demo_email_approval_function"
 require_relative "../db/migrate/support/demo_shape_migration_functions"
 require_relative "../db/migrate/support/payroll_bridge_overlap_evidence_guards"
 require_relative "../db/migrate/support/timekeeping_phone_clock_guards"
@@ -10,16 +11,49 @@ require_relative "../db/migrate/support/timekeeping_breaks_and_recovery_guards"
 require_relative "../db/migrate/support/timekeeping_assignment_guards"
 require_relative "../db/migrate/support/timekeeping_practice_choice_guards"
 require_relative "../db/migrate/support/timekeeping_kiosk_guards"
+require_relative "../db/migrate/support/timekeeping_policy_settings_guards"
 require_relative "../db/migrate/support/timekeeping_shift_review_guards"
 require_relative "../db/migrate/support/timekeeping_time_only_guards"
 require_relative "../db/migrate/support/timekeeping_work_line_guards"
 require_relative "../db/migrate/support/audit_log_append_only_guards"
+require_relative "../db/migrate/support/company_organization_move_guard"
+require_relative "../db/migrate/support/loan_schedule_guards"
+require_relative "../db/migrate/support/isolated_tax_rls_runtime_functions"
+require_relative "../db/migrate/support/tax_audit_log_guards"
+require_relative "../db/migrate/support/tax_practice_access_guards"
+require_relative "../db/migrate/support/tax_client_master_guards"
+require_relative "../db/migrate/support/tax_return_workflow_guards"
+require_relative "../db/migrate/support/tax_return_document_guards"
+require_relative "../db/migrate/support/tax_return_consent_guards"
+require_relative "../db/migrate/support/invoice_tax_practice_origin_guards"
+require_relative "../db/migrate/support/practice_operations_guards"
+require_relative "../db/migrate/support/tax_transmittal_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
 # replaying data migrations or rebuilding any application table.
 module DatabaseIntegrity
   PATH = File.expand_path("../db/integrity.sql", __dir__)
+  # Function attributes the body comparison can't see. A trigger guard keyed on
+  # current_user must stay SECURITY INVOKER with a pinned search_path.
+  FUNCTION_ATTRIBUTES = {
+    CompanyOrganizationMoveGuard::FUNCTION_NAME => CompanyOrganizationMoveGuard::FUNCTION_ATTRIBUTES,
+    IsolatedTaxRlsRuntimeFunctions::RUNTIME_STATE_NAME => IsolatedTaxRlsRuntimeFunctions::RUNTIME_STATE_ATTRIBUTES,
+    TaxAuditLogGuards::TRIGGER_FUNCTION_NAME => TaxAuditLogGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    TaxAuditLogGuards::APPEND_NAME => TaxAuditLogGuards::APPEND_ATTRIBUTES,
+    TaxPracticeAccessGuards::DEMO_TRIGGER_FUNCTION_NAME => TaxPracticeAccessGuards::DEMO_TRIGGER_FUNCTION_ATTRIBUTES,
+    TaxPracticeAccessGuards::GRANT_LOOKUP_NAME => TaxPracticeAccessGuards::GRANT_LOOKUP_ATTRIBUTES,
+    TaxClientMasterGuards::ORGANIZATION_TRIGGER_FUNCTION_NAME => TaxClientMasterGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    TaxClientMasterGuards::INTERNAL_TRIGGER_FUNCTION_NAME => TaxClientMasterGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    TaxClientMasterGuards::EMAIL_MATCH_NAME => TaxClientMasterGuards::FUNCTION_ATTRIBUTES,
+    TaxClientMasterGuards::COMPANY_LINKS_NAME => TaxClientMasterGuards::FUNCTION_ATTRIBUTES,
+    **TaxReturnWorkflowGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxReturnWorkflowGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    **TaxReturnDocumentGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxReturnDocumentGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    **TaxReturnConsentGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxReturnConsentGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    **InvoiceTaxPracticeOriginGuards::FUNCTION_NAMES.to_h { |name| [ name, InvoiceTaxPracticeOriginGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    **PracticeOperationsGuards::FUNCTION_NAMES.to_h { |name| [ name, PracticeOperationsGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    **TaxTransmittalGuards::FUNCTION_NAMES.to_h { |name| [ name, TaxTransmittalGuards::TRIGGER_FUNCTION_ATTRIBUTES ] }
+  }.freeze
 
   def self.install!(connection = ActiveRecord::Base.connection)
     raise "Payroll database integrity requires PostgreSQL" unless connection.adapter_name == "PostgreSQL"
@@ -71,6 +105,15 @@ module DatabaseIntegrity
     SQL
     altered = expected_functions.reject { |name, definition| functions[name] == definition }.keys
     raise "Payroll database integrity functions differ: #{altered.join(', ')}" if altered.any?
+    drifted = FUNCTION_ATTRIBUTES.reject do |name, attributes|
+      config = attributes.fetch(:config).map { |setting| connection.quote(setting) }.join(", ")
+      connection.select_value(<<~SQL) == true
+        SELECT p.prosecdef = #{attributes.fetch(:security_definer)} AND coalesce(p.proconfig, '{}') = ARRAY[#{config}]::text[]
+        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = current_schema() AND p.proname = #{connection.quote(name)}
+      SQL
+    end.keys
+    raise "Payroll database integrity function attributes differ: #{drifted.join(', ')}" if drifted.any?
     true
   end
 
@@ -78,17 +121,31 @@ module DatabaseIntegrity
   def self.snapshot_sql(connection = ActiveRecord::Base.connection)
     schema = connection.select_value("SELECT current_schema()")
     File.read(PATH) + M3_7ChildCompanies.schema_sql + LoginLinkDecisionFunction.schema_sql(schema) +
-      LoginEligibleLinkFunction.schema_sql(schema) +
+      LoginEligibleLinkFunction.schema_sql(schema) + DemoEmailApprovalFunction.schema_sql(schema) +
       DemoShapeMigrationFunctions.schema_sql(schema, include_agency_notices: true, include_form_941x: true, include_w2c: true) +
       PayrollBridgeOverlapEvidenceGuards.schema_sql + TimekeepingPhoneClockGuards.schema_sql +
-      TimekeepingBreaksAndRecoveryGuards.schema_sql +
+      TimekeepingBreaksAndRecoveryGuards.schema_sql(include_kiosk: true) +
       TimekeepingAssignmentGuards.schema_sql +
-      TimekeepingKioskGuards.schema_sql +
+      TimekeepingKioskGuards.schema_sql(include_lock_events: true, include_settings: true, include_session_extension: true,
+        include_delivery: true, include_leaving_reports: true) +
+      TimekeepingPolicySettingsGuards.schema_sql +
       TimekeepingShiftReviewGuards.schema_sql +
-      TimekeepingPracticeChoiceGuards.schema_sql +
       TimekeepingTimeOnlyGuards.schema_sql +
+      TimekeepingPracticeChoiceGuards.schema_sql +
       TimekeepingWorkLineGuards.schema_sql +
-      AuditLogAppendOnlyGuards.schema_sql(schema)
+      AuditLogAppendOnlyGuards.schema_sql(schema) +
+      CompanyOrganizationMoveGuard.schema_sql(schema) +
+      LoanScheduleGuards.schema_sql +
+      IsolatedTaxRlsRuntimeFunctions.schema_sql(schema) +
+      TaxAuditLogGuards.schema_sql(schema) +
+      TaxPracticeAccessGuards.schema_sql(schema) +
+      TaxClientMasterGuards.schema_sql(schema) +
+      TaxReturnWorkflowGuards.schema_sql(schema) +
+      TaxReturnDocumentGuards.schema_sql(schema) +
+      TaxReturnConsentGuards.schema_sql(schema) +
+      InvoiceTaxPracticeOriginGuards.schema_sql(schema) +
+      PracticeOperationsGuards.schema_sql(schema) +
+      TaxTransmittalGuards.schema_sql(schema)
   end
 
   def self.normalize_trigger(definition, namespace)

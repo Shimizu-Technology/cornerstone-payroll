@@ -72,6 +72,14 @@ module PortalNotifications
       "credential_expiry_reminder_client" => [
         "Employee credentials need attention",
         "One or more employee credentials or health certificates are expiring soon or expired. Sign in to review and record renewals."
+      ],
+      "timekeeping_kiosk_paused" => [
+        "Possible PIN guessing",
+        "A site kiosk was paused after many wrong PINs. Sign in to Site kiosks to review and unlock it."
+      ],
+      "timekeeping_kiosk_renewal_due" => [
+        "Time clock setup ends soon",
+        "Renew it in Site kiosks before it ends, or the tablet will need to be set up again."
       ]
     }.freeze
 
@@ -218,6 +226,9 @@ module PortalNotifications
       if event.event_type.in?(%w[credential_expiry_reminder_staff credential_expiry_reminder_client])
         return [ :credentials, event.company_id ]
       end
+      if event.event_type.in?(%w[timekeeping_kiosk_paused timekeeping_kiosk_renewal_due])
+        return [ :timekeeping_kiosks, event.company_id ]
+      end
 
       case event.category
       when "payroll_submissions", "payroll_updates" then :payroll
@@ -271,6 +282,27 @@ module PortalNotifications
       elsif events.one? && event.event_type.in?(%w[w4_applied w4_paper_applied]) && event.metadata["effective_on"]
         date = Date.iso8601(event.metadata.fetch("effective_on")).strftime("%b %-d, %Y")
         details = [ "Your new W-4 is effective #{date}." ]
+      elsif events.one? && event.event_type == "timekeeping_kiosk_paused"
+        window = event.metadata["window_minutes"].to_i >= 1440 ? "24 hours" : "an hour"
+        count = event.metadata["failures"].to_i
+        # A company pause counts every site, so no one site is named.
+        line = if event.metadata["scope"] == "company"
+          "Possible PIN guessing across your time clocks: #{count} wrong PINs in #{window}."
+        else
+          "Possible PIN guessing at #{safe_display_text(event.metadata['site_name']) || 'a site kiosk'}: #{count} wrong PINs in #{window}."
+        end
+        details = [ line, details.last ].compact
+      elsif events.one? && event.event_type == "timekeeping_kiosk_renewal_due"
+        tablet = safe_display_text(event.metadata["device_name"]) || "A time clock"
+        site = safe_display_text(event.metadata["site_name"])
+        days = event.metadata["window"] == "1d" ? "1 day" : "7 days"
+        line = site ? "#{tablet} at #{site}: setup ends in #{days}." : "#{tablet}: setup ends in #{days}."
+        advice = if event.metadata["renewable"] == false
+          "It has reached its 90-day limit and can't be renewed. Set it up again in Site kiosks with a new code before it ends."
+        else
+          details.last
+        end
+        details = [ line, advice ].compact
       elsif events.one? && event.event_type == "w4_received" && event.metadata["received_on"]
         date = Date.iso8601(event.metadata.fetch("received_on")).strftime("%b %-d, %Y")
         details = [ "We received your Form W-4 on #{date}." ]
@@ -353,6 +385,7 @@ module PortalNotifications
       when :w9_status then "employees"
       when :contact_changes then "change-requests?view=contact"
       when :credentials then "credentials"
+      when :timekeeping_kiosks then "timekeeping-kiosks"
       else audience == "staff" ? "client-documents" : "documents"
       end
       "#{base}/#{path}"

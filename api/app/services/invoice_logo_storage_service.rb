@@ -21,7 +21,8 @@ class InvoiceLogoStorageService
     key = StagingStoragePolicy.new_key("invoice-brand/organization-#{profile.organization_id}/profile-#{profile.id}/#{SecureRandom.uuid}#{extension}")
     @storage.upload(key, StringIO.new(bytes), content_type: content_type)
     profile.update!(logo_storage_key: key, logo_content_type: content_type,
-                    logo_sha256: Digest::SHA256.hexdigest(bytes), logo_byte_size: bytes.bytesize)
+                    logo_sha256: Digest::SHA256.hexdigest(bytes), logo_byte_size: bytes.bytesize,
+                    logo_scan_status: ClientDocumentScanner.adapter.initial_status)
     profile
   rescue StandardError
     begin
@@ -60,7 +61,8 @@ class InvoiceLogoStorageService
 
   def remove!(profile:)
     # Issued snapshots can still refer to an earlier immutable object.
-    profile.update!(logo_storage_key: nil, logo_content_type: nil, logo_sha256: nil, logo_byte_size: nil)
+    profile.update!(logo_storage_key: nil, logo_content_type: nil, logo_sha256: nil, logo_byte_size: nil,
+                    logo_scan_status: "not_scanned")
   end
 
   def download(snapshot)

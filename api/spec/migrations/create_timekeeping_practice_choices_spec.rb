@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261207030000_create_timekeeping_practice_choices")
+require Rails.root.join("db/migrate/20261209161000_create_timekeeping_practice_choices")
 
 RSpec.describe CreateTimekeepingPracticeChoices do
   let(:migration) { described_class.new }

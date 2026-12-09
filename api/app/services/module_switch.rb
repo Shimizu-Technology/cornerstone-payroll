@@ -2,6 +2,14 @@
 
 module ModuleSwitch
   FILING_CORRECTIONS_AND_NOTICES_KEY = "payroll.filing_corrections_and_notices"
+  FIRM_OPS_KEY = "payroll.firm_ops"
+  # docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8. A general client feature, so
+  # it doesn't join NEW_SHAPE_DEMO_ONLY_KEYS.
+  LOAN_DEDUCTION_SCHEDULES_KEY = "payroll.loan_deduction_schedules"
+  # Prior-provider history for more than one tax year (M4.5 Phase 3). Off by
+  # default; history recorded while it is on keeps needing client
+  # administration to activate or reverse after it is turned off.
+  REGISTER_IMPORT_KEY = "payroll.register_import"
 
   KEYS = %w[
     hr.checklists
@@ -23,14 +31,21 @@ module ModuleSwitch
     payroll.remittance_client_view
     payroll.remittance_queue
     payroll.filing_corrections_and_notices
+    payroll.register_import
     timekeeping.phone_clock
+    payroll.firm_ops
+    payroll.loan_deduction_schedules
   ].freeze
 
   # Switch keys acquired in canonical sorted order at payroll commit, corrective
   # paycheck, rollback, and demo-seed transaction entry before PayPeriod locks.
+  # payroll.firm_ops is included so fulfillment step generation reads a
+  # switch state that a concurrent turn-off cannot change underneath it.
   PAYROLL_LIFECYCLE_LOCK_KEYS = [
-    FILING_CORRECTIONS_AND_NOTICES_KEY
-  ].freeze
+    FILING_CORRECTIONS_AND_NOTICES_KEY,
+    FIRM_OPS_KEY,
+    LOAN_DEDUCTION_SCHEDULES_KEY
+  ].sort.freeze
 
   PARENTS = {
     "hr.checklists.client_view" => "hr.checklists",
@@ -50,15 +65,18 @@ module ModuleSwitch
     "Staff checklists", "Client checklists", "Paper I-9 dates", "New-hire reporting", "Policies",
     "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue",
-    "Corrected filings, notices & commit receipts", "Phone clock"
+    "Corrected filings, notices & commit receipts", "Register import across tax years", "Phone clock",
+    "Run deadlines & cycle reminders", "Scheduled loan deductions"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
+  LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER =
+    "Confirm an automatic pay schedule for this client before turning on scheduled loan deductions."
   DEMO_ONLY_KEYS = %w[timekeeping.phone_clock].freeze
   DEMO_ONLY_KEY_BLOCKER = "Phone clock is available for demo companies only during Phase 1."
   DEMO_SETUP_REASON = "Demo company setup"
   DEMO_ONLY_ACTIVATION_ERROR = "Demo activation is allowed only for demo companies"
-  NEW_SHAPE_DEMO_ONLY_KEYS = [ FILING_CORRECTIONS_AND_NOTICES_KEY ].freeze
+  NEW_SHAPE_DEMO_ONLY_KEYS = [ FILING_CORRECTIONS_AND_NOTICES_KEY, FIRM_OPS_KEY, REGISTER_IMPORT_KEY ].freeze
   NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR = "This module can only be enabled on a new-shape demo company"
 
   # Turning these on needs the admin's own second factor verified within
@@ -69,7 +87,9 @@ module ModuleSwitch
 
   # Keys whose behaviour ships in a later update. They can be turned on, and
   # the status shows this note until the behaviour arrives.
-  NOTES = {}.freeze
+  NOTES = {
+    LOAN_DEDUCTION_SCHEDULES_KEY => "Not usable yet: screens and calculations arrive in follow-up releases."
+  }.freeze
 
   CHECKS = {
     "hr.checklists.client_view" => { "staff_script" => "Staff checklist walkthrough passed for this client" },
@@ -92,7 +112,11 @@ module ModuleSwitch
     },
     "payroll.remittance_recording" => { "payer" => "Approved payer for each recipient" },
     "payroll.remittance_tax_dates" => { "deposit_schedule" => "Confirmed deposit schedule" },
-    "payroll.remittance_client_view" => { "recording_period" => "Full pay period with remittance recording in use" }
+    "payroll.remittance_client_view" => { "recording_period" => "Full pay period with remittance recording in use" },
+    LOAN_DEDUCTION_SCHEDULES_KEY => {
+      "pay_schedule" => "Confirmed automatic pay schedule reviewed for this client",
+      "demo_script" => "Demo test payroll script passed (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §10)"
+    }
   }.freeze
 
   class Error < StandardError; end
@@ -202,7 +226,9 @@ module ModuleSwitch
     # rollback, filing evidence, document archival/deletion, portal threads,
     # and demo-seed transactions so leaf operations never invert locks against
     # ModuleSwitch.turn_off! or EmployeeAppSwitch::DemoStop:
-    #   Organization (FOR KEY SHARE, when lock_organization: true)
+    #   Organization (organization_lock, default FOR KEY SHARE, when lock_organization: true;
+    #      routed through OrganizationLock so any nested weaker-to-stronger upgrade
+    #      fails fast with OrganizationLock::NestedUpgradeError)
     #   -> Company (FOR UPDATE by default; callers that never upgrade Company
     #      to FOR UPDATE inside the block may pass company_lock: "FOR NO KEY UPDATE"
     #      so foreign-key / trigger FOR KEY SHARE checks do not block)
@@ -210,9 +236,14 @@ module ModuleSwitch
     # Yields { company: locked_company, activations: activations_by_key }.
     ALLOWED_COMPANY_LOCKS = [ true, "FOR UPDATE", "FOR NO KEY UPDATE" ].freeze
 
-    def with_open_locks(company, keys, lock_organization: true, expected_organization_id: nil, requires_new: false, company_lock: true)
+    def with_open_locks(company, keys, lock_organization: true, organization_lock: "FOR KEY SHARE", expected_organization_id: nil, requires_new: false, company_lock: true)
       raise Invalid, "Company is required" unless company
       raise Invalid, "Unsupported company lock mode" unless ALLOWED_COMPANY_LOCKS.include?(company_lock)
+      normalized_org_lock = begin
+        OrganizationLock.normalize_mode(organization_lock)
+      rescue ArgumentError
+        raise Invalid, "Unsupported organization lock mode"
+      end
 
       sorted_keys = Array(keys).map(&:to_s).uniq.sort
       sorted_keys.each do |key|
@@ -226,7 +257,7 @@ module ModuleSwitch
 
       CompanyModuleSwitch.transaction(requires_new: requires_new) do
         if lock_organization
-          Organization.where(id: expected_org_id).lock("FOR KEY SHARE").load
+          OrganizationLock.lock_all!([ expected_org_id ], mode: normalized_org_lock, return_records: false)
         end
         locked_company = Company.lock(company_lock).find(company.id)
 
@@ -263,6 +294,7 @@ module ModuleSwitch
     # SECOND_FACTOR_KEYS read it; every other key ignores it.
     def turn_on!(company, key, actor:, expected_id:, checks: {}, catch_up_from: nil, session_claims: nil)
       transition(company, key, actor, expected_id, currently_on: false) do |_latest, locked_company|
+        PlatformEntitlements.require_switch!(locked_company, key)
         if NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && locked_company.legacy_demo?
           raise Forbidden, NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR
         end
@@ -300,6 +332,9 @@ module ModuleSwitch
 
       transition(company, key, actor, expected_id, currently_on: false) do |_latest, locked_company|
         raise Forbidden, DEMO_ONLY_ACTIVATION_ERROR unless locked_company.demo? && !locked_company.practice_copy?
+        # Demo setup never bypasses the plan: an enforced demo company needs
+        # a matching entitlement row (DemoCompany::Entitlements) first.
+        PlatformEntitlements.require_switch!(locked_company, key)
         if NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && !new_shape_demo?(locked_company)
           raise Forbidden, NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR
         end
@@ -328,13 +363,44 @@ module ModuleSwitch
       reason = reason.strip if reason.is_a?(String)
       raise Invalid, "Enter a reason of up to 500 characters" unless reason.is_a?(String) && reason.present? && reason.length <= 500
 
-      transition(company, key, actor, expected_id, currently_on: true) do |activation, _locked_company|
+      transition(company, key, actor, expected_id, currently_on: true) do |activation, locked_company|
+        validate_turn_off!(locked_company, key)
         children = CompanyModuleSwitch.where(company_id: company.id, key: descendant_keys(key))
           .open.order(:id).lock.to_a
         now = Time.current
         close!(activation, actor, now, reason)
         children.each { |child| close!(child, actor, now, "Parent #{key} turned off: #{reason}") }
         activation
+      end
+    end
+
+    def family_root_key(key)
+      ancestor_keys(key).last || key
+    end
+
+    # The one blocker message for both the switch screen and turning on, so
+    # they can't disagree (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md R2-N4).
+    def loan_schedules_activation_blocker(company)
+      schedule = CompanyPaySchedule.for_date(company.id, PayrollBusinessClock.today)
+      return if schedule&.confirmed? && !schedule.manual_dates?
+
+      LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER
+    end
+
+    # Acquires module-switch family advisory locks in strictly deterministic
+    # sorted (company_id, root_key) order matching #transition.
+    def acquire_family_advisory_locks!(company_and_keys)
+      pairs = Array(company_and_keys)
+        .map { |company_id, key| [ Integer(company_id), family_root_key(key.to_s) ] }
+        .uniq
+        .sort
+      return if pairs.empty?
+
+      CompanyModuleSwitch.with_connection do |connection|
+        pairs.each do |company_id, root|
+          lock_name = connection.quote("module-switch:#{company_id}:#{root}")
+          connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{lock_name}, 0))")
+        end
       end
     end
 
@@ -382,7 +448,7 @@ module ModuleSwitch
     end
 
     def root_key(key)
-      ancestor_keys(key).last || key
+      family_root_key(key)
     end
 
     def descendant_keys(key)
@@ -391,6 +457,10 @@ module ModuleSwitch
 
     # One lock for the key's family keeps a parent close and a child open
     # mutually exclusive. Business writers only need the activation row lock.
+    # Turning on re-reads PlatformEntitlements inside the block, after these
+    # locks; a company entitlement write (Organization FOR SHARE -> Company
+    # FOR UPDATE) waits for Company FOR KEY SHARE, and an organization one
+    # (FOR NO KEY UPDATE) for Organization FOR SHARE.
     def transition(company, key, actor, expected_id, currently_on:)
       Current.prevent_view_as_side_effects!
       raise Forbidden, "Staff administrator access required" unless allowed?(actor, company)
@@ -398,18 +468,21 @@ module ModuleSwitch
 
       history = switches_for(company, key)
       CompanyModuleSwitch.transaction do
-        CompanyModuleSwitch.with_connection do |connection|
-          lock_name = connection.quote("module-switch:#{company.id}:#{root_key(key)}")
-          connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{lock_name}, 0))")
-        end
-        # Acquire the organization FK lock before the company lock (matching
-        # DemoStop's organization -> company order) so AuditLog's organization
-        # FK never deadlocks with DemoStop's organization FOR UPDATE.
-        Organization.lock("FOR KEY SHARE").find(company.organization_id)
-        # Acquire the company FK lock before the activation, in the same
-        # order as business writers that lock the company before with_open!.
+        # Canonical lock order:
+        #   Organization (FOR SHARE)
+        #   -> Company (FOR KEY SHARE)
+        #   -> module-switch family advisory lock
+        #   -> CompanyModuleSwitch (FOR UPDATE)
+        OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
         locked_company = Company.lock("FOR KEY SHARE").find(company.id)
+        if locked_company.organization_id != company.organization_id
+          raise OrganizationChanged,
+            "Company ##{locked_company.id} organization changed from #{company.organization_id} to #{locked_company.organization_id} while acquiring locks"
+        end
         raise Invalid, "Modules stay off in practice copies" if locked_company.practice_copy?
+
+        acquire_family_advisory_locks!([ [ locked_company.id, key ] ])
+
         latest = history.order(id: :desc).lock.first
         unless latest&.id == expected_id && (latest&.open? || false) == currently_on
           raise Conflict, "This module changed. Reload its status and try again."
@@ -421,12 +494,50 @@ module ModuleSwitch
 
     def validate_turn_on_prerequisites!(company, key)
       raise Invalid, DEMO_ONLY_KEY_BLOCKER if demo_only_key?(key) && !company.demo?
+      raise Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER unless kiosk_wording_ready?(company, key)
 
       parent = PARENTS[key]
       if parent && switches_for(company, parent).open.lock("FOR SHARE").first.nil?
         raise Invalid, "Turn on #{LABELS.fetch(parent)} first"
       end
       raise Invalid, "PTO handoff requires an effective payroll PTO setting" if key == "hr.pto_handoff"
+      if key == LOAN_DEDUCTION_SCHEDULES_KEY && (blocker = loan_schedules_activation_blocker(company))
+        raise Invalid, blocker
+      end
+    end
+
+    # Runs under #transition's locks, with the activation locked FOR UPDATE:
+    # a loan write holding it FOR SHARE (LoanSchedules.with_open_switch!) has
+    # either committed, and is seen here, or waits and then finds it closed.
+    def validate_turn_off!(company, key)
+      return unless key == LOAN_DEDUCTION_SCHEDULES_KEY
+
+      loans = EmployeeLoan.where(company_id: company.id)
+      scheduled = loans.where.not(deduction_schedule: LoanSchedules::EVERY_PAYDAY).count
+      carried = loans.where(id: EmployeeLoanScheduleEntry.where(company_id: company.id).select(:employee_loan_id))
+        .count { |loan| LoanSchedules::Ledger.owed(loan).positive? }
+      return if scheduled.zero? && carried.zero?
+
+      parts = []
+      parts << "#{loans_text(scheduled)} #{scheduled == 1 ? 'is' : 'are'} still on the second payday of the month" if scheduled.positive?
+      parts << "#{loans_text(carried)} #{carried == 1 ? 'has' : 'have'} a carried amount" if carried.positive?
+      steps = []
+      steps << "collect or waive the carried amounts" if carried.positive?
+      steps << "switch #{scheduled == 1 ? 'that loan' : 'those loans'} to every payday" if scheduled.positive?
+      raise Invalid, "#{parts.join(', and ')}. To turn this off, #{steps.join(' and ')} first."
+    end
+
+    def loans_text(count)
+      "#{count} #{count == 1 ? 'loan' : 'loans'}"
+    end
+
+    # The kiosk and the phone clock share the phone clock switch. A real
+    # company needs the client's recorded approval of the defaults and worker
+    # wording first (p1.08 B5, defaults-policy-research-memo 5.2); demo
+    # companies don't. It stays in force once the Phase 1 demo-only gate lifts.
+    def kiosk_wording_ready?(company, key)
+      key != Timekeeping::PhoneClock::SWITCH_KEY || company.demo? ||
+        Timekeeping::PolicySettings.kiosk_wording_approved_for_switch_on?(company)
     end
 
     # A Clerk impersonation token ("act") carries the impersonator's session,

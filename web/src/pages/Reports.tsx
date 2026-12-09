@@ -53,6 +53,38 @@ import type { PayrollHistoryRecord } from '@/services/api';
 
 const QUARTERLY_PREPARATION_STATUSES = ['not_started', 'in_progress', 'needs_review', 'ready_to_file', 'not_required', 'exception'];
 
+const QUARTERLY_FILING_STATUS_BADGE: Record<
+  'submitted' | 'accepted' | 'accepted_with_errors' | 'rejected' | 'needs_correction',
+  { label: string; variant: 'info' | 'success' | 'warning' | 'danger' }
+> = {
+  submitted: { label: 'Submitted', variant: 'info' },
+  accepted: { label: 'Accepted', variant: 'success' },
+  accepted_with_errors: { label: 'Accepted with errors', variant: 'warning' },
+  rejected: { label: 'Rejected', variant: 'danger' },
+  needs_correction: { label: 'Needs correction', variant: 'warning' },
+};
+
+function formatReviewCheckStatus(status: string): string {
+  if (status === 'ok') return 'OK';
+  if (status === 'needs_review') return 'Needs review';
+  const words = status.replaceAll('_', ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function formatReviewCheckDetailKey(key: string): string {
+  const words = key.replaceAll('_', ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function formatReviewCheckDetailValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') return 'blank';
+  const text = String(value);
+  if (/^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(text)) {
+    return text.replaceAll('_', ' ');
+  }
+  return text;
+}
+
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 function fmt(n: number | string) {
@@ -2471,6 +2503,18 @@ function EmployerLiabilityPanel() {
 
 // ─── Quarterly Compliance Packet Panel ───────────────────────────────────────
 
+type QuarterlyEvidenceFilingType = 'form_500_payment' | 'w1' | 'swica' | 'federal_941';
+
+function quarterlyTaskFilingType(taskType: string): QuarterlyEvidenceFilingType | null {
+  if (taskType === 'form_500') return 'form_500_payment';
+  if (taskType === 'w1' || taskType === 'swica' || taskType === 'federal_941') return taskType;
+  return null;
+}
+
+function quarterlyTaskGoverningFilingType(taskType: string): QuarterlyEvidenceFilingType | null {
+  return quarterlyTaskFilingType(taskType) ?? (taskType === 'schedule_b' ? 'federal_941' : null);
+}
+
 export function QuarterlyCompliancePacketPanel() {
   const { activeCompany, activeCompanyId } = useCompany();
   const { user } = useAuth();
@@ -2495,6 +2539,8 @@ export function QuarterlyCompliancePacketPanel() {
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [bridgeRecoveryPath, setBridgeRecoveryPath] = useState<string | null>(null);
   const [report, setReport] = useState<QuarterlyCompliancePacketReport | null>(null);
+  const [liveFilingStatuses, setLiveFilingStatuses] = useState<Record<string, 'submitted' | 'accepted' | 'accepted_with_errors' | 'rejected' | 'needs_correction' | null>>({});
+  const [evidenceRefreshCounts, setEvidenceRefreshCounts] = useState<Record<string, number>>({});
   const [canRecordFilingResponsibility, setCanRecordFilingResponsibility] = useState(false);
 
   function handlePacketError(err: unknown) {
@@ -2517,6 +2563,8 @@ export function QuarterlyCompliancePacketPanel() {
     setError(null);
     setBridgeRecoveryPath(null);
     setReport(null);
+    setLiveFilingStatuses({});
+    setEvidenceRefreshCounts({});
     try {
       const res = await reportsApi.quarterlyCompliancePacket(year, quarter);
       setReport(res.report);
@@ -2594,11 +2642,30 @@ export function QuarterlyCompliancePacketPanel() {
           ...current,
           workflow: {
             ...current.workflow,
-            tasks: current.workflow.tasks.map((existing) => existing.id === task.id ? res.task : existing),
+            tasks: current.workflow.tasks.map((existing) => (
+              existing.id === task.id
+                ? { ...res.task, filing_status: res.task.filing_status ?? existing.filing_status }
+                : existing
+            )),
           },
         };
       });
     } catch (err) {
+      if (
+        err instanceof ApiError &&
+        typeof err.data === 'object' &&
+        err.data !== null &&
+        (err.data as { code?: unknown }).code === 'accepted_filing_locked'
+      ) {
+        const governingFilingType = quarterlyTaskGoverningFilingType(task.task_type);
+        if (governingFilingType) {
+          setLiveFilingStatuses((prev) => ({ ...prev, [governingFilingType]: 'accepted' }));
+          setEvidenceRefreshCounts((prev) => ({
+            ...prev,
+            [governingFilingType]: (prev[governingFilingType] ?? 0) + 1,
+          }));
+        }
+      }
       handlePacketError(err);
     } finally {
       setSavingTaskId(null);
@@ -2669,7 +2736,7 @@ export function QuarterlyCompliancePacketPanel() {
               <select
                 id="qcp-year"
                 value={year}
-                onChange={(e) => { setYear(Number(e.target.value)); setReport(null); setError(null); setBridgeRecoveryPath(null); setCanRecordFilingResponsibility(false); }}
+                onChange={(e) => { setYear(Number(e.target.value)); setReport(null); setLiveFilingStatuses({}); setError(null); setBridgeRecoveryPath(null); setCanRecordFilingResponsibility(false); }}
                 disabled={loading}
                 className={controlClassName('w-auto')}
               >
@@ -2681,7 +2748,7 @@ export function QuarterlyCompliancePacketPanel() {
               <select
                 id="qcp-quarter"
                 value={quarter}
-                onChange={(e) => { setQuarter(Number(e.target.value)); setReport(null); setError(null); setBridgeRecoveryPath(null); setCanRecordFilingResponsibility(false); }}
+                onChange={(e) => { setQuarter(Number(e.target.value)); setReport(null); setLiveFilingStatuses({}); setError(null); setBridgeRecoveryPath(null); setCanRecordFilingResponsibility(false); }}
                 disabled={loading}
                 className={controlClassName('w-auto')}
               >
@@ -2767,15 +2834,23 @@ export function QuarterlyCompliancePacketPanel() {
               <CardContent>
                 <div className="grid gap-3 lg:grid-cols-2">
                   {report.workflow.tasks.filter((task) => task.task_type !== 'schedule_b' || requiresScheduleB || !QUARTERLY_PREPARATION_STATUSES.includes(task.status)).map((task) => {
-                    const filingType = task.task_type === 'form_500'
-                      ? 'form_500_payment'
-                      : task.task_type === 'w1' || task.task_type === 'swica' || task.task_type === 'federal_941'
-                        ? task.task_type
-                        : null;
+                    const filingType = quarterlyTaskFilingType(task.task_type);
                     const scheduleB = report.workflow?.tasks.find((candidate) => candidate.task_type === 'schedule_b');
+                    const federalTask = report.workflow?.tasks.find((candidate) => candidate.task_type === 'federal_941');
                     const preparationReady = task.status === 'ready_to_file' && (
                       task.task_type !== 'federal_941' || (deposit?.confirmed === true && Boolean(deposit.line16_box) && (!requiresScheduleB || scheduleB?.status === 'ready_to_file'))
                     );
+                    const liveFilingStatus = filingType
+                      ? (liveFilingStatuses[filingType] !== undefined ? liveFilingStatuses[filingType] : (task.filing_status ?? null))
+                      : null;
+                    const governingFilingType = quarterlyTaskGoverningFilingType(task.task_type);
+                    const governingFilingStatus = governingFilingType
+                      ? (liveFilingStatuses[governingFilingType] !== undefined
+                        ? liveFilingStatuses[governingFilingType]
+                        : ((task.task_type === 'schedule_b' ? federalTask?.filing_status : task.filing_status) ?? null))
+                      : null;
+                    const acceptedLocked = governingFilingStatus === 'accepted';
+                    const filingBadge = liveFilingStatus ? QUARTERLY_FILING_STATUS_BADGE[liveFilingStatus] : null;
                     return (
                     <div key={task.id} className="rounded-2xl border border-neutral-200 bg-white p-4">
                       <div className="flex items-start justify-between gap-3">
@@ -2790,16 +2865,23 @@ export function QuarterlyCompliancePacketPanel() {
                             Due {task.due_date || report.due_dates.official_due_date} · Target {task.internal_target_date || report.due_dates.internal_target_date}
                           </p>
                         </div>
-                        <Badge variant={task.status.includes('filed') || task.status === 'paid' ? 'success' : task.status === 'needs_review' || task.status === 'exception' ? 'warning' : 'outline'}>
-                          {task.status.replaceAll('_', ' ')}
-                        </Badge>
+                        {filingBadge ? (
+                          <Badge variant={filingBadge.variant}>{filingBadge.label}</Badge>
+                        ) : (
+                          <Badge variant={task.status.includes('filed') || task.status === 'paid' ? 'success' : task.status === 'needs_review' || task.status === 'exception' ? 'warning' : 'outline'}>
+                            {task.status.replaceAll('_', ' ')}
+                          </Badge>
+                        )}
                       </div>
                       <div className="mt-4 grid gap-3">
-                        <label className="text-xs font-semibold text-neutral-600">
-                          Status
+                        <div>
+                          <label htmlFor={`quarterly-task-status-${task.id}`} className="block text-xs font-semibold text-neutral-600">
+                            Status
+                          </label>
                           <select
+                            id={`quarterly-task-status-${task.id}`}
                             value={task.status}
-                            disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status)}
+                            disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status) || acceptedLocked}
                             onChange={(e) => updateTask(task, { status: e.target.value })}
                             className={controlClassName('mt-1')}
                           >
@@ -2812,19 +2894,31 @@ export function QuarterlyCompliancePacketPanel() {
                               </option>
                             ))}
                           </select>
-                        </label>
+                          {acceptedLocked && (
+                            <p className="mt-1 text-xs text-neutral-600">
+                              {task.task_type === 'schedule_b'
+                                ? 'Agency acceptance recorded for Federal Form 941 — preparation is complete.'
+                                : 'Agency acceptance recorded — preparation is complete.'}
+                            </p>
+                          )}
+                        </div>
                         {task.task_type === 'federal_941' && (
                           <Federal941WorksheetFields key={task.id} task={task} q4={quarter === 4}
-                            disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status)}
+                            disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status) || acceptedLocked}
+                            acceptedLocked={acceptedLocked}
                             onSave={(updates) => updateTask(task, updates)} />
                         )}
                       </div>
                       {filingType && (
                         <FilingEvidencePanel
+                          key={`${filingType}-${evidenceRefreshCounts[filingType] ?? 0}`}
                           filingType={filingType}
                           taxYear={year}
                           quarter={quarter}
                           preparationReady={preparationReady}
+                          onFilingStatusChange={(status) => setLiveFilingStatuses((prev) => (
+                            prev[filingType] === status ? prev : { ...prev, [filingType]: status }
+                          ))}
                           readinessMessage={task.task_type === 'federal_941' && requiresScheduleB && !preparationReady
                             ? 'Mark both Form 941 and its Schedule B attachment ready before recording submission.'
                             : `Mark ${task.title} ready before recording external evidence.`}
@@ -3013,19 +3107,23 @@ export function QuarterlyCompliancePacketPanel() {
               <div className="space-y-2">
                 {report.review_checks.map((check) => (
                   <div key={check.key} className="rounded-md border px-3 py-2">
-                    <div className="flex items-start justify-between gap-4">
-                      <div>
-                        <p className="text-sm text-neutral-700">{check.message}</p>
+                    <div className="flex flex-wrap items-start justify-between gap-2 sm:flex-nowrap sm:gap-4">
+                      <div className="min-w-0 flex-1">
+                        <p className="break-words text-sm text-neutral-700">{check.message}</p>
                         {check.details ? (
                           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-neutral-600">
                             {Object.entries(check.details).map(([key, value]) => (
-                              <span key={key}>{key.replaceAll('_', ' ')}: <span className="font-medium text-neutral-700">{String(value ?? 'blank')}</span></span>
+                              <span key={key} className="break-words">
+                                {formatReviewCheckDetailKey(key)}: <span className="font-medium text-neutral-700">{formatReviewCheckDetailValue(value)}</span>
+                              </span>
                             ))}
                           </div>
                         ) : null}
                         {check.href ? <Link to={check.href} className="mt-2 inline-block text-xs font-medium text-primary-700">Open source records</Link> : null}
                       </div>
-                      <Badge variant={check.status === 'ok' ? 'success' : 'warning'}>{check.status}</Badge>
+                      <Badge className="shrink-0" variant={check.status === 'ok' ? 'success' : 'warning'}>
+                        {formatReviewCheckStatus(check.status)}
+                      </Badge>
                     </div>
                   </div>
                 ))}
@@ -3082,23 +3180,58 @@ export function QuarterlyCompliancePacketPanel() {
           </Card>
         </>
       )}
-      {reviewFormType && (
-        <QuarterlyOfficialFormModal
-          year={year}
-          quarter={quarter}
-          formType={reviewFormType}
-          employeeCompleteness={report?.employee_completeness}
-          onClose={() => setReviewFormType(null)}
-        />
-      )}
+      {reviewFormType && (() => {
+        const reviewFilingType: QuarterlyEvidenceFilingType | null =
+          reviewFormType === 'form_941' || reviewFormType === 'schedule_b'
+            ? 'federal_941'
+            : reviewFormType;
+        const reviewTask = report?.workflow?.tasks.find(
+          (candidate) => quarterlyTaskFilingType(candidate.task_type) === reviewFilingType,
+        );
+        const reviewFilingStatus = liveFilingStatuses[reviewFilingType] !== undefined
+          ? liveFilingStatuses[reviewFilingType]
+          : (reviewTask?.filing_status ?? null);
+        return (
+          <QuarterlyOfficialFormModal
+            year={year}
+            quarter={quarter}
+            formType={reviewFormType}
+            acceptedLocked={reviewFilingStatus === 'accepted'}
+            employeeCompleteness={report?.employee_completeness}
+            onClose={() => setReviewFormType(null)}
+          />
+        );
+      })()}
     </div>
   );
 }
 
-function Federal941WorksheetFields({ task, q4, disabled, onSave }: {
+function formatOfficialFormLineLabel(key: string): string {
+  const match = key.match(/^line(\d+[a-z]?)(?:_(.*))?$/i);
+  if (!match) {
+    const cleaned = key.replaceAll('_', ' ').trim();
+    return cleaned ? `${cleaned[0].toUpperCase()}${cleaned.slice(1)}` : key;
+  }
+  const lineNumber = match[1];
+  const rest = (match[2] ?? '')
+    .split('_')
+    .filter(Boolean)
+    .map((word) => {
+      if (word.toLowerCase() === 'ss') return 'Social Security';
+      if (word.toLowerCase() === 'fit') return 'FIT';
+      if (word.toLowerCase() === 'addl') return 'additional';
+      return word;
+    })
+    .join(' ');
+  if (!rest) return `Line ${lineNumber}`;
+  return `Line ${lineNumber} — ${rest[0].toUpperCase()}${rest.slice(1)}`;
+}
+
+function Federal941WorksheetFields({ task, q4, disabled, acceptedLocked = false, onSave }: {
   task: QuarterlyComplianceTask;
   q4: boolean;
   disabled: boolean;
+  acceptedLocked?: boolean;
   onSave: (updates: Partial<QuarterlyComplianceTask>) => void;
 }) {
   const [notes, setNotes] = useState(task.notes ?? '');
@@ -3112,37 +3245,37 @@ function Federal941WorksheetFields({ task, q4, disabled, onSave }: {
     <fieldset className="grid min-w-0 gap-3" disabled={disabled}>
       <label className="text-xs font-semibold text-neutral-600">
         Reviewed final line 12 ($)
-        <input inputMode="decimal" maxLength={13} className={field} value={line12}
+        <input inputMode="decimal" maxLength={13} className={field} value={line12} disabled={disabled}
           onChange={(event) => { setLine12(event.target.value); setReconciled(false); }} />
       </label>
       {q4 && <>
         <label className="text-xs font-semibold text-neutral-600">
           Signed worksheet reference
-          <input className={field} maxLength={500} value={reference}
+          <input className={field} maxLength={500} value={reference} disabled={disabled}
             onChange={(event) => { setReference(event.target.value); setReconciled(false); }} />
         </label>
         <label className="text-xs font-semibold text-neutral-600">
           Line 13 deposits ($)
-          <input inputMode="decimal" maxLength={13} className={field} value={line13}
+          <input inputMode="decimal" maxLength={13} className={field} value={line13} disabled={disabled}
             onChange={(event) => { setLine13(event.target.value); setReconciled(false); }} />
         </label>
         <label className="flex items-start gap-2 text-xs font-semibold text-neutral-600">
-          <input type="checkbox" checked={reconciled} onChange={(event) => setReconciled(event.target.checked)} />
+          <input type="checkbox" checked={reconciled} disabled={disabled} onChange={(event) => setReconciled(event.target.checked)} />
           The signed worksheet reconciles the applicable liability schedule to final line 12.
         </label>
         <label className="text-xs font-semibold text-neutral-600">
           Q4 filing due date
-          <input type="date" className={field} value={dueDate} onChange={(event) => setDueDate(event.target.value)} />
+          <input type="date" className={field} value={dueDate} disabled={disabled} onChange={(event) => setDueDate(event.target.value)} />
         </label>
         <label className="text-xs font-semibold text-neutral-600">
           Filing notes
-          <textarea className={field} value={notes} rows={3} onChange={(event) => setNotes(event.target.value)} />
+          <textarea className={field} value={notes} rows={3} disabled={disabled} onChange={(event) => setNotes(event.target.value)} />
         </label>
         <p className="text-xs text-neutral-600">
           Retain the signed worksheet for lines 8, 9 and 11. Reconcile line 13 to EFTPS receipts and applied credits, then verify line 14.
         </p>
       </>}
-      <Button variant="outline" disabled={q4 && !dueDate} onClick={() => onSave({
+      <Button variant="outline" disabled={disabled || (q4 && !dueDate)} onClick={() => onSave({
         ...(q4 ? { notes, due_date: dueDate } : {}),
         data: {
           final_line12: line12.trim(),
@@ -3152,6 +3285,11 @@ function Federal941WorksheetFields({ task, q4, disabled, onSave }: {
       })}>
         {q4 ? 'Save worksheet and date' : 'Save final line 12'}
       </Button>
+      {acceptedLocked && (
+        <p className="text-xs text-neutral-600">
+          Agency acceptance recorded — worksheet values are locked.
+        </p>
+      )}
     </fieldset>
   );
 }
@@ -3161,11 +3299,13 @@ function QuarterlyOfficialFormModal({
   year,
   quarter,
   formType,
+  acceptedLocked = false,
   onClose,
 }: {
   year: number;
   quarter: number;
   formType: QuarterlyOfficialFormType;
+  acceptedLocked?: boolean;
   employeeCompleteness?: FilingEmployeeCompleteness;
   onClose: () => void;
 }) {
@@ -3277,13 +3417,19 @@ function QuarterlyOfficialFormModal({
 
   return createPortal(
     <>
-      <div className="fixed inset-0 z-[60] bg-black/55" onClick={onClose} />
+      <div data-scroll-lock className="fixed inset-0 z-[60] bg-black/55" onClick={onClose} />
       <div className="fixed inset-0 z-[61] flex items-center justify-center p-3 xl:p-5">
-        <div role="dialog" aria-label="Government form review" className="flex h-[94vh] max-h-[94vh] w-[min(1600px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div role="dialog" aria-label="Government form review" className="flex h-[94dvh] max-h-[94dvh] w-[min(1600px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
           <div className="flex flex-col gap-3 border-b px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-6">
             <div>
-              <h2 className="text-2xl font-semibold text-neutral-900">{fields?.title || 'Government Form'} — Draft</h2>
-              <p className="mt-1 text-sm text-neutral-500">Review and adjust the preparation values, then preview the PDF marked not filed before downloading or printing.</p>
+              <h2 className="text-2xl font-semibold text-neutral-900">
+                {fields?.title || 'Government Form'} — {acceptedLocked ? 'Accepted (Read-only)' : 'Draft'}
+              </h2>
+              <p className="mt-1 text-sm text-neutral-500">
+                {acceptedLocked
+                  ? 'Agency acceptance is recorded for this return — draft values are locked read-only. You can still preview or download the form PDF.'
+                  : 'Review and adjust the preparation values, then preview the PDF marked not filed before downloading or printing.'}
+              </p>
             </div>
             <Button variant="outline" onClick={onClose}>Close</Button>
           </div>
@@ -3292,6 +3438,11 @@ function QuarterlyOfficialFormModal({
             <Button variant={mobileView === 'fields' ? 'primary' : 'outline'} onClick={() => setMobileView('fields')}>Form fields</Button>
             <Button variant={mobileView === 'preview' ? 'primary' : 'outline'} onClick={() => previewUrl ? setMobileView('preview') : void previewPdf()} disabled={working || !fields}>{previewUrl ? 'PDF preview' : 'Generate preview'}</Button>
           </div>
+          {acceptedLocked && (
+            <div role="status" className="mx-4 mt-3 rounded-md border border-primary-200 bg-primary-50 px-4 py-3 text-sm text-primary-950 lg:mx-5">
+              Agency acceptance is recorded for this return. Form fields are locked read-only; record an amendment or correction-needed filing event to make further changes.
+            </div>
+          )}
           {formType === 'swica' && <div className="mx-4 mt-3 max-h-[30vh] shrink-0 overflow-y-auto lg:mx-5"><FilingEmployeeWarnings completeness={employeeCompleteness} compact /></div>}
           {error ? <div role="alert" className="mx-4 mt-3 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 lg:mx-5">{error}</div> : null}
           <div className="grid min-h-0 flex-1 gap-0 overflow-hidden lg:grid-cols-[minmax(400px,0.48fr)_1.52fr]">
@@ -3299,29 +3450,29 @@ function QuarterlyOfficialFormModal({
               {loading || !fields ? (
                 <div className="rounded-md border bg-white p-4 text-sm text-neutral-500 sm:p-6">Loading form values...</div>
               ) : (
-                <div className="space-y-5">
+                <fieldset disabled={acceptedLocked} className="space-y-5">
                   <section className="rounded-md border bg-white p-4">
                     <div className="grid gap-3 md:grid-cols-2">
                       <Field label="Company Name">
-                        <input className={controlClassName()} value={fields.company_name || ''} onChange={(e) => updateField('company_name', e.target.value)} />
+                        <input className={controlClassName()} disabled={acceptedLocked} value={fields.company_name || ''} onChange={(e) => updateField('company_name', e.target.value)} />
                       </Field>
                       <Field label="EIN">
-                        <input className={controlClassName()} value={fields.ein || ''} onChange={(e) => updateField('ein', e.target.value)} />
+                        <input className={controlClassName()} disabled={acceptedLocked} value={fields.ein || ''} onChange={(e) => updateField('ein', e.target.value)} />
                       </Field>
                       <Field label="Address Line 1">
-                        <input className={controlClassName()} value={fields.company_address_line1 || fields.company_address || ''} onChange={(e) => updateField('company_address_line1', e.target.value)} />
+                        <input className={controlClassName()} disabled={acceptedLocked} value={fields.company_address_line1 || fields.company_address || ''} onChange={(e) => updateField('company_address_line1', e.target.value)} />
                       </Field>
                       <Field label="Address Line 2">
-                        <input className={controlClassName()} value={fields.company_address_line2 || ''} onChange={(e) => updateField('company_address_line2', e.target.value)} />
+                        <input className={controlClassName()} disabled={acceptedLocked} value={fields.company_address_line2 || ''} onChange={(e) => updateField('company_address_line2', e.target.value)} />
                       </Field>
                       <Field label="City">
-                        <input className={controlClassName()} value={fields.company_city || ''} onChange={(e) => updateField('company_city', e.target.value)} />
+                        <input className={controlClassName()} disabled={acceptedLocked} value={fields.company_city || ''} onChange={(e) => updateField('company_city', e.target.value)} />
                       </Field>
                       <Field label="State">
-                        <input className={controlClassName()} value={fields.company_state || ''} onChange={(e) => updateField('company_state', e.target.value)} />
+                        <input className={controlClassName()} disabled={acceptedLocked} value={fields.company_state || ''} onChange={(e) => updateField('company_state', e.target.value)} />
                       </Field>
                       <Field label="ZIP">
-                        <input className={controlClassName()} value={fields.company_zip || ''} onChange={(e) => updateField('company_zip', e.target.value)} />
+                        <input className={controlClassName()} disabled={acceptedLocked} value={fields.company_zip || ''} onChange={(e) => updateField('company_zip', e.target.value)} />
                       </Field>
                     </div>
                   </section>
@@ -3331,8 +3482,8 @@ function QuarterlyOfficialFormModal({
                       <h3 className="text-sm font-semibold text-neutral-900">941 Lines</h3>
                       <div className="mt-3 grid gap-3 md:grid-cols-2">
                         {Object.entries(fields.lines).filter(([, value]) => value !== null).map(([key, value]) => (
-                          <Field key={key} label={key.replaceAll('_', ' ')}>
-                            <input className={controlClassName()} value={String(value ?? '')} onChange={(e) => updateLine(key, e.target.value)} />
+                          <Field key={key} label={formatOfficialFormLineLabel(key)}>
+                            <input className={controlClassName()} disabled={acceptedLocked} value={String(value ?? '')} onChange={(e) => updateLine(key, e.target.value)} />
                           </Field>
                         ))}
                       </div>
@@ -3345,8 +3496,8 @@ function QuarterlyOfficialFormModal({
                       <div className="mt-3 space-y-2">
                         {fields.daily_liabilities.map((row, index) => (
                           <div key={`${row.pay_date}-${index}`} className="grid grid-cols-[1fr_140px] gap-3">
-                            <input className={controlClassName('w-auto')} value={row.pay_date} readOnly />
-                            <input className={controlClassName('text-right w-auto')} value={row.amount} onChange={(e) => updateDaily(index, e.target.value)} />
+                            <input className={controlClassName('w-auto')} disabled={acceptedLocked} value={row.pay_date} readOnly />
+                            <input className={controlClassName('text-right w-auto')} disabled={acceptedLocked} value={row.amount} onChange={(e) => updateDaily(index, e.target.value)} />
                           </div>
                         ))}
                       </div>
@@ -3359,16 +3510,16 @@ function QuarterlyOfficialFormModal({
                       <div className="mt-3 space-y-3">
                         {fields.employees.map((employee, index) => (
                           <div key={`${employee.employee_id}-${index}`} className="grid gap-2 rounded-md border p-3 md:grid-cols-3">
-                            <input className={controlClassName('md:col-span-3 w-auto')} value={String(employee.name || '')} onChange={(e) => updateEmployee(index, 'name', e.target.value)} />
-                            <input className={controlClassName('text-right w-auto')} value={String(employee.swica_wages || 0)} onChange={(e) => updateEmployee(index, 'swica_wages', e.target.value)} />
-                            <input className={controlClassName('text-right w-auto')} value={String(employee.guam_withholding || 0)} onChange={(e) => updateEmployee(index, 'guam_withholding', e.target.value)} />
-                            <input className={controlClassName('text-right w-auto')} value={String(employee.reported_tips || 0)} onChange={(e) => updateEmployee(index, 'reported_tips', e.target.value)} />
+                            <input className={controlClassName('md:col-span-3 w-auto')} disabled={acceptedLocked} value={String(employee.name || '')} onChange={(e) => updateEmployee(index, 'name', e.target.value)} />
+                            <input className={controlClassName('text-right w-auto')} disabled={acceptedLocked} value={String(employee.swica_wages || 0)} onChange={(e) => updateEmployee(index, 'swica_wages', e.target.value)} />
+                            <input className={controlClassName('text-right w-auto')} disabled={acceptedLocked} value={String(employee.guam_withholding || 0)} onChange={(e) => updateEmployee(index, 'guam_withholding', e.target.value)} />
+                            <input className={controlClassName('text-right w-auto')} disabled={acceptedLocked} value={String(employee.reported_tips || 0)} onChange={(e) => updateEmployee(index, 'reported_tips', e.target.value)} />
                           </div>
                         ))}
                       </div>
                     </section>
                   ) : null}
-                </div>
+                </fieldset>
               )}
             </div>
 

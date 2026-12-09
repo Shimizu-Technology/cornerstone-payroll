@@ -205,6 +205,30 @@ RSpec.describe "RLS owner tasks", :rls do
     end
   end
 
+  it "never disables an isolated Tax table, even when it shares the public schema with enforced Payroll tables" do
+    probe = "tax_rls_disable_probes"
+    stub_const("RlsTables::RLS_TAX_PROTECTED_TABLES", [ probe ].freeze)
+    pool = ActiveRecord::Base.connection_pool
+    pool.with_connection do |connection|
+      connection.execute("CREATE TABLE #{probe} (id bigserial PRIMARY KEY, organization_id bigint NOT NULL)")
+      RlsDatabase.install_tax_policy!(connection, probe)
+      TenantScope.as_system(reason: "Enable one test-only policy") do
+        connection.execute("ALTER TABLE departments ENABLE ROW LEVEL SECURITY")
+        connection.execute("ALTER TABLE departments FORCE ROW LEVEL SECURITY")
+      end
+      with_migration_url { expect { invoke("rls:disable") }.to output(/Disabled RLS on departments/).to_stdout }
+      expect(RlsDatabase.isolated_table_status(connection))
+        .to contain_exactly(include("table" => probe, "enabled" => true, "forced" => true, "policy" => true))
+      expect { invoke("rls:status") }.to output(/"isolated_runtime": \{\s+"ready": true,\s+"failures": \[\],\s+"tax_tables": 1/).to_stdout
+    ensure
+      connection.execute("DROP TABLE IF EXISTS #{probe}")
+      TenantScope.as_system(reason: "Restore test-only policy flags") do
+        connection.execute("ALTER TABLE departments NO FORCE ROW LEVEL SECURITY")
+        connection.execute("ALTER TABLE departments DISABLE ROW LEVEL SECURITY")
+      end
+    end
+  end
+
   it "summarizes only the guard's structured events" do
     warning = '{"event":"rls_missing_context","call_site":"app/sample.rb:1","tables":["departments"]}'
     allow($stdin).to receive(:each_line).and_yield("noise").and_yield("{invalid").and_yield("WARN #{warning}").and_yield(warning)
