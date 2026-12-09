@@ -31,6 +31,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { ClientManagementDialog } from '@/components/users/ClientManagementDialog';
 import { UserActivityPanel } from '@/components/users/UserActivityPanel';
 import { RecoverClerkLoginDialog } from '@/components/users/RecoverClerkLoginDialog';
+import { PhoneNumberLookupCard } from '@/components/users/PhoneNumberLookupCard';
 import { ResetTwoStepDialog } from '@/components/users/ResetTwoStepDialog';
 import { MovePracticeLoginDialog } from '@/components/users/MovePracticeLoginDialog';
 import { RoleGuide, RoleHint, type RoleOption } from '@/components/users/RoleGuide';
@@ -928,6 +929,9 @@ export function Users() {
 
       <div className="p-4 sm:p-6 lg:p-8">
         <RoleGuide roles={roleGuideOptions} />
+        {(currentUser?.role === 'super_admin' || currentUser?.role === 'org_admin') && (
+          <PhoneNumberLookupCard users={users} onResetTwoStep={setTwoStepUser} />
+        )}
 
         {error && (
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error}>

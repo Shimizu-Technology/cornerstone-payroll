@@ -418,7 +418,7 @@ test.describe('employee app on a phone', () => {
     await mockEmployeeApi(page);
     await page.route('**/api/v1/employee/links', (route) => json(route, { error: 'Set up two-step sign-in.', code: 'mfa_enrollment_required' }, 403));
     await page.goto(`/?${tenantQuery}`);
-    await expect(page.getByRole('heading', { level: 1, name: 'Add your phone to keep your pay secure' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Set up two-step sign-in to keep your pay secure' })).toBeVisible();
     await expect(page.getByText('Your access has ended')).toHaveCount(0);
     await expectPhoneBasics(page);
     await snap(page, '18-two-step-setup');
@@ -430,7 +430,7 @@ test.describe('employee app on a phone', () => {
     await expectPhoneBasics(page);
     await snap(page, '18b-sign-in-security');
     await page.getByRole('link', { name: 'Done' }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Add your phone to keep your pay secure' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Set up two-step sign-in to keep your pay secure' })).toBeVisible();
 
     // Set up, but this sign-in hasn't used it: the verify prompt opens by itself, no sign-out.
     await page.route('**/api/v1/employee/links', (route) => json(route, { error: 'Multi-factor authentication is required before accessing payroll.', code: 'mfa_required' }, 403));

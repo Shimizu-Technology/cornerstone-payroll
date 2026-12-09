@@ -600,10 +600,10 @@ module Timekeeping
 
     def loaded_or_fetched_breaks(shift)
       return [] unless shift.respond_to?(:breaks)
-      return shift.association(:breaks).target if shift.association(:breaks).loaded?
+      return shift.association(:breaks).target.reject(&:undone?) if shift.association(:breaks).loaded?
       return [] if shift.new_record?
 
-      shift.breaks.to_a
+      shift.breaks.not_undone.to_a
     end
 
     def loaded_or_fetched_exceptions(shift)
@@ -618,6 +618,7 @@ module Timekeeping
       seen = {}
       shifts.each_with_object([]) do |row, result|
         next unless row
+        next if row.respond_to?(:undone?) && row.undone?
 
         key = shift_identity_key(row)
         next if seen[key]

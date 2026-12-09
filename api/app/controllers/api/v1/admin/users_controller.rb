@@ -625,6 +625,80 @@ module Api
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end
 
+        # POST /api/v1/admin/users/lookup_phone_number
+        # Staff-only check to find which login currently holds a phone number
+        # in Clerk (so an admin can reset that login to free the number). Never
+        # leaks users outside an org admin's manageable scope.
+        def lookup_phone_number
+          skip_default_audit_log!
+          response.headers["Cache-Control"] = "private, no-store"
+          if impersonated_session?
+            return render json: { error: "Exit Sign in as before looking up a phone number.", code: "impersonated" },
+              status: :forbidden
+          end
+          if StagingOutboundPolicy.staging?
+            return render json: { error: "Look up phone numbers in the Clerk dashboard in staging.", code: "staging" },
+              status: :forbidden
+          end
+
+          e164 = TwoStepSignInReset.normalize_phone_number(params[:phone_number])
+          unless e164
+            return render json: {
+              error: "Enter a valid phone number (for example, 671-555-0108 or +16715550108).",
+              code: "invalid_phone_number"
+            }, status: :unprocessable_entity
+          end
+
+          clerk = ClerkInvitationService.new
+          unless clerk.configured?
+            return render json: { error: "Sign-in service is not configured.", code: "clerk_unavailable" },
+              status: :service_unavailable
+          end
+
+          clerk_users = clerk.users_with_phone_number(e164)
+          if clerk_users.nil?
+            return render json: { error: "Couldn't reach the sign-in service. Try again in a few minutes.", code: "clerk_unavailable" },
+              status: :service_unavailable
+          end
+
+          clerk_ids = clerk_users.filter_map { |entry| entry["id"] }
+          payroll_by_clerk_id = manageable_users.where(clerk_id: clerk_ids).index_by(&:clerk_id)
+
+          matches = clerk_users.map do |entry|
+            phone = Array(entry["phone_numbers"]).find { |item| item.is_a?(Hash) && item["phone_number"] == e164 }
+            reserved = phone.is_a?(Hash) && phone["reserved_for_second_factor"] == true
+            user = payroll_by_clerk_id[entry["id"]]
+            if user
+              {
+                in_payroll: true,
+                outside_scope: false,
+                id: user.id,
+                name: user.name,
+                email: user.email,
+                role: user.role,
+                active: user.active?,
+                can_reset_two_step: two_step_resettable?(user),
+                reserved_for_second_factor: reserved
+              }
+            elsif current_user.super_admin?
+              primary_email = clerk_primary_email(entry)
+              full_name = [ entry["first_name"], entry["last_name"] ].compact_blank.join(" ").presence
+              {
+                in_payroll: false,
+                outside_scope: false,
+                name: full_name,
+                email: primary_email,
+                reserved_for_second_factor: reserved
+              }
+            else
+              { in_payroll: false, outside_scope: true }
+            end
+          end
+
+          record_phone_lookup_audit!(e164, matches.size)
+          render json: { data: { phone_number: e164, matches: matches } }
+        end
+
         # GET /api/v1/admin/users/:id/two_step_setup
         # The person's live setup from Clerk, shown before a reset or sign-out
         # and by Check again (TwoStepSignInReset.current_setup).
@@ -761,6 +835,33 @@ module Api
           end
         end
 
+        def clerk_primary_email(entry)
+          emails = Array(entry["email_addresses"]).select { |item| item.is_a?(Hash) }
+          primary = emails.find { |item| item["id"] == entry["primary_email_address_id"] } || emails.first
+          primary&.dig("email_address")
+        end
+
+        def record_phone_lookup_audit!(e164, match_count)
+          TenantScope.as_system(reason: "Record staff phone number lookup security audit") do
+            AuditLog.record!(
+              user: current_user,
+              organization_id: current_user.organization_id,
+              company_id: nil,
+              action: "users#phone_number_lookup",
+              record_type: "users",
+              record_id: current_user.id,
+              subject_name: current_user.name.presence || current_user.email,
+              metadata: { phone_last_4: e164[-4..], match_count: match_count },
+              event_category: "security",
+              request_id: request.request_id,
+              ip_address: request.remote_ip,
+              user_agent: request.user_agent
+            )
+          end
+        rescue ActiveRecord::ActiveRecordError
+          Rails.logger.warn("[UsersController] Could not audit users#phone_number_lookup for user=#{current_user.id}")
+        end
+
         def render_two_step_reset_refusal(refusal, name)
           error, status = case refusal.code
           when :no_clerk_account
@@ -768,7 +869,7 @@ module Api
           when :clerk_account_not_found
             [ "The sign-in account for #{name} wasn't found in Clerk. Nothing was changed.", :unprocessable_entity ]
           when :nothing_enrolled
-            [ "#{name} hasn't set up two-step sign-in or a passkey yet. Nothing was changed.", :unprocessable_entity ]
+            [ "#{name} hasn't set up two-step sign-in, a phone number, or a passkey yet. Nothing was changed.", :unprocessable_entity ]
           when :setup_changed
             [ "#{name}'s setup changed since you checked. Nothing was changed. Here's what's there now.", :conflict ]
           when :setup_stale

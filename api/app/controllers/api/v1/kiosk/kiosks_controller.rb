@@ -7,7 +7,7 @@ module Api
         FORBIDDEN_IDENTIFIER_KEYS = %w[company_id employee_id kiosk_device_id kiosk_session_id clock_subject_id].freeze
         # Delivery routes find the session from its token or grant and the
         # intent from the client's own key, never from a raw id (spec 8.10).
-        DELIVERY_ACTIONS = %w[record_intent cancel_intent report_failed report_leaving].freeze
+        DELIVERY_ACTIONS = %w[record_intent cancel_intent report_failed report_leaving undo_action].freeze
         DELIVERY_FORBIDDEN_KEYS = %w[session_id intent_id device_id].freeze
 
         before_action :set_private_no_store_headers!
@@ -231,6 +231,21 @@ module Api
               device_token: device_token,
               session_token: session_token_header,
               action_key: extract_action_key!
+            )
+            response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+            render json: result.payload, status: result.status_code
+          end
+        end
+
+        # Immediate audited worker undo for a just-saved kiosk punch.
+        def undo_action
+          with_resolved_device do |company_id, device_id, device_token|
+            result = service.undo_action!(
+              company_id: company_id,
+              device_id: device_id,
+              device_token: device_token,
+              session_token: session_token_header,
+              action_key: params[:action_key]
             )
             response.headers["X-Idempotent-Replay"] = "true" if result.replayed
             render json: result.payload, status: result.status_code

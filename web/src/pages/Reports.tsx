@@ -3707,7 +3707,7 @@ export function Form941GuPanel() {
             </CardHeader>
             <CardContent>
               <div className="space-y-4">
-                <div className="rounded-md border overflow-hidden">
+                <div className="rounded-md border overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="bg-neutral-50 border-b">
@@ -3828,7 +3828,7 @@ export function Form941GuPanel() {
                 {report.monthly_liability && report.monthly_liability.length > 0 && (
                   <div className="mt-4">
                     <h4 className="text-sm font-medium text-neutral-700 mb-2">Monthly Wage-base Reference</h4>
-                    <div className="rounded-md border overflow-hidden">
+                    <div className="rounded-md border overflow-x-auto">
                       <table className="w-full text-sm">
                         <thead>
                           <tr className="bg-neutral-50 border-b">

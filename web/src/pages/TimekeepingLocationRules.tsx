@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactElement } from '
 import { Link } from 'react-router';
 import { Crosshair, MapPin, Search } from 'lucide-react';
 import { LocationRulesSummary, PinSummary } from '@/components/timekeeping/LocationRulesSummary';
+import { PageContainer } from '@/components/layout/PageContainer';
 import { SitePinMap } from '@/components/timekeeping/SitePinMap';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -684,7 +685,7 @@ export default function TimekeepingLocationRules(): ReactElement {
   };
 
   return (
-    <div className="space-y-6">
+    <PageContainer className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold">Site location rules</h1>
         <p className="text-sm text-muted-foreground">Where phone clock-ins count as on site, and what happens when they don&apos;t.</p>
@@ -703,6 +704,6 @@ export default function TimekeepingLocationRules(): ReactElement {
           <LocationRulesSummary rules={state.rules} />
         </>
       ))}
-    </div>
+    </PageContainer>
   );
 }

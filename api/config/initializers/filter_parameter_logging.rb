@@ -48,7 +48,7 @@
 SENSITIVE_EXACT_PARAM_NAMES = %w[
   pin pin_confirmation
   tin contractor_ein ein company_ein employer_ein fein tax_id employer_identification_number
-  phone mobile_phone work_phone home_phone contact_phone main_phone
+  phone phone_number mobile_phone work_phone home_phone contact_phone main_phone
   address address_line1 address_line2 street street_address mailing_address
   company_address company_address_line1 company_address_line2 company_city company_state company_zip
   city zip zip_code postal_code

@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, type RefObject } from 'react';
 import type { KioskBreakSummary, KioskBreakType } from '../kiosk-api';
-import { durationShort, durationWords, formatClock, formatWeekday, siteDateKey, t } from './i18n';
+import { durationLive, durationShort, durationWords, formatClock, formatWeekday, siteDateKey, t } from './i18n';
 import { PAGE_TILES, type ActionResult, type PendingAction, type Session, type WorkerState } from './state';
 
 function isoMs(iso: string | null | undefined): number | null {
@@ -22,14 +22,14 @@ export function tilesPerPage(params: { phone: boolean; shortPhone: boolean; leav
 }
 
 /**
- * "since 7:02 AM · 3 h 12 min", or "since Monday 10:00 PM · 4 h 0 min" when it started on an
- * earlier day (4.5). A day name alone is a neutral fact: no "yesterday", no warning.
+ * "since 7:02 AM · 3:12:04", or "since Monday 10:00 PM · 4:00:00" when it started on an
+ * earlier day (4.5). Seconds tick live while the worker screen is open.
  */
 export function sinceLine(startIso: string | null | undefined, serverNow: number | null, timeZone: string): string {
   const start = isoMs(startIso);
   if (start === null || serverNow === null) return '';
   const time = formatClock(start, timeZone);
-  const dur = durationShort((serverNow - start) / 1000);
+  const dur = durationLive((serverNow - start) / 1000);
   if (siteDateKey(start, timeZone) !== siteDateKey(serverNow, timeZone)) {
     return t('status.sinceDay', { day: formatWeekday(start, timeZone), time, dur });
   }

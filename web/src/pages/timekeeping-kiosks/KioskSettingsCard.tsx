@@ -30,16 +30,20 @@ type Blocker =
   | { kind: 'blocked'; missing: number; duplicate: number }
   | { kind: 'too_many'; active: number; limit: number };
 
-const modes = (digits: number, limit: number): Array<{ value: KioskIdentificationMode; label: string; help: string }> => [
+const modes = (
+  digits: number,
+  limit: number,
+  pinOnlyDefault: boolean,
+): Array<{ value: KioskIdentificationMode; label: string; help: string }> => [
   {
     value: 'pin_only',
-    label: 'PIN only',
-    help: `Workers type the ${digits}-digit PIN that Payroll gives them. For up to ${limit} workers.`,
+    label: pinOnlyDefault ? 'PIN only (default)' : 'PIN only',
+    help: `Workers type the ${digits}-digit PIN that Payroll gives them. Default for up to ${limit} workers.`,
   },
   {
     value: 'worker_code_and_pin',
     label: 'Worker number + PIN',
-    help: 'Workers type their worker number, then a 4–8 digit PIN. Needed above 100 workers.',
+    help: `Workers type their worker number, then a 4–8 digit PIN. Needed above ${limit} workers.`,
   },
 ];
 
@@ -55,7 +59,7 @@ function sameBreaks(a: KioskBreakType[], b: KioskBreakType[]): boolean {
 export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSettingsCardProps) {
   const settings = workspace.settings;
   const moduleOpen = workspace.module_open;
-  const [mode, setMode] = useState<KioskIdentificationMode>(settings?.identification_mode ?? 'worker_code_and_pin');
+  const [mode, setMode] = useState<KioskIdentificationMode>(settings?.identification_mode ?? 'pin_only');
   const [breakTypes, setBreakTypes] = useState<KioskBreakType[]>(settings?.break_types ?? ['paid_rest', 'unpaid_meal']);
   const [saving, setSaving] = useState(false);
   const [givingPins, setGivingPins] = useState(false);
@@ -77,8 +81,8 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
   }, [savedMode, savedBreaks]);
 
   const limit = pinOnlyLimit(workspace);
-  const modeOptions = modes(pinLength(workspace), limit);
   const active = activeCredentialCount(workspace);
+  const modeOptions = modes(pinLength(workspace), limit, active <= limit);
   const nearLimit = active >= pinOnlyWarningAt(workspace);
 
   if (!settings) {
@@ -86,7 +90,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
       <section aria-labelledby="kiosk-settings-heading" className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
         <h2 id="kiosk-settings-heading" className="text-lg font-semibold text-neutral-900">Sign-in settings</h2>
         <p className="mt-2 text-sm text-neutral-600">
-          Sign-in settings aren’t available yet. Time clocks use worker number + PIN.
+          Sign-in settings aren’t available yet. Time clocks default to PIN only for up to {limit} workers.
         </p>
       </section>
     );

@@ -462,4 +462,21 @@ describe('kioskReducer', () => {
     const rePaired = run(m, { type: 'STOP', reason: 'revoked' }, { type: 'OPEN_SETUP' }, { type: 'PAIRED', snapshot: pinOnly, now: 40_000 });
     expect(rePaired.wrongInRow).toBe(0);
   });
+
+  it('opens setup from idle without dropping config and returns to idle on Back', () => {
+    const m = ready();
+    const inSetup = run(m, { type: 'OPEN_SETUP' });
+    expect(inSetup.state).toMatchObject({ kind: 'setup', fromStop: null, fromIdle: true });
+    expect(inSetup.config.device?.name).toBe('Counter Tablet');
+    const back = run(inSetup, { type: 'SETUP_BACK', now: 20_000 });
+    expect(back.state.kind).toBe('idle');
+    expect(back.config.device?.name).toBe('Counter Tablet');
+  });
+
+  it('ignores stale STATUS_OK while on setupReady', () => {
+    const paired = run(ready(), { type: 'OPEN_SETUP' }, { type: 'PAIRED', snapshot: pinOnly, now: 10_000 });
+    const stale = { ...pinOnly, device: { ...pinOnly.device, name: 'Old Tablet' } };
+    const after = run(paired, { type: 'STATUS_OK', snapshot: stale, now: 11_000 });
+    expect(after).toBe(paired);
+  });
 });
