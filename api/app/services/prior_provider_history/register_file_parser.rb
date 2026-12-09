@@ -40,13 +40,22 @@ module PriorProviderHistory
 
     class CellError < StandardError; end
 
-    # A workbook number exactly as the file stores it, never a Float.
-    Num = Data.define(:raw)
+    # A workbook number exactly as the file stores it, never a Float, plus its
+    # formatted display text for identifier columns (zero-padded check numbers / SSNs).
+    Num = Data.define(:raw, :formatted) do
+      def initialize(raw:, formatted: nil)
+        super
+      end
+    end
     # A workbook formula cell, at its spreadsheet reference.
     Formula = Data.define(:ref)
     # A workbook cell that is neither text, a number nor a date (a time or a boolean).
     Odd = Data.define(:text)
-    Row = Data.define(:row_number, :source_name, :ssn_last4, :payment_reference, :amounts, :breakdowns)
+    Row = Data.define(:row_number, :source_name, :ssn_last4, :payment_reference, :amounts, :breakdowns, :column_amounts) do
+      def initialize(row_number:, source_name:, ssn_last4:, payment_reference:, amounts:, breakdowns:, column_amounts: {})
+        super
+      end
+    end
     Period = Data.define(:start_date, :end_date, :pay_date, :source_reference, :register_totals, :rows)
     # source: "total_row", "register_columns" or "none". checked and unchecked
     # list { "pay_date" (nil for a whole-file Total row), "field", "reason" }.
@@ -244,7 +253,7 @@ module PriorProviderHistory
 
       case sheet.celltype(row, column)
       when nil then nil
-      when :float, :percentage then Num.new(raw: sheet.excelx_value(row, column).to_s.strip)
+      when :float, :percentage then Num.new(raw: sheet.excelx_value(row, column).to_s.strip, formatted: sheet.formatted_value(row, column).to_s.strip.presence)
       when :date then sheet.cell(row, column)
       when :datetime
         value = sheet.cell(row, column)
@@ -315,7 +324,7 @@ module PriorProviderHistory
         register = Amounts::REGISTER_FIELDS.to_h { |field| [ field, cell_value { money(get.call("register_#{field}"), "Row #{row_number} register_#{field}") } ] }.compact
         row = Row.new(row_number: row_number, source_name: name,
           ssn_last4: cell_value { ssn(get.call("ssn_last4"), "Row #{row_number} ssn_last4") },
-          payment_reference: cell_value { text(get.call("provider_payment_reference"), "Row #{row_number} provider_payment_reference", MAX_PAYMENT_REFERENCE) },
+          payment_reference: cell_value { text(get.call("provider_payment_reference"), "Row #{row_number} provider_payment_reference", MAX_PAYMENT_REFERENCE, preserve_format: true) },
           amounts: amounts, breakdowns: breakdowns.compact)
         reference = cell_value { text(get.call("source_reference"), "Row #{row_number} source_reference", MAX_REFERENCE) }
         { dates: dates, row: row, reference: reference, register: register }
@@ -370,6 +379,7 @@ module PriorProviderHistory
         [ header, QB_TAX_PREFIXES.fetch(prefix) ] if prefix && header != "#{prefix}total" && !known_columns.include?(header)
       end
       amount_columns = headers.compact.select { |header| header.start_with?(*QB_BREAKDOWNS.values.map(&:first), *QB_TAX_PREFIXES.keys) } + [ "Net pay" ]
+      numeric_columns = quickbooks_numeric_columns(headers, index, mapped, extra, other_taxes)
       entries = []
       total = nil
       grid.drop(header_index + 1).each_with_index do |cells, offset|
@@ -395,11 +405,14 @@ module PriorProviderHistory
           next
         end
         next if name.casecmp?("Historical Checks")
-        if name.casecmp?("Total")
-          total = quickbooks_total(get, mapped + extra, row_number)
+        # Summary/subtotal rows carry no Pay date or Time period; dated employee
+        # rows whose name starts with "Total" (e.g. "Total, Ana") must be read.
+        has_dates = get.call("Pay date").present? || get.call("Time period").present?
+        if name.casecmp?("Total") && !has_dates
+          total = quickbooks_total(get, numeric_columns, mapped + extra, row_number)
           next
         end
-        next if name.match?(/\ATotal\b/i)
+        next if name.match?(/\ATotal\b/i) && !has_dates
         next if formula_row?(cells, row_number)
 
         pay_date = required_value(row_number, "Pay date") { date(get.call("Pay date"), "Row #{row_number} Pay date") }
@@ -409,19 +422,22 @@ module PriorProviderHistory
             "year-to-date or opening summary, not a pay period. Remove it and import each pay period instead")
           period = nil
         end
-        amounts = mapped.to_h { |field| [ field, cell_value { quickbooks_amount(get, field, row_number) } ] }
-        extra.each { |field| amounts[field] = cell_value { money(get.call(field), "Row #{row_number} #{field}") } }
-        other_taxes.each do |column, negative|
-          value = cell_value { money(get.call(column), "Row #{row_number} #{column}", negate: negative, quickbooks: true) }
+        column_amounts = numeric_columns.to_h do |spec|
+          [ spec[:column], cell_value { money(get.call(spec[:column]), "Row #{row_number} #{spec[:column]}", negate: spec[:negate], quickbooks: spec[:quickbooks]) } ]
+        end
+        amounts = mapped.to_h { |field| [ field, quickbooks_field_from_columns(field, column_amounts) ] }
+        extra.each { |field| amounts[field] = column_amounts[field] }
+        other_taxes.each do |column, _negative|
+          value = column_amounts[column]
           next if value.nil? || value == :invalid || BigDecimal(value).zero?
 
           @warnings << "QuickBooks column “#{echo(column)}” isn’t a Guam payroll field and wasn’t imported; net pay won’t balance on those paychecks until it’s reviewed"
         end
-        breakdowns = QB_BREAKDOWNS.to_h { |field, (prefix, total_column, negative)| [ field, cell_value { quickbooks_breakdown(headers, cells, prefix, total_column, negative, row_number) } ] }
+        breakdowns = QB_BREAKDOWNS.to_h { |field, (prefix, total_column, _negative)| [ field, cell_value { quickbooks_breakdown(headers, column_amounts, prefix, total_column, row_number) } ] }
         row = Row.new(row_number: row_number, source_name: name,
           ssn_last4: ssn_column && cell_value { ssn(get.call(ssn_column), "Row #{row_number} #{ssn_column}") },
-          payment_reference: check_column && cell_value { text(get.call(check_column), "Row #{row_number} #{check_column}", MAX_PAYMENT_REFERENCE) },
-          amounts: amounts, breakdowns: breakdowns.compact)
+          payment_reference: check_column && cell_value { text(get.call(check_column), "Row #{row_number} #{check_column}", MAX_PAYMENT_REFERENCE, preserve_format: true) },
+          amounts: amounts, breakdowns: breakdowns.compact, column_amounts: column_amounts)
         dates = period && pay_date ? [ period.first, period.last, pay_date ] : [ nil ]
         entries << { dates: dates, row: row, reference: nil, register: {} }
       end
@@ -429,24 +445,56 @@ module PriorProviderHistory
       [ group_periods(entries), Amounts::FIELDS & present, ssn_column.present?, total ]
     end
 
-    def quickbooks_amount(get, field, row_number)
-      columns, negative = QB_FIELDS.fetch(field)
-      values = columns.to_h do |column|
-        cell = get.call(column)
-        [ column, cell && money(cell, "Row #{row_number} #{column}", negate: negative, quickbooks: true) ]
+    # Every numeric source column present in a QuickBooks export, kept
+    # individually so each column ties out before any multi-column field sums.
+    def quickbooks_numeric_columns(headers, index, mapped, extra, other_taxes)
+      seen = Set.new
+      specs = []
+      mapped.each do |field|
+        columns, negative = QB_FIELDS.fetch(field)
+        columns.each do |column|
+          next unless index.key?(column) && seen.add?(column)
+
+          specs << { column: column, field: field, negate: negative, quickbooks: true }
+        end
       end
+      extra.each do |field|
+        next unless index.key?(field) && seen.add?(field)
+
+        specs << { column: field, field: field, negate: false, quickbooks: false }
+      end
+      QB_BREAKDOWNS.each_value do |prefix, total_column, negative|
+        headers.compact.each do |header|
+          next unless header.start_with?(prefix) && header != total_column && seen.add?(header)
+
+          specs << { column: header, field: nil, negate: negative, quickbooks: true }
+        end
+      end
+      other_taxes.each do |column, negative|
+        next unless seen.add?(column)
+
+        specs << { column: column, field: nil, negate: negative, quickbooks: true }
+      end
+      specs
+    end
+
+    def quickbooks_field_from_columns(field, column_amounts)
+      columns, = QB_FIELDS.fetch(field)
+      values = columns.to_h { |column| [ column, column_amounts[column] ] }
+      return :invalid if values.values.include?(:invalid)
+
       base = QB_BASE_COLUMNS[field]
       return nil if base ? values.values_at(*base).none? : values.values.none?
 
       money_string(values.values.compact.sum(BigDecimal("0")) { |value| BigDecimal(value) })
     end
 
-    def quickbooks_breakdown(headers, cells, prefix, total_column, negative, row_number)
-      lines = headers.each_with_index.filter_map do |header, position|
+    def quickbooks_breakdown(headers, column_amounts, prefix, total_column, row_number)
+      lines = headers.filter_map do |header|
         next unless header&.start_with?(prefix) && header != total_column
 
-        amount = money(cells[position], "Row #{row_number} #{header}", negate: negative, quickbooks: true)
-        next if amount.nil? || BigDecimal(amount).zero?
+        amount = column_amounts[header]
+        next if amount.nil? || amount == :invalid || BigDecimal(amount).zero?
 
         { "label" => label(header.delete_prefix(prefix), "Row #{row_number} #{header}"), "amount" => amount }
       end
@@ -455,22 +503,25 @@ module PriorProviderHistory
       lines.empty? ? nil : lines
     end
 
-    # Each amount field's Total row value: a plain number, or why it can't be
-    # checked (a formula, or blank).
-    def quickbooks_total(get, fields, row_number)
-      fields.to_h do |field|
-        columns = QB_FIELDS.key?(field) ? QB_FIELDS.fetch(field).first : [ field ]
-        if columns.any? { |column| get.call(column).is_a?(Formula) }
-          [ field, :formula ]
+    # Each numeric source column's Total row value: a plain number, or why it
+    # can't be checked (a formula, or blank).
+    def quickbooks_total(get, numeric_columns, fields, row_number)
+      columns = numeric_columns.map do |spec|
+        cell = get.call(spec[:column])
+        stated = if cell.is_a?(Formula)
+          :formula
         else
-          value = cell_value { QB_FIELDS.key?(field) ? quickbooks_amount(get, field, row_number) : money(get.call(field), "Row #{row_number} #{field}") }
-          [ field, value.nil? ? :blank_total : value ]
+          value = cell_value { money(cell, "Row #{row_number} #{spec[:column]}", negate: spec[:negate], quickbooks: spec[:quickbooks]) }
+          value.nil? ? :blank_total : value
         end
+        spec.merge(stated: stated)
       end
+      { fields: fields.uniq, columns: columns }
     end
 
     # Every plain-number column of the Total row must equal the sum of all its
-    # paycheck rows to the cent.
+    # paycheck rows to the cent, column by column, before any field combines
+    # multiple columns into draft register totals.
     def total_row_tieout(periods, total)
       return Tieout.new(source: "none", checked: [], unchecked: [], register_totals: {}) unless total
 
@@ -478,24 +529,56 @@ module PriorProviderHistory
       checked = []
       unchecked = []
       differences = []
-      total.each do |field, value|
-        sum = sum_of(rows, [ field ])
-        if value.is_a?(Symbol) || sum.nil?
-          unchecked << { "pay_date" => nil, "field" => field, "reason" => value.is_a?(Symbol) ? value.to_s : "blank_paychecks" }
-        elsif BigDecimal(value) == sum
-          checked << { "pay_date" => nil, "field" => field }
+      columns_by_field = total.fetch(:columns).group_by { |spec| spec[:field] }
+      column_results = {}
+
+      total.fetch(:columns).each do |spec|
+        column = spec[:column]
+        stated = spec[:stated]
+        sum = sum_of_column(rows, column)
+        if stated.is_a?(Symbol) || sum.nil?
+          column_results[column] = stated.is_a?(Symbol) ? stated : :blank_paychecks
+        elsif BigDecimal(stated) == sum
+          column_results[column] = stated
         else
-          differences << difference_text("#{field.humanize}: Total row", value, sum)
+          column_results[column] = :mismatch
+          label = if spec[:field] && columns_by_field[spec[:field]].one?
+            "#{spec[:field].humanize}: Total row"
+          else
+            "#{echo(column)}: Total row"
+          end
+          differences << difference_text(label, stated, sum)
         end
       end
       refuse_differences!("The register’s Total row doesn’t match its paycheck rows", differences)
+
+      verified_totals = {}
+      total.fetch(:fields).each do |field|
+        specs = Array(columns_by_field[field])
+        results = specs.map { |spec| column_results[spec[:column]] }
+        if results.any? && results.all? { |value| value.is_a?(String) }
+          checked << { "pay_date" => nil, "field" => field }
+          verified_totals[field] = money_string(results.sum(BigDecimal("0")) { |value| BigDecimal(value) })
+        else
+          reason = results.find { |value| value == :formula } ||
+            results.find { |value| value == :blank_total } ||
+            results.find { |value| value.is_a?(Symbol) } || :blank_paychecks
+          unchecked << { "pay_date" => nil, "field" => field, "reason" => reason.to_s }
+        end
+      end
+      Array(columns_by_field[nil]).each do |spec|
+        result = column_results[spec[:column]]
+        next if result.is_a?(String)
+
+        unchecked << { "pay_date" => nil, "field" => echo(spec[:column]), "reason" => result.to_s }
+      end
 
       verified = checked.map { |entry| entry["field"] }
       register = if periods.one?
         REGISTER_PARTS.filter_map do |field, parts|
           next unless (parts - verified).empty?
 
-          [ field, money_string(parts.sum(BigDecimal("0")) { |part| BigDecimal(total.fetch(part)) }) ]
+          [ field, money_string(parts.sum(BigDecimal("0")) { |part| BigDecimal(verified_totals.fetch(part)) }) ]
         end.to_h
       else
         {}
@@ -530,6 +613,13 @@ module PriorProviderHistory
     # The total of these fields over every row, or nil when any row lacks one.
     def sum_of(rows, fields)
       values = rows.flat_map { |row| fields.map { |field| row.amounts[field] } }
+      return nil if values.empty? || values.any? { |value| !value.is_a?(String) }
+
+      values.sum(BigDecimal("0")) { |value| BigDecimal(value) }
+    end
+
+    def sum_of_column(rows, column)
+      values = rows.map { |row| row.column_amounts[column] }
       return nil if values.empty? || values.any? { |value| !value.is_a?(String) }
 
       values.sum(BigDecimal("0")) { |value| BigDecimal(value) }
@@ -681,12 +771,12 @@ module PriorProviderHistory
       [ date(match[1], context), date(match[2], context) ]
     end
 
-    def text(cell, context, max)
+    def text(cell, context, max, preserve_format: false)
       value = case cell
       when nil then return nil
       when Formula then cell_error!("#{context} has a formula (cell #{cell.ref}). Paste values only and upload again")
       when Date then cell.iso8601
-      when Num then cell.raw
+      when Num then preserve_format && cell.formatted ? cell.formatted : cell.raw
       when Odd then cell.text
       else cell.to_s
       end
@@ -698,7 +788,7 @@ module PriorProviderHistory
     end
 
     def ssn(cell, context)
-      value = text(cell, context, 20)
+      value = text(cell, context, 20, preserve_format: true)
       return nil unless value
 
       digits = value.match?(/\A[Xx*#\-\s\d]+\z/) ? value.delete("^0-9") : ""

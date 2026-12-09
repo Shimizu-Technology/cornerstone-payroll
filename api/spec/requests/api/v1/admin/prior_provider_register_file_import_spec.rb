@@ -270,14 +270,101 @@ RSpec.describe "Api::V1::Admin::PriorProviderHistories register file import", ty
   it "leaves the other tax year's payroll, history and draft untouched" do
     register_import_on!(@company, @admin)
     other_draft = PriorProviderHistoryDraft.create!(company: @company, tax_year: 2026, step: 1, updated_by: @admin, payload: { "tax_year" => 2026, "periods" => [] })
+    other_draft_before = other_draft.attributes.except("updated_at")
     before = tax_year_snapshot(@company, 2026)
 
     import(template_csv(roster_rows), ".csv")
     expect(response).to have_http_status(:ok), response.body
 
     expect(tax_year_snapshot(@company, 2026)).to eq(before)
-    expect(other_draft.reload.attributes.except("updated_at")).to eq(other_draft.attributes.except("updated_at"))
+    expect(other_draft.reload.attributes.except("updated_at")).to eq(other_draft_before)
     expect(other_draft.payload).to eq("tax_year" => 2026, "periods" => [])
     expect(PriorProviderHistoryDraft.where(company: @company).pluck(:tax_year)).to contain_exactly(2026, 2027)
+  end
+
+  it "refuses changing a period's pay_date while unmatched paychecks are held for it, while allowing unrelated draft edits" do
+    register_import_on!(@company, @admin)
+    rows = [
+      template_row(name: @employees.first.full_name, ssn: @employees.first.ssn_last_four),
+      template_row(name: "Stranger, Pat", ssn: "9999")
+    ]
+    import(template_csv(rows), ".csv")
+    expect(response).to have_http_status(:ok), response.body
+    draft = response.parsed_body.fetch("draft")
+
+    edited_provider = draft.fetch("payload").deep_dup
+    edited_provider["provider_name"] = "Updated Provider"
+    put "#{path}/draft",
+      params: { payload: edited_provider, step: 0, tax_year: 2027, lock_version: draft.fetch("lock_version") }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    draft = response.parsed_body.fetch("draft")
+
+    changed_date = draft.fetch("payload").deep_dup
+    changed_date["periods"][0]["pay_date"] = "2027-01-16"
+    put "#{path}/draft",
+      params: { payload: changed_date, step: 0, tax_year: 2027, lock_version: draft.fetch("lock_version") }, as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to eq("Resolve the unmatched employees for 2027-01-15 before changing its pay date")
+  end
+
+  it "stages multiple held same-period paychecks for one unmatched employee with a combine warning, and splits ambiguous same-name rows" do
+    register_import_on!(@company, @admin)
+    # Part 1: one unmatched employee with an established SSN and two checks on the same pay date.
+    rows = [
+      template_row(name: @employees.first.full_name, ssn: @employees.first.ssn_last_four),
+      template_row(name: "Stranger, Pat", ssn: "9999", overrides: { "provider_payment_reference" => "CHK-1" }),
+      template_row(name: "Stranger, Pat", ssn: "9999", overrides: { "provider_payment_reference" => "CHK-2" })
+    ]
+    import(template_csv(rows), ".csv")
+    expect(response).to have_http_status(:ok), response.body
+    draft = response.parsed_body.fetch("draft")
+    unmatched = draft.dig("payload", "register_import", "unmatched_employees")
+    expect(unmatched.size).to eq(1)
+    expect(unmatched.first.fetch("rows").size).to eq(2)
+
+    # Choosing an employee who ALREADY has a paycheck on that date is still refused.
+    post "#{path}/draft/resolve_unmatched",
+      params: { tax_year: 2027, lock_version: draft.fetch("lock_version"), source_key: unmatched.first.fetch("source_key"),
+        resolution: "add", employee_id: @employees.first.id }, as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("already has a paycheck on 2027-01-15")
+
+    # Choosing another employee stages both checks and records the combine warning.
+    post "#{path}/draft/resolve_unmatched",
+      params: { tax_year: 2027, lock_version: draft.fetch("lock_version"), source_key: unmatched.first.fetch("source_key"),
+        resolution: "add", employee_id: @employees.second.id }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    updated = response.parsed_body.fetch("draft")
+    staged_for_second = updated.dig("payload", "periods", 0, "paychecks").select { |c| c["employee_id"] == @employees.second.id }
+    expect(staged_for_second.size).to eq(2)
+    expect(updated.dig("payload", "register_import", "review_warnings"))
+      .to include("#{@employees.second.full_name} has 2 paychecks on 2027-01-15; combine them into one before recording")
+
+    # Part 2: two same-name employees without SSN last four in the same period get separate entries.
+    alex_one = create(:employee, company: @company, first_name: "Alex", last_name: "Lee", ssn_encrypted: "900-01-4401")
+    alex_two = create(:employee, company: @company, first_name: "Alex", last_name: "Lee", ssn_encrypted: "900-01-4402")
+    same_name_rows = [
+      template_row(name: "Alex Lee", ssn: "", overrides: { "provider_payment_reference" => "A1" }),
+      template_row(name: "Alex Lee", ssn: "", overrides: { "provider_payment_reference" => "A2" })
+    ]
+    import(template_csv(same_name_rows), ".csv", lock_version: updated.fetch("lock_version"))
+    expect(response).to have_http_status(:ok), response.body
+    split_draft = response.parsed_body.fetch("draft")
+    entries = split_draft.dig("payload", "register_import", "unmatched_employees")
+    expect(entries.size).to eq(2)
+    expect(entries.map { |entry| entry.fetch("source_key") }.uniq.size).to eq(2)
+
+    post "#{path}/draft/resolve_unmatched",
+      params: { tax_year: 2027, lock_version: split_draft.fetch("lock_version"), source_key: entries[0].fetch("source_key"),
+        resolution: "add", employee_id: alex_one.id }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    split_draft = response.parsed_body.fetch("draft")
+
+    post "#{path}/draft/resolve_unmatched",
+      params: { tax_year: 2027, lock_version: split_draft.fetch("lock_version"), source_key: entries[1].fetch("source_key"),
+        resolution: "add", employee_id: alex_two.id }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    final_checks = response.parsed_body.dig("draft", "payload", "periods", 0, "paychecks")
+    expect(final_checks.map { |check| check["employee_id"] }).to contain_exactly(alex_one.id, alex_two.id)
   end
 end

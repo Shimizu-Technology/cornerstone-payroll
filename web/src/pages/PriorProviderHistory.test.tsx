@@ -1234,6 +1234,22 @@ describe("Prior-provider history", () => {
       expect(within(review).queryByText(/Every staged paycheck amount has a value/)).toBeNull();
     });
 
+    it("does not claim SSNs matched the roster when every row supplied SSN digits but an employee is unmatched", async () => {
+      vi.mocked(priorProviderHistoryApi.get).mockResolvedValue(importPage());
+      const draft = importedDraft();
+      const summary = draft.payload.register_import!;
+      summary.missing_columns = [];
+      summary.ssn_missing_count = 0;
+      summary.unmatched_employees[0].ssn_last4 = "9999";
+      vi.spyOn(priorProviderHistoryApi, "importRegister").mockResolvedValue({ draft });
+      open();
+      fireEvent.change(await screen.findByLabelText(IMPORT), { target: { files: [new File(["x"], "register.csv")] } });
+      await screen.findByText(/Imported 1 paycheck from register\.csv/);
+      const review = screen.getByRole("list", { name: "Import review" });
+      expect(within(review).getByText("Every row supplied an SSN last four, but at least one didn’t match the roster. Resolve unmatched employees below.")).toBeTruthy();
+      expect(within(review).queryByText("Every row’s SSN last four came from the file and matched the roster.")).toBeNull();
+    });
+
     it("leaves an unmatched employee out through the server after confirming", async () => {
       const page = importPage();
       page.draft = importedDraft();

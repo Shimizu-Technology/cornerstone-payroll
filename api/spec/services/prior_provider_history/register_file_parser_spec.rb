@@ -253,6 +253,60 @@ RSpec.describe PriorProviderHistory::RegisterFileParser do
       error = refusal(quickbooks_xlsx([ "Example, Ana", "Example, Ben" ], formula_cell: 4), ".xlsx")
       expect(error.problems).to eq([ "Row 5 has a formula in cell E5. Paste values only and upload again" ])
     end
+
+    it "preserves zero-padded display digits for numeric check-number cells while keeping stored numeric amounts" do
+      rows = quickbooks_rows([ "Example, Ana" ])
+      rows[3] = rows[3] + [ "Check Number" ]
+      rows[4] = rows[4] + [ 123 ]
+      rows[5] = rows[5] + [ nil ]
+      package = Axlsx::Package.new
+      package.workbook.add_worksheet(name: "Payroll Details") do |sheet|
+        zero_pad = package.workbook.styles.add_style(format_code: "00000")
+        rows.each_with_index do |row, index|
+          values = row.map.with_index do |value, col|
+            col < 14 && value.is_a?(String) && value.match?(/\A-?\d+(\.\d+)?\z/) && index > 3 ? BigDecimal(value).to_f : value
+          end
+          styles = index == 4 ? Array.new(14, nil) + [ zero_pad ] : nil
+          sheet.add_row(values, style: styles, escape_formulas: false)
+        end
+      end
+      result = parse_register(package.to_stream.read, ".xlsx")
+      row = result.periods.first.rows.first
+      expect(row.payment_reference).to eq("00123")
+      expect(row.amounts["gross_pay"]).to eq("2000.00")
+    end
+
+    it "checks every numeric QuickBooks column individually before combining fields" do
+      # Breakdown column mismatch caught even when Gross pay - total ties.
+      rows = quickbooks_rows([ "Example, Ana", "Example, Ben" ])
+      rows.last[3] = "3999.99"
+      error = refusal(rows_csv(rows), ".csv")
+      expect(error.problems).to eq([ "Gross pay - Regular: Total row 3999.99, paycheck rows 4000.00 (difference -0.01)" ])
+
+      # Opposite 1-cent errors on Medicare and Additional Medicare never cancel out.
+      med_rows = quickbooks_rows([ "Example, Ana", "Example, Ben" ])
+      med_rows[3] = med_rows[3] + [ "Employee taxes - Additional Medicare" ]
+      med_rows[4] = med_rows[4] + [ "-10.00" ]
+      med_rows[5] = med_rows[5] + [ "-10.00" ]
+      med_rows[6] = med_rows[6] + [ "-19.99" ]
+      med_rows[6][8] = "-58.01"
+      med_error = refusal(rows_csv(med_rows), ".csv")
+      expect(med_error.problems).to contain_exactly(
+        "Employee taxes - Med: Total row 58.01, paycheck rows 58.00 (difference +0.01)",
+        "Employee taxes - Additional Medicare: Total row 19.99, paycheck rows 20.00 (difference -0.01)"
+      )
+
+      # Formula Total cell on a breakdown column is reported as unchecked.
+      formula_rows = quickbooks_rows([ "Example, Ana", "Example, Ben" ])
+      tieout = parse_register(rows_xlsx(formula_rows, formulas: { [ formula_rows.size - 1, 3 ] => "=SUM(D5:D6)" }), ".xlsx").tieout
+      expect(tieout.unchecked).to include({ "pay_date" => nil, "field" => "Gross pay - Regular", "reason" => "formula" })
+    end
+
+    it "does not skip dated employee rows whose name starts with Total" do
+      rows = quickbooks_rows([ "Total, Ana", "Example, Ben" ], total: nil)
+      result = parse_register(rows_csv(rows), ".csv")
+      expect(result.periods.first.rows.map(&:source_name)).to eq([ "Total, Ana", "Example, Ben" ])
+    end
   end
 
   describe "file bounds" do

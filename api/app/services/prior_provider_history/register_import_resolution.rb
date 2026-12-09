@@ -43,7 +43,10 @@ module PriorProviderHistory
         rows = Array(entry["rows"])
         audit = { "source_name" => entry["source_name"], "paycheck_count" => rows.size, "gross_pay" => gross(rows), "tax_year" => year }
         if @resolution == "add"
-          employee = add!(payload, rows)
+          employee, duplicate_warnings = add!(payload, rows)
+          if duplicate_warnings.any?
+            metadata["review_warnings"] = (Array(metadata["review_warnings"]) + duplicate_warnings).uniq.first(RegisterImport::MAX_LISTED)
+          end
           audit.merge!("employee_id" => employee.id)
         else
           metadata["left_out_employees"] = Array(metadata["left_out_employees"]) + [ audit.merge(
@@ -68,16 +71,33 @@ module PriorProviderHistory
       raise ArgumentError, "Choose an employee of this client (not a contractor)" unless employee
 
       periods = Array(payload["periods"])
+      # Check pre-existing paychecks before appending so multiple held rows for
+      # the same employee in one period can be staged for reconciliation while
+      # still blocking a conflict with a paycheck already assigned to them.
+      preexisting_keys = periods.each_with_object({}) do |period, map|
+        next unless period.is_a?(Hash) && period["key"].present?
+
+        map[period["key"].to_s] = Array(period["paychecks"]).any? { |check| check.is_a?(Hash) && check["employee_id"].to_s == employee.id.to_s }
+      end
+
+      added_by_period = Hash.new(0)
       rows.each do |row|
         period = periods.find { |candidate| candidate.is_a?(Hash) && candidate["key"] == row["period_key"] }
         raise ArgumentError, "The #{row['pay_date']} pay date was removed. Import the register again to add these paychecks" unless period
-        if Array(period["paychecks"]).any? { |check| check.is_a?(Hash) && check["employee_id"].to_s == employee.id.to_s }
+        if period["pay_date"].to_s != row["pay_date"].to_s
+          raise ArgumentError, "The #{row['pay_date']} pay date changed. Import the register again to add these paychecks"
+        end
+        if preexisting_keys[row["period_key"].to_s]
           raise ArgumentError, "#{employee.full_name} already has a paycheck on #{row['pay_date']}. Choose another employee, or check the register"
         end
 
         period["paychecks"] = Array(period["paychecks"]) + [ row.fetch("paycheck").merge("employee_id" => employee.id, "source_employee_name" => employee.full_name) ]
+        added_by_period[row["pay_date"].to_s] += 1
       end
-      employee
+      warnings = added_by_period.filter_map do |pay_date, count|
+        "#{employee.full_name} has #{count} paychecks on #{pay_date}; combine them into one before recording" if count > 1
+      end
+      [ employee, warnings ]
     end
 
     def gross(rows)

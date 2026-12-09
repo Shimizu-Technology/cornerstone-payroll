@@ -90,6 +90,7 @@ module Api
             # save can neither add, alter nor remove them.
             saved = payload.except(*SERVER_OWNED_KEYS)
             SERVER_OWNED_KEYS.each { |key| saved[key] = record.payload[key] if record.persisted? && record.payload.key?(key) }
+            ensure_held_pay_dates_unchanged!(saved)
             record.update!(payload: saved, step: step, tax_year: tax_year, updated_by: current_user)
             record
           end
@@ -289,6 +290,35 @@ module Api
 
         def scoped_record
           PriorProviderHistoryOnboarding.where(company_id: current_company_id).find(params[:id])
+        end
+
+        # Changing a period's pay date while unmatched register paychecks are
+        # still held for that period would silently attach them to a different
+        # date than the operator reviewed.
+        def ensure_held_pay_dates_unchanged!(saved)
+          unmatched = Array(saved.dig(PriorProviderHistory::RegisterImport::METADATA_KEY, "unmatched_employees"))
+          return if unmatched.empty?
+
+          held_dates = {}
+          unmatched.each do |entry|
+            next unless entry.is_a?(Hash)
+
+            Array(entry["rows"]).each do |row|
+              next unless row.is_a?(Hash) && row["period_key"].present?
+
+              held_dates[row["period_key"].to_s] ||= row["pay_date"].to_s
+            end
+          end
+          return if held_dates.empty?
+
+          Array(saved["periods"]).each do |period|
+            next unless period.is_a?(Hash)
+
+            expected = held_dates[period["key"].to_s]
+            next unless expected && period["pay_date"].to_s != expected
+
+            raise ArgumentError, "Resolve the unmatched employees for #{expected} before changing its pay date"
+          end
         end
 
         def serialize(record)

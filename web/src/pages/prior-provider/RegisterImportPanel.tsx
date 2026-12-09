@@ -213,7 +213,9 @@ function ImportReview({
       ? { ok: false, text: "The file has no SSN last four. Check each employee’s SSN against the register in Employees." }
       : ssnGaps > 0
         ? { ok: false, text: `${ssnGaps} ${ssnGaps === 1 ? "row has" : "rows have"} no SSN last four in the file. Check ${ssnGaps === 1 ? "that employee’s" : "those employees’"} SSN against the register in Employees.` }
-        : { ok: true, text: "Every row’s SSN last four came from the file and matched the roster." },
+        : unmatched.length > 0
+          ? { ok: false, text: "Every row supplied an SSN last four, but at least one didn’t match the roster. Resolve unmatched employees below." }
+          : { ok: true, text: "Every row’s SSN last four came from the file and matched the roster." },
     tieout,
   ];
   return (

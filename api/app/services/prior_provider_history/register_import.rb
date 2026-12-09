@@ -76,7 +76,7 @@ module PriorProviderHistory
 
         payload = staged_payload(draft, parsed, year, sha256)
         if payload.to_json.bytesize > PriorProviderHistoryDraft::MAX_BYTES
-          raise ArgumentError, "This register is too large for one draft. Import fewer pay dates at a time"
+          raise ArgumentError, "This register is too large for one saved draft. Remove unused columns or extra detail rows and upload the full year’s register again, or contact support for a large-register import"
         end
 
         draft.update!(payload: payload, step: step, tax_year: year, updated_by: actor)
@@ -145,8 +145,14 @@ module PriorProviderHistory
                 "source_name" => match[:employee].full_name, "fields" => blanks }
             end
           else
-            identity = unmatched[match[:key]] ||= {
-              "source_key" => match[:key], "source_name" => SpreadsheetText.neutralize(row.source_name),
+            # When the file's identity is ambiguous (multiple roster matches, or
+            # no SSN last four with more than one row in the same pay period),
+            # hold each paycheck as its own entry so staff can assign same-name
+            # people separately instead of all-or-nothing.
+            split_identity = match[:candidates].many? || (row.ssn_last4.nil? && period.rows.count { |other| other.ssn_last4.nil? && matcher.same_name?(other.source_name, row.source_name) } > 1)
+            entry_key = split_identity ? "#{match[:key]}|row-#{row.row_number}" : match[:key]
+            identity = unmatched[entry_key] ||= {
+              "source_key" => entry_key, "source_name" => SpreadsheetText.neutralize(row.source_name),
               "ssn_last4" => row.ssn_last4, "reason" => match[:reason], "candidate_employee_ids" => match[:candidates], "rows" => []
             }
             identity["rows"] << { "period_key" => key, "pay_date" => period.pay_date.iso8601, "paycheck" => paycheck(row, nil) }
@@ -264,6 +270,10 @@ module PriorProviderHistory
         @roster = roster
         @by_ssn = roster.group_by(&:ssn_last_four)
         @keys = roster.to_h { |employee| [ employee.id, name_keys(employee) ] }
+      end
+
+      def same_name?(left, right)
+        name_key(left) == name_key(right)
       end
 
       def match(source_name, ssn_last4)
