@@ -1,0 +1,261 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TaxPracticeContextProvider } from '@/components/tax/TaxPracticeContext';
+import { ApiError } from '@/services/api';
+import type { TaxReturnDetail as TaxReturnRecord, TaxWorkflowStage } from '@/services/tax-practice';
+import { TaxReturnDetail } from './TaxReturnDetail';
+
+const mocks = vi.hoisted(() => ({
+  api: {
+    getReturn: vi.fn(), updateReturn: vi.fn(), transitionReturn: vi.fn(), listWorkflowStages: vi.fn(), listReturnEvents: vi.fn(),
+    createIncomeSource: vi.fn(), updateIncomeSource: vi.fn(), deleteIncomeSource: vi.fn(), listDocuments: vi.fn(),
+    listConsents: vi.fn(), getInvoiceLink: vi.fn(), syncInvoicePayment: vi.fn(), listClients: vi.fn(),
+  },
+  user: { id: 3, role: 'org_admin', organization_modules: [] as string[], capabilities: [] as string[] },
+}));
+vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks.api }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: mocks.user }) }));
+
+const context = { organization_id: 1, organization_name: 'Example Firm', demo: true, user_id: 3, grant_id: 4, tax_role: 'employee' as const };
+
+const stage = (overrides: Partial<TaxWorkflowStage>): TaxWorkflowStage => ({
+  id: 1, name: 'In Preparation', slug: 'in_preparation', description: null, color: '#3B82F6', position: 0, notify_client: false,
+  is_active: true, requires_signature_before_entry: false, requests_signature_on_entry: false, is_terminal: false,
+  portal_action_kind: 'none', platform_default_key: 'in_preparation', ...overrides,
+});
+const STAGES = [stage({}), stage({ id: 2, name: 'Ready to File', slug: 'ready_to_file_renamed', position: 10, requires_signature_before_entry: true })];
+
+function record(overrides: Partial<TaxReturnRecord> = {}): TaxReturnRecord {
+  return {
+    id: 71, tax_client_id: 5, client_display_name: 'Sample Taxpayer', tax_year: 2026, return_type: 'individual', form_type: '1040',
+    jurisdiction: 'guam', source: 'admin_created', priority: 'normal', due_on: '2027-04-15',
+    stage: { id: 1, name: 'In Preparation', color: '#3B82F6', is_terminal: false }, assigned_to: null, reviewed_by: null,
+    filing_status: 'not_filed', filed_at: null, signature_status: 'requested', tax_outcome_status: 'unknown', tax_outcome_amount_cents: 0,
+    payment_status: 'unpaid', final_fee_cents: 25000, balance_due_cents: 25000, portal_visible: false, documents_enabled: true,
+    notice_category: null, received_at: '2026-12-01T00:00:00Z', completed_at: null, created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-02T00:00:00Z', drt_confirmation: null, irs_confirmation: null, signature_requested_at: '2026-12-02T00:00:00Z',
+    signed_at: null, tax_outcome_notes: null, base_fee_cents: 25000, fee_line_items: [], fee_line_items_total_cents: 0,
+    gross_fee_cents: 25000, discount_amount_cents: 0, discount_reason: null, amount_paid_cents: 0, credit_cents: 0, paid_at: null,
+    payment_notes: null, notes: null, notice_number: null, notice_received_on: null, payroll_notice_reference: null,
+    related_tax_return_id: null, income_sources: [], events: [],
+    ...overrides,
+  };
+}
+
+function GoTo({ path }: { path: string }) {
+  const navigate = useNavigate();
+  return <button type="button" onClick={() => navigate(path)}>Go {path}</button>;
+}
+
+function renderDetail(path = '/tax/returns/71') {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <TaxPracticeContextProvider value={context}>
+        <GoTo path="/tax/returns/72" />
+        <Routes><Route path="/tax/returns/:returnId/:tab?" element={<TaxReturnDetail />} /></Routes>
+      </TaxPracticeContextProvider>
+    </MemoryRouter>,
+  );
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  sessionStorage.clear();
+  mocks.user.organization_modules = [];
+  mocks.user.capabilities = [];
+  mocks.api.getReturn.mockResolvedValue(record());
+  mocks.api.listWorkflowStages.mockResolvedValue(STAGES);
+});
+afterEach(cleanup);
+
+describe('Signature before filing', () => {
+  it('explains a refused stage move in plain English and lets staff mark the signature, then move', async () => {
+    mocks.api.transitionReturn.mockRejectedValueOnce(new ApiError('The return needs a signed or waived signature before it can be filed or enter this stage', 422, undefined, { code: 'signature_required_before_filing' }));
+    renderDetail();
+    const select = await screen.findByLabelText('Move to');
+    await waitFor(() => expect(within(select).getByRole('option', { name: /Ready to File \(needs signature\)/ })).toBeTruthy());
+    await userEvent.selectOptions(select, '2');
+    // Before trying: the rule is already explained next to the choice.
+    expect(screen.getByText(/needs the taxpayer’s signature marked Signed or Waived first/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: /Move return/ }));
+    expect(await screen.findByText('The taxpayer’s signature comes first.')).toBeTruthy();
+    expect(screen.queryByText(/signed or waived signature before it can be filed or enter this stage/)).toBeNull();
+    expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 2);
+
+    mocks.api.updateReturn.mockResolvedValue(record({ signature_status: 'signed', signed_at: '2026-12-08T00:00:00Z' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Mark as signed' }));
+    expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { signature_status: 'signed' });
+    expect(await screen.findByText(/Marked as signed/)).toBeTruthy();
+
+    mocks.api.transitionReturn.mockResolvedValue(record({ signature_status: 'signed', stage: { id: 2, name: 'Ready to File', color: null, is_terminal: false } }));
+    await userEvent.selectOptions(screen.getByLabelText('Move to'), '2');
+    await userEvent.click(screen.getByRole('button', { name: /Move return/ }));
+    expect(await screen.findByText('Moved to Ready to File.')).toBeTruthy();
+  });
+
+  it('refuses recording a filed status without a signature in plain English', async () => {
+    mocks.api.updateReturn.mockRejectedValue(new ApiError('Refused', 422, undefined, { code: 'signature_required_before_filing' }));
+    renderDetail();
+    await userEvent.selectOptions(await screen.findByLabelText('Filing'), 'filed_drt');
+    await userEvent.type(screen.getByLabelText('Guam DRT confirmation number'), 'DRT-0001');
+    expect(screen.getByText(/set the signature to Signed or Waived too/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: /Save filing details/ }));
+    expect(await screen.findByText('The taxpayer’s signature comes first.')).toBeTruthy();
+    expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { signature_status: 'requested', filing_status: 'filed_drt', drt_confirmation: 'DRT-0001', irs_confirmation: null });
+  });
+});
+
+describe('Notice Responses', () => {
+  it('shows the Payroll-notice routing cue prominently on a Notice Response', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({
+      return_type: 'notice', notice_category: 'income_tax', notice_number: 'CP2000',
+      notice_routing: { handled_in_tax_practice: ['income_tax', 'guam_grt'], payroll_agency_notice_forms: ['941', 'W-1', 'SSA', 'W-2'], payroll_destination: 'Payroll Agency Notices', message: '', cross_reference_fields: [] },
+    }));
+    renderDetail();
+    const cue = await screen.findByRole('region', { name: 'Where this notice belongs' });
+    expect(within(cue).getByText(/Log it in Payroll Agency Notices, not here/)).toBeTruthy();
+    expect(within(cue).getByText(/Notices about Forms 941, W-1, and W-2, SSA filings, and Guam DOL letters belong in Payroll Agency Notices/)).toBeTruthy();
+    // On the return's page the reference field is under Edit details, not "below".
+    expect(within(cue).getByText(/“Payroll notice reference” under Edit details/)).toBeTruthy();
+    expect(within(cue).getByText(/Income-tax and Guam GRT notices stay here/)).toBeTruthy();
+  });
+
+  it('shows no routing cue on an ordinary return', async () => {
+    renderDetail();
+    await screen.findByRole('heading', { name: /2026 Individual/ });
+    expect(screen.queryByRole('region', { name: 'Where this notice belongs' })).toBeNull();
+  });
+});
+
+describe('Return page', () => {
+  it('labels the due date as Guam time and links back to the client', async () => {
+    renderDetail();
+    expect(await screen.findByText('Due Apr 15, 2027 (Guam, ChST)')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Sample Taxpayer' }).getAttribute('href')).toBe('/tax/clients/5/returns');
+  });
+
+  it('returns to the list with the same filters it was opened from', async () => {
+    sessionStorage.setItem('tax-practice:3:1:return-list-search', '?type=notice&year=2026');
+    renderDetail();
+    await screen.findByRole('heading', { name: /2026 Individual/ });
+    expect(screen.getByRole('link', { name: /All returns/ }).getAttribute('href')).toBe('/tax/returns?type=notice&year=2026');
+  });
+
+  it('never shows the last return while the next one loads, and drops the late answer', async () => {
+    let finishFirst: (value: TaxReturnRecord) => void = () => undefined;
+    mocks.api.getReturn.mockImplementation((id: number) => (id === 71
+      ? new Promise<TaxReturnRecord>((resolve) => { finishFirst = resolve; })
+      : Promise.resolve(record({ id: 72, client_display_name: 'Example Trading LLC', tax_year: 2025 }))));
+    renderDetail();
+    await userEvent.click(screen.getByRole('button', { name: 'Go /tax/returns/72' }));
+    expect(await screen.findByText('Example Trading LLC')).toBeTruthy();
+    await act(async () => { finishFirst(record()); });
+    expect(screen.queryByText('Sample Taxpayer')).toBeNull();
+    expect(screen.getByRole('heading', { name: /2025 Individual/ })).toBeTruthy();
+  });
+
+  it('records fees, an itemized line, a discount with its reason and a payment', async () => {
+    mocks.api.updateReturn.mockResolvedValue(record({ amount_paid_cents: 10000, payment_status: 'partially_paid', balance_due_cents: 13000, final_fee_cents: 23000 }));
+    renderDetail('/tax/returns/71/fees');
+    await userEvent.click(await screen.findByRole('button', { name: /Add a fee line/ }));
+    await userEvent.type(screen.getByLabelText('Fee 1'), 'Schedule C');
+    await userEvent.type(screen.getAllByLabelText('Amount ($)')[0], '30');
+    await userEvent.type(screen.getByLabelText('Discount ($)'), '50');
+    await userEvent.click(screen.getByRole('button', { name: 'Save fees' }));
+    expect(await screen.findByText('Say why the discount was given.')).toBeTruthy();
+    expect(mocks.api.updateReturn).not.toHaveBeenCalled();
+    await userEvent.type(screen.getByLabelText('Reason for the discount'), 'Returning client');
+    await userEvent.type(screen.getByLabelText('Amount paid so far ($)'), '100');
+    await userEvent.click(screen.getByRole('button', { name: 'Save fees' }));
+    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, expect.objectContaining({
+      base_fee_cents: 25000, fee_line_items: [{ label: 'Schedule C', amount_cents: 3000 }], discount_amount_cents: 5000,
+      discount_reason: 'Returning client', amount_paid_cents: 10000, payment_status: 'unpaid',
+    })));
+    expect(await screen.findByText('Saved.')).toBeTruthy();
+  });
+
+  it('keeps unsaved filing edits when another panel saves', async () => {
+    mocks.api.updateReturn.mockResolvedValue(record({ tax_outcome_status: 'no_balance', updated_at: '2026-12-08T00:00:00Z' }));
+    renderDetail();
+    await userEvent.type(await screen.findByLabelText('Guam DRT confirmation number'), 'DRT-UNSAVED-1');
+    await userEvent.selectOptions(screen.getByLabelText('Result'), 'no_balance');
+    await userEvent.click(screen.getByRole('button', { name: 'Save outcome' }));
+    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { tax_outcome_status: 'no_balance', tax_outcome_amount_cents: 0, tax_outcome_notes: null }));
+    expect(await screen.findByText('Saved.')).toBeTruthy();
+    expect((screen.getByLabelText('Guam DRT confirmation number') as HTMLInputElement).value).toBe('DRT-UNSAVED-1');
+  });
+
+  it('lets an untouched filing field follow a signature marked in the stage panel, keeping typed confirmations', async () => {
+    mocks.api.transitionReturn.mockRejectedValueOnce(new ApiError('Refused', 422, undefined, { code: 'signature_required_before_filing' }));
+    mocks.api.updateReturn.mockResolvedValueOnce(record({ signature_status: 'signed', signed_at: '2026-12-08T00:00:00Z' }));
+    renderDetail();
+    await userEvent.type(await screen.findByLabelText('Guam DRT confirmation number'), 'DRT-TYPED-2');
+    const move = screen.getByLabelText('Move to');
+    await waitFor(() => expect(within(move).getByRole('option', { name: /Ready to File/ })).toBeTruthy());
+    await userEvent.selectOptions(move, '2');
+    await userEvent.click(screen.getByRole('button', { name: /Move return/ }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark as signed' }));
+    await waitFor(() => expect((screen.getByLabelText('Taxpayer’s signature') as HTMLSelectElement).value).toBe('signed'));
+    expect((screen.getByLabelText('Guam DRT confirmation number') as HTMLInputElement).value).toBe('DRT-TYPED-2');
+
+    mocks.api.updateReturn.mockResolvedValueOnce(record({ signature_status: 'signed', drt_confirmation: 'DRT-TYPED-2' }));
+    await userEvent.click(screen.getByRole('button', { name: /Save filing details/ }));
+    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenLastCalledWith(71, expect.objectContaining({ signature_status: 'signed', drt_confirmation: 'DRT-TYPED-2' })));
+  });
+
+  it('keeps unsaved fee edits when a payment sync reloads the return, and follows the return again once saved', async () => {
+    mocks.user.organization_modules = ['org.tax_practice', 'org.firm_ops'];
+    mocks.user.capabilities = ['manage_organization'];
+    const linked = { tax_return_id: 71, linked: true, invoice_id: 401, invoice_number: 'INV-0042', status: 'sent', total: '250.0', amount_paid: '250.0', balance_due: '0.0', paid: true, invoice_recipient_id: 501, recipient_tax_practice_origin: true, finance_book_id: 9 };
+    mocks.api.getInvoiceLink.mockResolvedValue(linked);
+    mocks.api.syncInvoicePayment.mockResolvedValue({ return: { id: 71, amount_paid_cents: 25000, paid_at: null }, invoice_link: linked });
+    renderDetail('/tax/returns/71/fees');
+    const base = await screen.findByLabelText('Base fee ($)');
+    await userEvent.clear(base);
+    await userEvent.type(base, '300');
+    mocks.api.getReturn.mockResolvedValue(record({ amount_paid_cents: 25000, payment_status: 'paid', updated_at: '2026-12-08T00:00:00Z' }));
+    await userEvent.click(await screen.findByRole('button', { name: /Sync payments now/ }));
+    await waitFor(() => expect(mocks.api.getReturn).toHaveBeenCalledTimes(2));
+    // The edited base fee is kept; the untouched amount paid follows the synced return.
+    await waitFor(() => expect((screen.getByLabelText('Amount paid so far ($)') as HTMLInputElement).value).toBe('250.00'));
+    expect((screen.getByLabelText('Base fee ($)') as HTMLInputElement).value).toBe('300');
+
+    mocks.api.updateReturn.mockResolvedValue(record({ base_fee_cents: 30000, amount_paid_cents: 25000, payment_status: 'paid' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save fees' }));
+    // The save never sends a stale copy of the synced payment.
+    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, expect.objectContaining({ base_fee_cents: 30000, amount_paid_cents: 25000 })));
+    expect(await screen.findByText('Saved.')).toBeTruthy();
+    expect((screen.getByLabelText('Base fee ($)') as HTMLInputElement).value).toBe('300.00');
+  });
+
+  it('says when stages couldn’t load instead of claiming there are none', async () => {
+    mocks.api.listWorkflowStages.mockRejectedValueOnce(new ApiError('Offline', 0));
+    renderDetail();
+    expect(await screen.findByText(/Stages couldn’t load, so the return can’t be moved right now/)).toBeTruthy();
+    expect(within(screen.getByLabelText('Move to')).getByRole('option', { name: 'Stages couldn’t load' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await within(screen.getByLabelText('Move to')).findByRole('option', { name: /Ready to File/ })).toBeTruthy();
+    expect(screen.queryByText(/Stages couldn’t load/)).toBeNull();
+  });
+
+  it('shows the append-only history on its tab', async () => {
+    mocks.api.listReturnEvents.mockResolvedValue([
+      { id: 1, event_type: 'stage_changed', description: 'Stage changed to In Preparation', old_value: null, new_value: 'In Preparation', metadata: {}, actor_type: 'staff', actor_user_id: 3, actor_name: 'Example Preparer', occurred_at: '2026-12-02T00:00:00Z' },
+    ]);
+    renderDetail('/tax/returns/71/history');
+    expect(await screen.findByText('Stage changed to In Preparation')).toBeTruthy();
+    expect(screen.getByText(/can’t be edited or deleted/)).toBeTruthy();
+    expect(screen.getByText(/ChST · Example Preparer/)).toBeTruthy();
+  });
+
+  it('hides Invoice Center linking from an organization without Firm Operations and sends no request', async () => {
+    renderDetail('/tax/returns/71/fees');
+    await screen.findByRole('heading', { name: 'Fees and payments' });
+    expect(screen.queryByRole('heading', { name: 'Invoice Center' })).toBeNull();
+    expect(mocks.api.getInvoiceLink).not.toHaveBeenCalled();
+  });
+});

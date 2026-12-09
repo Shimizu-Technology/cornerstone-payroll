@@ -27,6 +27,11 @@ module EmployeeAppSwitch
   # plan downgrade, clearing the lifecycle mode's activation on each row it
   # writes. Turning the client portal on stays with the profile editor.
   # Settings that depend on a portal stay as they were, dormant.
+  #
+  # Turning a part on re-reads the company's entitlements under the caller's
+  # locks (Organization FOR SHARE, then Company) and refuses it without
+  # Portals & HR while the plan is enforced. Turning off never checks, so a
+  # downgrade or kill switch always goes through.
   class ProfileWriter
     CLIENT_PORTAL = "client_portal_enabled"
     WRITABLE_KEYS = (KEYS + [ CLIENT_PORTAL ]).freeze
@@ -46,6 +51,7 @@ module EmployeeAppSwitch
     end
 
     def apply!
+      require_entitled! if turning_on?
       profiles = @company.client_operating_profiles.order(:effective_on, :version, :id).lock.to_a
       profiles = [ create_baseline! ] if profiles.empty?
 
@@ -66,6 +72,14 @@ module EmployeeAppSwitch
 
     def turning_on?
       @values.value?(true)
+    end
+
+    # Callers hold Organization FOR SHARE already (EmployeeAppSwitch::Update),
+    # so this acquire is a no-op there and raises rather than upgrading a
+    # weaker held lock.
+    def require_entitled!
+      OrganizationLock.acquire!(@company.organization_id, mode: "FOR SHARE")
+      @values.each { |key, value| PlatformEntitlements.require_switch!(@company, key) if value == true }
     end
 
     def closing_client_portal?
@@ -160,7 +174,8 @@ module EmployeeAppSwitch
       errors = OperatingProfileCatalog.change_errors(after, before: before)
       raise Invalid, errors.to_sentence if errors.present?
 
-      OperatingProfileCatalog.attributes_from(after, inherit_workbook_defaults: profile.inherits_legacy_workbook_defaults?)
+      OperatingProfileCatalog.attributes_from(after, inherit_workbook_defaults: profile.inherits_legacy_workbook_defaults?,
+        previous: profile, before: before, explicit_keys: profile.legacy_pinned ? [] : profile.explicit_override_keys)
     end
 
     def audit!(profile, before, after, amended:, parent_version: nil)

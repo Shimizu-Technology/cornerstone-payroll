@@ -36,7 +36,7 @@ module Api
             return if performed?
           end
           result = record_override("employee_app_switch", snapshot: -> { EmployeeAppSwitch.switched_on_values(current_company.reload) },
-            fresh_required: update.turning_on?) { update.call }
+            fresh_required: update.turning_on?, organization_lock: "FOR SHARE") { update.call }
           render json: { data: payload(EmployeeAppSwitch::Readiness.new(company: current_company)), saved: result.except(:values) }
         rescue EmployeeAppSwitch::StepUpRequired => error
           # The service refused; the concern renders Clerk's step-up prompt.
@@ -117,11 +117,12 @@ module Api
           render json: { error: StaffRolePolicy.error_message(:manage_employee_app_switch) }, status: :forbidden
         end
 
-        def record_override(action, snapshot:, organization_wide: false, fresh_required: false, &block)
+        def record_override(action, snapshot:, organization_wide: false, fresh_required: false, organization_lock: nil, &block)
           AdminOverrideService.perform!(company: current_company, subject: current_company, actor: current_user,
             capability: :manage_employee_app_switch, action: action, reason: params[:reason], impersonated: impersonated_session?,
             verified: MfaPolicy.recently_step_up_verified?(@clerk_token_payload), fresh_required: fresh_required,
-            organization_wide: organization_wide, client_managers: !organization_wide, snapshot: snapshot, &block)
+            organization_wide: organization_wide, client_managers: !organization_wide, snapshot: snapshot,
+            organization_lock: organization_lock, &block)
         end
 
         def early_access_snapshot

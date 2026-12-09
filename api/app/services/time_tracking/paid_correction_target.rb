@@ -7,8 +7,22 @@ module TimeTracking
     EVIDENCE_VERSION = 2
     ITEM_OPERATIONAL_FIELDS = %w[updated_at check_date import_origin ytd_gross ytd_net ytd_withholding_tax
       ytd_social_security_tax ytd_medicare_tax ytd_retirement ytd_roth_retirement].freeze
-    PERIOD_OPERATIONAL_FIELDS = %w[rollback_review_required updated_at pay_date tax_sync_status tax_sync_attempts
-      tax_sync_idempotency_key tax_sync_last_error tax_synced_at].freeze
+    # The supplemental withholding override (#1057) changes only while a run
+    # is a draft, so a paid target never carries a value evidence must prove;
+    # evidence saved before those columns existed has no keys for them.
+    SUPPLEMENTAL_WITHHOLDING_FIELDS = %w[supplemental_withholding_method supplemental_withholding_method_reason
+      supplemental_withholding_method_set_by_id supplemental_withholding_method_set_at].freeze
+    # The payday rule's scheduled_pay_date and pay_date_shift_reason describe
+    # pay_date (already operational) and were added after evidence existed.
+    PAYDAY_RULE_PERIOD_FIELDS = %w[scheduled_pay_date pay_date_shift_reason].freeze
+    # Draft hours worksheet revision (#861) changes only while a run is edited
+    # and was added after v1 evidence existed.
+    WORKSHEET_DRAFT_PERIOD_FIELDS = %w[worksheet_revision].freeze
+    PERIOD_OPERATIONAL_FIELDS = (%w[rollback_review_required updated_at pay_date tax_sync_status tax_sync_attempts
+      tax_sync_idempotency_key tax_sync_last_error tax_synced_at] + SUPPLEMENTAL_WITHHOLDING_FIELDS + PAYDAY_RULE_PERIOD_FIELDS + WORKSHEET_DRAFT_PERIOD_FIELDS).freeze
+    # v1 evidence predates rollback_review_required, and may predate any
+    # later column group.
+    PERIOD_FIELDS_ADDED_AFTER_V1 = [ SUPPLEMENTAL_WITHHOLDING_FIELDS, PAYDAY_RULE_PERIOD_FIELDS, WORKSHEET_DRAFT_PERIOD_FIELDS ].freeze
 
     def initialize(allocation:, source:, line:)
       @allocation = allocation
@@ -143,7 +157,9 @@ module TimeTracking
       when 1
         return nil if stored.key?("target_tax_year")
         return nil unless [ PayrollItem.column_names.sort, (PayrollItem.column_names - %w[import_origin]).sort ].include?(stored["target"].keys.sort) &&
-          stored["target_period"].keys.sort == (PayPeriod.column_names - %w[rollback_review_required]).sort
+          (0..PERIOD_FIELDS_ADDED_AFTER_V1.size).flat_map { |n| PERIOD_FIELDS_ADDED_AFTER_V1.combination(n).to_a }
+            .map { |groups| (PayPeriod.column_names - %w[rollback_review_required] - groups.flatten).sort }
+            .include?(stored["target_period"].keys.sort)
         normalized["version"] = EVIDENCE_VERSION
         normalized["target_tax_year"] = Date.iso8601(stored["target_period"].fetch("pay_date")).year
         normalized["target"] = normalized["target"].except(*ITEM_OPERATIONAL_FIELDS)

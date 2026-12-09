@@ -449,6 +449,7 @@ describe('Form941xCorrections', () => {
     expect(Array.from(select.options).map(option => option.textContent)).toEqual([
       'Choose the accepted original', 'Form 941 Q3 2026 · MEF-Q3 (accepted)',
     ]);
+    expect(select.value).toBe('501');
     fireEvent.change(select, { target: { value: '501' } });
     const line8 = screen.getByText(/Line 8:/).closest('fieldset')!;
     fireEvent.change(within(line8).getByLabelText('Column 1 · Corrected'), { target: { value: '1100' } });
@@ -1690,7 +1691,8 @@ describe('Form941xCorrections', () => {
       fireEvent.click(screen.getByText(/Q3 2026 · #1/));
 
       const banner = await screen.findByTestId('paired-group-banner');
-      expect(within(banner).getByTestId('paired-group-id-badge').textContent).toContain('11111111');
+      expect(within(banner).getByTestId('paired-group-id-badge').textContent).toBe('Paired group');
+      expect(within(banner).getByTestId('paired-group-id-badge').textContent).not.toContain('11111111');
       expect(within(banner).getByTestId('paired-quarter-hold-status').textContent).toContain('Quarter hold active');
       expect(within(banner).getByTestId('paired-sibling-card').textContent).toContain('Form 941-X Q3 2026 #2');
       expect(within(banner).getByTestId('paired-claim-credit-warning').textContent).toContain(
@@ -1913,6 +1915,105 @@ describe('Form941xCorrections', () => {
           }),
         }));
       });
+    });
+
+    it('renders plain-English CAWR status labels and proof download links on recorded submission attempts', async () => {
+      const filedCorrection = detail({
+        id: 88,
+        status: 'filed',
+        cawr_w2_certification: {
+          line_3_certified: true,
+          w2_status: 'w2_already_accurate',
+          w2c_required: false,
+          explanation: 'Original Forms W-2 already matched.',
+        },
+        submission_attempts: [
+          {
+            id: 701,
+            attempt_id: 701,
+            sequence_number: 1,
+            amendment_track: 'adjustment',
+            status: 'accepted',
+            confirmation_number: 'MEF-941X-701',
+            // 2026-07-31T14:00:00Z is 2026-08-01 00:00 ChST (Guam midnight)
+            submitted_at: '2026-07-31T14:00:00Z',
+            resolved_at: '2026-08-01T01:00:00+10:00',
+            supersedes_filing_record_id: null,
+            mef_processing_rejection_confirmed: false,
+            mef_rejection: null,
+            proof_document_id: 912,
+            proof_filename: 'mef-941x-receipt.pdf',
+          },
+        ],
+        filing_submission: {
+          amendment_filing_record: {
+            id: 701,
+            sequence_number: 1,
+            amendment_track: 'adjustment',
+            status: 'accepted',
+            confirmation_number: 'MEF-941X-701',
+            submitted_at: '2026-07-31T14:00:00Z',
+            resolved_at: '2026-08-01T01:00:00+10:00',
+            proof_document_id: 912,
+            proof_filename: 'mef-941x-receipt.pdf',
+          },
+          chain_head_id: 701,
+          effective_baseline_id: 501,
+          next_sequence_number: 2,
+          in_flight_amendment_id: null,
+          can_submit: false,
+          can_resubmit: false,
+          can_record_outcome: false,
+          can_reopen_after_rejection: false,
+        },
+      });
+      apiMocks.list.mockResolvedValue({ data: [filedCorrection], meta });
+      apiMocks.show.mockResolvedValue({ data: filedCorrection, meta });
+      apiMocks.downloadDocument.mockResolvedValue({ blob: new Blob(['pdf']), filename: 'mef-941x-receipt.pdf' });
+
+      renderPage();
+      fireEvent.click(await screen.findByText(/Q3 2026 · #1/));
+
+      const certsPanel = await screen.findByTestId('detail-certifications-panel');
+      expect(certsPanel.textContent).toContain('Already-filed Forms W-2 accurately reported wages and taxes');
+      expect(certsPanel.textContent).not.toContain('w2 already accurate');
+
+      const submissionPanel = screen.getByTestId('filing-submission-panel');
+      expect(submissionPanel.textContent).toContain('submitted 2026-08-01');
+      expect(submissionPanel.textContent).not.toContain('2026-07-31');
+
+      const attemptRow = screen.getByTestId('submission-attempt-701');
+      expect(attemptRow.textContent).toContain('2026-08-01');
+      expect(attemptRow.textContent).not.toContain('2026-07-31');
+      const downloadBtn = within(attemptRow).getByRole('button', { name: /Download proof/i });
+      expect(downloadBtn.className).toContain('min-h-11');
+      fireEvent.click(downloadBtn);
+
+      await waitFor(() => {
+        expect(apiMocks.downloadDocument).toHaveBeenCalledWith(88, 912);
+      });
+    });
+
+    it('hides the external original upload slot when a Form 941-X is linked to an in-app original with no external file', async () => {
+      const inAppCorrection = detail({
+        id: 49,
+        status: 'draft',
+        original_filing_record_id: 501,
+        evidence: {
+          external_original: null,
+          statute_extension: null,
+          history: [],
+        },
+      });
+      apiMocks.list.mockResolvedValue({ data: [inAppCorrection], meta });
+      apiMocks.show.mockResolvedValue({ data: inAppCorrection, meta });
+
+      renderPage();
+      fireEvent.click(await screen.findByText(/Q3 2026 · #1/));
+
+      const proofSection = await screen.findByRole('region', { name: 'Proof documents' });
+      expect(within(proofSection).queryByText('External original return')).toBeNull();
+      expect(within(proofSection).getByText('Statute extension proof')).toBeTruthy();
     });
   });
 });

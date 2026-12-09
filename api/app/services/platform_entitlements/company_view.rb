@@ -84,6 +84,32 @@ module PlatformEntitlements
       !switch_enforced?(switch_key) || switch_entitled?(switch_key)
     end
 
+    COMBINED_STATUSES = %w[not_in_plan entitled_off_readiness_pending entitled_ready active].freeze
+
+    # One switch's entitlement and readiness, as the Package screen shows it.
+    # An open switch is active whatever its plan (turning off stays allowed);
+    # an advisory scope never reports not_in_plan, so advisory: true tells
+    # the screen the plan isn't enforced yet.
+    def switch_status(switch_key, on:, readiness_pending:)
+      scope = PlatformModuleCatalog.enforcement_scope_for_switch(switch_key)
+      mode = scope == :organization ? organization_view.enforcement_mode : enforcement_mode
+      combined = if on
+        "active"
+      elsif !permits_switch?(switch_key)
+        "not_in_plan"
+      elsif readiness_pending
+        "entitled_off_readiness_pending"
+      else
+        "entitled_ready"
+      end
+      {
+        owning_module: PlatformModuleCatalog.owning_module(switch_key),
+        also_entitled_by: PlatformModuleCatalog.switch_definition(switch_key)[:also_entitled_by],
+        entitled: switch_entitled?(switch_key), enforcement_mode: mode, enforcement_scope: scope.to_s,
+        advisory: mode == ADVISORY, combined_status: combined
+      }
+    end
+
     def version
       record&.version
     end

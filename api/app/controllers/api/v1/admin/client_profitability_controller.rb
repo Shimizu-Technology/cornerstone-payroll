@@ -9,7 +9,11 @@ module Api
       class ClientProfitabilityController < BaseController
         BOOLEAN = ActiveModel::Type::Boolean.new
 
+        # Hours, pay and margins: never cached by a browser or proxy.
+        prepend_before_action :set_no_store_cache_headers
+        skip_before_action :enforce_firm_ops_entitlement!
         before_action :resolve_profitability_organization!
+        before_action :enforce_firm_ops_entitlement!
 
         def show
           render json: overview
@@ -45,8 +49,14 @@ module Api
             return render json: { error: "Choose months that have already started." }, status: :unprocessable_entity
           end
 
+          range_end = TaxWorkHours::LegacyRange.end_for(current_organization, range_end: [ period.end_date, today ].min, settings: settings)
+          if range_end < period.start_date
+            return render json: { error: "Everyone uses Payroll's own time for these months, so there is nothing to refresh from Tax.",
+                                  code: "native_time" }, status: :unprocessable_entity
+          end
+
           import = WorkHourImport.reserve!(organization: current_organization, requested_by: current_user, trigger: "manual",
-                                           range_start: period.start_date, range_end: [ period.end_date, today ].min)
+                                           range_start: period.start_date, range_end: range_end)
           enqueued = begin
             TaxWorkHoursImportJob.perform_later(import.id)
           rescue StandardError => e
@@ -85,7 +95,8 @@ module Api
           link = WorkHourClientLink.find_or_initialize_by(organization: current_organization, tax_client_id: tax_id(:tax_client_id))
           disposition = params[:disposition].to_s
           company = disposition == "company" ? Company.find_by(id: params[:company_id], organization_id: current_organization.id) : nil
-          recipient = disposition == "recipient" ? InvoiceRecipient.find_by(id: params[:invoice_recipient_id], organization_id: current_organization.id) : nil
+          # A Tax Practice recipient reads as missing (#976).
+          recipient = disposition == "recipient" ? InvoiceRecipient.payroll_visible.find_by(id: params[:invoice_recipient_id], organization_id: current_organization.id) : nil
           link.assign_attributes(active: true, disposition: disposition, company: company, invoice_recipient: recipient, linked_by: current_user,
                                  tax_client_name: params[:tax_client_name].to_s.strip.presence || link.tax_client_name)
           save_link(link)
@@ -127,6 +138,30 @@ module Api
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
+        # Native-time switch dates (p2.07). Shown only once the practice
+        # company uses Payroll's own time.
+        def switch_dates
+          render json: switch_dates_payload
+        end
+
+        def create_switch_date
+          ClientProfitability::SwitchDates.new(organization: current_organization, actor: current_user, settings: settings)
+                                          .set!(subject_kind: params[:subject_kind], effective_on: params[:effective_on], reason: params[:reason],
+                                                tax_user_id: params[:tax_user_id], user_id: params[:user_id])
+          render json: switch_dates_payload, status: :created
+        rescue ClientProfitability::SwitchDates::Error => e
+          render json: { error: e.message, code: e.code }, status: e.status
+        end
+
+        def retire_switch_date
+          ClientProfitability::SwitchDates.new(organization: current_organization, actor: current_user, settings: settings)
+                                          .retire!(boundary_id: params[:id].to_s.match?(/\A[1-9]\d{0,17}\z/) ? params[:id].to_i : nil,
+                                                   reason: params[:reason])
+          render json: switch_dates_payload
+        rescue ClientProfitability::SwitchDates::Error => e
+          render json: { error: e.message, code: e.code }, status: e.status
+        end
+
         def export
           csv = ClientProfitability::CsvExport.new(build_report)
           send_data csv.generate, filename: csv.filename, type: "text/csv; charset=utf-8", disposition: "attachment"
@@ -138,6 +173,42 @@ module Api
 
         def rls_system_reason
           "Profitability reads across the organization"
+        end
+
+        def set_no_store_cache_headers
+          response.headers["Cache-Control"] = "private, no-store"
+        end
+
+        def switch_dates_payload
+          company = settings.effective_practice_company
+          authority = company && ClientProfitability::TimeAuthority.new(company)
+          unless authority&.active?
+            return { available: false, practice_company: company && { id: company.id, name: company.name }, boundaries: [] }
+          end
+
+          boundaries = TimekeepingTimeAuthorityBoundary.where(company_id: company.id).includes(:set_by_user, :retired_by_user)
+                                                       .order(status: :asc, effective_on: :desc, id: :desc)
+          # Only people the practice company's switch dates can be about: its own employees, and those not on payroll.
+          staff = WorkHourStaffLink.active.where(organization_id: current_organization.id).includes(:employee).order(:tax_user_id).to_a
+                                   .select { |link| link.disposition == "no_payroll" || link.employee&.company_id == company.id }
+          tax_names = staff.to_h { |link| [ link.tax_user_id, link.employee&.full_name || link.email.presence || "Tax staff ID #{link.tax_user_id}" ] }
+          grants = TimekeepingTimeOnlyGrant.where(company_id: company.id).includes(:user).order(:id).to_a
+          user_names = grants.to_h { |grant| [ grant.user_id, grant.user&.name.presence || grant.user&.email || "User ##{grant.user_id}" ] }
+          {
+            available: true,
+            phone_clock_on: ModuleSwitch.on?(company, ClientProfitability::TimeAuthority::SWITCH_KEY),
+            practice_company: { id: company.id, name: company.name },
+            company_switch_date: authority.company_date&.iso8601,
+            legacy_through: authority.legacy_through&.iso8601,
+            boundaries: boundaries.map do |boundary|
+              name = boundary.subject_kind == "tax_user" ? tax_names[boundary.tax_user_id] || "Tax staff ID #{boundary.tax_user_id}" : user_names[boundary.user_id]
+              boundary.as_json_for_report.merge(name: boundary.subject_kind == "company" ? "Everyone else" : name)
+            end,
+            subjects: {
+              tax_users: tax_names.map { |id, name| { tax_user_id: id, name: name } },
+              time_only_users: user_names.map { |id, name| { user_id: id, name: name } }
+            }
+          }
         end
 
         # The organization chosen in the switcher, sent as X-Organization-Id
@@ -168,6 +239,8 @@ module Api
         def current_organization
           @profitability_organization
         end
+
+        alias firm_ops_organization current_organization
 
         def settings
           @settings ||= ClientProfitabilitySetting.for(current_organization)
@@ -231,7 +304,8 @@ module Api
               service_names: service_names(book)
             },
             imports: imports.map(&:as_status_json),
-            has_hours: WorkHourRow.exists?(organization_id: current_organization.id),
+            # Once the practice company uses Payroll's own time, its hours open the report even with Tax disconnected.
+            has_hours: WorkHourRow.exists?(organization_id: current_organization.id) || native_time_in_use?,
             needs_linking: {
               clients: queue[:clients].count { |client| client[:link].nil? && !client[:handled_automatically] },
               staff: queue[:staff].count { |person| person[:link].nil? }
@@ -239,14 +313,20 @@ module Api
           }
         end
 
+        def native_time_in_use?
+          ClientProfitability::TimeAuthority.for_organization(current_organization, settings: settings)&.active? || false
+        end
+
         # Saved services from the book's senders plus product/service names
-        # already used on issued fee lines, for choosing what is tax prep.
+        # already used on issued fee lines, for choosing what is tax prep. Fee
+        # lines on Tax Practice invoices never appear (#976).
         def service_names(book)
           return [] unless book
 
           catalog = book.invoice_billing_profiles.flat_map { |profile| Array(profile.service_catalog) }
                         .filter_map { |entry| entry["name"] if entry.is_a?(Hash) && entry["line_kind"] == "service_fee" }
-          used = InvoiceLineItem.joins(:invoice).where(invoices: { finance_book_id: book.id }, line_kind: "service_fee")
+          used = InvoiceLineItem.joins(:invoice).merge(Invoice.payroll_visible)
+                                .where(invoices: { finance_book_id: book.id }, line_kind: "service_fee")
                                 .where.not(item_name: "").distinct.limit(200).pluck(:item_name)
           (catalog + used).map(&:squish).uniq { |name| name.downcase }.sort_by(&:downcase)
         end

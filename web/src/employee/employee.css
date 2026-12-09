@@ -10,6 +10,7 @@
 @import "../theme.css";
 @source "./";
 @source "../EmployeeApp.tsx";
+@source "../components/AppErrorFallback.tsx";
 @source "../components/account";
 
 /* As in index.css: a bare border uses the light line color, not the text color. */
@@ -32,6 +33,16 @@ body,
 
 html,
 body {
+  overflow-x: hidden;
+  /* clip, not hidden: hidden makes body a scroll box, and the sticky header then scrolls away. */
+  overflow-x: clip;
+}
+
+/* The time clock is its own full-screen frame (.kiosk, 100dvh, overflow hidden) and
+   keeps the overflow it was built and tested with; the document-scroll shell is not
+   its layout. */
+html:has(.kiosk),
+html:has(.kiosk) body {
   overflow-x: hidden;
 }
 
@@ -141,15 +152,42 @@ body {
  * Phone (under 600px): header, content, and the five tabs fixed at the bottom.
  * 600px and up: a top bar with the tabs and Sign out, content centered at 1120px.
  * 1024px and up: two-column Home and list-and-detail Pay.
+ * The document scrolls, not <main>: a fixed-height shell ended short of iOS
+ * Safari's toolbar and left a dead strip, and kept the toolbars from collapsing.
  */
 .emp-shell {
   --emp-tabbar-height: 56px;
   display: flex;
   flex-direction: column;
-  height: 100vh;
-  height: 100dvh;
+  min-height: 100vh;
+  min-height: 100dvh;
   width: 100%;
   background: var(--emp-bg);
+}
+
+/* The banner, header, and status bars stay on screen while the page scrolls. */
+.emp-top {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+/* Anchor jumps and focused fields land below the sticky top (height set in Shell.tsx). */
+html:has(.emp-shell) {
+  scroll-padding-top: var(--emp-top-height, 0px);
+}
+
+/* While a dialog is open, the page behind it holds still (not in print, which paginates). */
+@media screen {
+  html:has(.emp-shell):has(.emp-dialog-backdrop, [data-dialog-portal], [aria-modal="true"], [data-scroll-lock]) {
+    overflow: hidden;
+  }
+}
+
+/* Clerk's account modal sizes to 100vh, which runs under the browser toolbar on phones. */
+.cl-modalBackdrop {
+  height: 100dvh !important;
+  overscroll-behavior: contain;
 }
 
 .emp-header {
@@ -246,6 +284,57 @@ body {
   background: #f1f5f9;
 }
 
+/* Time for costing: a frame outside the link session, so Sign out shows at every width. */
+.emp-time-signout {
+  flex: none;
+  margin-left: auto;
+}
+
+/* Hidden until a keyboard user tabs to it. */
+.emp-skip-link {
+  position: absolute;
+  top: 8px;
+  left: 16px;
+  z-index: 60;
+  padding: 10px 16px;
+  min-height: 44px;
+  border-radius: 10px;
+  background: #fff;
+  color: var(--action);
+  font-weight: 600;
+  box-shadow: 0 2px 10px rgb(15 23 42 / 0.18);
+  transform: translateY(-200%);
+}
+
+.emp-skip-link:focus {
+  transform: none;
+}
+
+.emp-time-textarea {
+  min-height: 96px;
+  padding: 12px 14px;
+  resize: vertical;
+}
+
+.emp-time-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.emp-time-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-top: 1px solid #eef2f6;
+}
+
+.emp-time-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
 .emp-brand-text {
   display: flex;
   flex-direction: column;
@@ -255,7 +344,7 @@ body {
 .emp-brand-name-row {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
 }
@@ -278,9 +367,9 @@ body {
 
 .emp-brand-name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* Wrap instead of truncating so the company name survives large text sizes (audit SF-5). */
+  overflow-wrap: anywhere;
+  white-space: normal;
   font-family: "Plus Jakarta Sans", "Source Sans 3", system-ui, sans-serif;
   font-size: 1.06rem;
   font-weight: 800;
@@ -294,10 +383,6 @@ body {
 
 .emp-main {
   flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
   padding: 0 env(safe-area-inset-right, 0px) calc(var(--emp-tabbar-height) + env(safe-area-inset-bottom, 0px)) env(safe-area-inset-left, 0px);
 }
 
@@ -463,7 +548,7 @@ body {
     max-width: 1120px;
     min-height: 68px;
     margin: 0 auto;
-    padding: 0 24px;
+    padding: 6px 24px;
     gap: 24px;
   }
 
@@ -482,8 +567,11 @@ body {
     color: #475569;
   }
 
+  /* Supervisor view and Sign out stay together on the right. */
   .emp-header .emp-header-signout {
-    display: inline-flex;
+    display: flex;
+    align-items: center;
+    gap: 8px;
     margin-left: auto;
     flex: none;
   }
@@ -534,6 +622,28 @@ body {
   .emp-narrow-button {
     width: auto;
     align-self: flex-start;
+  }
+}
+
+/* View switch (p2.01): brand, tabs, both switch links and Sign out don't fit the
+   top bar beside a long employer name, so a login with a switch keeps the Account
+   menu, which lists the switch links and Sign out, at every width. */
+@media (min-width: 600px) {
+  .emp-shell[data-switch="true"] .emp-header-account-wrap {
+    display: block;
+    margin-left: auto;
+  }
+
+  .emp-shell[data-switch="true"] .emp-header .emp-header-signout {
+    display: none;
+  }
+}
+
+/* From 900px the employer's name shows, and a long one shortens with an ellipsis
+   instead of wrapping the tab labels onto two lines. */
+@media (min-width: 900px) {
+  .emp-tab {
+    white-space: nowrap;
   }
 }
 
@@ -1684,9 +1794,14 @@ select.emp-input {
     box-shadow: none !important;
   }
 
+  .emp-top {
+    position: static !important;
+  }
+
   .emp-shell,
   .emp-main {
     height: auto !important;
+    min-height: 0 !important;
     overflow: visible !important;
     background: #fff !important;
     padding: 0 !important;
@@ -1724,4 +1839,216 @@ select.emp-input {
 
 .w4-reference[open] > :not(summary) {
   margin-block-start: 0.75rem;
+}
+
+/* Work lines (p2.03): Log my day and session splits. */
+.emp-work-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin-bottom: 16px;
+}
+
+.emp-work-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.emp-work-tab {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  background: #fff;
+  color: #0f172a;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.emp-work-tab-active {
+  border-color: var(--action);
+  background: var(--action-tint);
+}
+
+.emp-work-line {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+}
+
+.emp-work-line-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+@media (min-width: 640px) {
+  .emp-work-line-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Reserved for the line's problem, so it never pushes the next line or the save button (UI-07). */
+.emp-work-line-problem {
+  min-height: 1.5rem;
+  margin: 0;
+}
+
+.emp-work-summary {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 16px;
+  border-radius: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.emp-work-summary-ok {
+  background: #ecfdf3;
+  color: #064e3b;
+}
+
+.emp-work-summary-warn {
+  background: #fffbeb;
+  color: #78350f;
+}
+
+.emp-work-message-slot {
+  min-height: 3.5rem;
+}
+
+.emp-work-session {
+  padding: 12px 0;
+  border-top: 1px solid #eef2f6;
+}
+
+.emp-work-session:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+/* Work summary (p2.04): a pay period's hours by client, category and task. */
+.emp-summary-total {
+  margin: 0 0 4px;
+}
+
+.emp-summary-breakdown {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  margin: 0 0 16px;
+}
+
+.emp-summary-breakdown dt {
+  color: #475569;
+  font-size: 0.875rem;
+}
+
+.emp-summary-breakdown dd {
+  margin: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Two equal buttons on one row at every width (UI-01). */
+.emp-summary-downloads {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.emp-summary-downloads .emp-btn {
+  min-width: 0;
+  gap: 6px;
+  padding: 0 10px;
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+
+/* Reserved for a download problem, so the buttons never move (UI-07). */
+.emp-summary-feedback {
+  min-height: 3.5rem;
+  padding-top: 8px;
+}
+
+.emp-summary-clients {
+  display: flex;
+  flex-direction: column;
+}
+
+.emp-summary-client {
+  padding: 12px 0;
+  border-top: 1px solid #eef2f6;
+}
+
+.emp-summary-client:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.emp-summary-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.emp-summary-row-client {
+  font-weight: 700;
+}
+
+.emp-summary-row-category {
+  color: #334155;
+  font-weight: 600;
+}
+
+.emp-summary-category {
+  margin-top: 8px;
+  padding-left: 12px;
+  border-left: 2px solid #e2e8f0;
+}
+
+.emp-summary-task {
+  margin-top: 6px;
+  padding-left: 12px;
+}
+
+.emp-summary-hours {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.emp-summary-status {
+  margin: 2px 0 0;
+  color: #64748b;
+  font-size: 0.8125rem;
+}
+
+.emp-summary-tag {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.emp-summary-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 1.25rem;
+  list-style: disc;
+  color: #475569;
+  font-size: 0.875rem;
 }

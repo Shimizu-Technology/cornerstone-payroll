@@ -11,6 +11,14 @@ class W2cCorrectionItem < ApplicationRecord
     "paper_mailed" => "Paper copy mailed",
     "portal" => "Delivered through the employee portal"
   }.freeze
+  HUMANIZED_ATTRIBUTES = {
+    before_values: "Previously Reported values",
+    after_values: "Correct Information values"
+  }.freeze
+
+  def self.human_attribute_name(attr, options = {})
+    HUMANIZED_ATTRIBUTES[attr.to_sym] || super
+  end
 
   self.filter_attributes += %i[before_ssn after_ssn]
 

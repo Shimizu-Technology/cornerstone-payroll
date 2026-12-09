@@ -4,7 +4,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ProfitabilityLine, ProfitabilityOverview, ProfitabilityReport } from '@/services/clientProfitability';
+import type { ProfitabilityLine, ProfitabilityOverview, ProfitabilityReport, SwitchDatesData } from '@/services/clientProfitability';
 import { ReportView } from '@/components/client-profitability/ReportView';
 import { ClientProfitability } from './ClientProfitability';
 
@@ -21,6 +21,9 @@ const state = vi.hoisted(() => ({
   unlinkStaff: vi.fn(),
   report: vi.fn(),
   exportCsv: vi.fn(),
+  switchDates: vi.fn(),
+  setSwitchDate: vi.fn(),
+  retireSwitchDate: vi.fn(),
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ isSuperAdmin: state.isSuperAdmin }) }));
@@ -80,6 +83,7 @@ describe('ClientProfitability', () => {
     state.isSuperAdmin = false;
     Object.values(state).forEach((mock) => { if (typeof mock !== 'boolean') mock.mockReset(); });
     state.report.mockResolvedValue(report());
+    state.switchDates.mockResolvedValue({ available: false, practice_company: { id: 1, name: 'Cornerstone' }, boundaries: [] });
   });
   afterEach(cleanup);
 
@@ -393,5 +397,194 @@ describe('ClientProfitability', () => {
       'Linked to Roland’s Watch Repair (Ponce)', 'Linked to Acme Bakery',
     ]);
     finishReload(queue);
+  });
+});
+
+// p2.07: across the move from Tax hours to Payroll time.
+function timeChangeReport(): ProfitabilityReport {
+  const base = report();
+  return {
+    ...base,
+    coverage: {
+      ...base.coverage,
+      months: [{ month: '2026-12', label: 'December 2026', classification: 'transition' }],
+    },
+    clients: [line({
+      people: [{ tax_user_id: 12, person_key: '12', name: 'Mark Santos', linked: true, hours: '4.50', approved_hours: '4.50', pending_hours: '0.00', cost: '900.00',
+        categories: [{ category: 'Bookkeeping', task: null, hours: '4.50', pending_hours: '0.00' }],
+        sources: [{ source: 'legacy', hours: '3.00', pending_hours: '0.00' }, { source: 'native', hours: '1.50', pending_hours: '0.00' }] }],
+      service_periods: [{ period_type: 'quarter', period_start: '2026-10-01', label: 'Q4 2026', hours: '1.50', pending_hours: '0.00' }],
+    })],
+    unassigned: [line({ key: 'time_only', kind: 'time_only', company_id: null, name: 'Time-only contributions (no client)', fees: '0.00', tax_prep_fees: '0.00', people: [] })],
+    staff: [{ key: 'time_only:7', tax_user_ids: [], name: 'Dafne Shimizu', status: 'time_only', hours: '2.50', pending_hours: '0.00', pay: null,
+      employer_taxes: null, employer_contributions: null, cost: null, cost_per_hour: null }],
+    totals: { ...base.totals, unresolved_hours: '7.00' },
+    time_sources: {
+      authority: { company_switch_date: null, legacy_through: null, boundaries: [] },
+      sources: [{ source: 'legacy', hours: '7.00', pending_hours: '1.00' }, { source: 'native', hours: '2.00', pending_hours: '1.00' },
+        { source: 'time_only', hours: '2.50', pending_hours: '0.00' }],
+      unresolved: { hours: '7.00', items: [{ reason: 'tax_after_switch', label: 'Tax hours dated on or after this person’s switch to Payroll time',
+        person_key: '12', name: 'Mark Santos', source: 'legacy', hours: '5.00', rows: 1, from: '2026-12-09', through: '2026-12-09' }] },
+      corrections: { payroll: [{ kind: 'clock_session', work_log_id: 41, shift_id: 9, revision_number: 1, work_date: '2026-12-09', name: 'Mark Santos',
+        reason: 'Left early', actor: 'Rita Reviewer', recorded_at: '2026-12-10T01:00:00Z' }], payroll_count: 1, tax_refresh: {
+        import_id: 4, finished_at: null, range_start: '2026-12-01', range_end: '2026-12-31', replaced_rows: 3, inserted_rows: 3,
+        kept_absent: [{ tax_user_id: 13, rows: 1, hours: '4.0', from: '2026-12-09', through: '2026-12-09', name: 'Benjo Cruz' }],
+        kept_after_switch: [], held_after_switch: [] } },
+      history: null,
+    },
+  };
+}
+
+function switchDates(overrides: Partial<SwitchDatesData> = {}): SwitchDatesData {
+  return {
+    available: true, phone_clock_on: true, practice_company: { id: 1, name: 'Cornerstone' }, company_switch_date: null, legacy_through: null,
+    boundaries: [], subjects: { tax_users: [{ tax_user_id: 12, name: 'Mark Santos' }], time_only_users: [{ user_id: 7, name: 'Dafne Shimizu' }] },
+    ...overrides,
+  };
+}
+
+describe('ClientProfitability across the time change', () => {
+  beforeEach(() => {
+    Object.values(state).forEach((mock) => { if (typeof mock !== 'boolean') mock.mockReset(); });
+    state.overview.mockResolvedValue(overview());
+    state.switchDates.mockResolvedValue({ available: false, practice_company: { id: 1, name: 'Cornerstone' }, boundaries: [] });
+  });
+  afterEach(cleanup);
+
+  it('shows nothing new while the practice company is still on Tax hours', async () => {
+    state.report.mockResolvedValue(report());
+    renderPage('/reports/client-profitability?tab=report');
+    expect(await screen.findByRole('heading', { name: 'October 2026' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Tax hours and Payroll time' })).toBeNull();
+    expect(screen.getByText(/hours are still waiting for approval in Tax/)).toBeTruthy();
+  });
+
+  it('shows how each month counts, where hours came from and what wasn’t counted', async () => {
+    state.report.mockResolvedValue(timeChangeReport());
+    renderPage('/reports/client-profitability?tab=report');
+    const section = (await screen.findByRole('heading', { name: 'Tax hours and Payroll time' })).closest('section')!;
+    expect(within(section).getByText('December 2026')).toBeTruthy();
+    expect(within(section).getByText(/Changing over/)).toBeTruthy();
+    expect(within(section).getByRole('row', { name: /Time-only contributions 2\.5/ })).toBeTruthy();
+    expect(within(section).getByRole('row', { name: /Not counted in any total 7\.0/ })).toBeTruthy();
+    expect(within(section).getByText(/switch to Payroll time · Dec 9, 2026/)).toBeTruthy();
+    await userEvent.click(within(section).getByText('Refreshes, corrections and Tax history'));
+    expect(within(section).getByText(/Benjo Cruz/)).toBeTruthy();
+    expect(within(section).getByText(/1 Payroll correction reached these totals/)).toBeTruthy();
+    expect(within(section).getByText(/clock session revision 1 by Rita Reviewer: Left early/)).toBeTruthy();
+    expect(screen.getByText(/waiting for approval and aren’t costed/)).toBeTruthy();
+
+    await userEvent.click(screen.getAllByRole('button', { name: /Acme Bakery/ })[0]);
+    expect(screen.getAllByText('Q4 2026').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Tax hours 3\.0 hrs · Payroll time 1\.5 hrs/).length).toBeGreaterThan(0);
+    await userEvent.click(screen.getByText('How this is calculated'));
+    expect(screen.getByText('Time only, no pay')).toBeTruthy();
+  });
+
+  it('hides switch dates until the practice company uses Payroll time', async () => {
+    renderPage('/reports/client-profitability?tab=setup');
+    await waitFor(() => expect(state.switchDates).toHaveBeenCalled());
+    expect(screen.queryByRole('heading', { name: 'Switch to Payroll time' })).toBeNull();
+  });
+
+  it('sets a person’s switch date with a reason and retires one', async () => {
+    const withCompanyDate = switchDates({
+      boundaries: [{ id: 5, subject_kind: 'company', tax_user_id: null, user_id: null, effective_on: '2026-12-16', status: 'active', reason: 'First native period',
+        set_by: 'Leon', set_at: '2026-12-07T00:00:00Z', retired_by: null, retired_at: null, retire_reason: null, name: 'Everyone else' }],
+    });
+    state.switchDates.mockResolvedValue(withCompanyDate);
+    state.setSwitchDate.mockResolvedValue(withCompanyDate);
+    state.retireSwitchDate.mockResolvedValue(switchDates());
+    renderPage('/reports/client-profitability?tab=setup');
+
+    const panel = (await screen.findByRole('heading', { name: 'Switch to Payroll time' })).closest('section')!;
+    expect(within(panel).getByText(/Everyone else/)).toBeTruthy();
+    const save = within(panel).getByRole('button', { name: 'Save switch date' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    await userEvent.selectOptions(within(panel).getByLabelText('Who'), 'tax_user:12');
+    await userEvent.type(within(panel).getByLabelText('First day on Payroll time'), '2026-12-09');
+    await userEvent.type(within(panel).getByLabelText('Reason'), 'Moved early');
+    await userEvent.click(save);
+    expect(state.setSwitchDate).toHaveBeenCalledWith({ subject_kind: 'tax_user', effective_on: '2026-12-09', reason: 'Moved early', tax_user_id: 12 });
+
+    await userEvent.click(within(panel).getByRole('button', { name: 'Retire' }));
+    await userEvent.type(within(panel).getByLabelText('Why retire this date?'), 'Pushed back');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Retire date' }));
+    expect(state.retireSwitchDate).toHaveBeenCalledWith(5, 'Pushed back');
+  });
+
+  it('asks once more before saving a date for everyone or one in the past', async () => {
+    state.switchDates.mockResolvedValue(switchDates());
+    state.setSwitchDate.mockResolvedValue(switchDates());
+    renderPage('/reports/client-profitability?tab=setup');
+    const panel = (await screen.findByRole('heading', { name: 'Switch to Payroll time' })).closest('section')!;
+
+    await userEvent.type(within(panel).getByLabelText('First day on Payroll time'), '2099-12-09');
+    await userEvent.type(within(panel).getByLabelText('Reason'), 'First native period');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Save switch date' }));
+    expect(state.setSwitchDate).not.toHaveBeenCalled();
+    expect(within(panel).getByText(/stop counting and move to “Not counted”/)).toBeTruthy();
+
+    await userEvent.click(within(panel).getByRole('button', { name: 'Confirm and save switch date' }));
+    expect(state.setSwitchDate).toHaveBeenCalledWith({ subject_kind: 'company', effective_on: '2099-12-09', reason: 'First native period' });
+
+    await userEvent.selectOptions(within(panel).getByLabelText('Who'), 'tax_user:12');
+    await userEvent.clear(within(panel).getByLabelText('First day on Payroll time'));
+    await userEvent.type(within(panel).getByLabelText('First day on Payroll time'), '2020-01-09');
+    await userEvent.type(within(panel).getByLabelText('Reason'), 'Moved early');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Save switch date' }));
+    expect(within(panel).getByText(/This date is in the past/)).toBeTruthy();
+    await userEvent.click(within(panel).getByRole('button', { name: 'Cancel' }));
+    expect(state.setSwitchDate).toHaveBeenCalledTimes(1);
+  });
+
+  it('saves a future date for one person without asking again', async () => {
+    state.switchDates.mockResolvedValue(switchDates());
+    state.setSwitchDate.mockResolvedValue(switchDates());
+    renderPage('/reports/client-profitability?tab=setup');
+    const panel = (await screen.findByRole('heading', { name: 'Switch to Payroll time' })).closest('section')!;
+
+    await userEvent.selectOptions(within(panel).getByLabelText('Who'), 'tax_user:12');
+    await userEvent.type(within(panel).getByLabelText('First day on Payroll time'), '2099-12-09');
+    await userEvent.type(within(panel).getByLabelText('Reason'), 'Moved early');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Save switch date' }));
+    expect(state.setSwitchDate).toHaveBeenCalledTimes(1);
+  });
+
+  it('still lets an active date be retired with the Phone clock off', async () => {
+    state.switchDates.mockResolvedValue(switchDates({
+      phone_clock_on: false,
+      boundaries: [{ id: 5, subject_kind: 'company', tax_user_id: null, user_id: null, effective_on: '2026-12-16', status: 'active', reason: 'First native period',
+        set_by: 'Leon', set_at: '2026-12-07T00:00:00Z', retired_by: null, retired_at: null, retire_reason: null, name: 'Everyone else' }],
+    }));
+    state.retireSwitchDate.mockResolvedValue(switchDates({ phone_clock_on: false }));
+    renderPage('/reports/client-profitability?tab=setup');
+    const panel = (await screen.findByRole('heading', { name: 'Switch to Payroll time' })).closest('section')!;
+
+    expect(within(panel).getByText(/new dates can’t be set/)).toBeTruthy();
+    expect(within(panel).queryByRole('button', { name: 'Save switch date' })).toBeNull();
+    const retire = within(panel).getByRole('button', { name: 'Retire' }) as HTMLButtonElement;
+    expect(retire.disabled).toBe(false);
+    await userEvent.click(retire);
+    await userEvent.type(within(panel).getByLabelText('Why retire this date?'), 'Rolling back to Tax');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Retire date' }));
+    expect(state.retireSwitchDate).toHaveBeenCalledWith(5, 'Rolling back to Tax');
+  });
+
+  it('says so when switch dates can’t be loaded', async () => {
+    state.switchDates.mockRejectedValue(new Error('Switch dates are unavailable.'));
+    renderPage('/reports/client-profitability?tab=setup');
+    expect((await screen.findAllByText('Switch dates are unavailable.')).length).toBeGreaterThan(0);
+  });
+
+  it('keeps the month chips in one scrolling row and flags a changing month whose Tax part is missing', async () => {
+    const changing = timeChangeReport();
+    state.report.mockResolvedValue({ ...changing, coverage: { ...changing.coverage, missing_months: ['2026-12'], missing_month_labels: ['December 2026'] } });
+    renderPage('/reports/client-profitability?tab=report');
+    const chips = await screen.findByRole('list', { name: 'How each month counts' });
+    expect(chips.className).toContain('flex-nowrap');
+    expect(chips.className).toContain('overflow-x-auto');
+    expect(within(chips).getByText(/Tax part not refreshed/)).toBeTruthy();
+    expect(screen.getByText(/The Tax part of December 2026 hasn’t been refreshed yet/)).toBeTruthy();
   });
 });

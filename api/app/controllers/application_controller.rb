@@ -4,11 +4,14 @@ class ApplicationController < ActionController::API
   rescue_from StagingOutboundPolicy::Blocked do |error|
     render json: { error: error.message, staging: true }, status: :service_unavailable
   end
-  rescue_from ModuleSwitch::OrganizationChanged do
+  rescue_from ModuleSwitch::OrganizationChanged, PayPeriod::OrganizationChanged do
     render json: {
       error: "This company's organization changed while your request was being processed. Refresh and retry.",
       code: "organization_changed"
     }, status: :conflict
+  end
+  rescue_from PlatformEntitlements::ModuleNotEntitled do |error|
+    render json: error.as_json, status: :forbidden
   end
   E2E_USER_EMAIL_HEADER = "X-E2E-User-Email"
 
@@ -141,7 +144,7 @@ class ApplicationController < ActionController::API
   end
 
   def finance_request?
-    controller_path.start_with?("api/v1/admin/invoice", "api/v1/admin/expense", "api/v1/admin/finance_")
+    controller_path.start_with?(*PlatformEntitlements::FirmOperations::FINANCE_CONTROLLER_PREFIXES)
   end
 
   def current_organization_id
@@ -231,7 +234,7 @@ class ApplicationController < ActionController::API
   def resolve_company_id
     return current_user&.company_id unless current_user
 
-    return if current_user.employee? || current_user.portal_employee? || current_user.tax_only?
+    return if current_user.employee? || current_user.portal_employee? || current_user.tax_only? || current_user.time_supervisor?
 
     requested_company = request.headers["X-Company-Id"]
     return authorized_explicit_company_id(requested_company) unless requested_company.nil?

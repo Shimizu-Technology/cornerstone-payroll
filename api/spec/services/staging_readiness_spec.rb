@@ -45,7 +45,7 @@ RSpec.describe StagingReadiness do
     expect(report.failures.map(&:name)).to include("Solid Queue is the effective durable job adapter")
   end
 
-  it "checks audit_logs append-only readiness when RLS is configured" do
+  it "checks audit_logs append-only and company move guard readiness when RLS is configured" do
     env = ENV.to_h.merge(
       "DEPLOYMENT_ENV" => "staging",
       "USE_SOLID_QUEUE" => "true",
@@ -62,7 +62,13 @@ RSpec.describe StagingReadiness do
     results = described_class.new(env: env).run(live: true).checks.to_h { |check| [ check.name, check.passed ] }
     expect(results).to include(check_name => true)
 
+    guard_check = "Company organization moves are limited to the rehome function"
+    expect(results).to include(guard_check => true)
+
     allow(RlsDatabase).to receive(:audit_logs_append_only_ready?).and_return(false)
     expect(described_class.new(env: env).run(live: true).failures.map(&:name)).to include(check_name)
+
+    allow(RlsDatabase).to receive(:company_move_guard_ready?).and_return(false)
+    expect(described_class.new(env: env).run(live: true).failures.map(&:name)).to include(guard_check)
   end
 end

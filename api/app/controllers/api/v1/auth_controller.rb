@@ -16,12 +16,16 @@ module Api
           current_company_id
         elsif current_user.client?
           company_ids.include?(current_user.company_id) ? current_user.company_id : nil
-        elsif current_user.tax_only?
+        elsif current_user.tax_only? || current_user.time_supervisor?
           nil
         else
           current_user.company_id
         end
         links = (Current.view_as_grant || current_user.tax_only?) ? [] : openable_employee_links
+        # Tax Practice refuses View-As and Clerk-impersonated (act claim) sessions,
+        # so /auth/me never advertises the workspace for either.
+        tax_staff = !Current.view_as_grant && @clerk_token_payload&.key?("act") != true &&
+          current_user.active_tax_staff_access_grant?
         payload = {
           user: {
             id: current_user.id,
@@ -44,17 +48,32 @@ module Api
             staff: StaffRolePolicy.allowed?(current_user, :staff_workspace),
             client: current_user.client?,
             employee_links_count: links.size,
-            tax_staff: !Current.view_as_grant && current_user.active_tax_staff_access_grant?
+            tax_staff: tax_staff,
+            # Whether the Tax Practice workspace may open (#979): only asked
+            # for granted staff, so the web never sends a doomed Tax request.
+            tax_workspace_active: tax_staff && tax_workspace_active?
           },
           features: current_company ? CompanyFeatures.for(current_company).summary : nil,
           entitlements: PlatformEntitlements::Presenter.auth_summary(user: current_user, company: current_company)
         }
-        if current_user.portal_employee? && !Current.view_as_grant
-          url = employee_app_url
-          payload[:user][:employee_app_url] = url if url
-        elsif current_user.tax_only? && !Current.view_as_grant
+        payload[:roles][:time_supervisor] = true if current_user.time_supervisor? && !Current.view_as_grant
+        # Menu switch for a login with more than one role (p2.01 / #874). Each
+        # destination still checks its own permission on every request.
+        if current_user.tax_only? && !Current.view_as_grant
           url = TaxStaffAccess::EntranceUrl.resolve
           payload[:user][:tax_staff_entrance_url] = url if url
+        elsif !Current.view_as_grant
+          if current_user.portal_employee? || current_user.time_supervisor?
+            url = employee_app_url
+            payload[:user][:employee_app_url] = url if url
+            views = EmployeeLinks::AppUrl.employee_views_for_login(current_user)
+            payload[:user][:employee_app_urls] = views if views.size > 1
+          else
+            url = WorkspaceDestinations.employee_app_url(current_user)
+            payload[:user][:employee_app_url] = url if url
+          end
+          time_entry_url = WorkspaceDestinations.time_entry_url(current_user)
+          payload[:user][:time_entry_url] = time_entry_url if time_entry_url
         end
         if @clerk_token_payload && MfaPolicy.required_for?(user: current_user)
           payload[:mfa_required] = true
@@ -65,6 +84,19 @@ module Api
 
       private
 
+      # org.tax_practice.workspace on for the user's own organization, read the
+      # way Tax Practice's own gate reads it (organization_module_runtime_state).
+      # A scope for another organization's company reads as off.
+      def tax_workspace_active?
+        return false unless current_user.organization_id
+
+        sql = ActiveRecord::Base.sanitize_sql_array([
+          "SELECT ? = ANY (active_switch_keys) FROM organization_module_runtime_state(?)",
+          OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY, current_user.organization_id
+        ])
+        ActiveRecord::Base.uncached { ActiveRecord::Base.connection.select_value(sql) } == true
+      end
+
       def openable_employee_links
         EmployeeLinks.openable_links(current_user, azp: @clerk_token_payload&.fetch("azp", nil),
           origin: request.headers["Origin"])
@@ -73,10 +105,7 @@ module Api
       def employee_app_url
         # The destination may be the only origin where the link opens (for a
         # demo). Keep the count above scoped to the current request's origin.
-        companies = current_user.employee_account_links.portal_eligible.active.includes(company: :organization).filter_map do |link|
-          link.company if link.portal_enabled? && EmployeeLinks.demo_boundary_allows?(current_user, link.company)
-        end.uniq
-        EmployeeLinks::AppUrl.origin_for(companies.first) if companies.one?
+        EmployeeLinks::AppUrl.origin_for_login(current_user, preferred_company_id: current_company&.id)
       end
 
       def rls_system_reason

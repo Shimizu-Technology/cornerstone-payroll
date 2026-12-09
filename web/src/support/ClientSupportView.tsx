@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { SignIn, useAuth } from '@clerk/react';
 import { Button } from '@/components/ui/button';
 import { getApiBaseUrl } from '@/services/api';
@@ -18,6 +18,22 @@ export function ClientSupportView({ children }: { children: ReactNode }) {
 
 export function ClientGrant({ getToken, children }: { getToken: () => Promise<string | null>; children: ReactNode }) {
   const { grant, loadError, endError, ending, end, retry, leave } = useSupportView(getApiBaseUrl(), getToken, '/app');
+  const bar = useRef<HTMLElement>(null);
+
+  // On phones the document scrolls and this bar stays pinned above the app's top bar, which sits below it.
+  useEffect(() => {
+    const node = bar.current;
+    if (!node) return;
+    const root = document.documentElement;
+    const update = () => root.style.setProperty('--support-bar-height', `${node.offsetHeight}px`);
+    update();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    observer?.observe(node);
+    return () => {
+      observer?.disconnect();
+      root.style.removeProperty('--support-bar-height');
+    };
+  }, [grant]);
 
   if (!grant) return (
     <main className="mx-auto max-w-lg space-y-4 p-6">
@@ -30,8 +46,8 @@ export function ClientGrant({ getToken, children }: { getToken: () => Promise<st
   );
 
   return (
-    <div className="flex h-dvh min-h-0 flex-col [&>div:last-child]:min-h-0 [&>div:last-child]:flex-1">
-      <section aria-label="View only" className="relative z-40 shrink-0 border-b border-amber-300 bg-amber-50 px-4 py-2 text-amber-950">
+    <div className="app-shell-viewport flex flex-col [&>div:last-child]:flex-1 lg:[&>div:last-child]:min-h-0">
+      <section ref={bar} aria-label="View only" className="sticky top-0 z-40 shrink-0 border-b border-amber-300 bg-amber-50 px-4 pb-2 pt-[calc(0.5rem+env(safe-area-inset-top))] text-amber-950 lg:relative lg:pt-2">
         <div className="flex items-center justify-between gap-3">
           <p className="min-w-0 break-words text-sm font-semibold">Viewing as {grant.name}, view only</p>
           <Button variant="outline" className="shrink-0" onClick={() => void end()} disabled={ending}>

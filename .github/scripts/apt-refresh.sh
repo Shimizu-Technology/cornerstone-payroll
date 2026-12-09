@@ -23,6 +23,48 @@ disable_microsoft_repo() {
 }
 disable_microsoft_repo
 
+# Hosted runners read their Ubuntu mirrors from a mirror list that names the
+# runner's EC2 regional mirror. When that mirror stalls, each package waits out
+# a long timeout before apt moves on, and the install outlasts the job. List
+# other mirrors ahead of the runner's own and give up on a stalled one sooner.
+# The rewrite keeps each mirror once, so running this script twice in a job
+# leaves the same list. Only amd64 runners use these archive mirrors.
+prefer_responsive_mirrors() {
+  local list=/etc/apt/apt-mirrors.txt tmp
+  [ -f "$list" ] || return 0
+  [ "$(dpkg --print-architecture)" = "amd64" ] || return 0
+  tmp=$(mktemp)
+  # Fields are tab-separated: the mirror URI, then its metadata.
+  if awk -F'\t' '
+    BEGIN {
+      first = "http://azure.archive.ubuntu.com/ubuntu/"
+      second = "http://archive.ubuntu.com/ubuntu/"
+      print first "\tpriority:1"; seen[first] = 1
+      print second "\tpriority:2"; seen[second] = 1
+    }
+    /^[ \t]*(#|$)/ { next }
+    {
+      uri = $1
+      if (uri in seen) next
+      seen[uri] = 1
+      meta = ""
+      for (i = 2; i <= NF; i++) {
+        gsub(/priority:[0-9]+/, "", $i)
+        gsub(/^ +| +$/, "", $i)
+        if ($i != "") meta = (meta == "" ? $i : meta " " $i)
+      }
+      print uri "\t" (meta == "" ? "priority:3" : meta " priority:3")
+    }
+  ' "$list" > "$tmp"; then
+    sudo install -m 0644 -o root -g root "$tmp" "$list"
+  fi
+  rm -f "$tmp"
+  echo 'Acquire::http::Timeout "15";' | sudo tee /etc/apt/apt.conf.d/81-timeout >/dev/null
+  echo "Mirror list:"
+  cat "$list"
+}
+prefer_responsive_mirrors
+
 use_public_dns() {
   echo "::warning::Package index refresh keeps failing; switching this runner to public DNS resolvers."
   sudo mkdir -p /etc/systemd/resolved.conf.d

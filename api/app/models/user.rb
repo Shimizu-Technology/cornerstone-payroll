@@ -10,7 +10,9 @@ class User < ApplicationRecord
   PRIMARY_PLATFORM_OWNER_EMAIL = "shimizutechnology@gmail.com"
 
   belongs_to :organization
-  belongs_to :company
+  # Only a standalone tax_only login has no Payroll company (#970); the
+  # users_company_required_unless_tax_only check enforces the same rule.
+  belongs_to :company, optional: true
   belongs_to :practice_company, class_name: "Company", optional: true
   belongs_to :last_active_company, class_name: "Company", optional: true
   belongs_to :last_active_pay_period, class_name: "PayPeriod", optional: true
@@ -18,6 +20,8 @@ class User < ApplicationRecord
   has_many :user_daily_activities, dependent: :delete_all
   has_many :portal_document_read_receipts, dependent: :delete_all
   has_many :portal_thread_read_receipts, dependent: :delete_all
+  has_many :release_note_reads, dependent: :delete_all
+  has_many :approved_release_notes, class_name: "ReleaseNote", foreign_key: :approved_by_id, dependent: :restrict_with_error
   has_many :portal_notification_deliveries, dependent: :delete_all
   has_many :portal_notification_preferences, dependent: :delete_all
   has_many :portal_notification_recipients, dependent: :delete_all
@@ -45,11 +49,12 @@ class User < ApplicationRecord
   has_many :created_invoice_chat_sessions, class_name: "InvoiceChatSession", foreign_key: :created_by_id, dependent: :nullify
   has_many :updated_invoice_chat_sessions, class_name: "InvoiceChatSession", foreign_key: :updated_by_id, dependent: :nullify
 
-  enum :role, { admin: 0, manager: 1, employee: 2, accountant: 3, client: 4, super_admin: 5, org_admin: 6, portal_employee: 7, tax_only: 8 }
+  enum :role, { admin: 0, manager: 1, employee: 2, accountant: 3, client: 4, super_admin: 5, org_admin: 6, portal_employee: 7, tax_only: 8, time_supervisor: 9 }
 
   validates :email, presence: true, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }
   validates :name, presence: true
   validates :role, presence: true
+  validates :company, presence: { message: :required }, unless: :tax_only?
   validates :invitation_status, inclusion: { in: INVITATION_STATUSES }
   validates :client_access_level, inclusion: { in: CLIENT_ACCESS_LEVELS }
   # Why the login was last deactivated (M4-2). Only last_employee_link_closed
@@ -65,6 +70,9 @@ class User < ApplicationRecord
   validate :demo_identity_is_fixed, on: :update
 
   before_validation :default_organization_from_company
+  # A pasted "mailto:name@example.com" or "<name@example.com>" becomes the
+  # address alone (EmailInput). Case is kept.
+  before_validation { self.email = EmailInput.clean(email) if will_save_change_to_email? }
   # Only client logins have a client access level; any other role keeps the
   # default, so a later role change back to client never starts read-only.
   before_validation { self.client_access_level = "manager" unless client? }
@@ -212,11 +220,18 @@ class User < ApplicationRecord
       end
     end
     active? && (super_admin? || organization&.active?) && (!demo_client? || demo_client_access_open?) &&
-      (!demo_employee? || DemoOutbound.allowed?(email))
+      (!demo_employee? || DemoOutbound.listed?(company, email)) && (!demo_time_supervisor? || DemoOutbound.listed?(company, email))
+  end
+
+  # A company-scoped time supervisor login (#874) whose home company is a
+  # demo: like a demo client login, it works only while its address is listed
+  # for that demo (server or Demo access list).
+  def demo_time_supervisor?
+    time_supervisor? && company&.demo? == true
   end
 
   # An employee-app login whose home company is a demo (D6): it works only
-  # while its address is on the current allow-list.
+  # while its address is listed for that demo (server or Demo access list).
   def demo_employee?
     portal_employee? && company&.demo? == true
   end
@@ -226,11 +241,11 @@ class User < ApplicationRecord
     client? && practice_company_id.nil? && company&.demo? == true
   end
 
-  # A demo client login works only while its address is on the current
-  # allow-list and it holds an explicit, unexpired grant to an active, ready
-  # demo company. Its home company is never a fallback.
+  # A demo client login works only while its address is listed for its home
+  # demo and it holds an explicit, unexpired grant to an active, ready demo
+  # company that lists it too. Its home company is never a fallback.
   def demo_client_access_open?
-    DemoOutbound.allowed?(email) && demo_client_company_ids.any?
+    DemoOutbound.listed?(company, email) && demo_client_company_ids.any?
   end
 
   def organization_admin?
@@ -260,10 +275,11 @@ class User < ApplicationRecord
   # - org admins / legacy admins: every company in their organization
   # - managers/accountants: explicitly assigned companies (or home company if home-company fallback was never revoked)
   # - clients: explicitly assigned companies only (never falls back to home company)
-  # - employee-only identities: no staff/client company access
+  # - employee-only identities and time supervisors: no staff/client company
+  #   access (supervisors reach their companies only through supervisor_company_ids)
   def accessible_company_ids
     @accessible_company_ids ||= begin
-      if employee? || portal_employee? || tax_only?
+      if employee? || portal_employee? || tax_only? || time_supervisor?
         []
       elsif practice_company_id?
         practice_portal_open? ? [ practice_company_id ] : []
@@ -299,6 +315,22 @@ class User < ApplicationRecord
 
     assigned_ids = active_assigned_company_ids(fresh: fresh) & organization_company_ids
     client_company_boundary(assigned_ids)
+  end
+
+  # The companies a time supervisor may review time for (#874): explicit,
+  # unexpired assignments to live companies (or, for a demo supervisor, demo
+  # companies only) in their own organization, never a home-company fallback.
+  # Read fresh on every call so a revoked or expired assignment takes effect on
+  # the next request.
+  def supervisor_company_ids
+    return [] unless time_supervisor? && organization_id.present?
+
+    company_assignments.active_access.joins(:company)
+      .merge(Company.operating.where(active: true))
+      .where(companies: { organization_id: organization_id, test_workspace_archived_at: nil,
+                          demo: demo_time_supervisor? })
+      .order(:company_id).pluck(:company_id)
+      .select { |id| !demo_time_supervisor? || DemoOutbound.allowed?(email) || DemoEmailApproval.approved?(company_id: id, email: email) }
   end
 
   def has_effective_client_grant?
@@ -421,6 +453,7 @@ class User < ApplicationRecord
       .where(companies: { organization_id: organization_id, test_workspace_archived_at: nil })
       .where("companies.demo = TRUE OR companies.migration_rehearsal_status = 'ready'")
       .order(:company_id).pluck(:company_id)
+      .select { |id| DemoOutbound.allowed?(email) || DemoEmailApproval.approved?(company_id: id, email: email) }
   end
 
   def active_assigned_company_ids(fresh: false)
@@ -449,12 +482,14 @@ class User < ApplicationRecord
   def migration_rehearsal_company_requires_staff_role
     return if company.blank? || !company.contained? || staff_member? || (client? && practice_company_id == company_id)
     # A demo company's client and employee-app logins are its own: only
-    # allow-listed addresses (private configuration), never a practice login.
-    demo_login = (client? || portal_employee?) && company.demo? && practice_company_id.nil?
-    return if demo_login && (closing_demo_login? || DemoOutbound.allowed?(email))
+    # addresses listed for that demo (DemoAccess), never a practice login.
+    # A demo time supervisor (#874) follows the same rule.
+    demo_login = (client? || portal_employee? || time_supervisor?) && company.demo? && practice_company_id.nil?
+    return if demo_login && (closing_demo_login? || DemoOutbound.listed?(company, email))
 
     if demo_login
-      errors.add(:email, "isn't approved for demo companies. Demo client and employee logins can use only an approved demo address.")
+      # One message per problem: an address that isn't valid says only that.
+      errors.add(:email, DemoAccess::NOT_APPROVED_MESSAGE) unless errors.include?(:email)
     else
       errors.add(:company, "requires a practice-only client login or payroll staff")
     end
@@ -472,7 +507,7 @@ class User < ApplicationRecord
   # role edit can't turn its Clerk identity into firm staff (or a client into
   # an employee login), and its home can't move to a live client.
   def demo_identity_is_fixed
-    return unless %w[client portal_employee].include?(role_in_database) && practice_company_id_in_database.nil? &&
+    return unless %w[client portal_employee time_supervisor].include?(role_in_database) && practice_company_id_in_database.nil? &&
       Company.find_by(id: company_id_in_database)&.demo?
 
     errors.add(:role, "can't be changed for this login. Create a separate login for staff access.") if will_save_change_to_role?

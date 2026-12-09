@@ -3,7 +3,8 @@
 module TaxWorkHours
   # Pulls an import's range from Tax one calendar month at a time, then
   # replaces every stored row in that range in a single transaction. If any
-  # month fails, nothing already stored changes.
+  # month fails, nothing already stored changes. Once the practice company
+  # uses Payroll's own time, BoundedReplace decides which rows change.
   class Importer
     # Raised inside the replacement transaction when this worker no longer
     # holds a live claim; rolls the replacement back.
@@ -76,7 +77,11 @@ module TaxWorkHours
         # Same lock order as WorkHourImport.reserve!: the organization row
         # (FOR NO KEY UPDATE), then the import row. A refresh reserved during
         # this save waits on the organization row instead of deadlocking.
-        OrganizationLock.acquire!(@import.organization_id, mode: WorkHourImport::ORGANIZATION_LOCK)
+        organization = OrganizationLock.acquire!(@import.organization_id, mode: WorkHourImport::ORGANIZATION_LOCK)
+        # Entitlement writes lock the same organization row, so Firm
+        # Operations revoked while this import was fetching is seen here.
+        raise Error, PlatformEntitlements::FirmOperations::ERROR_CODE unless PlatformEntitlements::FirmOperations.permits?(organization)
+
         # Commit only while this worker holds a live claim. The status, token
         # and lease are checked by the database while the row is locked; a
         # worker that was replaced, or whose lease ran out (even after its
@@ -85,8 +90,19 @@ module TaxWorkHours
                                 .where("lease_expires_at > ?", Time.current).first
         raise Superseded unless current
 
-        WorkHourRow.where(organization_id: @import.organization_id, work_date: @import.range_start..@import.range_end).delete_all
-        rows.each_slice(1_000) { |slice| WorkHourRow.insert_all!(slice) }
+        # Switch dates are read here, under the organization lock that
+        # setting one also takes, so a refresh already fetching when a date
+        # was set still can't write Tax rows into Payroll's own time.
+        authority = ActiveRecord::Base.uncached { ClientProfitability::TimeAuthority.for_organization(organization) }
+        reconciliation = {}
+        if authority&.native_time?
+          bounded = BoundedReplace.new(import: @import, authority: authority, payloads: payloads, rows: rows)
+          rows = bounded.apply!
+          reconciliation = bounded.reconciliation
+        else
+          WorkHourRow.where(organization_id: @import.organization_id, work_date: @import.range_start..@import.range_end).delete_all
+          rows.each_slice(1_000) { |slice| WorkHourRow.insert_all!(slice) }
+        end
         current.update!(
           status: "succeeded",
           finished_at: Time.current,
@@ -94,6 +110,7 @@ module TaxWorkHours
           lease_expires_at: nil,
           row_count: rows.length,
           total_hours: rows.sum(BigDecimal("0")) { |row| row[:hours] },
+          reconciliation: reconciliation,
           pending_entries: counts.sum { |count| count["pending_entries"].to_i },
           denied_entries: counts.sum { |count| count["denied_entries"].to_i },
           open_clock_entries: counts.sum { |count| count["open_clock_entries"].to_i },

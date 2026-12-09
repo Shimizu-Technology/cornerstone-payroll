@@ -73,7 +73,7 @@ export function Page({ title, actions, before, children }: { title: string; acti
   useDocumentTitle(title);
 
   useEffect(() => {
-    document.getElementById('emp-main')?.scrollTo?.(0, 0);
+    document.scrollingElement?.scrollTo?.(0, 0);
     if (takeHeadingFocusRequest()) heading.current?.focus({ preventScroll: true });
   }, []);
 

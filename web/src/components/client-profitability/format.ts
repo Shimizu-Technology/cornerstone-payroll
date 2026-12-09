@@ -1,3 +1,5 @@
+import type { CoverageClassification, TimeSource } from '@/services/clientProfitability';
+
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const hoursFormat = new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
 
@@ -88,3 +90,18 @@ export function defaultPeriod(mode: 'month' | 'quarter' | 'custom', today: Date 
   return { from: previous, through: previous };
 }
 
+
+/** How a month counts across the time change (p2.07). */
+export const COVERAGE_LABELS: Record<CoverageClassification, string> = {
+  confirmed_legacy: 'Tax hours',
+  transition: 'Changing over',
+  native: 'Payroll time',
+  missing: 'Not refreshed',
+};
+
+/** Where counted hours came from (p2.07). */
+export const SOURCE_LABELS: Record<TimeSource, string> = {
+  legacy: 'Tax hours',
+  native: 'Payroll time',
+  time_only: 'Time-only contributions',
+};

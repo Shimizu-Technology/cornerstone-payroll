@@ -108,12 +108,16 @@ module ViewAsEnforcement
       return is_a?(Api::V1::EmployeePortal::BaseController) &&
         !is_a?(Api::V1::EmployeePortal::AccountController) &&
         !is_a?(Api::V1::EmployeePortal::ClockController) &&
-        !is_a?(Api::V1::EmployeePortal::ScheduleController)
+        !is_a?(Api::V1::EmployeePortal::ScheduleController) &&
+        !is_a?(Api::V1::EmployeePortal::WorkspacesController) &&
+        !is_a?(Api::V1::EmployeePortal::TimeOnlyController) &&
+        !is_a?(Api::V1::EmployeePortal::WorkSummaryController)
     end
 
     controller_path.start_with?("api/v1/client/") ||
       (controller_path == "api/v1/auth" && action_name == "me") ||
-      (controller_path == "api/v1/companies" && action_name == "index")
+      (controller_path == "api/v1/companies" && action_name == "index") ||
+      (controller_path == "api/v1/release_notes" && %w[index unread_count screenshot].include?(action_name))
   end
 
   def prevent_view_as_writes
