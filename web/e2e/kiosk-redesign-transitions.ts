@@ -12,6 +12,7 @@ import {
   signIn,
   step,
   tap,
+  waitForUnconfirmed,
   type KioskOptions,
   type MockState,
   type WorkerName,
@@ -53,11 +54,11 @@ const counting = (selector: string): Reach => async (page) => {
   await step(page, selector);
   await advance(page, 150);
 };
-/** `reach`, then a settled tap on `selector` and `extra` ms more. */
-const thenTap = (reach: Reach, selector: string, extra = 0): Reach => async (page, state) => {
+/** `reach`, then a settled tap on `selector` and 300 ms more. */
+const thenTap = (reach: Reach, selector: string): Reach => async (page, state) => {
   await reach(page, state);
   await step(page, selector);
-  await advance(page, 300 + extra);
+  await advance(page, 300);
 };
 const stillHere: Reach = async (page) => {
   await signIn(page);
@@ -157,7 +158,12 @@ export const TRANSITIONS: Transition[] = [
   { id: 'failedExit→idle', worker: 'working', options: { netDown: true }, reach: thenTap(counting(act('clockOut')), NOW_BTN), from: 'saveFailed', trigger: EXIT, to: 'idle' },
   {
     id: 'unconfirmedExit→idle', worker: 'working', options: { netDown: true, grantSeconds: 22 },
-    reach: thenTap(counting(act('clockOut')), NOW_BTN, 21_000), from: 'unconfirmed', trigger: EXIT, to: 'idle',
+    reach: async (page, state) => {
+      await counting(act('clockOut'))(page, state);
+      await step(page, NOW_BTN);
+      await waitForUnconfirmed(page);
+    },
+    from: 'unconfirmed', trigger: EXIT, to: 'idle',
   },
   // ----- Still here? -----
   { id: 'stillHereExit→idle', worker: 'working', reach: stillHere, from: 'worker', trigger: '.k-dialog .k-dialog-exit', to: 'idle' },
