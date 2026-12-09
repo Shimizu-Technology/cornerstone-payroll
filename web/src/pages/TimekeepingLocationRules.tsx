@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactElement } from '
 import { Link } from 'react-router';
 import { Crosshair, MapPin, Search } from 'lucide-react';
 import { LocationRulesSummary, PinSummary } from '@/components/timekeeping/LocationRulesSummary';
+import { SitePinMap } from '@/components/timekeeping/SitePinMap';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -223,6 +224,8 @@ function SitePinEditor({
   const update = (patch: Partial<PinDraft>): void => {
     if (saving) return;
     editGeneration.current += 1;
+    searchSeq.current += 1;
+    setSearching(false);
     setDraft((current) => ({ ...current, ...patch }));
   };
 
@@ -234,14 +237,15 @@ function SitePinEditor({
       return;
     }
     const seq = ++searchSeq.current;
+    const generation = editGeneration.current;
     setSearching(true);
     setSearchError(null);
     setResults(null);
     try {
       const response = await timekeepingLocationRulesApi.searchPlaces(query.trim());
-      if (seq === searchSeq.current) setResults(response.results);
+      if (seq === searchSeq.current && generation === editGeneration.current) setResults(response.results);
     } catch (err) {
-      if (seq === searchSeq.current) {
+      if (seq === searchSeq.current && generation === editGeneration.current) {
         setSearchError(errorMessage(err, 'Place search did not answer. Enter the latitude and longitude instead.'));
       }
     } finally {
@@ -253,7 +257,7 @@ function SitePinEditor({
     if (saving) return;
     searchSeq.current += 1;
     setSearching(false);
-    update({ latitude: String(place.latitude), longitude: String(place.longitude), label: place.label.slice(0, 255) });
+    update({ latitude: place.latitude.toFixed(6), longitude: place.longitude.toFixed(6), label: place.label.slice(0, 255) });
     setResults(null);
     setTouched(true);
   };
@@ -358,10 +362,20 @@ function SitePinEditor({
           </span>
         </Button>
       </div>
+      <SitePinMap
+        latitude={draft.latitude}
+        longitude={draft.longitude}
+        radiusMeters={validation.radiusMeters}
+        disabled={saving}
+        onPositionChange={(nextLatitude, nextLongitude) => {
+          update({ latitude: nextLatitude, longitude: nextLongitude });
+          setTouched(true);
+        }}
+      />
       {searchError && <p role="alert" className="text-sm text-danger-600">{searchError}</p>}
       {results && (
         results.length === 0 ? (
-          <p className="text-sm text-neutral-600">No places matched. Try the street address, or type the coordinates below.</p>
+          <p className="text-sm text-neutral-600">No places matched. Try another street address, drag the pin on the map, or enter latitude and longitude below.</p>
         ) : (
           <div className="space-y-2">
             <ul className="space-y-2" aria-label="Places found">
@@ -379,18 +393,16 @@ function SitePinEditor({
                 </li>
               ))}
             </ul>
-            <p className="text-xs text-neutral-500">
-              Place results ©{' '}
-              <a
-                href="https://www.openstreetmap.org/copyright"
-                target="_blank"
-                rel="noreferrer noopener"
-                className="underline underline-offset-2 hover:text-neutral-700"
-              >
-                OpenStreetMap contributors
-              </a>
-              .
-            </p>
+            {rules.place_search_provider === 'google' ? (
+              <p className="whitespace-nowrap text-xs text-neutral-500" translate="no">Google Maps</p>
+            ) : (
+              <p className="text-xs text-neutral-500">
+                Place results ©{' '}
+                <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer noopener" className="underline underline-offset-2 hover:text-neutral-700">
+                  OpenStreetMap contributors
+                </a>.
+              </p>
+            )}
           </div>
         )
       )}

@@ -159,6 +159,7 @@ export function contentSecurityPolicy({ apiOrigin: api, clerkOrigin, posthog = n
     'https://*.protect.clerk.com:*',
     'https://clerk-telemetry.com',
     'https://*.clerk-telemetry.com',
+    'https://tile.openstreetmap.org',
     ...posthogConnectSources,
     ...sentryConnectSources,
   ].join(' ')
@@ -243,6 +244,7 @@ export function staffReportOnlyCsp({ apiOrigin: api, apiWsOrigin, clerkOrigin, p
     'https://clerk-telemetry.com',
     'https://*.clerk-telemetry.com',
     'https://*.r2.cloudflarestorage.com',
+    'https://tile.openstreetmap.org',
     ...posthogConnectSources,
     ...sentryConnectSources,
   ].join(' ')

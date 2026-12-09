@@ -192,6 +192,7 @@ describe('SupervisorWorkspace', () => {
     vi.mocked(timekeepingLocationRulesApi.getForSupervisor).mockResolvedValue({
       company_id: 14,
       can_manage: false,
+      place_search_provider: null,
       place_search_available: false,
       radius_bounds: { min_meters: 25, max_meters: 3000 },
       policy: { enforcement: 'require', unavailable_action: 'block', description: 'Phone clock-ins at a pinned site must be inside its radius.', updated_at: null, updated_by_name: null },

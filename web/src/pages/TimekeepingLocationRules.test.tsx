@@ -26,6 +26,7 @@ function rules(overrides: Partial<LocationRules> = {}): LocationRules {
   return {
     company_id: 14,
     can_manage: true,
+    place_search_provider: 'nominatim',
     place_search_available: true,
     radius_bounds: { min_meters: 25, max_meters: 3000 },
     policy: { enforcement: 'off', unavailable_action: 'block', description: 'Off.', updated_at: null, updated_by_name: null },
@@ -75,7 +76,7 @@ describe('TimekeepingLocationRules', () => {
     fireEvent.change(screen.getByLabelText('Find the place'), { target: { value: 'Hagatna' } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Hagåtña, Guam' }));
-    expect((screen.getByLabelText('Latitude') as HTMLInputElement).value).toBe('13.4757');
+    expect((screen.getByLabelText('Latitude') as HTMLInputElement).value).toBe('13.475700');
 
     fireEvent.change(screen.getByLabelText('Allowed distance from the pin'), { target: { value: '5' } });
     expect(screen.getByText('Use a distance from 25 m to 3,000 m.')).toBeTruthy();
@@ -84,7 +85,7 @@ describe('TimekeepingLocationRules', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save pin' }));
 
     await waitFor(() => expect(timekeepingLocationRulesApi.updatePin).toHaveBeenCalledWith(31, {
-      latitude: '13.4757', longitude: '144.7489', radius_meters: 150, label: 'Hagåtña, Guam',
+      latitude: '13.475700', longitude: '144.748900', radius_meters: 150, label: 'Hagåtña, Guam',
     }));
     expect(await screen.findByText('Pinned')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Save policy' }) as HTMLButtonElement).disabled).toBe(false);
@@ -205,12 +206,29 @@ describe('TimekeepingLocationRules', () => {
     });
     fireEvent.submit(screen.getByRole('search'));
     expect(await screen.findByRole('button', { name: 'Tamuning, Guam' })).toBeTruthy();
-    const attribution = screen.getByRole('link', { name: 'OpenStreetMap contributors' });
-    expect(attribution.getAttribute('href')).toBe('https://www.openstreetmap.org/copyright');
+    const attribution = screen.getAllByRole('link', { name: 'OpenStreetMap contributors' })
+      .find((link) => link.getAttribute('href') === 'https://www.openstreetmap.org/copyright');
+    expect(attribution).toBeTruthy();
+    expect(attribution?.getAttribute('href')).toBe('https://www.openstreetmap.org/copyright');
 
     // Editing the query again clears the previous results list.
     fireEvent.change(queryInput, { target: { value: 'Dededo' } });
     expect(screen.queryByRole('button', { name: 'Tamuning, Guam' })).toBeNull();
+  });
+
+  it('directs an empty place search to the map pin or coordinate inputs', async () => {
+    vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules());
+    vi.mocked(timekeepingLocationRulesApi.searchPlaces).mockResolvedValue({ results: [] });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add pin' }));
+    fireEvent.change(screen.getByLabelText('Find the place'), { target: { value: 'Unmatched place' } });
+    fireEvent.submit(screen.getByRole('search'));
+
+    expect(await screen.findByText(/No places matched.*drag the pin on the map.*enter latitude and longitude/i)).toBeTruthy();
+    expect(screen.getByLabelText('OpenStreetMap pin picker')).toBeTruthy();
+    expect(screen.getByLabelText('Latitude')).toBeTruthy();
+    expect(screen.getByLabelText('Longitude')).toBeTruthy();
   });
 
   it('disables policy inputs while saving and pin draft inputs while a pin save is pending', async () => {
