@@ -648,6 +648,9 @@ Rails.application.routes.draw do
         post "demo_access/:company_id/emails", to: "demo_access#create_email", constraints: { company_id: /\d+/ }
         delete "demo_access/:company_id/emails/:id", to: "demo_access#destroy_email", constraints: { company_id: /\d+/, id: /\d+/ }
         resources :users, only: [ :index, :show, :create, :update, :destroy ] do
+          collection do
+            post :lookup_phone_number
+          end
           member do
             post :activate
             post :deactivate
