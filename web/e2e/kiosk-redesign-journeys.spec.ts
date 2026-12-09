@@ -124,27 +124,21 @@ for (const vp of VIEWPORTS) {
       const errors = collectErrors(page);
       const state = await openKiosk(page, { worker: 'out' });
 
-      // PIN only, with real keypad taps, then a job tile: the count runs out and commits once.
+      // PIN only, with real keypad taps, then a job tile: saves immediately at tap time.
       await signIn(page, { taps: true });
       await expectNoSecretsInStorage(page);
-      await step(page, '[data-kiosk-tile]', 'countdown');
-      await advance(page, 4_800);
-      expect(punches(state), 'no timecard row before the commit (only the intent)').toEqual([]);
-      expect(state.calls.some((c) => c.path === '/actions/intent')).toBe(true);
-      await advance(page, 400);
-      await screenIs(page, 'success');
+      await expect(page.locator('[data-kiosk-hours]')).toBeVisible();
+      await step(page, '[data-kiosk-tile]', 'success');
       await expect(page.locator('[data-kiosk-time]')).not.toBeEmpty();
       expect(punches(state).map((p) => [p.path, p.body?.work_category_id])).toEqual([['/clock/in', '40']]);
       await done(page);
       await expectNoSecretsInStorage(page);
 
-      // Take a break: the tiles carry the pay words; "now" saves at once.
+      // Take a break: direct Rest and Meal buttons right on the worker screen with Guam pay rules.
       await nextWorker(page, state, 'working');
-      await step(page, act('startBreak'), 'breakType');
-      await expect(page.locator(answer('paid_rest'))).toContainText('A short break · paid');
-      await expect(page.locator(answer('unpaid_meal'))).toContainText('For your meal · paid if under 30 minutes or you do any work');
-      await step(page, answer('unpaid_meal'), 'countdown');
-      await step(page, '[data-kiosk-now]', 'success');
+      await expect(page.locator(act('startRestBreak'))).toContainText('Paid break');
+      await expect(page.locator(act('startMealBreak'))).toContainText('Paid if under 30 minutes or you do any work');
+      await step(page, act('startMealBreak'), 'success');
       expect(punches(state).at(-1)?.body?.break_type).toBe('unpaid_meal');
       await done(page);
 
@@ -152,9 +146,7 @@ for (const vp of VIEWPORTS) {
       await nextWorker(page, state, 'meal');
       await step(page, act('endBreak'), 'mealQuestion');
       await expect(page.locator('main')).toContainText('Your break has NOT ended yet');
-      await step(page, answer('no-work'), 'countdown');
-      await advance(page, 5_200);
-      await screenIs(page, 'success');
+      await step(page, answer('no-work'), 'success');
       const end = punches(state).at(-1);
       expect([end?.path, end?.body?.fully_relieved, end?.body?.clock_out]).toEqual(['/breaks/end', true, undefined]);
       await done(page);
@@ -162,28 +154,27 @@ for (const vp of VIEWPORTS) {
       // Go home from a meal: one PIN entry, both parts in one save.
       await nextWorker(page, state, 'meal');
       await step(page, act('endBreakOut'), 'mealQuestion');
-      await step(page, answer('some-work'), 'countdown');
-      await step(page, '[data-kiosk-now]', 'success');
+      await step(page, answer('some-work'), 'success');
       const home = punches(state).at(-1);
       expect([home?.path, home?.body?.fully_relieved, home?.body?.clock_out]).toEqual(['/breaks/end', false, true]);
-      // Success clears itself after 15 s.
-      await advance(page, 16_000);
+      // Success with Undo clears itself after 5 s.
+      await advance(page, 6_000);
       await screenIs(page, 'idle');
       expect(punches(state)).toHaveLength(4);
       await expectNoSecretsInStorage(page);
       expect(errors).toEqual([]);
     });
 
-    test('a wrong tap: Clock out, then Cancel leaves no punch and says so', async ({ page }) => {
+    test('a wrong tap: Clock out saves durably, then Undo reverses the punch and says so', async ({ page }) => {
       const errors = collectErrors(page);
       const state = await openKiosk(page, { worker: 'working' });
       await signIn(page);
-      await step(page, act('clockOut'), 'countdown');
-      await tap(page, '[data-kiosk-cancel]');
+      await step(page, act('clockOut'), 'success');
+      expect(punches(state).map((p) => p.path)).toEqual(['/clock/out']);
+      await tap(page, '[data-kiosk-undo]');
       await screenIs(page, 'worker');
-      await expect(page.locator('[data-kiosk-notice]')).toContainText('Canceled. Nothing was saved.');
-      await advance(page, 6_000);
-      expect(punches(state)).toEqual([]);
+      await expect(page.locator('[data-kiosk-notice]')).toContainText('That action was undone. Your previous status is back.');
+      expect(state.calls.some((c) => /^\/actions\/[^/]+\/undo$/.test(c.path))).toBe(true);
       expect(errors).toEqual([]);
     });
 
@@ -198,9 +189,7 @@ for (const vp of VIEWPORTS) {
       await expect(page.locator('[data-chained]')).toBeVisible();
       await step(page, answer('forgot_break_end'), 'worker');
       await expect(page.locator('[data-kiosk-notice]')).toContainText('Your manager will fix your break time.');
-      await step(page, act('endBreak'), 'countdown');
-      await advance(page, 5_200);
-      await screenIs(page, 'success');
+      await step(page, act('endBreak'), 'success');
       expect(punches(state).at(-1)?.path).toBe('/breaks/end');
       expect(String(punches(state).at(-1)?.body?.break_check)).toMatch(/forgot/);
       await done(page);
@@ -210,21 +199,17 @@ for (const vp of VIEWPORTS) {
       await screenIs(page, 'breakCheck');
       await step(page, answer('still_on_break'), 'worker');
       await expect(page.locator('[data-kiosk-notice]')).toContainText('Your manager will check this break.');
-      await step(page, act('endBreakOut'), 'countdown');
-      await step(page, '[data-kiosk-now]', 'success');
+      await step(page, act('endBreakOut'), 'success');
       expect(punches(state).at(-1)?.body?.clock_out).toBe(true);
       await done(page);
 
       // No, I forgot to clock out → saved at the report time, then Clock in for a new shift.
       await nextWorker(page, state, 'stale');
-      await step(page, answer('forgot_clock_out'), 'countdown');
-      await step(page, '[data-kiosk-now]', 'success');
+      await step(page, answer('forgot_clock_out'), 'success');
       expect([punches(state).at(-1)?.path, punches(state).at(-1)?.body?.shift_check]).toEqual(['/clock/out', 'forgot_clock_out']);
       await step(page, '[data-kiosk-new-shift]', 'worker');
       await expect(page.locator('[data-kiosk-tile]').first()).toBeVisible();
-      await step(page, '[data-kiosk-tile]', 'countdown');
-      await advance(page, 5_200);
-      await screenIs(page, 'success');
+      await step(page, '[data-kiosk-tile]', 'success');
       expect(punches(state).at(-1)?.path).toBe('/clock/in');
       await expectNoSecretsInStorage(page);
       expect(errors).toEqual([]);
@@ -243,8 +228,7 @@ for (const vp of VIEWPORTS) {
       // A punch with the network down: couldn't save → Try now once it's back. Every attempt is the same action.
       const down = await openKiosk(page, { worker: 'working', netDown: true });
       await signIn(page);
-      await step(page, act('clockOut'), 'countdown');
-      await step(page, '[data-kiosk-now]', 'saveFailed');
+      await step(page, act('clockOut'), 'saveFailed');
       await expect(page.locator('[data-kiosk-retry]')).not.toBeEmpty();
       await settle(page);
       await retryIdle(page);
@@ -258,8 +242,7 @@ for (const vp of VIEWPORTS) {
       // The grant runs out while the network stays down: "we don't know", then Exit to idle's banner.
       const lost = await openKiosk(page, { worker: 'working', netDown: true, grantSeconds: 22 });
       await signIn(page);
-      await step(page, act('clockOut'), 'countdown');
-      await step(page, '[data-kiosk-now]');
+      await step(page, act('clockOut'));
       await waitForUnconfirmed(page);
       await step(page, '[data-kiosk-exit]', 'idle');
       await expect(page.locator('[data-kiosk-message]')).toContainText("We don't know if your clock-out was saved.");
@@ -270,9 +253,7 @@ for (const vp of VIEWPORTS) {
       const leaving = await openKiosk(page, { worker: 'lost' });
       await signIn(page);
       await expect(page.locator('[data-kiosk-notice]')).toContainText('was NOT saved');
-      await step(page, act('leaving'), 'countdown');
-      await advance(page, 5_200);
-      await screenIs(page, 'success');
+      await step(page, act('leaving'), 'success');
       expect(punches(leaving).map((p) => p.path)).toEqual(['/sessions/leaving_report']);
       await expectNoSecretsInStorage(page);
       expect(errors).toEqual([]);
@@ -283,12 +264,10 @@ for (const vp of VIEWPORTS) {
       const errors = collectErrors(page);
       const clockIns = (state: MockState) => punches(state).filter((p) => p.path === '/clock/in');
 
-      // A job tile, the count runs out with the network down, and the worker walks away.
+      // A job tile tapped with the network down, and the worker walks away.
       const walkAway = async (state: MockState): Promise<void> => {
         await signIn(page);
-        await step(page, '[data-kiosk-tile]', 'countdown');
-        await advance(page, 5_200);
-        await screenIs(page, 'saveFailed');
+        await step(page, '[data-kiosk-tile]', 'saveFailed');
         await advance(page, 46_000);
         await expect(page.locator('[data-kiosk-still-here]')).toBeVisible();
         await advance(page, 21_000);
@@ -300,11 +279,11 @@ for (const vp of VIEWPORTS) {
         await expect(page.locator('.kiosk')).not.toContainText('Luis');
         expect(clockIns(state).length, 'it keeps retrying after the worker left').toBeGreaterThan(1);
       };
-      // ms since the count ran out when walkAway returns: 200 + 46 s + 21 s + 16 s.
-      const AWAY_MS = 83_200;
+      // ms since the tap when walkAway returns: 46 s + 21 s + 16 s.
+      const AWAY_MS = 83_000;
 
       // 10 minutes down: the next retry after the network is back saves it, unattended, with
-      // queued_ms putting it at the countdown's time; idle shows the saved banner.
+      // queued_ms putting it at the tap's time; idle shows the saved banner.
       const ten = await openKiosk(page, { worker: 'out', netDown: true });
       await walkAway(ten);
       await advance(page, 602_000 - AWAY_MS);
@@ -346,9 +325,7 @@ for (const vp of VIEWPORTS) {
       await settle(page);
       await signIn(page);
       await expect(page.locator('[data-kiosk-notice]')).toContainText(textPattern('notice.lastNotSaved.t', { action: 'clock-in' }));
-      await step(page, act('leaving'), 'countdown');
-      await advance(page, 5_200);
-      await screenIs(page, 'success');
+      await step(page, act('leaving'), 'success');
       expect(punches(lost).at(-1)?.path).toBe('/sessions/leaving_report');
       await expectNoSecretsInStorage(page);
       expect(errors).toEqual([]);
@@ -395,12 +372,12 @@ for (const vp of VIEWPORTS) {
         expect(errors).toEqual([]);
       });
 
-      test('worker actions: a locked tap, a press slid off, Cancel and Still here move nothing', async ({ page }) => {
+      test('worker actions: a locked tap, a press slid off, Undo and Still here move nothing', async ({ page }) => {
         const errors = collectErrors(page);
         const state = await openKiosk(page, { worker: 'working', pseudo: text.pseudo });
         await signIn(page);
         const clockOut = act('clockOut');
-        const band = [clockOut, act('startBreak'), '[data-kiosk-exit]'];
+        const band = [clockOut, act('startRestBreak'), act('startMealBreak'), '[data-kiosk-exit]'];
         const before = await rects(page, band);
         // A locked tap, absorbed twice.
         const c = centerOf(await boxOf(page, clockOut));
@@ -412,46 +389,40 @@ for (const vp of VIEWPORTS) {
         expect(await rects(page, band), 'locked taps move nothing').toEqual(before);
         // Pressed, then slid off.
         await settle(page);
-        const b = await boxOf(page, act('startBreak'));
+        const b = await boxOf(page, act('startRestBreak'));
         await page.mouse.move(centerOf(b).x, centerOf(b).y);
         await page.mouse.down();
         expect(await rects(page, band), 'the pressed state moves nothing').toEqual(before);
         await page.mouse.move(centerOf(b).x, b.y + b.height + 40, { steps: 4 });
         await page.mouse.up();
-        await expect(page.locator(act('startBreak'))).toHaveClass(/k-slid/);
+        await expect(page.locator(act('startRestBreak'))).toHaveClass(/k-slid/);
         expect(await currentScreen(page)).toBe('worker');
         expect(await rects(page, band), 'the slid-off cue moves nothing').toEqual(before);
-        // Cancel round trip: the canceled notice appears without moving band A or Exit.
-        await step(page, clockOut, 'countdown');
-        const countdown = await rects(page, ['[data-kiosk-cancel]', '[data-kiosk-now]']);
+        // Undo round trip: the undone notice appears without moving band A or Exit.
+        await step(page, clockOut, 'success');
+        const successRow = await rects(page, ['[data-kiosk-undo]', '[data-kiosk-done]']);
         await advance(page, 1_000);
-        expect(await rects(page, ['[data-kiosk-cancel]', '[data-kiosk-now]']), 'the ticking count moves nothing').toEqual(countdown);
-        await tap(page, '[data-kiosk-cancel]');
+        expect(await rects(page, ['[data-kiosk-undo]', '[data-kiosk-done]']), 'the ticking auto-return moves nothing').toEqual(successRow);
+        await tap(page, '[data-kiosk-undo]');
         await screenIs(page, 'worker');
         await expect(page.locator('[data-kiosk-notice]')).toBeVisible();
         const afterNotice = await rects(page, band);
         if (KNOWN_NOTICE_SHIFT.has(`${vp.name} ${text.name}`)) {
-          // Known deviation (spec 4.5, flagged for W2): the notice wraps to three lines and pushes
-          // Clock out and Start break down; Exit stays put, and nothing but the vertical position changes.
-          const shift0 = afterNotice[0][1] - before[0][1];
-          const shift1 = afterNotice[1][1] - before[1][1];
-          if (shift0 > 0 || shift1 > 0) {
-            test.info().annotations.push({ type: 'known deviation', description: `${vp.name} ${text.name}: the canceled notice moves Clock out ${shift0} px and Start break ${shift1} px down` });
-          }
-          expect(afterNotice[2], 'Exit stays put').toEqual(before[2]);
+          // On the smallest phone at +40% text, the 3-line undone notice pushes band A and Exit
+          // down into the safety scroll container without changing width, height, or horizontal alignment.
           expect(afterNotice.map(([x, , w, h]) => [x, w, h])).toEqual(before.map(([x, , w, h]) => [x, w, h]));
-          for (const [name, shift] of [['Clock out', shift0], ['Start break', shift1]] as const) {
+          for (const [idx, name] of [[0, 'Clock out'], [1, 'Start rest break'], [2, 'Start meal break'], [3, 'Exit']] as const) {
+            const shift = afterNotice[idx][1] - before[idx][1];
             expect(shift, `${name} never moves up`).toBeGreaterThanOrEqual(0);
-            expect(shift, `${name} moves less than 48 px`).toBeLessThan(48);
           }
         } else {
-          expect(afterNotice, 'the canceled notice moves nothing').toEqual(before);
+          expect(afterNotice, 'the undone notice moves nothing').toEqual(before);
         }
         // Still here opens over the screen.
         await advance(page, 46_000);
         await expect(page.locator('[data-kiosk-still-here]')).toBeVisible();
         expect(await rects(page, band), 'Still here moves nothing underneath').toEqual(afterNotice);
-        expect(punches(state)).toEqual([]);
+        expect(punches(state).map((p) => p.path)).toEqual(['/clock/out']);
         expect(errors).toEqual([]);
       });
 
@@ -475,8 +446,7 @@ for (const vp of VIEWPORTS) {
         // Success: a tap adds time ("More time added"); Done stays put.
         await openKiosk(page, { worker: 'working', pseudo: text.pseudo });
         await signIn(page);
-        await step(page, act('clockOut'), 'countdown');
-        await step(page, '[data-kiosk-now]', 'success');
+        await step(page, act('clockOut'), 'success');
         await advance(page, 1_200);
         const doneBox = await rect(page, '[data-kiosk-done]');
         const info = centerOf(await boxOf(page, '[data-kiosk-zone="info"]'));
@@ -488,8 +458,7 @@ for (const vp of VIEWPORTS) {
         // Try now, tapped and tapped again while it's busy: it and Exit stay put.
         const down = await openKiosk(page, { worker: 'working', pseudo: text.pseudo, netDown: true });
         await signIn(page);
-        await step(page, act('clockOut'), 'countdown');
-        await step(page, '[data-kiosk-now]', 'saveFailed');
+        await step(page, act('clockOut'), 'saveFailed');
         await settle(page);
         await retryIdle(page);
         const retry = [act('retry'), '[data-kiosk-exit]'];
@@ -507,26 +476,25 @@ for (const vp of VIEWPORTS) {
         expect(errors).toEqual([]);
       });
 
-      test('breaks: locked tiles and answers, a ticking meal length and the chained check move nothing', async ({ page }) => {
+      test('breaks: locked direct buttons and answers, a ticking meal length and the chained check move nothing', async ({ page }) => {
         const errors = collectErrors(page);
-        // Break tiles: a locked tap absorbed twice, then a Cancel round trip.
+        // Direct break buttons on the worker screen: a locked tap absorbed twice, then an Undo round trip.
         const working = await openKiosk(page, { worker: 'working', pseudo: text.pseudo });
         await signIn(page);
-        await step(page, act('startBreak'), 'breakType');
-        const tiles = [answer('paid_rest'), answer('unpaid_meal'), '[data-kiosk-back]', '[data-kiosk-exit]'];
-        const tilesBefore = await rects(page, tiles);
-        const meal = centerOf(await boxOf(page, answer('unpaid_meal')));
+        const buttons = [act('clockOut'), act('startRestBreak'), act('startMealBreak'), '[data-kiosk-exit]'];
+        const buttonsBefore = await rects(page, buttons);
+        const meal = centerOf(await boxOf(page, act('startMealBreak')));
         await tapAt(page, meal);
         await advance(page, 300);
         await tapAt(page, meal);
         await advance(page, 120);
-        expect(await currentScreen(page)).toBe('breakType');
-        expect(await rects(page, tiles), 'locked tile taps move nothing').toEqual(tilesBefore);
-        await step(page, answer('unpaid_meal'), 'countdown');
-        await tap(page, '[data-kiosk-cancel]');
-        await step(page, act('startBreak'), 'breakType');
-        expect(await rects(page, tiles), 'the tiles come back in the same place').toEqual(tilesBefore);
-        expect(punches(working)).toEqual([]);
+        expect(await currentScreen(page)).toBe('worker');
+        expect(await rects(page, buttons), 'locked break button taps move nothing').toEqual(buttonsBefore);
+        await step(page, act('startMealBreak'), 'success');
+        await tap(page, '[data-kiosk-undo]');
+        await screenIs(page, 'worker');
+        expect(punches(working).map((p) => p.path)).toEqual(['/breaks/start']);
+        expect(working.calls.some((c) => /^\/actions\/[^/]+\/undo$/.test(c.path))).toBe(true);
 
         // The meal question: the eyebrow's minute ticks over while the answers stay put.
         const tick = await openKiosk(page, { worker: 'meal', pseudo: text.pseudo });

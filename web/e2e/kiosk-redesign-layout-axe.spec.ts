@@ -56,17 +56,15 @@ const STATES: { name: string; transition: string; at: 'from' | 'to'; manager?: b
   { name: 'worker: working', transition: 'exit→idle', at: 'from' },
   { name: 'worker: on a meal', transition: 'backToWork(meal)→mealQuestion', at: 'from' },
   { name: 'worker: clock-in not saved', transition: 'continue→lost clock-in', at: 'to' },
-  { name: 'worker: canceled notice', transition: 'cancel→actions', at: 'to' },
+  { name: 'worker: undone notice', transition: 'undo→actions', at: 'to' },
   { name: 'stale shift check', transition: 'continue→shiftCheck', at: 'to' },
   { name: 'long break check', transition: 'continue→breakCheck', at: 'to' },
   { name: 'chained check', transition: 'stillWorking(long break)→chained check', at: 'to' },
   { name: 'short shift', transition: 'clockOut(short)→shortCheck', at: 'to' },
-  { name: 'break type', transition: 'startBreak→breakType', at: 'to' },
   { name: 'meal question', transition: 'goHome(meal)→mealQuestion', at: 'to' },
-  { name: 'countdown', transition: 'clockOut→countdown', at: 'to' },
-  { name: 'saving', transition: 'now→saving', at: 'to' },
-  { name: 'success', transition: 'now→success', at: 'to' },
-  { name: "couldn't save yet", transition: 'now→saveFailed', at: 'to' },
+  { name: 'saving', transition: 'clockOut→saving', at: 'to' },
+  { name: 'success', transition: 'clockOut→success', at: 'to' },
+  { name: "couldn't save yet", transition: 'clockOut→saveFailed', at: 'to' },
   { name: "we don't know", transition: 'unconfirmedExit→idle', at: 'from' },
   { name: 'Still here', transition: 'stillHereExit→idle', at: 'from' },
 ];
@@ -82,9 +80,6 @@ const KNOWN_FINDINGS: Record<string, string[]> = {
   // key's bottom edge (spec 5: every label wraps to 2 lines without clipping).
   '390x844 +40%': ERASE_ALL_SPILLS,
   '375x667 +40%': ERASE_ALL_SPILLS,
-  // The clock-in-not-saved notice makes the portrait worker screen 2 px taller than the screen
-  // (spec 5: worker screens on tablets never scroll, at +40% text too).
-  '820x1180 +40%': ['worker: clock-in not saved | main overflows'],
 };
 
 const AXE_RULES = ['color-contrast', 'button-name', 'label', 'target-size', 'nested-interactive'];

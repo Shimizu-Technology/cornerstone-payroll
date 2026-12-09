@@ -52,26 +52,27 @@ function guardCovered(vp: Viewport, text: TextSize): boolean {
  */
 const EXPECTED_GUARD_COVERED: Record<string, string[]> = {
   '375x667 normal': [
-    'startBreak→breakType', 'backToWork(meal)→mealQuestion', 'goHome(meal)→mealQuestion', 'clockOut(short)→shortCheck',
+    'backToWork(meal)→mealQuestion', 'backToWork(422 over 30)→mealQuestion', 'goHome(meal)→mealQuestion', 'clockOut(short)→shortCheck',
     'stillWorking→actions', 'forgotBreak→actions', 'goBack(short)→actions', 'continue→lost clock-in',
     'stillOnBreak→actions', 'stillWorking(long break)→chained check', 'chained stillOnBreak→actions',
     'chained forgotBreak→actions', 'stillHereYes→worker',
   ],
   '375x667 +40%': [
-    'startBreak→breakType', 'goHome(meal)→mealQuestion', 'clockOut(short)→shortCheck',
+    'backToWork(meal)→mealQuestion', 'backToWork(422 over 30)→mealQuestion', 'goHome(meal)→mealQuestion', 'clockOut(short)→shortCheck',
     'stillWorking→actions', 'stillOnBreak→actions', 'forgotBreak→actions', 'goBack(short)→actions', 'continue→lost clock-in',
     'continue→actions', 'newShift→actions',
     'stillWorking(long break)→chained check', 'chained stillOnBreak→actions', 'chained forgotBreak→actions',
-    'tryNow(saveFailed)→success',
+    'tryNow(saveFailed)→success', 'leaving→success', 'stillHereYes→worker',
   ],
   // p3.04 (#877) extended idle.forgot ("Ask your manager for a new one."); at +40% text this
   // wraps to two lines on 390 px, causing the flex-end keypad column to shift Continue up into
   // the pagination zone on the actions screen. The landing guard covers the overlap.
   '390x844 +40%': [
-    'startBreak→breakType', 'backToWork(meal)→mealQuestion', 'clockOut(short)→shortCheck',
+    'backToWork(meal)→mealQuestion', 'clockOut(short)→shortCheck',
     'stillWorking→actions', 'stillOnBreak→actions', 'forgotBreak→actions', 'goBack(short)→actions',
-    'continue→lost clock-in', 'continue→actions', 'forgotOut(on break)→countdown',
+    'continue→lost clock-in', 'continue→actions',
     'stillWorking(long break)→chained check', 'chained stillOnBreak→actions', 'chained forgotBreak→actions',
+    'stillHereYes→worker',
   ],
 };
 
@@ -83,11 +84,6 @@ const EXPECTED_GUARD_COVERED: Record<string, string[]> = {
 const KNOWN_DEVIATIONS: Record<string, string[]> = {
   // Still here's Yes reaches into Start break's hit area (its box plus 4 px); the tap centre is 34 px clear.
   '390x844 normal': ['stillHereYes→worker'],
-  // The meal answers (Go home) land on the countdown's "End break and clock out now" (spec 4.22:
-  // "now" belongs in the safe zone, clear of every trigger). The guard drops a retap there, but
-  // once the 2 s guard and the 1 s lock are over, a slow "did it take?" tap on that spot saves at
-  // once and skips the 5 s count. Allowed on this guard-covered size only as a deviation, for W2/W3.
-  '390x844 +40%': ['mealNo(go home)→countdown', 'mealYes(go home)→countdown'],
 };
 
 interface Control extends Box { text: string; key: string }
