@@ -904,7 +904,15 @@ class PayPeriod < ApplicationRecord
       errors.add(:base, "Record and activate replacement prior-provider history before starting live payroll; the previous history was undone")
       return
     end
-    if PriorProviderHistoryOnboarding.where(company_id: company_id, status: "converted").exists?
+    # Converted history holds its own year and later years: activation and
+    # reversal still refuse while any run exists, so a later-year run would
+    # strand it. It never holds an earlier year: per #867 a converted 2027
+    # history allows 2026 runs, accepting that until p3.03 (#869) scopes
+    # Activation and Reversal by tax year, a 2026 run must be resolved before
+    # the 2027 history can be activated or reversed.
+    converted = PriorProviderHistoryOnboarding.where(company_id: company_id, status: "converted")
+    converted = converted.where(tax_year: ..pay_date.year) if pay_date.present?
+    if converted.exists?
       errors.add(:base, "Activate or reverse the converted prior-provider history before starting live payroll")
       return
     end
@@ -920,19 +928,28 @@ class PayPeriod < ApplicationRecord
                                    .to_a
     return if batches.empty?
 
-    bridges = batches.filter_map(&:latest_applied_historical_ytd_bridge)
-    unbridged_batch = batches.any? { |batch| batch.latest_applied_historical_ytd_bridge.nil? }
-    if company&.practice_copy? && validation_context == :payroll_calculation && unbridged_batch
+    # A later tax year's history never constrains this pay date; an earlier
+    # year's boundary still guards a work period that crosses into this year.
+    years = historical_batch_pay_years(batches)
+    scoped_batches = batches.select { |batch| historical_batch_in_year?(years[batch.id], :through) }
+    scoped_bridges = scoped_batches.filter_map(&:latest_applied_historical_ytd_bridge)
+    if company&.practice_copy? && validation_context == :payroll_calculation &&
+        scoped_batches.any? { |batch| batch.latest_applied_historical_ytd_bridge.nil? }
       errors.add(:base, "Activate the verified historical YTD opening balances before calculating practice payroll")
       return
     end
-    if unbridged_batch && !PayPeriod.where(company_id: company_id).where.not(status: "retired_history").exists?
+    # Any unbridged history, whatever its year, holds the client's first run:
+    # the bridge preview refuses once any run exists (YtdBridgePlan), so a
+    # first run in another year would strand it. Clients that already run
+    # payroll are never held, so earlier-year saves and corrections continue.
+    any_unbridged = batches.any? { |batch| batch.latest_applied_historical_ytd_bridge.nil? }
+    if any_unbridged && !PayPeriod.where(company_id: company_id).where.not(status: "retired_history").exists?
       errors.add(:base, "Activate the verified historical YTD opening balances before starting live payroll processing")
       return
     end
-    return if bridges.empty?
+    return if scoped_bridges.empty?
 
-    boundaries = bridges.map do |bridge|
+    boundaries = scoped_bridges.map do |bridge|
       summary = bridge.preview_summary.to_h
       begin
         [
@@ -946,13 +963,31 @@ class PayPeriod < ApplicationRecord
     end
     boundary_period_end = boundaries.map(&:first).max
     boundary_pay_date = boundaries.map(&:last).max
-    history_label = historical_boundary_label(batches.select(&:latest_applied_historical_ytd_bridge))
+    history_label = historical_boundary_label(scoped_batches.select(&:latest_applied_historical_ytd_bridge))
     if start_date.present? && start_date <= boundary_period_end
       errors.add(:start_date, "must be after the #{history_label} ending #{boundary_period_end.strftime('%m/%d/%Y')}")
     end
     if pay_date.present? && pay_date <= boundary_pay_date
       errors.add(:pay_date, "must be after the #{history_label} paid through #{boundary_pay_date.strftime('%m/%d/%Y')}")
     end
+  end
+
+  # Tax years each historical batch paid wages in, by its recorded pay dates.
+  def historical_batch_pay_years(batches)
+    return {} if batches.empty? || pay_date.blank?
+
+    HistoricalPayPeriod.where(company_id: company_id, historical_import_batch_id: batches.map(&:id))
+      .distinct.pluck(:historical_import_batch_id, Arel.sql("EXTRACT(YEAR FROM pay_date)::integer"))
+      .each_with_object(Hash.new { |hash, key| hash[key] = [] }) { |(batch_id, year), years| years[batch_id] << year }
+  end
+
+  # :same keeps batches that paid in this pay date's tax year; :through also
+  # keeps earlier years. Without a pay date, or for a batch with no recorded
+  # pay periods, every batch applies, as before tax-year scoping.
+  def historical_batch_in_year?(years, mode)
+    return true if pay_date.blank? || years.blank?
+
+    mode == :same ? years.include?(pay_date.year) : years.min <= pay_date.year
   end
 
   def historical_boundary_label(batches)
@@ -965,9 +1000,13 @@ class PayPeriod < ApplicationRecord
   def uses_current_historical_ytd_revision
     return if company_id.blank?
 
-    stale_batch = HistoricalImportBatch.where(company_id: company_id, status: "locked")
-                                       .includes(:historical_ytd_bridges, historical_paychecks: :historical_paycheck_adjustments)
-                                       .detect do |batch|
+    batches = HistoricalImportBatch.where(company_id: company_id, status: "locked")
+                                   .includes(:historical_ytd_bridges, historical_paychecks: :historical_paycheck_adjustments)
+                                   .to_a
+    # Only this pay date's tax year's revisions feed its YTD.
+    years = historical_batch_pay_years(batches)
+    stale_batch = batches.detect do |batch|
+      next false unless historical_batch_in_year?(years[batch.id], :same)
       next false unless batch.historical_paychecks.any? { |paycheck| paycheck.historical_paycheck_adjustments.any? }
 
       latest_applied = batch.historical_ytd_bridges.select(&:applied?).max_by { |bridge| [ bridge.revision, bridge.id ] }

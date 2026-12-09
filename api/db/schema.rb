@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_09_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_09_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -6291,9 +6291,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_120000) do
     t.integer "step", default: 0, null: false
     t.datetime "updated_at", null: false
     t.bigint "updated_by_id", null: false
-    t.index ["company_id"], name: "index_prior_provider_history_drafts_on_company_id", unique: true
+    t.integer "tax_year", null: false
+    t.index ["company_id", "tax_year"], name: "idx_prior_provider_history_drafts_company_tax_year", unique: true
     t.index ["updated_by_id"], name: "index_prior_provider_history_drafts_on_updated_by_id"
     t.check_constraint "step >= 0 AND step <= 3", name: "prior_provider_draft_step"
+    t.check_constraint "tax_year >= 2000 AND tax_year <= 2200", name: "prior_provider_draft_tax_year"
   end
 
   create_table "prior_provider_history_onboardings", force: :cascade do |t|

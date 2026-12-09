@@ -156,6 +156,8 @@ export type HistoryPage = {
   candidates_overflow: boolean;
   employees: HistoryEmployee[];
   draft: HistoryDraft | null;
+  /** Every staged draft, one per tax year; `draft` is the one loaded. */
+  drafts?: Array<{ tax_year: number; step: number; updated_at: string; updated_by_name: string }>;
   readiness_gaps?: Array<{ employee_id: number; employee_name: string; label: string; status: string }>;
   onboardings: HistoryOnboarding[];
 };
@@ -163,6 +165,8 @@ export type HistoryEmployee = { id: number; name: string; ssn_last_four: string 
 export type HistoryDraft = {
   payload: HistoryPayload;
   step: number;
+  /** The tax year this draft is staged under; each year keeps its own draft. */
+  tax_year: number;
   lock_version: number;
   updated_at: string;
   updated_by_name: string;
@@ -176,12 +180,14 @@ export type HistoryPreview = {
 const path = "/admin/prior_provider_histories";
 export const priorProviderHistoryApi = {
   get: () => api.get<HistoryPage>(path),
-  saveDraft: (payload: HistoryPayload, step: number, lock_version?: number) =>
-    api.put<{ draft: HistoryDraft }>(`${path}/draft`, { payload, step, lock_version }),
-  discardDraft: () => api.delete<void>(`${path}/draft`),
-  confirmRegisters: (payload: HistoryPayload, step: number, lock_version: number | undefined, register_name: string, confirmed: BulkConfirmSummary) =>
+  // tax_year names the saved draft being edited; omit it for a new draft.
+  saveDraft: (payload: HistoryPayload, step: number, lock_version?: number, tax_year?: number) =>
+    api.put<{ draft: HistoryDraft }>(`${path}/draft`, { payload, step, lock_version, tax_year }),
+  discardDraft: (tax_year?: number) =>
+    api.delete<void>(tax_year === undefined ? `${path}/draft` : `${path}/draft?tax_year=${tax_year}`),
+  confirmRegisters: (payload: HistoryPayload, step: number, lock_version: number | undefined, register_name: string, confirmed: BulkConfirmSummary, tax_year?: number) =>
     api.post<{ draft: HistoryDraft }>(`${path}/draft/confirm_registers`, {
-      payload, step, lock_version, register_name, confirmed, acknowledgement: CONFIRM_ALL_ACK,
+      payload, step, lock_version, tax_year, register_name, confirmed, acknowledgement: CONFIRM_ALL_ACK,
     }),
   preview: (payload: HistoryPayload) => api.post<HistoryPreview>(`${path}/preview`, { payload }),
   convert: (
@@ -189,13 +195,16 @@ export const priorProviderHistoryApi = {
     preview_digest: string,
     idempotency_key: string,
     files: File[],
-    acknowledgement: string
+    acknowledgement: string,
+    /** The saved draft being recorded, when there is one. */
+    tax_year?: number
   ) => {
     const form = new FormData();
     form.append("payload", JSON.stringify(payload));
     form.append("preview_digest", preview_digest);
     form.append("idempotency_key", idempotency_key);
     form.append("acknowledgement", acknowledgement);
+    if (tax_year !== undefined) form.append("tax_year", String(tax_year));
     files.forEach((file) => form.append("files[]", file));
     return api.postForm<{ onboarding: HistoryOnboarding }>(path, form);
   },

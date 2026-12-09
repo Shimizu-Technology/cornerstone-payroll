@@ -9,8 +9,11 @@ module PriorProviderHistory
     MAX_FILE_BYTES = 10.megabytes
     REVERSED_REPLAY_ERROR = "This history was recorded and then undone. Preview it again to record it as a new request"
 
-    def initialize(company:, actor:, payload:, preview_digest:, idempotency_key:, files:, acknowledgement:)
+    # draft_tax_year names the staged draft being recorded when it was saved
+    # under another year than the payload's (an unsaved takeover-year change).
+    def initialize(company:, actor:, payload:, preview_digest:, idempotency_key:, files:, acknowledgement:, draft_tax_year: nil)
       @company, @actor, @payload = company, actor, payload.deep_stringify_keys
+      @draft_tax_year = draft_tax_year.presence && (PriorProviderHistoryDraft.parse_tax_year(draft_tax_year) || raise(ArgumentError, "Tax year must be 2000–2200"))
       @preview_digest, @idempotency_key, @files, @acknowledgement = preview_digest, idempotency_key, Array(files), acknowledgement
     end
 
@@ -36,6 +39,7 @@ module PriorProviderHistory
         plan = Plan.new(company: company, payload: payload).call
         raise ArgumentError, plan.errors.join("; ") unless plan.ready?
         raise ArgumentError, "History changed after reconciliation; preview it again" unless plan.digest == preview_digest
+        draft = find_draft!(plan)
         stored = retain_sources!(storage, plan)
         batch = HistoricalImportBatch.create!(
           company: company, created_by: actor, applied_by: actor, applied_at: Time.current,
@@ -55,12 +59,13 @@ module PriorProviderHistory
           company: company, historical_import_batch: batch, created_by: actor, tax_year: plan.tax_year,
           takeover_on: plan.takeover_on, preview_digest: plan.digest, idempotency_key: idempotency_key,
           evidence: { "payload" => payload, "source_run_ids" => plan.run_ids, "retirement" => "calculated_to_retired_history", "acknowledgement" => acknowledgement,
-            **register_attestation_evidence(plan) }
+            **register_attestation_evidence(draft, plan) }
         )
         # Recorded history is only reachable through the historical payroll views.
         enabled_history = !company.historical_payroll_enabled?
         company.update!(historical_payroll_enabled: true) if enabled_history
-        PriorProviderHistoryDraft.where(company: company).delete_all
+        # Only the draft being recorded is consumed; other years keep theirs.
+        draft&.delete
         # This is archival retirement only: never enter the commitment/void path.
         company.pay_periods.where(id: plan.run_ids).update_all(status: "retired_history", retired_to_historical_import_batch_id: batch.id, updated_at: Time.current)
         AuditLog.record!(user: actor, company_id: company.id, organization_id: company.organization_id,
@@ -75,13 +80,26 @@ module PriorProviderHistory
 
     private
 
-    attr_reader :company, :actor, :payload, :preview_digest, :idempotency_key, :files, :acknowledgement
+    attr_reader :company, :actor, :payload, :preview_digest, :idempotency_key, :files, :acknowledgement, :draft_tax_year
+
+    # Explicit draft_tax_year must still exist so recording never silently drops
+    # staged register evidence. Single-year callers (omitted draft_tax_year)
+    # prefer the payload year's draft, else fall back to the client's only draft.
+    def find_draft!(plan)
+      drafts = PriorProviderHistoryDraft.lock.where(company: company).order(:tax_year).to_a
+      if draft_tax_year
+        drafts.find { |candidate| candidate.tax_year == draft_tax_year } ||
+          raise(ArgumentError, "The saved draft for #{draft_tax_year} is no longer available. Reload before recording.")
+      else
+        drafts.find { |candidate| candidate.tax_year == plan.tax_year } || (drafts.first if drafts.one?)
+      end
+    end
 
     # Copied from the server-owned draft, never from the submitted payload, and
     # marked with whether each attestation still describes the recorded dates.
-    def register_attestation_evidence(plan)
+    def register_attestation_evidence(draft, plan)
       key = RegisterConfirmation::ATTESTATIONS_KEY
-      attestations = PriorProviderHistoryDraft.find_by(company: company)&.payload&.dig(key)
+      attestations = draft&.payload&.dig(key)
       attestations.present? ? { key => RegisterConfirmation.with_recorded_match(attestations, plan.periods) } : {}
     end
 
