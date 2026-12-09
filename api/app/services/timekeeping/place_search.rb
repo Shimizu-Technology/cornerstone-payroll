@@ -41,7 +41,8 @@ module Timekeeping
     module_function
 
     def provider
-      case ENV.fetch(PROVIDER_ENV, "nominatim").to_s.strip.downcase
+      configured_provider = ENV[PROVIDER_ENV].to_s.strip.downcase.presence || "nominatim"
+      case configured_provider
       when "nominatim" then :nominatim
       when "google" then ENV[GOOGLE_KEY_ENV].to_s.strip.present? ? :google : nil
       end

@@ -60,9 +60,10 @@ export function SitePinMap({ latitude, longitude, radiusMeters, disabled = false
     });
     lastPositionRef.current = initial ? `${initial[0]},${initial[1]}` : null;
     const resize = (): void => { map.invalidateSize({ pan: false }); };
-    requestAnimationFrame(resize);
+    const rafId = requestAnimationFrame(resize);
 
     return () => {
+      cancelAnimationFrame(rafId);
       map.remove();
       mapRef.current = null;
       markerRef.current = null;
@@ -109,7 +110,8 @@ export function SitePinMap({ latitude, longitude, radiusMeters, disabled = false
     }
 
     if (lastPositionRef.current !== key) {
-      map.flyTo(position, 16, { animate: true, duration: 0.35 });
+      const nextZoom = Math.max(map.getZoom(), 16);
+      map.flyTo(position, nextZoom, { animate: true, duration: 0.35 });
       lastPositionRef.current = key;
     }
   }, [latitude, longitude, radiusMeters, disabled]);

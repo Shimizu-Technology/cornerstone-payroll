@@ -33,6 +33,13 @@ RSpec.describe Timekeeping::PlaceSearch do
     expect(stub).to have_been_requested.once
   end
 
+  it "defaults a blank provider setting to Nominatim" do
+    ENV[described_class::PROVIDER_ENV] = ""
+
+    expect(described_class.provider).to eq(:nominatim)
+    expect(described_class.enabled?).to be(true)
+  end
+
   it "turns provider errors, timeouts and bad bodies into a typed failure" do
     stub_request(:get, endpoint).to_return(status: 503)
     expect { described_class.search("Hagatna") }.to raise_error(described_class::Error) { |error| expect(error.code).to eq("place_search_failed") }

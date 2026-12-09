@@ -159,7 +159,6 @@ export function contentSecurityPolicy({ apiOrigin: api, clerkOrigin, posthog = n
     'https://*.protect.clerk.com:*',
     'https://clerk-telemetry.com',
     'https://*.clerk-telemetry.com',
-    'https://tile.openstreetmap.org',
     ...posthogConnectSources,
     ...sentryConnectSources,
   ].join(' ')
