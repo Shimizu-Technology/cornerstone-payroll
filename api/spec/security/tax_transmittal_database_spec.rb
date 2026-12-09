@@ -64,7 +64,7 @@ RSpec.describe "Tax transmittal, settings and notification database guards", :rl
   it "registers the three tables and guards as isolated Tax objects, outside every Payroll set" do
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include(*tables)
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(22)
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(269)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(271)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES).to be_empty
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(5)
     expect(RlsTables::PROTECTED_TABLES & tables).to be_empty
