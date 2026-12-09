@@ -70,6 +70,7 @@ class AgencyNotice < ApplicationRecord
 
   scope :active_status, -> { where(status: ACTIVE_STATUSES) }
   scope :closed_status, -> { where(status: CLOSED_STATUSES) }
+  scope :overdue, ->(today = PayrollBusinessClock.today) { where(status: RESPONSE_PENDING_STATUSES).where("agency_notices.response_due_on < ?", today) }
 
   def active?
     ACTIVE_STATUSES.include?(status)

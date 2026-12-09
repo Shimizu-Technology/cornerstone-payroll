@@ -38,6 +38,8 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
     connection.execute("GRANT SELECT ON #{RlsDatabase::SWITCH} TO #{quoted_role}")
     connection.execute("GRANT EXECUTE ON FUNCTION #{RlsDatabase::LOGIN_LINK_DECISION} TO #{quoted_role}")
     connection.execute("GRANT EXECUTE ON FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} TO #{quoted_role}")
+    # OrganizationCompanyTransfer#blockers asks it, as payroll_app does (#976).
+    connection.execute("GRANT EXECUTE ON FUNCTION #{TaxClientMasterGuards::COMPANY_LINKS_SIGNATURE} TO #{quoted_role}")
   end
 
   context "under a restricted non-owner runtime role (mirrors payroll_app)" do
@@ -618,6 +620,7 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
           conn.execute("REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM #{role_name}") rescue nil
           conn.execute("REVOKE ALL ON FUNCTION #{RlsDatabase::LOGIN_LINK_DECISION} FROM #{role_name}") rescue nil
           conn.execute("REVOKE ALL ON FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} FROM #{role_name}") rescue nil
+          conn.execute("REVOKE ALL ON FUNCTION #{TaxClientMasterGuards::COMPANY_LINKS_SIGNATURE} FROM #{role_name}") rescue nil
           conn.execute("REVOKE ALL ON #{RlsDatabase::SWITCH} FROM #{role_name}") rescue nil
           conn.execute("REVOKE ALL ON SCHEMA public, rls_admin FROM #{role_name}") rescue nil
           conn.execute("DROP ROLE IF EXISTS #{role_name}") rescue nil

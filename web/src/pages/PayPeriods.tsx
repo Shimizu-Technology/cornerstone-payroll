@@ -1,6 +1,8 @@
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { PriorProviderHistoryNotice, PriorProviderHistoryRecordedNotice } from '@/components/payroll/PriorProviderHistoryNotice';
 import { PaydayTimingWarning } from '@/components/payroll/PaydayTimingWarning';
+import { PaydayRuleNotice } from '@/components/payroll/PaydayRuleNotice';
+import { paydayNeedsConfirmation } from '@/lib/payday-rule';
 import { TaxYearWarning } from '@/components/settings/TaxYearWarning';
 import { PayrollCommitDialog } from '@/components/payroll/PayrollCommitDialog';
 import { PayrollCalculationIssues, type PayrollCalculationFailure } from '@/components/payroll/PayrollCalculationIssues';
@@ -43,9 +45,10 @@ import { canWriteCompany } from '@/lib/company-write-access';
 import { needsSourceCoverageAcknowledgement } from '@/lib/payroll-source-coverage';
 import { parsePayRunYear } from '@/lib/pay-run-filters';
 import { correctionRunPath, currentAppPath, importedPayRunPath, payRunPath, type PayRunWorkspaceTab } from '@/lib/routes';
-import { ApiError, companiesApi, payrollHistoryApi, payPeriodsApi, payScheduleSettingsApi, type PayrollCommitSnapshot, type PayrollGoLiveGateState, type PayrollHistoryRecord } from '@/services/api';
+import { ApiError, companiesApi, payrollHistoryApi, payPeriodsApi, payScheduleSettingsApi, type PaydayDecision, type PayrollCommitSnapshot, type PayrollGoLiveGateState, type PayrollHistoryRecord } from '@/services/api';
 import type { PayPeriod, PayRunPurpose } from '@/types';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
+import { describeNthWeekdayShort } from '@/lib/nthWeekdaySchedule';
 
 const RUN_PURPOSE_LABELS: Record<PayRunPurpose, string> = {
   regular: 'Regular payroll',
@@ -271,6 +274,10 @@ export function PayPeriods() {
   const [scheduleContext, setScheduleContext] = useState<string>('Loading this client’s pay-schedule rules…');
   const [actionInFlight, setActionInFlight] = useState<string | null>(null);
   const [editingPayPeriod, setEditingPayPeriod] = useState<PayrollHistoryRecord | null>(null);
+  const [createPaydayDecision, setCreatePaydayDecision] = useState<PaydayDecision | null>(null);
+  const [createPayDateConfirmed, setCreatePayDateConfirmed] = useState(false);
+  const [editPaydayDecision, setEditPaydayDecision] = useState<PaydayDecision | null>(null);
+  const [editPayDateConfirmed, setEditPayDateConfirmed] = useState(false);
   const [formData, setFormData] = useState({
     start_date: '',
     end_date: '',
@@ -410,6 +417,10 @@ export function PayPeriods() {
       setCreateError('Starting check number must be numeric.');
       return;
     }
+    if (formData.run_purpose === 'regular' && paydayNeedsConfirmation(createPaydayDecision, formData.pay_date) && !createPayDateConfirmed) {
+      setCreateError('Confirm the pay date under Pay Date before creating this pay period.');
+      return;
+    }
 
     const isCurrentMutation = currentMutationGuard();
     try {
@@ -419,12 +430,13 @@ export function PayPeriods() {
       const created = await payPeriodsApi.create({
         ...formData,
         starting_check_number: startingCheckNumber,
-      });
+      }, createPayDateConfirmed);
       if (!isCurrentMutation()) return;
       setIsCreateOpen(false);
       if (created?.unconfirmed_contact_changes != null) setUnconfirmedChanges(created.unconfirmed_contact_changes);
       setCurrentNextCheckNumber(null);
       setFormData({ start_date: '', end_date: '', pay_date: '', starting_check_number: '', notes: '', run_purpose: 'regular', includes_base_salary: true, includes_recurring_items: true });
+      setCreatePayDateConfirmed(false);
       void loadPayPeriodsRef.current(true);
     } catch (err) {
       if (!isCurrentMutation()) return;
@@ -476,6 +488,7 @@ export function PayPeriods() {
       includes_base_salary: period.includes_base_salary,
       includes_recurring_items: period.includes_recurring_items,
     });
+    setEditPayDateConfirmed(false);
     setIsEditOpen(true);
   };
 
@@ -490,6 +503,14 @@ export function PayPeriods() {
     }
     if (editFormData.pay_date < editFormData.end_date) {
       setEditError('Pay date must be on or after end date');
+      return;
+    }
+    // A draft that becomes a regular run is re-checked like a date change (PayPeriodGuard).
+    const editDatesChanged = editFormData.start_date !== editingPayPeriod.start_date ||
+      editFormData.end_date !== editingPayPeriod.end_date || editFormData.pay_date !== editingPayPeriod.pay_date ||
+      editFormData.run_purpose !== editingPayPeriod.run_purpose;
+    if (editDatesChanged && paydayNeedsConfirmation(editPaydayDecision, editFormData.pay_date) && !editPayDateConfirmed) {
+      setEditError('Confirm the pay date under Pay Date before saving.');
       return;
     }
 
@@ -517,7 +538,8 @@ export function PayPeriods() {
               end_date: editFormData.end_date,
               pay_date: editFormData.pay_date,
               notes: editFormData.notes,
-            }
+            },
+        editPayDateConfirmed
       );
       if (!isCurrentMutation()) return;
       setIsEditOpen(false);
@@ -682,6 +704,60 @@ export function PayPeriods() {
         return;
       }
 
+      if (schedule.period_rule === 'semimonthly_nth_weekdays') {
+        const suggested = response.pay_schedule_settings.suggested_period;
+        const startIso = suggested?.start_date ?? '';
+        const endIso = suggested?.end_date ?? '';
+        let selectedPayDate = suggested?.pay_date ?? '';
+
+        if (!startIso || !endIso) {
+          if (!createDatesEditedRef.current) {
+            setFormData((current) => ({ ...current, start_date: '', end_date: '', pay_date: '' }));
+            setScheduleContext(`${confirmation}: no scheduled pay period is available for this date. Enter and verify the pay period dates manually.`);
+          } else {
+            setScheduleContext(`${confirmation}: your entered dates were kept.`);
+          }
+          return;
+        }
+
+        let ruleMoved = false;
+        try {
+          const proposal = await payScheduleSettingsApi.paydayProposal(startIso, endIso);
+          if (!isCurrentRequest()) return;
+          if (proposal.payday_decision) {
+            ruleMoved = proposal.payday_decision.pay_on !== proposal.payday_decision.scheduled_on;
+            selectedPayDate = proposal.payday_decision.pay_on;
+          }
+        } catch {
+          if (!isCurrentRequest()) return;
+        }
+
+        if (!createDatesEditedRef.current) {
+          setFormData((current) => ({
+            ...current,
+            start_date: startIso,
+            end_date: endIso,
+            pay_date: selectedPayDate,
+          }));
+          if (!isComparisonOnlyPayDate(selectedPayDate)) void loadCurrentNextCheckNumber();
+          const shortPair = describeNthWeekdayShort(
+            schedule.semimonthly_first_ordinal,
+            schedule.semimonthly_second_ordinal,
+            schedule.semimonthly_weekday,
+          );
+          setScheduleContext(
+            ruleMoved
+              ? `${confirmation}: dates filled from your schedule. Pay date moved for a bank holiday — check Pay Date below.`
+              : shortPair
+                ? `${confirmation}: dates filled from your schedule (${shortPair}).`
+                : `${confirmation}: dates filled from your schedule.`,
+          );
+        } else {
+          setScheduleContext(`${confirmation}: your entered dates were kept.`);
+        }
+        return;
+      }
+
       const today = new Date(`${guamBusinessDate()}T12:00:00`);
       let startDate: Date;
       let endDate: Date;
@@ -717,7 +793,22 @@ export function PayPeriods() {
         : null;
       if (payDate && schedule.pay_date_rule === 'days_after_period_end') payDate.setDate(endDate.getDate() + (schedule.pay_date_offset_days ?? 0));
 
-      const selectedPayDate = payDate ? toDateInput(payDate) : '';
+      let selectedPayDate = payDate ? toDateInput(payDate) : '';
+      let ruleMoved = false;
+      if (selectedPayDate) {
+        // The company's weekend and holiday rule decides the offered date; the
+        // payday notice under Pay Date says why and asks for any confirmation.
+        try {
+          const proposal = await payScheduleSettingsApi.paydayProposal(toDateInput(startDate), toDateInput(endDate));
+          if (!isCurrentRequest()) return;
+          if (proposal.payday_decision) {
+            ruleMoved = proposal.payday_decision.pay_on !== selectedPayDate;
+            selectedPayDate = proposal.payday_decision.pay_on;
+          }
+        } catch {
+          if (!isCurrentRequest()) return;
+        }
+      }
       if (!createDatesEditedRef.current) {
         setFormData((current) => ({
           ...current,
@@ -727,7 +818,7 @@ export function PayPeriods() {
         }));
         if (!isComparisonOnlyPayDate(selectedPayDate)) void loadCurrentNextCheckNumber();
       }
-      setScheduleContext(`${confirmation}: ${schedule.frequency} boundary rule applied${schedule.pay_date_rule === 'semimonthly_15th_and_month_end' ? '; scheduled paydays are the 15th and month end, including weekends and holidays' : payDate ? ' with the configured pay-date offset' : '; enter the pay date manually'}.`);
+      setScheduleContext(`${confirmation}: ${schedule.frequency} boundary rule applied${schedule.pay_date_rule === 'semimonthly_15th_and_month_end' ? '; scheduled paydays are the 15th and month end' : payDate ? ' with the configured pay-date offset' : '; enter the pay date manually'}${ruleMoved ? '; the payday rule moved the pay date (see Pay Date)' : ''}.`);
     } catch {
       if (!isCurrentRequest()) return;
       if (!createDatesEditedRef.current) {
@@ -1383,6 +1474,7 @@ export function PayPeriods() {
                       pay_date: payDate,
                       starting_check_number: comparisonOnly ? '' : formData.starting_check_number,
                     });
+                    setCreatePayDateConfirmed(false);
                     if (!comparisonOnly && currentNextCheckNumber == null && !loadingCheckSettings) {
                       void loadCurrentNextCheckNumber();
                     }
@@ -1391,6 +1483,10 @@ export function PayPeriods() {
                 />
               </div>
               <PaydayTimingWarning endDate={formData.end_date} payDate={formData.pay_date} regular={formData.run_purpose === 'regular'} />
+              <PaydayRuleNotice startDate={formData.start_date} endDate={formData.end_date} payDate={formData.pay_date}
+                regular={formData.run_purpose === 'regular'} confirmed={createPayDateConfirmed}
+                onConfirmedChange={setCreatePayDateConfirmed} onDecision={setCreatePaydayDecision}
+                onUseDate={(date) => { createDatesEditedRef.current = true; setFormData((current) => ({ ...current, pay_date: date })); setCreatePayDateConfirmed(false); }} />
               {!comparisonOnlyForSelectedPayDate && <div className="space-y-2">
                 <Label htmlFor="starting_check_number">Starting Check Number (optional)</Label>
                 <Input
@@ -1509,11 +1605,15 @@ export function PayPeriods() {
                   id="edit_pay_date"
                   type="date"
                   value={editFormData.pay_date}
-                  onChange={(e) => setEditFormData({ ...editFormData, pay_date: e.target.value })}
+                  onChange={(e) => { setEditFormData({ ...editFormData, pay_date: e.target.value }); setEditPayDateConfirmed(false); }}
                   required
                 />
                 <PaydayTimingWarning endDate={editFormData.end_date} payDate={editFormData.pay_date}
                   regular={editFormData.run_purpose === 'regular' && editingPayPeriod?.cycle !== 'supplemental' && editingPayPeriod?.correction_status !== 'correction'} />
+                <PaydayRuleNotice startDate={editFormData.start_date} endDate={editFormData.end_date} payDate={editFormData.pay_date}
+                  regular={editFormData.run_purpose === 'regular' && editingPayPeriod?.cycle !== 'supplemental' && editingPayPeriod?.correction_status !== 'correction'}
+                  confirmed={editPayDateConfirmed} onConfirmedChange={setEditPayDateConfirmed} onDecision={setEditPaydayDecision}
+                  onUseDate={(date) => { setEditFormData((current) => ({ ...current, pay_date: date })); setEditPayDateConfirmed(false); }} />
                 {editingPayPeriod?.status !== 'draft' && (
                   editFormData.start_date !== editingPayPeriod?.start_date ||
                   editFormData.end_date !== editingPayPeriod?.end_date ||

@@ -1,6 +1,6 @@
 // Employee surface entry (VITE_APP_SURFACE=employee). Vite resolves `./App`
 // to this file, so none of the staff app is in this bundle.
-import { useEffect, useMemo, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router';
 import { brandFrom, brandStyle, employerBrand, fetchTenantBranding, type EmployeeBrand, type TenantBrandingResult } from './employee/brand';
 import { ClerkAuthProvider } from './employee/ClerkAuth';
@@ -15,10 +15,12 @@ import { EmployeeSessionProvider } from './employee/SessionProvider';
 import { EmployeeShell } from './employee/Shell';
 import { SignOutProvider } from './employee/SignOut';
 import {
-  AccessEndedScreen, BootScreen, ErrorState, LoadingState, NetworkErrorState, OfflineState, RateLimitedState, TemporarilyUnavailableState, TenantConnectionErrorScreen, TenantUnavailableScreen, TwoStepScreen, UnavailableScreen, UnlinkedAccountScreen,
+  AccessEndedScreen, BootScreen, ErrorState, LoadingState, NetworkErrorState, OfflineState, RateLimitedState, TemporarilyUnavailableState, TenantConnectionErrorScreen, TenantUnavailableScreen, TwoStepScreen, UnavailableScreen, UnlinkedAccountScreen, type TwoStepAuto,
 } from './employee/StateScreens';
 import { HelpTab } from './employee/help';
 import { ClockScreen } from './employee/clock';
+import { WorkLinesScreen } from './employee/work-lines';
+import { WorkSummaryScreen } from './employee/work-summary';
 import { KioskScreen } from './employee/kiosk';
 import { ScheduleScreen } from './employee/schedule';
 import { MyInfoTab } from './employee/myinfo';
@@ -82,6 +84,7 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
   const location = useLocation();
   const signOutAsync = useSignOut();
   const signOut = (): void => { void signOutAsync(); };
+  const twoStepAuto = useRef<TwoStepAuto>({ verify: false, setup: false });
 
   if (viewAs && state.status === 'problem') return (
     <EmployeeShell viewAs={viewAs} showNav={false}>
@@ -99,16 +102,14 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
       <NoEmployeeLinkScreen
         onRetry={retry}
         onSignOut={signOut}
-        fallback={(staffConsoleUrl) => (staffConsoleUrl
-          ? <UnavailableScreen onRetry={retry} onSignOut={signOut} staffConsoleUrl={staffConsoleUrl} />
-          : <UnlinkedAccountScreen onRetry={retry} onSignOut={signOut} />)}
+        fallback={(staffConsoleUrl) => <UnlinkedAccountScreen onRetry={retry} onSignOut={signOut} staffConsoleUrl={staffConsoleUrl} />}
       />
     );
   }
   if (state.status === 'problem' && state.problem === 'ended') return <AccessEndedScreen onSignOut={signOut} />;
   if (state.status === 'problem' && state.problem === 'signed_out') return <BootScreen />;
-  if (state.status === 'problem' && state.problem === 'mfa_setup') return <TwoStepScreen kind="setup" onRetry={retry} onSignOut={signOut} />;
-  if (state.status === 'problem' && state.problem === 'mfa_required') return <TwoStepScreen kind="verify" onRetry={retry} onSignOut={signOut} />;
+  if (state.status === 'problem' && state.problem === 'mfa_setup') return <TwoStepScreen kind="setup" onRetry={retry} onSignOut={signOut} auto={twoStepAuto.current} />;
+  if (state.status === 'problem' && state.problem === 'mfa_required') return <TwoStepScreen kind="verify" onRetry={retry} onSignOut={signOut} auto={twoStepAuto.current} />;
   if (state.status === 'choose') return <EmployerPicker links={state.links} onChoose={chooseLink} onSignOut={signOut} />;
 
   if (state.status === 'problem') {
@@ -138,6 +139,8 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
           <Route path="my-info" element={<MyInfoTab />} />
           <Route path="help" element={<HelpTab />} />
           <Route path="clock" element={<ClockScreen />} />
+          <Route path="clock/work" element={<WorkLinesScreen />} />
+          <Route path="clock/summary" element={<WorkSummaryScreen />} />
           <Route path="schedule" element={<ScheduleScreen />} />
           <Route path={PAPERLESS_PATH.slice(1)} element={<PaperlessStep />} />
           <Route path="*" element={<Navigate to="/" replace />} />

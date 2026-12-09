@@ -134,7 +134,7 @@ module EmployeeEmails
         email = contact.email.to_s.delete("\u2028\u2029").strip
         next unless reply_to_address?(email)
         return email unless company.demo?
-        return email if DemoOutbound.allowed?(email)
+        return email if DemoOutbound.listed?(company, email)
       end
       nil
     end

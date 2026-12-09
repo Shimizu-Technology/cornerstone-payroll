@@ -76,7 +76,7 @@ module Api
             image_hash = Digest::SHA256.hexdigest(File.read(segment.path))
             existing = Timecard.find_by(company_id: current_company_id, image_hash: image_hash)
             if existing
-              if existing.failed?
+              if existing.failed? && existing.upload_scan_usable?
                 existing.update!(ocr_status: :pending)
                 enqueue_ocr(existing.id)
               end
@@ -94,7 +94,7 @@ module Api
               scan_status: ClientDocumentScanner.adapter.initial_status,
               ocr_status: :pending
             )
-            enqueue_ocr(timecard.id)
+            enqueue_ocr(timecard.id) if timecard.upload_scan_usable?
             timecard
           end
 
@@ -145,9 +145,12 @@ module Api
             return render json: { error: "Timecard cannot be reprocessed right now" }, status: :unprocessable_entity
           end
 
+          @timecard.ensure_upload_usable!(:intake)
           @timecard.update!(ocr_status: :pending)
           enqueue_ocr(@timecard.id)
           render json: timecard_json(@timecard.reload)
+        rescue ClientDocumentScanner::Blocked => e
+          render json: { error: e.message }, status: :unprocessable_entity
         end
 
         # DELETE /api/v1/admin/timecards/:id
@@ -172,7 +175,7 @@ module Api
           kept_saved_hours = false
 
           begin
-            pay_period.with_financial_lock(requires_new: true) do
+            PayPeriodWorksheetDrafts.with_lock(pay_period, actor: current_user, requires_new: true) do |worksheet_drafts|
               employee = find_or_match_employee(timecard)
               unless employee
                 return render json: { error: "Could not match timecard employee. Please specify employee_id." }, status: :unprocessable_entity
@@ -203,7 +206,19 @@ module Api
               end
 
               kept_saved_hours = !hours_source_write.accept?(item, source: "timecard_ocr")
+              # Keeping the saved hours changes nothing, so the run stays
+              # approved; the keep choice's audit record still commits.
               next if kept_saved_hours
+
+              # B-06: only hours change; check before writing so a refusal changes nothing.
+              worksheet_touched = { employee.id => PayPeriodWorksheetDrafts::HOURS_FIELDS }
+              worksheet_expectation = PayPeriodWorksheetDrafts.expectation(params)
+              worksheet_drafts.check_change!(touched: worksheet_touched, expectation: worksheet_expectation)
+
+              # The paycheck is about to be recalculated, which rewrites
+              # scheduled loan lines that an approved run freezes. Each
+              # refusal above returns before this, so a 422/409 keeps the approval.
+              LoanSchedules.release_frozen_lines!(pay_period, reason: "A timecard was applied to payroll after approval.")
 
               multi_rate_error = apply_timecard_hours_to_payroll_item(item, employee, total_hours)
               raise ActiveRecord::Rollback if multi_rate_error
@@ -222,13 +237,14 @@ module Api
                 applied_payroll_item: item,
                 applied_to_payroll_at: Time.current
               )
+              worksheet_drafts.preserve_through_change!(touched: worksheet_touched, expectation: worksheet_expectation)
             end
           rescue AnnualTaxConfig::UnverifiedTaxYearError => e
             return render json: { error: e.message }, status: :unprocessable_entity
           rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotSaved => e
             Rails.logger.warn("apply_to_payroll validation failed for timecard #{timecard.id}: #{e.class}: #{e.message}")
             return render json: { error: e.message.presence || "Could not apply timecard to payroll" }, status: :unprocessable_entity
-          rescue HoursSources::Write::Conflict, PayPeriod::OrganizationChanged
+          rescue HoursSources::Write::Conflict, PayPeriod::OrganizationChanged, PayPeriodWorksheetDrafts::Error
             raise
           rescue StandardError => e
             Rails.logger.error("apply_to_payroll failed for timecard #{timecard.id}: #{e.class}: #{e.message}")

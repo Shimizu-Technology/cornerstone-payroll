@@ -210,4 +210,36 @@ RSpec.describe ClientPortalThreadChannel, type: :channel do
       expect(subscription).to be_rejected
     end
   end
+  # Settings → Demo access: removing a demo client's address stops delivery
+  # on its open socket and closes it, without waiting for a reconnect.
+  context "when a demo client's approved address is removed after subscribing" do
+    let(:company) { create_demo_company(organization: organization) }
+    let(:admin) { create(:user, role: :admin, organization: organization, company: create(:company, organization: organization)) }
+    let(:user) do
+      approval
+      create(:user, role: :client, company: company, organization: organization, email: "demo-client@example.org").tap do |login|
+        CompanyAssignment.create!(user: login, company: company)
+      end
+    end
+    let(:approval) do
+      DemoEmailApproval.create!(company: company, email: "demo-client@example.org", source: "admin_added", created_by: admin)
+    end
+
+    it "stops delivering, closes the socket and dispatches revocation" do
+      subscribe
+      expect(subscription).to be_confirmed
+      allow(subscription).to receive(:stop_all_streams)
+      connection.define_singleton_method(:close) { |**| }
+      allow(connection).to receive(:close)
+      allow(subscription).to receive(:transmit)
+      allow(PayrollAccess::RevocationDispatcher).to receive(:call)
+
+      DemoAccess.remove!(company: company, approval_id: approval.id, actor: admin)
+      subscription.send(:transmit_if_authorized, { "event" => "thread_updated" })
+
+      expect(PayrollAccess::RevocationDispatcher).to have_received(:call).with(user)
+      expect(subscription).not_to have_received(:transmit)
+      expect(connection).to have_received(:close).with(reason: "Payroll access revoked", reconnect: false)
+    end
+  end
 end

@@ -54,6 +54,10 @@ RSpec.describe "Clerk MFA route coverage" do
     )
   end
 
+  it "never lets Tax Practice disable Clerk authentication" do
+    expect(Api::V1::TaxPractice::BaseController.new.send(:auth_disabled?)).to be(false)
+  end
+
   [
     [ "a conditional Clerk authentication skip", :authenticate_user!, -> { skip_before_action :authenticate_user!, only: :show } ],
     [ "a conditional employee authentication skip", :authenticate_employee_user!, -> { skip_before_action :authenticate_employee_user!, except: :show } ],
@@ -74,7 +78,13 @@ RSpec.describe "Clerk MFA route coverage" do
 
   def mfa_coverage_errors(controller)
     employee_portal = controller <= Api::V1::EmployeePortal::BaseController
-    base = employee_portal ? Api::V1::EmployeePortal::BaseController : ApplicationController
+    # Tax Practice (#970) never runs ApplicationController's Payroll context,
+    # so its base owns the shared Clerk callbacks and has no auth bypass.
+    tax_practice = controller <= Api::V1::TaxPractice::BaseController
+    base = if employee_portal then Api::V1::EmployeePortal::BaseController
+    elsif tax_practice then Api::V1::TaxPractice::BaseController
+    else ApplicationController
+    end
     authentication = employee_portal ? :authenticate_employee_user! : :authenticate_user!
     methods = [ authentication, :enforce_mfa! ]
     filters = controller._process_action_callbacks.select { |callback| callback.kind == :before }
@@ -100,7 +110,7 @@ RSpec.describe "Clerk MFA route coverage" do
       enforce_mfa!: MfaEnforceable,
       render_mfa_required: controller <= Api::V1::AuthController ? Api::V1::AuthController : MfaEnforceable
     }
-    owners[:auth_disabled?] = ApplicationController unless employee_portal
+    owners[:auth_disabled?] = tax_practice ? Api::V1::TaxPractice::BaseController : ApplicationController unless employee_portal
     owners.each do |method, owner|
       errors << "#{method} must be owned by #{owner}" unless controller.instance_method(method).owner == owner
     end

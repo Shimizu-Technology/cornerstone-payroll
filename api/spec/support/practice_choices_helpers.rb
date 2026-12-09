@@ -74,6 +74,19 @@ module PracticeChoicesHelpers
   def practice_choice(company, kind, source_id)
     TenantScope.with_company(company.id) { TimekeepingPracticeChoice.find_by!(company_id: company.id, kind: kind, source_id: source_id) }
   end
+
+  # Puts the employee in a review group, which a Log my day submission needs
+  # so that someone can review it. Safe to call again.
+  def assign_review_group!(company, employee, actor)
+    TenantScope.with_company(company.id) do
+      subject = TimekeepingClockSubject.find_or_create_by!(company: company, employee: employee, subject_kind: "employee")
+      next if TimekeepingWorkerAssignment.active.exists?(company_id: company.id, clock_subject_id: subject.id)
+
+      group = TimekeepingReviewGroup.create!(company: company, name: "Work lines #{SecureRandom.hex(3)}", status: "active", created_by_user: actor)
+      TimekeepingWorkerAssignment.create!(company: company, clock_subject: subject, employee: employee, review_group: group, version: 1,
+        status: "active", assigned_by_user: actor, assigned_at: 2.days.ago)
+    end
+  end
 end
 
 RSpec.configure { |config| config.include PracticeChoicesHelpers }

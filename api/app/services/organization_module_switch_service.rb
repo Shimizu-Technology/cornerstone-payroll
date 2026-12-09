@@ -5,14 +5,18 @@ module OrganizationModuleSwitchService
 
   LABELS = {
     OrganizationModuleSwitch::FIRM_OPS_KEY => "Firm Operations",
-    OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY => "Tax staff shared login"
+    OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY => "Tax staff shared login",
+    OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY => "Tax Practice workspace",
+    OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY => "Tax Client Portal",
+    OrganizationModuleSwitch::TAX_PRACTICE_PUBLIC_INTAKE_KEY => "Tax public intake"
   }.freeze
 
   # Turning these switches on requires the actor's own second factor verified
   # within MfaPolicy::STEP_UP_MAX_AGE_MINUTES and rejects Clerk `act`
   # impersonation tokens. Turning them off stays available as a kill switch.
   SECOND_FACTOR_KEYS = [
-    OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY
+    OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY,
+    *OrganizationModuleSwitch::TAX_PRACTICE_KEYS
   ].freeze
 
   ReadinessCheck = Data.define(:key, :label, :status, :detail) do
@@ -74,7 +78,9 @@ module OrganizationModuleSwitchService
       LABELS.fetch(key)
     end
 
-    def evaluate_readiness(organization, key)
+    # memo caches the checks every Tax Practice switch shares (the isolated
+    # runtime and the Clerk enrollment lookup) across one status read.
+    def evaluate_readiness(organization, key, memo = {})
       validate_key!(key)
       label = LABELS.fetch(key)
       checks = [
@@ -119,28 +125,43 @@ module OrganizationModuleSwitchService
         end
       end
 
+      checks.concat(tax_practice_readiness(organization, label, memo)) if OrganizationModuleSwitch::TAX_PRACTICE_KEYS.include?(key)
       checks
+    end
+
+    # The Tax Practice switches appear only for an organization that could use
+    # them: a demo, one entitled to org.tax_practice, or one where a Tax switch
+    # is already on (#970). Every other organization sees only the switches it
+    # had before, and its status read never asks Clerk anything.
+    def visible_keys(organization, entitlement_view)
+      return KEYS if organization.demo? || entitlement_view.entitled?("org.tax_practice") ||
+        OrganizationModuleSwitch.for_organization(organization).open
+          .where(key: OrganizationModuleSwitch::TAX_PRACTICE_KEYS).exists?
+
+      KEYS - OrganizationModuleSwitch::TAX_PRACTICE_KEYS
     end
 
     def status_for(organization)
       entitlement_view = PlatformEntitlements.for_organization(organization)
-      histories = KEYS.index_with do |key|
+      keys = visible_keys(organization, entitlement_view)
+      histories = keys.index_with do |key|
         OrganizationModuleSwitch.for_organization(organization).for_key(key).order(id: :desc).limit(5).to_a
       end
       user_ids = histories.values.flatten.flat_map { |row| [ row.turned_on_by_id, row.turned_off_by_id ] }.compact.uniq
       names = User.where(id: user_ids).pluck(:id, :name).to_h
+      readiness_memo = {}
 
       {
         organization_id: organization.id,
         organization_name: organization.name,
         enforcement_mode: entitlement_view.enforcement_mode,
-        module_switches: KEYS.map do |key|
+        module_switches: keys.map do |key|
           rows = histories.fetch(key)
           open_row = rows.find(&:open?)
           owning_module = PlatformModuleCatalog.owning_module(key)
           entitled = entitlement_view.entitled?(owning_module)
           permitted = entitlement_view.permits?(owning_module)
-          readiness = evaluate_readiness(organization, key)
+          readiness = evaluate_readiness(organization, key, readiness_memo)
           failing = readiness.select(&:blocking?)
           blocker = if !permitted
             "Organization is not entitled to #{PlatformModuleCatalog.module_definition(owning_module).fetch(:label)}."
@@ -188,6 +209,13 @@ module OrganizationModuleSwitchService
       validate_checks_input!(checks)
       normalized_reason = normalize_optional_reason!(reason)
       validate_expected_id!(expected_id)
+      # The Clerk enrollment lookup is outbound HTTP, so it runs before the
+      # Organization lock and transaction; the readiness checks inside the
+      # lock reuse it and re-read everything else (#970).
+      readiness_memo = {}
+      if OrganizationModuleSwitch::TAX_PRACTICE_KEYS.include?(key)
+        readiness_memo[:org_admin_mfa] = OrganizationAdminMfaEnrollment.status(organization)
+      end
 
       OrganizationModuleSwitch.transaction do
         locked_organization = OrganizationLock.acquire!(organization.id, mode: "FOR NO KEY UPDATE")
@@ -221,7 +249,7 @@ module OrganizationModuleSwitchService
           raise Conflict, "This organization module switch changed. Reload its status and try again."
         end
 
-        readiness = evaluate_readiness(locked_organization, key)
+        readiness = evaluate_readiness(locked_organization, key, readiness_memo)
         failures = readiness.select(&:blocking?)
         raise NotReady, failures if failures.any?
 
@@ -407,6 +435,58 @@ module OrganizationModuleSwitchService
       raise StepUpRequired, "Confirm it's you with your second sign-in step to turn on #{LABELS.fetch(key)}."
     end
 
+    # Every Tax Practice switch needs (#970):
+    # - RlsDatabase.verify_isolated_runtime! passing on this connection;
+    # - an active organization admin with two-step sign-in set up, so grants
+    #   can be managed under the unconditional second-factor step-up;
+    # - an active tax_practice_counsel clearance, unless the organization is a
+    #   demo;
+    # - a real malware scanner for Tax documents (the no-op scanner is refused
+    #   outside the test environment) and a configured private Tax document
+    #   storage target (#973).
+    def tax_practice_readiness(organization, label, memo)
+      isolation_failure = memo.fetch(:isolated_runtime) { memo[:isolated_runtime] = isolated_runtime_failure }
+      mfa = memo.fetch(:org_admin_mfa) { memo[:org_admin_mfa] = OrganizationAdminMfaEnrollment.status(organization) }
+      cleared = organization.demo? ||
+        OrganizationComplianceClearance.active_for?(organization, OrganizationComplianceClearance::TAX_PRACTICE_COUNSEL)
+
+      [
+        readiness_check("tax_isolation_ready", "Tax data isolation is ready", isolation_failure.nil?,
+          passed: "Tax data isolation is ready.",
+          failed: "Tax data isolation isn't ready, so #{label} can't be turned on."),
+        readiness_check("org_admin_mfa_enrolled", "An organization admin has two-step sign-in", mfa == :enrolled,
+          passed: "An active organization admin has two-step sign-in set up.",
+          failed: if mfa == :unknown
+                    "Couldn't confirm that an organization admin has two-step sign-in. Try again shortly."
+                  else
+                    "An active organization admin must set up two-step sign-in before turning on #{label}."
+                  end),
+        readiness_check("tax_practice_counsel_clearance", "Counsel clearance is recorded", cleared,
+          passed: organization.demo? ? "Demo organizations don't need counsel clearance." : "An active counsel clearance is on file.",
+          failed: "A platform admin must record counsel clearance before turning on #{label}."),
+        readiness_check("tax_malware_scanner_ready", "Tax document malware scanning is configured",
+          TaxDocumentScanner.readiness_failure.nil?,
+          passed: "Tax documents are scanned for malware before anyone can open them.",
+          failed: "A real malware scanner must be configured for Tax documents before turning on #{label}."),
+        readiness_check("tax_document_storage_ready", "Private Tax document storage is configured",
+          TaxDocumentStorage.configuration_failure.nil?,
+          passed: "Tax documents have their own private storage and quarantine.",
+          failed: "Private Tax document storage must be configured before turning on #{label}.")
+      ]
+    end
+
+    def isolated_runtime_failure
+      RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
+      nil
+    rescue RlsDatabase::IsolatedRuntimeNotReadyError, ActiveRecord::ActiveRecordError => error
+      Rails.logger.warn("[OrganizationModuleSwitchService] Tax isolation not ready: #{error.class}")
+      error
+    end
+
+    def readiness_check(key, label, ok, passed:, failed:)
+      ReadinessCheck.new(key: key, label: label, status: ok ? "passed" : "failed", detail: ok ? passed : failed)
+    end
+
     def snapshot_readiness_checks(readiness)
       readiness.each_with_object({}) do |check, acc|
         acc[check.key] = {
@@ -426,7 +506,7 @@ module OrganizationModuleSwitchService
     end
 
     def record_audit!(organization:, actor:, key:, switch:, event:, before_values:, after_values:, reason: nil, off_reason: nil)
-      event_category = key == OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY ? "security" : "configuration"
+      event_category = SECOND_FACTOR_KEYS.include?(key) ? "security" : "configuration"
       AuditLog.record!(
         user: actor,
         organization_id: organization.id,

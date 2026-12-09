@@ -89,6 +89,20 @@ RSpec.describe StaffRolePolicy do
       end
     end
 
+    it "gates the Roles & access guide like the shift review it explains" do
+      expect(described_class.capability_for(controller_path: "api/v1/admin/timekeeping_roles_access", action_name: "show"))
+        .to eq(:manage_client_configuration)
+    end
+
+    it "gates hours exports and timekeeping activity like shift review (#883)" do
+      { "timekeeping_workforce_exports" => %w[show download], "timekeeping_activity_history" => %w[index export] }.each do |controller, actions|
+        actions.each do |action|
+          expect(described_class.capability_for(controller_path: "api/v1/admin/#{controller}", action_name: action))
+            .to eq(:manage_client_configuration)
+        end
+      end
+    end
+
     it "references real controller actions" do
       described_class::ACTION_CAPABILITIES.each_key do |endpoint|
         controller_path, action_name = endpoint.split("#", 2)
@@ -237,7 +251,9 @@ RSpec.describe StaffRolePolicy do
       expectations = {
         "api/v1/admin/organizations/checklist_defaults" => [ %w[show update], :manage_organization_modules ],
         "api/v1/admin/companies/checklist_items" => [ %w[show update], :manage_client_configuration ],
-        "api/v1/admin/pay_periods/custom_checklist_items" => [ %w[index update], :payroll_operations ]
+        "api/v1/admin/pay_periods/custom_checklist_items" => [ %w[index update], :payroll_operations ],
+        "api/v1/admin/fulfillment_step_defaults" => [ %w[show update], :manage_client_configuration ],
+        "api/v1/admin/pay_periods/fulfillment_steps" => [ %w[create], :payroll_operations ]
       }
       expectations.each do |controller_path, (actions, capability)|
         actions.each do |action|

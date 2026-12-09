@@ -158,6 +158,14 @@ class Rack::Attack
     "#{throttle_ip(request)}:#{match[1].downcase}" if match && match[2]
   end
 
+  # Site pin place search (p3.03) proxies a public geocoder; keep each
+  # administrator's browser well inside its usage policy.
+  PLACE_SEARCH_PATH = %r{\A/api/v1/admin/timekeeping_location_rules/place_search/?\z}
+
+  throttle("place_search/ip", limit: 20, period: 1.minute) do |request|
+    throttle_ip(request) if PLACE_SEARCH_PATH.match?(throttle_path(request))
+  end
+
   EMPLOYEE_ACTIVATION_PATH = %r{\A/api/v1/employee/(?:activate|activation|invites|invitations|links/(?:claim|reactivate))(?:[/.]|\z)}
   EMPLOYEE_PDF_PATH = %r{\A/api/v1/employee/(?:.*/)?(?:pdf(?:[/.]|\z)|[^/]+\.pdf\z)}
   EMPLOYEE_DOCUMENT_DOWNLOAD_PATH = %r{\A/api/v1/employee/(?:pay_stubs|w[-_]?2s?)(?:/[^/]+)*/download(?:\.[^/]+)?\z}
@@ -294,6 +302,27 @@ class Rack::Attack
 
   throttle("kiosk/ip", limit: 60, period: 1.minute) do |request|
     throttle_ip(request) if KIOSK_PATH.match?(throttle_path(request))
+  end
+
+  # Kiosk sign-in (spec 8.9), on top of kiosk/ip. The device key is a digest
+  # of the paired device token, so the throttle store never holds the token.
+  KIOSK_SESSIONS_PATH = %r{\A/api/v1/kiosk/sessions/?\z}
+
+  def self.kiosk_sign_in?(request)
+    request.post? && KIOSK_SESSIONS_PATH.match?(throttle_path(request))
+  end
+
+  def self.kiosk_device_digest(request)
+    token = request.get_header("HTTP_X_KIOSK_DEVICE_TOKEN").to_s.strip
+    "kiosk-device:#{Digest::SHA256.hexdigest(token)}" if token.present?
+  end
+
+  throttle("kiosk/sessions/device", limit: 12, period: 1.minute) do |request|
+    kiosk_device_digest(request) if kiosk_sign_in?(request)
+  end
+
+  throttle("kiosk/sessions/ip", limit: 30, period: 1.minute) do |request|
+    throttle_ip(request) if kiosk_sign_in?(request)
   end
 
   # Public dependency probe: throttle per IP so an external caller cannot force

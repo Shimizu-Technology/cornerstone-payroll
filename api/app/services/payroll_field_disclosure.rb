@@ -3,6 +3,8 @@
 # Builds historical report disclosures exclusively from snapshotted payroll
 # item field entries. Current field definitions and employee defaults are never
 # consulted, so renamed or retired fields cannot rewrite prior payroll reports.
+# A loan field superseded by a named loan override is left out: its loan is
+# withheld, and reported, as its own deduction row.
 class PayrollFieldDisclosure
   TREATMENTS = %w[
     taxable_addition
@@ -20,7 +22,9 @@ class PayrollFieldDisclosure
 
   def rows
     @rows ||= items.flat_map do |item|
-      item.payroll_item_field_entries.select(&:active?).map do |entry|
+      item.payroll_item_field_entries.select do |entry|
+        entry.active? && !QuickbooksPayrollReportData.overridden_loan_field_entry?(item, entry)
+      end.map do |entry|
         {
           payroll_item_id: item.id,
           pay_period_id: item.pay_period_id,

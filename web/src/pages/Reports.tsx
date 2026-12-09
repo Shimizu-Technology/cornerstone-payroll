@@ -2905,6 +2905,7 @@ export function QuarterlyCompliancePacketPanel() {
                         {task.task_type === 'federal_941' && (
                           <Federal941WorksheetFields key={task.id} task={task} q4={quarter === 4}
                             disabled={savingTaskId === task.id || !QUARTERLY_PREPARATION_STATUSES.includes(task.status) || acceptedLocked}
+                            acceptedLocked={acceptedLocked}
                             onSave={(updates) => updateTask(task, updates)} />
                         )}
                       </div>
@@ -3179,23 +3180,58 @@ export function QuarterlyCompliancePacketPanel() {
           </Card>
         </>
       )}
-      {reviewFormType && (
-        <QuarterlyOfficialFormModal
-          year={year}
-          quarter={quarter}
-          formType={reviewFormType}
-          employeeCompleteness={report?.employee_completeness}
-          onClose={() => setReviewFormType(null)}
-        />
-      )}
+      {reviewFormType && (() => {
+        const reviewFilingType: QuarterlyEvidenceFilingType | null =
+          reviewFormType === 'form_941' || reviewFormType === 'schedule_b'
+            ? 'federal_941'
+            : reviewFormType;
+        const reviewTask = report?.workflow?.tasks.find(
+          (candidate) => quarterlyTaskFilingType(candidate.task_type) === reviewFilingType,
+        );
+        const reviewFilingStatus = liveFilingStatuses[reviewFilingType] !== undefined
+          ? liveFilingStatuses[reviewFilingType]
+          : (reviewTask?.filing_status ?? null);
+        return (
+          <QuarterlyOfficialFormModal
+            year={year}
+            quarter={quarter}
+            formType={reviewFormType}
+            acceptedLocked={reviewFilingStatus === 'accepted'}
+            employeeCompleteness={report?.employee_completeness}
+            onClose={() => setReviewFormType(null)}
+          />
+        );
+      })()}
     </div>
   );
 }
 
-function Federal941WorksheetFields({ task, q4, disabled, onSave }: {
+function formatOfficialFormLineLabel(key: string): string {
+  const match = key.match(/^line(\d+[a-z]?)(?:_(.*))?$/i);
+  if (!match) {
+    const cleaned = key.replaceAll('_', ' ').trim();
+    return cleaned ? `${cleaned[0].toUpperCase()}${cleaned.slice(1)}` : key;
+  }
+  const lineNumber = match[1];
+  const rest = (match[2] ?? '')
+    .split('_')
+    .filter(Boolean)
+    .map((word) => {
+      if (word.toLowerCase() === 'ss') return 'Social Security';
+      if (word.toLowerCase() === 'fit') return 'FIT';
+      if (word.toLowerCase() === 'addl') return 'additional';
+      return word;
+    })
+    .join(' ');
+  if (!rest) return `Line ${lineNumber}`;
+  return `Line ${lineNumber} — ${rest[0].toUpperCase()}${rest.slice(1)}`;
+}
+
+function Federal941WorksheetFields({ task, q4, disabled, acceptedLocked = false, onSave }: {
   task: QuarterlyComplianceTask;
   q4: boolean;
   disabled: boolean;
+  acceptedLocked?: boolean;
   onSave: (updates: Partial<QuarterlyComplianceTask>) => void;
 }) {
   const [notes, setNotes] = useState(task.notes ?? '');
@@ -3209,37 +3245,37 @@ function Federal941WorksheetFields({ task, q4, disabled, onSave }: {
     <fieldset className="grid min-w-0 gap-3" disabled={disabled}>
       <label className="text-xs font-semibold text-neutral-600">
         Reviewed final line 12 ($)
-        <input inputMode="decimal" maxLength={13} className={field} value={line12}
+        <input inputMode="decimal" maxLength={13} className={field} value={line12} disabled={disabled}
           onChange={(event) => { setLine12(event.target.value); setReconciled(false); }} />
       </label>
       {q4 && <>
         <label className="text-xs font-semibold text-neutral-600">
           Signed worksheet reference
-          <input className={field} maxLength={500} value={reference}
+          <input className={field} maxLength={500} value={reference} disabled={disabled}
             onChange={(event) => { setReference(event.target.value); setReconciled(false); }} />
         </label>
         <label className="text-xs font-semibold text-neutral-600">
           Line 13 deposits ($)
-          <input inputMode="decimal" maxLength={13} className={field} value={line13}
+          <input inputMode="decimal" maxLength={13} className={field} value={line13} disabled={disabled}
             onChange={(event) => { setLine13(event.target.value); setReconciled(false); }} />
         </label>
         <label className="flex items-start gap-2 text-xs font-semibold text-neutral-600">
-          <input type="checkbox" checked={reconciled} onChange={(event) => setReconciled(event.target.checked)} />
+          <input type="checkbox" checked={reconciled} disabled={disabled} onChange={(event) => setReconciled(event.target.checked)} />
           The signed worksheet reconciles the applicable liability schedule to final line 12.
         </label>
         <label className="text-xs font-semibold text-neutral-600">
           Q4 filing due date
-          <input type="date" className={field} value={dueDate} onChange={(event) => setDueDate(event.target.value)} />
+          <input type="date" className={field} value={dueDate} disabled={disabled} onChange={(event) => setDueDate(event.target.value)} />
         </label>
         <label className="text-xs font-semibold text-neutral-600">
           Filing notes
-          <textarea className={field} value={notes} rows={3} onChange={(event) => setNotes(event.target.value)} />
+          <textarea className={field} value={notes} rows={3} disabled={disabled} onChange={(event) => setNotes(event.target.value)} />
         </label>
         <p className="text-xs text-neutral-600">
           Retain the signed worksheet for lines 8, 9 and 11. Reconcile line 13 to EFTPS receipts and applied credits, then verify line 14.
         </p>
       </>}
-      <Button variant="outline" disabled={q4 && !dueDate} onClick={() => onSave({
+      <Button variant="outline" disabled={disabled || (q4 && !dueDate)} onClick={() => onSave({
         ...(q4 ? { notes, due_date: dueDate } : {}),
         data: {
           final_line12: line12.trim(),
@@ -3249,6 +3285,11 @@ function Federal941WorksheetFields({ task, q4, disabled, onSave }: {
       })}>
         {q4 ? 'Save worksheet and date' : 'Save final line 12'}
       </Button>
+      {acceptedLocked && (
+        <p className="text-xs text-neutral-600">
+          Agency acceptance recorded — worksheet values are locked.
+        </p>
+      )}
     </fieldset>
   );
 }
@@ -3258,11 +3299,13 @@ function QuarterlyOfficialFormModal({
   year,
   quarter,
   formType,
+  acceptedLocked = false,
   onClose,
 }: {
   year: number;
   quarter: number;
   formType: QuarterlyOfficialFormType;
+  acceptedLocked?: boolean;
   employeeCompleteness?: FilingEmployeeCompleteness;
   onClose: () => void;
 }) {
@@ -3374,13 +3417,19 @@ function QuarterlyOfficialFormModal({
 
   return createPortal(
     <>
-      <div className="fixed inset-0 z-[60] bg-black/55" onClick={onClose} />
+      <div data-scroll-lock className="fixed inset-0 z-[60] bg-black/55" onClick={onClose} />
       <div className="fixed inset-0 z-[61] flex items-center justify-center p-3 xl:p-5">
-        <div role="dialog" aria-label="Government form review" className="flex h-[94vh] max-h-[94vh] w-[min(1600px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div role="dialog" aria-label="Government form review" className="flex h-[94dvh] max-h-[94dvh] w-[min(1600px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
           <div className="flex flex-col gap-3 border-b px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-6">
             <div>
-              <h2 className="text-2xl font-semibold text-neutral-900">{fields?.title || 'Government Form'} — Draft</h2>
-              <p className="mt-1 text-sm text-neutral-500">Review and adjust the preparation values, then preview the PDF marked not filed before downloading or printing.</p>
+              <h2 className="text-2xl font-semibold text-neutral-900">
+                {fields?.title || 'Government Form'} — {acceptedLocked ? 'Accepted (Read-only)' : 'Draft'}
+              </h2>
+              <p className="mt-1 text-sm text-neutral-500">
+                {acceptedLocked
+                  ? 'Agency acceptance is recorded for this return — draft values are locked read-only. You can still preview or download the form PDF.'
+                  : 'Review and adjust the preparation values, then preview the PDF marked not filed before downloading or printing.'}
+              </p>
             </div>
             <Button variant="outline" onClick={onClose}>Close</Button>
           </div>
@@ -3389,6 +3438,11 @@ function QuarterlyOfficialFormModal({
             <Button variant={mobileView === 'fields' ? 'primary' : 'outline'} onClick={() => setMobileView('fields')}>Form fields</Button>
             <Button variant={mobileView === 'preview' ? 'primary' : 'outline'} onClick={() => previewUrl ? setMobileView('preview') : void previewPdf()} disabled={working || !fields}>{previewUrl ? 'PDF preview' : 'Generate preview'}</Button>
           </div>
+          {acceptedLocked && (
+            <div role="status" className="mx-4 mt-3 rounded-md border border-primary-200 bg-primary-50 px-4 py-3 text-sm text-primary-950 lg:mx-5">
+              Agency acceptance is recorded for this return. Form fields are locked read-only; record an amendment or correction-needed filing event to make further changes.
+            </div>
+          )}
           {formType === 'swica' && <div className="mx-4 mt-3 max-h-[30vh] shrink-0 overflow-y-auto lg:mx-5"><FilingEmployeeWarnings completeness={employeeCompleteness} compact /></div>}
           {error ? <div role="alert" className="mx-4 mt-3 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 lg:mx-5">{error}</div> : null}
           <div className="grid min-h-0 flex-1 gap-0 overflow-hidden lg:grid-cols-[minmax(400px,0.48fr)_1.52fr]">
@@ -3396,29 +3450,29 @@ function QuarterlyOfficialFormModal({
               {loading || !fields ? (
                 <div className="rounded-md border bg-white p-4 text-sm text-neutral-500 sm:p-6">Loading form values...</div>
               ) : (
-                <div className="space-y-5">
+                <fieldset disabled={acceptedLocked} className="space-y-5">
                   <section className="rounded-md border bg-white p-4">
                     <div className="grid gap-3 md:grid-cols-2">
                       <Field label="Company Name">
-                        <input className={controlClassName()} value={fields.company_name || ''} onChange={(e) => updateField('company_name', e.target.value)} />
+                        <input className={controlClassName()} disabled={acceptedLocked} value={fields.company_name || ''} onChange={(e) => updateField('company_name', e.target.value)} />
                       </Field>
                       <Field label="EIN">
-                        <input className={controlClassName()} value={fields.ein || ''} onChange={(e) => updateField('ein', e.target.value)} />
+                        <input className={controlClassName()} disabled={acceptedLocked} value={fields.ein || ''} onChange={(e) => updateField('ein', e.target.value)} />
                       </Field>
                       <Field label="Address Line 1">
-                        <input className={controlClassName()} value={fields.company_address_line1 || fields.company_address || ''} onChange={(e) => updateField('company_address_line1', e.target.value)} />
+                        <input className={controlClassName()} disabled={acceptedLocked} value={fields.company_address_line1 || fields.company_address || ''} onChange={(e) => updateField('company_address_line1', e.target.value)} />
                       </Field>
                       <Field label="Address Line 2">
-                        <input className={controlClassName()} value={fields.company_address_line2 || ''} onChange={(e) => updateField('company_address_line2', e.target.value)} />
+                        <input className={controlClassName()} disabled={acceptedLocked} value={fields.company_address_line2 || ''} onChange={(e) => updateField('company_address_line2', e.target.value)} />
                       </Field>
                       <Field label="City">
-                        <input className={controlClassName()} value={fields.company_city || ''} onChange={(e) => updateField('company_city', e.target.value)} />
+                        <input className={controlClassName()} disabled={acceptedLocked} value={fields.company_city || ''} onChange={(e) => updateField('company_city', e.target.value)} />
                       </Field>
                       <Field label="State">
-                        <input className={controlClassName()} value={fields.company_state || ''} onChange={(e) => updateField('company_state', e.target.value)} />
+                        <input className={controlClassName()} disabled={acceptedLocked} value={fields.company_state || ''} onChange={(e) => updateField('company_state', e.target.value)} />
                       </Field>
                       <Field label="ZIP">
-                        <input className={controlClassName()} value={fields.company_zip || ''} onChange={(e) => updateField('company_zip', e.target.value)} />
+                        <input className={controlClassName()} disabled={acceptedLocked} value={fields.company_zip || ''} onChange={(e) => updateField('company_zip', e.target.value)} />
                       </Field>
                     </div>
                   </section>
@@ -3428,8 +3482,8 @@ function QuarterlyOfficialFormModal({
                       <h3 className="text-sm font-semibold text-neutral-900">941 Lines</h3>
                       <div className="mt-3 grid gap-3 md:grid-cols-2">
                         {Object.entries(fields.lines).filter(([, value]) => value !== null).map(([key, value]) => (
-                          <Field key={key} label={key.replaceAll('_', ' ')}>
-                            <input className={controlClassName()} value={String(value ?? '')} onChange={(e) => updateLine(key, e.target.value)} />
+                          <Field key={key} label={formatOfficialFormLineLabel(key)}>
+                            <input className={controlClassName()} disabled={acceptedLocked} value={String(value ?? '')} onChange={(e) => updateLine(key, e.target.value)} />
                           </Field>
                         ))}
                       </div>
@@ -3442,8 +3496,8 @@ function QuarterlyOfficialFormModal({
                       <div className="mt-3 space-y-2">
                         {fields.daily_liabilities.map((row, index) => (
                           <div key={`${row.pay_date}-${index}`} className="grid grid-cols-[1fr_140px] gap-3">
-                            <input className={controlClassName('w-auto')} value={row.pay_date} readOnly />
-                            <input className={controlClassName('text-right w-auto')} value={row.amount} onChange={(e) => updateDaily(index, e.target.value)} />
+                            <input className={controlClassName('w-auto')} disabled={acceptedLocked} value={row.pay_date} readOnly />
+                            <input className={controlClassName('text-right w-auto')} disabled={acceptedLocked} value={row.amount} onChange={(e) => updateDaily(index, e.target.value)} />
                           </div>
                         ))}
                       </div>
@@ -3456,16 +3510,16 @@ function QuarterlyOfficialFormModal({
                       <div className="mt-3 space-y-3">
                         {fields.employees.map((employee, index) => (
                           <div key={`${employee.employee_id}-${index}`} className="grid gap-2 rounded-md border p-3 md:grid-cols-3">
-                            <input className={controlClassName('md:col-span-3 w-auto')} value={String(employee.name || '')} onChange={(e) => updateEmployee(index, 'name', e.target.value)} />
-                            <input className={controlClassName('text-right w-auto')} value={String(employee.swica_wages || 0)} onChange={(e) => updateEmployee(index, 'swica_wages', e.target.value)} />
-                            <input className={controlClassName('text-right w-auto')} value={String(employee.guam_withholding || 0)} onChange={(e) => updateEmployee(index, 'guam_withholding', e.target.value)} />
-                            <input className={controlClassName('text-right w-auto')} value={String(employee.reported_tips || 0)} onChange={(e) => updateEmployee(index, 'reported_tips', e.target.value)} />
+                            <input className={controlClassName('md:col-span-3 w-auto')} disabled={acceptedLocked} value={String(employee.name || '')} onChange={(e) => updateEmployee(index, 'name', e.target.value)} />
+                            <input className={controlClassName('text-right w-auto')} disabled={acceptedLocked} value={String(employee.swica_wages || 0)} onChange={(e) => updateEmployee(index, 'swica_wages', e.target.value)} />
+                            <input className={controlClassName('text-right w-auto')} disabled={acceptedLocked} value={String(employee.guam_withholding || 0)} onChange={(e) => updateEmployee(index, 'guam_withholding', e.target.value)} />
+                            <input className={controlClassName('text-right w-auto')} disabled={acceptedLocked} value={String(employee.reported_tips || 0)} onChange={(e) => updateEmployee(index, 'reported_tips', e.target.value)} />
                           </div>
                         ))}
                       </div>
                     </section>
                   ) : null}
-                </div>
+                </fieldset>
               )}
             </div>
 

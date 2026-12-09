@@ -208,7 +208,8 @@ interface DialogProps {
   onOpenChange: (open: boolean) => void;
   children: React.ReactNode;
   dismissOnEscape?: boolean;
-  placement?: 'center' | 'left';
+  /** right: a slide-over panel on wide screens and a full-width sheet on phones. */
+  placement?: 'center' | 'left' | 'right';
   returnFocusRef?: React.RefObject<HTMLElement | null>;
   onAfterClose?: () => void;
 }
@@ -366,9 +367,10 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
         onClick={() => onOpenChange(false)}
       />
 
-      <div className={cn('relative z-10 h-full', placement === 'left' ? 'pointer-events-none flex items-stretch' : 'overflow-y-auto p-4 sm:p-6')}
+      <div className={cn('relative z-10 h-full', placement === 'left' ? 'pointer-events-none flex items-stretch' : placement === 'right' ? 'pointer-events-none flex items-stretch justify-end' : 'overflow-y-auto overscroll-contain p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6')}
         onClick={(event) => { if (event.target === event.currentTarget) onOpenChange(false); }}>
-        {placement === 'left' ? <div className="pointer-events-auto h-full w-[86vw] max-w-[320px]">{children}</div> : (
+        {placement === 'left' ? <div className="pointer-events-auto h-full w-[86vw] max-w-[320px]">{children}</div>
+          : placement === 'right' ? <div className="pointer-events-auto h-full w-full sm:max-w-xl lg:max-w-2xl">{children}</div> : (
           <div className="flex min-h-full items-end justify-center py-0 sm:items-center sm:py-4 [&:has(.dialog-center-mobile)]:items-center [&:has(.dialog-top)]:items-start [&:has(.dialog-top)]:pt-8 sm:[&:has(.dialog-top)]:pt-12"
             onClick={(event) => { if (event.target === event.currentTarget) onOpenChange(false); }}>
             <div className="relative w-full max-w-lg [&:has(.dialog-wide)]:max-w-7xl [&:has(.dialog-full)]:max-w-none">{children}</div>

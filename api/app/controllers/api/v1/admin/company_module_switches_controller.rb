@@ -145,8 +145,7 @@ module Api
                 history: rows.flat_map { |row| changes_for(row, names) }.first(5)
               }
             end,
-            # Switches mapped to a module before their registry ships (Register
-            # Import, Firm Operations): entitlement only, never on yet.
+            # Switches mapped to a module before their registry ships: entitlement only, never on yet.
             forthcoming_switches: forthcoming_switch_keys.map do |key|
               { key: key, on: false, **entitlements.switch_status(key, on: false, readiness_pending: true) }
             end
@@ -180,6 +179,10 @@ module Api
           return "PTO handoff requires an effective payroll PTO setting." if key == "hr.pto_handoff"
           return if practice
           return ModuleSwitch::DEMO_ONLY_KEY_BLOCKER if ModuleSwitch.demo_only_key?(key) && !@module_company.demo?
+          if key == Timekeeping::PhoneClock::SWITCH_KEY && !@module_company.demo? &&
+              !Timekeeping::PolicySettings.for(@module_company).kiosk_wording_approved?
+            return Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER
+          end
           if ModuleSwitch::NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && @module_company.legacy_demo?
             return ModuleSwitch::NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR
           end
@@ -189,8 +192,10 @@ module Api
           end
 
           if key == "hr.credentials" && !CompanyCredentialType.where(company_id: @module_company.id, status: "active").exists?
-            ModuleSwitch::CREDENTIALS_BLOCKER
+            return ModuleSwitch::CREDENTIALS_BLOCKER
           end
+
+          ModuleSwitch.loan_schedules_activation_blocker(@module_company) if key == ModuleSwitch::LOAN_DEDUCTION_SCHEDULES_KEY
         end
 
         def missed_notifications

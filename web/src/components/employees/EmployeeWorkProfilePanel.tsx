@@ -178,7 +178,7 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
       </Card>
 
       <Dialog open={open} onOpenChange={(nextOpen) => !saving && setOpen(nextOpen)}>
-        <DialogContent className="dialog-top max-h-[calc(100vh-2rem)] max-w-2xl overflow-y-auto rounded-3xl p-0">
+        <DialogContent className="dialog-top max-h-[calc(100dvh-2rem)] max-w-2xl overflow-y-auto rounded-3xl p-0">
           <div className="border-b border-primary-800 bg-primary-950 px-6 py-5 text-white sm:rounded-t-3xl">
             <DialogHeader>
               <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl bg-white/10 ring-1 ring-white/15"><Scale className="h-5 w-5" /></div>

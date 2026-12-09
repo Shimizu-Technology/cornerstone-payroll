@@ -65,7 +65,8 @@ RSpec.describe "Api::V1::Admin::Organizations::ModuleSwitches", type: :request d
         "organization_name" => organization.name,
         "enforcement_mode" => "advisory"
       )
-      expect(body.fetch("module_switches").pluck("key")).to eq(OrganizationModuleSwitch::KEYS)
+      # Tax Practice switches stay hidden until the organization could use them (#970).
+      expect(body.fetch("module_switches").pluck("key")).to eq(OrganizationModuleSwitch::KEYS - OrganizationModuleSwitch::TAX_PRACTICE_KEYS)
 
       expect(switch_item("org.firm_ops.enabled")).to include(
         "on" => false,

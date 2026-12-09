@@ -10,7 +10,7 @@ class PayrollPreviewPdf
 
     items = pay_period.payroll_items.reportable.not_voided
       .includes(:payroll_item_earnings, :payroll_item_field_entries,
-        { payroll_item_deductions: :deduction_type, employee: :department, pay_period: :company })
+        { payroll_item_deductions: :deduction_type, loan_schedule_lines: :employee_loan, employee: :department, pay_period: :company })
       .to_a.sort_by { |item| [ item.employee.last_name.to_s.downcase, item.employee.first_name.to_s.downcase, item.id ] }
     pdf = CombinePDF.new
     unless part.in?(%w[stubs all_stubs])

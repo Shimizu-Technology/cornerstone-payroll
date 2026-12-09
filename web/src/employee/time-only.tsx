@@ -9,6 +9,7 @@ import { useSignOut } from './hooks';
 import { ErrorState, NetworkErrorState, OfflineState, RateLimitedState, TwoStepScreen } from './StateScreens';
 import type { TimeOnlyEntry, TimeOnlyGrant, TimeOnlyState, WorkspaceDestinations } from './time-only-contracts';
 import { BrandMark, Card, DemoPill, EmpButton, Field, FormMessage, Page, Placeholder, SkeletonRows } from './ui';
+import { TimeOnlySummary } from './work-summary';
 
 /** Time entry for costing (p2.01): outside the employee link session, so a time-only contributor can open it. */
 export const TIME_ONLY_PATH = '/time';
@@ -320,6 +321,8 @@ export function TimeOnlyScreen(): ReactElement {
   const requestedGrantId = searchParams.get('grant');
   const [state, setState] = useState<LoadState>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
+  // Bumped after each saved entry, so the work summary includes it.
+  const [savedCount, setSavedCount] = useState(0);
   const retry = useCallback(() => setAttempt((count) => count + 1), []);
 
   useEffect(() => {
@@ -345,6 +348,7 @@ export function TimeOnlyScreen(): ReactElement {
   }, [api, attempt, requestedGrantId]);
 
   const onSaved = useCallback((entry: TimeOnlyEntry) => {
+    setSavedCount((count) => count + 1);
     setState((current) => current.status === 'ready'
       ? { ...current, time: { ...current.time, entries: [entry, ...current.time.entries.filter((row) => row.id !== entry.id)] } }
       : current);
@@ -407,6 +411,10 @@ export function TimeOnlyScreen(): ReactElement {
               <Card title="Submitted time">
                 <EntryList entries={state.time.entries} />
               </Card>
+              <section aria-labelledby="emp-time-summary-heading" className="space-y-4">
+                <h2 id="emp-time-summary-heading" className="emp-h2">Work summary</h2>
+                <TimeOnlySummary key={state.time.grant.id} api={api} grantId={state.time.grant.id} refreshKey={savedCount} />
+              </section>
               <OtherViews destinations={state.destinations} />
             </>
           )}

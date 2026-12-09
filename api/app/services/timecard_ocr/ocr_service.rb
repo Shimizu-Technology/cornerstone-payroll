@@ -23,6 +23,7 @@ module TimecardOcr
 
     def call
       StagingOutboundPolicy.block!("AI/OCR")
+      @timecard.ensure_upload_usable!(:intake)
       images, preprocessed_key = prepare_images
 
       raw = extract_raw(images)
