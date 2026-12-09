@@ -237,7 +237,7 @@ module Timekeeping
       end
 
       def lock_company!(company)
-        locked_organization = Organization.lock("FOR SHARE").find(company.organization_id)
+        locked_organization = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
         locked_company = Company.lock("FOR SHARE").find(company.id)
         unless locked_organization.active? && locked_company.active? && locked_company.operating? && !locked_company.practice_copy?
           raise AuthorizationError
