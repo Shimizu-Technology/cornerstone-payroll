@@ -16,6 +16,7 @@ import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
 import { canViewReleaseNotes, useReleaseNotesUnread } from '@/hooks/useReleaseNotesUnread';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
+import { useAccountingHandoffAvailability } from '@/hooks/useAccountingHandoffAvailability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
@@ -41,6 +42,7 @@ interface SidebarProps {
   onToggleCollapse?: () => void;
   onOpenCommandPalette?: () => void;
   w2cCorrectionsAvailable?: boolean;
+  accountingHandoffAvailable?: boolean;
 }
 
 function FloatingTooltip({ anchorRef, label, visible }: { anchorRef: React.RefObject<HTMLElement | null>; label: string; visible: boolean }) {
@@ -165,7 +167,7 @@ function SectionDivider({ icon, label, collapsed }: { icon: React.ReactNode; lab
   );
 }
 
-export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette, w2cCorrectionsAvailable: w2cCorrectionsAvailableProp }: SidebarProps) {
+export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette, w2cCorrectionsAvailable: w2cCorrectionsAvailableProp, accountingHandoffAvailable: accountingHandoffAvailableProp }: SidebarProps) {
   const counts = usePortalCounts();
   const { user, isAccountant, hasCapability, signOut } = useAuth();
   const { activeCompany, activeCompanyId, activeOrganizationId, canViewClientManagement, companies } = useCompany();
@@ -180,6 +182,11 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     w2cCorrectionsAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
   );
   const w2cCorrectionsAvailable = w2cCorrectionsAvailableProp ?? fetchedW2cCorrectionsAvailable;
+  const fetchedAccountingHandoffAvailable = useAccountingHandoffAvailability(
+    activeOrganizationId ?? user?.organization_id,
+    accountingHandoffAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
+  );
+  const accountingHandoffAvailable = accountingHandoffAvailableProp ?? fetchedAccountingHandoffAvailable;
   const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
   const clientLogoFailed = Boolean(clientLogoUrl) && failedLogoUrl === clientLogoUrl;
@@ -208,6 +215,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     permitsCompanyModule,
     permitsOrganizationModule,
     w2cCorrectionsAvailable,
+    accountingHandoffAvailable,
     counts,
   });
   const navigationGroups = getVisibleNavigationGroups(navContext);

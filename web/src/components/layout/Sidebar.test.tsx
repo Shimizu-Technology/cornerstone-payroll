@@ -17,6 +17,7 @@ const actor = vi.hoisted(() => ({
   displayName: null as string | null,
   firmOpsEnabled: false,
   practicePortal: false,
+  accountingHandoff: false,
 }));
 const getBlobMock = vi.hoisted(() => vi.fn());
 vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: getBlobMock } }));
@@ -57,6 +58,9 @@ vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
   },
   canViewClientManagement: false,
 }) }));
+vi.mock('@/hooks/useAccountingHandoffAvailability', () => ({
+  useAccountingHandoffAvailability: (_organizationId: number | null, enabled: boolean) => enabled && actor.accountingHandoff,
+}));
 vi.mock('./CompanySwitcher', () => ({ CompanySwitcher: () => null }));
 vi.mock('./OrganizationSwitcher', () => ({ OrganizationSwitcher: () => null }));
 beforeEach(() => {
@@ -74,6 +78,7 @@ beforeEach(() => {
   actor.displayName = null;
   actor.firmOpsEnabled = false;
   actor.practicePortal = false;
+  actor.accountingHandoff = false;
   releaseNotesUnread.hasUnread = false;
 });
 afterEach(() => {
@@ -104,6 +109,31 @@ describe('Accountant personal connection navigation', () => {
     expect(screen.queryByRole('link', { name: 'Standing Changes' })).toBeNull();
   });
 
+});
+
+describe('Re-keying log navigation', () => {
+  it('shows the re-keying log only when a reachable client can log or has logged sessions', () => {
+    const { unmount } = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.queryByRole('link', { name: 'Re-keying Log' })).toBeNull();
+    unmount();
+
+    actor.accountingHandoff = true;
+    render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.getByRole('link', { name: 'Re-keying Log' }).getAttribute('href')).toBe('/reports/accounting-handoff');
+  });
+
+  it('never shows it to client users or staff without payroll operations', () => {
+    actor.accountingHandoff = true;
+    actor.allowed = false;
+    const { unmount } = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.queryByRole('link', { name: 'Re-keying Log' })).toBeNull();
+    unmount();
+
+    actor.allowed = true;
+    actor.role = 'client';
+    render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.queryByRole('link', { name: 'Re-keying Log' })).toBeNull();
+  });
 });
 
 describe('Account menu', () => {

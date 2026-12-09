@@ -471,6 +471,9 @@ Rails.application.routes.draw do
         get "client_inbox/counts", to: "client_inbox#counts"
         get "client_inbox/hr_tasks", to: "client_inbox#hr_tasks"
         get "client_inbox/run_board", to: "client_inbox#run_board"
+        resources :accounting_handoff_measurements, only: %i[index create destroy] do
+          get :availability, on: :collection
+        end
         resources :agency_notices, only: %i[index show create update] do
           collection do
             get :assignees

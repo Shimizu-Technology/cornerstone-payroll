@@ -20,6 +20,10 @@ function withReturnContext(path: string, context: ReturnContext = {}): string {
   return contextualPath.length <= MAX_APP_URL_LENGTH ? contextualPath : path;
 }
 
+export function accountingHandoffPath(): string {
+  return '/reports/accounting-handoff';
+}
+
 export function companyPath(companyId: number): string {
   return `/companies/${companyId}`;
 }

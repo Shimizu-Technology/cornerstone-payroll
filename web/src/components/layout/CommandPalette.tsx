@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
+import { useAccountingHandoffAvailability } from '@/hooks/useAccountingHandoffAvailability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
@@ -30,6 +31,7 @@ interface CommandPaletteProps {
   mode?: CommandPaletteMode;
   onModeChange?: (mode: CommandPaletteMode) => void;
   w2cCorrectionsAvailable?: boolean;
+  accountingHandoffAvailable?: boolean;
 }
 
 type CommandKind = 'navigation' | 'company';
@@ -105,6 +107,7 @@ export function CommandPalette({
   mode = 'all',
   onModeChange,
   w2cCorrectionsAvailable: w2cCorrectionsAvailableProp,
+  accountingHandoffAvailable: accountingHandoffAvailableProp,
 }: CommandPaletteProps) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -117,6 +120,11 @@ export function CommandPalette({
     w2cCorrectionsAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
   );
   const w2cCorrectionsAvailable = w2cCorrectionsAvailableProp ?? fetchedW2cCorrectionsAvailable;
+  const fetchedAccountingHandoffAvailable = useAccountingHandoffAvailability(
+    activeOrganizationId ?? user?.organization_id,
+    accountingHandoffAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
+  );
+  const accountingHandoffAvailable = accountingHandoffAvailableProp ?? fetchedAccountingHandoffAvailable;
   // Same /auth/me rules as the sidebar: shortcuts leave only when an enforced plan lacks the module.
   const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule } = useEntitlements();
   const [query, setQuery] = useState('');
@@ -146,6 +154,7 @@ export function CommandPalette({
       permitsCompanyModule,
       permitsOrganizationModule,
       w2cCorrectionsAvailable,
+      accountingHandoffAvailable,
     });
 
     for (const { group, entries } of getVisibleNavigationGroups(navContext, { includeAccountMenu: true })) {
@@ -226,7 +235,7 @@ export function CommandPalette({
     }
 
     return items;
-  }, [user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability, canManageClientConfiguration, canManageClientAdministration, canViewClientManagement, activeCompany, activeCompanyId, activeOrganizationId, companies, staffEntitlements, permitsCompanyModule, permitsOrganizationModule, w2cCorrectionsAvailable, canSwitchCompany]);
+  }, [user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability, canManageClientConfiguration, canManageClientAdministration, canViewClientManagement, activeCompany, activeCompanyId, activeOrganizationId, companies, staffEntitlements, permitsCompanyModule, permitsOrganizationModule, w2cCorrectionsAvailable, accountingHandoffAvailable, canSwitchCompany]);
 
   const visibleCommands = useMemo(
     () => mode === 'companies' ? commands.filter((command) => command.kind === 'company') : commands,

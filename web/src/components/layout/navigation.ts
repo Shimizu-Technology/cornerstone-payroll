@@ -38,6 +38,7 @@ import {
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Timer,
   ToggleRight,
   UserCog,
   Users,
@@ -51,6 +52,7 @@ import {
   FIRM_CHECKLISTS_TAB,
   FIRM_DEFAULTS_TAB,
   ORGANIZATION_PACKAGE_PATH,
+  accountingHandoffPath,
   companyCloseoutChecklistPath,
   companyOperatingProfilePath,
   companyPackagePath,
@@ -138,6 +140,7 @@ export interface NavigationContext {
   permitsCompanyModule: (moduleKey: string, companyId: number | null | undefined) => boolean;
   permitsOrganizationModule: (moduleKey: string, organizationId: number | null | undefined) => boolean;
   w2cCorrectionsAvailable: boolean;
+  accountingHandoffAvailable: boolean;
   counts?: NavigationCounts | null;
 }
 
@@ -537,6 +540,17 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => !ctx.isClient && ctx.hasCapability('view_client_profitability') && permitsFirmOps(ctx),
     icon: PieChart,
     keywords: ['profitability', 'margin', 'revenue', 'clients', 'reports'],
+  },
+  {
+    id: 'accounting-handoff',
+    label: 'Re-keying Log',
+    description: 'Track accounting re-keying time and errors across clients.',
+    group: 'tools',
+    scope: 'firm',
+    href: () => accountingHandoffPath(),
+    visible: (ctx) => !ctx.isClient && ctx.hasCapability('payroll_operations') && ctx.accountingHandoffAvailable,
+    icon: Timer,
+    keywords: ['re-keying', 'rekeying', 'accounting handoff', 'quickbooks', 'measurement', 'log', 'reports'],
   },
   {
     id: 'invoice-center',
@@ -1101,6 +1115,7 @@ export interface BuildNavigationContextInput {
   permitsCompanyModule: (moduleKey: string, companyId: number | null | undefined) => boolean;
   permitsOrganizationModule: (moduleKey: string, organizationId: number | null | undefined) => boolean;
   w2cCorrectionsAvailable: boolean;
+  accountingHandoffAvailable?: boolean;
   counts?: NavigationCounts | null;
 }
 
@@ -1145,6 +1160,7 @@ export function buildNavigationContext(input: BuildNavigationContextInput): Navi
     permitsCompanyModule: input.permitsCompanyModule,
     permitsOrganizationModule: input.permitsOrganizationModule,
     w2cCorrectionsAvailable: input.w2cCorrectionsAvailable,
+    accountingHandoffAvailable: input.accountingHandoffAvailable ?? false,
     counts: input.counts,
   };
 }
@@ -1201,6 +1217,7 @@ const PROBE_BASE_CONTEXT: Omit<NavigationContext, 'activeCompanyId' | 'verificat
   permitsCompanyModule: () => true,
   permitsOrganizationModule: () => true,
   w2cCorrectionsAvailable: false,
+  accountingHandoffAvailable: false,
 };
 
 const PROBE_STATIC_CTX: NavigationContext = {

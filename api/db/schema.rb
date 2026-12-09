@@ -10,10 +10,30 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_09_140150) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
+
+  create_table "accounting_handoff_measurements", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id"
+    t.string "target_system", default: "quickbooks", null: false
+    t.integer "minutes_spent", null: false
+    t.integer "error_count", default: 0, null: false
+    t.text "error_notes"
+    t.bigint "recorded_by_id", null: false
+    t.datetime "recorded_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "pay_period_id"], name: "idx_accounting_handoff_measurements_company_pay_period"
+    t.index ["company_id", "recorded_at"], name: "idx_accounting_handoff_measurements_company_recorded"
+    t.index ["recorded_by_id"], name: "idx_accounting_handoff_measurements_recorded_by"
+    t.check_constraint "char_length(btrim(target_system::text)) >= 1 AND char_length(btrim(target_system::text)) <= 64", name: "accounting_handoff_measurements_target_system_check"
+    t.check_constraint "error_count >= 0 AND error_count <= 10000", name: "accounting_handoff_measurements_error_count_check"
+    t.check_constraint "error_notes IS NULL OR char_length(error_notes) <= 2000", name: "accounting_handoff_measurements_error_notes_check"
+    t.check_constraint "minutes_spent > 0 AND minutes_spent <= 10080", name: "accounting_handoff_measurements_minutes_check"
+  end
 
   create_table "admin_overrides", force: :cascade do |t|
     t.bigint "company_id", null: false
@@ -9094,6 +9114,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_140150) do
     t.check_constraint "tax_year >= 2026 AND tax_year <= 2200", name: "year_end_box12_classifications_tax_year_check"
   end
 
+  add_foreign_key "accounting_handoff_measurements", "companies", on_delete: :restrict
+  add_foreign_key "accounting_handoff_measurements", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_accounting_handoff_measurements_pay_period_tenant", on_delete: :restrict
+  add_foreign_key "accounting_handoff_measurements", "users", column: "recorded_by_id", on_delete: :restrict
   add_foreign_key "admin_overrides", "companies"
   add_foreign_key "admin_overrides", "users", column: "actor_id"
   add_foreign_key "admin_overrides", "users", column: "real_user_id"

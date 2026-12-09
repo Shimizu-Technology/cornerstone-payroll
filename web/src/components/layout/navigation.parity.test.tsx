@@ -85,6 +85,7 @@ const state = vi.hoisted(() => ({
   canSwitchCompany: false,
   canViewClientManagementOverride: null as boolean | null,
   w2cAvailable: false,
+  accountingHandoffAvailable: false,
   counts: null as { unread_count?: number; waiting_count?: number } | null,
   taxStaff: false,
   taxWorkspaceActive: false,
@@ -108,6 +109,9 @@ vi.mock('@/hooks/useReleaseNotesUnread', async (importOriginal) => {
 });
 vi.mock('@/hooks/useW2cCorrectionsAvailability', () => ({
   useW2cCorrectionsAvailability: (_companyId: number | null, enabled: boolean) => enabled && state.w2cAvailable,
+}));
+vi.mock('@/hooks/useAccountingHandoffAvailability', () => ({
+  useAccountingHandoffAvailability: (_organizationId: number | null, enabled: boolean) => enabled && state.accountingHandoffAvailable,
 }));
 vi.mock('@/support/grant', () => ({ supportToken: null }));
 vi.mock('./CompanySwitcher', () => ({ CompanySwitcher: () => null }));
@@ -195,6 +199,7 @@ interface ScenarioOptions {
   noActiveCompany?: boolean;
   capabilities?: string[] | null;
   w2cAvailable?: boolean;
+  accountingHandoffAvailable?: boolean;
   form941xAvailable?: boolean;
   historicalPayrollEnabled?: boolean;
   clientFirmOpsEnabled?: boolean;
@@ -214,6 +219,7 @@ function configureScenario(role: TestRole, clientKind: ClientKind, options: Scen
   state.clientAccessLevel = options.clientAccessLevel ?? 'manager';
   state.capabilitiesOverride = options.capabilities ?? null;
   state.w2cAvailable = options.w2cAvailable ?? false;
+  state.accountingHandoffAvailable = options.accountingHandoffAvailable ?? false;
   state.canSwitchCompany = options.canSwitchCompany ?? false;
   state.canViewClientManagementOverride = options.canViewClientManagement ?? null;
   state.counts = options.counts ?? null;
@@ -1661,5 +1667,41 @@ describe('Tax Practice navigation stays merge-dark per role (shared navigation.t
     const offDialog = screen.getByRole('dialog', { name: 'Command palette' });
     await user.type(screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...'), 'Tax Practice');
     expect(within(offDialog).queryByRole('button', { name: /^Tax Practice/ })).toBeNull();
+  });
+});
+
+describe('Re-keying Log navigation parity', () => {
+  const renderSidebar = () => render(<MemoryRouter initialEntries={['/app']}><Sidebar /></MemoryRouter>);
+
+  it('shows Re-keying Log in Tools and ⌘K when available for payroll staff, and hides it when unavailable or for clients', async () => {
+    configureScenario('org_admin', 'normal', { accountingHandoffAvailable: true });
+    const sidebarView = renderSidebar();
+    const tools = readSidebarSections().find((section) => section.section === 'Tools');
+    expect(tools?.items).toContainEqual({
+      label: 'Re-keying Log',
+      href: '/reports/accounting-handoff',
+      icon: 'lucide-timer',
+    });
+    sidebarView.unmount();
+
+    const user = userEvent.setup();
+    const cmdView = render(
+      <MemoryRouter initialEntries={['/app']}>
+        <CommandPalette open onOpenChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Command palette' });
+    await user.type(screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...'), 'Re-keying Log');
+    expect(within(dialog).getByRole('button', { name: /^Re-keying Log/ })).toBeTruthy();
+    cmdView.unmount();
+
+    configureScenario('org_admin', 'normal', { accountingHandoffAvailable: false });
+    const offView = renderSidebar();
+    expect(screen.queryByRole('link', { name: 'Re-keying Log' })).toBeNull();
+    offView.unmount();
+
+    configureScenario('client', 'normal', { accountingHandoffAvailable: true });
+    renderSidebar();
+    expect(screen.queryByRole('link', { name: 'Re-keying Log' })).toBeNull();
   });
 });
