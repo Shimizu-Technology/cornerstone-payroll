@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KioskScreen } from './kiosk';
 import { INPUT_LOCK_MS } from './kiosk/tapGuard';
+import { workerHoursTotals } from './kiosk/view';
 import {
   KIOSK_DEVICE_TOKEN_STORAGE_KEY,
   kioskApi,
@@ -902,5 +903,193 @@ describe('KioskScreen W1b', () => {
     await flush();
     expect(screen.getByText("This time clock's setup has ended.")).toBeTruthy();
     expect(screen.queryByLabelText('Pairing code')).toBeNull();
+  });
+});
+
+describe('PR 2 Undo & hours summary edge cases', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  it('workerHoursTotals only adds active shift seconds to Today/This week when work dates match', () => {
+    const serverNow = Date.parse('2026-12-07T09:00:00+10:00');
+    const overnight = workerHoursTotals({
+      display_name: 'Ana C.',
+      status: 'working',
+      active_shift: {
+        id: '201',
+        status: 'working',
+        timezone: 'Pacific/Guam',
+        clocked_in_at: '2026-12-06T22:00:00+10:00',
+        clocked_out_at: null,
+        clock_in_work_date: '2026-12-06',
+        clock_out_work_date: null,
+        workweek_started_on: '2026-12-06',
+        crosses_midnight: true,
+        worked_seconds: null,
+      },
+      allowed_work_categories: [],
+      assignment_version: 1,
+      hours_summary: {
+        today_date: '2026-12-07',
+        week_start_date: '2026-12-06',
+        today_completed_seconds: 0,
+        week_completed_seconds: 3_600,
+      },
+    }, serverNow);
+    expect(overnight).toEqual({ today: '0 min', week: '12 h 0 min' });
+
+    const priorWeek = workerHoursTotals({
+      display_name: 'Ana C.',
+      status: 'working',
+      active_shift: {
+        id: '202',
+        status: 'working',
+        timezone: 'Pacific/Guam',
+        clocked_in_at: '2026-12-05T22:00:00+10:00',
+        clocked_out_at: null,
+        clock_in_work_date: '2026-12-05',
+        clock_out_work_date: null,
+        workweek_started_on: '2026-11-29',
+        crosses_midnight: true,
+        worked_seconds: null,
+      },
+      allowed_work_categories: [],
+      assignment_version: 1,
+      hours_summary: {
+        today_date: '2026-12-07',
+        week_start_date: '2026-12-06',
+        today_completed_seconds: 1_800,
+        week_completed_seconds: 7_200,
+      },
+    }, serverNow);
+    expect(priorWeek).toEqual({ today: '30 min', week: '2 h 0 min' });
+  });
+
+  it('hides Undo when a saved punch carries review_exceptions', async () => {
+    await bootWithFakeTimers();
+    const startSession = vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana', {
+      worker: {
+        display_name: 'Ana C.',
+        status: 'working',
+        active_shift: {
+          id: '201',
+          status: 'working',
+          timezone: 'Pacific/Guam',
+          clocked_in_at: '2026-12-05T05:00:00+10:00',
+          clocked_out_at: null,
+          clock_in_work_date: '2026-12-05',
+          clock_out_work_date: null,
+          workweek_started_on: '2026-11-29',
+          crosses_midnight: false,
+          worked_seconds: null,
+          open_check: { state: 'ok' },
+        },
+        active_break: null,
+        assignment_version: 1,
+        allowed_work_categories: [],
+        break_types: ['paid_rest'],
+      },
+    }));
+    vi.spyOn(kioskApi, 'clockOut').mockResolvedValue({
+      action: 'clock_out',
+      action_key: 'k_exc',
+      saved: true,
+      status: 'completed',
+      timezone: 'Pacific/Guam',
+      site: { id: '5', name: 'Kitchen Main' },
+      punch: { id: '1', punch_type: 'clock_out', capture_channel: 'kiosk', occurred_at: '2026-12-05T08:01:00+10:00', work_date: '2026-12-05', timezone: 'Pacific/Guam' },
+      shift: {
+        id: '201', status: 'completed', timezone: 'Pacific/Guam', clocked_in_at: '2026-12-05T05:00:00+10:00', clocked_out_at: '2026-12-05T08:01:00+10:00',
+        clock_in_work_date: '2026-12-05', clock_out_work_date: '2026-12-05', workweek_started_on: '2026-11-29', crosses_midnight: false, worked_seconds: 10_860,
+      },
+      review_exceptions: [{ id: '99', exception_type: 'stale_shift_review' }],
+    });
+    typeSpaced('246813');
+    await tapForward('Continue');
+    expect(startSession).toHaveBeenCalledTimes(1);
+    await tapForward('Clock out');
+    expect(document.querySelector('main')?.getAttribute('data-kiosk-screen')).toBe('success');
+    expect(document.querySelector('[data-kiosk-undo]')).toBeNull();
+  });
+
+  it('guards double-tap Undo, handles undo_window_expired, and preserves shiftCheck after Undo', async () => {
+    await bootWithFakeTimers();
+    const staleShift = {
+      id: '201',
+      status: 'working' as const,
+      timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-04T05:00:00+10:00',
+      clocked_out_at: null,
+      clock_in_work_date: '2026-12-04',
+      clock_out_work_date: null,
+      workweek_started_on: '2026-11-29',
+      crosses_midnight: false,
+      worked_seconds: null,
+      open_check: { state: 'stale' as const, reason: 'elapsed' as const, open_seconds: 97_260, occurrence: null },
+    };
+    const staleWorker = {
+      display_name: 'Ana C.',
+      status: 'working' as const,
+      active_shift: staleShift,
+      active_break: null,
+      assignment_version: 1,
+      allowed_work_categories: [],
+      break_types: ['paid_rest' as const],
+    };
+    vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana', { worker: staleWorker }));
+    const startBreak = vi.spyOn(kioskApi, 'startBreak').mockResolvedValue({
+      action: 'break_start',
+      action_key: 'k_brk_1',
+      saved: true,
+      status: 'on_break',
+      timezone: 'Pacific/Guam',
+      site: { id: '5', name: 'Kitchen Main' },
+      break: { id: '90', break_type: 'paid_rest', started_at: '2026-12-05T08:01:00+10:00' },
+      shift: staleShift,
+    });
+    let resolveUndo!: (v: Awaited<ReturnType<typeof kioskApi.undoAction>>) => void;
+    const undoSpy = vi.spyOn(kioskApi, 'undoAction').mockImplementationOnce(() => new Promise((r) => { resolveUndo = r; }));
+
+    typeSpaced('246813');
+    await tapForward('Continue');
+    await tapForward('Yes, still working');
+    await tapForward(/^Start rest break/);
+    expect(startBreak.mock.calls[0][2].shiftCheck).toBe('still_working');
+
+    const undoBtn = document.querySelector('[data-kiosk-undo]') as HTMLButtonElement;
+    fireEvent.click(undoBtn);
+    fireEvent.click(undoBtn);
+    expect(undoSpy).toHaveBeenCalledTimes(1);
+
+    resolveUndo({
+      undone: true,
+      undone_action: 'break_start',
+      original_action_key: 'k_brk_1',
+      server_now: '2026-12-05T08:01:02+10:00',
+      worker: staleWorker,
+    });
+    await flush();
+    expect(document.querySelector('main')?.getAttribute('data-kiosk-screen')).toBe('worker');
+
+    // Re-tapping Start rest break after Undo still sends shiftCheck: 'still_working'.
+    await tapForward(/^Start rest break/);
+    expect(startBreak).toHaveBeenCalledTimes(2);
+    expect(startBreak.mock.calls[1][2].shiftCheck).toBe('still_working');
+
+    // Permanent undo_window_expired removes the Undo button and displays the error alert.
+    undoSpy.mockRejectedValueOnce(new KioskApiError('expired', 409, 'undo_window_expired'));
+    fireEvent.click(document.querySelector('[data-kiosk-undo]') as HTMLButtonElement);
+    await flush();
+    expect(document.querySelector('[data-kiosk-undo-error]')?.textContent).toContain('Too late to undo');
+    expect(document.querySelector('[data-kiosk-undo]')).toBeNull();
   });
 });

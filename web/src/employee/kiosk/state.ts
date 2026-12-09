@@ -856,6 +856,8 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
         ...model,
         config: { ...model.config, serverClock },
         state: workerState(nextSession, {
+          shiftCheck: state.pending?.body.shiftCheck === 'still_working' ? 'still_working' : null,
+          breakCheck: state.pending?.body.breakCheck ?? null,
           notice: { tone: 'info', titleKey: 'notice.undone.t', bodyKey: 'notice.undone.b' },
         }),
       };
@@ -970,7 +972,7 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       }
 
     case 'SUCCESS_TIMEOUT':
-      if (state.kind !== 'success' || event.now < state.clearsAt) return model;
+      if (state.kind !== 'success' || state.undoing || event.now < state.clearsAt) return model;
       return { ...model, state: idleState(freshEntry(mode)) };
 
     case 'UNCONFIRMED_TIMEOUT':

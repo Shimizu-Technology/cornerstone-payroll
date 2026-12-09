@@ -1046,7 +1046,15 @@ export function useKioskController({
         const pending = s.kind === 'saving' || s.kind === 'saveFailed' ? s.pending : null;
         const nextSession = session ? buildNextSession(event.result, session, event.sentAt) : null;
         const forgotFlow = pending?.body.shiftCheck === 'forgot_clock_out' || pending?.body.breakCheck === 'forgot_break_end';
-        const canUndo = Boolean(session && !nextSession && !forgotFlow && event.result.action !== 'leaving');
+        const hasReviewExceptions = 'review_exceptions' in event.result && (event.result.review_exceptions?.length ?? 0) > 0;
+        const canUndo = Boolean(
+          session
+          && !nextSession
+          && !forgotFlow
+          && pending?.body.breakCheck !== 'still_on_break'
+          && !hasReviewExceptions
+          && event.result.action !== 'leaving',
+        );
         epochRef.current += 1;
         // Keep the session open during the 5 s Undo window; close it on Done or auto-return.
         // A leaving report ended its session in the same transaction (8.10): nothing to send.
@@ -1209,10 +1217,12 @@ export function useKioskController({
   // Any touch on a worker screen is activity; with under 60 s left it also extends in the background (7.1).
   // On the success screen a touch restarts the 15 s, but not during its first second (4.12, R3-N3).
   useEffect(() => {
-    const onActivity = () => {
+    const onActivity = (event: Event) => {
       const s = modelRef.current.state;
       const now = monotonicNow();
       if (s.kind === 'success') {
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest('[data-kiosk-undo], [data-kiosk-done], [data-kiosk-new-shift]')) return;
         if (now - s.shownAt >= INPUT_LOCK_MS) send({ type: 'SUCCESS_TAP', now });
         return;
       }

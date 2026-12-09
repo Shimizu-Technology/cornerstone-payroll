@@ -243,7 +243,13 @@ async function handle(route: Route, holder: Holder): Promise<void> {
   }
   if (/^\/actions\/[^/]+\/undo$/.test(path)) {
     const actionKey = decodeURIComponent(path.split('/')[2] ?? 'k');
-    return json(200, { undone: true, action_key: actionKey, server_now: NOW, worker: sessionFor(state).worker });
+    return json(200, {
+      undone: true,
+      undone_action: 'clock_out',
+      original_action_key: actionKey,
+      server_now: NOW,
+      worker: sessionFor(state).worker,
+    });
   }
   if (path === '/sessions/end' || path.startsWith('/actions/')) return json(202, {});
   if (path === '/sessions/extend') {

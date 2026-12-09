@@ -38,7 +38,7 @@ export function SuccessScreen({
   onUndo?: () => void;
 }): ReactElement {
   const headingRef = useHeadingFocus(focusSeq);
-  const totalMs = canUndo ? SUCCESS_UNDO_MS : SUCCESS_MS;
+  const totalMs = canUndo || undoError !== null ? SUCCESS_UNDO_MS : SUCCESS_MS;
   const leftMs = Math.max(0, clearsAt - now);
   const bump = bumpUntil !== null && now < bumpUntil;
   const done = (
@@ -47,7 +47,8 @@ export function SuccessScreen({
     </button>
   );
   const undoButton = canUndo && onUndo ? (
-    // Undo is never forward-locked so a worker who immediately sees a wrong tap can undo it at once.
+    // Undo is never forward-locked so a deliberate tap works at once, while keeping the 48px landing guard
+    // so an accidental double-tap on the button that just saved never immediately undoes it.
     <button type="button" className="k-btn k-btn-undo" data-kiosk-undo="" disabled={undoing} onClick={onUndo}>
       <Icon name="left" /> {undoing ? t('success.undoing') : t('success.undo')}
     </button>

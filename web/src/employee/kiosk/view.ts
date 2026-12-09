@@ -43,11 +43,14 @@ export function sinceLine(startIso: string | null | undefined, serverNow: number
 export function workerHoursTotals(worker: KioskWorker, serverNow: number | null): { today: string; week: string } | null {
   const summary = worker.hours_summary;
   if (!summary) return null;
-  const shiftStart = worker.status !== 'clocked_out' ? isoMs(worker.active_shift?.clocked_in_at) : null;
+  const activeShift = worker.status !== 'clocked_out' ? worker.active_shift : null;
+  const shiftStart = isoMs(activeShift?.clocked_in_at);
   const activeSec = shiftStart !== null && serverNow !== null ? Math.max(0, (serverNow - shiftStart) / 1000) : 0;
+  const activeCountsToday = !activeShift?.clock_in_work_date || activeShift.clock_in_work_date === summary.today_date;
+  const activeCountsWeek = !activeShift?.workweek_started_on || activeShift.workweek_started_on === summary.week_start_date;
   return {
-    today: durationShort(Math.max(0, summary.today_completed_seconds) + activeSec),
-    week: durationShort(Math.max(0, summary.week_completed_seconds) + activeSec),
+    today: durationShort(Math.max(0, summary.today_completed_seconds) + (activeCountsToday ? activeSec : 0)),
+    week: durationShort(Math.max(0, summary.week_completed_seconds) + (activeCountsWeek ? activeSec : 0)),
   };
 }
 
