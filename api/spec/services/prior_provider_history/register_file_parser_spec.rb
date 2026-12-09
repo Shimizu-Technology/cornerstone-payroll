@@ -300,6 +300,18 @@ RSpec.describe PriorProviderHistory::RegisterFileParser do
       formula_rows = quickbooks_rows([ "Example, Ana", "Example, Ben" ])
       tieout = parse_register(rows_xlsx(formula_rows, formulas: { [ formula_rows.size - 1, 3 ] => "=SUM(D5:D6)" }), ".xlsx").tieout
       expect(tieout.unchecked).to include({ "pay_date" => nil, "field" => "Gross pay - Regular", "reason" => "formula" })
+
+      # Tax group summary columns (Employee taxes - total, Employer taxes - total) also tie out individually.
+      tax_total_rows = quickbooks_rows([ "Example, Ana", "Example, Ben" ])
+      tax_total_rows[3] = tax_total_rows[3] + [ "Employee taxes - total", "Employer taxes - total" ]
+      tax_total_rows[4] = tax_total_rows[4] + [ "-353.00", "153.00" ]
+      tax_total_rows[5] = tax_total_rows[5] + [ "-353.00", "153.00" ]
+      tax_total_rows[6] = tax_total_rows[6] + [ "-705.99", "306.01" ]
+      tax_total_error = refusal(rows_csv(tax_total_rows), ".csv")
+      expect(tax_total_error.problems).to contain_exactly(
+        "Employee taxes - total: Total row 705.99, paycheck rows 706.00 (difference -0.01)",
+        "Employer taxes - total: Total row 306.01, paycheck rows 306.00 (difference +0.01)"
+      )
     end
 
     it "does not skip dated employee rows whose name starts with Total" do

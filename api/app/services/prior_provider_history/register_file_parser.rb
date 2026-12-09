@@ -470,6 +470,12 @@ module PriorProviderHistory
           specs << { column: header, field: nil, negate: negative, quickbooks: true }
         end
       end
+      QB_TAX_PREFIXES.each do |prefix, negative|
+        column = "#{prefix}total"
+        next unless index.key?(column) && seen.add?(column)
+
+        specs << { column: column, field: nil, negate: negative, quickbooks: true }
+      end
       other_taxes.each do |column, negative|
         next unless seen.add?(column)
 
