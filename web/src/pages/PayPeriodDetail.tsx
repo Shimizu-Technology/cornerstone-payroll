@@ -1,4 +1,5 @@
 import { PayRunWageWarnings } from './pay-periods/pay-run/PayRunWageWarnings';
+import { PayRunSourceFreshness } from './pay-periods/pay-run/PayRunSourceFreshness';
 import { PayRunSupplementalWithholding } from './pay-periods/pay-run/PayRunSupplementalWithholding';
 import { PayrollCommitReceiptCard } from '@/components/payroll/PayrollCommitReceiptCard';
 import { PayRunCloseoutChecklist } from '@/components/payroll/PayRunCloseoutChecklist';
@@ -49,6 +50,15 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
   // A tab stays mounted once opened so returning to it keeps its state.
   const [openedTabs, setOpenedTabs] = useState<ReadonlySet<PayRunWorkspaceTab>>(() => new Set([activeTab]));
   if (!openedTabs.has(activeTab)) setOpenedTabs(new Set([...openedTabs, activeTab]));
+  // The Payroll and Checks time-check panels reload together when either
+  // records a plan, and when the user switches tabs (p2.10).
+  const [freshnessKey, setFreshnessKey] = useState(0);
+  const freshnessTab = useRef(activeTab);
+  useEffect(() => {
+    if (freshnessTab.current === activeTab) return;
+    freshnessTab.current = activeTab;
+    setFreshnessKey((key) => key + 1);
+  }, [activeTab]);
   const opened = (tab: PayRunWorkspaceTab) => openedTabs.has(tab);
   const state = usePayRunController({ ...props, loadsNonEmployeeChecks: !opened('checks') });
   const { activeCompany } = useCompany();
@@ -152,6 +162,12 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
     ...(payPeriod.status === 'committed' && payPeriod.correction_status !== 'voided' ? [{ text: preparedChecks ? `${preparedChecks} check${preparedChecks === 1 ? '' : 's'} prepared, not issued` : 'Review check preparation and payment delivery', href: route('checks') }] : []),
     ...(payPeriod.parallel_run ? [{ text: 'Parallel comparison · cannot commit', href: route('activity') }] : []),
   ];
+  const canApproveLateCorrection = auth?.hasCapability('approve_late_time_correction') === true && !!activeCompany &&
+    activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany);
+  const onFreshnessChanged = () => {
+    setFreshnessKey((key) => key + 1);
+    void sections.corrections.loadPayPeriod(payPeriod.id, true, true);
+  };
   return <div>
     <UnsavedPayrollChangesGuard dirty={(sections.processing.isDraft || sections.processing.isCalculated) && sections.hours.hasUnsavedWorksheetChanges} />
     <WorksheetDraftGuardDialog {...sections.worksheetDraftGuard} />
@@ -171,6 +187,8 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
       <section hidden={activeTab !== 'work'} aria-label="Payroll workspace" className="space-y-6">
         {sections.processing.isCalculated && sections.processing.payrollItems.length === 0 && <div role="status" className="rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900"><p className="font-semibold">This run has no saved pay</p><p>Open Hours and use Enter pay to re-enter each employee’s hours and adjustments from your source records, then calculate payroll. Recalculating alone cannot restore missing hours.</p></div>}
         <PayRunWageWarnings payPeriod={payPeriod} canReview={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)} />
+        {payPeriod.status !== 'draft' && <PayRunSourceFreshness payPeriod={payPeriod} placement="work" canApprovePlan={canApproveLateCorrection}
+          refreshKey={freshnessKey} onChanged={onFreshnessChanged} />}
         <PayRunSupplementalWithholding key={payPeriod.id}
           payPeriod={payPeriod} canEdit={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)}
           onChanged={(saved) => {
@@ -200,6 +218,8 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
       </section>
       <section hidden={activeTab !== 'checks'} aria-label="Checks and payments workspace" className="space-y-6">
         <DeferredTab opened={opened('checks')} label="Loading checks and payments">
+          <PayRunSourceFreshness payPeriod={payPeriod} placement="release" canApprovePlan={canApproveLateCorrection}
+            refreshKey={freshnessKey} onChanged={onFreshnessChanged} />
           {props.checksContent?.({ refreshToken: sections.checks.checkPrintRefreshToken, searchTerm: sections.checks.searchTerm, onChecksLoaded: sections.nonEmployeeChecks.handleNonEmployeeChecksLoaded }) ?? <><PayRunChecks {...sections.checks} /><PayRunNonEmployeeChecks {...sections.nonEmployeeChecks} /><PayRunCheckPrintDialog {...sections.printDialog} /></>}
           <PayRunSupportingDetails {...sections.supporting} section="checks" />
         </DeferredTab>

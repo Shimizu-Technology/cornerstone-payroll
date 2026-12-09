@@ -661,6 +661,12 @@ describe('API failure feedback across request types', () => {
 });
 
 describe('actionable API errors', () => {
+  it('keeps changed-employee-time conflicts free of the generic reload advice', () => {
+    const client = 'Employee time changed after this payroll was prepared. Cornerstone needs to recheck the updated time before you can approve it.';
+    expect(apiErrorMessage({ code: 'payroll_time_changed', error: client }, 409)).toBe(client);
+    expect(apiErrorMessage({ code: 'payroll_source_changed', error: 'Time changed after Cornerstone approval.' }, 409)).toBe('Time changed after Cornerstone approval.');
+    expect(apiErrorMessage({ error: 'Record changed.' }, 409)).toContain('Reload the record');
+  });
   it('retains validation details with readable field labels and deduplicates messages', () => {
     expect(apiErrorMessage({ error: 'Validation failed', errors: ['Validation failed'], details: { prior_year_fica_wages: ['must be verified'], plan_source_reference: ['is required'] } }, 422))
       .toBe('Validation failed; Prior-year Social Security wages: must be verified; Plan document or administrator reference: is required');

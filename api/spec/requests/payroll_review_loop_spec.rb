@@ -494,6 +494,56 @@ RSpec.describe "Published payroll review loop", type: :request do
     client_approve(-1)
     expect(response.parsed_body["code"]).to eq("stale_payroll_review_revision")
   end
+  describe "employee time changed after Cornerstone approved (p2.10)" do
+    def time_changed!
+      allow_any_instance_of(PayrollSourceFreshness).to receive(:verify_for_client_approval!).and_raise(
+        PayrollSourceFreshness::StaleError.new("payroll_source_changed",
+          format(PayrollSourceFreshness::STALE_SOURCE_MESSAGE, stage: "Cornerstone approval"))
+      )
+    end
+
+    before { staff_approve }
+
+    it "tells the client in plain words, with a distinct code and no staff steps" do
+      time_changed!
+
+      client_approve
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to eq(
+        "code" => "payroll_time_changed",
+        "error" => "Employee time changed after this payroll was prepared. Cornerstone needs to recheck the updated time before you can approve it."
+      )
+      expect(response.body).not_to match(/recalculate|late-correction|plan/i)
+      expect(review).to be_pending
+    end
+
+    it "points Cornerstone staff to the time check when overriding or recording client approval" do
+      allow_any_instance_of(Api::V1::Admin::PayPeriodsController).to receive(:require_recent_verification!)
+      staff.update!(role: "org_admin")
+      approver = client
+      allow_any_instance_of(Api::V1::Admin::PayPeriodsController).to receive(:authorized_client_approver!).and_return(approver)
+      time_changed!
+      @actor = staff
+
+      post "#{admin}/override_client_approval", params: {
+        revision_id: review.id, acknowledgement: PayrollReviewPackage::OVERRIDE_ACKNOWLEDGEMENT,
+        override_reason: "Client authorized staff to proceed."
+      }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("payroll_time_changed")
+      expect(response.parsed_body["error"]).to include("Time changed after Cornerstone approval", "time check on this pay run's Payroll tab")
+
+      post "#{admin}/record_client_approval", params: {
+        revision_id: review.id, client_approver_id: approver.id, acknowledgement: PayrollReviewPackage::APPROVAL_ACKNOWLEDGEMENT,
+        evidence_reference: "Email from client"
+      }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("payroll_time_changed")
+      expect(review).to be_pending
+    end
+  end
+
   describe "Cornerstone override" do
     before do
       staff_approve

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_09_171000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_09_172000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -5416,6 +5416,47 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_171000) do
     t.check_constraint "timekeeping_source IS NULL OR (timekeeping_source::text = ANY (ARRAY['schedule'::character varying::text, 'import'::character varying::text, 'manual'::character varying::text, 'correction_reference'::character varying::text, 'production_backfill'::character varying::text]))", name: "payroll_items_timekeeping_source_check"
   end
 
+  create_table "payroll_late_correction_deliveries", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.bigint "payroll_late_correction_disposition_id", null: false
+    t.bigint "target_pay_period_id", null: false
+    t.bigint "linked_by_id", null: false
+    t.datetime "linked_at", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "target_pay_period_id"], name: "idx_payroll_late_correction_deliveries_target"
+    t.index ["linked_by_id"], name: "index_payroll_late_correction_deliveries_on_linked_by_id"
+    t.index ["payroll_late_correction_disposition_id", "id"], name: "idx_payroll_late_correction_deliveries_disposition"
+    t.check_constraint "target_pay_period_id <> pay_period_id", name: "payroll_late_correction_deliveries_target_check"
+  end
+
+  create_table "payroll_late_correction_dispositions", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.bigint "payroll_source_seal_id", null: false
+    t.string "base_source_digest", null: false
+    t.string "observed_source_digest", null: false
+    t.datetime "observed_watermark_at"
+    t.string "paying_path", null: false
+    t.date "deliver_by", null: false
+    t.bigint "target_pay_period_id"
+    t.jsonb "changes_summary", default: [], null: false
+    t.string "reason", null: false
+    t.bigint "approved_by_id", null: false
+    t.datetime "approved_at", null: false
+    t.datetime "created_at", null: false
+    t.index ["approved_by_id"], name: "index_payroll_late_correction_dispositions_on_approved_by_id"
+    t.index ["company_id", "pay_period_id", "id"], name: "idx_payroll_late_corrections_period"
+    t.index ["id", "company_id", "pay_period_id"], name: "idx_payroll_late_corrections_tenant_period_key", unique: true
+    t.index ["payroll_source_seal_id", "base_source_digest"], name: "idx_payroll_late_corrections_single_payer", unique: true
+    t.index ["target_pay_period_id"], name: "idx_payroll_late_corrections_target", where: "(target_pay_period_id IS NOT NULL)"
+    t.check_constraint "base_source_digest::text ~ '^[0-9a-f]{64}$'::text AND observed_source_digest::text ~ '^[0-9a-f]{64}$'::text AND base_source_digest::text <> observed_source_digest::text", name: "payroll_late_corrections_digest_check"
+    t.check_constraint "char_length(btrim(reason::text)) >= 10 AND char_length(btrim(reason::text)) <= 1000", name: "payroll_late_corrections_reason_check"
+    t.check_constraint "jsonb_typeof(changes_summary) = 'array'::text", name: "payroll_late_corrections_summary_check"
+    t.check_constraint "paying_path::text = ANY (ARRAY['next_regular_payroll'::character varying, 'corrective_paycheck'::character varying]::text[])", name: "payroll_late_corrections_paying_path_check"
+    t.check_constraint "target_pay_period_id IS NULL OR target_pay_period_id <> pay_period_id", name: "payroll_late_corrections_target_check"
+  end
+
   create_table "payroll_liability_check_allocations", force: :cascade do |t|
     t.decimal "amount", precision: 14, scale: 2, null: false
     t.bigint "company_id", null: false
@@ -5588,6 +5629,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_171000) do
     t.index ["changes_requested_by_id"], name: "index_payroll_review_packages_on_changes_requested_by_id"
     t.index ["company_id"], name: "index_payroll_review_packages_on_company_id"
     t.index ["generated_by_id"], name: "index_payroll_review_packages_on_generated_by_id"
+    t.index ["id", "company_id", "pay_period_id"], name: "idx_payroll_review_packages_tenant_period_key", unique: true
     t.index ["pay_period_id", "revision"], name: "idx_payroll_review_packages_period_revision", unique: true
     t.index ["pay_period_id"], name: "idx_payroll_review_packages_current", unique: true, where: "(superseded_at IS NULL)"
     t.index ["pay_period_id"], name: "index_payroll_review_packages_on_pay_period_id"
@@ -5622,6 +5664,33 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_171000) do
     t.check_constraint "jsonb_typeof(staff_notification_plan) = 'object'::text", name: "payroll_run_receipts_staff_notification_plan_object"
     t.check_constraint "receipt_number::text ~ '^RCP-[0-9]{4}-[0-9]{4,}$'::text", name: "payroll_run_receipts_receipt_number_format"
     t.check_constraint "run_kind::text = ANY (ARRAY['regular'::character varying::text, 'off_cycle'::character varying::text, 'corrective_paycheck'::character varying::text])", name: "payroll_run_receipts_run_kind_check"
+  end
+
+  create_table "payroll_source_seals", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.bigint "payroll_review_package_id"
+    t.string "stage", null: false
+    t.string "payable_revision_digest", null: false
+    t.string "source_digest", null: false
+    t.string "native_manifest_digest"
+    t.datetime "source_watermark_at"
+    t.date "spanning_started_on", null: false
+    t.date "spanning_ended_on", null: false
+    t.date "material_ended_on", null: false
+    t.jsonb "evidence", default: {}, null: false
+    t.bigint "sealed_by_id"
+    t.datetime "sealed_at", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "pay_period_id", "stage", "id"], name: "idx_payroll_source_seals_period_stage"
+    t.index ["id", "company_id", "pay_period_id"], name: "idx_payroll_source_seals_tenant_period_key", unique: true
+    t.index ["payroll_review_package_id"], name: "idx_payroll_source_seals_review_package", where: "(payroll_review_package_id IS NOT NULL)"
+    t.index ["sealed_by_id"], name: "index_payroll_source_seals_on_sealed_by_id"
+    t.check_constraint "(stage::text = 'client_approval'::text) = (payroll_review_package_id IS NOT NULL)", name: "payroll_source_seals_review_package_check"
+    t.check_constraint "jsonb_typeof(evidence) = 'object'::text", name: "payroll_source_seals_evidence_check"
+    t.check_constraint "payable_revision_digest::text ~ '^[0-9a-f]{64}$'::text AND source_digest::text ~ '^[0-9a-f]{64}$'::text AND (native_manifest_digest IS NULL OR native_manifest_digest::text ~ '^[0-9a-f]{64}$'::text)", name: "payroll_source_seals_digest_check"
+    t.check_constraint "spanning_started_on <= material_ended_on AND material_ended_on <= spanning_ended_on", name: "payroll_source_seals_range_check"
+    t.check_constraint "stage::text = ANY (ARRAY['staff_approval'::character varying, 'client_approval'::character varying, 'commit'::character varying]::text[])", name: "payroll_source_seals_stage_check"
   end
 
   create_table "payroll_standing_changes", force: :cascade do |t|
@@ -8345,7 +8414,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_171000) do
     t.check_constraint "ends_on >= starts_on AND (ends_on - starts_on) <= 366", name: "tk_period_locks_range_check"
     t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_period_locks_fingerprint_check"
     t.check_constraint "status::text = 'locked'::text AND unlock_reason IS NULL AND unlocked_by_user_id IS NULL AND unlocked_at IS NULL AND unlock_action_key IS NULL OR status::text = 'unlocked'::text AND unlocked_by_user_id IS NOT NULL AND unlocked_at IS NOT NULL AND unlock_reason IS NOT NULL AND char_length(btrim(unlock_reason)) >= 1 AND char_length(btrim(unlock_reason)) <= 1000 AND unlock_action_key IS NOT NULL AND char_length(btrim(unlock_action_key::text)) >= 1 AND char_length(btrim(unlock_action_key::text)) <= 128", name: "tk_period_locks_lifecycle_check"
-    t.check_constraint "status::text = ANY (ARRAY['locked'::character varying, 'unlocked'::character varying]::text[])", name: "tk_period_locks_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['locked'::character varying::text, 'unlocked'::character varying::text])", name: "tk_period_locks_status_check"
     t.exclusion_constraint "company_id WITH =, daterange(starts_on, ends_on, '[]'::text) WITH &&", where: "(status)::text = 'locked'::text", using: :gist, name: "tk_period_locks_no_overlap"
   end
 
@@ -8689,7 +8758,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_171000) do
     t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 1000", name: "tk_shift_auto_closures_reason_check"
     t.check_constraint "closed_at >= original_clocked_in_at AND closed_at <= detected_at", name: "tk_shift_auto_closures_interval_check"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "tk_shift_auto_closures_metadata_check"
-    t.check_constraint "prior_status::text = ANY (ARRAY['working'::character varying, 'on_break'::character varying]::text[])", name: "tk_shift_auto_closures_prior_status_check"
+    t.check_constraint "prior_status::text = ANY (ARRAY['working'::character varying::text, 'on_break'::character varying::text])", name: "tk_shift_auto_closures_prior_status_check"
     t.check_constraint "threshold_seconds >= 3600 AND threshold_seconds <= 86400", name: "tk_shift_auto_closures_threshold_check"
     t.check_constraint "worked_seconds >= 0", name: "tk_shift_auto_closures_worked_check"
   end
@@ -10431,6 +10500,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_171000) do
   add_foreign_key "payroll_items", "payroll_items", column: "financial_correction_origin_item_id", on_delete: :restrict
   add_foreign_key "payroll_items", "users", column: "payroll_reversed_by_id"
   add_foreign_key "payroll_items", "users", column: "voided_by_user_id", on_delete: :nullify
+  add_foreign_key "payroll_late_correction_deliveries", "companies", on_delete: :restrict
+  add_foreign_key "payroll_late_correction_deliveries", "pay_periods", column: ["target_pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_payroll_late_correction_deliveries_target_period", on_delete: :restrict
+  add_foreign_key "payroll_late_correction_deliveries", "payroll_late_correction_dispositions", column: ["payroll_late_correction_disposition_id", "company_id", "pay_period_id"], primary_key: ["id", "company_id", "pay_period_id"], name: "fk_payroll_late_correction_deliveries_disposition", on_delete: :restrict
+  add_foreign_key "payroll_late_correction_deliveries", "users", column: "linked_by_id", on_delete: :restrict
+  add_foreign_key "payroll_late_correction_dispositions", "companies", on_delete: :restrict
+  add_foreign_key "payroll_late_correction_dispositions", "pay_periods", column: ["target_pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_payroll_late_corrections_target_period", on_delete: :restrict
+  add_foreign_key "payroll_late_correction_dispositions", "payroll_source_seals", column: ["payroll_source_seal_id", "company_id", "pay_period_id"], primary_key: ["id", "company_id", "pay_period_id"], name: "fk_payroll_late_corrections_seal", on_delete: :restrict
+  add_foreign_key "payroll_late_correction_dispositions", "users", column: "approved_by_id", on_delete: :restrict
   add_foreign_key "payroll_liability_check_allocations", "companies", on_delete: :restrict
   add_foreign_key "payroll_liability_check_allocations", "non_employee_checks", on_delete: :restrict
   add_foreign_key "payroll_liability_check_allocations", "payroll_liability_entries", on_delete: :restrict
@@ -10460,6 +10537,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_171000) do
   add_foreign_key "payroll_review_packages", "users", column: "generated_by_id", on_delete: :nullify
   add_foreign_key "payroll_run_receipts", "companies", on_delete: :restrict
   add_foreign_key "payroll_run_receipts", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_payroll_run_receipts_pay_period_tenant", on_delete: :restrict
+  add_foreign_key "payroll_source_seals", "companies", on_delete: :restrict
+  add_foreign_key "payroll_source_seals", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_payroll_source_seals_pay_period", on_delete: :restrict
+  add_foreign_key "payroll_source_seals", "payroll_review_packages", column: ["payroll_review_package_id", "company_id", "pay_period_id"], primary_key: ["id", "company_id", "pay_period_id"], name: "fk_payroll_source_seals_review_package", on_delete: :restrict
+  add_foreign_key "payroll_source_seals", "users", column: "sealed_by_id", on_delete: :restrict
   add_foreign_key "payroll_standing_changes", "companies"
   add_foreign_key "payroll_standing_changes", "employee_wage_rates", on_delete: :nullify
   add_foreign_key "payroll_standing_changes", "employees"

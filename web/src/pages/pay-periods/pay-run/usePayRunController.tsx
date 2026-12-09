@@ -21,6 +21,7 @@ import { intakeAdaptersForPayPeriod } from '@/lib/importSources';
 import { payrollTaxSummary } from '@/lib/payroll-tax-summary';
 import { capturedSourceHoursLocked, worksheetHoursInvalid, worksheetPayBasisHold } from '@/lib/captured-source-worksheet';
 import { parsePayRunId } from '@/lib/pay-run-filters';
+import { notifyPayrollSourceFreshness } from '@/lib/payroll-source-freshness-event';
 import { ApiError, payPeriodsApi, employeesApi, nonEmployeeChecksApi, type PayrollCommitSnapshot } from '@/services/api';
 
 import { useAireCalendarRefresh } from '@/hooks/useAireCalendarRefresh';
@@ -1145,6 +1146,7 @@ export function usePayRunController({
         notes: clientApprovalNotes.trim() || undefined,
       });
       const result = await response.json().catch(() => null);
+      if (!response.ok && result?.code === 'payroll_time_changed') notifyPayrollSourceFreshness();
       if (!response.ok) throw new Error(stepUpErrorMessage(result, 'Failed to record client approval'));
       setPayPeriod(current => current?.id === payPeriod.id && current.payroll_review?.id === payPeriod.payroll_review?.id
         ? { ...current, payroll_review: result.payroll_review } : current);

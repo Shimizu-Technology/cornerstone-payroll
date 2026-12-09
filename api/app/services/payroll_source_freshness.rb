@@ -1,0 +1,952 @@
+# frozen_string_literal: true
+
+require "digest"
+
+# Binds staff approval, client approval, commit and payment release to the
+# exact payable revision and the native time evidence behind it (p2.10).
+#
+# The evidence covers every workweek that touches the pay period, from the
+# first day of the workweek holding the period's start date through the
+# period's end date. Weekly overtime is allocated in date order, so time on
+# the trailing days of the last workweek cannot change a single-rate run's
+# pay. Those days belong to the next run's evidence, whose leading spanning
+# days include them. A verified weighted-average mixed-rate worker
+# (29 CFR 778.115) is different: the whole workweek's hours set the regular
+# rate, so the evidence then runs through spanning_ended_on.
+#
+# Regular runs cover every active, non-excluded worker with a clock subject,
+# not only the workers who had pay at approval, so a first shift recorded
+# after approval still counts.
+#
+# Material evidence: shift clock instants, dates, worked and break seconds,
+# breaks, applied shift corrections, manager review decisions, meal-waiver
+# and split-shift attestations, the company workweek and overtime thresholds,
+# and the native worksheet day revisions. Notes and metadata are not material.
+#
+# Lock order (callers already hold the earlier locks):
+#   Organization (FOR KEY SHARE) -> Company (FOR UPDATE) -> module switches
+#   -> PayPeriod (FOR UPDATE) -> acting User (FOR SHARE, late-correction plans only)
+#   -> TimekeepingClockSubject (FOR SHARE, ascending id)
+# Native writers take Organization and Company FOR SHARE, then lock the clock
+# subject FOR UPDATE before changing a shift, break, correction, review
+# decision or worksheet day. The guarded action's Company FOR UPDATE and its
+# subject FOR SHARE locks each make an edit either commit before the seal
+# reads it or wait until the guarded action ends. A writer must never lock the
+# subject before Company: its row inserts need a key-share lock on Company.
+#
+# Companies without native clock subjects for the run's employees skip all of
+# this: no locks, no seals and no new checks. Every real client stays there
+# while native timekeeping is switched off.
+class PayrollSourceFreshness
+  class Error < StandardError; end
+  class InvalidDisposition < Error; end
+
+  class StaleError < Error
+    attr_reader :code, :details
+
+    def initialize(code, message, details = {})
+      @code = code
+      @details = details
+      super(message)
+    end
+  end
+
+  STAGE_LABELS = {
+    "staff_approval" => "Cornerstone approval",
+    "client_approval" => "client approval",
+    "commit" => "commit"
+  }.freeze
+  KIND_LABELS = {
+    "shift" => "Clock times",
+    "break" => "Break",
+    "correction" => "Applied time correction",
+    "review" => "Manager time review",
+    "daily_record" => "Hours worksheet day",
+    "exception" => "Meal or split-shift attestation",
+    "workweek" => "Workweek overtime setting"
+  }.freeze
+  CHANGE_LABELS = { "added" => "added", "changed" => "changed", "removed" => "removed" }.freeze
+
+  STALE_SOURCE_MESSAGE = "Time changed after %<stage>s. Recalculate payroll and approve it again, " \
+    "or record an approved late-correction plan that pays the change through one later payroll."
+  STALE_RELEASE_MESSAGE = "Time changed after this payroll was committed. Record an approved late-correction plan " \
+    "that pays the change through one later payroll before releasing payment."
+  STALE_REVISION_MESSAGE = "Payroll changed after %<stage>s. Recalculate payroll and approve it again."
+  UNSEALED_MESSAGE = "Native time for this payroll has no approval record. Unapprove, recalculate and approve payroll again."
+  UNSEALED_RELEASE_MESSAGE = "This payroll was committed without a time record for its native hours. " \
+    "Review the native hours with an admin before releasing payment."
+  PLAN_ALREADY_RECORDED_MESSAGE = "Another late-correction plan was just recorded for this change. Reload and review it."
+
+  RELEASE_VERIFIED_KEY = :payroll_source_release_verified
+
+  Evidence = Struct.new(
+    :payable_revision_digest, :source_digest, :native_manifest_digest, :source_watermark_at,
+    :spanning_started_on, :spanning_ended_on, :material_ended_on, :entries,
+    keyword_init: true
+  )
+
+  # Clock subjects whose time this run's pay depends on.
+  def self.subjects_scope(pay_period)
+    scope = TimekeepingClockSubject.where(company_id: pay_period.company_id)
+    on_run = scope.where(employee_id: PayrollItem.where(pay_period_id: pay_period.id).select(:employee_id))
+    return on_run unless pay_period.regular_cycle? && pay_period.regular_run?
+
+    active = Employee.active.where(company_id: pay_period.company_id)
+      .where.not(id: PayPeriodExcludedEmployee.where(pay_period_id: pay_period.id).select(:employee_id))
+    on_run.or(scope.where(employee_id: active.select(:id)))
+  end
+
+  def self.applies?(pay_period)
+    return false unless pay_period&.persisted?
+
+    subjects_scope(pay_period).exists?
+  end
+
+  # Read-only check used by every payment-release action through
+  # PayrollItem#ensure_financial_source_payment_ready!. Inside a
+  # fence_release! block the fenced verification already covers it.
+  def self.require_release_ready!(pay_period)
+    return unless pay_period&.committed?
+    return if release_verified?(pay_period)
+    return unless applies?(pay_period)
+
+    new(pay_period).verify_for_release!
+  end
+
+  # The plain reason payment release is on hold, for queues and lists.
+  def self.release_blocker(pay_period)
+    require_release_ready!(pay_period)
+    nil
+  rescue Error => e
+    e.message
+  end
+
+  # Opens the release fence at the start of a payment-release transaction,
+  # before any paycheck row lock, then verifies under that fence once. With a
+  # block, every paycheck check inside it reuses that one verification.
+  def self.fence_release!(pay_period, &block)
+    raise Error, "Payment release must run inside a transaction" unless ApplicationRecord.connection.transaction_open?
+    unless pay_period&.committed? && !release_verified?(pay_period, fenced: true)
+      return block&.call
+    end
+
+    if applies?(pay_period)
+      company = Company.find(pay_period.company_id)
+      OrganizationLock.acquire!(company.organization_id, mode: "FOR KEY SHARE")
+      Company.lock.find(pay_period.company_id)
+      locked_period = PayPeriod.lock.find(pay_period.id)
+      new(locked_period).verify_for_release!(lock: true)
+    end
+    with_release_verified(pay_period, :fenced, &block) if block
+  end
+
+  # Unlocked read-only verification, once for the block, for checks made
+  # before a fenced step (for example, before rendering a check package).
+  def self.check_release!(pay_period, &block)
+    return block&.call if !pay_period&.committed? || release_verified?(pay_period)
+
+    new(pay_period).verify_for_release! if applies?(pay_period)
+    with_release_verified(pay_period, :checked, &block) if block
+  end
+
+  def self.release_verified?(pay_period, fenced: false)
+    level = Thread.current[RELEASE_VERIFIED_KEY]&.[](pay_period.id)
+    fenced ? level == :fenced : level.present?
+  end
+
+  def self.with_release_verified(pay_period, level)
+    verified = (Thread.current[RELEASE_VERIFIED_KEY] ||= {})
+    previous = verified[pay_period.id]
+    verified[pay_period.id] = level unless previous == :fenced
+    begin
+      yield
+    ensure
+      previous ? verified[pay_period.id] = previous : verified.delete(pay_period.id)
+    end
+  end
+  private_class_method :with_release_verified
+
+  def initialize(pay_period)
+    @pay_period = pay_period
+  end
+
+  attr_reader :pay_period
+
+  def applies?
+    return @applies if defined?(@applies)
+
+    @applies = self.class.applies?(pay_period)
+  end
+
+  def evidence(lock: false)
+    subjects = subjects_scope.order(:id)
+    subjects = subjects.lock("FOR SHARE") if lock
+    subjects = subjects.to_a
+    employee_by_subject = subjects.to_h { |subject| [ subject.id, subject.employee_id ] }
+    employee_ids = employee_by_subject.values.compact.uniq
+    span_start, span_end, material_end = ranges(employee_ids)
+
+    entries = []
+    watermarks = []
+    shifts = shifts_for(subjects.map(&:id), span_start, material_end)
+    shift_employee = {}
+    shifts.each do |shift|
+      employee_id = employee_by_subject.fetch(shift.clock_subject_id)
+      shift_employee[shift.id] = [ employee_id, shift.clock_in_work_date ]
+      watermarks << shift.updated_at
+      entries << entry("shift", shift.id, employee_id, shift.clock_in_work_date, [
+        shift.status, iso(shift.clocked_in_at), iso(shift.clocked_out_at), shift.clock_in_work_date&.iso8601,
+        shift.clock_out_work_date&.iso8601, shift.workweek_started_on&.iso8601, shift.worked_seconds,
+        shift.paid_break_seconds, shift.unpaid_break_seconds, shift.entry_source
+      ])
+    end
+
+    shift_ids = shift_employee.keys
+    if shift_ids.any?
+      TimekeepingBreak.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
+        employee_id, work_date = shift_employee.fetch(row.shift_id)
+        watermarks << row.updated_at
+        entries << entry("break", row.id, employee_id, work_date, [
+          row.shift_id, row.break_type, row.status, iso(row.started_at), iso(row.ended_at), row.duration_seconds,
+          row.paid, row.qualifying_unpaid_meal, row.fully_relieved
+        ])
+      end
+      TimekeepingShiftCorrection.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
+        employee_id, = shift_employee.fetch(row.shift_id)
+        watermarks << row.created_at
+        entries << entry("correction", row.id, employee_id, row.corrected_clock_in_work_date, [
+          row.shift_id, row.revision_number, iso(row.corrected_clocked_in_at), iso(row.corrected_clocked_out_at),
+          row.corrected_clock_in_work_date.iso8601, row.corrected_clock_out_work_date.iso8601,
+          row.corrected_workweek_started_on.iso8601, row.corrected_worked_seconds,
+          row.corrected_paid_break_seconds, row.corrected_unpaid_break_seconds
+        ])
+      end
+      TimekeepingShiftReviewDecision.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
+        employee_id, work_date = shift_employee.fetch(row.shift_id)
+        watermarks << row.created_at
+        entries << entry("review", row.id, employee_id, work_date, [
+          row.shift_id, row.decision_number, row.review_status, row.overtime_authorization_status,
+          row.compensable_worked_seconds, row.shift_correction_id
+        ])
+      end
+      TimekeepingShiftException.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
+        employee_id, = shift_employee.fetch(row.shift_id)
+        watermarks << row.created_at
+        entries << entry("exception", row.id, employee_id, row.work_date, [
+          row.shift_id, row.related_shift_id, row.exception_type, row.authority_kind, row.work_date.iso8601,
+          row.workweek_started_on.iso8601, row.worker_consented, row.employer_consented, row.extraordinary_emergency
+        ])
+      end
+    end
+
+    # The workweek start and overtime thresholds decide how hours split into
+    # regular and overtime pay. A later setting that ends after the span is the
+    # same setting for this run.
+    CompanyWorkweek.where(company_id: pay_period.company_id)
+      .where("effective_on <= ? AND (ends_on IS NULL OR ends_on >= ?)", span_end, span_start).order(:id).each do |row|
+        watermarks << row.updated_at
+        entries << entry("workweek", row.id, nil, row.effective_on, [
+          row.effective_on.iso8601, (row.ends_on.iso8601 if row.ends_on && row.ends_on < span_end),
+          row.starts_on_weekday, row.starts_at_minutes, row.timezone,
+          row.weekly_overtime_threshold_hours&.to_d&.to_s("F"), row.daily_overtime_threshold_hours&.to_d&.to_s("F")
+        ])
+      end
+
+    native_entries = []
+    if employee_ids.any?
+      DailyTimeRecord.current.native_clock
+        .where(company_id: pay_period.company_id, employee_id: employee_ids, work_date: span_start..material_end)
+        .order(:employee_id, :work_date, :id).each do |row|
+          watermarks << row.updated_at
+          native_entries << entry("daily_record", row.id, row.employee_id, row.work_date, [
+            row.revision, row.supersedes_id, row.projection_fingerprint, row.actual_worked_hours&.to_d&.to_s("F")
+          ])
+        end
+    end
+    entries.concat(native_entries)
+    entries.sort_by! { |row| row.fetch("key") }
+
+    Evidence.new(
+      payable_revision_digest: payable_revision_digest,
+      source_digest: digest([ "native_time_v1", pay_period.company_id, span_start.iso8601, material_end.iso8601,
+        entries.map { |row| [ row.fetch("key"), row.fetch("fingerprint") ] } ]),
+      native_manifest_digest: native_entries.any? ? digest(native_entries.map { |row| [ row.fetch("key"), row.fetch("fingerprint") ] }) : nil,
+      source_watermark_at: watermarks.compact.max,
+      spanning_started_on: span_start,
+      spanning_ended_on: span_end,
+      material_ended_on: material_end,
+      entries: entries
+    )
+  end
+
+  # Called inside the locked approval or commit transaction.
+  def seal!(stage:, actor:, at: Time.current, review_package: nil)
+    return unless applies?
+
+    current = evidence(lock: true)
+    PayrollSourceSeal.create!(
+      company_id: pay_period.company_id,
+      pay_period_id: pay_period.id,
+      payroll_review_package: review_package,
+      stage: stage,
+      payable_revision_digest: current.payable_revision_digest,
+      source_digest: current.source_digest,
+      native_manifest_digest: current.native_manifest_digest,
+      source_watermark_at: current.source_watermark_at,
+      spanning_started_on: current.spanning_started_on,
+      spanning_ended_on: current.spanning_ended_on,
+      material_ended_on: current.material_ended_on,
+      evidence: { "version" => 1, "entries" => current.entries },
+      sealed_by: actor&.persisted? ? actor : nil,
+      sealed_at: at
+    )
+  end
+
+  def verify_for_client_approval!
+    return unless applies?
+
+    verify_against!(staff_seal, stage: "staff_approval", allow_disposition: true)
+  end
+
+  def verify_for_commit!
+    return unless applies?
+
+    verify_against!(approval_seal, stage: approval_stage, allow_disposition: true)
+  end
+
+  def verify_for_release!(lock: false)
+    seal = commit_seal
+    unless seal
+      raise StaleError.new("payroll_source_unsealed", UNSEALED_RELEASE_MESSAGE, state_details(nil, nil))
+    end
+
+    current = evidence(lock: lock)
+    return seal if covered?(seal, current.source_digest)
+
+    raise StaleError.new("payroll_source_changed", STALE_RELEASE_MESSAGE, state_details(seal, current))
+  end
+
+  # The seal the current state is checked against. While a required client
+  # approval is still pending, Cornerstone's approval seal is the reference,
+  # so a change after staff approval is visible and can get a plan.
+  def reference_seal
+    return commit_seal if pay_period.committed?
+    return unless pay_period.approved?
+    return staff_seal unless client_approval_required?
+
+    current_review_package&.approved? ? client_seal : staff_seal
+  end
+
+  def status_payload
+    awaiting = awaiting_delivery
+    awaiting_fields = { "accepted_corrections_awaiting_delivery" => awaiting, "awaiting_delivery_count" => awaiting.size }
+    return { "applies" => false, "state" => "not_applicable" }.merge(awaiting_fields) unless applies?
+
+    seal = reference_seal
+    current = evidence
+    stage = seal&.stage || (pay_period.committed? ? "commit" : approval_stage)
+    state, code, message = status_for(seal, current, stage)
+    {
+      "applies" => true,
+      "state" => state,
+      "code" => code,
+      "message" => message,
+      "stage" => stage,
+      "stage_label" => STAGE_LABELS[stage],
+      "commit_allowed" => !pay_period.committed? && pay_period.approved? && state.in?(%w[fresh covered]),
+      "release_allowed" => pay_period.committed? && state.in?(%w[fresh covered]),
+      "disposition_allowed" => seal.present? && state == "stale" && code == "payroll_source_changed",
+      "sealed_at" => seal&.sealed_at&.iso8601,
+      "sealed_by_name" => seal&.sealed_by&.name,
+      "sealed_watermark_at" => seal&.source_watermark_at&.iso8601(6),
+      "current_watermark_at" => current.source_watermark_at&.iso8601(6),
+      "spanning_started_on" => current.spanning_started_on.iso8601,
+      "spanning_ended_on" => current.spanning_ended_on.iso8601,
+      "material_ended_on" => current.material_ended_on.iso8601,
+      "expected_source_digest" => current.source_digest,
+      "today" => PayrollBusinessClock.today.iso8601,
+      "latest_deliver_by" => next_regular_payday.iso8601,
+      "paying_paths" => PayrollLateCorrectionDisposition::PAYING_PATHS.map do |path|
+        { "key" => path, "label" => PayrollLateCorrectionDisposition::PAYING_PATH_LABELS.fetch(path) }
+      end,
+      "eligible_target_pay_periods" => eligible_target_pay_periods.map { |target| present_target(target) },
+      "changes" => seal ? present_changes(uncovered_changes(seal, current)) : [],
+      "dispositions" => dispositions.map { |row| present_disposition(row) }
+    }.merge(awaiting_fields)
+  end
+
+  # Records an approved, timely plan to pay a late change through one later
+  # payroll. Runs under the same fence as commit and payment release.
+  def record_disposition!(actor:, expected_source_digest:, paying_path:, deliver_by:, reason:, target_pay_period_id: nil)
+    raise InvalidDisposition, "Exit Sign in as before approving a late-correction plan." if Current.view_as_grant
+    disposition = nil
+    ModuleSwitch.with_open_locks(pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do
+      pay_period.lock!
+      reset_memos!
+      raise InvalidDisposition, "This payroll has no native time to plan for." unless applies?
+      validate_disposition_actor!(actor, "approve a late-correction plan")
+
+      seal = reference_seal
+      unless seal
+        raise InvalidDisposition, "Approve this payroll first. Before approval, recalculate to include the change."
+      end
+
+      current = evidence(lock: true)
+      unless ActiveSupport::SecurityUtils.secure_compare(current.source_digest, expected_source_digest.to_s)
+        raise StaleError.new("payroll_source_changed_again",
+          "Time changed again while you were reviewing. Reload the changes and review them again.",
+          state_details(seal, current))
+      end
+      base = chain_end(seal)
+      raise StaleError.new("payroll_source_changed_again", PLAN_ALREADY_RECORDED_MESSAGE, state_details(seal, current)) if base == current.source_digest
+
+      path = paying_path.to_s
+      unless PayrollLateCorrectionDisposition::PAYING_PATHS.include?(path)
+        raise InvalidDisposition, "Choose which payroll pays this change."
+      end
+      due = parse_date!(deliver_by)
+      latest = next_regular_payday
+      if due < PayrollBusinessClock.today || due > latest
+        raise InvalidDisposition,
+          "Pay the change by the next regular payday (#{latest.strftime('%b %-d, %Y')}) or sooner. A later date is not timely."
+      end
+      changes = uncovered_changes(seal, current)
+      raise InvalidDisposition, "No time changes need a plan." if changes.empty?
+      target = resolve_target!(target_pay_period_id, path, due, employee_ids: changes.filter_map { |row| row["employee_id"] },
+        observed_watermark_at: current.source_watermark_at)
+
+      disposition = PayrollLateCorrectionDisposition.create!(
+        company_id: pay_period.company_id,
+        pay_period: pay_period,
+        payroll_source_seal: seal,
+        base_source_digest: base,
+        observed_source_digest: current.source_digest,
+        observed_watermark_at: current.source_watermark_at,
+        paying_path: path,
+        deliver_by: due,
+        target_pay_period: target,
+        changes_summary: changes,
+        reason: reason.to_s.strip,
+        approved_by: actor,
+        approved_at: Time.current
+      )
+      AuditLog.record!(user: actor, company_id: pay_period.company_id,
+        action: "payroll_source.late_correction_disposition", event_category: "payroll",
+        record_type: "PayrollLateCorrectionDisposition", record_id: disposition.id,
+        metadata: { pay_period_id: pay_period.id, seal_id: seal.id, seal_stage: seal.stage, paying_path: path,
+          deliver_by: due.iso8601, target_pay_period_id: target&.id, change_count: changes.size,
+          base_source_digest: base, observed_source_digest: current.source_digest })
+    end
+    disposition
+  rescue ActiveRecord::RecordNotUnique
+    raise StaleError.new("payroll_source_changed_again", PLAN_ALREADY_RECORDED_MESSAGE, {})
+  rescue ActiveRecord::RecordInvalid => e
+    raise InvalidDisposition, e.record.errors.full_messages.join(", ")
+  end
+
+  # Links the payroll that pays an approved plan, when it did not exist yet at
+  # approval. Append-only: the latest link is the plan's paying payroll.
+  def link_delivery!(actor:, disposition_id:, target_pay_period_id:)
+    raise InvalidDisposition, "Exit Sign in as before linking the paying payroll." if Current.view_as_grant
+    delivery = nil
+    ModuleSwitch.with_open_locks(pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS) do
+      pay_period.lock!
+      reset_memos!
+      validate_disposition_actor!(actor, "link the paying payroll")
+
+      disposition = dispositions.find { |row| row.id.to_s == disposition_id.to_s }
+      raise InvalidDisposition, "That late-correction plan was not found for this payroll." unless disposition
+      unless lineage?(disposition)
+        raise InvalidDisposition, "This plan was replaced when payroll was approved again. It does not need a paying payroll."
+      end
+      raise InvalidDisposition, "A committed payroll already pays this plan." if disposition.delivered?
+      raise InvalidDisposition, "Choose the payroll that pays this change." if target_pay_period_id.blank?
+
+      target = resolve_target!(target_pay_period_id, disposition.paying_path, disposition.deliver_by,
+        employee_ids: Array(disposition.changes_summary).filter_map { |row| row["employee_id"] }, allow_late: disposition.overdue?,
+        observed_watermark_at: disposition.observed_watermark_at, except_disposition: disposition)
+      previous_target_id = disposition.effective_target_pay_period&.id
+      raise InvalidDisposition, "This plan is already linked to that payroll." if previous_target_id == target.id
+
+      delivery = PayrollLateCorrectionDelivery.create!(
+        company_id: pay_period.company_id,
+        pay_period: pay_period,
+        payroll_late_correction_disposition: disposition,
+        target_pay_period: target,
+        linked_by: actor,
+        linked_at: Time.current
+      )
+      AuditLog.record!(user: actor, company_id: pay_period.company_id,
+        action: "payroll_source.late_correction_delivery", event_category: "payroll",
+        record_type: "PayrollLateCorrectionDelivery", record_id: delivery.id,
+        metadata: { pay_period_id: pay_period.id, disposition_id: disposition.id, paying_path: disposition.paying_path,
+          deliver_by: disposition.deliver_by.iso8601, target_pay_period_id: target.id,
+          previous_target_pay_period_id: previous_target_id, overdue: disposition.overdue? })
+    end
+    delivery
+  rescue ActiveRecord::RecordInvalid => e
+    raise InvalidDisposition, e.record.errors.full_messages.join(", ")
+  end
+
+  private
+
+  def reset_memos!
+    %i[@applies @dispositions @chains @lineage_start_seal @current_review_package @employee_names].each do |name|
+      remove_instance_variable(name) if instance_variable_defined?(name)
+    end
+  end
+
+  def subjects_scope
+    self.class.subjects_scope(pay_period)
+  end
+
+  def ranges(employee_ids)
+    span_start = workweek_start(pay_period.start_date)
+    span_end = workweek_start(pay_period.end_date) + 6.days
+    material_end = weighted_mixed_rate?(employee_ids, span_start, span_end) ? span_end : pay_period.end_date
+    [ span_start, span_end, material_end ]
+  end
+
+  def workweek_start(date)
+    weekday = CompanyWorkweek.for_date(pay_period.company_id, date)&.starts_on_weekday || 0
+    date - ((date.wday - weekday) % 7).days
+  end
+
+  # A verified weighted-average worker's regular rate uses every hour of the
+  # workweek, so the trailing days after the period end change this run's pay.
+  def weighted_mixed_rate?(employee_ids, starts_on, ends_on)
+    return false if employee_ids.empty?
+
+    EmployeeWorkProfile.where(company_id: pay_period.company_id, employee_id: employee_ids)
+      .where("effective_on <= ? AND (ends_on IS NULL OR ends_on >= ?)", ends_on, starts_on)
+      .any?(&:verified_weighted_mixed_rate?)
+  end
+
+  # Shifts dated in the material range, shifts whose raw or corrected clock
+  # interval overlaps it, and shifts a correction moves into it.
+  def shifts_for(subject_ids, starts_on, ends_on)
+    return [] if subject_ids.empty?
+
+    window_start, = Timekeeping::PolicyEvaluator.guam_day_bounds(starts_on)
+    _, window_end = Timekeeping::PolicyEvaluator.guam_day_bounds(ends_on)
+    shifts = TimekeepingShift.where(company_id: pay_period.company_id, clock_subject_id: subject_ids)
+    overlapping = shifts.overlapping_raw_or_effective_interval(window_start, window_end).pluck("timekeeping_shifts.id")
+    corrected = TimekeepingShiftCorrection.where(company_id: pay_period.company_id, clock_subject_id: subject_ids)
+      .where("corrected_clock_in_work_date BETWEEN :from AND :to OR corrected_clock_out_work_date BETWEEN :from AND :to",
+        from: starts_on, to: ends_on)
+      .select(:shift_id)
+    shifts.where("clock_in_work_date BETWEEN :from AND :to OR clock_out_work_date BETWEEN :from AND :to OR id IN (:corrected) " \
+      "OR id IN (:overlapping)", from: starts_on, to: ends_on, corrected: corrected, overlapping: overlapping.presence || [ 0 ])
+      .order(:id).to_a
+  end
+
+  def payable_revision_digest
+    items = PayrollItem.where(pay_period_id: pay_period.id).order(:id).pluck(
+      :id, :employee_id, :hours_worked, :overtime_hours, :pto_hours, :holiday_hours, :gross_pay, :net_pay,
+      Arel.sql("(payroll_items.custom_columns_data -> 'wage_rate_hours')::text"), :hours_source_key, :payroll_reversed_at
+    ).map do |id, employee_id, *amounts, rates, source, reversed|
+      [ id, employee_id, *amounts.map { |amount| amount.to_d.to_s("F") }, rates, source, iso(reversed) ]
+    end
+    digest([ "payable_v1", pay_period.id, pay_period.start_date.iso8601, pay_period.end_date.iso8601,
+      pay_period.pay_date&.iso8601, iso(pay_period.calculated_at), items ])
+  end
+
+  def entry(kind, id, employee_id, work_date, values)
+    {
+      "key" => "#{kind}:#{id}",
+      "kind" => kind,
+      "employee_id" => employee_id,
+      "work_date" => work_date&.iso8601,
+      "fingerprint" => digest(values)[0, 32]
+    }
+  end
+
+  def iso(value)
+    value&.utc&.iso8601(6)
+  end
+
+  def digest(value)
+    Digest::SHA256.hexdigest(JSON.generate(value))
+  end
+
+  def approval_stage
+    client_approval_required? ? "client_approval" : "staff_approval"
+  end
+
+  def client_approval_required?
+    pay_period.client_payroll_approval_required?
+  end
+
+  def current_review_package
+    return @current_review_package if defined?(@current_review_package)
+
+    @current_review_package = pay_period.payroll_review_packages.current.order(revision: :desc).first
+  end
+
+  def staff_seal
+    return unless pay_period.approved_at
+
+    PayrollSourceSeal.where(pay_period_id: pay_period.id, stage: "staff_approval", sealed_at: pay_period.approved_at)
+      .order(id: :desc).first
+  end
+
+  def client_seal
+    package = current_review_package
+    return unless package&.approved?
+
+    PayrollSourceSeal.where(pay_period_id: pay_period.id, stage: "client_approval", payroll_review_package_id: package.id)
+      .order(id: :desc).first
+  end
+
+  def approval_seal
+    client_approval_required? ? client_seal : staff_seal
+  end
+
+  def commit_seal
+    PayrollSourceSeal.where(pay_period_id: pay_period.id, stage: "commit").order(id: :desc).first
+  end
+
+  def verify_against!(seal, stage:, allow_disposition:)
+    current = evidence(lock: true)
+    raise StaleError.new("payroll_source_unsealed", UNSEALED_MESSAGE, state_details(nil, current)) unless seal
+
+    unless seal.payable_revision_digest == current.payable_revision_digest
+      raise StaleError.new("payroll_revision_changed", format(STALE_REVISION_MESSAGE, stage: STAGE_LABELS.fetch(stage)),
+        state_details(seal, current))
+    end
+    return seal if allow_disposition ? covered?(seal, current.source_digest) : seal.source_digest == current.source_digest
+
+    raise StaleError.new("payroll_source_changed", format(STALE_SOURCE_MESSAGE, stage: STAGE_LABELS.fetch(stage)),
+      state_details(seal, current))
+  end
+
+  def status_for(seal, current, stage)
+    return [ "awaiting_approval", nil, "Approve payroll to record the time it was based on." ] unless pay_period.approved? || pay_period.committed?
+
+    unless seal
+      message = pay_period.committed? ? UNSEALED_RELEASE_MESSAGE : UNSEALED_MESSAGE
+      return [ "unsealed", "payroll_source_unsealed", message ]
+    end
+    if !pay_period.committed? && seal.payable_revision_digest != current.payable_revision_digest
+      return [ "stale", "payroll_revision_changed", format(STALE_REVISION_MESSAGE, stage: STAGE_LABELS.fetch(stage)) ]
+    end
+
+    if covered?(seal, current.source_digest)
+      fresh = chain(seal).first.empty?
+      if awaiting_client_approval?(seal)
+        message = fresh ? "Waiting for client approval of this payroll." :
+          "Waiting for client approval. Every time change since Cornerstone approval has an approved late-correction plan."
+        return [ "awaiting_client_approval", nil, message ]
+      end
+      return [ "fresh", nil, "No time changed since #{STAGE_LABELS.fetch(stage)}." ] if fresh
+
+      return [ "covered", nil, "Every time change since #{STAGE_LABELS.fetch(stage)} has an approved late-correction plan." ]
+    end
+
+    message = pay_period.committed? ? STALE_RELEASE_MESSAGE : format(STALE_SOURCE_MESSAGE, stage: STAGE_LABELS.fetch(stage))
+    [ "stale", "payroll_source_changed", message ]
+  end
+
+  def awaiting_client_approval?(seal)
+    !pay_period.committed? && client_approval_required? && seal.stage == "staff_approval"
+  end
+
+  def state_details(seal, current)
+    {
+      pay_period_id: pay_period.id,
+      stage: seal&.stage,
+      sealed_at: seal&.sealed_at&.iso8601,
+      sealed_watermark_at: seal&.source_watermark_at&.iso8601(6),
+      current_watermark_at: current&.source_watermark_at&.iso8601(6),
+      change_count: seal && current ? uncovered_changes(seal, current).size : nil
+    }.compact
+  end
+
+  def chain(seal)
+    @chains ||= {}
+    @chains[seal.id] ||= begin
+      rows = dispositions.select { |row| row.payroll_source_seal_id == seal.id }.index_by(&:base_source_digest)
+      base = seal.source_digest
+      seen = Set.new
+      ordered = []
+      while (row = rows[base]) && seen.add?(base)
+        ordered << row
+        base = row.observed_source_digest
+      end
+      [ ordered, base ]
+    end
+  end
+
+  def chain_end(seal)
+    chain(seal).last
+  end
+
+  # Current evidence matches the seal plus every planned change. With no
+  # plans that is the seal itself. Time edited back to the sealed value while
+  # a plan is outstanding is a change too: that plan would pay time that no
+  # longer exists.
+  def covered?(seal, digest)
+    chain_end(seal) == digest
+  end
+
+  # The evidence as of the chain's last plan: the seal's entries with every
+  # planned change applied, so a later edit (even one back to the sealed
+  # value) is a new change against what the plans already pay.
+  def chain_snapshot(seal)
+    snapshot = seal.entries.index_by { |row| row.fetch("key") }
+    chain(seal).first.each do |row|
+      Array(row.changes_summary).each do |change|
+        if change["change"] == "removed"
+          snapshot.delete(change["key"])
+        else
+          snapshot[change["key"]] = change.except("change")
+        end
+      end
+    end
+    snapshot.values
+  end
+
+  def diff(before_entries, after_entries)
+    before = before_entries.index_by { |row| row.fetch("key") }
+    after = after_entries.index_by { |row| row.fetch("key") }
+    changes = []
+    after.each do |key, row|
+      previous = before[key]
+      if previous.nil?
+        changes << row.merge("change" => "added")
+      elsif previous.fetch("fingerprint") != row.fetch("fingerprint")
+        changes << row.merge("change" => "changed")
+      end
+    end
+    before.each do |key, row|
+      changes << row.merge("change" => "removed", "fingerprint" => nil) unless after.key?(key)
+    end
+    changes.sort_by { |row| [ row["work_date"].to_s, row.fetch("key") ] }
+  end
+
+  # Changes since the chain tip, so one change is never assigned to two payers.
+  def uncovered_changes(seal, current)
+    diff(chain_snapshot(seal), current.entries)
+  end
+
+  def dispositions
+    @dispositions ||= PayrollLateCorrectionDisposition.where(pay_period_id: pay_period.id)
+      .includes(:approved_by, :target_pay_period, deliveries: :target_pay_period).order(:id).to_a
+  end
+
+  # Plans recorded against the current approval or commit. Unapproving and
+  # recalculating absorbs earlier changes into pay, so earlier plans are
+  # superseded and owe nothing.
+  def lineage_start_seal
+    return @lineage_start_seal if defined?(@lineage_start_seal)
+
+    @lineage_start_seal = if pay_period.approved? || pay_period.committed?
+      staff_seal || (commit_seal if pay_period.committed?)
+    end
+  end
+
+  def lineage?(row)
+    lineage_start_seal.present? && row.payroll_source_seal_id >= lineage_start_seal.id
+  end
+
+  def eligible_target_pay_periods
+    company_periods = PayPeriod.where(company_id: pay_period.company_id, parallel_run: false).where.not(id: pay_period.id)
+      .where("test_workspace_role IS NULL OR test_workspace_role <> 'baseline'")
+    regular = company_periods.where(cycle: "regular", run_purpose: "regular", correction_status: nil)
+      .where.not(status: %w[committed retired_history]).where("start_date > ?", pay_period.end_date)
+      .order(:start_date, :id).limit(6)
+    corrective = company_periods.where(cycle: "supplemental", corrects_pay_period_id: pay_period.id, status: "committed")
+      .where("correction_status IS NULL OR correction_status <> 'voided'").order(:id).limit(10).to_a
+    floor = eligible_watermark_floor
+    corrective = corrective.select do |target|
+      !corrective_consumed?(target) && corrective_paid_workers(target).any? && !committed_before?(target, floor)
+    end
+    regular.to_a + corrective
+  end
+
+  # The earliest evidence time an open plan was approved against, so the list
+  # keeps every corrective paycheck that could still pay some open plan.
+  def eligible_watermark_floor
+    marks = dispositions.select { |row| lineage?(row) && !row.delivered? }.map(&:observed_watermark_at)
+    marks << evidence.source_watermark_at
+    marks.any?(&:nil?) ? nil : marks.min
+  end
+
+  def committed_before?(target, watermark)
+    watermark.present? && target.committed_at.present? && target.committed_at < watermark
+  end
+
+  def corrective_paid_workers(target)
+    PayrollItem.where(pay_period_id: target.id, voided: false, payroll_reversed_at: nil).distinct.pluck(:employee_id)
+  end
+
+  # A corrective paycheck already pays another active plan on this payroll.
+  def corrective_consumed?(target, except_disposition: nil)
+    dispositions.any? do |row|
+      row != except_disposition && lineage?(row) && row.paying_path == "corrective_paycheck" &&
+        row.effective_target_pay_period&.id == target.id
+    end
+  end
+
+  def employee_names
+    @employee_names ||= Employee.where(company_id: pay_period.company_id)
+      .where(id: PayrollItem.where(pay_period_id: pay_period.id).select(:employee_id))
+      .or(Employee.where(company_id: pay_period.company_id, id: subjects_scope.select(:employee_id)))
+      .to_h { |employee| [ employee.id, employee.full_name ] }
+  end
+
+  def present_changes(rows)
+    rows.map do |row|
+      {
+        "key" => row.fetch("key"),
+        "kind" => row.fetch("kind"),
+        "label" => KIND_LABELS.fetch(row.fetch("kind")),
+        "change" => row.fetch("change"),
+        "employee_id" => row["employee_id"],
+        "employee_name" => employee_names[row["employee_id"]],
+        "work_date" => row["work_date"]
+      }
+    end
+  end
+
+  def present_target(target)
+    {
+      "id" => target.id,
+      "paying_path" => target.supplemental? ? "corrective_paycheck" : "next_regular_payroll",
+      "start_date" => target.start_date&.iso8601,
+      "end_date" => target.end_date&.iso8601,
+      "pay_date" => target.pay_date&.iso8601,
+      "status" => target.status,
+      "committed" => target.committed?,
+      "voided" => target.voided?
+    }
+  end
+
+  def present_disposition(row)
+    target = row.effective_target_pay_period
+    {
+      "id" => row.id,
+      "paying_path" => row.paying_path,
+      "paying_path_label" => PayrollLateCorrectionDisposition::PAYING_PATH_LABELS.fetch(row.paying_path),
+      "deliver_by" => row.deliver_by.iso8601,
+      "reason" => row.reason,
+      "approved_by_name" => row.approved_by&.name,
+      "approved_at" => row.approved_at.iso8601,
+      "target_pay_period_id" => target&.id,
+      "target_pay_period" => target && present_target(target),
+      "delivered" => row.delivered?,
+      "overdue" => row.overdue?,
+      "superseded" => !lineage?(row),
+      "changes" => present_changes(Array(row.changes_summary))
+    }
+  end
+
+  # An accepted correction is awaiting delivery until a real payroll that
+  # pays it is committed. Connected time-tracking correction receipts not yet
+  # confirmed by the source are listed too, so release never hides an unsent
+  # correction, even for a company without native time.
+  def awaiting_delivery
+    native = dispositions.select { |row| lineage?(row) && !row.delivered? }.map do |row|
+      target = row.effective_target_pay_period
+      {
+        "source" => "native_late_correction",
+        "id" => row.id,
+        "disposition_id" => row.id,
+        "label" => "Late time correction",
+        "paying_path" => row.paying_path,
+        "paying_path_label" => PayrollLateCorrectionDisposition::PAYING_PATH_LABELS.fetch(row.paying_path),
+        "deliver_by" => row.deliver_by.iso8601,
+        "overdue" => row.overdue?,
+        "target_pay_period" => target && present_target(target),
+        "change_count" => Array(row.changes_summary).size,
+        "employee_names" => Array(row.changes_summary).filter_map { |change| employee_names[change["employee_id"]] }.uniq.sort
+      }
+    end
+    item_ids = PayrollItem.where(pay_period_id: pay_period.id).select(:id)
+    connected = TimeTrackingCorrectionReceipt.joins(:time_tracking_correction_disposition)
+      .where(delivered_at: nil)
+      .where(time_tracking_correction_dispositions: { company_id: pay_period.company_id, corrective_payroll_item_id: item_ids })
+      .includes(time_tracking_correction_disposition: { corrective_payroll_item: :employee })
+      .order(:id).map do |receipt|
+        disposition = receipt.time_tracking_correction_disposition
+        {
+          "source" => "connected_time_tracking",
+          "id" => receipt.id,
+          "label" => "Connected time correction",
+          "status" => receipt.delivery_snapshot[:status],
+          "employee_names" => [ disposition.corrective_payroll_item&.employee&.full_name ].compact
+        }
+      end
+    native + connected
+  end
+
+  def next_regular_payday
+    following = PayPeriod.where(company_id: pay_period.company_id, cycle: "regular", run_purpose: "regular",
+      correction_status: nil, parallel_run: false)
+      .where("test_workspace_role IS NULL OR test_workspace_role <> 'baseline'")
+      .where.not(status: "retired_history")
+      .where("start_date > ?", pay_period.end_date).order(:start_date, :id).first
+    return following.pay_date if following&.pay_date
+
+    (pay_period.pay_date || pay_period.end_date) + (pay_period.end_date - pay_period.start_date + 1).to_i.days
+  end
+
+  def parse_date!(value)
+    Date.iso8601(value.to_s)
+  rescue Date::Error
+    raise InvalidDisposition, "Enter the date the change will be paid by."
+  end
+
+  # A next-regular-payroll plan names a later regular payroll that is not
+  # committed yet; it is paid when that payroll commits. A corrective-paycheck
+  # plan names a corrective paycheck already issued for this payroll, since
+  # corrective paychecks are committed when issued.
+  def resolve_target!(target_id, path, due, employee_ids: [], allow_late: false, observed_watermark_at: nil, except_disposition: nil)
+    unique_ids = employee_ids.uniq
+    if path == "corrective_paycheck" && unique_ids.empty?
+      raise InvalidDisposition,
+        "A company-wide change has no single-worker corrective paycheck. Pay it on the next regular payroll."
+    end
+    return nil if target_id.blank?
+
+    target = PayPeriod.where(company_id: pay_period.company_id).find_by(id: target_id.to_s)
+    raise InvalidDisposition, "Choose a payroll for this client." unless target && target.id != pay_period.id
+    if target.voided? || target.parallel_run? || target.training_baseline? || target.retired_history?
+      raise InvalidDisposition,
+        "Choose a payroll that pays employees. Voided, parallel-run, training and retired payrolls cannot pay a correction."
+    end
+    if path == "next_regular_payroll"
+      raise InvalidDisposition, "Choose a payroll that has not been committed yet." if target.committed?
+      unless target.regular_cycle? && target.regular_run? && target.correction_status.nil? && target.start_date > pay_period.end_date
+        raise InvalidDisposition, "Choose the next regular payroll after this one."
+      end
+    end
+    if path == "corrective_paycheck"
+      unless target.supplemental? && target.corrects_pay_period_id == pay_period.id && target.committed?
+        raise InvalidDisposition, "Choose a corrective paycheck issued for this payroll."
+      end
+      unless (unique_ids - corrective_paid_workers(target)).empty?
+        raise InvalidDisposition, "Choose a corrective paycheck that pays every worker in this plan."
+      end
+      if committed_before?(target, observed_watermark_at)
+        raise InvalidDisposition, "That corrective paycheck was issued before this change was found. Choose a later one."
+      end
+      if corrective_consumed?(target, except_disposition: except_disposition)
+        raise InvalidDisposition, "That corrective paycheck already pays another plan for this payroll."
+      end
+    end
+    if target.pay_date && target.pay_date > due && !allow_late
+      raise InvalidDisposition, "That payroll pays after the date you chose. Pick an earlier payroll or a later date."
+    end
+
+    target
+  end
+
+  def validate_disposition_actor!(actor, action)
+    fresh = User.lock("FOR SHARE").find_by(id: actor&.id)
+    unless fresh&.active? && fresh.payroll_access_allowed? && fresh.can_access_company?(pay_period.company_id) &&
+        StaffRolePolicy.allowed?(fresh, :approve_late_time_correction)
+      raise InvalidDisposition, "Admin access required to #{action}."
+    end
+  end
+end

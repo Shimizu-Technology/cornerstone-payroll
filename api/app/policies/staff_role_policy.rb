@@ -10,6 +10,9 @@ class StaffRolePolicy
   CAPABILITY_ROLES = {
     break_glass: %w[super_admin org_admin admin],
     override_client_approval: %w[super_admin org_admin admin],
+    # Pay a time change found after approval or commit through one later
+    # payroll instead of recalculating (p2.10).
+    approve_late_time_correction: %w[super_admin org_admin admin],
     override_employee_readiness: %w[super_admin org_admin],
     manage_source_delegations: %w[super_admin org_admin admin manager],
     manage_payroll_go_live_setup: %w[super_admin org_admin admin manager],
@@ -77,6 +80,7 @@ class StaffRolePolicy
   CAPABILITY_ERRORS = {
     break_glass: "Admin access required",
     override_client_approval: "Admin access required",
+    approve_late_time_correction: "Admin access required to approve a late-correction plan",
     override_employee_readiness: "Organization or platform admin access required",
     manage_source_delegations: "Manager or admin access required",
     manage_payroll_go_live_setup: "Manager or admin access required",
@@ -260,6 +264,9 @@ class StaffRolePolicy
     "api/v1/admin/pay_periods#correction_preflight" => :break_glass,
     "api/v1/admin/pay_periods#override_client_approval" => :override_client_approval,
     "api/v1/admin/pay_periods#record_client_approval" => :override_client_approval,
+    "api/v1/admin/payroll_source_freshness#show" => :payroll_operations,
+    "api/v1/admin/payroll_source_freshness#create_disposition" => :approve_late_time_correction,
+    "api/v1/admin/payroll_source_freshness#create_delivery" => :approve_late_time_correction,
     "api/v1/admin/payroll_run_receipts#show" => :payroll_operations,
     "api/v1/admin/payroll_run_receipts#pdf" => :payroll_operations,
     "api/v1/admin/users#lookup_clerk_id" => :recover_clerk_invitation,

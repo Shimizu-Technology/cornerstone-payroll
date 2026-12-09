@@ -1025,6 +1025,10 @@ Rails.application.routes.draw do
         get  "timekeeping_workforce_exports/download", to: "timekeeping_workforce_exports#download", format: false
         get  "pay_periods/:pay_period_id/native_hours_preview", to: "timekeeping_native_hours_previews#show"
         post "pay_periods/:pay_period_id/native_hours_preview", to: "timekeeping_native_hours_previews#create"
+        get  "pay_periods/:pay_period_id/source_freshness", to: "payroll_source_freshness#show"
+        post "pay_periods/:pay_period_id/source_freshness/dispositions", to: "payroll_source_freshness#create_disposition"
+        post "pay_periods/:pay_period_id/source_freshness/dispositions/:disposition_id/deliveries",
+             to: "payroll_source_freshness#create_delivery"
 
         post "timekeeping/shifts/:shift_id/exceptions/attest",
              to: "timekeeping_exception_attestations#create",
