@@ -119,6 +119,7 @@ export function IdleScreen({
   onErase,
   onContinue,
   onChangeCode,
+  dialogOpen = false,
   onSwitchDevice,
 }: {
   state: IdleLike;
@@ -139,6 +140,7 @@ export function IdleScreen({
   onErase: () => void;
   onContinue: () => void;
   onChangeCode: () => void;
+  dialogOpen?: boolean;
   onSwitchDevice?: () => void;
 }): ReactElement {
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -216,9 +218,10 @@ export function IdleScreen({
   else if (waiting) continueLabel = <><Icon name="pause" /><span>{t('lock.waitBtn', { time: waitWords })}</span></>;
 
   const showSub = isCode || !codeMode;
-  const showSwitchDevice = Boolean(
-    onSwitchDevice && deviceName && !hasMsg && !busy && !waiting && !renew && !banner && value.length === 0 && isCode === codeMode,
+  const reserveSwitchDevice = Boolean(
+    onSwitchDevice && deviceName && !hasMsg && !renew && !banner && isCode === codeMode,
   );
+  const hideSwitchDevice = busy || waiting || value.length > 0;
   const bodyClass = `k-body k-idle${hasMsg ? ' k-has-msg' : ''}${renew || banner ? ' k-has-renew' : ''}`;
 
   return (
@@ -246,11 +249,14 @@ export function IdleScreen({
         {messagePanel ? <div className="k-msg" data-kiosk-message="">{messagePanel}</div> : null}
         {renew}
         {!hasMsg && banner ? <div className="k-msg">{banner}</div> : null}
-        {showSwitchDevice ? (
+        {reserveSwitchDevice ? (
           <button
             type="button"
-            className="k-btn k-btn-line k-btn-small k-device-switch"
+            className={`k-btn k-btn-line k-btn-small k-device-switch${hideSwitchDevice ? ' k-device-switch-hidden' : ''}`}
             data-kiosk-device-switch=""
+            disabled={hideSwitchDevice}
+            aria-hidden={hideSwitchDevice || undefined}
+            tabIndex={hideSwitchDevice ? -1 : undefined}
             onClick={onSwitchDevice}
           >
             <Icon name="tablet" /> {t('idle.switchDevice')}
@@ -259,7 +265,7 @@ export function IdleScreen({
       </section>
       <section className="k-act-idle" aria-label={t('keypad.label')} data-kiosk-zone="keypad">
         <Keypad
-          disabled={busy || waiting}
+          disabled={busy || waiting || dialogOpen}
           onDigit={onDigit}
           onDelete={onDelete}
           onErase={onErase}

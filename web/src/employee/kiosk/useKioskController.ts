@@ -287,8 +287,6 @@ export interface KioskController {
   continueEntry: () => void;
   retryOffline: () => void;
   openSetup: () => void;
-  /** Disconnects this browser from the paired time clock and opens setup (manager action). */
-  unpairDevice: () => void;
   /** Setup (4.17): sends the code; success shows Time clock ready. */
   pair: (code: string) => void;
   setupEdit: () => void;
@@ -446,6 +444,11 @@ export function useKioskController({
       }
       const snapshot = pairSnapshot(res);
       // Persist only after validating the response shape, so a captive-portal 200 never wipes a stored token.
+      const prevToken = tokenRef.current;
+      if (prevToken && prevToken !== res.device_token) {
+        queue.reset();
+        epochRef.current += 1;
+      }
       persistToken(res.device_token);
       tokenRef.current = res.device_token;
       setDeviceToken(res.device_token);
@@ -455,7 +458,7 @@ export function useKioskController({
     } catch (err) {
       send({ type: 'SETUP_FAILED', error: setupErrorFrom(err) });
     }
-  }, [persistToken, send]);
+  }, [persistToken, queue, send]);
 
   const setupEdit = useCallback(() => send({ type: 'SETUP_EDIT' }), [send]);
   const setupBack = useCallback(() => send({ type: 'SETUP_BACK', now: monotonicNow() }), [send]);
@@ -466,14 +469,17 @@ export function useKioskController({
   const checkStatus = useCallback((onRetryable: () => void, onOk?: () => void) => {
     const token = tokenRef.current;
     if (!token || statusInFlightRef.current) return;
+    const seq = bootSeqRef.current;
     statusInFlightRef.current = true;
     kioskApi.status(token)
       .then((res) => {
+        if (tokenRef.current !== token || bootSeqRef.current !== seq) return;
         heartbeatFailuresRef.current = 0;
         send({ type: 'STATUS_OK', snapshot: res, now: monotonicNow() });
         onOk?.();
       })
       .catch((err: unknown) => {
+        if (tokenRef.current !== token || bootSeqRef.current !== seq) return;
         if (handleDeviceError(err)) return;
         onRetryable();
       })
@@ -652,15 +658,6 @@ export function useKioskController({
 
 
   const openSetup = useCallback(() => send({ type: 'OPEN_SETUP' }), [send]);
-  const unpairDevice = useCallback(() => {
-    if (modelRef.current.state.kind !== 'idle') return;
-    epochRef.current += 1;
-    bootSeqRef.current += 1;
-    persistToken(null);
-    tokenRef.current = null;
-    setDeviceToken(null);
-    send({ type: 'UNPAIR_DEVICE' });
-  }, [persistToken, send]);
   const serverNow = useCallback(() => serverNowMs(modelRef.current.config.serverClock), []);
 
   // ----- Exits (4.14) -----
@@ -1278,7 +1275,6 @@ export function useKioskController({
     continueEntry,
     retryOffline,
     openSetup,
-    unpairDevice,
     pair: (code) => { void pair(code); },
     setupEdit,
     setupBack,

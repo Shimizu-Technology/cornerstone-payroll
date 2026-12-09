@@ -491,6 +491,17 @@ export class DeliveryQueue {
     return stopReasonForCode(err.code) !== null;
   }
 
+  /** Drops queued deliveries, notices and banners when this browser switches to a different device. */
+  reset(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    this.deliveries = [];
+    this.notices = [];
+    this.failBanner = null;
+    this.savedBanner = null;
+    this.emit({ type: 'banners' });
+  }
+
   dispose(): void {
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;

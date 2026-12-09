@@ -1077,7 +1077,7 @@ describe('live elapsed time, fresh PIN status, and device identity (Part A)', ()
     expect(screen.getByText('since 8:58 AM · 0:06:42')).toBeTruthy();
   });
 
-  it('shows the paired device name in the header and lets a manager disconnect and re-pair from idle', async () => {
+  it('shows the paired device name in the header and lets a manager switch time clocks without losing the old token until pairing succeeds', async () => {
     await boot();
     expect(document.querySelector('.k-hdr-name')?.textContent).toContain('Counter Tablet');
     const switchBtn = screen.getByRole('button', { name: 'Switch time clock' });
@@ -1085,18 +1085,34 @@ describe('live elapsed time, fresh PIN status, and device identity (Part A)', ()
     fireEvent.click(switchBtn);
     expect(screen.getByRole('alertdialog')).toBeTruthy();
     expect(screen.getByText('Switch this time clock?')).toBeTruthy();
-    expect(screen.getByText(/This browser is connected to Counter Tablet/)).toBeTruthy();
+    expect(screen.getByText(/This browser stays connected to Counter Tablet/)).toBeTruthy();
 
-    // Cancel keeps the paired idle screen and device token intact.
+    // Hardware keyboard digits are blocked behind the dialog.
+    fireEvent.keyDown(document, { key: '7' });
+
+    // Cancel keeps the paired idle screen and device token intact, with no stray digits.
     fireEvent.click(screen.getByRole('button', { name: 'Keep this time clock' }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBe('dev-1');
+    expect(document.querySelectorAll('.k-dot.k-dot-on').length).toBe(0);
 
-    // Confirming clears the stored token and lands on the pairing code setup screen.
+    // Re-open the dialog: Enter pairing code is forward-locked for 1 s so a double-tap cannot trigger it.
     fireEvent.click(screen.getByRole('button', { name: 'Switch time clock' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Disconnect and pair again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Enter pairing code' }));
     await flush();
-    expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBeNull();
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+
+    // After the 1 s forward lock clears, confirming opens setup with Back and keeps the old token.
+    await flush(1_050);
+    fireEvent.click(screen.getByRole('button', { name: 'Enter pairing code' }));
+    await flush();
+    expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBe('dev-1');
     expect(screen.getByRole('heading', { name: 'Set up this time clock' })).toBeTruthy();
+
+    // Back returns to idle without breaking the existing time clock.
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await flush();
+    expect(screen.getByRole('heading', { name: 'Enter your PIN' })).toBeTruthy();
+    expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBe('dev-1');
   });
 });

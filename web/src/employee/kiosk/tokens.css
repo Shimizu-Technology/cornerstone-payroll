@@ -110,6 +110,9 @@
 .k-hdr-name > b { font-weight: 600; }
 .k-hdr-name > span { color: var(--k-ink-2); font-weight: 500; }
 .k-hdr-btn { margin-left: auto; }
+@media (min-width: 600px) {
+  .k-hdr-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
 /* Phones: company on line 1, site on line 2, each cut with an ellipsis (CU2-N3). */
 @media (max-width: 599px) {
   .k-hdr-name > b, .k-hdr-name > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
@@ -199,6 +202,7 @@
 .k-msg { margin-top: 16px; width: 100%; }
 .k-renew-soon { margin: 12px 0 0; color: var(--k-ink-2); font-size: var(--k-fs-meta); }
 .k-device-switch { margin-top: 14px; align-self: center; }
+.k-device-switch-hidden { visibility: hidden; pointer-events: none; }
 @media (min-width: 900px) and (orientation: landscape) {
   .k-device-switch { align-self: flex-start; }
 }

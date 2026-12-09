@@ -56,12 +56,17 @@ function stillHereOpen(state: KioskState): boolean {
 export function KioskScreen(): ReactElement {
   const controller = useKioskController({ readToken: readStoredDeviceToken, persistToken: writeStoredDeviceToken });
   const { model } = controller;
+  const [switchOpen, setSwitchOpen] = useState(false);
+  useEffect(() => {
+    if (model.state.kind !== 'idle') setSwitchOpen(false);
+  }, [model.state.kind]);
   // The forward lock and the landing guard restart on every screen change, page change, and
-  // when Still here opens or closes (4.22).
-  const guard = useTapGuard(`${model.screenSeq}:${stillHereOpen(model.state) ? 'dialog' : ''}`);
+  // when a modal dialog (Still here or Switch time clock) opens or closes (4.22).
+  const dialogKey = stillHereOpen(model.state) ? 'dialog' : switchOpen ? 'switch' : '';
+  const guard = useTapGuard(`${model.screenSeq}:${dialogKey}`);
   return (
     <TapGuardContext.Provider value={guard}>
-      <KioskBody controller={controller} />
+      <KioskBody controller={controller} switchOpen={switchOpen} onSwitchOpenChange={setSwitchOpen} />
     </TapGuardContext.Provider>
   );
 }
@@ -117,13 +122,17 @@ function idleBanner(banners: IdleBanners, timeZone: string): ReactNode {
   return panels.length > 0 ? <div className="k-banners" data-kiosk-banners="">{panels}</div> : null;
 }
 
-function KioskBody({ controller }: { controller: KioskController }): ReactElement {
+function KioskBody({
+  controller,
+  switchOpen,
+  onSwitchOpenChange,
+}: {
+  controller: KioskController;
+  switchOpen: boolean;
+  onSwitchOpenChange: (open: boolean) => void;
+}): ReactElement {
   const { model } = controller;
   const { state, config } = model;
-  const [switchOpen, setSwitchOpen] = useState(false);
-  useEffect(() => {
-    if (state.kind !== 'idle') setSwitchOpen(false);
-  }, [state.kind]);
   const interval = tickFor(state);
   // The tick only re-renders; times are read fresh, so a screen that just changed never shows a stale second.
   useMonotonicTick(interval ?? 1_000, interval !== null);
@@ -146,25 +155,28 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
         </Frame>
       );
 
-    case 'setup':
+    case 'setup': {
       // An unpaired tablet has no company yet: a neutral clock and "Time clock" (4.1).
+      const hasReturn = state.fromStop !== null || state.fromIdle === true;
       return (
         <Frame
-          variant={state.fromStop && device ? 'company' : 'generic'}
+          variant={hasReturn && device ? 'company' : 'generic'}
           companyName={device?.company_name}
           siteName={device?.site_name}
+          deviceName={state.fromIdle ? device?.name : undefined}
         >
           <SetupScreen
-            fromStop={state.fromStop !== null}
+            fromStop={hasReturn}
             busy={state.busy}
             error={state.error}
             focusSeq={model.screenSeq}
             onConnect={controller.pair}
             onEdit={controller.setupEdit}
-            onBack={state.fromStop ? controller.setupBack : undefined}
+            onBack={hasReturn ? controller.setupBack : undefined}
           />
         </Frame>
       );
+    }
 
     case 'setupReady':
       return (
@@ -224,15 +236,16 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
             onErase={controller.erase}
             onContinue={controller.continueEntry}
             onChangeCode={controller.changeCode}
-            onSwitchDevice={state.kind === 'idle' && device ? () => setSwitchOpen(true) : undefined}
+            dialogOpen={switchOpen}
+            onSwitchDevice={state.kind === 'idle' && device ? () => onSwitchOpenChange(true) : undefined}
           />
           {switchOpen && state.kind === 'idle' && device ? (
             <SwitchDeviceDialog
               deviceName={device.name}
-              onCancel={() => setSwitchOpen(false)}
+              onCancel={() => onSwitchOpenChange(false)}
               onConfirm={() => {
-                setSwitchOpen(false);
-                controller.unpairDevice();
+                onSwitchOpenChange(false);
+                controller.openSetup();
               }}
             />
           ) : null}

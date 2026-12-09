@@ -149,7 +149,7 @@ export type WorkerView = 'actions' | 'breakType' | 'mealQuestion' | 'breakCheck'
 
 export type KioskState =
   | { kind: 'booting' }
-  | { kind: 'setup'; fromStop: StopReason | null; busy: boolean; error: SetupError | null }
+  | { kind: 'setup'; fromStop: StopReason | null; fromIdle?: boolean; busy: boolean; error: SetupError | null }
   | {
     kind: 'setupReady';
     device: KioskDeviceInfo;
@@ -272,7 +272,6 @@ export type KioskEvent =
   | { type: 'OFFLINE_RETRY_START' }
   | { type: 'STOP'; reason: StopReason; until?: string | null; requiresManager?: boolean }
   | { type: 'OPEN_SETUP' }
-  | { type: 'UNPAIR_DEVICE' }
   | { type: 'SETUP_BACK'; now: number }
   | { type: 'SETUP_SUBMIT' }
   | { type: 'SETUP_FAILED'; error: SetupError }
@@ -548,6 +547,7 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
           : state.wait;
         return { ...model, config: nextConfig, state: { ...state, entry, wait } };
       }
+      if (state.kind === 'setupReady') return model;
       return { ...model, config: nextConfig };
     }
 
@@ -577,19 +577,19 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       };
 
     case 'OPEN_SETUP':
-      if (state.kind !== 'stop') return model;
-      return { ...model, state: { kind: 'setup', fromStop: state.reason, busy: false, error: null } };
-
-    case 'UNPAIR_DEVICE':
-      if (state.kind !== 'idle') return model;
-      return {
-        ...initialModel(),
-        state: { kind: 'setup', fromStop: null, busy: false, error: null },
-      };
+      if (state.kind === 'stop') {
+        return { ...model, state: { kind: 'setup', fromStop: state.reason, busy: false, error: null } };
+      }
+      if (state.kind === 'idle') {
+        return { ...model, state: { kind: 'setup', fromStop: null, fromIdle: true, busy: false, error: null } };
+      }
+      return model;
 
     case 'SETUP_BACK':
-      if (state.kind !== 'setup' || state.fromStop === null || state.busy) return model;
-      return { ...model, state: stopState(state.fromStop, event.now) };
+      if (state.kind !== 'setup' || state.busy) return model;
+      if (state.fromStop !== null) return { ...model, state: stopState(state.fromStop, event.now) };
+      if (state.fromIdle) return { ...model, state: idleState(freshEntry(config.identification)) };
+      return model;
 
     case 'SETUP_SUBMIT':
       if (state.kind !== 'setup' || state.busy) return model;

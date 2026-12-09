@@ -57,10 +57,10 @@ export function SwitchDeviceDialog({
       >
         <h2 id="k-switch-title" className="k-q-title">{t('idle.switchTitle')}</h2>
         <p id="k-switch-body" className="k-q-body">{t('idle.switchBody', { name: deviceName })}</p>
-        <button ref={cancelRef} type="button" className="k-btn k-btn-ink" onClick={onCancel}>
+        <button ref={cancelRef} type="button" className="k-btn k-btn-ink" data-guard="off" onClick={onCancel}>
           {t('idle.switchCancel')}
         </button>
-        <button type="button" className="k-btn k-btn-line" data-kiosk-confirm-unpair="" onClick={onConfirm}>
+        <button type="button" className="k-btn k-btn-line" data-lock="fwd" data-kiosk-confirm-unpair="" onClick={onConfirm}>
           <Icon name="tablet" /> {t('idle.switchConfirm')}
         </button>
       </div>
