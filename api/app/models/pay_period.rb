@@ -249,7 +249,7 @@ class PayPeriod < ApplicationRecord
                new_record? ||
                will_save_change_to_start_date? ||
                will_save_change_to_pay_date? ||
-               will_save_change_to_status?
+               (will_save_change_to_status? && !retreating_status_transition?)
            }
   validate :uses_current_historical_ytd_revision,
            if: lambda {
@@ -898,20 +898,33 @@ class PayPeriod < ApplicationRecord
     throw :abort
   end
 
+  STATUS_PROGRESSION = { "draft" => 0, "calculated" => 1, "approved" => 2, "committed" => 3 }.freeze
+
+  def retreating_status_transition?
+    return false unless persisted? && will_save_change_to_status?
+    return false if will_save_change_to_start_date? || will_save_change_to_pay_date?
+
+    from, to = status_change_to_be_saved
+    from_rank = STATUS_PROGRESSION[from]
+    to_rank = STATUS_PROGRESSION[to]
+    from_rank.present? && to_rank.present? && to_rank < from_rank
+  end
+
   def starts_after_historical_ytd_boundary
     return if retired_history?
     if company_id.present? && unresolved_prior_provider_history? && !paid_prior_provider_source?
       errors.add(:base, "Record and activate replacement prior-provider history before starting live payroll; the previous history was undone")
       return
     end
-    # Converted history holds its own year and later years: activation and
-    # reversal still refuse while any run exists, so a later-year run would
-    # strand it. It never holds an earlier year: per #867 a converted 2027
-    # history allows 2026 runs, accepting that until p3.03 (#869) scopes
-    # Activation and Reversal by tax year, a 2026 run must be resolved before
-    # the 2027 history can be activated or reversed.
+    # Converted history bound to admin activation (p3.03, #869) is activated
+    # and reversed within its own tax year, so it holds its own and later
+    # years and never an earlier one. Unbound single-year history is
+    # activated and reversed only once every other run is resolved, so it
+    # holds every year rather than let a run strand it.
     converted = PriorProviderHistoryOnboarding.where(company_id: company_id, status: "converted")
-    converted = converted.where(tax_year: ..pay_date.year) if pay_date.present?
+    if pay_date.present?
+      converted = converted.where(requires_admin_activation: false).or(converted.where(tax_year: ..pay_date.year))
+    end
     if converted.exists?
       errors.add(:base, "Activate or reverse the converted prior-provider history before starting live payroll")
       return

@@ -28,7 +28,8 @@ module DemoCompany
       "payroll.remittance_queue" => "Reserved for upcoming cross-client remittance queue.",
       "timekeeping.phone_clock" => "Phone clock stays off by default until explicitly enabled for a test fixture company.",
       ModuleSwitch::LOAN_DEDUCTION_SCHEDULES_KEY => "Scheduled loan deductions are turned on per demo company for the " \
-        "docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §10 test payroll script, not by demo setup."
+        "docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §10 test payroll script, not by demo setup.",
+      ModuleSwitch::REGISTER_IMPORT_KEY => "Register import stays off on Harbor Finch; DemoCompany::MultiYearHistory enables it on its own demo company."
     }.freeze
 
     HARBOR_FINCH_FIXTURE_KEYS = [ Roster::KITCHEN, Roster::CATERING, Roster::MARKET ].freeze

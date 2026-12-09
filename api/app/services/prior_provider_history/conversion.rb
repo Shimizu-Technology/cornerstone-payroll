@@ -11,9 +11,10 @@ module PriorProviderHistory
 
     # draft_tax_year names the staged draft being recorded when it was saved
     # under another year than the payload's (an unsaved takeover-year change).
-    def initialize(company:, actor:, payload:, preview_digest:, idempotency_key:, files:, acknowledgement:, draft_tax_year: nil)
+    def initialize(company:, actor:, payload:, preview_digest:, idempotency_key:, files:, acknowledgement:, draft_tax_year: nil, consume_draft: true)
       @company, @actor, @payload = company, actor, payload.deep_stringify_keys
       @draft_tax_year = draft_tax_year.presence && (PriorProviderHistoryDraft.parse_tax_year(draft_tax_year) || raise(ArgumentError, "Tax year must be 2000–2200"))
+      @consume_draft = consume_draft
       @preview_digest, @idempotency_key, @files, @acknowledgement = preview_digest, idempotency_key, Array(files), acknowledgement
     end
 
@@ -23,8 +24,11 @@ module PriorProviderHistory
       raise ArgumentError, "A unique request key is required" unless idempotency_key.to_s.match?(/\A[a-zA-Z0-9_-]{8,100}\z/)
       stored = []
       storage = QuickbooksHistory::SourceFileStorageService.new(company: company, actor: actor)
-      PriorProviderHistoryOnboarding.transaction do
-        company.lock!
+      # Canonical chain (Organization, Company, the register-import switch) so
+      # the switch cannot be turned off while a cross-year recording is checked.
+      ModuleSwitch.with_open_locks(company, [ TaxYearScope::SWITCH_KEY ]) do |locks|
+        @company = locks.fetch(:company)
+        register_import = TaxYearScope.switch_open?(locks)
         @actor = Authorization.ensure_authorized!(actor: actor, company_id: company.id, lock: true)
         existing = PriorProviderHistoryOnboarding.find_by(company: company, idempotency_key: idempotency_key)
         if existing
@@ -36,7 +40,7 @@ module PriorProviderHistory
         end
         ids = Array(payload["periods"]).filter_map { |row| row["run_id"] }
         company.pay_periods.where(id: ids).order(:id).lock.load
-        plan = Plan.new(company: company, payload: payload).call
+        plan = Plan.new(company: company, payload: payload, register_import: register_import).call
         raise ArgumentError, plan.errors.join("; ") unless plan.ready?
         raise ArgumentError, "History changed after reconciliation; preview it again" unless plan.digest == preview_digest
         draft = find_draft!(plan)
@@ -55,8 +59,12 @@ module PriorProviderHistory
         )
         stored.each { |attributes| batch.historical_import_source_files.create!(attributes) }
         create_snapshots!(batch, plan)
+        # Bound for good: activation and reversal keep needing client
+        # administration and stay year-scoped even if the switch goes off.
+        requires_admin_activation = register_import || TaxYearScope.other_year_activity?(company, plan.tax_year)
         onboarding = PriorProviderHistoryOnboarding.create!(
           company: company, historical_import_batch: batch, created_by: actor, tax_year: plan.tax_year,
+          requires_admin_activation: requires_admin_activation,
           takeover_on: plan.takeover_on, preview_digest: plan.digest, idempotency_key: idempotency_key,
           evidence: { "payload" => payload, "source_run_ids" => plan.run_ids, "retirement" => "calculated_to_retired_history", "acknowledgement" => acknowledgement,
             **register_attestation_evidence(draft, plan) }
@@ -70,7 +78,8 @@ module PriorProviderHistory
         company.pay_periods.where(id: plan.run_ids).update_all(status: "retired_history", retired_to_historical_import_batch_id: batch.id, updated_at: Time.current)
         AuditLog.record!(user: actor, company_id: company.id, organization_id: company.organization_id,
           action: "prior_provider_history#convert", record_type: "prior_provider_history_onboardings", record_id: onboarding.id,
-          subject_name: batch.source_label, metadata: { batch_id: batch.id, preview_digest: plan.digest, source_run_ids: plan.run_ids, period_count: plan.periods.size, enabled_historical_payroll: enabled_history })
+          subject_name: batch.source_label, metadata: { batch_id: batch.id, preview_digest: plan.digest, source_run_ids: plan.run_ids, period_count: plan.periods.size, enabled_historical_payroll: enabled_history,
+            tax_year: plan.tax_year, register_import: register_import, requires_admin_activation: requires_admin_activation })
         onboarding
       end
     rescue StandardError
@@ -80,12 +89,16 @@ module PriorProviderHistory
 
     private
 
-    attr_reader :company, :actor, :payload, :preview_digest, :idempotency_key, :files, :acknowledgement, :draft_tax_year
+    attr_reader :company, :actor, :payload, :preview_digest, :idempotency_key, :files, :acknowledgement, :draft_tax_year, :consume_draft
 
     # Explicit draft_tax_year must still exist so recording never silently drops
     # staged register evidence. Single-year callers (omitted draft_tax_year)
     # prefer the payload year's draft, else fall back to the client's only draft.
+    # Programmatic callers (such as demo seeding) pass consume_draft: false so
+    # they never delete an operator's unrelated staged draft.
     def find_draft!(plan)
+      return nil unless consume_draft
+
       drafts = PriorProviderHistoryDraft.lock.where(company: company).order(:tax_year).to_a
       if draft_tax_year
         drafts.find { |candidate| candidate.tax_year == draft_tax_year } ||

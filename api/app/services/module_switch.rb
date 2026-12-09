@@ -6,6 +6,10 @@ module ModuleSwitch
   # docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8. A general client feature, so
   # it doesn't join NEW_SHAPE_DEMO_ONLY_KEYS.
   LOAN_DEDUCTION_SCHEDULES_KEY = "payroll.loan_deduction_schedules"
+  # Prior-provider history for more than one tax year (M4.5 Phase 3). Off by
+  # default; history recorded while it is on keeps needing client
+  # administration to activate or reverse after it is turned off.
+  REGISTER_IMPORT_KEY = "payroll.register_import"
 
   KEYS = %w[
     hr.checklists
@@ -27,6 +31,7 @@ module ModuleSwitch
     payroll.remittance_client_view
     payroll.remittance_queue
     payroll.filing_corrections_and_notices
+    payroll.register_import
     timekeeping.phone_clock
     payroll.firm_ops
     payroll.loan_deduction_schedules
@@ -60,8 +65,8 @@ module ModuleSwitch
     "Staff checklists", "Client checklists", "Paper I-9 dates", "New-hire reporting", "Policies",
     "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue",
-    "Corrected filings, notices & commit receipts", "Phone clock", "Run deadlines & cycle reminders",
-    "Scheduled loan deductions"
+    "Corrected filings, notices & commit receipts", "Register import across tax years", "Phone clock",
+    "Run deadlines & cycle reminders", "Scheduled loan deductions"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
@@ -71,7 +76,7 @@ module ModuleSwitch
   DEMO_ONLY_KEY_BLOCKER = "Phone clock is available for demo companies only during Phase 1."
   DEMO_SETUP_REASON = "Demo company setup"
   DEMO_ONLY_ACTIVATION_ERROR = "Demo activation is allowed only for demo companies"
-  NEW_SHAPE_DEMO_ONLY_KEYS = [ FILING_CORRECTIONS_AND_NOTICES_KEY, FIRM_OPS_KEY ].freeze
+  NEW_SHAPE_DEMO_ONLY_KEYS = [ FILING_CORRECTIONS_AND_NOTICES_KEY, FIRM_OPS_KEY, REGISTER_IMPORT_KEY ].freeze
   NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR = "This module can only be enabled on a new-shape demo company"
 
   # Turning these on needs the admin's own second factor verified within

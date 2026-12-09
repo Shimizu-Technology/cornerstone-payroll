@@ -89,6 +89,12 @@ export type BulkConfirmFailure = {
 };
 export type BulkConfirmSummary = { period_count: number; paycheck_count: number; gross_pay: string; net_pay: string };
 export const CONFIRM_ALL_ACK = "CONFIRM ALL PAY DATES MATCH THE PAID REGISTERS";
+/** Who files the takeover quarter and who remitted its earlier deposits, when the takeover falls mid-quarter. */
+export type QuarterConfirmation = {
+  filing_party: "cornerstone" | "external_provider";
+  deposit_custody: "prior_provider" | "client";
+  receipt_notes: string;
+};
 export type HistoryOnboarding = {
   id: number;
   status: "converted" | "active" | "reversed";
@@ -112,6 +118,11 @@ export type HistoryOnboarding = {
   source_run_ids: number[];
   payment_references?: Array<{ employee_id: number; pay_date: string; reference: string | null }>;
   can_reverse: boolean;
+  /** Recorded across tax years: activating or undoing it needs client administration, even with the switch off. */
+  requires_admin_activation?: boolean;
+  mid_quarter_takeover?: boolean;
+  takeover_quarter?: number;
+  takeover_quarter_confirmation?: (QuarterConfirmation & { confirmed_at: string }) | null;
   employee_balances: Array<{
     employee_id: number;
     gross_pay: string;
@@ -151,6 +162,14 @@ export type HistoryPage = {
   company_id: number;
   enabled: boolean;
   can_manage: boolean;
+  /** Client administration: needed to activate or undo history recorded across tax years. */
+  can_administer?: boolean;
+  /** payroll.register_import: history may be recorded for more than one tax year. */
+  register_import_enabled?: boolean;
+  /** The tax year the page shows; candidates come from it while register import is on. */
+  tax_year?: number;
+  /** Register import is off and the client has payroll or history in another tax year. */
+  cross_year_blocked?: boolean;
   candidates: HistoryPeriod[];
   eligible_run_count: number;
   candidates_overflow: boolean;
@@ -179,7 +198,7 @@ export type HistoryPreview = {
 };
 const path = "/admin/prior_provider_histories";
 export const priorProviderHistoryApi = {
-  get: () => api.get<HistoryPage>(path),
+  get: (tax_year?: number) => api.get<HistoryPage>(tax_year === undefined ? path : `${path}?tax_year=${tax_year}`),
   // tax_year names the saved draft being edited; omit it for a new draft.
   saveDraft: (payload: HistoryPayload, step: number, lock_version?: number, tax_year?: number) =>
     api.put<{ draft: HistoryDraft }>(`${path}/draft`, { payload, step, lock_version, tax_year }),
@@ -208,8 +227,8 @@ export const priorProviderHistoryApi = {
     files.forEach((file) => form.append("files[]", file));
     return api.postForm<{ onboarding: HistoryOnboarding }>(path, form);
   },
-  activate: (id: number, acknowledgement: string) =>
-    api.post<{ onboarding: HistoryOnboarding }>(`${path}/${id}/activate`, { acknowledgement }),
+  activate: (id: number, acknowledgement: string, quarter_confirmation?: QuarterConfirmation) =>
+    api.post<{ onboarding: HistoryOnboarding }>(`${path}/${id}/activate`, { acknowledgement, quarter_confirmation }),
   reverse: (id: number, reason: string, acknowledgement: string) =>
     api.post<{ onboarding: HistoryOnboarding }>(`${path}/${id}/reverse`, { reason, acknowledgement }),
   sourceFile: (id: number, fileId: number) => api.getBlob(`${path}/${id}/source_files/${fileId}`),

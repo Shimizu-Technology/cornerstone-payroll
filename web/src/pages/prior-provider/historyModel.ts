@@ -252,7 +252,9 @@ export function initialPayload(page: HistoryPage): HistoryPayload {
   if (page.draft?.payload) return page.draft.payload;
   const periods = page.candidates.map(normalizeCandidate);
   const lastPay = periods.map((period) => period.pay_date).sort().at(-1);
-  const takeover = lastPay ? defaultTakeover(lastPay) : `${new Date().getFullYear()}-11-01`;
+  // Without suggested runs, the page's tax year (else the Guam business year), never the browser clock.
+  const year = page.tax_year ?? Number(page.business_date?.slice(0, 4) || currentBusinessDate().slice(0, 4));
+  const takeover = lastPay ? defaultTakeover(lastPay) : `${year}-11-01`;
   return {
     tax_year: Number(takeover.slice(0, 4)),
     takeover_on: takeover,
@@ -276,6 +278,11 @@ export function identityConfirmed(payload: HistoryPayload, employee?: HistoryEmp
 
 export function takeoverQuarter(takeoverOn: string): number {
   return Math.floor((Number(takeoverOn.slice(5, 7)) - 1) / 3) + 1;
+}
+
+/** A takeover on any day but the first of a quarter splits that quarter between providers. */
+export function midQuarterTakeover(takeoverOn: string): boolean {
+  return !["01-01", "04-01", "07-01", "10-01"].includes(takeoverOn.slice(5, 10));
 }
 
 export type EmployeeTotals = { employee_id: number; name: string; gross: Decimal; tax: Decimal; ss: Decimal; medicare: Decimal; net: Decimal; checks: number };

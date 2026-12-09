@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronRight, CircleDashed, FileDown, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { Header } from "@/components/layout/Header";
 import { UnsavedPayrollChangesGuard } from "@/components/routing/UnsavedPayrollChangesGuard";
@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/contexts/AuthContext";
 import { useCompany } from "@/contexts/CompanyContext";
 import { formatDateRange } from "@/lib/display-date";
@@ -30,6 +31,7 @@ import {
   type HistoryPayload,
   type HistoryPeriod,
   type HistoryPreview,
+  type QuarterConfirmation,
 } from "@/services/priorProviderHistory";
 import {
   REGISTER_KEYS,
@@ -51,6 +53,7 @@ import {
   shortDate,
   signedMoney,
   takeoverQuarter,
+  midQuarterTakeover,
   type EmployeeTotals,
   type PeriodState,
   takeoverProblem,
@@ -116,6 +119,18 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   const requestBusy = useRef(false);
   const draftYearRef = useRef<number | undefined>(undefined);
   const saveInFlight = useRef<Promise<{ ok: boolean; taxYear: number | undefined; error?: string }> | null>(null);
+  // The selected tax year lives in the URL (?tax_year=) so reload and Back keep it;
+  // without one the server chooses.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlYear = Number(searchParams.get("tax_year")) || undefined;
+  const requestedYear = useRef<number | undefined>(urlYear);
+  const shownUrlYear = useRef<number | undefined>(urlYear);
+  // A notice to show once the next year change has reset the page.
+  const noticeAfterYearChange = useRef("");
+  // Bumped whenever the shown year's work is abandoned, so a save still in flight from it never lands.
+  const workspaceGeneration = useRef(0);
+  // A year change the page makes itself, applied once the leave guard is disarmed.
+  const [pendingUrlYear, setPendingUrlYear] = useState<{ year: number | undefined } | null>(null);
   const requestKeyPrefix = `prior-provider-history:${userId}:${companyId}:request:`;
 
   useEffect(() => {
@@ -129,7 +144,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   const load = useCallback(async () => {
     const requestId = ++loadRequestId.current;
     try {
-      const result = await priorProviderHistoryApi.get();
+      const result = await priorProviderHistoryApi.get(requestedYear.current);
       if (!mounted.current || requestId !== loadRequestId.current || result.company_id !== companyId) return;
       setPage(result);
       setPayload(initialPayload(result));
@@ -144,22 +159,57 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
     }
   }, [companyId]);
 
+  // Picking a year, Back and Forward all land here: nothing from the year
+  // shown before (workspace, dialog, files, preview, failures, notices) carries over.
   useEffect(() => {
+    if (shownUrlYear.current !== urlYear) {
+      shownUrlYear.current = urlYear;
+      workspaceGeneration.current += 1;
+      dirty.current = false;
+      draftYearRef.current = undefined;
+      setPage(null);
+      setPayload(null);
+      setStep(0);
+      setVersion(undefined);
+      setSavedAt("");
+      setDialog(null);
+      setSaveState("idle");
+      setError("");
+      setFiles([]);
+      setPreview(null);
+      setConfirmFailures(null);
+      setNotice(noticeAfterYearChange.current);
+      noticeAfterYearChange.current = "";
+    }
+    requestedYear.current = urlYear;
     void load();
-  }, [load]);
+  }, [load, urlYear]);
 
   const canManage = page?.can_manage === true;
-  const active = page?.onboardings.find((record) => record.status !== "reversed");
+  const registerImport = page?.register_import_enabled === true;
+  const active = page ? currentRecord(page, urlYear !== undefined) : undefined;
+  // Without register import, a client with payroll or history in another year can't start a new year.
+  const crossYearBlocked = !active && page?.cross_year_blocked === true;
+  // History recorded across tax years needs client administration to activate or undo.
+  const canResolve = canManage && (!active?.requires_admin_activation || page?.can_administer === true);
+  // The picker also shows with the switch off once a client has work in more than one year, so every
+  // year's draft can still be discarded and every year's history finished or undone.
+  // A chosen year with work elsewhere keeps the picker too, so a direct ?tax_year= address never strands the operator.
+  const yearsWithWork = page ? workYears(page) : [];
+  const showYearPicker = page !== null && (registerImport || yearsWithWork.length > 1
+    || (urlYear !== undefined && yearsWithWork.some((year) => year !== page.tax_year)));
+  const otherYears = page && showYearPicker ? page.onboardings.filter((record) => record.status !== "reversed" && record !== active) : [];
 
   const save = useCallback(async () => {
-    if (!payload || !canManage || active) return { ok: true, taxYear: draftYearRef.current };
+    if (!payload || !canManage || active || crossYearBlocked) return { ok: true, taxYear: draftYearRef.current };
     setSaveState("saving");
     setError("");
     dirty.current = false;
+    const generation = workspaceGeneration.current;
     const request = (async (): Promise<{ ok: boolean; taxYear: number | undefined; error?: string }> => {
       try {
         const result = await priorProviderHistoryApi.saveDraft(payload, Math.min(step, 3), version, draftYearRef.current);
-        if (!mounted.current) return { ok: true, taxYear: result.draft.tax_year };
+        if (!mounted.current || generation !== workspaceGeneration.current) return { ok: true, taxYear: draftYearRef.current };
         setVersion(result.draft.lock_version);
         draftYearRef.current = result.draft.tax_year;
         setSavedAt(formatGuamDateTime(result.draft.updated_at, { second: undefined }));
@@ -167,7 +217,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
         return { ok: true, taxYear: result.draft.tax_year };
       } catch (err) {
         const message = err instanceof Error ? err.message : "Couldn’t save progress. Retry when you’re ready.";
-        if (!mounted.current) return { ok: false, taxYear: draftYearRef.current, error: message };
+        if (!mounted.current || generation !== workspaceGeneration.current) return { ok: false, taxYear: draftYearRef.current, error: message };
         if (err instanceof ApiError && err.status === 409) {
           setSaveState("conflict");
           setError(err.message);
@@ -185,7 +235,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
     } finally {
       if (saveInFlight.current === request) saveInFlight.current = null;
     }
-  }, [payload, step, version, canManage, active]);
+  }, [payload, step, version, canManage, active, crossYearBlocked]);
 
   // Autosave quietly after edits so work can be resumed at any step.
   useEffect(() => {
@@ -203,8 +253,11 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   };
   const goTo = (index: number) => {
     setStep(index);
-    dirty.current = true;
-    if (saveState === "saved" || saveState === "idle") setSaveState("unsaved");
+    // A blocked year can't be saved, so moving between steps changes nothing to keep.
+    if (!crossYearBlocked) {
+      dirty.current = true;
+      if (saveState === "saved" || saveState === "idle") setSaveState("unsaved");
+    }
     appScroller().scrollTo?.({ top: 0 });
   };
 
@@ -267,10 +320,35 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
   // State, not the dirty ref, so the guard re-renders. "saving" counts because
   // edits made during a save don't change the save state.
   const leaveLosesEdits = canManage && !active && UNSAVED_STATES.includes(saveState);
+  // Changing ?tax_year= reloads the page for that year (or the server's default without one).
+  const setUrlYear = useCallback((year: number | undefined, replace = false) =>
+    setSearchParams((params) => {
+      const next = new URLSearchParams(params);
+      if (year === undefined) next.delete("tax_year");
+      else next.set("tax_year", String(year));
+      return next;
+    }, { replace }), [setSearchParams]);
+  // After a recording or discard the server already saved, nothing is left to lose: disarm the guard
+  // first, then move the address, so no "leave without saving" prompt follows a success.
+  const moveAfterSuccess = (year: number | undefined) => {
+    workspaceGeneration.current += 1;
+    dirty.current = false;
+    setSaveState("idle");
+    setPendingUrlYear({ year });
+  };
+  useEffect(() => {
+    if (!pendingUrlYear || leaveLosesEdits) return;
+    setPendingUrlYear(null);
+    setUrlYear(pendingUrlYear.year, true);
+  }, [pendingUrlYear, leaveLosesEdits, setUrlYear]);
+  const chooseYear = (year: number) => {
+    if (!Number.isInteger(year) || year < 2000) return;
+    setUrlYear(year);
+  };
 
   return (
     <>
-      <UnsavedPayrollChangesGuard dirty={leaveLosesEdits} message={UNSAVED_HISTORY_MESSAGE} />
+      <UnsavedPayrollChangesGuard dirty={leaveLosesEdits} message={UNSAVED_HISTORY_MESSAGE} blockSearchChanges />
       <Header
         title="Prior-provider history"
         subtitle="Record payroll the previous provider already paid this year, so year-to-date totals and year-end forms include it."
@@ -298,12 +376,40 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
           </p>
         )}
         {!page || !payload ? (
-          <p role="status" className="text-sm text-neutral-600">Loading history…</p>
+          error ? null : <p role="status" className="text-sm text-neutral-600">Loading history…</p>
         ) : (
           <>
             {!canManage && (
               <p className="rounded-xl border border-neutral-200 bg-neutral-50 p-4 text-sm">
                 View only. Payroll staff with access to this client can record its history.
+              </p>
+            )}
+            {showYearPicker && (
+              <TaxYearPicker
+                page={page}
+                selectedYear={active?.tax_year ?? page.tax_year}
+                disabled={busy || leaveLosesEdits}
+                otherYears={otherYears}
+                onChoose={chooseYear}
+              />
+            )}
+            {crossYearBlocked && (
+              <p role="status" className="flex items-start gap-2 rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm text-warning-950">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                <span>
+                  This client already has payroll or history in another tax year. To record {page.tax_year ?? payload.tax_year} history as well, an
+                  administrator turns on Register import across tax years in the client’s modules. Saved progress can still be discarded.
+                </span>
+              </p>
+            )}
+            {active?.requires_admin_activation && active.status === "converted" && (
+              <p role="status" className="flex items-start gap-2 rounded-xl border border-primary-200 bg-primary-50 p-4 text-sm text-primary-900">
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                <span>
+                  {registerImport ? "" : "Register import is off. "}This {active.tax_year} history was recorded with Register import across tax years on, or
+                  for a client with payroll in another year, so a client administrator turns on its year-to-date totals or undoes it. Other years’ payroll stays as it is.
+                  {!page.can_administer && " You can review it; ask a manager or admin to finish it."}
+                </span>
               </p>
             )}
             <StepIndicator
@@ -317,7 +423,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                 record={active}
                 employees={page.employees}
                 companyId={companyId}
-                canManage={canManage}
+                canManage={canResolve}
                 busy={busy}
                 onDownload={download}
                 readinessGaps={page.readiness_gaps ?? []}
@@ -331,9 +437,9 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                     <h2 id="history-step-title" className="text-lg font-semibold">
                       {step + 1}. {STEPS[step]}
                     </h2>
-                    {canManage && <SaveStatus state={saveState} savedAt={savedAt} onSave={() => void save()} />}
+                    {canManage && !crossYearBlocked && <SaveStatus state={saveState} savedAt={savedAt} onSave={() => void save()} />}
                   </div>
-                  <fieldset disabled={!canManage || busy} className="min-w-0 space-y-5">
+                  <fieldset disabled={!canManage || busy || crossYearBlocked} className="min-w-0 space-y-5">
                     {step === 0 && <PayDatesStep page={page} payload={payload} onChange={update} />}
                     {step === 1 && <EmployeesStep employees={page.employees} payload={payload} onChange={update} />}
                     {step === 2 && (
@@ -464,22 +570,32 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                     throw new Error("This history was recorded and then undone. Preview it again to record it as a new request.");
                   }
                   setDialog(null);
-                  setNotice("History recorded. Review it below, then turn on year-to-date totals.");
-                  await load();
+                  const recordedNotice = "History recorded. Review it below, then turn on year-to-date totals.";
+                  // Reload the recorded year, which may differ from the year loaded before; keep the
+                  // address on it whenever the page tracks a year.
+                  requestedYear.current = recorded.tax_year;
+                  if ((registerImport || urlYear !== undefined) && recorded.tax_year !== urlYear) {
+                    noticeAfterYearChange.current = recordedNotice;
+                    moveAfterSuccess(recorded.tax_year);
+                  } else {
+                    setNotice(recordedNotice);
+                    await load();
+                  }
                 })
               }
             />
             {active && (
               <>
                 <ActivateDialog
+                  key={active.id}
                   open={dialog === "activate"}
                   record={active}
                   employees={page.employees}
                   busy={busy}
                   onClose={() => setDialog(null)}
-                  onConfirm={() =>
+                  onConfirm={(confirmation) =>
                     void perform(async () => {
-                      await priorProviderHistoryApi.activate(active.id, ACTIVATE_ACK);
+                      await priorProviderHistoryApi.activate(active.id, ACTIVATE_ACK, confirmation);
                       if (!mounted.current) return;
                       setDialog(null);
                       setNotice("Year-to-date totals are on. Start the first Cornerstone payroll after the last recorded pay date.");
@@ -488,6 +604,8 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                   }
                 />
                 <ReverseDialog
+                  key={active.id}
+                  recordId={active.id}
                   open={dialog === "reverse"}
                   busy={busy}
                   onClose={() => setDialog(null)}
@@ -526,7 +644,10 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
                         if (!mounted.current) return;
                         setDialog(null);
                         setFiles([]);
-                        await load();
+                        // With the switch off a discarded year can't be started again, so return to the
+                        // server's default year (such as the remaining history) instead of the empty one.
+                        if (!registerImport && urlYear !== undefined) moveAfterSuccess(undefined);
+                        else await load();
                       })
                     }
                   >
@@ -1232,6 +1353,7 @@ function RecordStep({
 }) {
   const quarter = takeoverQuarter(payload.takeover_on);
   const earlier = quarter > 1 ? `Q1${quarter > 2 ? `–Q${quarter - 1}` : ""}` : "";
+  const splitQuarter = midQuarterTakeover(payload.takeover_on);
   return (
     <>
       <PaymentReferences rows={payload.periods.flatMap((period) => period.paychecks.map((check) => ({ pay_date: period.pay_date, name: check.source_employee_name, reference: check.provider_payment_reference })))} />
@@ -1249,7 +1371,10 @@ function RecordStep({
       </label>
       <label className="flex items-start gap-3 text-sm leading-6">
         <input type="checkbox" className="mt-1.5 h-4 w-4 shrink-0" checked={payload.same_employer_confirmed} onChange={(e) => onChange({ ...payload, same_employer_confirmed: e.target.checked })} />
-        The employer and EIN didn’t change.{earlier ? ` The previous provider filed ${earlier}.` : ""} Cornerstone files Q{quarter} and the year-end W-2GU/W-3SS.
+        The employer and EIN didn’t change.{earlier ? ` The previous provider filed ${earlier}.` : ""}{" "}
+        {splitQuarter
+          ? `The takeover falls mid-quarter, so who files Q${quarter} and who remitted its deposits before the takeover are confirmed when year-to-date is turned on. Cornerstone files the year-end W-2GU/W-3SS.`
+          : `Cornerstone files Q${quarter} and the year-end W-2GU/W-3SS.`}
       </label>
       {remaining.length > 0 ? (
         <div className="rounded-xl border border-warning-200 bg-warning-50 p-3 text-sm text-warning-900">
@@ -1379,18 +1504,30 @@ function balancesFor(record: HistoryOnboarding, employees: HistoryEmployee[]): E
   }));
 }
 
-/** Clears a dialog's confirmation whenever it closes, however it was closed. */
-function useResetOnClose(open: boolean, reset: () => void) {
+/** Clears a dialog's confirmation whenever it closes or switches to another record. */
+function useResetOnClose(open: boolean, reset: () => void, resetKey?: number | string) {
+  const lastKey = useRef(resetKey);
   useEffect(() => {
-    if (!open) reset();
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!open || lastKey.current !== resetKey) {
+      lastKey.current = resetKey;
+      reset();
+    }
+  }, [open, resetKey]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
-function ActivateDialog({ open, record, employees, busy, onClose, onConfirm }: { open: boolean; record: HistoryOnboarding; employees: HistoryEmployee[]; busy: boolean; onClose: () => void; onConfirm: () => void }) {
+const MAX_RECEIPT_NOTES = 2000;
+
+function ActivateDialog({ open, record, employees, busy, onClose, onConfirm }: { open: boolean; record: HistoryOnboarding; employees: HistoryEmployee[]; busy: boolean; onClose: () => void; onConfirm: (confirmation?: QuarterConfirmation) => void }) {
   const [checked, setChecked] = useState(false);
+  const [filingParty, setFilingParty] = useState<QuarterConfirmation["filing_party"] | "">("");
+  const [custody, setCustody] = useState<QuarterConfirmation["deposit_custody"] | "">("");
+  const [receiptNotes, setReceiptNotes] = useState("");
   const quarter = takeoverQuarter(record.takeover_on);
   const rows = useMemo(() => balancesFor(record, employees), [record, employees]);
-  useResetOnClose(open, () => setChecked(false));
+  const midQuarter = record.mid_quarter_takeover === true;
+  const notes = receiptNotes.trim();
+  const quarterReady = !midQuarter || (filingParty !== "" && custody !== "" && notes.length > 0 && notes.length <= MAX_RECEIPT_NOTES);
+  useResetOnClose(open, () => { setChecked(false); setFilingParty(""); setCustody(""); setReceiptNotes(""); }, record.id);
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!busy) { setChecked(false); if (!next) onClose(); } }}>
       <DialogContent className="dialog-wide w-full max-w-2xl sm:!mx-auto">
@@ -1403,25 +1540,57 @@ function ActivateDialog({ open, record, employees, busy, onClose, onConfirm }: {
         <EmployeeTotalsTable rows={rows} caption="Year-to-date amounts being turned on" />
         <ul className="list-disc space-y-1 pl-5 text-sm leading-6 text-neutral-700">
           <li>New Cornerstone payroll will continue Social Security and Medicare from these totals.</li>
-          <li>{quarter > 1 ? `Q1${quarter > 2 ? `–Q${quarter - 1}` : ""} stay with the previous provider’s filings. ` : ""}Cornerstone owns Q{quarter} and the year-end W-2GU/W-3SS, including this history once.</li>
-          <li>You can still undo this until the first live payroll is committed.</li>
+          <li>
+            {quarter > 1 ? `Q1${quarter > 2 ? `–Q${quarter - 1}` : ""} stay with the previous provider’s filings. ` : ""}
+            {midQuarter ? `Confirm who files Q${quarter} below. ` : `Cornerstone owns Q${quarter}. `}Cornerstone owns the year-end W-2GU/W-3SS, including this history once.
+          </li>
+          <li>You can still undo this until the first live {record.tax_year} payroll is committed.</li>
         </ul>
+        {midQuarter && (
+          <fieldset className="space-y-3 rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm" aria-describedby="quarter-confirmation-help">
+            <legend className="px-1 font-semibold text-warning-950">Takeover falls mid-quarter (Q{quarter} {record.tax_year})</legend>
+            <p id="quarter-confirmation-help" className="text-warning-950">
+              History records no payments. Confirm who files Q{quarter} and who remitted its tax deposits before {shortDate(record.takeover_on)}; Cornerstone never assumes it did.
+            </p>
+            <div className="space-y-1">
+              <p className="font-medium">Who files Q{quarter}?</p>
+              <QuarterChoice name="filing-party" value={filingParty} onChange={setFilingParty}
+                options={[["cornerstone", "Cornerstone files the full quarter"], ["external_provider", "The previous provider files the quarter"]]} />
+            </div>
+            <div className="space-y-1">
+              <p className="font-medium">Who remitted the deposits before the takeover?</p>
+              <QuarterChoice name="deposit-custody" value={custody} onChange={setCustody}
+                options={[["prior_provider", "The previous provider"], ["client", "The client, directly"]]} />
+            </div>
+            <label className="block space-y-1">
+              <span className="font-medium">Deposit receipt notes</span>
+              <Textarea value={receiptNotes} maxLength={MAX_RECEIPT_NOTES} onChange={(e) => setReceiptNotes(e.target.value)}
+                placeholder="Where the deposit confirmations are, and what they cover" />
+            </label>
+          </fieldset>
+        )}
         <ConfirmCheckbox checked={checked} onChange={setChecked}>
           I reviewed the recorded pay dates and register files.
         </ConfirmCheckbox>
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button disabled={!checked} loading={busy} onClick={onConfirm}>Turn on year-to-date</Button>
+          <Button
+            disabled={!checked || !quarterReady}
+            loading={busy}
+            onClick={() => onConfirm(midQuarter && filingParty && custody ? { filing_party: filingParty, deposit_custody: custody, receipt_notes: notes } : undefined)}
+          >
+            Turn on year-to-date
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
   );
 }
 
-function ReverseDialog({ open, busy, onClose, onConfirm }: { open: boolean; busy: boolean; onClose: () => void; onConfirm: (reason: string) => void }) {
+function ReverseDialog({ recordId, open, busy, onClose, onConfirm }: { recordId: number; open: boolean; busy: boolean; onClose: () => void; onConfirm: (reason: string) => void }) {
   const [checked, setChecked] = useState(false);
   const [reason, setReason] = useState("");
-  useResetOnClose(open, () => { setChecked(false); setReason(""); });
+  useResetOnClose(open, () => { setChecked(false); setReason(""); }, recordId);
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!busy) { setChecked(false); if (!next) onClose(); } }}>
       <DialogContent>
@@ -1488,7 +1657,12 @@ function SavedHistory({
       {isActive && (
         <div className="space-y-2 rounded-xl border border-success-200 bg-success-50 p-4 text-sm text-success-900">
           <p className="flex items-center gap-2 font-semibold"><CheckCircle2 className="h-5 w-5" aria-hidden /> Included in year-to-date and filings</p>
-          <p>{quarter > 1 ? `Q1${quarter > 2 ? `–Q${quarter - 1}` : ""}: previous provider’s filings (for reference). ` : ""}Q{quarter} and year-end W-2GU/W-3SS: Cornerstone, including this history.</p>
+          <p>
+            {quarter > 1 ? `Q1${quarter > 2 ? `–Q${quarter - 1}` : ""}: previous provider’s filings (for reference). ` : ""}
+            {record.takeover_quarter_confirmation
+              ? `Q${quarter}: ${record.takeover_quarter_confirmation.filing_party === "cornerstone" ? "Cornerstone" : "previous provider"} (confirmed; deposits before ${shortDate(record.takeover_on)} remitted by ${record.takeover_quarter_confirmation.deposit_custody === "client" ? "the client" : "the previous provider"}). Year-end W-2GU/W-3SS: Cornerstone, including this history.`
+              : `Q${quarter} and year-end W-2GU/W-3SS: Cornerstone, including this history.`}
+          </p>
           <LivePayrollNextSteps record={record} companyId={companyId} readinessGaps={readinessGaps} />
         </div>
       )}
@@ -1588,4 +1762,60 @@ function LivePayrollNextSteps({ record, companyId, readinessGaps }: { record: Hi
     </div> : <p>Required employee documents have no outstanding checklist gaps. Normal payroll setup and approval checks still apply.</p>}
     <Link to={`/companies/${companyId}/pay-runs`} className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline">Go to pay runs</Link>
   </div>;
+}
+
+// Tax years with a staged draft or history that isn't undone.
+function workYears(page: HistoryPage): number[] {
+  return [...new Set([
+    ...(page.drafts ?? []).map((draft) => draft.tax_year),
+    ...page.onboardings.filter((record) => record.status !== "reversed").map((record) => record.tax_year),
+  ])];
+}
+
+// The page's history for its tax year. A year that was chosen, has a draft, or is shown while register
+// import is on matches strictly, so another year's history never hides this year's draft. Otherwise
+// (single-year clients) it is any history still waiting to be finished, else the latest.
+function currentRecord(page: HistoryPage, yearChosen: boolean): HistoryOnboarding | undefined {
+  const open = page.onboardings.filter((record) => record.status !== "reversed");
+  const sameYear = open.find((record) => record.tax_year === page.tax_year);
+  const hasDraft = (page.drafts ?? []).some((draft) => draft.tax_year === page.tax_year);
+  if (page.register_import_enabled || yearChosen || hasDraft) return sameYear;
+  return sameYear ?? open.find((record) => record.status === "converted") ?? open[0];
+}
+
+function TaxYearPicker({ page, selectedYear, disabled, otherYears, onChoose }: { page: HistoryPage; selectedYear?: number; disabled: boolean; otherYears: HistoryOnboarding[]; onChoose: (year: number) => void }) {
+  const businessYear = Number((page.business_date ?? "").slice(0, 4)) || Number(currentBusinessDate().slice(0, 4));
+  const current = selectedYear ?? page.tax_year ?? businessYear;
+  const years = [...new Set([
+    ...(page.register_import_enabled ? [businessYear, businessYear - 1] : []), current,
+    ...(page.drafts ?? []).map((draft) => draft.tax_year), ...page.onboardings.map((record) => record.tax_year),
+  ])].sort((a, b) => b - a);
+  const drafted = new Set((page.drafts ?? []).map((draft) => draft.tax_year));
+  return (
+    <section className="flex flex-wrap items-end gap-4 rounded-2xl border border-neutral-200 bg-white p-4" aria-label="Register import tax years">
+      <div className="w-40">
+        <Select label="Tax year" value={String(current)} disabled={disabled} onChange={(e) => onChoose(Number(e.target.value))}
+          options={years.map((year) => ({ value: String(year), label: drafted.has(year) ? `${year} (saved draft)` : String(year) }))} />
+      </div>
+      <p className="min-w-0 flex-1 text-sm text-neutral-700">
+        {page.register_import_enabled
+          ? "Register import is on: each tax year’s history is recorded, turned on and undone on its own, and never changes another year’s payroll."
+          : "Register import is off: pick a year to finish, undo or discard its work. A new year can’t be started."}
+        {otherYears.length > 0 && ` Other years: ${otherYears.map((record) => `${record.tax_year} ${record.status === "active" ? "year-to-date on" : "recorded"}`).join(", ")}.`}
+      </p>
+    </section>
+  );
+}
+
+function QuarterChoice<T extends string>({ name, value, options, onChange }: { name: string; value: T | ""; options: Array<[T, string]>; onChange: (value: T) => void }) {
+  return (
+    <div className="space-y-1">
+      {options.map(([option, label]) => (
+        <label key={option} className="flex min-h-11 items-center gap-3 sm:min-h-0">
+          <input type="radio" name={name} className="h-4 w-4" checked={value === option} onChange={() => onChange(option)} />
+          <span>{label}</span>
+        </label>
+      ))}
+    </div>
+  );
 }

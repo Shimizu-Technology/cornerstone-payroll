@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_09_130000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_09_140150) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1020,7 +1020,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_130000) do
     t.index ["turned_off_by_id"], name: "index_company_module_switches_on_turned_off_by_id"
     t.index ["turned_on_by_id"], name: "index_company_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "company_module_switches_checks_array"
-    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying::text, 'hr.checklists.client_view'::character varying::text, 'hr.i9_dates'::character varying::text, 'hr.new_hire_report'::character varying::text, 'hr.policies'::character varying::text, 'hr.credentials'::character varying::text, 'hr.final_pay_proof'::character varying::text, 'hr.w4_summary'::character varying::text, 'hr.w4_digital'::character varying::text, 'hr.pto_handoff'::character varying::text, 'payroll.remittance_estimates'::character varying::text, 'payroll.remittance_recording'::character varying::text, 'payroll.remittance_tax_dates'::character varying::text, 'payroll.remittance_client_view'::character varying::text, 'payroll.remittance_queue'::character varying::text, 'hr.signed_form_uploads'::character varying::text, 'hr.w9_digital'::character varying::text, 'hr.w4_assisted_signing'::character varying::text, 'payroll.filing_corrections_and_notices'::character varying::text, 'timekeeping.phone_clock'::character varying::text, 'payroll.firm_ops'::character varying::text, 'payroll.loan_deduction_schedules'::character varying::text])", name: "company_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying, 'hr.w9_digital'::character varying, 'hr.w4_assisted_signing'::character varying, 'payroll.filing_corrections_and_notices'::character varying, 'timekeeping.phone_clock'::character varying, 'payroll.firm_ops'::character varying, 'payroll.loan_deduction_schedules'::character varying, 'payroll.register_import'::character varying]::text[])", name: "company_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND turned_off_by_id IS NOT NULL AND off_reason IS NOT NULL AND btrim(off_reason) <> ''::text", name: "company_module_switches_close_fields"
   end
 
@@ -6317,6 +6317,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_130000) do
     t.date "takeover_on", null: false
     t.integer "tax_year", null: false
     t.datetime "updated_at", null: false
+    t.boolean "requires_admin_activation", default: false, null: false
+    t.string "takeover_quarter_filing_party"
+    t.string "takeover_quarter_deposit_custody"
+    t.text "takeover_quarter_receipt_notes"
+    t.datetime "takeover_quarter_confirmed_at"
+    t.bigint "takeover_quarter_confirmed_by_id"
     t.index ["activated_by_id"], name: "index_prior_provider_history_onboardings_on_activated_by_id"
     t.index ["company_id", "idempotency_key"], name: "idx_prior_provider_idempotency", unique: true
     t.index ["company_id", "tax_year"], name: "idx_prior_provider_one_active_year", unique: true, where: "((status)::text <> 'reversed'::text)"
@@ -6325,7 +6331,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_130000) do
     t.index ["historical_import_batch_id"], name: "idx_prior_provider_batch", unique: true
     t.index ["id", "company_id"], name: "idx_prior_provider_tenant_key", unique: true
     t.index ["reversed_by_id"], name: "index_prior_provider_history_onboardings_on_reversed_by_id"
+    t.index ["takeover_quarter_confirmed_by_id"], name: "idx_prior_provider_quarter_confirmed_by"
     t.check_constraint "status::text = ANY (ARRAY['converted'::character varying::text, 'active'::character varying::text, 'reversed'::character varying::text])", name: "prior_provider_status"
+    t.check_constraint "takeover_quarter_filing_party IS NULL AND takeover_quarter_deposit_custody IS NULL AND takeover_quarter_receipt_notes IS NULL AND takeover_quarter_confirmed_at IS NULL AND takeover_quarter_confirmed_by_id IS NULL OR takeover_quarter_filing_party IS NOT NULL AND (takeover_quarter_filing_party::text = ANY (ARRAY['external_provider'::character varying, 'cornerstone'::character varying]::text[])) AND takeover_quarter_deposit_custody IS NOT NULL AND (takeover_quarter_deposit_custody::text = ANY (ARRAY['prior_provider'::character varying, 'client'::character varying]::text[])) AND takeover_quarter_receipt_notes IS NOT NULL AND char_length(btrim(takeover_quarter_receipt_notes)) >= 1 AND char_length(btrim(takeover_quarter_receipt_notes)) <= 2000 AND takeover_quarter_confirmed_at IS NOT NULL AND takeover_quarter_confirmed_by_id IS NOT NULL", name: "prior_provider_takeover_quarter_confirmation"
     t.check_constraint "tax_year >= 2000 AND tax_year <= 2200 AND EXTRACT(year FROM takeover_on) = tax_year::numeric", name: "prior_provider_year"
   end
 
@@ -9958,6 +9966,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_130000) do
   add_foreign_key "prior_provider_history_onboardings", "users", column: "activated_by_id"
   add_foreign_key "prior_provider_history_onboardings", "users", column: "created_by_id"
   add_foreign_key "prior_provider_history_onboardings", "users", column: "reversed_by_id"
+  add_foreign_key "prior_provider_history_onboardings", "users", column: "takeover_quarter_confirmed_by_id"
   add_foreign_key "punch_entries", "timecards"
   add_foreign_key "punch_entries", "timecards", column: ["timecard_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_punch_entries_company_parent"
   add_foreign_key "quarterly_compliance_packets", "companies"

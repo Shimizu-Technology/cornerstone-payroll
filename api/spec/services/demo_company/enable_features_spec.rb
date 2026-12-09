@@ -258,6 +258,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         payroll.remittance_tax_dates
         payroll.remittance_client_view
         payroll.remittance_queue
+        payroll.register_import
         timekeeping.phone_clock
         payroll.loan_deduction_schedules
       ])

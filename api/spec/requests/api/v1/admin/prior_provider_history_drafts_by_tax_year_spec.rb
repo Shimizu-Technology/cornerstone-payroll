@@ -4,6 +4,8 @@ require "rails_helper"
 
 # p3.02 (#867): each tax year stages its own prior-provider draft, so saving,
 # confirming, recording or discarding one year never touches another year's.
+# Staging a year other than the client's payroll year is a cross-year start,
+# which needs payroll.register_import since p3.03 (#869).
 RSpec.describe "Prior-provider history drafts by tax year", type: :request do
   include ActiveSupport::Testing::TimeHelpers
 
@@ -14,6 +16,7 @@ RSpec.describe "Prior-provider history drafts by tax year", type: :request do
   before do
     @company, @admin, @employees, @runs, @payload = history_fixture(period_count: 1)
     @earlier = @payload.merge("tax_year" => 2025, "takeover_on" => "2025-11-01", "provider_name" => "Earlier Provider", "periods" => [])
+    register_import_on!(@company, @admin)
     allow_any_instance_of(Api::V1::Admin::PriorProviderHistoriesController).to receive(:current_user) { @admin }
     allow_any_instance_of(Api::V1::Admin::PriorProviderHistoriesController).to receive(:current_company_id) { @company.id }
   end

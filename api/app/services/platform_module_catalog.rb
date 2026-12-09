@@ -79,7 +79,7 @@ module PlatformModuleCatalog
     "payroll.firm_ops" => { registry: :module_switch, owning_module: "org.firm_ops" },
     "payroll.loan_deduction_schedules" => { registry: :module_switch, owning_module: "core.payroll" },
     "payroll.register_import" => {
-      registry: :module_switch, owning_module: "company.register_import", also_entitled_by: %w[org.firm_ops], forthcoming: true
+      registry: :module_switch, owning_module: "company.register_import", also_entitled_by: %w[org.firm_ops]
     },
     **EMPLOYEE_APP_SWITCH_KEYS.index_with { { registry: :employee_app_switch, owning_module: "company.portals_and_hr" } },
     "client_portal_enabled" => { registry: :operating_profile, owning_module: "company.portals_and_hr" },
