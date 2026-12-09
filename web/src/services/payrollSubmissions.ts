@@ -1,5 +1,5 @@
 import api, { adminClientDocumentsApi, adminPortalThreadsApi, clientDocumentsApi, clientEmployeesApi, clientPortalThreadsApi, employeesApi } from './api';
-import type { ClientDocument, ClientPortalMessage, PayrollIntakeDescriptor, PayrollIntakeProfile, PortalFileRequest } from './api';
+import type { ClientDocument, ClientPortalMessage, FirmScheduleDates, PayrollIntakeDescriptor, PayrollIntakeProfile, PortalFileRequest } from './api';
 import type { PaginationMeta } from '@/types';
 
 export type ExtraHoursWorkweek = { index: number; start_date: string; end_date: string; label: string };
@@ -73,6 +73,7 @@ export type PeriodSummary = {
   client_payroll_status?: string;
   pay_period_link_error?: string;
   pay_period_id?: number | null; source?: 'pay_period' | 'schedule'; unread?: boolean; latest_client_event_id?: number;
+  firm_schedule?: FirmScheduleDates;
 };
 export type PeriodAction = 'submit' | 'approve' | 'request_changes' | 'message' | 'acknowledge' | 'start_review' | 'post_draft' | 'save_draft' | 'mark_paid';
 export type PeriodDetail = PeriodSummary & {
@@ -145,6 +146,9 @@ export const adminPayrollSubmissionsApi = {
   markPaid: (ref: string, note?: string) => api.post<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/mark_paid`, { note }),
   createDraft: (ref: string, form: FormData) => api.postForm<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/drafts`, form),
   postDraft: (ref: string, draftId: number) => api.post<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/drafts/${draftId}/post`),
+  // C-01 per-period Files due / Approve by overrides; an empty string returns to the computed date.
+  firmDeadlines: (ref: string, dates: { files_due_on: string; approval_due_on: string }) =>
+    api.patch<Detail>(`/admin/payroll_submission_periods/${encode(ref)}/firm_deadlines`, dates),
   // Only after the page was shown in the foreground, through the latest client update it displayed.
   seen: (ref: string, displayedEventId: number) =>
     api.post<void>(`/admin/payroll_submission_periods/${encode(ref)}/seen`, { foreground: true, displayed_event_id: displayedEventId }, { notifyMaintenance: false }),

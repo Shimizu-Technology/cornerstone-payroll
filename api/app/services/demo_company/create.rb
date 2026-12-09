@@ -2,7 +2,8 @@
 
 module DemoCompany
   # Provisions an empty, permanent demo company. Seeding its employees and
-  # payroll is a separate step; this only creates the company shape.
+  # payroll is a separate step; this only creates the company shape. Inside
+  # an enforced organization it also assigns the demo plan (Entitlements).
   class Create
     FIXTURE_KEY_PATTERN = Company::DEMO_FIXTURE_KEY_PATTERN
     PAY_FREQUENCIES = %w[biweekly weekly semimonthly monthly].freeze
@@ -63,6 +64,7 @@ module DemoCompany
           subject_name: company.name,
           metadata: {}
         )
+        Entitlements.ensure!(company, actor: actor)
         company
       end
     end

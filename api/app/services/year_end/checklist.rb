@@ -147,7 +147,13 @@ module YearEnd
           "address"
         end
         issue("EMPLOYER_EFILE_INVALID", problem[:message], field: field)
-      end
+      end + wage_base_config_issues
+    end
+
+    # A stored Social Security wage base that differs from the published SSA value is a visible blocker.
+    def wage_base_config_issues
+      problem = Efw2W2GuGenerator.stored_wage_base_problem(year)
+      problem ? [ issue("EMPLOYER_EFILE_INVALID", problem[:message]) ] : []
     end
 
     def employer_ein_issues
@@ -1115,6 +1121,8 @@ module YearEnd
     end
 
     def wage_filing_documents(final, unavailable)
+      # The EFW2 file and W-3SS template are 2026-only until the TY2027 layout is verified (see form_1099_filing_documents).
+      unavailable ||= "Only tax year 2026 is supported" unless year == 2026
       confirmation = "Test file only — review it, but don't upload it as your filing."
       [
         {

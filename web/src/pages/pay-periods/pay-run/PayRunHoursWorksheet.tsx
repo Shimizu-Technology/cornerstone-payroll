@@ -22,6 +22,7 @@ import { employeePath } from '@/lib/routes';
 
 import { payrollHoursInputLabel, TABLE_STICKY_TOP_CLASS, MAX_HOURS_PER_PERIOD, toNumber } from './payRunSupport';
 import { PayrollFieldAppliedNotice } from './PayrollFieldAppliedNotice';
+import { WorksheetDraftBar } from './WorksheetDraftControls';
 import type { PayRunSectionProps } from './usePayRunController';
 
 export function PayRunHoursWorksheet({
@@ -40,7 +41,7 @@ export function PayRunHoursWorksheet({
   employmentGroupTone,
   estimateWorksheetGross,
   hoursMap,
-  hasStagedWorksheetChanges,
+  hasUnsavedWorksheetChanges,
   hoursSortBy,
   hoursSortDirection,
   hoursTableOpen,
@@ -81,6 +82,7 @@ export function PayRunHoursWorksheet({
   updateTip,
   updateTipsPaidOut,
   updateWageRateHours,
+  worksheetDraftBar,
   worksheetPayrollFields
 }: PayRunSectionProps<'hours'>) {
   const dataRouter = useContext(UNSAFE_DataRouterContext);
@@ -88,7 +90,7 @@ export function PayRunHoursWorksheet({
   const confirmEmployeeNavigation = (event: MouseEvent<HTMLAnchorElement>): void => {
     if (dataRouter) return;
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    if (hasStagedWorksheetChanges && !window.confirm('You have unsaved payroll changes. Stay here and calculate payroll to save them. Leave without saving?')) {
+    if (hasUnsavedWorksheetChanges && !window.confirm('You have unsaved payroll changes. Stay here and calculate payroll to save them. Leave without saving?')) {
       event.preventDefault();
     }
   };
@@ -230,6 +232,7 @@ export function PayRunHoursWorksheet({
                 )}
               </div>
             </div>
+            {worksheetDraftBar && <WorksheetDraftBar {...worksheetDraftBar} />}
             {hoursTableOpen && (
             <div className="space-y-3 px-3 py-3 sm:hidden" aria-label="Employee payroll entry">
               {displayEmployeesForHours.map((emp) => {

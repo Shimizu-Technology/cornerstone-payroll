@@ -7,6 +7,7 @@ module Api
         include Auditable
         include InvitationDeliveryOutcome
         include RecentVerification
+        include StaffSeatLimitHandling
         include TaxStaffInviteWorkflow
         audit_actions :activate, :deactivate, :resend_invitation, :destroy
         before_action :require_admin!
@@ -57,6 +58,14 @@ module Api
           # to the inviter's company when it is a live, active client company;
           # client logins never fall back to their home company without an
           # active assignment. The web form always sends an explicit selection.
+          # A time supervisor (#874) works only in the companies it is given;
+          # it never falls back to the inviter's company.
+          if requested_role == "time_supervisor" && normalize_company_ids(company_ids).empty?
+            return render json: {
+              error: "Choose at least one company for a time supervisor.",
+              code: "time_supervisor_company_required"
+            }, status: :unprocessable_entity
+          end
           if requested_role == "client" && normalize_company_ids(company_ids).empty?
             if !company_ids_provided && home_company_fallback_client?
               company_ids = [ current_user.company_id ]
@@ -70,6 +79,7 @@ module Api
           end
 
           user = User.new(permitted)
+          user.email = EmailInput.clean(user.email)
           user.role = requested_role
           user.company_id = current_user.company_id
           user.organization = current_user.organization
@@ -77,7 +87,21 @@ module Api
           user.invitation_status = "pending"
           user.invited_by = current_user
           user.invited_at = Time.current
-          user.name = user.email.split("@").first.titleize if user.name.blank?
+          # A blank address leaves the name blank too; validation names both.
+          user.name = user.email.to_s.split("@").first.to_s.titleize.presence if user.name.blank?
+
+          demo_targets = []
+          if user.time_supervisor?
+            normalized_ids = normalize_company_ids(company_ids)
+            selected = Company.where(id: normalized_ids).to_a
+            unless selected.size == normalized_ids.size && (normalized_ids - assignable_company_ids).empty? &&
+                selected.map(&:demo?).uniq.size == 1
+              user.errors.add(:base, "Choose companies you can assign, all live or all demo, for one time supervisor login")
+              raise ActiveRecord::RecordInvalid, user
+            end
+            user.company = selected.min_by(&:id)
+            demo_targets = selected if user.company&.demo?
+          end
 
           if user.client? && company_ids_provided
             normalized_ids = normalize_company_ids(company_ids)
@@ -90,6 +114,7 @@ module Api
                 raise ActiveRecord::RecordInvalid, user
               end
               user.company = selected.first
+              demo_targets = selected
             elsif selected.any?(&:test_workspace?)
               unless selected.one? && assignable_company_ids.include?(selected.first.id) && selected.first.sandbox?
                 user.errors.add(:base, "Choose one practice copy for a separate practice-only login")
@@ -103,23 +128,44 @@ module Api
             end
           end
 
+          seat_result = nil
           ActiveRecord::Base.transaction do
+            if user.organization_id.present?
+              locked_org = OrganizationLock.acquire!(user.organization_id, mode: "FOR NO KEY UPDATE")
+              seat_result = PlatformEntitlements::StaffSeatEnforcer.new(
+                organization: locked_org,
+                actor: current_user,
+                override_seat_limit: seat_limit_override_requested?,
+                override_reason: seat_limit_override_reason
+              ).check!(
+                was_active: false,
+                was_role: nil,
+                will_be_active: user.active?,
+                will_be_role: user.role
+              )
+            end
+            authorize_demo_access!(user, demo_targets)
             user.save!
             sync_company_assignments!(user, company_ids: company_ids, role: user.role, company_ids_provided: company_ids_provided)
             user.association(:company_assignments).reset
             record_user_audit!("created", user, before_values: {}, after_values: user_audit_snapshot(user))
+            seat_result&.record_override_audit!(target_user: user, action_source: "users#create")
           end
 
           clerk_result = create_clerk_invitation(user)
           invitation_delivery = invitation_delivery_response(user, clerk_result)
 
           user = User.includes(:organization, :invited_by, :tax_staff_access_grants, company_assignments: :company).find(user.id)
-          render json: {
+          payload = {
             data: user_json(user),
             **invitation_delivery
-          }, status: :created
+          }
+          payload[:warnings] = seat_result.warnings if seat_result&.warnings&.any?
+          render json: payload, status: :created
+        rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
+          render_staff_seat_limit_reached(e)
         rescue TaxStaffAccess::GrantService::Error => e
-          render json: { error: e.message, code: e.code }, status: e.status
+          render_tax_staff_grant_error(e)
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -147,6 +193,14 @@ module Api
               code: "view_as_forbidden"
             }, status: :forbidden
           end
+          # Only organization or platform admins may change a Tax grant (#970),
+          # refused here before anything is locked or written. The grant service
+          # checks the role again under the locks and also requires the actor's
+          # fresh second factor.
+          if tax_grant_update_requested && !StaffRolePolicy.allowed?(current_user, :manage_tax_staff_access)
+            return render json: { error: StaffRolePolicy.error_message(:manage_tax_staff_access), code: "tax_staff_access_forbidden" },
+              status: :forbidden
+          end
 
           if @user.id == current_user_id && role_changing
             return render json: { error: "Cannot change your own role" }, status: :unprocessable_entity
@@ -163,15 +217,21 @@ module Api
           # so pre-lock target and actor in ascending id order with FOR UPDATE on
           # email edits to prevent reciprocal-admin deadlocks with AuditLog.record!.
           user_lock_mode = permitted.key?(:email) ? "FOR UPDATE" : "FOR NO KEY UPDATE"
+          seat_check_possible = role_provided || permitted.key?(:active)
+          org_lock_mode = seat_check_possible ? "FOR NO KEY UPDATE" : "FOR KEY SHARE"
+          seat_result = nil
           UserCompanyAccessLocks.with_locks(
             user: @user,
             actor: current_user,
             user_ids: [ current_user.id, @user.id ],
             company_ids: lockable_company_ids,
-            user_lock: user_lock_mode
+            user_lock: user_lock_mode,
+            organization_lock: org_lock_mode
           ) do |locked_user, _locked_companies|
             @user = locked_user
             before_values = user_audit_snapshot(@user)
+            was_active = @user.active?
+            was_role = @user.role
             # Role and address rules are decided on the locked, freshly read
             # row, so a decision made on a stale copy can't overwrite a
             # concurrent promotion. Lock active Tax grants in canonical order
@@ -180,6 +240,13 @@ module Api
             role_changing = requested_role != @user.role
             if role_changing && !role_manageable?(requested_role, from: @user.role)
               return render json: { error: "Cannot assign that role" }, status: :forbidden
+            end
+            # A supervisor login's Clerk identity stays a supervisor (#874).
+            if role_changing && (requested_role == "time_supervisor" || @user.time_supervisor?)
+              return render json: {
+                error: "A time supervisor login keeps its role. Create a separate login instead.",
+                code: "time_supervisor_role_fixed"
+              }, status: :unprocessable_entity
             end
             active_tax_grant = TaxStaffAccessGrant
               .active
@@ -249,6 +316,22 @@ module Api
               raise ActiveRecord::RecordInvalid, @user
             end
 
+            # A standalone tax_only login (#970) has no Payroll company, so
+            # moving it to a Payroll role names a home company the actor can
+            # reach in the same organization.
+            if role_changing && @user.company_id.nil? && requested_role != "tax_only"
+              home_company_id = params.dig(:user, :company_id).to_s
+              home_company = Company.find_by(id: home_company_id.to_i) if home_company_id.match?(/\A[1-9]\d{0,18}\z/)
+              unless home_company && home_company.organization_id == @user.organization_id &&
+                  assignable_company_ids.include?(home_company.id)
+                return render json: {
+                  error: "Choose a home Payroll company in this organization before giving this Tax-only login a Payroll role.",
+                  code: "home_company_required"
+                }, status: :unprocessable_entity
+              end
+              @user.company = home_company
+            end
+
             was_active_client = @user.client? && @user.active?
             had_effective_grant = was_active_client && @user.has_effective_client_grant?
 
@@ -260,6 +343,19 @@ module Api
             unless @user.practice_company_id? && company_ids_provided
               raise ActiveRecord::RecordInvalid, @user unless @user.valid?
             end
+            if seat_check_possible && @user.organization.present?
+              seat_result = PlatformEntitlements::StaffSeatEnforcer.new(
+                organization: @user.organization,
+                actor: current_user,
+                override_seat_limit: seat_limit_override_requested?,
+                override_reason: seat_limit_override_reason
+              ).check!(
+                was_active: was_active,
+                was_role: was_role,
+                will_be_active: @user.active?,
+                will_be_role: @user.role
+              )
+            end
             sync_company_assignments!(
               @user,
               company_ids: company_ids,
@@ -270,7 +366,7 @@ module Api
             @user.save!
             @user.association(:company_assignments).reset
             if tax_grant_update_requested
-              TaxStaffAccess::GrantService.new(actor: current_user).apply_locked_grant_update!(
+              TaxStaffAccess::GrantService.new(actor: current_user, session_claims: @clerk_token_payload).apply_locked_grant_update!(
                 grant: active_tax_grant,
                 target_user: @user,
                 tax_role: tax_grant_params.key?(:tax_role) ? tax_grant_params[:tax_role] : :unset,
@@ -297,12 +393,17 @@ module Api
               after_values: user_audit_snapshot(@user),
               extra_metadata: extra_metadata
             )
+            seat_result&.record_override_audit!(target_user: @user, action_source: "users#update")
           end
 
           @user = User.includes(:organization, :invited_by, :tax_staff_access_grants, company_assignments: :company).find(@user.id)
-          render json: { data: user_json(@user) }
+          payload = { data: user_json(@user) }
+          payload[:warnings] = seat_result.warnings if seat_result&.warnings&.any?
+          render json: payload
+        rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
+          render_staff_seat_limit_reached(e)
         rescue TaxStaffAccess::GrantService::Error => e
-          render json: { error: e.message, code: e.code }, status: e.status
+          render_tax_staff_grant_error(e)
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -312,8 +413,15 @@ module Api
           return if reject_closed_practice_copy!
 
           refused = false
-          ActiveRecord::Base.transaction do
-            @user.lock!
+          seat_result = nil
+          UserCompanyAccessLocks.with_locks(
+            user: @user,
+            actor: current_user,
+            user_ids: [ current_user.id, @user.id ],
+            user_lock: "FOR NO KEY UPDATE",
+            organization_lock: "FOR NO KEY UPDATE"
+          ) do |locked_user, _locked_companies|
+            @user = locked_user
             before_values = user_audit_snapshot(@user)
             restore_practice_grant!(@user)
             if @user.client? && !@user.has_effective_client_grant?
@@ -321,8 +429,23 @@ module Api
               next
             end
 
+            if @user.organization.present?
+              seat_result = PlatformEntitlements::StaffSeatEnforcer.new(
+                organization: @user.organization,
+                actor: current_user,
+                override_seat_limit: seat_limit_override_requested?,
+                override_reason: seat_limit_override_reason
+              ).check!(
+                was_active: @user.active?,
+                was_role: @user.role,
+                will_be_active: true,
+                will_be_role: @user.role
+              )
+            end
+
             @user.update!(active: true)
             record_user_audit!("activated", @user, before_values: before_values, after_values: user_audit_snapshot(@user))
+            seat_result&.record_override_audit!(target_user: @user, action_source: "users#activate")
           end
 
           if refused
@@ -332,7 +455,11 @@ module Api
             }, status: :unprocessable_entity
           end
 
-          render json: { data: user_json(@user) }
+          payload = { data: user_json(@user) }
+          payload[:warnings] = seat_result.warnings if seat_result&.warnings&.any?
+          render json: payload
+        rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
+          render_staff_seat_limit_reached(e)
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -755,10 +882,12 @@ module Api
 
           result, invitation_delivery = outcome
           user = User.includes(:organization, :invited_by, :tax_staff_access_grants, company_assignments: :company).find(result.user.id)
-          render json: {
+          payload = {
             data: user_json(user),
             **invitation_delivery
-          }, status: :created
+          }
+          payload[:warnings] = result.warnings if result.warnings.any?
+          render json: payload, status: :created
         end
 
         def create_params
@@ -825,6 +954,7 @@ module Api
             raise ActiveRecord::RecordInvalid, assignment unless assignment.valid?
           end
           (existing_assignments - retained_assignments).each(&:destroy!)
+          authorize_demo_access!(user, Company.where(id: new_company_ids).to_a) if (user.client? || user.time_supervisor?) && user.company&.demo?
           new_company_ids.each do |company_id|
             company = Company.find(company_id)
             user.company_assignments.create!(
@@ -838,6 +968,26 @@ module Api
             user.errors.add(:base, "Choose at least one client for an active client portal user, or deactivate the login instead.")
             raise ActiveRecord::RecordInvalid, user
           end
+        end
+
+        # A client or time supervisor login on a demo needs an address listed
+        # for each demo it can open. This admin's invite approves it while the
+        # demo's "Only allow listed addresses" switch is off (DemoAccess).
+        def authorize_demo_access!(user, companies)
+          # Ascending id, so two invites naming the same demos lock them in one order.
+          demos = companies.select(&:demo?).uniq(&:id).sort_by(&:id)
+          return if demos.empty? || !user.email.to_s.match?(URI::MailTo::EMAIL_REGEXP)
+
+          demos.each do |company|
+            DemoAccess.authorize_invite!(company: company, email: user.email, actor: current_user,
+              source: user.time_supervisor? ? "supervisor_invite" : "client_invite")
+          end
+        rescue DemoAccess::NotApproved
+          user.errors.add(:email, DemoAccess::NOT_APPROVED_MESSAGE)
+          raise ActiveRecord::RecordInvalid, user
+        rescue DemoAccess::Error => error
+          user.errors.add(:base, error.message)
+          raise ActiveRecord::RecordInvalid, user
         end
 
         def current_assignment_ids_for(user)
@@ -899,12 +1049,12 @@ module Api
         end
 
         def role_manageable?(role, from: nil)
-          %w[super_admin org_admin admin manager accountant client tax_only].include?(role) &&
+          %w[super_admin org_admin admin manager accountant client tax_only time_supervisor].include?(role) &&
             StaffRolePolicy.privileged_role_write_allowed?(current_user, role, from)
         end
 
         def role_requires_client_assignment?(role)
-          role == "manager" || role == "accountant" || role == "client"
+          role == "manager" || role == "accountant" || role == "client" || role == "time_supervisor"
         end
 
         def create_clerk_invitation(user, ignore_existing: false)

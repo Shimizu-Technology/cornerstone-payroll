@@ -88,12 +88,29 @@ RSpec.describe "Api::V1::Client::Reports", type: :request do
     allow_any_instance_of(Api::V1::Client::ReportsController).to receive(:current_company_id).and_return(company.id)
   end
 
-  it "returns raw calendar dates for the dashboard's recent pay periods" do
+  it "returns raw calendar dates and run purpose metadata for the dashboard's recent pay periods" do
+    bonus_period = create(:pay_period, :committed,
+      company: company,
+      start_date: Date.new(2026, 4, 15),
+      end_date: Date.new(2026, 4, 28),
+      pay_date: Date.new(2026, 5, 1),
+      run_purpose: "bonus",
+      run_purpose_source: "operator_selected",
+      includes_base_salary: false,
+      includes_recurring_items: false)
+
     get "/api/v1/client/reports/dashboard"
 
     expect(response).to have_http_status(:ok)
-    expect(response.parsed_body.dig("stats", "recent_payrolls").sole).to include(
-      "id" => pay_period.id, "start_date" => "2026-04-01", "end_date" => "2026-04-14", "pay_date" => "2026-04-18"
+    recent = response.parsed_body.dig("stats", "recent_payrolls")
+    expect(recent).to include(
+      a_hash_including(
+        "id" => pay_period.id, "start_date" => "2026-04-01", "end_date" => "2026-04-14", "pay_date" => "2026-04-18",
+        "cycle" => pay_period.cycle, "run_purpose" => "regular", "correction_status" => nil
+      ),
+      a_hash_including(
+        "id" => bonus_period.id, "pay_date" => "2026-05-01", "run_purpose" => "bonus"
+      )
     )
   end
 

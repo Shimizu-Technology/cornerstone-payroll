@@ -26,9 +26,11 @@ module DemoPdfFooter
 
   # Draws the demo footer centered in the bottom margin of every page on a
   # Prawn document (used by generators that do not go through PdfFooter).
+  # text: a surface's own demo line (Tax Practice says organization, not
+  # company); it is drawn only for a demo all the same.
   # Default y: 26 (box 16..26pt, baseline ~19.5pt) stays above printers' ~12pt
   # unprintable margin and well inside >=36pt report bottom margins.
-  def draw_prawn_footer(pdf, company: nil, demo: nil, y: 26, height: 10, font_size: 6.5)
+  def draw_prawn_footer(pdf, company: nil, demo: nil, y: 26, height: 10, font_size: 6.5, text: TEXT)
     return unless demo?(company: company, demo: demo)
 
     pdf.repeat(:all) do
@@ -39,7 +41,7 @@ module DemoPdfFooter
         pdf.save_graphics_state do
           pdf.fill_color TEXT_COLOR
           pdf.text_box(
-            TEXT,
+            text,
             at: [ left, y ],
             width: width,
             height: height,

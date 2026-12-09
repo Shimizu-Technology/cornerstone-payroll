@@ -74,6 +74,10 @@ for (const { width, role } of [
     await page.reload();
     await page.getByText('Change history', { exact: true }).click();
     await expect(page.getByText('Pause rollout')).toBeVisible();
+    // A 44px tap target on a phone.
+    const summary = (await page.getByText('Change history', { exact: true }).boundingBox())!;
+    console.log(`Change history summary at ${width}px: ${summary.height}px tall`);
+    if (width < 640) expect(summary.height).toBeGreaterThanOrEqual(44);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
 }

@@ -111,6 +111,7 @@ export function apiErrorMessage(
 import type { ConnectorHealth } from '@/lib/connector-health';
 import { WRITE_MAINTENANCE_EVENT } from './write-maintenance';
 import { requestHoursSourceChoice, type HoursSourceChoice, type HoursSourceConflict } from './hours-source-choice';
+import { requestWorksheetDraftConfirmation, type WorksheetDraftOverlapRow, type WorksheetDraftState } from './worksheet-draft-prompt';
 
 export const MFA_REQUIRED_EVENT = 'payroll:mfa-required';
 export const MFA_REQUIRED_CODES = new Set(['mfa_required', 'mfa_enrollment_required']);
@@ -120,6 +121,7 @@ export function isMfaRequiredCode(code: unknown): code is 'mfa_required' | 'mfa_
 }
 
 import { SUPPORT_HEADER, supportToken } from '@/support/grant';
+import type { AuthEntitlements } from './platform-entitlements';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1';
 
@@ -129,6 +131,8 @@ export function resolveApiUrl(baseUrl: string, endpoint: string, origin = global
 
 interface RequestOptions extends RequestInit {
   authToken?: string | null;
+  /** This request's financial book, in place of the active one (for a screen that bills from a book it chose itself). */
+  financeBookId?: number;
   params?: Record<string, string | number | boolean | undefined>;
   companyId?: number | null;
   notifyMaintenance?: boolean;
@@ -161,6 +165,13 @@ function parseContentDispositionFilename(header: string | null): string | undefi
 
 function isReadOnlyRequest(init?: RequestInit): boolean {
   return ['GET', 'HEAD'].includes((init?.method || 'GET').toUpperCase());
+}
+
+// Imports and item edits that overlap saved draft edits, and deleting a run
+// that has them, prompt and retry. Other draft conflicts go to the caller.
+function worksheetDraftPromptCode(payload: Record<string, unknown>, method?: string): boolean {
+  return payload.code === 'worksheet_draft_overlap'
+    || (payload.code === 'worksheet_draft_pending' && (method || '').toUpperCase() === 'DELETE');
 }
 
 async function fetchWithFeedback(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -249,16 +260,16 @@ class ApiClient {
     this.activeFinanceBookId = financeBookId;
   }
 
-  private financeHeaders(endpoint: string): Record<string, string> {
-    // Client profitability is organization-wide but keeps its own saved
-    // financial book, so it gets the selected organization and nothing else.
-    if (/^\/admin\/client_profitability(\/|$)/.test(endpoint)) {
+  private financeHeaders(endpoint: string, financeBookId?: number): Record<string, string> {
+    // Client profitability and admin release notes are organization-wide
+    // without a finance-book header, so they get only the selected organization.
+    if (/^\/admin\/(client_profitability|release_notes)(\/|$)/.test(endpoint)) {
       return this.activeOrganizationId ? { 'X-Organization-Id': String(this.activeOrganizationId) } : {};
     }
     if (!/^\/admin\/(invoice|expense|finance_)/.test(endpoint)) return {};
     return {
       ...(this.activeOrganizationId ? { 'X-Organization-Id': String(this.activeOrganizationId) } : {}),
-      ...(this.activeFinanceBookId ? { 'X-Finance-Book-Id': String(this.activeFinanceBookId) } : {}),
+      ...((financeBookId ?? this.activeFinanceBookId) ? { 'X-Finance-Book-Id': String(financeBookId ?? this.activeFinanceBookId) } : {}),
     };
   }
 
@@ -297,10 +308,10 @@ class ApiClient {
   }
 
   private async request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
-    const { params, companyId, notifyMaintenance, authToken, ...fetchOptions } = options;
+    const { params, companyId, notifyMaintenance, authToken, financeBookId, ...fetchOptions } = options;
     const activeCompanyAtRequest = this.activeCompanyId;
     const initiatingCompanyId = companyId === undefined ? activeCompanyAtRequest : companyId;
-    const financeHeaders = this.financeHeaders(endpoint);
+    const financeHeaders = this.financeHeaders(endpoint, financeBookId);
     const url = this.buildUrl(endpoint, params);
 
     const headers: HeadersInit = {
@@ -326,15 +337,33 @@ class ApiClient {
     });
     let response = await send(fetchOptions.body);
     const choices: Record<string, { token: string; choice: HoursSourceChoice }> = {};
+    // Answers collected from prompts, resent with every retry of this request.
+    const confirmations: Record<string, unknown> = {};
+    let worksheetDraftConfirmed = false;
+    const resend = () => send(JSON.stringify({ ...JSON.parse(typeof fetchOptions.body === 'string' ? fetchOptions.body : '{}'), ...confirmations,
+      ...(Object.keys(choices).length ? { hours_source_choices: choices } : {}) }));
     while (response.status === 409 && (fetchOptions.body == null || typeof fetchOptions.body === 'string') && !isReadOnlyRequest(fetchOptions)) {
       const payload = record(await response.clone().json().catch(() => null));
-      if (payload.code !== 'hours_source_conflict') break;
-
-      const conflict = payload.hours_source_conflict as HoursSourceConflict;
-      const choice = await (this.activeCompanyId === activeCompanyAtRequest ? requestHoursSourceChoice(conflict) : null);
-      if (!choice || this.activeCompanyId !== activeCompanyAtRequest) throw new ApiError('Source selection canceled. Your changes were not saved.', 409);
-      choices[conflict.employee_id] = { token: conflict.token, choice };
-      response = await send(JSON.stringify({ ...JSON.parse(fetchOptions.body ?? '{}'), hours_source_choices: choices }));
+      if (payload.code === 'hours_source_conflict') {
+        const conflict = payload.hours_source_conflict as HoursSourceConflict;
+        const choice = await (this.activeCompanyId === activeCompanyAtRequest ? requestHoursSourceChoice(conflict) : null);
+        if (!choice || this.activeCompanyId !== activeCompanyAtRequest) throw new ApiError('Source selection canceled. Your changes were not saved.', 409);
+        choices[conflict.employee_id] = { token: conflict.token, choice };
+      } else if (worksheetDraftPromptCode(payload, fetchOptions.method) && !worksheetDraftConfirmed) {
+        // B-06: confirm against the draft version the operator was shown.
+        const state = payload as unknown as WorksheetDraftState;
+        const confirmed = this.activeCompanyId === activeCompanyAtRequest && await requestWorksheetDraftConfirmation(payload.code === 'worksheet_draft_overlap'
+          ? { ...state, kind: 'overlap', error: String(payload.error ?? ''), overlapping: (payload.overlapping as WorksheetDraftOverlapRow[]) ?? [] }
+          : { ...state, kind: 'delete_run', error: String(payload.error ?? '') });
+        if (!confirmed || this.activeCompanyId !== activeCompanyAtRequest) throw new ApiError('Kept the saved worksheet draft. Nothing was changed.', 409);
+        worksheetDraftConfirmed = true;
+        Object.assign(confirmations, payload.code === 'worksheet_draft_overlap' ? { confirm_worksheet_draft_overlap: true } : {},
+          payload.code === 'worksheet_draft_overlap' ? { expected_draft_lock_version: state.current_lock_version } : { expected_lock_version: state.current_lock_version },
+          { expected_worksheet_revision: state.current_worksheet_revision });
+      } else {
+        break;
+      }
+      response = await resend();
     }
 
     if (!response.ok) throw await readApiError(response, { notifyMaintenance });
@@ -362,7 +391,7 @@ class ApiClient {
   async get<T>(
     endpoint: string,
     params?: Record<string, string | number | boolean | undefined>,
-    options: Pick<RequestOptions, 'companyId' | 'signal' | 'notifyMaintenance' | 'authToken'> = {},
+    options: Pick<RequestOptions, 'companyId' | 'signal' | 'notifyMaintenance' | 'authToken' | 'financeBookId'> = {},
   ): Promise<T> {
     return this.request<T>(endpoint, { method: 'GET', params, ...options });
   }
@@ -581,6 +610,8 @@ export const getApiBaseUrl = () => API_BASE_URL;
 
 import type {
   Department,
+  PayRunWorksheetDraftPayload,
+  PayRunWorksheetDraftState,
   Employee,
   EmployeeClassificationTransition,
   EmployeeFormData,
@@ -953,32 +984,57 @@ export interface ClerkRecoveryAccount {
   verified_emails: string[];
 }
 
+export interface UserCreatePayload {
+  email: string;
+  name: string;
+  role: User['role'];
+  client_access_level?: ClientAccessLevel;
+  tax_role?: 'admin' | 'employee';
+  tax_user_id?: number | null;
+  company_ids?: number[];
+}
+
+export type UserUpdatePayload = Partial<Pick<User, 'name' | 'role' | 'active'>> & {
+  client_access_level?: ClientAccessLevel;
+  expected_client_access_level?: ClientAccessLevel;
+  company_ids?: number[];
+  tax_staff_access_grant?: {
+    tax_role?: TaxStaffRole;
+    tax_user_id?: number | null;
+    expected_updated_at?: string | null;
+  };
+};
+
+function sendUserWriteWithToken(token: string, path: string, method: 'POST' | 'PATCH', body: object): Promise<Response> {
+  // A support view is read only, and this raw request skips the app's request wrapper.
+  if (supportToken) return Promise.reject(new ApiError('This support session is view only.', 403));
+  return fetch(`${getApiBaseUrl()}${path}`, {
+    method,
+    cache: 'no-store',
+    redirect: 'error',
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
 export const usersApi = {
   list: (params?: { search?: string }) =>
     api.get<{ data: User[] }>('/admin/users', params),
   get: (id: number) =>
     api.get<{ data: User }>(`/admin/users/${id}`),
-  create: (data: {
-    email: string;
-    name: string;
-    role: User['role'];
-    client_access_level?: ClientAccessLevel;
-    tax_role?: 'admin' | 'employee';
-    tax_user_id?: number | null;
-    company_ids?: number[];
-  }) =>
+  create: (data: UserCreatePayload) =>
     api.post<UserCreateResponse>('/admin/users', { user: data }),
-  update: (id: number, data: Partial<Pick<User, 'name' | 'role' | 'active'>> & {
-    client_access_level?: ClientAccessLevel;
-    expected_client_access_level?: ClientAccessLevel;
-    company_ids?: number[];
-    tax_staff_access_grant?: {
-      tax_role?: TaxStaffRole;
-      tax_user_id?: number | null;
-      expected_updated_at?: string | null;
-    };
-  }) =>
+  update: (id: number, data: UserUpdatePayload) =>
     api.patch<{ data: User }>(`/admin/users/${id}`, { user: data }),
+  /**
+   * Tax-only invites and Tax staff grant edits need the admin's own fresh
+   * second factor (#970), so they go out as raw requests useStepUpRequest can
+   * retry after Clerk's prompt.
+   */
+  createWithToken: (token: string, data: UserCreatePayload): Promise<Response> =>
+    sendUserWriteWithToken(token, '/admin/users', 'POST', { user: data }),
+  updateWithToken: (token: string, id: number, data: UserUpdatePayload): Promise<Response> =>
+    sendUserWriteWithToken(token, `/admin/users/${id}`, 'PATCH', { user: data }),
   activate: (id: number) =>
     api.post<{ data: User }>(`/admin/users/${id}/activate`),
   deactivate: (id: number) =>
@@ -1035,6 +1091,8 @@ export interface OrganizationSummary {
   client_limit: number | null;
   clients_limit?: number | null;
   unlimited_clients: boolean;
+  /** A demo organization: chosen only at creation and never changed. */
+  demo?: boolean;
   primary_company_id?: number | null;
   companies_count: number;
   active_companies_count: number;
@@ -1068,13 +1126,28 @@ export interface OrganizationCompanyTransferPreview {
   blockers: string[];
 }
 
+export interface OrganizationCreatePayload {
+  name: string;
+  slug?: string;
+  status?: 'active' | 'inactive';
+  client_limit?: number | null;
+  unlimited_clients?: boolean;
+  primary_company_name?: string;
+  admin?: { email: string; name?: string };
+  /** Immutable: a demo organization stays one. */
+  demo?: boolean;
+}
+
 export const organizationsApi = {
   list: (params?: { page?: number; per_page?: number }) =>
     api.get<{ data: OrganizationSummary[]; meta?: PaginationMeta }>('/admin/organizations', params),
   get: (id: number) =>
     api.get<{ data: OrganizationSummary }>(`/admin/organizations/${id}`),
-  create: (data: { name: string; slug?: string; status?: 'active' | 'inactive'; client_limit?: number | null; unlimited_clients?: boolean; primary_company_name?: string; admin?: { email: string; name?: string } }) =>
+  create: (data: OrganizationCreatePayload) =>
     api.post<OrganizationCreateResponse>('/admin/organizations', { organization: data }),
+  /** Creating a demo organization needs the platform admin's fresh second factor, so it goes out as a raw request useStepUpRequest can retry. */
+  createWithToken: (token: string, data: OrganizationCreatePayload): Promise<Response> =>
+    sendUserWriteWithToken(token, '/admin/organizations', 'POST', { organization: data }),
   companyTransferPreview: (companyId: number, billingProfileId?: number) =>
     api.get<{ transfer: OrganizationCompanyTransferPreview }>('/admin/organizations/company_transfer_preview',
       { company_id: companyId, billing_profile_id: billingProfileId }),
@@ -1206,6 +1279,10 @@ export interface TaxConfig {
   medicare_rate: number;
   additional_medicare_rate: number;
   additional_medicare_threshold: number;
+  // Decimal strings (#1057).
+  supplemental_flat_rate: string;
+  supplemental_mandatory_rate: string;
+  supplemental_mandatory_threshold: string;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -1741,6 +1818,42 @@ export const payPeriodsApi = {
     api.post<{ wage_warnings: import('@/types').PayrollWageWarning[] }>(
       `/admin/pay_periods/${id}/review_wage_warning`, { warning_key: warningKey, reason }, { companyId }
     ),
+  setSupplementalWithholdingMethod: (id: number, companyId: number, method: import('@/types').SupplementalWithholdingMethod | null, reason: string) =>
+    api.patch<PayPeriodResponse>(
+      `/admin/pay_periods/${id}/supplemental_withholding_method`, { supplemental_withholding_method: method, reason }, { companyId }
+    ),
+  getLoanSchedule: (id: number, companyId?: number) =>
+    api.get<{ loan_schedule: import('@/types').LoanScheduleRunBoard }>(
+      `/admin/pay_periods/${id}/loan_schedule`,
+      undefined,
+      { companyId }
+    ),
+  createLoanScheduleDecision: (
+    id: number,
+    data: {
+      decision: import('@/types').LoanScheduleDecisionType;
+      reason: string;
+      covers?: Array<{ employee_loan_id: number; month: string }>;
+    },
+    companyId?: number
+  ) =>
+    api.post<{
+      decision: import('@/types').LoanScheduleDecisionRecord;
+      loan_schedule: import('@/types').LoanScheduleRunBoard;
+    }>(
+      `/admin/pay_periods/${id}/loan_schedule/decisions`,
+      data,
+      { companyId }
+    ),
+  revokeLoanScheduleDecision: (id: number, decisionId: number, reason: string, companyId?: number) =>
+    api.post<{
+      decision: import('@/types').LoanScheduleDecisionRecord;
+      loan_schedule: import('@/types').LoanScheduleRunBoard;
+    }>(
+      `/admin/pay_periods/${id}/loan_schedule/decisions/${decisionId}/revoke`,
+      { reason },
+      { companyId }
+    ),
   publishAireCalendar: (id: number) =>
     api.post<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState; created: boolean }>(
       `/admin/pay_periods/${id}/aire_payroll_calendar/publish`
@@ -1891,13 +2004,19 @@ export const payPeriodsApi = {
     api.get<{ payroll_liability_reconciliation: PayrollLiabilityReconciliation }>(
       `/admin/pay_periods/${id}/payroll_liabilities`
     ),
-  create: (data: { start_date: string; end_date: string; pay_date: string; notes?: string; starting_check_number?: string; run_purpose?: import('@/types').PayRunPurpose; includes_base_salary?: boolean; includes_recurring_items?: boolean }) =>
-    api.post<PayPeriodResponse>('/admin/pay_periods', { pay_period: data }),
-  update: (id: number, data: { start_date?: string; end_date?: string; pay_date?: string; notes?: string; run_purpose?: import('@/types').PayRunPurpose; includes_base_salary?: boolean; includes_recurring_items?: boolean }) =>
-    api.patch<PayPeriodResponse>(`/admin/pay_periods/${id}`, { pay_period: data }),
+  // confirmPayDate: staff confirmed a payday in another calendar year than the
+  // scheduled one, or a date the payday rule only proposed.
+  create: (data: { start_date: string; end_date: string; pay_date: string; notes?: string; starting_check_number?: string; run_purpose?: import('@/types').PayRunPurpose; includes_base_salary?: boolean; includes_recurring_items?: boolean }, confirmPayDate = false, companyId?: number) =>
+    api.post<PayPeriodResponse>('/admin/pay_periods', { pay_period: data, ...(confirmPayDate ? { confirm_pay_date: true } : {}) }, { companyId }),
+  update: (id: number, data: { start_date?: string; end_date?: string; pay_date?: string; notes?: string; run_purpose?: import('@/types').PayRunPurpose; includes_base_salary?: boolean; includes_recurring_items?: boolean }, confirmPayDate = false) =>
+    api.patch<PayPeriodResponse>(`/admin/pay_periods/${id}`, { pay_period: data, ...(confirmPayDate ? { confirm_pay_date: true } : {}) }),
   delete: (id: number) =>
     api.delete<void>(`/admin/pay_periods/${id}`),
-  runPayroll: (id: number, data?: { source_coverage_reason?: string; source_coverage_acknowledged?: boolean; employee_ids?: number[]; hours?: Record<string, RunPayrollHoursEntry>; salary_overrides?: Record<string, number>; bonuses?: Record<string, number>; tips?: Record<string, { amount: number; pool: string }>; tips_paid_out?: Record<string, number>; service_charge_wages?: Record<string, number>; loan_deductions?: Record<string, number>; named_loan_payments?: Record<string, Record<string, { mode: 'default' | 'override'; amount?: number }>>; custom_earnings?: Record<string, RunPayrollCustomEarningEntry[]>; custom_deductions?: Record<string, RunPayrollCustomEarningEntry[]>; payroll_adjustments?: Record<string, RunPayrollAdjustmentEntry[]>; payroll_field_inputs?: Record<string, Record<string, RunPayrollFieldInputEntry>> }) =>
+  saveWorksheetDraft: (id: number, data: { payload: PayRunWorksheetDraftPayload; expected_lock_version: number | null; expected_worksheet_revision: number }) =>
+    api.patch<PayRunWorksheetDraftState>(`/admin/pay_periods/${id}/worksheet_draft`, data),
+  discardWorksheetDraft: (id: number, data: { expected_lock_version: number | null; expected_worksheet_revision: number }) =>
+    api.delete<PayRunWorksheetDraftState>(`/admin/pay_periods/${id}/worksheet_draft`, { data }),
+  runPayroll: (id: number, data?: { expected_draft_lock_version?: number | null; expected_worksheet_revision?: number; source_coverage_reason?: string; source_coverage_acknowledged?: boolean; employee_ids?: number[]; hours?: Record<string, RunPayrollHoursEntry>; salary_overrides?: Record<string, number>; bonuses?: Record<string, number>; tips?: Record<string, { amount: number; pool: string }>; tips_paid_out?: Record<string, number>; service_charge_wages?: Record<string, number>; loan_deductions?: Record<string, number>; named_loan_payments?: Record<string, Record<string, { mode: 'default' | 'override'; amount?: number }>>; custom_earnings?: Record<string, RunPayrollCustomEarningEntry[]>; custom_deductions?: Record<string, RunPayrollCustomEarningEntry[]>; payroll_adjustments?: Record<string, RunPayrollAdjustmentEntry[]>; payroll_field_inputs?: Record<string, Record<string, RunPayrollFieldInputEntry>> }) =>
     api.post<RunPayrollResponse>(`/admin/pay_periods/${id}/run_payroll`, data),
   refreshSetup: (id: number, data: { source_coverage_reason?: string; source_coverage_acknowledged?: boolean; includes_recurring_items?: boolean; includes_base_salary?: boolean }) =>
     api.post<RunPayrollResponse>(`/admin/pay_periods/${id}/refresh_setup`, data),
@@ -2089,6 +2208,58 @@ export const payPeriodsApi = {
     api.post<{ results: { applied: unknown[]; skipped: unknown[]; errors: TimeTrackingImportResultError[] }; import: TimeTrackingImportData }>(`/admin/pay_periods/${id}/apply_time_tracking_import`, data),
   reconcileTimeTrackingImport: (id: number, data: { import_id: number; reconciliation_note: string; mappings: Array<{ source_user_id: string; employee_id: number | null }> }): Promise<{ data: { results: { reconciled: unknown[]; rounding_exceptions: TimeTrackingHistoricalRoundingException[]; errors: TimeTrackingImportResultError[] }; import: TimeTrackingImportData } }> =>
     api.post<{ data: { results: { reconciled: unknown[]; rounding_exceptions: TimeTrackingHistoricalRoundingException[]; errors: TimeTrackingImportResultError[] }; import: TimeTrackingImportData } }>(`/admin/pay_periods/${id}/reconcile_time_tracking_import`, data),
+};
+
+/** B-04 server-chosen next action on the client dashboard (payroll.firm_ops). */
+export type ClientNextActionKind = 'approve_payroll' | 'send_files' | 'waiting_on_cornerstone' | 'schedule_only' | 'none';
+
+export interface ClientNextAction {
+  kind: ClientNextActionKind;
+  status?: string;
+  status_label?: string;
+  can_act?: boolean;
+  start_date?: string;
+  end_date?: string;
+  pay_date?: string | null;
+  opens_on?: string;
+  run_purpose?: string;
+  /** Pay run to open (approval or preview); null when there is none yet. */
+  pay_period_id?: number | null;
+  /** Pay period files page; null when there is nothing to upload yet. */
+  period_ref?: string | null;
+  last_submitted_at?: string | null;
+  /** send_files with status files_requested: open Cornerstone file requests and their conversation. */
+  requested_count?: number;
+  thread_id?: number;
+  firm_schedule?: FirmScheduleDates | null;
+}
+
+export type ClientAttentionKind = 'payroll_approvals' | 'employee_change_requests' | 'returned_employee_updates';
+
+export interface ClientAttentionItem {
+  kind: ClientAttentionKind;
+  count: number;
+  can_act: boolean;
+  pay_period_id?: number;
+}
+
+export type ClientDashboardSummary =
+  | { enabled: false }
+  | {
+    enabled: true;
+    can_act: boolean;
+    pending_changes: number;
+    attention_items: ClientAttentionItem[];
+    next_action?: ClientNextAction;
+    accepts_files?: boolean;
+    time_zone?: string;
+    time_zone_label?: string;
+  };
+
+export const clientDashboardApi = {
+  /** Answers { enabled: false } while payroll.firm_ops is off for the company. */
+  summary: (params?: { fields?: 'counts' }, companyId?: number): Promise<{ data: ClientDashboardSummary }> =>
+    api.get<{ data: ClientDashboardSummary }>('/client/dashboard_summary', params, { companyId }),
 };
 
 export const clientPayPeriodsApi = {
@@ -3725,6 +3896,7 @@ export interface QuarterlyComplianceTask {
   task_type: string;
   title: string;
   status: string;
+  filing_status?: PayrollFilingRecord['status'] | null;
   due_date: string | null;
   internal_target_date: string | null;
   assigned_to: string | null;
@@ -3952,7 +4124,15 @@ export interface PayrollFinalRecord {
 }
 
 export const filingSubmitterApi = {
-  get: () => api.get<{ exists: boolean; profile: Record<string, string | null>; missing_fields: string[]; problems?: string[]; can_edit: boolean }>('/admin/filing_submitter'),
+  get: () => api.get<{
+    exists: boolean;
+    profile: Record<string, string | null>;
+    missing_fields: string[];
+    problems?: string[];
+    can_edit: boolean;
+    contained_company?: boolean;
+    can_manage_organization?: boolean;
+  }>('/admin/filing_submitter'),
   update: (profile: Record<string, string | null>) => api.patch('/admin/filing_submitter', { profile }),
 };
 
@@ -4694,6 +4874,7 @@ export interface CompanyListItem {
   w9_signed_form_uploads_enabled?: boolean;
   hr_checklists_enabled?: boolean;
   form_941x_workspace_available?: boolean;
+  firm_ops_enabled?: boolean;
   has_blocked_lifecycle_activation?: boolean;
   has_open_employee_verifications?: boolean;
   employee_lifecycle_mode?: import('@/services/clientEmployeeLifecycle').EmployeeLifecycleMode;
@@ -4950,6 +5131,7 @@ interface AuthApiUser {
   company_name: string | null;
   employee_app_url?: string | null;
   time_entry_url?: string | null;
+  employee_app_urls?: { company_id: number; company_name: string; url: string }[];
   tax_staff_entrance_url?: string | null;
   home_company_id: number | null;
   assigned_company_ids: number[];
@@ -5104,9 +5286,12 @@ export type ScheduleConfirmationStatus = 'confirmed' | 'needs_confirmation';
 export interface CompanyPayScheduleSetting {
   id?: number;
   frequency: 'weekly' | 'biweekly' | 'semimonthly' | 'monthly';
-  period_rule: 'manual' | 'weekly' | 'biweekly' | 'semimonthly';
+  period_rule: 'manual' | 'weekly' | 'biweekly' | 'semimonthly' | 'semimonthly_nth_weekdays';
   period_start_weekday?: number | null;
   period_anchor_date?: string | null;
+  semimonthly_weekday?: number | null;
+  semimonthly_first_ordinal?: number | null;
+  semimonthly_second_ordinal?: number | null;
   pay_date_rule: 'manual' | 'days_after_period_end' | 'semimonthly_15th_and_month_end';
   pay_date_offset_days?: number | null;
   payday_exception_reason?: string | null;
@@ -5122,6 +5307,22 @@ export interface CompanyPayScheduleSetting {
   effective_on: string;
   ends_on?: string | null;
   notes?: string | null;
+  client_files_due_days_before_payday?: number | null;
+  client_approval_due_days_before_payday?: number | null;
+}
+
+/** C-01 firm schedule dates for one pay cycle (payroll.firm_ops). Not statutory tax deposit dates. */
+export interface FirmScheduleDates {
+  files_due_on: string | null;
+  approval_due_on: string | null;
+  pay_date: string | null;
+  files_due_overridden: boolean;
+  approval_due_overridden: boolean;
+  files_due_saved_override?: string | null;
+  approval_due_saved_override?: string | null;
+  files_due_clamped?: boolean;
+  approval_due_clamped?: boolean;
+  warnings: string[];
 }
 
 export interface CompanyWorkweekSetting {
@@ -5137,23 +5338,108 @@ export interface CompanyWorkweekSetting {
   notes?: string | null;
 }
 
+export type PaydayRuleKey = 'keep_in_calendar_year' | 'previous_business_day' | 'next_business_day' | 'no_shift';
+export type PaydayCalendarKey = 'fed_and_guam' | 'fed_only';
+
+export interface PaydayDecision {
+  scheduled_on: string;
+  pay_on: string;
+  // 'recorded' only in year calendars: a saved pay period's stored date.
+  status: 'on_schedule' | 'kept' | 'shifted' | 'needs_decision' | 'calendar_unavailable' | 'recorded';
+  pay_period_id?: number;
+  rule: PaydayRuleKey;
+  rule_label: string;
+  calendar: PaydayCalendarKey;
+  closure: string | null;
+  reason: string | null;
+  year_change: boolean;
+  requires_confirmation: boolean;
+  previous_on: string | null;
+  next_on: string | null;
+  limit_on: string | null;
+  floor_on: string | null;
+  period_end: string;
+}
+
+export interface PaydayCountFlag {
+  code: 'extra_payday' | 'short_payday_year';
+  year: number;
+  count: number;
+  expected: number;
+  message: string;
+  salary_choice?: string;
+}
+
+export interface PaydayYearCalendar {
+  year: number;
+  frequency: string;
+  rule: PaydayRuleKey;
+  rule_label: string;
+  calendar: PaydayCalendarKey;
+  pay_dates: PaydayDecision[];
+  count: number;
+  scheduled_count: number;
+  expected_count: number | null;
+  flags: PaydayCountFlag[];
+  schedule_effective_on: string;
+  schedule_ends_on: string | null;
+}
+
+export interface PayScheduleSuggestedPeriod {
+  start_date: string;
+  end_date: string;
+  pay_date: string | null;
+}
+
+export interface OpenCalculatedHistoryRun {
+  id: number;
+  start_date: string;
+  end_date: string;
+  pay_date: string;
+}
+
 export interface PayScheduleSettingsResponse {
   pay_schedule_settings: {
     pay_schedule: CompanyPayScheduleSetting;
     upcoming_pay_schedule?: CompanyPayScheduleSetting | null;
     aire_connected?: boolean;
     workweek: CompanyWorkweekSetting;
+    firm_ops_enabled?: boolean;
+    firm_deadline_defaults?: {
+      client_files_due_days_before_payday: number;
+      client_approval_due_days_before_payday: number;
+      max_days_before_payday: number;
+    };
+    next_firm_schedule?: (FirmScheduleDates & { start_date: string; end_date: string }) | null;
+    payday_rule?: { rule: PaydayRuleKey; rule_label: string; calendar: PaydayCalendarKey };
+    payday_rule_at_effective_on?: { rule: PaydayRuleKey; rule_label: string; calendar: PaydayCalendarKey } | null;
+    operating_profile_lock_version?: number;
+    suggested_period?: PayScheduleSuggestedPeriod | null;
+    open_calculated_history_runs?: OpenCalculatedHistoryRun[];
   };
 }
 
 export const payScheduleSettingsApi = {
-  get: () => api.get<PayScheduleSettingsResponse>('/admin/pay_schedule_settings'),
+  get: (params?: { effective_on?: string }, options?: { signal?: AbortSignal }) =>
+    api.get<PayScheduleSettingsResponse>(
+      '/admin/pay_schedule_settings',
+      params?.effective_on ? { effective_on: params.effective_on } : undefined,
+      options,
+    ),
   update: (data: {
     effective_on: string;
     workweek_only?: true;
-    pay_schedule?: Pick<CompanyPayScheduleSetting, 'frequency' | 'period_rule' | 'period_start_weekday' | 'period_anchor_date' | 'pay_date_rule' | 'pay_date_offset_days' | 'payroll_cutoff_days_before' | 'payroll_cutoff_at_minutes' | 'time_tracking_cutoff_rule' | 'time_tracking_cutoff_days' | 'timezone' | 'notes' | 'payday_exception_reason' | 'payday_exception_ends_on'>;
+    payday_non_business_day_rule?: PaydayRuleKey;
+    operating_profile_lock_version?: number;
+    pay_schedule?: Pick<CompanyPayScheduleSetting, 'frequency' | 'period_rule' | 'period_start_weekday' | 'period_anchor_date' | 'semimonthly_weekday' | 'semimonthly_first_ordinal' | 'semimonthly_second_ordinal' | 'pay_date_rule' | 'pay_date_offset_days' | 'payroll_cutoff_days_before' | 'payroll_cutoff_at_minutes' | 'time_tracking_cutoff_rule' | 'time_tracking_cutoff_days' | 'timezone' | 'notes' | 'payday_exception_reason' | 'payday_exception_ends_on' | 'client_files_due_days_before_payday' | 'client_approval_due_days_before_payday'>;
     workweek: Pick<CompanyWorkweekSetting, 'starts_on_weekday' | 'starts_at_minutes' | 'timezone' | 'notes'>;
   }) => api.put<PayScheduleSettingsResponse>('/admin/pay_schedule_settings', { pay_schedule_settings: data }),
+  paydayProposal: (startDate: string, endDate: string) =>
+    api.get<{ payday_decision: PaydayDecision | null; pay_count?: { year: number; count: number; expected_count: number | null; flags: PaydayCountFlag[] } | null }>(
+      '/admin/pay_schedule_settings/payday_proposal', { start_date: startDate, end_date: endDate }
+    ),
+  paydayCalendar: (year: number) =>
+    api.get<{ payday_calendar: PaydayYearCalendar | null; reason?: string }>('/admin/pay_schedule_settings/payday_calendar', { year }),
 };
 
 // Initialize from localStorage on module load
@@ -5485,24 +5771,46 @@ import type { EmployeeLoan, LoanSchedule, NonEmployeeCheck } from '../types';
 
 export const employeeLoansApi = {
   list: (params?: { employee_id?: number; status?: string }) =>
-    api.get<{ loans: EmployeeLoan[]; loan_schedules: LoanSchedule[]; setup_gaps: LoanSchedule[] }>('/admin/employee_loans', params),
+    api.get<{
+      loans: EmployeeLoan[];
+      loan_schedules: LoanSchedule[];
+      setup_gaps: LoanSchedule[];
+      loan_schedules_enabled?: boolean;
+      can_manage_loan_schedule_exceptions?: boolean;
+    }>('/admin/employee_loans', params),
   get: (id: number) =>
     api.get<{ loan: EmployeeLoan }>(`/admin/employee_loans/${id}`),
+  getLoanSchedule: (id: number) =>
+    api.get<{ loan_schedule: import('@/types').EmployeeLoanScheduleDetail }>(`/admin/employee_loans/${id}/loan_schedule`),
   create: (data: {
     employee_id: number; name: string; tracking_mode: EmployeeLoan['tracking_mode']; original_amount?: number;
     opening_balance?: number; payment_amount?: number; start_date?: string; first_deduction_date?: string;
     balance_as_of?: string; balance_source?: EmployeeLoan['balance_source'];
     principal_amount_known?: boolean; balance_setup_mode?: 'new_loan' | 'existing_balance';
     schedule_kind?: LoanSchedule['kind'] | 'new'; schedule_id?: number; schedule_fingerprint?: string;
-    deduction_type_id?: number; notes?: string;
+    deduction_type_id?: number; deduction_schedule?: import('@/types').LoanDeductionSchedule; notes?: string;
   }) =>
     api.post<{ loan: EmployeeLoan }>('/admin/employee_loans', { employee_loan: data }),
-  update: (id: number, data: Partial<{ name: string; payment_amount: number; first_deduction_date: string; notes: string; deduction_type_id: number }>) =>
+  update: (id: number, data: Partial<{ name: string; payment_amount: number; first_deduction_date: string; deduction_schedule: import('@/types').LoanDeductionSchedule; notes: string; deduction_type_id: number }>) =>
     api.patch<{ loan: EmployeeLoan }>(`/admin/employee_loans/${id}`, { employee_loan: data }),
   delete: (id: number) =>
     api.delete<{ message: string }>(`/admin/employee_loans/${id}`),
-  recordPayment: (id: number, amount: number, date?: string, notes?: string) =>
-    api.post<{ loan: EmployeeLoan; amount_applied: number }>(`/admin/employee_loans/${id}/record_payment`, { amount, date, notes }),
+  recordPayment: (id: number, amount: number, date?: string, notes?: string, applyToCarriedAmount?: boolean) =>
+    api.post<{ loan: EmployeeLoan; amount_applied: number }>(`/admin/employee_loans/${id}/record_payment`, {
+      amount,
+      date,
+      notes,
+      ...(applyToCarriedAmount === undefined ? {} : { apply_to_carried_amount: applyToCarriedAmount }),
+    }),
+  waiveScheduledCarry: (id: number, amount: number | undefined, reason: string) =>
+    api.post<{
+      waiver: { id: number; amount: string; reason: string };
+      loan: EmployeeLoan;
+      loan_schedule: import('@/types').EmployeeLoanScheduleDetail;
+    }>(`/admin/employee_loans/${id}/waive_scheduled_carry`, {
+      ...(amount === undefined ? {} : { amount: amount.toFixed(2) }),
+      reason,
+    }),
   recordAddition: (id: number, amount: number, date?: string, notes?: string) =>
     api.post<{ loan: EmployeeLoan }>(`/admin/employee_loans/${id}/record_addition`, { amount, date, notes }),
   markPaidOff: (id: number, date?: string, notes?: string) =>
@@ -5550,6 +5858,68 @@ export const clientPortalThreadsApi = {
     api.post<{ data: ClientPortalThread }>(`/client/portal_threads/${id}/mark_read`, data, { notifyMaintenance: false }),
   createMessage: (threadId: number, data: { body?: string; document_id?: number; document_ids?: number[]; idempotency_key: string }): Promise<{ data: ClientPortalMessage }> =>
     api.post<{ data: ClientPortalMessage }>(`/client/portal_threads/${threadId}/messages`, data),
+};
+
+export type ClientTeamAccessRequestType = 'add_user' | 'remove_user' | 'change_role';
+
+export interface ClientTeamAccessMember {
+  id: number;
+  name: string;
+  email: string;
+  access_level: ClientAccessLevel;
+  access_level_label: 'Manager' | 'View-only';
+  status: 'active' | 'invited';
+  status_label: 'Active' | 'Invited';
+  last_sign_in_at: string | null;
+  is_current_user: boolean;
+}
+
+export interface ClientTeamAccessResponse {
+  company: {
+    id: number;
+    name: string;
+  };
+  members: ClientTeamAccessMember[];
+  counts: {
+    total: number;
+    managers: number;
+    viewers: number;
+    active: number;
+    invited: number;
+  };
+}
+
+export interface ClientTeamAccessChangeRequestPayload {
+  request_type: ClientTeamAccessRequestType;
+  target_user_id?: number;
+  target_name?: string;
+  target_email?: string;
+  requested_role?: ClientAccessLevel;
+  notes?: string;
+  idempotency_key: string;
+}
+
+export interface ClientTeamAccessChangeRequestResponse {
+  thread_id: number;
+  message_id: number;
+  thread: ClientPortalThread;
+  message: ClientPortalMessage;
+  request: {
+    request_type: ClientTeamAccessRequestType;
+    target_user_id: number | null;
+    target_name: string;
+    target_email: string;
+    current_role: ClientAccessLevel | null;
+    requested_role: ClientAccessLevel | null;
+    notes: string | null;
+  };
+}
+
+export const clientTeamAccessApi = {
+  get: (): Promise<ClientTeamAccessResponse> =>
+    api.get<ClientTeamAccessResponse>('/client/team_access'),
+  createChangeRequest: (data: ClientTeamAccessChangeRequestPayload): Promise<ClientTeamAccessChangeRequestResponse> =>
+    api.post<ClientTeamAccessChangeRequestResponse>('/client/team_access/change_requests', data),
 };
 
 export const adminClientDocumentsApi = {
@@ -6254,8 +6624,8 @@ export const financeBooksApi = {
 };
 
 export const invoiceRecipientsApi = {
-  list: (params?: { active?: boolean }) =>
-    api.get<{ invoice_recipients: InvoiceRecipient[] }>('/admin/invoice_recipients', params),
+  list: (params?: { active?: boolean }, options: { financeBookId?: number; signal?: AbortSignal } = {}) =>
+    api.get<{ invoice_recipients: InvoiceRecipient[] }>('/admin/invoice_recipients', params, options),
   get: (id: number) =>
     api.get<{ invoice_recipient: InvoiceRecipient }>(`/admin/invoice_recipients/${id}`),
   create: (data: InvoiceRecipientPayload) =>
@@ -6541,6 +6911,8 @@ export interface PayrollReminderConfig {
   recipients: string[];
   days_before_due: number;
   send_overdue_alerts: boolean;
+  /** payroll.firm_ops: Files due / Approve by replace Create Payroll / Upcoming. */
+  firm_ops_enabled?: boolean;
   created_at: string | null;
   updated_at: string | null;
 }
@@ -6551,6 +6923,10 @@ export interface PayrollReminderLog {
   sent_at: string;
   recipients_snapshot: string[];
   expected_pay_date: string | null;
+  /** Payday a files_due / approval_due reminder was sent for; kept if the pay period's payday changes later. */
+  scheduled_pay_date?: string | null;
+  cycle_start_date?: string | null;
+  cycle_end_date?: string | null;
   pay_period?: {
     id: number;
     start_date: string;
@@ -7590,6 +7966,13 @@ const STAFF_DRAFT_STORAGE_PREFIXES = [
   'prior-provider-history:',
   'pay-item-draft:',
   'shared-pay-field-draft:',
+  // Tax Practice drafts and saved searches, so a shared office computer keeps none after sign-out.
+  'tax-practice:',
+  'company-package-draft:',
+  'organization-package-draft:',
+  'firm-defaults-draft:',
+  'firm-checklist-draft:',
+  'company-checklist-draft:',
 ] as const;
 
 // Auth
@@ -7605,12 +7988,21 @@ export function clearPriorProviderDrafts(): void {
 }
 
 type AuthMeResponse =
-  | { user: AuthApiUser; mfa_required?: boolean; mfa_verified?: boolean; code?: never; error?: never }
+  | {
+    user: AuthApiUser; mfa_required?: boolean; mfa_verified?: boolean; code?: never; error?: never;
+    /**
+     * tax_staff: an active Tax staff grant, never true in a support (View-As) session.
+     * tax_workspace_active: tax_staff and the organization's Tax Practice workspace switch is on.
+     */
+    roles?: { tax_staff?: boolean; tax_workspace_active?: boolean };
+    entitlements?: AuthEntitlements | null;
+  }
   /** The 200 bootstrap for a session MFA turns away: code says what to do next, as on every MFA 403. */
   | { user?: never; mfa_required: true; mfa_verified: false; code?: 'mfa_required' | 'mfa_enrollment_required'; error?: string };
 
 export const authApi = {
-  me: (authToken?: string | null) => api.get<AuthMeResponse>('/auth/me', undefined, { notifyMaintenance: false, authToken }),
+  me: (authToken?: string | null, companyId?: number) =>
+    api.get<AuthMeResponse>('/auth/me', undefined, { notifyMaintenance: false, authToken, ...(companyId === undefined ? {} : { companyId }) }),
   createCableTicket: (companyId: number) => api.post<{ ticket: string; expires_in: number }>('/cable_ticket', undefined, { companyId, notifyMaintenance: false }),
   login: (token: string) => {
     api.setAuthToken(token);

@@ -91,7 +91,7 @@ module Api
               error: e.message,
               details: { replacement_required: true, current_package: replacement_package_json(e.current_session) }
             }, status: :unprocessable_entity
-          rescue ArgumentError => e
+          rescue ArgumentError, ClientDocumentScanner::Blocked => e
             render json: { error: e.message }, status: :unprocessable_entity
           rescue StandardError => e
             Rails.logger.error("[PayrollImportsController#preview] #{e.class}: #{e.message}")
@@ -126,7 +126,7 @@ module Api
           # unconfirmed reviews re-resolve the company's configured default tip treatment.
           import_record = persist_preview(package_result, nil, nil)
           render json: preview_response(import_record, package_result)
-        rescue PayrollIntake::PreviewService::ReplacementRequiredError, ArgumentError => e
+        rescue PayrollIntake::PreviewService::ReplacementRequiredError, ArgumentError, ClientDocumentScanner::Blocked => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue StandardError => e
           Rails.logger.error("[PayrollImportsController#rematch] #{e.class}: #{e.message}")
@@ -173,7 +173,7 @@ module Api
           # unconfirmed reviews re-resolve the company's configured default tip treatment.
           import_record = persist_preview(package_result, nil, nil)
           render json: preview_response(import_record, package_result)
-        rescue PayrollIntake::PreviewService::ReplacementRequiredError, ArgumentError => e
+        rescue PayrollIntake::PreviewService::ReplacementRequiredError, ArgumentError, ClientDocumentScanner::Blocked => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue StandardError => e
           Rails.logger.error("[PayrollImportsController#remove_source] #{e.class}: #{e.message}")
@@ -419,6 +419,22 @@ module Api
             # list names no one, so force_overwrite only covers the people
             # staff confirmed.
             overwrite_employee_ids = Array(params.permit(overwrite_employee_ids: [])[:overwrite_employee_ids]).map(&:to_i)
+            # Check before applying: a refused import changes nothing. Omit rows
+            # skipped for incomplete readiness so they never prompt for overlap.
+            matched_ids = matched_data.map { |row| row[:employee_id].to_i }.uniq
+            matched_employees = Employee.where(id: matched_ids, company_id: current_company_id).index_by(&:id)
+            existing_items = @pay_period.payroll_items.where(employee_id: matched_ids).index_by(&:employee_id)
+            worksheet_touched = matched_data.each_with_object({}) do |row, touched|
+              eid = row[:employee_id].to_i
+              employee = matched_employees[eid]
+              next if employee && PayrollReadinessPolicy.readiness_blocker_for(
+                pay_period: @pay_period, employee: employee, payroll_item: existing_items[eid]
+              )
+
+              touched[eid] = PayPeriodWorksheetDrafts.intake_fields(row[:payroll_components])
+            end
+            worksheet_expectation = PayPeriodWorksheetDrafts.expectation(params)
+            @worksheet_drafts.check_change!(touched: worksheet_touched, expectation: worksheet_expectation)
             tips_paid_out_from_tips = tip_treatment_for!(source_package, import_record)
             outcome = PayrollIntake::ApplyService.new(
               session: source_package,
@@ -449,6 +465,10 @@ module Api
               }, status: :unprocessable_entity
             end
 
+            # Only rows that were written; kept hours and readiness skips leave
+            # their draft edits alone.
+            applied_ids = results[:success].map { |row| row[:employee_id].to_i }
+            @worksheet_drafts.preserve_through_change!(touched: worksheet_touched.slice(*applied_ids), expectation: worksheet_expectation)
             @audit_import_record = import_record
             @audit_import_results = results
             render json: {
@@ -457,10 +477,10 @@ module Api
               manual_review_warnings: client_changes&.manual_review_warnings || [],
               pay_period: pay_period_json(@pay_period.reload)
             }
-          rescue ArgumentError, PayrollIntake::SourcePackageVerifier::VerificationError => e
+          rescue ArgumentError, PayrollIntake::SourcePackageVerifier::VerificationError, ClientDocumentScanner::Blocked => e
             import_record&.update(status: "previewed", validation_errors: [ e.message ])
             render json: { error: e.message }, status: :unprocessable_entity
-          rescue HoursSources::Write::Conflict
+          rescue HoursSources::Write::Conflict, PayPeriodWorksheetDrafts::Error
             raise
           rescue StandardError => e
             Rails.logger.error("[PayrollImportsController#apply] #{e.class}: #{e.message}")
@@ -524,7 +544,7 @@ module Api
           end
         rescue ActiveRecord::RecordNotFound
           render json: { error: "Portal submission not found for this company and period" }, status: :not_found
-        rescue ArgumentError, PayrollIntake::SourcePackageVerifier::VerificationError => e
+        rescue ArgumentError, PayrollIntake::SourcePackageVerifier::VerificationError, ClientDocumentScanner::Blocked => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue StandardError => e
           Rails.logger.error("[PayrollImportsController#preview_portal_submission] #{e.class}: #{e.message}")
@@ -723,12 +743,11 @@ module Api
           extra_rows = Array(prefill[:rows]).select { |row| row[:kind] == "extra_hours" }
           return if extra_rows.empty?
 
-          # Lock in the same order as with_import_lock and write only the baseline
-          # key via jsonb_set so concurrent raw_data updates (such as confirmed
-          # tip treatment) can never be clobbered by a stale in-memory record.
-          ApplicationRecord.transaction do
-            Company.lock.find(@pay_period.company_id)
-            @pay_period.lock!
+          # Take with_import_lock's chain (Organization -> Company -> payroll.firm_ops
+          # switch -> pay run; already held when called from inside it) and write
+          # only the baseline key via jsonb_set so concurrent raw_data updates (such
+          # as confirmed tip treatment) can never be clobbered by a stale record.
+          PayPeriodWorksheetDrafts.with_lock(@pay_period) do
             locked = PayrollImportRecord.lock.find_by(id: import_record.id)
             return unless locked&.status == "previewed"
 
@@ -833,10 +852,11 @@ module Api
           }
         end
 
+        # Organization -> Company -> payroll.firm_ops switch -> pay run, so
+        # worksheet draft checks read the switch under the same lock chain.
         def with_import_lock
-          ApplicationRecord.transaction do
-            Company.lock.find(@pay_period.company_id)
-            @pay_period.lock!
+          PayPeriodWorksheetDrafts.with_lock(@pay_period, actor: current_user) do |drafts|
+            @worksheet_drafts = drafts
             revalidate_current_company_write_access!
             yield
           end

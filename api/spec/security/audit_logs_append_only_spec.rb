@@ -32,11 +32,14 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
     else
       connection.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO #{quoted_role}")
       connection.execute("REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_logs FROM #{quoted_role}")
+      connection.execute("REVOKE DELETE ON TABLE public.companies FROM #{quoted_role}")
     end
     connection.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO #{quoted_role}")
     connection.execute("GRANT SELECT ON #{RlsDatabase::SWITCH} TO #{quoted_role}")
     connection.execute("GRANT EXECUTE ON FUNCTION #{RlsDatabase::LOGIN_LINK_DECISION} TO #{quoted_role}")
     connection.execute("GRANT EXECUTE ON FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} TO #{quoted_role}")
+    # OrganizationCompanyTransfer#blockers asks it, as payroll_app does (#976).
+    connection.execute("GRANT EXECUTE ON FUNCTION #{TaxClientMasterGuards::COMPANY_LINKS_SIGNATURE} TO #{quoted_role}")
   end
 
   context "under a restricted non-owner runtime role (mirrors payroll_app)" do
@@ -221,13 +224,12 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
             expect(stray_audit.reload.organization_id).to eq(other_org.id)
             expect(AuditLog.where(action: "audit_logs#rehomed", company_id: payroll_company.id)).not_to exist
 
-            # Updating companies.organization_id externally before calling rehome also fails.
+            # The runtime role can't update companies.organization_id externally at all (#950).
             expect do
               connection.transaction(requires_new: true) do
                 payroll_company.update!(organization: other_org)
-                connection.select_value("SELECT rehome_company_audit_logs(#{payroll_company.id}, #{source_org.id}, #{other_org.id})")
               end
-            end.to raise_error(ActiveRecord::StatementInvalid, /does not belong to source organization/)
+            end.to raise_error(ActiveRecord::StatementInvalid, /companies\.organization_id can only change through rehome_company_audit_logs/)
             expect(payroll_company.reload.organization_id).to eq(source_org.id)
 
             # Legitimate OrganizationCompanyTransfer#transfer! succeeds as the runtime role.
@@ -618,6 +620,7 @@ RSpec.describe "AuditLog database-level append-only enforcement", :rls do
           conn.execute("REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM #{role_name}") rescue nil
           conn.execute("REVOKE ALL ON FUNCTION #{RlsDatabase::LOGIN_LINK_DECISION} FROM #{role_name}") rescue nil
           conn.execute("REVOKE ALL ON FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} FROM #{role_name}") rescue nil
+          conn.execute("REVOKE ALL ON FUNCTION #{TaxClientMasterGuards::COMPANY_LINKS_SIGNATURE} FROM #{role_name}") rescue nil
           conn.execute("REVOKE ALL ON #{RlsDatabase::SWITCH} FROM #{role_name}") rescue nil
           conn.execute("REVOKE ALL ON SCHEMA public, rls_admin FROM #{role_name}") rescue nil
           conn.execute("DROP ROLE IF EXISTS #{role_name}") rescue nil

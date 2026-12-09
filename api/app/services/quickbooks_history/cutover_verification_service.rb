@@ -90,7 +90,7 @@ module QuickbooksHistory
     def reparse_retained_sources!
       verifier = SourceFileVerificationService.new(batch: batch, actor: actor, storage: storage, audit: false)
       sources = batch.historical_import_source_files.in_manifest_order.map do |source_file|
-        bytes = verifier.verified_bytes!(source_file)
+        bytes = verifier.verified_bytes!(source_file, purpose: :intake)
         tempfile = Tempfile.new([ "historical-cutover-", File.extname(source_file.original_filename) ])
         tempfile.binmode
         tempfile.write(bytes)
@@ -101,7 +101,8 @@ module QuickbooksHistory
           path: tempfile.path,
           size: bytes.bytesize,
           content_type: source_file.content_type,
-          source: tempfile
+          source: tempfile,
+          scan_record: source_file
         )
       end
       unless batch.reload.source_files_complete_and_verified?

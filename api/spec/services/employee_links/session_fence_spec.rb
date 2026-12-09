@@ -30,6 +30,20 @@ RSpec.describe EmployeeLinks::SessionFence do
     expect(clerk).not_to have_received(:fetch_session)
   end
 
+  it "fences a dual-role time supervisor on the employee app and PhoneClock too" do
+    supervisor = build(:user, role: :time_supervisor, clerk_id: "user_riley", deactivated_at: closed_at)
+    allow(clerk).to receive(:fetch_session).with("sess_now")
+      .and_return(session(closed_at - 1.minute))
+
+    expect(described_class.fenced?(supervisor, payload, clerk: clerk)).to be(true)
+
+    verified = SharedIdentity::SessionFence::Evaluation.new(
+      fenced: false, user_id: supervisor.id, deactivated_at: closed_at,
+      session_created_at: closed_at - 1.minute, session_id: "sess_now"
+    )
+    expect(described_class.fenced_for_locked_user?(supervisor, verified_session: verified)).to be(true)
+  end
+
   describe "the clock-skew allowance" do
     let(:allowance) { described_class::SESSION_SKEW_ALLOWANCE }
 

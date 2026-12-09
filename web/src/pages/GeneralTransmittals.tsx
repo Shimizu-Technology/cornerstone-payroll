@@ -643,7 +643,7 @@ export function GeneralTransmittals() {
       </div>
 
       <Dialog returnFocusRef={previewTriggerRef} open={Boolean(previewUrl)} onOpenChange={(open) => { if (!open) setPreviewUrl(null); }}>
-        <DialogContent className="dialog-wide dialog-center-mobile !mx-auto flex h-[92vh] w-full max-w-6xl flex-col overflow-hidden !rounded-2xl !p-0">
+        <DialogContent className="dialog-wide dialog-center-mobile !mx-auto flex h-[92dvh] w-full max-w-6xl flex-col overflow-hidden !rounded-2xl !p-0">
           <div className="flex shrink-0 items-center justify-between gap-3 border-b px-5 py-4">
             <div className="flex items-center gap-2"><FileText className="h-5 w-5 shrink-0 text-primary-600" /><DialogTitle>Transmittal preview</DialogTitle></div>
             <Button type="button" variant="outline" className="min-h-11 sm:min-h-11 shrink-0" onClick={() => setPreviewUrl(null)}>Close</Button>

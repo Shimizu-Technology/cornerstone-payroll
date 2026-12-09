@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261207050000_create_timekeeping_schedule_board")
+require Rails.root.join("db/migrate/20261209170000_create_timekeeping_schedule_board")
 
 RSpec.describe CreateTimekeepingScheduleBoard do
   let(:organization) { create(:organization) }

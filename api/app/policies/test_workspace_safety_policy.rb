@@ -33,7 +33,8 @@ class TestWorkspaceSafetyPolicy
     "api/v1/admin/payroll_filing_records" => %w[create_event],
     "api/v1/admin/invoices" => %w[create update destroy issue record_delivery import update_status generate_pdf],
     "api/v1/admin/invoice_payments" => %w[create reverse],
-    "api/v1/admin/invoice_credit_notes" => %w[create void]
+    "api/v1/admin/invoice_credit_notes" => %w[create void],
+    "api/v1/admin/tax_staff_access_grants" => %w[update_settings]
   }.freeze
 
   # A demo company works like a live client up to the point something would
@@ -117,11 +118,18 @@ class TestWorkspaceSafetyPolicy
       return !(controller_path == "api/v1/admin/time_tracking_sources" && action_name.in?(%w[index show]))
     end
 
-    if controller_path == "api/v1/admin/organizations"
+    if controller_path.in?(%w[api/v1/admin/organizations api/v1/admin/organizations/entitlements])
       return !ORGANIZATION_READ_ACTIONS.include?(action_name)
     end
 
-    if controller_path.start_with?("api/v1/admin/invoice", "api/v1/admin/expense", "api/v1/admin/finance_")
+    if controller_path.in?(%w[
+      api/v1/admin/organizations/module_switches api/v1/admin/organizations/config_defaults
+      api/v1/admin/organizations/checklist_defaults api/v1/admin/organizations/compliance_clearances
+    ])
+      return !%w[index show].include?(action_name)
+    end
+
+    if controller_path.start_with?(*PlatformEntitlements::FirmOperations::FINANCE_CONTROLLER_PREFIXES)
       return !FINANCE_READ_ACTIONS.fetch(controller_path, []).include?(action_name)
     end
 

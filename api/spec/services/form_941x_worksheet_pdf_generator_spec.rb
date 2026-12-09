@@ -117,8 +117,10 @@ RSpec.describe Form941xWorksheetPdfGenerator do
       "$3,374.67",
       "$3,374.66",
       "$10,124.00",
-      "Reconciled ($0.00 variance)"
+      "Reconciled ($0.00 variance)",
+      "(current ChST date)"
     )
+    expect(text).not_to include("current chst date")
     expect(text).not_to include("DRAFT")
     expect(generator).not_to be_draft
   end

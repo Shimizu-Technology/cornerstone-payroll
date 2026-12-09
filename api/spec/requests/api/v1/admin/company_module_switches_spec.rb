@@ -25,6 +25,30 @@ RSpec.describe "Staff module switches", type: :request do
     response.parsed_body.fetch("modules").find { |item| item.fetch("key") == key }
   end
 
+  describe "scheduled loan deductions (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md R2-N4)" do
+    let(:key) { LoanSchedules::SCHEDULE_KEY }
+
+    it "shows and enforces the same confirmed-schedule blocker, with a not-usable-yet note" do
+      sign_in(actor)
+      get path, headers: headers
+      expect(module_status).to include("on" => false, "activation_blocker" => ModuleSwitch::LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER,
+        "required_checks" => ModuleSwitch::CHECKS.fetch(key),
+        "note" => "Not usable yet: screens and calculations arrive in follow-up releases.")
+
+      checks = ModuleSwitch::CHECKS.fetch(key).transform_values { "Verified on a synthetic company" }
+      expect { toggle_module(on: true, expected_id: nil, checks: checks) }.not_to change(CompanyModuleSwitch, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq(ModuleSwitch::LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER)
+
+      create(:company_pay_schedule, company: company, confirmed_by: actor, effective_on: Date.new(2024, 1, 1))
+      get path, headers: headers
+      expect(module_status).to include("activation_blocker" => nil)
+      toggle_module(on: true, expected_id: nil, checks: checks)
+      expect(response).to have_http_status(:ok)
+      expect(ModuleSwitch.on?(company, key)).to be(true)
+    end
+  end
+
   it "reports every key off without creating switch or configuration rows" do
     sign_in(actor)
     expect { get path, headers: headers }.not_to change(CompanyModuleSwitch, :count)
@@ -427,49 +451,94 @@ RSpec.describe "Staff module switches", type: :request do
     end
   end
 
-  describe "turning on payroll.filing_corrections_and_notices" do
-    let(:key) { ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY }
+  # p1.08 B5: once the Phase 1 demo-only gate lifts, a real company still
+  # needs the client's approval of the current wording revision.
+  describe "timekeeping.phone_clock wording approval" do
+    let(:key) { "timekeeping.phone_clock" }
 
-    it "allows live companies and refuses legacy-shape demos on turn-on while still allowing turn-off" do
+    before { stub_const("ModuleSwitch::DEMO_ONLY_KEYS", []) }
+
+    def approve!
+      Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: actor,
+        expected_version: Timekeeping::PolicySettings.for(company).version)
+    end
+
+    it "blocks status and PATCH until the current revision is approved, and again when the revision changes" do
       sign_in(actor)
+      get path, headers: headers
+      expect(module_status).to include("activation_blocker" => Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
+      expect { toggle_module(on: true, expected_id: nil) }.not_to change(CompanyModuleSwitch, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq(Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
 
-      # Live company toggles on and off cleanly.
-      toggle_module(on: true, expected_id: nil)
-      expect(response).to have_http_status(:ok), response.body
-      expect(module_status).to include("on" => true)
-      live_id = module_status.fetch("latest_id")
+      approve!
+      get path, headers: headers
+      expect(module_status).to include("activation_blocker" => nil)
 
-      toggle_module(on: false, expected_id: live_id, reason: "Pause live rollout")
-      expect(response).to have_http_status(:ok), response.body
-      expect(module_status).to include("on" => false)
+      stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-6")
+      get path, headers: headers
+      expect(module_status).to include("activation_blocker" => Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
+      expect { toggle_module(on: true, expected_id: nil) }.not_to change(CompanyModuleSwitch, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+    end
+  end
 
-      # Legacy-shape demo is refused on turn-on (403), writes no switch row.
-      legacy_demo = create(:company,
-        organization: company.organization,
-        name: "Legacy Switch Demo Co",
-        payroll_environment: "migration_rehearsal",
-        test_workspace_purpose: "demo",
-        migration_rehearsal_status: "ready",
-        demo: false,
-        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "legacy-switch-demo" })
-      legacy_path = "/api/v1/admin/companies/#{legacy_demo.id}/module_switches"
-      legacy_headers = { "X-Company-Id" => legacy_demo.id.to_s }
-      actor.reload
+  [ ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, ModuleSwitch::REGISTER_IMPORT_KEY ].each do |new_shape_key|
+    describe "turning on #{new_shape_key}" do
+      let(:key) { new_shape_key }
 
-      expect do
-        patch legacy_path, params: { key: key, on: true, expected_id: nil }, headers: legacy_headers, as: :json
-      end.not_to change(CompanyModuleSwitch.where(company: legacy_demo), :count)
-      expect(response).to have_http_status(:forbidden), response.body
-      expect(response.parsed_body.fetch("error")).to include("new-shape demo company")
+      it "allows live companies and refuses legacy-shape demos on turn-on while still allowing turn-off" do
+        expect(ModuleSwitch::NEW_SHAPE_DEMO_ONLY_KEYS).to include(key)
+        sign_in(actor)
 
-      # An already-open activation on a legacy-shape demo can still be turned off via PATCH.
-      existing = CompanyModuleSwitch.create!(company: legacy_demo, key: key, turned_on_at: Time.current, turned_on_by: actor)
-      patch legacy_path,
-        params: { key: key, on: false, expected_id: existing.id, reason: "Close pre-existing activation" },
-        headers: legacy_headers,
-        as: :json
-      expect(response).to have_http_status(:ok), response.body
-      expect(existing.reload).not_to be_open
+        # Live company toggles on and off cleanly.
+        toggle_module(on: true, expected_id: nil)
+        expect(response).to have_http_status(:ok), response.body
+        expect(module_status).to include("on" => true)
+        live_id = module_status.fetch("latest_id")
+
+        toggle_module(on: false, expected_id: live_id, reason: "Pause live rollout")
+        expect(response).to have_http_status(:ok), response.body
+        expect(module_status).to include("on" => false)
+
+        # Legacy-shape demo is refused on turn-on (403), writes no switch row.
+        legacy_demo = create(:company,
+          organization: company.organization,
+          name: "Legacy Switch Demo Co",
+          payroll_environment: "migration_rehearsal",
+          test_workspace_purpose: "demo",
+          migration_rehearsal_status: "ready",
+          demo: false,
+          test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "legacy-switch-demo" })
+        legacy_path = "/api/v1/admin/companies/#{legacy_demo.id}/module_switches"
+        legacy_headers = { "X-Company-Id" => legacy_demo.id.to_s }
+        actor.reload
+
+        # Status reports the legacy demo as not ready rather than ready to turn on.
+        legacy_status = lambda do
+          get legacy_path, headers: legacy_headers
+          expect(response).to have_http_status(:ok), response.body
+          response.parsed_body.fetch("modules").find { |item| item.fetch("key") == key }
+        end
+        expect(legacy_status.call).to include("on" => false, "combined_status" => "entitled_off_readiness_pending",
+          "activation_blocker" => ModuleSwitch::NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR)
+
+        expect do
+          patch legacy_path, params: { key: key, on: true, expected_id: nil }, headers: legacy_headers, as: :json
+        end.not_to change(CompanyModuleSwitch.where(company: legacy_demo), :count)
+        expect(response).to have_http_status(:forbidden), response.body
+        expect(response.parsed_body.fetch("error")).to include("new-shape demo company")
+
+        # An already-open activation on a legacy-shape demo can still be turned off via PATCH.
+        existing = CompanyModuleSwitch.create!(company: legacy_demo, key: key, turned_on_at: Time.current, turned_on_by: actor)
+        expect(legacy_status.call).to include("on" => true, "combined_status" => "active")
+        patch legacy_path,
+          params: { key: key, on: false, expected_id: existing.id, reason: "Close pre-existing activation" },
+          headers: legacy_headers,
+          as: :json
+        expect(response).to have_http_status(:ok), response.body
+        expect(existing.reload).not_to be_open
+      end
     end
   end
 end

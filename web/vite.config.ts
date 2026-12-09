@@ -1,9 +1,28 @@
+/// <reference types="vitest/config" />
+import { availableParallelism } from 'node:os'
 import { assertDeploymentFlags, assertLocalBuild, assertStagingOrigin, stagingBrowserContainment } from './build/staging'
 import { employeeIndexHtml } from './build/employee-html'
 import { defineConfig, loadEnv, type UserConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { sentryVitePlugin } from '@sentry/vite-plugin'
 import path from 'path'
+
+// Vitest's default worker count is every CPU but one. On a developer machine that is
+// also running other agents' test suites and builds, that oversubscribes the CPUs and
+// ordinary tests then miss their timeouts although nothing is wrong. Unless the caller
+// (CI sets VITEST_MAX_WORKERS) or the command line says otherwise, use half the CPUs.
+function localTestWorkers(env: NodeJS.ProcessEnv): number | undefined {
+  const inCi = Boolean(env.CI) && env.CI !== 'false' && env.CI !== '0'
+  if (env.VITEST_MAX_WORKERS || inCi) return undefined
+  return Math.max(1, Math.floor(availableParallelism() / 2))
+}
+
+// A test that renders a page, types with userEvent and awaits several mocked requests
+// takes up to ~2s alone on an idle machine here. Vitest's 5s default leaves 2.5x for
+// contention; busy machines were measured at 7-11x slower. Tests that do real work,
+// such as Vite builds, set their own budget (src/test-support/timeouts.ts).
+const ORDINARY_TEST_TIMEOUT_MS = 15_000
 
 // https://vite.dev/config/
 export default defineConfig(({ mode, command }): UserConfig => {
@@ -36,7 +55,16 @@ export default defineConfig(({ mode, command }): UserConfig => {
     }
   })()
 
+  const sentryAuthToken = env.SENTRY_AUTH_TOKEN?.trim()
+  const uploadSentrySourceMaps = command === 'build' && Boolean(sentryAuthToken)
+
   return {
+    ...(uploadSentrySourceMaps ? { build: { sourcemap: 'hidden' as const } } : {}),
+    test: {
+      testTimeout: ORDINARY_TEST_TIMEOUT_MS,
+      setupFiles: ['./src/test-support/setup.ts'],
+      maxWorkers: localTestWorkers(process.env),
+    },
     // A separate dependency cache lets the employee dev server run beside the staff one.
     ...(surface === 'employee' ? {
       cacheDir: 'node_modules/.vite-employee',
@@ -70,6 +98,16 @@ export default defineConfig(({ mode, command }): UserConfig => {
       stagingBrowserContainment(env.VITE_DEPLOYMENT_ENV === 'staging'),
       react(),
       tailwindcss(),
+      uploadSentrySourceMaps && sentryVitePlugin({
+        authToken: sentryAuthToken,
+        org: env.SENTRY_ORG?.trim(),
+        project: env.SENTRY_PROJECT?.trim(),
+        release: env.COMMIT_REF?.trim() ? { name: env.COMMIT_REF.trim() } : undefined,
+        sourcemaps: {
+          delete: true,
+        },
+        telemetry: false,
+      }),
     ],
     resolve: {
       alias: [

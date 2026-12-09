@@ -9,14 +9,53 @@ module Api
         # so the organization is checked explicitly: a super admin may read
         # any organization, everyone else only their own.
         class EntitlementsController < BaseController
+          include PlatformEntitlementStepUp
+
+          ORGANIZATION_UPDATE_KEYS = %w[
+            enforcement_mode enabled_module_keys limits seasonal_seats_active_until
+            effective_on reason confirm_limit_below_current confirm_downgrade
+          ].freeze
+
           prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
           before_action :forbid_view_as!
+          before_action :forbid_entitlement_impersonation!, only: :update
 
           def show
             organization = target_organization
             return unless organization
 
-            organization_view = PlatformEntitlements.for_organization(organization)
+            render json: organization_payload(organization, PlatformEntitlements.for_organization(organization))
+          end
+
+          def update
+            organization = target_organization
+            return unless organization
+
+            perform_entitlement_update(
+              present_view: ->(view) { PlatformEntitlements::Presenter.organization(view) },
+              present_applied: ->(result) { organization_payload(organization.reload, result.proposed_view) }
+            ) do |updater, dry_run|
+              updater.update_organization!(
+                organization: organization,
+                params: entitlement_update_params,
+                dry_run: dry_run
+              )
+            end
+          end
+
+          private
+
+          def rls_system_reason
+            action_name == "update" ? "Update organization platform entitlements" : "Read organization platform entitlements"
+          end
+
+          def entitlement_update_params
+            ORGANIZATION_UPDATE_KEYS.each_with_object({}) do |key, extracted|
+              extracted[key] = params[key] if params.key?(key)
+            end
+          end
+
+          def organization_payload(organization, organization_view)
             companies = organization.companies.order(:name, :id).to_a
             records = CompanyEntitlement.current.where(company_id: companies.map(&:id)).index_by(&:company_id)
             managed = companies.map do |company|
@@ -24,15 +63,9 @@ module Api
               PlatformEntitlements::Presenter.managed_company(view)
             end
 
-            render json: PlatformEntitlements::Presenter.organization(organization_view).merge(
+            PlatformEntitlements::Presenter.organization(organization_view).merge(
               organization_name: organization.name, companies: managed
             )
-          end
-
-          private
-
-          def rls_system_reason
-            "Read organization platform entitlements"
           end
 
           def forbid_view_as!

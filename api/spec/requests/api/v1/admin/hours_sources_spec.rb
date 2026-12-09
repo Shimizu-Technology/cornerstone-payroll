@@ -155,6 +155,17 @@ RSpec.describe "Hours source cutover", type: :request do
     expect(AuditLog.where(action: "company.primary_hours_source", record_id: company.id)).to be_empty
   end
 
+  it "refuses resetting or adopting firm defaults in the same request as the primary hours source" do
+    path = "/api/v1/admin/companies/#{company.id}/operating_profile"
+    base = { primary_hours_source: "manual", expected_primary_hours_source: "mosa_revel", reason: "Synthetic payroll routing" }
+    [ { reset_override_keys: %w[tips.default] }, { adopt_firm_defaults: true } ].each do |extra|
+      patch path, params: base.merge(extra), as: :json
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body["error"]).to include("separately")
+    end
+    expect(company.reload.primary_hours_source).to eq("mosa_revel")
+  end
+
   it "sets and clears file rules independently of the saved primary and the salaried-only profile" do
     company.update!(primary_hours_source: "connected_app")
     today = PayrollBusinessClock.today

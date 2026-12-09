@@ -8,10 +8,25 @@ RSpec.describe "Api::V1::Admin::W2cCorrectionBatches", type: :request do
   include LogCapture
 
   let!(:organization) { create(:organization, status: "active") }
-  let!(:company) { create(:company, organization: organization, name: "Harbor Supply Co") }
+  let!(:company) { create(:company, organization: organization, name: "Harbor Supply Co", ein: "66-1234567") }
   let!(:org_admin) { create(:user, role: :org_admin, organization: organization, company: company, name: "Admin Operator") }
   let!(:client_user) { create(:user, :with_client_assignment, role: :client, organization: organization, company: company) }
   let!(:employee) { create(:employee, company: company, first_name: "Ana", last_name: "Reyes", ssn_encrypted: "555-12-3456") }
+  let!(:submitter) do
+    FilingSubmitter.create!(
+      organization: organization,
+      ein: "66-7654321",
+      name: "Pacific Practice",
+      address_line1: "200 Chalan Santo Papa",
+      city: "Hagatna",
+      state: "GU",
+      zip: "96910",
+      contact_name: "Filing Contact",
+      contact_phone: "6715551234",
+      contact_email: "filing@example.com",
+      bso_user_id: "ABCDEFGH"
+    )
+  end
   let(:base) { "/api/v1/admin/w2c_correction_batches" }
   let(:upload) { Rack::Test::UploadedFile.new(Rails.root.join("spec/fixtures/files/client_portal_upload.txt"), "text/plain") }
 
@@ -598,6 +613,81 @@ RSpec.describe "Api::V1::Admin::W2cCorrectionBatches", type: :request do
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.dig("data", "linked_agency_notices")).to match_array(expected_notices)
     expect(response.body).not_to include("123-45-6789", "987-65-4321")
+  end
+
+  it "excludes 1099 contractors from W-2c employee_options while keeping W-2 employees and includes split names" do
+    contractor = create(:employee, company: company, first_name: "Casey", last_name: "Contractor", employment_type: "contractor")
+    salary_employee = create(:employee, company: company, first_name: "Sam", middle_name: "K", last_name: "Salaried", employment_type: "salary")
+
+    get "#{base}/employee_options"
+    expect(response).to have_http_status(:ok), response.body
+    rows = response.parsed_body.fetch("data")
+    returned_ids = rows.map { |row| row.fetch("id") }
+    expect(returned_ids).to include(employee.id, salary_employee.id)
+    expect(returned_ids).not_to include(contractor.id)
+    expect(rows.find { |row| row["id"] == salary_employee.id }).to include(
+      "first_name" => "Sam",
+      "middle_name" => "K",
+      "last_name" => "Salaried"
+    )
+  end
+
+  it "surfaces EFW2C preflight blockers before review and mark_ready and uses UI-matching column names on item validation errors" do
+    batch = create_batch(agencies: %w[ssa])
+
+    # Missing names report Previously Reported / Correct Information labels instead of Before/After values
+    post "#{base}/#{batch['id']}/items", params: {
+      employee_id: employee.id, before_ssn: "123-45-6789",
+      before_values: w2c_values("first_name" => "", "last_name" => ""),
+      after_values: w2c_values("first_name" => "", "last_name" => "", "social_security_wages" => "51000.00"),
+      lock_version: batch["lock_version"]
+    }, as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("Previously Reported values", "Correct Information values")
+    expect(response.parsed_body["error"]).not_to include("Before values", "After values")
+
+    # Digit-only last name and 9xx SSN are caught in review_blockers and efw2c_problems before locking draft
+    post "#{base}/#{batch['id']}/items", params: {
+      employee_id: employee.id, before_ssn: "900-00-0001",
+      before_values: w2c_values("first_name" => "Employee", "last_name" => "01"),
+      after_values: w2c_values("first_name" => "Employee", "last_name" => "01", "social_security_wages" => "51000.00"),
+      lock_version: batch["lock_version"]
+    }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    batch = response.parsed_body.fetch("data")
+    expect(batch.dig("readiness", "review_blockers")).to include(
+      a_string_matching(/valid 9-digit Correct SSN is required/),
+      a_string_matching(/last name must contain letters \(A-Z\) for SSA EFW2C/)
+    )
+    expect(batch.dig("readiness", "efw2c_problems")).to include(
+      a_string_matching(/valid 9-digit Correct SSN is required/),
+      a_string_matching(/last name must contain letters \(A-Z\) for SSA EFW2C/)
+    )
+
+    # Fix employee SSN and name, walk to reviewed, then remove submitter -> mark_ready blocks with submitter problem
+    post "#{base}/#{batch['id']}/items", params: {
+      employee_id: employee.id, before_ssn: "123-45-6789",
+      before_values: w2c_values("first_name" => "Ana", "last_name" => "Reyes"),
+      after_values: w2c_values("first_name" => "Ana", "last_name" => "Reyes", "social_security_wages" => "51000.00"),
+      lock_version: batch["lock_version"]
+    }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    batch = response.parsed_body.fetch("data")
+    batch = post_step(batch, "verify_baseline")
+    expect(response).to have_http_status(:ok), response.body
+    batch = post_step(batch, "review")
+    expect(response).to have_http_status(:ok), response.body
+    batch = post_step(batch, "ssa_complete", verified_on: "2026-12-09", reference_or_note: "BSO shows SSA Complete")
+    expect(response).to have_http_status(:ok), response.body
+
+    submitter.destroy!
+    get "#{base}/#{batch['id']}"
+    expect(response.parsed_body.dig("data", "readiness", "ready_blockers")).to include(
+      a_string_matching(/Add the practice submitter profile/)
+    )
+    post_step(batch, "ready")
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("Add the practice submitter profile")
   end
 
   it "lists every file not held by its safety check while scanner enforcement is off, and only clean files when it is on" do

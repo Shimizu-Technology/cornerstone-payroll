@@ -40,7 +40,7 @@ module PayrollIntake
 
     def initialize(pay_period:, source_type:, pasted_text: nil, files: [], actor: nil, storage: nil,
                    supersedes_package_id: nil, supersession_reason: nil, portal_documents: [], portal_submission: nil,
-                   allow_disabled_retained_source: false, carry_forward: false, remove_roles: [])
+                   allow_disabled_retained_source: false, carry_forward: false, remove_roles: [], scanned_documents: {})
       @pay_period = pay_period
       @company = pay_period.company
       @source_type = source_type.to_s
@@ -48,6 +48,7 @@ module PayrollIntake
       @files = Array(files).compact
       @portal_documents = portal_documents
       @portal_submission = portal_submission
+      @scanned_documents = scanned_documents || {}
       @allow_disabled_retained_source = allow_disabled_retained_source
       @actor = actor
       @storage = storage
@@ -76,6 +77,7 @@ module PayrollIntake
       validate_adapter_settings!
       capture_workweek_evidence!
 
+      ensure_uploaded_files_allowed!
       snapshot_files!
       carry_forward_sources! if @carry_forward
       raise ArgumentError, "Upload at least one source file" if pasted_text.blank? && file_snapshots.empty?
@@ -179,6 +181,23 @@ module PayrollIntake
       return adapter_class::SOURCE_LABEL if adapter_class&.const_defined?(:SOURCE_LABEL, false)
 
       descriptor&.source_label
+    end
+
+    def ensure_uploaded_files_allowed!
+      files.each_with_index do |file, index|
+        if (portal_document = @portal_documents[index])
+          portal_document.client_document.ensure_usable_for!(:intake)
+        elsif (scanned_document = @scanned_documents[index])
+          ClientDocumentScanner.ensure_allowed!(scanned_document, purpose: :intake)
+        else
+          filename = file.respond_to?(:original_filename) ? file.original_filename : nil
+          candidate = PayrollIntakeDocument.new(
+            filename: sanitize_filename(filename.to_s.presence || "upload"),
+            scan_status: "not_scanned"
+          )
+          ClientDocumentScanner.ensure_synchronous_upload_allowed!(candidate, purpose: :intake)
+        end
+      end
     end
 
     def snapshot_files!

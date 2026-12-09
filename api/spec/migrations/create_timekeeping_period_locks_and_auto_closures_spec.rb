@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261207210000_create_timekeeping_period_locks_and_auto_closures")
+require Rails.root.join("db/migrate/20261209171000_create_timekeeping_period_locks_and_auto_closures")
 
 RSpec.describe CreateTimekeepingPeriodLocksAndAutoClosures do
   include ActiveSupport::Testing::TimeHelpers

@@ -264,6 +264,9 @@ class IssueCorrectivePaycheckService
       )
 
       commit_supplemental!(supplemental)
+      CloseoutChecklists::RunGenerator.generate!(pay_period: supplemental, company: locked.fetch(:company), actor: @actor || Current.user)
+      FulfillmentSteps::Generator.generate!(pay_period: supplemental, company: locked.fetch(:company),
+        activations: locked.fetch(:activations), actor: @actor || Current.user)
       if filing_corrections_enabled
         @created_receipt = PayrollRunReceipts::Generator.create!(
           pay_period: supplemental,

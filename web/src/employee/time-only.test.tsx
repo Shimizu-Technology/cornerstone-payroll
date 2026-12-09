@@ -368,7 +368,7 @@ describe('dual-role view switch', () => {
     expect(within(screen.getByRole('navigation', { name: 'Account' })).queryByRole('link', { name: 'Staff console' })).toBeNull();
   });
 
-  it('offers a staff-only login its console on the unavailable screen', async () => {
+  it('offers a staff-only login its console on the unlinked account screen', async () => {
     signedIn();
     vi.stubGlobal('fetch', respond({
       '/employee/links': () => Response.json({ links: [] }),
@@ -376,7 +376,7 @@ describe('dual-role view switch', () => {
     }));
     render(<EmployeeApp />);
 
-    expect(await screen.findByRole('heading', { name: "The employee app isn't available right now" })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: "This login isn't connected here" })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open staff console' }).getAttribute('href')).toBe('https://payroll.example.test');
   });
 });

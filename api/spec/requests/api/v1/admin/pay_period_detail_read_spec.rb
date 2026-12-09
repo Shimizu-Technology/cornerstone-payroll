@@ -64,8 +64,9 @@ RSpec.describe "Pay period detail read", type: :request do
       period = build_detail_read_period(ordinary_rows: 4)
 
       # 67: two queries per run (opening balances, earlier paychecks) for the
-      # statement YTD each row shows (StatementYtdFigures); not per row.
-      expect(query_count(period)).to be <= 67
+      # statement YTD each row shows (StatementYtdFigures); not per row. Plus
+      # one per run for the payroll.firm_ops worksheet draft switch (B-06).
+      expect(query_count(period)).to be <= 68
     end
 
     it "does not ask for evidence a draft run never reaches" do

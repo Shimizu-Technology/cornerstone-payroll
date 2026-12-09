@@ -5,17 +5,17 @@ require "set"
 # Milestone 3 build plan §2.1, plus employee notes and payroll history review.
 module RlsTables
   RLS_PROTECTED_TABLES = %w[
-    admin_overrides agency_notice_documents agency_notice_events agency_notices
+    accounting_handoff_measurements admin_overrides agency_notice_documents agency_notice_events agency_notices
     aire_history_operations aire_history_reviews aire_payroll_calendar_periods
     aire_payroll_cutoff_overrides aire_payroll_entry_acknowledgements
     aire_verified_history_rollout_receipts audit_logs check_events check_print_generations
     check_print_runs check_reconciliation_events check_signoff_sheets
     check_supersession_rollout_approvals client_documents client_operating_profiles
-    client_portal_messages client_portal_threads company_credential_types company_entitlements company_help_contacts company_hr_task_options company_job_roles company_module_switches company_pay_schedules company_policies company_policy_versions company_workweeks
-    company_ytd_totals daily_time_records deduction_types delivery_consents delivery_preferences demo_shape_conversions department_ytd_totals departments
+    client_portal_messages client_portal_threads company_checklist_item_overrides company_credential_types company_entitlements company_fulfillment_step_defaults company_help_contacts company_hr_task_options company_job_roles company_module_switches company_pay_schedules company_policies company_policy_versions company_workweeks
+    company_ytd_totals daily_time_records deduction_types delivery_consents delivery_preferences demo_access_settings demo_email_approvals demo_shape_conversions department_ytd_totals departments
     direct_deposit_payment_confirmations employee_account_links employee_app_activations employee_app_clerk_revocations
     employee_change_requests employee_compensation_changes employee_configuration_review_resolutions employee_contact_changes_to_confirm employee_credentials employee_deductions
-    employee_document_notices employee_document_requirement_events employee_document_requirements employee_documents employee_email_change_notices employee_emergency_contacts employee_hr_task_events employee_hr_tasks employee_i9_records employee_loans employee_notes
+    employee_document_notices employee_document_requirement_events employee_document_requirements employee_documents employee_email_change_notices employee_emergency_contacts employee_hr_task_events employee_hr_tasks employee_i9_records employee_loan_schedule_entries employee_loans employee_notes
     employee_payroll_fields employee_readiness_overrides employee_retirement_elections employee_retirement_year_inputs
     employee_signed_form_upload_scans employee_signed_form_uploads employee_status_events employee_tax_id_history employee_tipped_occupations employee_verification_items employee_w4_assisted_sessions employee_w4_drafts employee_w4_elections employee_w4_signatures employee_w9_invites employee_w9_review_requests employee_w9_submissions employee_wage_rate_versions
     employee_wage_rates employee_withholding_letters employee_work_profiles employee_year_fica_source_reviews employee_ytd_totals
@@ -27,12 +27,14 @@ module RlsTables
     historical_tax_wage_reports historical_workers historical_ytd_bridges loan_transactions
     new_hire_report_submission_items new_hire_report_submissions
     non_employee_check_edits non_employee_check_line_items non_employee_check_supersessions
-    non_employee_checks organization_entitlements pay_component_tax_rules pay_period_correction_events
-    pay_period_excluded_employees pay_period_verification_acknowledgements pay_periods payroll_bridge_overlap_decisions payroll_bridge_overlap_heads payroll_entry_resolutions payroll_field_definitions
+    non_employee_checks organization_compliance_clearances organization_config_defaults organization_entitlements organization_fulfillment_step_defaults organization_module_switches
+    pay_component_tax_rules pay_period_correction_events pay_period_custom_checklist_items
+    pay_period_fulfillment_step_events pay_period_fulfillment_steps
+    pay_period_excluded_employees pay_period_loan_schedule_decisions pay_period_verification_acknowledgements pay_period_worksheet_drafts pay_periods payroll_bridge_overlap_decisions payroll_bridge_overlap_heads payroll_entry_resolutions payroll_field_definitions
     payroll_filing_events payroll_filing_records payroll_filing_responsibilities payroll_go_live_reviews
     payroll_history_review_items payroll_imports payroll_intake_documents payroll_intake_rows
     payroll_intake_sessions payroll_item_deductions payroll_item_earnings payroll_item_fica_basis_proofs
-    payroll_item_field_entries payroll_item_legacy_dispositions payroll_items
+    payroll_item_field_entries payroll_item_legacy_dispositions payroll_item_loan_schedule_lines payroll_items
     payroll_liability_check_allocations payroll_liability_entries payroll_liability_obligation_due_dates
     payroll_liability_postings payroll_parallel_run_reviews payroll_reminder_configs
     payroll_reminder_logs payroll_review_packages payroll_run_receipts payroll_standing_changes payroll_submission_documents
@@ -41,6 +43,7 @@ module RlsTables
     portal_message_attachments portal_notification_deliveries portal_notification_events
     portal_notification_recipients portal_upload_cleanups prior_provider_history_drafts
     prior_provider_history_onboardings punch_entries quarterly_compliance_packets
+    release_note_reads release_note_screenshot_cleanups release_note_screenshots release_notes
     remittance_settlement_applications remittance_settlements tax_staff_access_grants
     time_tracking_category_mappings time_tracking_classification_reconciliations
     time_tracking_correction_dispositions time_tracking_delegations time_tracking_earning_choices
@@ -48,13 +51,17 @@ module RlsTables
     time_tracking_financial_correction_links time_tracking_imports time_tracking_late_hours_runs
     time_tracking_legacy_identity_bindings time_tracking_manual_allocations time_tracking_sources
     timecards timekeeping_breaks timekeeping_clock_actions timekeeping_clock_subjects
-    timekeeping_kiosk_devices timekeeping_kiosk_sessions timekeeping_kiosk_worker_credentials
-    timekeeping_period_locks timekeeping_practice_choice_syncs timekeeping_practice_choices
+    timekeeping_history_entry_revisions timekeeping_history_exports timekeeping_history_imports
+    timekeeping_history_practice_references timekeeping_history_reconciliation_items
+    timekeeping_hours_report_exports timekeeping_kiosk_action_intent_reviews timekeeping_kiosk_action_intents timekeeping_kiosk_devices
+    timekeeping_kiosk_leaving_reports timekeeping_kiosk_lock_events timekeeping_kiosk_sessions timekeeping_kiosk_settings
+    timekeeping_kiosk_worker_credentials timekeeping_location_policies timekeeping_period_locks timekeeping_policy_settings
+    timekeeping_practice_choice_syncs timekeeping_practice_choices
     timekeeping_punches timekeeping_recovery_events timekeeping_review_group_reviewers
     timekeeping_review_groups timekeeping_schedule_presets timekeeping_scheduled_shifts
-    timekeeping_schedules timekeeping_shift_attendances timekeeping_shift_corrections
-    timekeeping_shift_auto_closures timekeeping_shift_exceptions timekeeping_shift_review_decisions timekeeping_shifts
-    timekeeping_sites timekeeping_time_only_entries timekeeping_time_only_grants timekeeping_work_categories
+    timekeeping_schedules timekeeping_shift_attendances timekeeping_shift_auto_closures timekeeping_shift_corrections
+    timekeeping_shift_exceptions timekeeping_shift_review_decisions timekeeping_shifts
+    timekeeping_sites timekeeping_time_authority_boundaries timekeeping_time_only_entries timekeeping_time_only_grants timekeeping_work_categories
     timekeeping_work_attributions timekeeping_work_choice_records timekeeping_work_detail_settings
     timekeeping_work_lines timekeeping_work_log_revisions timekeeping_work_logs timekeeping_worker_assignment_categories
     timekeeping_worker_assignment_sites timekeeping_worker_assignments
@@ -105,7 +112,49 @@ module RlsTables
   ].freeze
 
   RLS_SHARED_READ_TABLES = %w[pay_component_tax_rules].freeze
-  RLS_ORG_PROTECTED_TABLES = %w[organization_entitlements tax_staff_access_grants].freeze
+  RLS_ORG_PROTECTED_TABLES = %w[
+    organization_compliance_clearances organization_config_defaults organization_entitlements organization_fulfillment_step_defaults organization_module_switches
+    release_note_reads release_note_screenshot_cleanups release_note_screenshots release_notes tax_staff_access_grants
+  ].freeze
 
   PROTECTED_TABLES = (RLS_PROTECTED_TABLES + RLS_PARENT_PROTECTED_TABLES.keys).to_set.freeze
+
+  # Tax Practice and Website tables (#968). They are never part of
+  # RLS_PROTECTED_TABLES or PROTECTED_TABLES, so install_company_policy,
+  # rls:enforce, rls:disable, the kill switch and Payroll's table_status and
+  # verify_runtime! never touch them. Their creation migrations ENABLE and
+  # FORCE row level security unconditionally, and RlsDatabase.isolated_table_status
+  # and verify_isolated_runtime! verify them separately. p2.02+ and p3.05
+  # register their tables here.
+  RLS_TAX_PROTECTED_TABLES = %w[
+    practice_client_operation_assignments practice_daily_tasks practice_operation_cycles practice_operation_tasks
+    practice_operation_template_tasks practice_operation_templates practice_service_tasks practice_service_types
+    tax_audit_logs tax_client_contacts tax_client_service_types tax_clients tax_dependents tax_practice_notifications
+    tax_practice_settings tax_return_consents tax_return_documents tax_return_income_sources tax_return_workflow_events
+    tax_returns tax_transmittals tax_workflow_stages
+  ].freeze
+  RLS_WEBSITE_PROTECTED_TABLES = [].freeze
+
+  # RlsDatabase.install_tax_policy! options per Tax table (portal: and
+  # intake: contexts); a table without an entry gets the staff and
+  # as_tax_system policies only. verify_isolated_runtime! derives the
+  # expected policies from the same options.
+  RLS_TAX_POLICY_OPTIONS = {
+    # Staff read their own organization's entries; tax_audit_log_append writes.
+    "tax_audit_logs" => { staff: :select }.freeze,
+    # A portal session reads only its own client's documents that staff made
+    # client_visible, that scanned clean and that aren't deleted (#973).
+    "tax_return_documents" => {
+      portal: { client_column: "tax_client_id", visible_column: "client_visible",
+                condition: "scan_status = 'clean' AND deleted_at IS NULL" }.freeze
+    }.freeze
+  }.freeze
+  # Website table => expected "name:cmd:permissive|restrictive" policy
+  # signatures, registered with the Website policies in p3.05. A Website table
+  # without an entry fails verify_isolated_runtime!.
+  RLS_WEBSITE_POLICY_SIGNATURES = {}.freeze
+
+  # The guard's separate union for unscoped-query reporting; never merged into
+  # PROTECTED_TABLES.
+  ISOLATED_PROTECTED_TABLES = (RLS_TAX_PROTECTED_TABLES + RLS_WEBSITE_PROTECTED_TABLES).to_set.freeze
 end

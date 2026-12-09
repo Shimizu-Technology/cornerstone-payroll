@@ -118,6 +118,12 @@ module Timekeeping
           require_splittable!(locked_company, shift, session)
           lock_from, lock_to = WorkLines.session_lock_range(shift, session)
           Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: lock_from, to: lock_to, error_class: ConflictError)
+          # A split of time a saved hours export already shows is a reviewer's
+          # correction to make (with a reason), never a silent worker change.
+          HoursReport::ExportGuard.refuse_worker_change!(
+            company: locked_company, work_dates: [ session[:work_date] ], person_key: "employee:#{subject.employee_id}",
+            group_id: ShiftReview.resolve_shift_review_group_id(shift: shift, lock: "FOR SHARE")
+          )
 
           total = parsed.sum(&:minutes)
           unless total == session[:minutes]

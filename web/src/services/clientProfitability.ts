@@ -34,6 +34,23 @@ export interface WorkHourImportStatus {
   open_clock_entries: number;
   error_code: string | null;
   error_message: string | null;
+  /** Only on refreshes bounded by native-time switch dates (p2.07). */
+  reconciliation?: TaxRefreshReconciliation;
+}
+
+/** Tax users whose rows a bounded refresh kept or held back, and over which dates. */
+export interface TaxRefreshPersonTally { tax_user_id: number; rows: number; hours: string; from: string; through: string; name?: string }
+
+export interface TaxRefreshReconciliation {
+  mode: 'bounded';
+  checked_at: string;
+  company_switch_date: string | null;
+  replaced_rows: number;
+  inserted_rows: number;
+  complete_user_ids: number[];
+  kept_absent: TaxRefreshPersonTally[];
+  kept_after_switch: TaxRefreshPersonTally[];
+  held_after_switch: TaxRefreshPersonTally[];
 }
 
 export interface NamedOption { id: number; name: string }
@@ -103,8 +120,13 @@ export interface LinkQueueData {
 
 export interface ProfitabilityCategory { category: string; task: string | null; hours: string; pending_hours: string }
 
+export type TimeSource = 'legacy' | 'native' | 'time_only';
+
+export interface SourceHours { source: TimeSource; hours: string; pending_hours: string }
+
 export interface ProfitabilityPerson {
-  tax_user_id: number;
+  /** null for someone with only Payroll time and no Tax identity (person_key says who). */
+  tax_user_id: number | null;
   name: string;
   linked: boolean;
   hours: string;
@@ -112,11 +134,22 @@ export interface ProfitabilityPerson {
   pending_hours: string;
   cost: string;
   categories: ProfitabilityCategory[];
+  /** Present once Payroll's own time is in use. */
+  person_key?: string;
+  sources?: SourceHours[];
+}
+
+export interface ServicePeriodHours {
+  period_type: 'month' | 'quarter' | 'year' | null;
+  period_start: string | null;
+  label: string;
+  hours: string;
+  pending_hours: string;
 }
 
 export interface ProfitabilityLine {
   key: string;
-  kind: 'company' | 'recipient' | 'overhead' | 'unlinked_client' | 'no_client';
+  kind: 'company' | 'recipient' | 'overhead' | 'unlinked_client' | 'no_client' | 'time_only';
   company_id: number | null;
   invoice_recipient_id?: number | null;
   tax_client_id: number | null;
@@ -134,6 +167,8 @@ export interface ProfitabilityLine {
   effective_rate: string | null;
   people: ProfitabilityPerson[];
   spread?: boolean;
+  /** Present once Payroll's own time is in use. */
+  service_periods?: ServicePeriodHours[];
 }
 
 export interface ProfitabilityTotals {
@@ -146,6 +181,85 @@ export interface ProfitabilityTotals {
   margin: string;
   margin_percent: string | null;
   effective_rate: string | null;
+  /** Present once Payroll's own time is in use: hours left out of every total. */
+  unresolved_hours?: string;
+}
+
+export type CoverageClassification = 'confirmed_legacy' | 'transition' | 'native' | 'missing';
+
+export interface SwitchDate {
+  id: number;
+  subject_kind: 'company' | 'tax_user' | 'time_only_user';
+  tax_user_id: number | null;
+  user_id: number | null;
+  effective_on: string;
+  status: 'active' | 'retired';
+  reason: string;
+  set_by: string | null;
+  set_at: string | null;
+  retired_by: string | null;
+  retired_at: string | null;
+  retire_reason: string | null;
+  name: string | null;
+}
+
+export interface UnresolvedItem {
+  reason: 'tax_after_switch' | 'payroll_before_switch' | 'review_not_approved' | 'split_total_changed';
+  label: string;
+  person_key: string;
+  name: string;
+  source: TimeSource;
+  hours: string;
+  rows: number;
+  from: string;
+  through: string;
+}
+
+/** Across the time change (p2.07): one authority per person and date. */
+export interface TimeSources {
+  authority: { company_switch_date: string | null; legacy_through: string | null; boundaries: SwitchDate[] };
+  sources: SourceHours[];
+  unresolved: { hours: string; items: UnresolvedItem[] };
+  corrections: {
+    /** Corrections to Payroll time that reached the totals, with who made them and why. */
+    payroll: Array<{
+      kind?: 'work_lines' | 'clock_session';
+      work_log_id: number | null;
+      shift_id?: number | null;
+      revision_number: number;
+      work_date: string;
+      name: string | null;
+      reason?: string | null;
+      actor?: string | null;
+      recorded_at?: string | null;
+    }>;
+    payroll_count: number;
+    tax_refresh: {
+      import_id: number;
+      finished_at: string | null;
+      range_start: string;
+      range_end: string;
+      replaced_rows: number;
+      inserted_rows: number;
+      kept_absent: TaxRefreshPersonTally[];
+      kept_after_switch: TaxRefreshPersonTally[];
+      held_after_switch: TaxRefreshPersonTally[];
+    } | null;
+  };
+  history: {
+    open_items: number;
+    months: Array<{ month: string; label: string; history_hours: string; feed_hours: string; difference: string }>;
+  } | null;
+}
+
+export interface SwitchDatesData {
+  available: boolean;
+  practice_company: NamedOption | null;
+  boundaries: SwitchDate[];
+  phone_clock_on?: boolean;
+  company_switch_date?: string | null;
+  legacy_through?: string | null;
+  subjects?: { tax_users: Array<{ tax_user_id: number; name: string }>; time_only_users: Array<{ user_id: number; name: string }> };
 }
 
 export interface ProfitabilityReport {
@@ -155,7 +269,14 @@ export interface ProfitabilityReport {
   cost_basis: { basis: CostBasis; cost: string; annual_payroll_summary_cost: string; difference: string };
   practice_company: NamedOption | null;
   finance_book: NamedOption | null;
-  coverage: { missing_months: string[]; missing_month_labels: string[]; last_refreshed_at: string | null; pending_hours: string };
+  coverage: {
+    missing_months: string[];
+    missing_month_labels: string[];
+    last_refreshed_at: string | null;
+    pending_hours: string;
+    /** Present once Payroll's own time is in use. */
+    months?: Array<{ month: string; label: string; classification: CoverageClassification }>;
+  };
   clients: ProfitabilityLine[];
   overhead: ProfitabilityLine | null;
   unassigned: ProfitabilityLine[];
@@ -167,7 +288,7 @@ export interface ProfitabilityReport {
     key: string;
     tax_user_ids: number[];
     name: string;
-    status: 'employee' | 'no_payroll' | 'not_linked';
+    status: 'employee' | 'no_payroll' | 'not_linked' | 'time_only';
     hours: string;
     pending_hours: string;
     pay: string | null;
@@ -178,6 +299,7 @@ export interface ProfitabilityReport {
   }>;
   totals: ProfitabilityTotals;
   connection: TaxConnection;
+  time_sources?: TimeSources;
 }
 
 export interface ReportQuery {
@@ -219,4 +341,14 @@ export const clientProfitabilityApi = {
   unlinkStaff: (taxUserId: number): Promise<void> => api.delete<void>(`${BASE}/staff_links/${taxUserId}`, NO_COMPANY),
   report: (query: ReportQuery): Promise<ProfitabilityReport> => api.get<ProfitabilityReport>(`${BASE}/report`, { ...query }, NO_COMPANY),
   exportCsv: (query: ReportQuery): Promise<BlobDownload> => api.getBlobWithParams(`${BASE}/export`, { ...query }, NO_COMPANY),
+  switchDates: (): Promise<SwitchDatesData> => api.get<SwitchDatesData>(`${BASE}/switch_dates`, undefined, NO_COMPANY),
+  setSwitchDate: (data: {
+    subject_kind: SwitchDate['subject_kind'];
+    effective_on: string;
+    reason: string;
+    tax_user_id?: number;
+    user_id?: number;
+  }): Promise<SwitchDatesData> => api.post<SwitchDatesData>(`${BASE}/switch_dates`, data, NO_COMPANY),
+  retireSwitchDate: (id: number, reason: string): Promise<SwitchDatesData> =>
+    api.post<SwitchDatesData>(`${BASE}/switch_dates/${id}/retire`, { reason }, NO_COMPANY),
 };

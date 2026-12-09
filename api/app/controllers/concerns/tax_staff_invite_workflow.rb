@@ -32,13 +32,17 @@ module TaxStaffInviteWorkflow
     end
 
     normalized_metadata = metadata.respond_to?(:to_h) ? metadata.to_h : {}
-    result = TaxStaffAccess::GrantService.new(actor: current_user).invite_tax_only!(
+    override_seat_limit = respond_to?(:seat_limit_override_requested?, true) && seat_limit_override_requested?
+    override_reason = respond_to?(:seat_limit_override_reason, true) ? seat_limit_override_reason : nil
+    result = TaxStaffAccess::GrantService.new(actor: current_user, session_claims: @clerk_token_payload).invite_tax_only!(
       organization_id: organization_id,
       email: email,
       name: name,
       tax_role: tax_role,
       tax_user_id: tax_user_id,
-      metadata: normalized_metadata
+      metadata: normalized_metadata,
+      override_seat_limit: override_seat_limit,
+      override_reason: override_reason
     )
     skip_default_audit_log!
 
@@ -51,5 +55,25 @@ module TaxStaffInviteWorkflow
     invitation_delivery = invitation_delivery_response(result.user, clerk_result)
 
     [ result, invitation_delivery ]
+  rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
+    render_staff_seat_limit_reached(e)
+    nil
+  end
+
+  # A grant service refusal. A missing fresh second factor gets Clerk's
+  # reverification 403 (always second_factor, whatever REQUIRE_MFA says), so
+  # the app prompts and retries; anything else its own status and code.
+  def render_tax_staff_grant_error(error)
+    unless error.is_a?(TaxStaffAccess::GrantService::StepUpRequired)
+      return render json: { error: error.message, code: error.code }, status: error.status
+    end
+
+    if impersonated_session?
+      render json: { error: "Exit Sign in as before managing Tax staff access.", code: "impersonated" }, status: :forbidden
+    elsif !MfaPolicy.second_factor_enrolled?(@clerk_token_payload)
+      render_enrollment_required(message: "Set up two-step sign-in on your own account before managing Tax staff access.")
+    else
+      render_reverification_required(level: "second_factor")
+    end
   end
 end
