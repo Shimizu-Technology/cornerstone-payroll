@@ -83,7 +83,10 @@ RSpec.describe EncryptedDataReadiness do
     declared = {}
     Dir.glob(Rails.root.join("app/models/**/*.rb")).sort.each do |path|
       content = File.read(path)
-      attrs = content.scan(/^\s*encrypts\s+:(\w+)/).flatten.map(&:to_sym).sort
+      # Every symbol on an encrypts line, e.g. `encrypts :a, :b, deterministic: true`
+      # declares :a and :b; option keys (`deterministic:`) are not symbols here.
+      attrs = content.scan(/^\s*encrypts\s+(:\w+(?:\s*,\s*:\w+)*)/).flatten
+        .flat_map { |list| list.scan(/:(\w+)/).flatten }.map(&:to_sym).sort
       next if attrs.empty?
 
       relative = Pathname.new(path).relative_path_from(Rails.root.join("app/models")).to_s.sub(/\.rb\z/, "")
@@ -92,6 +95,8 @@ RSpec.describe EncryptedDataReadiness do
     end
 
     expect(declared).to include(
+      TaxClient => %i[bank_account_number bank_routing_number date_of_birth spouse_dob],
+      TaxDependent => [ :date_of_birth ],
       EmployeeTaxIdHistory => [ :tin_encrypted ],
       EmployeeW4AssistedSession => [ :manager_clerk_session_id ],
       EmployeeAccountLink => [ :profile_email_challenge ],
@@ -189,5 +194,86 @@ RSpec.describe EncryptedDataReadiness do
     end
 
     expect { described_class.verify! }.to raise_error(ActiveRecord::Encryption::Errors::Decryption)
+  end
+
+  describe "Tax-isolated models (#971)" do
+    let(:organization) { employee.company.organization }
+
+    def create_tax_client!(organization)
+      TenantScope.with_tax_staff(organization.id) do
+        client = TaxClient.create!(organization: organization, first_name: "Readiness", last_name: "Sample",
+          date_of_birth: "1980-01-02", spouse_dob: "1981-02-03", bank_routing_number: "011000015",
+          bank_account_number: "123456789", bank_account_type: "checking")
+        dependent = client.dependents.create!(organization: organization, name: "Readiness Child", date_of_birth: "2015-03-04")
+        [ client, dependent ]
+      end
+    end
+
+    def corrupt!(organization, record, column)
+      TenantScope.with_tax_staff(organization.id) do
+        ActiveRecord::Encryption.without_encryption { record.update_column(column, "not-valid-active-record-ciphertext") }
+      end
+    end
+
+    it "reads TaxClient and TaxDependent rows under the audited Tax system scope, apart from Payroll's" do
+      create_tax_client!(organization)
+      scopes = {}
+      read = Hash.new(0)
+      allow(described_class).to receive(:verify_model!).and_wrap_original do |original, model, attributes|
+        scopes[model] = TenantScope.current&.mode
+        allow_any_instance_of(model).to receive(:date_of_birth).and_wrap_original { |m| m.call.tap { read[model] += 1 } } if model.in?([ TaxClient, TaxDependent ])
+        original.call(model, attributes)
+      end
+
+      expect(described_class.verify!).to be(true)
+
+      expect(scopes).to include(TaxClient => "tax_system", TaxDependent => "tax_system", Employee => "system")
+      expect(read).to include(TaxClient => 1, TaxDependent => 1)
+      entries = TenantScope.as_tax_system(reason: "Read spec Tax audit entries", actor: "spec") do
+        TaxAuditLog.where(action: "encrypted_data_readiness").pluck(:actor_label, :event_category)
+      end
+      expect(entries).to eq([ [ "EncryptedDataReadiness", "system_scope" ] ])
+      expect(TenantScope.as_system(reason: "Read spec Payroll audit entries") { AuditLog.where(action: "encrypted_data_readiness").count })
+        .to eq(0)
+    end
+
+    it "fails when a persisted encrypted value cannot be decrypted on TaxClient" do
+      client, = create_tax_client!(organization)
+      corrupt!(organization, client, :bank_account_number)
+
+      expect { described_class.verify! }.to raise_error(ActiveRecord::Encryption::Errors::Decryption)
+    end
+
+    it "fails when a persisted encrypted value cannot be decrypted on TaxDependent" do
+      _, dependent = create_tax_client!(organization)
+      corrupt!(organization, dependent, :date_of_birth)
+
+      expect { described_class.verify! }.to raise_error(ActiveRecord::Encryption::Errors::Decryption)
+    end
+
+    context "under the real payroll_app role", :rls do
+      include EnforcedRlsHelpers
+
+      let(:connection) { ActiveRecord::Base.connection }
+
+      before do
+        allow(RlsContextGuard).to receive(:mode).and_return("raise")
+        RlsDatabase.reset_isolated_runtime_cache!
+      end
+
+      after { RlsDatabase.reset_isolated_runtime_cache! }
+
+      # Payroll's system scope sees no Tax row under RLS, so only the Tax
+      # system scope can find this corrupt value.
+      it "finds corrupt Tax ciphertext that Payroll's system scope can't see" do
+        org = create(:organization)
+        enforce_as_runtime_role!
+        client, = create_tax_client!(org)
+        corrupt!(org, client, :date_of_birth)
+        expect(TenantScope.as_system(reason: "Prove Tax rows are hidden from Payroll system mode") { TaxClient.count }).to eq(0)
+
+        expect { described_class.verify! }.to raise_error(ActiveRecord::Encryption::Errors::Decryption)
+      end
+    end
   end
 end

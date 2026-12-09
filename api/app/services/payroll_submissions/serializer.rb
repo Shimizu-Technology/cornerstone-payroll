@@ -36,6 +36,7 @@ module PayrollSubmissions
         current_revision: current&.revision, last_submitted_at: current&.submitted_at,
         status_changed_at: record&.status_changed_at
       }
+      payload[:firm_schedule] = firm_schedule(entry) if firm_ops?
       pay_period = @catalog.live_pay_period(entry)
       approval_required = pay_period&.client_approval_retained? || @catalog.company.client_payroll_approval_required?
       if pay_period && record&.status.in?(%w[draft_ready approved changes_requested paid]) && !pay_period.client_finished?
@@ -90,6 +91,21 @@ module PayrollSubmissions
         payload[:latest_client_event_id] = record ? latest_client_event(record)&.id || 0 : 0
       end
       payload
+    end
+
+    # C-01 firm dates (Files due, Approve by, Pay date) while payroll.firm_ops
+    # is on. These are Cornerstone's working deadlines, not tax deposit dates.
+    def firm_schedule(entry)
+      record = entry.record
+      schedule = CompanyPaySchedule.for_date(@catalog.company.id, entry.end_date) || entry.schedule
+      PayrollOperationalDeadlines.call(end_date: entry.end_date, pay_date: @catalog.pay_date_for(entry), schedule: schedule,
+        files_due_on: record&.files_due_on, approval_due_on: record&.approval_due_on).as_json
+    end
+
+    def firm_ops?
+      return @firm_ops if defined?(@firm_ops)
+
+      @firm_ops = ModuleSwitch.on?(@catalog.company, ModuleSwitch::FIRM_OPS_KEY)
     end
 
     def detail(entry)

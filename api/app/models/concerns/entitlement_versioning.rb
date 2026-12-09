@@ -68,13 +68,18 @@ module EntitlementVersioning
     errors.add(attribute, "includes unknown modules: #{unknown.join(', ')}") if unknown.any?
   end
 
-  def validate_limit(name, minimum:, allow_nil:)
+  def validate_limit(name, minimum:, allow_nil:, maximum: nil)
     return unless limits.is_a?(Hash) && limits.key?(name)
 
     value = limits[name]
     return if value.nil? && allow_nil
-    return if value.is_a?(Integer) && value >= minimum
+    return if value.is_a?(Integer) && value >= minimum && (maximum.nil? || value <= maximum)
 
-    errors.add(:limits, "#{name} must be #{allow_nil ? 'empty or ' : ''}a whole number of at least #{minimum}")
+    message = if maximum
+      "#{name} must be #{allow_nil ? 'empty or ' : ''}a whole number between #{minimum} and #{maximum}"
+    else
+      "#{name} must be #{allow_nil ? 'empty or ' : ''}a whole number of at least #{minimum}"
+    end
+    errors.add(:limits, message)
   end
 end

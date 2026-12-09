@@ -69,7 +69,51 @@ export interface EvidencePagination {
   prevPage: number | null;
 }
 
+export type ScheduledShiftState = 'upcoming' | 'in_progress' | 'worked' | 'past';
+export type ShiftAttendanceStatus = 'early' | 'on_time' | 'late' | 'unscheduled';
+
+export interface WorkerScheduledShift {
+  id: string;
+  workDate: string;
+  startsAt: string;
+  endsAt: string;
+  earlyClockInMinutes: number;
+  earliestClockInAt: string;
+  durationSeconds: number;
+  crossesMidnight: boolean;
+  state: ScheduledShiftState | null;
+  attendanceStatus: ShiftAttendanceStatus | null;
+}
+
+export interface MyScheduleDay {
+  date: string;
+  shifts: WorkerScheduledShift[];
+}
+
+export interface MyScheduleWeek {
+  weekStart: string;
+  weekEnd: string;
+  previousWeekStart: string;
+  nextWeekStart: string;
+  today: string;
+  days: MyScheduleDay[];
+}
+
+export type ScheduleWindowState = 'open' | 'too_early' | 'shift_ended' | 'unscheduled';
+
+export interface ClockScheduleWindow {
+  state: ScheduleWindowState;
+  message: string;
+  flexibleHours: boolean;
+  todayShifts: WorkerScheduledShift[];
+  nextShift: WorkerScheduledShift | null;
+  /** The shift a clock-in right now would count toward, when one is open. */
+  matchedShift: WorkerScheduledShift | null;
+}
+
 export interface WorkerScheduleState {
+  mySchedule: MyScheduleWeek | null;
+  upcomingShifts: WorkerScheduledShift[];
   canSelectWork: boolean;
   assignmentVersion: number | null;
   assignedAt: string | null;
@@ -233,6 +277,84 @@ function parsePagination(raw: unknown, itemCount: number): EvidencePagination {
   };
 }
 
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+function asDate(value: unknown): string | null {
+  return typeof value === 'string' && ISO_DATE.test(value) ? value : null;
+}
+
+function asInstant(value: unknown): string | null {
+  return typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? value : null;
+}
+
+function asNonNegativeInt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+function oneOf<T extends string>(value: unknown, options: readonly T[]): T | null {
+  return typeof value === 'string' && (options as readonly string[]).includes(value) ? value as T : null;
+}
+
+export function parseScheduledShift(raw: unknown): WorkerScheduledShift | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const id = asId(row.id);
+  const workDate = asDate(row.work_date);
+  const startsAt = asInstant(row.starts_at);
+  const endsAt = asInstant(row.ends_at);
+  const earliestClockInAt = asInstant(row.earliest_clock_in_at);
+  if (!id || !workDate || !startsAt || !endsAt || !earliestClockInAt) return null;
+  return {
+    id,
+    workDate,
+    startsAt,
+    endsAt,
+    earlyClockInMinutes: asNonNegativeInt(row.early_clock_in_minutes) ?? 0,
+    earliestClockInAt,
+    durationSeconds: asNonNegativeInt(row.duration_seconds) ?? 0,
+    crossesMidnight: row.crosses_midnight === true,
+    state: oneOf(row.state, ['upcoming', 'in_progress', 'worked', 'past'] as const),
+    attendanceStatus: oneOf(row.attendance_status, ['early', 'on_time', 'late', 'unscheduled'] as const),
+  };
+}
+
+function parseShiftList(raw: unknown): WorkerScheduledShift[] {
+  return Array.isArray(raw) ? raw.map(parseScheduledShift).filter((s): s is WorkerScheduledShift => s !== null) : [];
+}
+
+function parseMySchedule(raw: unknown): MyScheduleWeek | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const weekStart = asDate(row.week_start);
+  const weekEnd = asDate(row.week_end);
+  const previousWeekStart = asDate(row.previous_week_start);
+  const nextWeekStart = asDate(row.next_week_start);
+  const today = asDate(row.today);
+  if (!weekStart || !weekEnd || !previousWeekStart || !nextWeekStart || !today || !Array.isArray(row.days)) return null;
+  const days = row.days.flatMap((item): MyScheduleDay[] => {
+    const day = asRecord(item);
+    const date = asDate(day?.date);
+    return day && date ? [{ date, shifts: parseShiftList(day.shifts) }] : [];
+  });
+  return { weekStart, weekEnd, previousWeekStart, nextWeekStart, today, days };
+}
+
+export function parseScheduleWindow(raw: unknown): ClockScheduleWindow | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const state = oneOf(row.state, ['open', 'too_early', 'shift_ended', 'unscheduled'] as const);
+  const message = asText(row.message);
+  if (!state || !message) return null;
+  return {
+    state,
+    message,
+    flexibleHours: row.flexible_hours === true,
+    todayShifts: parseShiftList(row.today_shifts),
+    nextShift: parseScheduledShift(row.next_shift),
+    matchedShift: parseScheduledShift(row.matched_shift),
+  };
+}
+
 export function parseWorkerScheduleState(data: unknown): WorkerScheduleState | null {
   const row = asRecord(data);
   if (!row) return null;
@@ -240,6 +362,8 @@ export function parseWorkerScheduleState(data: unknown): WorkerScheduleState | n
     ? row.recorded_choices.map(parseRecordedChoice).filter((r): r is RecordedWorkChoice => r !== null)
     : [];
   return {
+    mySchedule: parseMySchedule(row.my_schedule),
+    upcomingShifts: parseShiftList(row.upcoming_shifts),
     canSelectWork: row.can_select_work === true,
     assignmentVersion: typeof row.assignment_version === 'number' ? row.assignment_version : null,
     assignedAt: asText(row.assigned_at),

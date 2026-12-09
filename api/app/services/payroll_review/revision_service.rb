@@ -220,13 +220,16 @@ module PayrollReview
 
     attr_reader :pay_period, :actor
 
-    # Organization (FOR KEY SHARE) before Company (FOR UPDATE), the order every
-    # payroll change uses, so audit and notification inserts never invert it.
+    # Organization before Company (FOR UPDATE), the order every payroll change
+    # uses, so audit and notification inserts never invert it. A client decision
+    # takes Organization FOR SHARE and re-reads the client portal entitlement
+    # under the lock; staff-recorded approvals and overrides take FOR KEY SHARE.
     def with_decision_lock
       company = Company.find(pay_period.company_id)
       Company.transaction(requires_new: true) do
-        Organization.where(id: company.organization_id).lock("FOR KEY SHARE").load
+        OrganizationLock.acquire!(company.organization_id, mode: actor&.client? ? "FOR SHARE" : "FOR KEY SHARE")
         company.lock!
+        PlatformEntitlements.require_module!(company, PlatformEntitlements::CLIENT_PORTAL_MODULE) if actor&.client?
         pay_period.with_lock { yield }
       end
     end

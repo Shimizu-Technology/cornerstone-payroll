@@ -33,6 +33,7 @@ RSpec.describe MultipartUploadBodyLimit do
     "/api/v1/admin/pay_periods/123/payroll_intake_imports/preview" => 10 * PayrollIntake::PreviewService::MAX_FILE_BYTES + 1.megabyte,
     "/api/v1/admin/historical_imports/preview" => 151.megabytes,
     "/api/v1/admin/prior_provider_histories" => 117.megabytes,
+    "/api/v1/admin/prior_provider_histories/import_register" => 6.megabytes,
     "/api/v1/admin/quickbooks_stub_upload/preview" => 11.megabytes,
     "/api/v1/admin/quickbooks_stub_upload/view_page" => 11.megabytes,
     "/api/v1/admin/quickbooks_stub_upload/confirm" => 11.megabytes,

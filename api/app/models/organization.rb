@@ -2,6 +2,7 @@
 
 class Organization < ApplicationRecord
   STATUSES = %w[active inactive].freeze
+  CLIENT_LIMIT_REACHED_MESSAGE = "Client limit reached for this organization"
 
   has_many :companies, dependent: :restrict_with_error
   has_many :employee_placeholder_emails, dependent: :destroy
@@ -9,6 +10,12 @@ class Organization < ApplicationRecord
   has_many :users, dependent: :restrict_with_error
   has_many :tax_staff_access_grants, dependent: :restrict_with_error
   has_many :organization_entitlements, dependent: :restrict_with_error
+  has_many :organization_module_switches, dependent: :restrict_with_error
+  has_many :organization_config_defaults, dependent: :restrict_with_error
+  has_many :organization_compliance_clearances, dependent: :restrict_with_error
+  has_many :release_notes, dependent: :restrict_with_error
+  has_many :release_note_screenshots, dependent: :restrict_with_error
+  has_many :release_note_reads, dependent: :restrict_with_error
   has_many :company_entitlements, dependent: :restrict_with_error
   has_many :printer_profiles, dependent: :destroy
   has_many :user_printer_profile_selections, dependent: :destroy
@@ -39,6 +46,9 @@ class Organization < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
   validates :client_limit, numericality: { only_integer: true, greater_than: 0 }, allow_nil: true
   validate :primary_company_must_belong_to_organization
+  # A demo organization is chosen at creation and stays one (#970); the
+  # organizations_demo_immutable trigger refuses the change too.
+  validate :demo_unchanged, on: :update
 
   after_commit { TenantSubdomainRegistry.invalidate! }
 
@@ -53,13 +63,16 @@ class Organization < ApplicationRecord
   end
 
   def save_company_within_client_limit!(company)
-    with_lock do
-      if client_limit.present? && companies.live_payroll.count >= client_limit
-        company.errors.add(:base, "Client limit reached for this organization")
+    OrganizationLock.with_lock(self, mode: "FOR NO KEY UPDATE") do
+      if company.live_payroll? && company.active? &&
+          client_limit.present? && PlatformEntitlements::Capacity.active_live_payroll_client_count(self) >= client_limit
+        company.errors.add(:base, CLIENT_LIMIT_REACHED_MESSAGE)
         raise ActiveRecord::RecordInvalid, company
       end
 
       company.save!
+      yield self, company if block_given?
+      company
     end
   end
 
@@ -77,14 +90,21 @@ class Organization < ApplicationRecord
     end
   end
 
+  def demo_unchanged
+    errors.add(:demo, "is set when the organization is created and can't be changed") if will_save_change_to_demo?
+  end
+
   def normalize_slug
     self.slug = name.to_s.parameterize if slug.blank? && name.present?
     self.slug = slug.to_s.parameterize if slug.present?
   end
 
+  # A live organization's primary company must be a live client. A demo
+  # organization (#970) holds demo companies, so one may be its primary
+  # company, for example the target of the Tax service catalog sync (#971).
   def primary_company_must_belong_to_organization
     return if primary_company.blank? || id.blank?
-    if primary_company.demo?
+    if primary_company.demo? && !demo?
       errors.add(:primary_company, "must be a live client")
       return
     end

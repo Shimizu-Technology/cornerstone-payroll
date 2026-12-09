@@ -32,11 +32,29 @@ module Api
             w2_delivery: employee_access_context.company.w2_delivery,
             demo: employee_access_context.company.demo?,
             features: open_features,
-            **(task ? { w4_task: W4HrTasks.portal_status(task) } : {})
+            **(task ? { w4_task: W4HrTasks.portal_status(task) } : {}),
+            **supervisor_workspace
           }
         end
 
         private
+
+        # A time supervisor who also works here switches back to team review
+        # with the same sign-in (#874). Never offered in a support view.
+        def supervisor_workspace
+          return {} if impersonated_session? || !current_user&.time_supervisor?
+          return {} unless current_user.supervisor_company_ids.include?(employee_access_context.company_id)
+
+          url = supervisor_workspace_url
+          url ? { supervisor_workspace_url: url } : {}
+        end
+
+        def supervisor_workspace_url
+          uri = URI.parse(ENV["FRONTEND_URL"].to_s.strip)
+          "#{uri.scheme}://#{uri.authority}/supervisor" if uri.is_a?(URI::HTTP) && uri.host.present?
+        rescue URI::InvalidURIError
+          nil
+        end
 
         # Profile cards close at a former link's original cutoff, even while a
         # posted W-2GU copy keeps tax forms and stubs open (M4-5).

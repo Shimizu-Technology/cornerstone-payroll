@@ -169,7 +169,7 @@ export function FilingResponsibilityPanel({ gate, canRecord, onUpdated }: Filing
                       ))}
                     </div>
                     {canRecord && !isEditing && (
-                      <Button variant="outline" size="sm" onClick={() => beginReview(filingType, filing)}>
+                      <Button variant="outline" size="sm" className="min-h-11 sm:min-h-9" onClick={() => beginReview(filingType, filing)}>
                         <PencilLine className="mr-2 h-4 w-4" aria-hidden="true" />
                         {decision ? 'Review again' : 'Record review'}
                       </Button>
@@ -179,9 +179,12 @@ export function FilingResponsibilityPanel({ gate, canRecord, onUpdated }: Filing
                   {isEditing && (
                     <div className="mt-4 rounded-xl border border-primary-200 bg-primary-50/40 p-4">
                       <div className="grid gap-4 md:grid-cols-2">
-                        <label className="text-sm font-medium text-neutral-800">
-                          Who is responsible for filing?
+                        <div>
+                          <label htmlFor={`responsibility-party-${filingType}`} className="block text-sm font-medium text-neutral-800">
+                            Who is responsible for filing?
+                          </label>
                           <select
+                            id={`responsibility-party-${filingType}`}
                             value={responsibleParty}
                             onChange={(event) => setResponsibleParty(event.target.value as typeof responsibleParty)}
                             disabled={saving}
@@ -192,10 +195,13 @@ export function FilingResponsibilityPanel({ gate, canRecord, onUpdated }: Filing
                             {gate.scope === 'annual' && <option value="client">The client</option>}
                             {gate.scope === 'annual' && <option value="no_filing">No forms this year</option>}
                           </select>
-                        </label>
-                        <label className="text-sm font-medium text-neutral-800">
-                          Imported payroll in this filing
+                        </div>
+                        <div>
+                          <label htmlFor={`responsibility-inclusion-${filingType}`} className="block text-sm font-medium text-neutral-800">
+                            Imported payroll in this filing
+                          </label>
                           <select
+                            id={`responsibility-inclusion-${filingType}`}
                             value={importedInclusion}
                             onChange={(event) => setImportedInclusion(event.target.value as typeof importedInclusion)}
                             disabled={saving}
@@ -204,7 +210,7 @@ export function FilingResponsibilityPanel({ gate, canRecord, onUpdated }: Filing
                             <option value="included">Included</option>
                             <option value="excluded">Excluded</option>
                           </select>
-                        </label>
+                        </div>
                         <label className="text-sm font-medium text-neutral-800">
                           Source cutoff date <span className="font-normal text-neutral-500">(optional)</span>
                           <input
@@ -238,10 +244,10 @@ export function FilingResponsibilityPanel({ gate, canRecord, onUpdated }: Filing
                       )}
                       {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
                       <div className="mt-4 flex flex-wrap gap-2">
-                        <Button size="sm" onClick={saveReview} disabled={saving}>
+                        <Button size="sm" className="min-h-11 sm:min-h-9" onClick={saveReview} disabled={saving}>
                           {saving ? 'Saving…' : 'Save responsibility'}
                         </Button>
-                        <Button variant="ghost" size="sm" onClick={() => setEditing(null)} disabled={saving}>Cancel</Button>
+                        <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-9" onClick={() => setEditing(null)} disabled={saving}>Cancel</Button>
                       </div>
                     </div>
                   )}

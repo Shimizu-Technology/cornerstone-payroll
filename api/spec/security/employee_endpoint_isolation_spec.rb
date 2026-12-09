@@ -107,17 +107,52 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/clock/recoveries" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/work_lines" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/work_lines/day_logs" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/work_lines/splits" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/work_summary" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/work_summary/csv" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/work_summary/pdf" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/schedule" ] =>
       { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/kiosk_pin" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "PATCH",  "/api/v1/employee/kiosk_pin" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/links" ] =>
       { kind: :account, access: :read, feature: :portal },
     [ "POST",   "/api/v1/employee/links/claim" ] =>
       { kind: :account, access: :write, feature: :portal },
     [ "POST",   "/api/v1/employee/links/reactivate" ] =>
       { kind: :account, access: :write, feature: :portal },
+    [ "GET",    "/api/v1/employee/workspaces" ] =>
+      { kind: :account, access: :read, feature: :portal },
+    [ "GET",    "/api/v1/employee/time_only" ] =>
+      { kind: :account, access: :read, feature: :phone_clock, demo_only: true },
+    [ "POST",   "/api/v1/employee/time_only/entries" ] =>
+      { kind: :account, access: :write, feature: :phone_clock, demo_only: true },
+    [ "GET",    "/api/v1/employee/time_only/summary" ] =>
+      { kind: :account, access: :read, feature: :phone_clock, demo_only: true },
+    [ "GET",    "/api/v1/employee/time_only/summary/csv" ] =>
+      { kind: :account, access: :read, feature: :phone_clock, demo_only: true },
+    [ "GET",    "/api/v1/employee/time_only/summary/pdf" ] =>
+      { kind: :account, access: :read, feature: :phone_clock, demo_only: true },
     [ "POST",   "/api/v1/employee/activation" ] =>
       { kind: :public, access: :write, feature: :portal }
   }.freeze
+
+  # p2.04: the time-only contributor's pay-period work summary and downloads.
+  TIME_ONLY_SUMMARY_PATHS = %w[
+    /api/v1/employee/time_only/summary
+    /api/v1/employee/time_only/summary/csv
+    /api/v1/employee/time_only/summary/pdf
+  ].freeze
 
   # Non-link routes (:account and :public) cannot be exercised generically via
   # `link_routes`. Each dimension example wraps its assertions in
@@ -139,6 +174,52 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     missing = (expected - exercised).to_a.sort
     expect(missing).to be_empty,
       "Non-link employee route(s) not actually exercised in #{dimension} dimension: #{missing.inspect}"
+  end
+
+  # p2.01 destinations. The dimension's login holds no time-only grant, so the
+  # workspace list names none, and another login's real grant opens nothing.
+  def exercise_time_only_destinations!(dimension, headers)
+    get "/api/v1/employee/workspaces", headers: headers
+    if response.status == 200
+      expect(response.parsed_body).to include("staff_console_url" => nil, "time_only_grants" => []),
+        "#{dimension}: workspaces offered a destination: #{response.body}"
+    else
+      expect(response).to have_http_status(:not_found), "#{dimension}: workspaces returned #{response.status}"
+    end
+
+    grant_headers = headers.merge("X-Time-Only-Grant-Id" => foreign_time_only_grant.id.to_s)
+    get "/api/v1/employee/time_only", headers: grant_headers
+    expect(response).to have_http_status(:not_found), "#{dimension}: time_only read returned #{response.status}"
+    TIME_ONLY_SUMMARY_PATHS.each do |path|
+      get path, headers: grant_headers
+      expect(response).to have_http_status(:not_found), "#{dimension}: #{path} returned #{response.status}"
+      expect(response.media_type).not_to eq("application/pdf")
+    end
+    post "/api/v1/employee/time_only/entries", as: :json, headers: grant_headers,
+      params: { action_key: "iso-#{dimension}", work_date: PayrollBusinessClock.today.iso8601, minutes: 30, description: "Isolation" }
+    expect(response).to have_http_status(:not_found), "#{dimension}: time_only write returned #{response.status}"
+    TenantScope.with_company(alpha.id) { expect(TimekeepingTimeOnlyEntry.count).to eq(0) }
+  end
+
+  # A demo company's real time-only grant (no origin check stubbed), sent
+  # from the demo's own subdomain unless a dimension says otherwise.
+  def time_only_grant_headers(grant, subject: grant.user.clerk_id, azp: clock_demo_alpha_origin, origin: azp)
+    bearer(subject, azp: azp).merge("Origin" => origin, "X-Time-Only-Grant-Id" => grant.id.to_s)
+  end
+
+  def expect_time_only_grant_refused!(dimension, headers)
+    get "/api/v1/employee/time_only", headers: headers
+    expect(response).to have_http_status(:not_found), "#{dimension}: own time_only read returned #{response.status}"
+    TIME_ONLY_SUMMARY_PATHS.each do |path|
+      get path, headers: headers
+      expect(response).to have_http_status(:not_found), "#{dimension}: own #{path} returned #{response.status}"
+    end
+    post "/api/v1/employee/time_only/entries", as: :json, headers: headers,
+      params: { action_key: "iso-own-#{dimension}", work_date: PayrollBusinessClock.today.iso8601, minutes: 30, description: "Isolation" }
+    expect(response).to have_http_status(:not_found), "#{dimension}: own time_only write returned #{response.status}"
+    TenantScope.with_company(clock_demo_alpha.id) do
+      expect(TimekeepingTimeOnlyEntry.where(action_key: "iso-own-#{dimension}")).to be_empty
+    end
   end
 
   def self.mounted_employee_routes
@@ -171,6 +252,17 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
   let(:worker_b) do
     create(:user, company: alpha, organization: organization, role: :portal_employee, clerk_id: "user_iso_b",
       name: "Casey Cruz", email: "casey.b@example.net")
+  end
+
+  let(:time_only_contributor) do
+    create(:user, company: alpha, organization: organization, role: :portal_employee, clerk_id: "user_iso_time_only",
+      name: "Robin Time", email: "robin.time@example.net")
+  end
+  let(:foreign_time_only_grant) do
+    TenantScope.with_company(alpha.id) do
+      TimekeepingTimeOnlyGrant.create!(company: alpha, user: time_only_contributor, status: "active",
+        grant_reason: "Isolation matrix", granted_by_user: staff, granted_at: Time.current)
+    end
   end
 
   let(:emp_a) do
@@ -239,6 +331,16 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
   end
   let(:clock_demo_alpha_origin) { "https://clock-alpha-iso.#{TenantSubdomainRegistry::DEFAULT_ROOT_DOMAIN}" }
   let(:clock_demo_bravo_origin) { "https://clock-bravo-iso.#{TenantSubdomainRegistry::DEFAULT_ROOT_DOMAIN}" }
+  let(:clock_time_only_contributor) do
+    create(:user, company: clock_demo_alpha, organization: organization, role: :portal_employee, clerk_id: "user_iso_clock_time_only",
+      name: "Robin Costing", email: "demo.time.only@demo-iso.example")
+  end
+  let(:clock_time_only_grant) do
+    TenantScope.with_company(clock_demo_alpha.id) do
+      TimekeepingTimeOnlyGrant.create!(company: clock_demo_alpha, user: clock_time_only_contributor, status: "active",
+        grant_reason: "Isolation matrix costing", granted_by_user: staff, granted_at: Time.current)
+    end
+  end
   let(:clock_worker_a) do
     create(:user, company: clock_demo_alpha, organization: organization, role: :portal_employee, clerk_id: "user_iso_clock_a",
       name: "Jordan Clock", email: "demo.clock.a@demo-iso.example")
@@ -280,7 +382,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       "RLS_CONTEXT_GUARD_MODE" => "raise",
       "AUTH_ENABLED" => "true",
       "REQUIRE_MFA" => "true",
-      DemoOutbound::ENV_KEY => "demo.worker@demo-iso.example,demo.employee@demo-iso.example,demo.clock.a@demo-iso.example,demo.clock.b@demo-iso.example"
+      DemoOutbound::ENV_KEY => "demo.worker@demo-iso.example,demo.employee@demo-iso.example,demo.clock.a@demo-iso.example,demo.clock.b@demo-iso.example,demo.time.only@demo-iso.example"
     )
     example.run
   ensure
@@ -313,6 +415,14 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       TenantScope.with_company(demo_company.id) do
         ModuleSwitch.turn_on_for_demo!(demo_company, Timekeeping::PhoneClock::SWITCH_KEY, actor: staff, expected_id: nil)
       end
+    end
+    # Work lines (p2.03) need the practice company's client choices.
+    refresh_practice_choices!(clock_demo_alpha)
+    # Worker A has a time clock number for the kiosk PIN routes; worker B has none.
+    KioskSpecHelpers.use_worker_code_and_pin!(clock_demo_alpha, actor: staff)
+    TenantScope.with_company(clock_demo_alpha.id) do
+      Timekeeping::Kiosk.new.configure_worker_credential!(company: clock_demo_alpha, employee_id: clock_emp_a.id,
+        worker_code: "7101", pin: "2468", authorize: ->(_locked) { staff })
     end
     allow(R2StorageService).to receive(:new).and_return(storage)
     allow(storage).to receive(:download) do |key|
@@ -454,6 +564,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         typed_name: "Jordan Reyes",
         ceremony_version_id: @w9_ceremony.id
       }
+    when "/api/v1/employee/kiosk_pin"
+      { pin: "5821", pin_confirmation: "5821" }
     when "/api/v1/employee/clock/in"
       { action_key: "ck-iso-in-#{SecureRandom.hex(6)}" }
     when "/api/v1/employee/clock/out"
@@ -472,6 +584,20 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         reason: "Short workday",
         evidence_summary: "Mutual waiver"
       }
+    when "/api/v1/employee/work_lines/day_logs"
+      # A day log needs a review group to be reviewed under.
+      assign_review_group!(clock_demo_alpha, clock_emp_a, staff)
+      { action_key: "wl-iso-day-#{SecureRandom.hex(6)}", work_date: PayrollBusinessClock.today.iso8601, lines: [ { minutes: 30, description: "Isolation" } ] }
+    when "/api/v1/employee/work_lines/splits"
+      # Worker A's latest completed session (the outage recovery), split as one line of its full worked time.
+      shift = TenantScope.with_company(clock_demo_alpha.id) do
+        subject = TimekeepingClockSubject.find_by(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+        subject && TimekeepingShift.where(company_id: clock_demo_alpha.id, clock_subject_id: subject.id, status: "completed")
+          .where.not(id: TimekeepingWorkLog.where(company_id: clock_demo_alpha.id).where.not(shift_id: nil).select(:shift_id))
+          .order(:worked_seconds).last
+      end
+      minutes = shift ? TenantScope.with_company(clock_demo_alpha.id) { Timekeeping::WorkLines.effective_session(shift)[:minutes] } : 60
+      { action_key: "wl-iso-split-#{SecureRandom.hex(6)}", shift_id: shift&.id || 1, lines: [ { minutes: [ minutes, 1 ].max } ] }
     when "/api/v1/employee/clock/recoveries"
       {
         action_key: "ck-iso-rec-#{SecureRandom.hex(6)}",
@@ -688,6 +814,29 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     end
   end
 
+  # Positive baseline for time-only entry: a demo grant opens for its own
+  # login from the demo's own subdomain, with no origin check stubbed.
+  it "opens a real demo time-only grant for its own login under valid real auth and RLS raise" do
+    headers = time_only_grant_headers(clock_time_only_grant)
+    get "/api/v1/employee/time_only", headers: headers
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body).to include("purpose" => "costing")
+
+    post "/api/v1/employee/time_only/entries", as: :json, headers: headers,
+      params: { action_key: "iso-own-baseline", work_date: PayrollBusinessClock.today.iso8601, minutes: 30, description: "Isolation" }
+    expect(response).to have_http_status(:created), response.body
+    TenantScope.with_company(clock_demo_alpha.id) do
+      expect(TimekeepingTimeOnlyEntry.sole).to have_attributes(grant_id: clock_time_only_grant.id, user_id: clock_time_only_contributor.id)
+    end
+
+    TIME_ONLY_SUMMARY_PATHS.each do |path|
+      get path, headers: headers
+      expect(response).to have_http_status(:ok), "#{path} returned #{response.status}"
+    end
+    get "/api/v1/employee/time_only/summary", headers: headers
+    expect(response.parsed_body.dig("totals", "minutes")).to eq(30)
+  end
+
   # 2. Cross-company isolation across EVERY employee endpoint.
   it "enforces cross-company isolation across every employee endpoint" do
     require_all_non_link_routes_exercised!(:cross_company) do
@@ -740,6 +889,12 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     end
 
     # GET /api/v1/employee/links on alpha subdomain hides bravo link.
+    exercise_time_only_destinations!(:cross_company, bearer("user_iso_a", azp: alpha_origin))
+    # The login's own demo grant, from another demo's or a live client's
+    # subdomain, or sent by a page on another subdomain.
+    expect_time_only_grant_refused!(:cross_company_azp, time_only_grant_headers(clock_time_only_grant, azp: clock_demo_bravo_origin))
+    expect_time_only_grant_refused!(:cross_company_live_azp, time_only_grant_headers(clock_time_only_grant, azp: alpha_origin))
+    expect_time_only_grant_refused!(:cross_company_origin, time_only_grant_headers(clock_time_only_grant, origin: clock_demo_bravo_origin))
     get "/api/v1/employee/links", headers: bearer("user_iso_a", azp: alpha_origin)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links").pluck("id")).to eq([ link_a.id ])
@@ -882,6 +1037,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     end
 
     # GET /api/v1/employee/links never returns another employee's links.
+    exercise_time_only_destinations!(:cross_employee, bearer("user_iso_a", azp: alpha_origin))
     get "/api/v1/employee/links", headers: bearer("user_iso_a", azp: alpha_origin)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links").pluck("id")).to eq([ link_a.id ])
@@ -1012,6 +1168,27 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
         expect(TimekeepingRecoveryEvent.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id).count).to eq(1)
         expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+      },
+      [ "POST", "/api/v1/employee/work_lines/day_logs" ] => lambda {
+        TenantScope.with_company(clock_demo_alpha.id) do
+          expect(TimekeepingWorkLog.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id, kind: "day_log").count).to eq(1)
+          expect(TimekeepingWorkLog.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+        end
+      },
+      [ "POST", "/api/v1/employee/work_lines/splits" ] => lambda {
+        TenantScope.with_company(clock_demo_alpha.id) do
+          expect(TimekeepingWorkLog.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id, kind: "shift_split").count).to eq(1)
+          expect(TimekeepingWorkLog.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+        end
+      },
+      [ "PATCH", "/api/v1/employee/kiosk_pin" ] => lambda {
+        TenantScope.with_company(clock_demo_alpha.id) do
+          credential_a = TimekeepingKioskWorkerCredential.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+          expect(credential_a.configured_by_user_id).to eq(clock_worker_a.id)
+          expect(Timekeeping::KioskPinVerifier.verify_pin("5821", credential_a.pin_verifier)).to be(true)
+          expect(TimekeepingKioskWorkerCredential.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+        end
+        expect(response.body).not_to include("5821")
       }
     }
     locked_writes = link_routes.select { |route| ENDPOINT_MANIFEST.fetch(route).values_at(:access, :signing_locked) == [ :write, true ] }
@@ -1086,6 +1263,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     end
 
     # Account routes ignore spoofed X-Employee-Link-Id and refuse claiming a link routed to another user.
+    exercise_time_only_destinations!(:cross_link, bearer("user_iso_a").merge("X-Employee-Link-Id" => link_b.id.to_s))
     get "/api/v1/employee/links", headers: bearer("user_iso_a").merge("X-Employee-Link-Id" => link_b.id.to_s)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links").pluck("id")).not_to include(link_b.id)
@@ -1199,6 +1377,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         expect_empty_not_found("expired former #{route.join(' ')}")
       end
 
+      exercise_time_only_destinations!(:former, bearer("user_iso_a", azp: alpha_origin))
       get "/api/v1/employee/links", headers: bearer("user_iso_a", azp: alpha_origin)
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.fetch("links")).to be_empty
@@ -1247,6 +1426,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       expect_empty_not_found("revoked #{route.join(' ')}")
     end
 
+    exercise_time_only_destinations!(:revoked, bearer("user_iso_a", azp: alpha_origin))
     get "/api/v1/employee/links", headers: bearer("user_iso_a", azp: alpha_origin)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links")).to be_empty
@@ -1294,6 +1474,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       expect_empty_not_found("locked #{route.join(' ')}")
     end
 
+    exercise_time_only_destinations!(:locked, bearer("user_iso_a", azp: alpha_origin))
     get "/api/v1/employee/links", headers: bearer("user_iso_a", azp: alpha_origin)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links")).to be_empty
@@ -1410,6 +1591,12 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         expect_empty_not_found("sub-feature off #{route.join(' ')}")
       end
     end
+    expect_time_only_grant_refused!(:feature_off_switch, time_only_grant_headers(clock_time_only_grant))
+    # Back on, so the employee app switch below is what refuses the grant.
+    TenantScope.with_company(clock_demo_alpha.id) do
+      latest_id = CompanyModuleSwitch.where(company: clock_demo_alpha, key: Timekeeping::PhoneClock::SWITCH_KEY).maximum(:id)
+      ModuleSwitch.turn_on_for_demo!(clock_demo_alpha, Timekeeping::PhoneClock::SWITCH_KEY, actor: staff, expected_id: latest_id)
+    end
 
     # Second: master employee_portal_enabled off -> EVERY link-scoped endpoint returns 404,
     # GET /links hides it, claim/reactivate return 404, activation returns generic 422.
@@ -1433,6 +1620,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       expect_empty_not_found("portal off #{route.join(' ')}")
     end
 
+    exercise_time_only_destinations!(:feature_off, bearer("user_iso_a"))
+    expect_time_only_grant_refused!(:feature_off_portal, time_only_grant_headers(clock_time_only_grant))
     get "/api/v1/employee/links", headers: bearer("user_iso_a")
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links")).to be_empty
@@ -1472,6 +1661,16 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       expect_empty_not_found("demo-to-live #{route.join(' ')}")
     end
 
+    exercise_time_only_destinations!(:demo_boundary, bearer(demo_user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true))
+    # A live login holding a demo company's grant (grant! refuses to make
+    # one), even from the demo's own subdomain.
+    live_contributor = create(:user, company: alpha, organization: organization, role: :portal_employee,
+      clerk_id: "user_iso_live_time_only", name: "Robin Live", email: "robin.live@example.net")
+    crossing_grant = TenantScope.with_company(clock_demo_alpha.id) do
+      TimekeepingTimeOnlyGrant.create!(company: clock_demo_alpha, user: live_contributor, status: "active",
+        grant_reason: "Crossing fixture", granted_by_user: staff, granted_at: Time.current)
+    end
+    expect_time_only_grant_refused!(:demo_boundary, time_only_grant_headers(crossing_grant))
     get "/api/v1/employee/links", headers: bearer(demo_user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true)
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.fetch("links")).to be_empty
@@ -1635,6 +1834,16 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
           expect(response).to have_http_status(:not_found),
             "view-only cross-employee #{route.join(' ')} returned #{response.status}"
         end
+      end
+    end
+
+    # The workspace list and time entry are no support view surface: refused
+    # before the support view replaces the signed-in login.
+    [ view_headers, clock_view_headers ].each do |headers|
+      [ "/api/v1/employee/workspaces", "/api/v1/employee/time_only", *TIME_ONLY_SUMMARY_PATHS ].each do |path|
+        get path, headers: headers.merge("X-Time-Only-Grant-Id" => clock_time_only_grant.id.to_s)
+        expect(response).to have_http_status(:not_found), "view-only #{path} returned #{response.status}"
+        expect(response.parsed_body).to eq("error" => "This support view is unavailable or has ended.", "code" => "view_as_unavailable")
       end
     end
 

@@ -4,15 +4,52 @@ module PayrollImport
   class LoanReconciliation
     TOLERANCE = 0.01.to_d
 
-    def initialize(employee:, pay_date:, source_row:)
+    # pay_period: the run being imported, which a scheduled loan's target
+    # depends on (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §5.1, R2-B5).
+    def initialize(employee:, pay_date:, source_row:, pay_period: nil)
       @employee = employee
       @pay_date = pay_date
+      @pay_period = pay_period
       @source_row = source_row.to_h.symbolize_keys
       @errors = []
       @warnings = []
       @matches = []
       @installment_setup = nil
     end
+
+    LOAN_COLUMNS = %i[
+      one_payroll_deduction recurring_loan_deduction installment_payment installment_beginning_balance
+      installment_new_amount installment_estimated_ending_balance
+    ].freeze
+
+    # Reconciles a reviewed row's workbook loan columns again, now, against
+    # what the review retained (its direct amount and loan matches). nil when
+    # nothing changed; otherwise why, so the caller asks for a new review
+    # instead of applying a match Employee Loans no longer gives (a carry
+    # waived after preview, a schedule edit).
+    def self.change_since_review(employee:, pay_period:, row:)
+      row = row.to_h.symbolize_keys
+      now = new(employee: employee, pay_date: pay_period.pay_date, pay_period: pay_period, source_row: source_loan_columns(row)).call
+      same = review_money(now[:direct_loan_deduction]) == review_money(row[:loan_deduction]) &&
+        review_matches(now[:matches]) == review_matches(row[:loan_reconciliation_matches])
+      now[:errors].first || ("Employee Loans changed since the import." unless same)
+    end
+
+    # The workbook's loan columns as the import read them.
+    def self.source_loan_columns(row)
+      values = row.to_h.symbolize_keys.slice(*LOAN_COLUMNS)
+      values.merge(loan_deduction: values.values_at(:one_payroll_deduction, :recurring_loan_deduction, :installment_payment)
+        .sum { |value| review_money(value) })
+    end
+
+    def self.review_matches(matches)
+      Array(matches).map { |match| match.to_h.symbolize_keys }.map { |match| [ match[:employee_loan_id].to_i, review_money(match[:amount]) ] }.sort
+    end
+
+    def self.review_money(value)
+      BigDecimal(value.to_s.presence || "0", exception: false)&.round(2) || 0.to_d
+    end
+    private_class_method :review_matches, :review_money
 
     def call
       recurring_amount = money(source_row[:recurring_loan_deduction])
@@ -66,7 +103,7 @@ module PayrollImport
 
       expected = scheduled_amount(loan)
       unless close?(source_amount, expected)
-        errors << "#{loan.name} is #{currency(expected)} for this payday, but the workbook says #{currency(source_amount)}. Update the schedule in Cornerstone or correct the workbook."
+        errors << "#{loan.name} is #{currency(expected)}#{split_note(loan)} for this payday, but the workbook says #{currency(source_amount)}. Update the schedule in Cornerstone or correct the workbook."
         return
       end
 
@@ -98,10 +135,10 @@ module PayrollImport
       expected_payment = scheduled_amount(loan)
       if close?(source_payment, expected_payment)
         # Exact match; the linked schedule will create the paycheck deduction.
-      elsif expected_payment < loan.payment_amount.to_d && close?(source_payment, loan.payment_amount)
+      elsif expected_payment < loan.payment_amount.to_d && close?(source_payment, loan.payment_amount) && final_payment?(loan, expected_payment)
         warnings << "#{loan.name}'s final scheduled #{currency(source_payment)} payment will be capped to the remaining #{currency(expected_payment)} balance."
       else
-        errors << "#{loan.name} is #{currency(expected_payment)} for this payday, but the workbook says #{currency(source_payment)}. Update the named schedule in Cornerstone or correct the workbook."
+        errors << "#{loan.name} is #{currency(expected_payment)}#{split_note(loan)} for this payday, but the workbook says #{currency(source_payment)}. Update the named schedule in Cornerstone or correct the workbook."
         return
       end
 
@@ -200,7 +237,33 @@ module PayrollImport
     end
 
     def scheduled_amount(loan)
-      loan.scheduled_payment_for(pay_date: pay_date, requested_amount: loan.payment_amount || 0).to_d
+      loan.scheduled_payment_for(pay_date: pay_date, requested_amount: LoanSchedules.import_request(loan), pay_period: @pay_period).to_d
+    end
+
+    # " ($100.00 scheduled + $50.00 carried)" for a scheduled loan whose
+    # target has more than one part, so the error names the split.
+    def split_note(loan)
+      return "" unless LoanSchedules.applies?(loan) && @pay_period
+
+      line = LoanSchedules::RunContext.new(@pay_period).line_for(loan)
+      return "" unless line && line.target.positive?
+
+      parts = []
+      parts << "#{currency(line.scheduled_amount)} scheduled" if line.scheduled_amount.positive?
+      line.covered_missed.each { |entry| parts << "#{currency(entry['amount'])} for #{Date.iso8601(entry['month']).strftime('%B')}" }
+      parts << "#{currency(line.carried_in)} carried" if line.carried_in.positive?
+      parts.size > 1 ? " (#{parts.join(' + ')})" : ""
+    end
+
+    # A scheduled loan's target can be below the installment for other
+    # reasons (a collect-only run takes just the carry, a payday that isn't
+    # scheduled takes $0). It is a final payment only when the remaining
+    # balance is what capped it.
+    def final_payment?(loan, expected_payment)
+      return true unless LoanSchedules.applies?(loan)
+
+      balance = @pay_period ? loan.schedule_balance_before(@pay_period.pay_date) : loan.current_balance
+      expected_payment.positive? && close?(expected_payment, balance)
     end
 
     def installment_source_present?

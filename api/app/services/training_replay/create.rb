@@ -25,7 +25,7 @@ module TrainingReplay
       company = build_company(preview_payload, preview.practice_periods)
 
       Company.transaction do
-        source_company.organization.lock!
+        OrganizationLock.acquire!(source_company.organization, mode: "FOR UPDATE")
         if source_company.test_workspaces.active.where(test_workspace_purpose: "training_replay", test_workspace_archived_at: nil).exists?
           raise ArgumentError, "Archive the existing training replay before creating another"
         end

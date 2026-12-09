@@ -1,6 +1,8 @@
 import { PayRunWageWarnings } from './pay-periods/pay-run/PayRunWageWarnings';
 import { PayRunSourceFreshness } from './pay-periods/pay-run/PayRunSourceFreshness';
+import { PayRunSupplementalWithholding } from './pay-periods/pay-run/PayRunSupplementalWithholding';
 import { PayrollCommitReceiptCard } from '@/components/payroll/PayrollCommitReceiptCard';
+import { PayRunCloseoutChecklist } from '@/components/payroll/PayRunCloseoutChecklist';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { PayrollOverrideActions } from './pay-periods/pay-run/PayrollOverrideActions';
 import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
@@ -14,6 +16,7 @@ import { needsSourceCoverageAcknowledgement } from '@/lib/payroll-source-coverag
 import { PayRunRecordHeader } from './pay-periods/pay-run/PayRunRecordHeader';
 import { usePayRunController } from './pay-periods/pay-run/usePayRunController';
 import type { PayPeriodDetailProps } from './pay-periods/pay-run/payRunSupport';
+import { applySavedPayPeriodMetadata } from './pay-periods/pay-run/payRunSupport';
 import { PayRunSteps } from './pay-periods/pay-run/PayRunWorkflowSteps';
 import { payRunNextStep } from './pay-periods/pay-run/payRunWorkflow';
 import { SourceCoverageDialog } from './pay-periods/pay-run/SourceCoverageDialog';
@@ -21,6 +24,7 @@ import { PayRunReviewDialogs } from './pay-periods/pay-run/PayRunReviewDialogs';
 import { PayRunSummary } from './pay-periods/pay-run/PayRunSummary';
 import { PayRunProcessingActions } from './pay-periods/pay-run/PayRunProcessingActions';
 import { RefreshSetupDialog } from './pay-periods/pay-run/RefreshSetupDialog';
+import { WorksheetDraftGuardDialog } from './pay-periods/pay-run/WorksheetDraftControls';
 import { PayRunDialogs } from './pay-periods/pay-run/PayRunDialogs';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import type { PayRunWorkspaceTab } from '@/lib/routes';
@@ -165,7 +169,8 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
     void sections.corrections.loadPayPeriod(payPeriod.id, true, true);
   };
   return <div>
-    <UnsavedPayrollChangesGuard dirty={(sections.processing.isDraft || sections.processing.isCalculated) && sections.hours.hasStagedWorksheetChanges} />
+    <UnsavedPayrollChangesGuard dirty={(sections.processing.isDraft || sections.processing.isCalculated) && sections.hours.hasUnsavedWorksheetChanges} />
+    <WorksheetDraftGuardDialog {...sections.worksheetDraftGuard} />
     <SourceCoverageDialog {...sections.coverage} />
     <PayRunReviewDialogs {...sections.reviewDialogs} />
     <RefreshSetupDialog {...sections.refreshDialog} />
@@ -184,6 +189,13 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
         <PayRunWageWarnings payPeriod={payPeriod} canReview={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)} />
         {payPeriod.status !== 'draft' && <PayRunSourceFreshness payPeriod={payPeriod} placement="work" canApprovePlan={canApproveLateCorrection}
           refreshKey={freshnessKey} onChanged={onFreshnessChanged} />}
+        <PayRunSupplementalWithholding key={payPeriod.id}
+          payPeriod={payPeriod} canEdit={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)}
+          onChanged={(saved) => {
+            // The run is back in draft even if the reload below fails.
+            if (saved) sections.corrections.setPayPeriod(previous => applySavedPayPeriodMetadata(previous, saved));
+            return sections.corrections.loadPayPeriod(payPeriod.id, true, true);
+          }} />
         <PayRunSteps sections={sections} />
         {payPeriod.status === 'committed' && (
           <PayrollCommitReceiptCard
@@ -194,6 +206,11 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
             correctionStatus={payPeriod.correction_status}
             voidedAt={payPeriod.voided_at}
           />
+        )}
+        {/* Committed runs, and runs reopened or voided after a commit, keep their close-out items (open ones cancelled). */}
+        {companyId && (payPeriod.status === 'committed' || payPeriod.correction_status === 'voided' || payPeriod.lifecycle?.committed) && (
+          <PayRunCloseoutChecklist key={`${payPeriod.id}:${payPeriod.status}:${payPeriod.correction_status ?? ''}`} companyId={companyId}
+            payPeriodId={payPeriod.id} voided={payPeriod.correction_status === 'voided'} />
         )}
         {payPeriod.status === 'committed' && <p className="text-sm text-neutral-700">Check preparation, tax checks, payment holds and manual reconciliation: <Link className="font-semibold text-primary-700 underline" to={route('checks')}>Checks &amp; payments</Link></p>}
         {payPeriod.status !== 'draft' && <p className="text-sm text-neutral-700">Payroll reports, final record, sign-off and liabilities: <Link className="font-semibold text-primary-700 underline" to={route('reports')}>Reports</Link></p>}

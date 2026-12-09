@@ -251,7 +251,12 @@ describe('employee phone clock UI', () => {
     const clockInButton = await screen.findByRole('button', { name: 'Clock in' });
     await userEvent.click(clockInButton);
 
-    expect(await screen.findByText(/We couldn't confirm whether your punch saved/)).toBeTruthy();
+    const lostBanner = await screen.findByText(/We don't know if your punch saved/);
+    expect(screen.queryByText(/couldn't confirm/)).toBeNull();
+    // UI-07: the banner mounts below the primary action, so Clock in never moves (audit SF-3).
+    expect(clockInButton.compareDocumentPosition(lostBanner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The landing shows the live Guam date and time next to the zone label (audit SF-5).
+    expect(screen.getByTestId('clock-live-time').textContent).toBe('Sat, Dec 5, 9:00 AM ChST');
     const retryButton = screen.getByRole('button', { name: 'Retry clock in' });
     await userEvent.click(retryButton);
 
@@ -315,7 +320,7 @@ describe('employee phone clock UI', () => {
     const home = render(<EmployeeApp />);
     await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
     expect(await screen.findByText('Saving your punch…')).toBeTruthy();
-    expect(screen.queryByText(/wasn't confirmed before this page reloaded/)).toBeNull();
+    expect(screen.queryByText(/saved before this page reloaded/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Retry clock in' })).toBeNull();
 
     // The clock has moved on at the server while Home still shows the old state.
@@ -418,7 +423,7 @@ describe('employee phone clock UI', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
 
     expect(await screen.findByText(/Your punch was not saved\./)).toBeTruthy();
-    expect(screen.queryByText(/We couldn't confirm whether your punch saved/)).toBeNull();
+    expect(screen.queryByText(/We don't know if your punch saved/)).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Retry clock in' }));
 
     await waitFor(() => expect(seenKeys).toHaveLength(2));
@@ -548,6 +553,478 @@ describe('employee phone clock UI', () => {
     expect(attempts[1]).not.toHaveProperty('work_category_id');
   });
 
+  describe('client and task choices', () => {
+    const practiceChoices = {
+      catalog: { revision: 'rev-1', synced_at: '2026-12-05T01:00:00Z', stale: false },
+      clients: [
+        { id: '91', name: 'Internal – Cornerstone', internal: true },
+        { id: '92', name: 'Alpha Co', internal: false },
+      ],
+      categories: [
+        { id: '93', name: 'Bookkeeping', internal: false },
+        { id: '94', name: 'Meetings with Dafne', internal: true },
+      ],
+      tasks: [{ id: '95', category_id: '93', name: 'Bank reconciliation' }],
+    };
+
+    function clockedOut(choices: unknown = practiceChoices) {
+      return {
+        status: 'clocked_out',
+        can_clock: true,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-05T08:15:00+10:00',
+        local_date: '2026-12-05',
+        active_shift: null,
+        recent_shifts: [],
+        practice_choices: choices,
+      };
+    }
+
+    const shiftWithPractice = (practice: Record<string, unknown>) => ({
+      id: '720',
+      status: 'working',
+      timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T08:16:00+10:00',
+      clocked_out_at: null,
+      clock_in_work_date: '2026-12-05',
+      clock_out_work_date: null,
+      workweek_started_on: '2026-11-29',
+      crosses_midnight: false,
+      worked_seconds: null,
+      practice_choice: practice,
+      punches: [{ id: '920', punch_type: 'clock_in', capture_channel: 'phone', occurred_at: '2026-12-05T08:16:00+10:00', work_date: '2026-12-05', workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam' }],
+    });
+
+    const baseRoutes = {
+      '/employee/links': () => Response.json({ links: [{ id: 30, company_name: 'Cornerstone', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+    };
+
+    it('starts time under the chosen client, category and task and shows what it was recorded under', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const attempts: Array<Record<string, unknown> | null> = [];
+      const practice = {
+        id: '1', client_id: '92', client_name: 'Alpha Co', client_status: 'active', internal: false,
+        category_id: '93', category_name: 'Bookkeeping', category_status: 'active',
+        task_id: '95', task_name: 'Bank reconciliation', task_status: 'active', work_date: '2026-12-05',
+      };
+      let saved = false;
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(saved
+          ? { ...clockedOut(), status: 'working', active_shift: shiftWithPractice(practice), recent_shifts: [shiftWithPractice(practice)] }
+          : clockedOut()),
+        'POST /employee/clock/in': ({ body }) => {
+          attempts.push(body);
+          saved = true;
+          return Response.json({
+            action: 'clock_in', action_key: body?.action_key, saved: true, status: 'working', timezone: 'Pacific/Guam',
+            punch: shiftWithPractice(practice).punches[0], shift: shiftWithPractice(practice),
+          }, { status: 201 });
+        },
+      }));
+
+      render(<EmployeeApp />);
+      const user = userEvent.setup();
+      expect(screen.queryByRole('combobox', { name: 'Client category' })).toBeNull();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+      const category = screen.getByRole('combobox', { name: 'Client category' });
+      // Alpha Co is a client, so only client-work categories are offered.
+      expect(within(category).queryByRole('option', { name: 'Meetings with Dafne' })).toBeNull();
+      await user.selectOptions(category, '93');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Task' }), '95');
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+
+      expect(attempts[0]).toMatchObject({ practice_choice: { client_id: '92', category_id: '93', task_id: '95' } });
+      // On the active shift and again on the same shift in Recent shifts.
+      const lines = await screen.findAllByTestId('practice-choice-line');
+      expect(lines.map((line) => line.textContent)).toEqual(Array(2).fill('Alpha Co · Bookkeeping · Bank reconciliation'));
+    });
+
+    it('offers Internal – Cornerstone with the internal categories only', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const attempts: Array<Record<string, unknown> | null> = [];
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut()),
+        'POST /employee/clock/in': ({ body }) => {
+          attempts.push(body);
+          return Response.json({ code: 'work_choice_retired' }, { status: 409 });
+        },
+      }));
+
+      render(<EmployeeApp />);
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '91');
+      const category = screen.getByRole('combobox', { name: 'Client category' });
+      expect(within(category).queryByRole('option', { name: 'Bookkeeping' })).toBeNull();
+      await user.selectOptions(category, '94');
+      expect(screen.queryByRole('combobox', { name: 'Task' })).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+      expect(attempts[0]).toMatchObject({ practice_choice: { client_id: '91', category_id: '94' } });
+      expect(attempts[0]?.practice_choice).not.toHaveProperty('task_id');
+    });
+
+    it('clocks in with no client when none is chosen and sends no practice choice', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const attempts: Array<Record<string, unknown> | null> = [];
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut()),
+        'POST /employee/clock/in': ({ body }) => {
+          attempts.push(body);
+          return Response.json({ code: 'overlapping_shift' }, { status: 409 });
+        },
+      }));
+
+      render(<EmployeeApp />);
+      await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
+      expect(attempts[0]).not.toHaveProperty('practice_choice');
+    });
+
+    it('tells the worker an archived or merged pick did not start their time and refreshes the list', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      let clockReads = 0;
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => {
+          clockReads += 1;
+          // After the conflict the refreshed list no longer has Alpha Co.
+          return Response.json(clockedOut(clockReads > 1
+            ? { ...practiceChoices, clients: practiceChoices.clients.filter((client) => client.id !== '92') }
+            : practiceChoices));
+        },
+        'POST /employee/clock/in': () => Response.json({ code: 'work_choice_merged', name: 'Alpha Co' }, { status: 409 }),
+      }));
+
+      render(<EmployeeApp />);
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+
+      expect(await screen.findByText(/merged into another client\. Your time was not started/)).toBeTruthy();
+      expect(document.body.textContent).not.toContain('Cornerstone Tax');
+      await waitFor(() => {
+        const client = screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement;
+        expect(within(client).queryByRole('option', { name: 'Alpha Co' })).toBeNull();
+        expect(client.value).toBe('');
+      });
+      // Nothing is left to retry: the pick was refused, not lost in transit.
+      expect(sessionStorage.getItem('emp-clock-pending:30')).toBeNull();
+    });
+
+    it('keeps the recorded names on an active shift and notes a client Tax has since merged or archived', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const practice = {
+        id: '1', client_id: '92', client_name: 'Alpha Co', client_status: 'merged', internal: false,
+        category_id: '93', category_name: 'Bookkeeping', category_status: 'archived',
+        task_id: null, task_name: null, task_status: null, work_date: '2026-12-05',
+      };
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json({ ...clockedOut(), status: 'working', active_shift: shiftWithPractice(practice), recent_shifts: [] }),
+      }));
+
+      render(<EmployeeApp />);
+      const line = await screen.findByTestId('practice-choice-line');
+      expect(line.textContent).toContain('Alpha Co · Bookkeeping');
+      expect(line.textContent).toContain('Since archived or merged. This shift keeps what you chose.');
+      expect(line.textContent).not.toContain('Cornerstone Tax');
+    });
+
+    it('warns, in neutral words, when the list has not updated lately, and Reload list updates it in place', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      let reads = 0;
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => {
+          reads += 1;
+          return Response.json(clockedOut({ ...practiceChoices, catalog: { ...practiceChoices.catalog, stale: reads === 1 } }));
+        },
+      }));
+
+      render(<EmployeeApp />);
+      const hint = await screen.findByText(/This list hasn't updated lately\. A newly added client may appear after the next scheduled update or an office refresh\./);
+      expect(hint.textContent).not.toContain('Cornerstone Tax');
+      expect(screen.queryByRole('button', { name: 'Refresh clients' })).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: 'Reload list' }));
+      await waitFor(() => expect(screen.queryByText(/This list hasn't updated lately/)).toBeNull());
+      expect(reads).toBeGreaterThan(1);
+    });
+
+    describe('Reload list', () => {
+      function reloadRoutes(second: () => Response | Promise<Response>) {
+        let reads = 0;
+        return respond({
+          ...baseRoutes,
+          'GET /employee/clock': () => {
+            reads += 1;
+            return reads === 1 ? Response.json(clockedOut()) : second();
+          },
+        });
+      }
+
+      it('updates the choices in place, without blanking the clock or losing a pick that is still available', async () => {
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        let release!: (response: Response) => void;
+        const held = new Promise<Response>((resolve) => { release = resolve; });
+        vi.stubGlobal('fetch', reloadRoutes(() => held));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        await user.selectOptions(screen.getByRole('combobox', { name: 'Client category' }), '93');
+        await user.selectOptions(screen.getByRole('combobox', { name: 'Task' }), '95');
+        const reload = screen.getByRole('button', { name: 'Reload list' });
+        expect(reload.className).toContain('min-h-11');
+        await user.click(reload);
+
+        // While the read is in flight the clock is still there, with the worker's picks.
+        expect((reload as HTMLButtonElement).disabled).toBe(true);
+        expect(screen.getByRole('button', { name: 'Clock in' })).toBeTruthy();
+        expect((screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement).value).toBe('92');
+        expect((screen.getByRole('combobox', { name: 'Task' }) as HTMLSelectElement).value).toBe('95');
+
+        release(Response.json(clockedOut({
+          ...practiceChoices,
+          clients: [...practiceChoices.clients, { id: '96', name: 'Gamma Co', internal: false }],
+        })));
+        const client = screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement;
+        await waitFor(() => expect(within(client).getByRole('option', { name: 'Gamma Co' })).toBeTruthy());
+        expect(client.value).toBe('92');
+        expect((screen.getByRole('combobox', { name: 'Client category' }) as HTMLSelectElement).value).toBe('93');
+        expect((screen.getByRole('combobox', { name: 'Task' }) as HTMLSelectElement).value).toBe('95');
+        expect((screen.getByRole('button', { name: 'Reload list' }) as HTMLButtonElement).disabled).toBe(false);
+      });
+
+      it('clears a pick the reloaded list no longer has, and only that one', async () => {
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        vi.stubGlobal('fetch', reloadRoutes(() => Response.json(clockedOut({ ...practiceChoices, tasks: [] }))));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        await user.selectOptions(screen.getByRole('combobox', { name: 'Client category' }), '93');
+        await user.selectOptions(screen.getByRole('combobox', { name: 'Task' }), '95');
+        await user.click(screen.getByRole('button', { name: 'Reload list' }));
+
+        await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Task' })).toBeNull());
+        expect((screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement).value).toBe('92');
+        expect((screen.getByRole('combobox', { name: 'Client category' }) as HTMLSelectElement).value).toBe('93');
+      });
+
+      it('shows a note beside the list, and keeps the clock, when the reload fails or the phone is offline', async () => {
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        vi.stubGlobal('fetch', reloadRoutes(() => { throw new TypeError('Failed to fetch'); }));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        await user.click(screen.getByRole('button', { name: 'Reload list' }));
+
+        expect((await screen.findByTestId('choices-notice')).textContent).toMatch(/couldn't be reloaded|offline/);
+        expect(screen.getByRole('button', { name: 'Clock in' })).toBeTruthy();
+        expect((screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement).value).toBe('92');
+        expect(screen.queryByText(/could not load your time clock/i)).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+        // And a later success clears the note.
+        vi.stubGlobal('fetch', respond({ ...baseRoutes, 'GET /employee/clock': () => Response.json(clockedOut()) }));
+        await user.click(screen.getByRole('button', { name: 'Reload list' }));
+        await waitFor(() => expect(screen.queryByTestId('choices-notice')).toBeNull());
+      });
+    });
+
+    it('names the client a merged one now belongs to, and falls back to plain words when none is given', async () => {
+      for (const replacement of [{ id: '91', name: 'Internal – Cornerstone' }, null]) {
+        cleanup();
+        sessionStorage.clear();
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        vi.stubGlobal('fetch', respond({
+          ...baseRoutes,
+          'GET /employee/clock': () => Response.json(clockedOut()),
+          'POST /employee/clock/in': () => Response.json({ code: 'work_choice_merged', name: 'Alpha Co', kind: 'client', replacement }, { status: 409 }),
+        }));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        await user.click(screen.getByRole('button', { name: 'Clock in' }));
+
+        if (replacement) {
+          expect(await screen.findByText('That client was merged into Internal – Cornerstone. Your time was not started. Choose Internal – Cornerstone instead.')).toBeTruthy();
+        } else {
+          expect(await screen.findByText(/merged into another client\. Your time was not started\. Choose the current client/)).toBeTruthy();
+        }
+      }
+    });
+
+    it('explains a retired choice and leaves nothing pending', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut()),
+        'POST /employee/clock/in': () => Response.json({ code: 'work_choice_retired', name: 'Alpha Co', kind: 'client' }, { status: 409 }),
+      }));
+
+      render(<EmployeeApp />);
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+
+      expect(await screen.findByText('That client, category or task is no longer available. Your time was not started. Choose from the updated list below.')).toBeTruthy();
+      expect(sessionStorage.getItem('emp-clock-pending:30')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Retry/ })).toBeNull();
+      expect(document.body.textContent).not.toContain('Cornerstone Tax');
+    });
+
+    it('clears the category and task when the client changes, and sends no stale category', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const attempts: Array<Record<string, unknown> | null> = [];
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut()),
+        'POST /employee/clock/in': ({ body }) => {
+          attempts.push(body);
+          return Response.json({ code: 'overlapping_shift' }, { status: 409 });
+        },
+      }));
+
+      render(<EmployeeApp />);
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Client category' }), '93');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Task' }), '95');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Client' }), '91');
+
+      expect((screen.getByRole('combobox', { name: 'Client category' }) as HTMLSelectElement).value).toBe('');
+      expect(screen.queryByRole('combobox', { name: 'Task' })).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+      expect(attempts[0]?.practice_choice).toEqual({ client_id: '91' });
+    });
+
+    it('gives each refused pick its own plain-words message', async () => {
+      const expected: Record<string, RegExp> = {
+        client_required: /Choose a client for this work, or leave the client blank/,
+        invalid_work_choice: /One of those choices isn't on the list any more\. Reload the list/,
+        category_required_for_task: /Choose a category before choosing a task\./,
+        category_not_for_client: /That category doesn't go with the client you chose/,
+      };
+      for (const [code, message] of Object.entries(expected)) {
+        cleanup();
+        sessionStorage.clear();
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        vi.stubGlobal('fetch', respond({
+          ...baseRoutes,
+          'GET /employee/clock': () => Response.json(clockedOut()),
+          'POST /employee/clock/in': () => Response.json({ code }, { status: 422 }),
+        }));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        await user.click(screen.getByRole('button', { name: 'Clock in' }));
+
+        const shown = await screen.findByText(message);
+        // None of them names a client the worker didn't pick.
+        if (code !== 'category_not_for_client') expect(shown.textContent).not.toContain('Internal');
+        expect(document.body.textContent).not.toContain('Cornerstone Tax');
+      }
+    });
+
+    it('replays the same clock-in, with the same key and the same client choice, when Retry is used after a reload', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const attempts: Array<Record<string, unknown> | null> = [];
+      const practice = {
+        id: '1', client_id: '92', client_name: 'Alpha Co', client_status: 'active', internal: false,
+        category_id: '93', category_name: 'Bookkeeping', category_status: 'active',
+        task_id: null, task_name: null, task_status: null, work_date: '2026-12-05',
+      };
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut()),
+        'POST /employee/clock/in': ({ body }) => {
+          attempts.push(body);
+          if (attempts.length === 1) throw new TypeError('Failed to fetch');
+          return Response.json({
+            action: 'clock_in', action_key: body?.action_key, saved: true, status: 'working', timezone: 'Pacific/Guam',
+            punch: shiftWithPractice(practice).punches[0], shift: shiftWithPractice(practice),
+          }, { status: 201, headers: { 'X-Idempotent-Replay': 'true' } });
+        },
+      }));
+
+      const first = render(<EmployeeApp />);
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Client category' }), '93');
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+      expect(await screen.findByText(/We don't know if your punch saved/)).toBeTruthy();
+
+      first.unmount();
+      render(<EmployeeApp />);
+      await user.click(await screen.findByRole('button', { name: 'Retry clock in' }));
+
+      await waitFor(() => expect(attempts).toHaveLength(2));
+      expect(attempts[1]?.action_key).toBe(attempts[0]?.action_key);
+      expect(attempts[1]?.practice_choice).toEqual({ client_id: '92', category_id: '93' });
+      expect(attempts[1]?.practice_choice).toEqual(attempts[0]?.practice_choice);
+    });
+
+    it('keeps the recorded client, category and task on a completed shift in Recent shifts, noting any since archived or merged', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const practice = {
+        id: '1', client_id: '92', client_name: 'Alpha Co', client_status: 'merged', internal: false,
+        category_id: '93', category_name: 'Bookkeeping', category_status: 'active',
+        task_id: '95', task_name: 'Bank reconciliation', task_status: 'archived', work_date: '2026-12-04',
+      };
+      const completed = {
+        ...shiftWithPractice(practice),
+        id: '721', status: 'completed', clocked_out_at: '2026-12-04T17:00:00+10:00', clock_out_work_date: '2026-12-04',
+        clock_in_work_date: '2026-12-04', clocked_in_at: '2026-12-04T08:00:00+10:00', worked_seconds: 32400,
+      };
+      const plain = { ...completed, id: '722', practice_choice: null };
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json({ ...clockedOut(), recent_shifts: [completed, plain] }),
+      }));
+
+      render(<EmployeeApp />);
+      const history = await screen.findByRole('list', { name: 'Recent shifts' });
+      const lines = await within(history).findAllByTestId('practice-choice-line');
+      expect(lines).toHaveLength(1);
+      expect(lines[0]?.textContent).toContain('Alpha Co · Bookkeeping · Bank reconciliation');
+      expect(lines[0]?.textContent).toContain('Since archived or merged. This shift keeps what you chose.');
+      expect(history.textContent).not.toContain('Cornerstone Tax');
+    });
+
+    it('shows no client picker when the company has no choices yet', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut(null)),
+      }));
+
+      render(<EmployeeApp />);
+      await screen.findByRole('button', { name: 'Clock in' });
+      expect(screen.queryByTestId('practice-choices')).toBeNull();
+    });
+  });
+
   it('restores a lost-response attempt after refresh and offers Retry with the original action key', async () => {
     signedIn();
     const seenKeys: string[] = [];
@@ -615,14 +1092,14 @@ describe('employee phone clock UI', () => {
 
     const firstRender = render(<EmployeeApp />);
     await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
-    expect(await screen.findByText(/We couldn't confirm whether your punch saved/)).toBeTruthy();
+    expect(await screen.findByText(/We don't know if your punch saved/)).toBeTruthy();
     expect(sessionStorage.getItem('emp-clock-pending:15')).toContain(seenKeys[0]);
 
     // Simulate a full page refresh: unmount and remount while sessionStorage persists.
     firstRender.unmount();
     render(<EmployeeApp />);
 
-    expect(await screen.findByText(/Your previous clock-in wasn't confirmed before this page reloaded/)).toBeTruthy();
+    expect(await screen.findByText(/We don't know if your previous clock-in saved before this page reloaded/)).toBeTruthy();
     const retryButton = await screen.findByRole('button', { name: 'Retry clock in' });
     await userEvent.click(retryButton);
 
@@ -878,6 +1355,67 @@ describe('employee phone clock UI', () => {
     expect(await screen.findByText(/Paid rest ended \(15m\) · counted as paid work time/)).toBeTruthy();
     expect(screen.getByTestId('clock-status-chip').textContent).toBe('Clocked in');
     expect(screen.getAllByText(/Paid rest 15m/).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('says a long break is paid for now and lists its review as sent to the manager', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+    const totals = {
+      paid_rest_seconds: 0, unpaid_meal_seconds: 0, on_duty_meal_seconds: 0, qualifying_unpaid_meal_seconds: 0,
+      paid_break_seconds: 0, unpaid_break_seconds: 0, qualifying_unpaid_meal_count: 0,
+    };
+    const activeBreak = {
+      id: '970', break_type: 'paid_rest', capture_channel: 'phone', status: 'active',
+      started_at: '2026-12-05T10:00:00+10:00', ended_at: null, start_work_date: '2026-12-05', end_work_date: null,
+      workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam', duration_seconds: null, paid: true,
+      qualifying_unpaid_meal: false, fully_relieved: null, notes: null,
+    };
+    const completedBreak = { ...activeBreak, status: 'completed', ended_at: '2026-12-05T10:40:00+10:00', end_work_date: '2026-12-05', duration_seconds: 2400 };
+    const review = {
+      id: '980', shift_id: '960', exception_type: 'long_break_review', authority_kind: 'worker_report',
+      capture_channel: 'phone', related_shift_id: null, recorded_at: '2026-12-05T10:40:00+10:00',
+      work_date: '2026-12-05', workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam', worker_consented: false,
+      employer_consented: false, extraordinary_emergency: false,
+      reason: 'The break was longer than its limit, so it stays paid until a manager checks it.',
+      evidence_summary: 'Paid rest open 40 min; limit 30 min. Worker answer: none.',
+      actor_name: 'Ana Cruz', actor_label: 'Ana Cruz', authorization_status: 'not_applicable', effective_eligible: false,
+      metadata: { break_id: '970' },
+    };
+    const baseShift = {
+      id: '960', status: 'on_break', entry_source: 'phone', timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T08:00:00+10:00', clocked_out_at: null, clock_in_work_date: '2026-12-05',
+      clock_out_work_date: null, workweek_started_on: '2026-11-29', crosses_midnight: false, worked_seconds: null,
+      paid_break_seconds: 0, unpaid_break_seconds: 0, break_totals: totals, active_break: activeBreak,
+      punches: [{ id: '961', punch_type: 'clock_in', capture_channel: 'phone', occurred_at: '2026-12-05T08:00:00+10:00',
+        work_date: '2026-12-05', workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam' }],
+      breaks: [activeBreak], exceptions: [], recoveries: [],
+    };
+    let serverShift: Record<string, unknown> = baseShift;
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 16, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: serverShift.status, can_clock: true, timezone: 'Pacific/Guam', server_now: '2026-12-05T10:40:00+10:00',
+        local_date: '2026-12-05', active_shift: serverShift, recent_shifts: [serverShift],
+      }),
+      'POST /employee/clock/breaks/end': ({ body }) => {
+        serverShift = {
+          ...baseShift, status: 'working', active_break: null, breaks: [completedBreak], exceptions: [review],
+          paid_break_seconds: 2400, break_totals: { ...totals, paid_rest_seconds: 2400, paid_break_seconds: 2400 },
+        };
+        return Response.json({
+          action: 'break_end', action_key: body?.action_key, saved: true, status: 'working', timezone: 'Pacific/Guam',
+          break: completedBreak, shift: serverShift, review_exceptions: [{ id: '980', exception_type: 'long_break_review' }],
+        });
+      },
+    }));
+
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: 'End break' }));
+
+    expect(await screen.findByText(/Paid rest ended \(40m\) · paid for now\. Your manager will check it\./)).toBeTruthy();
+    expect(screen.getAllByText('Long break').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Sent to your manager to check').length).toBeGreaterThanOrEqual(1);
   });
 
   it.each(['reload', 'later failed punch'])('retains overnight outage recovery after a %s', async (scenario) => {
@@ -1403,7 +1941,9 @@ describe('employee phone clock UI', () => {
 
     const app = render(<EmployeeApp />);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: /Document waiver or split-shift exception/ }));
+    const waiverButton = await screen.findByRole('button', { name: /Document waiver or split-shift exception/ });
+    expect(waiverButton.className).toContain('min-h-[44px]'); // phone touch target (audit SF-4)
+    await user.click(waiverButton);
     await user.selectOptions(screen.getByLabelText(/Guam workday/), '2026-12-06');
     await user.click(screen.getByRole('checkbox', { name: /Worker explicitly agrees/ }));
     await user.type(screen.getByLabelText('Reason'), 'Mutual waiver');

@@ -111,6 +111,13 @@ module TaxStaffAccess
             return fail_result(:forbidden, message, code)
           end
 
+          # Defense in depth for a grant that predates a role's ineligibility (or
+          # a role changed after the grant): these logins never enter Tax, and
+          # never trigger a Clerk session lookup.
+          if GrantService::INELIGIBLE_USER_ROLES.include?(user.role)
+            return fail_result(:forbidden, "This account type is not eligible for Tax staff access", "role_not_eligible")
+          end
+
           if SharedIdentity::SessionFence.fenced?(user, payload, clerk: @clerk)
             return Result.new(
               status: :unauthorized,
