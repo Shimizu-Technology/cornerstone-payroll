@@ -310,11 +310,11 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
       setImportProblems(null);
       const generation = workspaceGeneration.current;
       try {
-        const result = await priorProviderHistoryApi.importRegister(file, draftYear ?? page.tax_year ?? payload.tax_year, version, 0);
+        const result = await priorProviderHistoryApi.importRegister(file, draftYearRef.current ?? page.tax_year ?? payload.tax_year, version, 0);
         if (!mounted.current || generation !== workspaceGeneration.current) return;
         setPayload(result.draft.payload);
         setVersion(result.draft.lock_version);
-        setDraftYear(result.draft.tax_year);
+        draftYearRef.current = result.draft.tax_year;
         setSavedAt(formatGuamDateTime(result.draft.updated_at, { second: undefined }));
         dirty.current = false;
         setSaveState("saved");
@@ -376,11 +376,11 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
       if (!page || !payload || version === undefined) return;
       const generation = workspaceGeneration.current;
       try {
-        const result = await priorProviderHistoryApi.resolveUnmatched(draftYear ?? page.tax_year ?? payload.tax_year, version, sourceKey, resolution, employeeId);
+        const result = await priorProviderHistoryApi.resolveUnmatched(draftYearRef.current ?? page.tax_year ?? payload.tax_year, version, sourceKey, resolution, employeeId);
         if (!mounted.current || generation !== workspaceGeneration.current) return;
         setPayload(result.draft.payload);
         setVersion(result.draft.lock_version);
-        setDraftYear(result.draft.tax_year);
+        draftYearRef.current = result.draft.tax_year;
         setSavedAt(formatGuamDateTime(result.draft.updated_at, { second: undefined }));
         dirty.current = false;
         setSaveState("saved");
