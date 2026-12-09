@@ -89,7 +89,7 @@ function renderPage(path = '/timekeeping-kiosks') {
   return render(<MemoryRouter initialEntries={[path]}><TimekeepingKiosks /></MemoryRouter>);
 }
 
-async function chooseGeneratePin() {
+async function chooseGeneratePin(): Promise<void> {
   fireEvent.click(await screen.findByRole('button', { name: 'Generate PIN' }));
 }
 
@@ -177,7 +177,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       const save = vi.spyOn(timekeepingKiosksApi, 'updateSettings');
       vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
         settings: { identification_mode: 'worker_code_and_pin', break_types: ['paid_rest', 'unpaid_meal'] },
-        workers: [worker('21', 'Ana Cruz', null), worker('22', 'Ben Santos', credential())],
+        workers: [worker('21', 'Ana Cruz', credential({ pin_assigned: false })), worker('22', 'Ben Santos', credential())],
       }));
       renderPage('/timekeeping-kiosks?tab=settings');
       await screen.findByText('Sign-in settings');

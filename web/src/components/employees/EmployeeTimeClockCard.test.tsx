@@ -10,7 +10,7 @@ import { EmployeeTimeClockCard } from './EmployeeTimeClockCard';
 
 vi.mock('@/services/timekeeping-kiosks', () => ({
   timekeepingKiosksApi: {
-    getWorkspace: vi.fn(), assignWorkerPin: vi.fn(), disableWorkerCredential: vi.fn(), unlockWorkerCredential: vi.fn(),
+    getWorkspace: vi.fn(), assignWorkerPin: vi.fn(), configureWorkerCredential: vi.fn(), disableWorkerCredential: vi.fn(), unlockWorkerCredential: vi.fn(),
   },
 }));
 vi.mock('@/services/timekeeping-assignments', () => ({ timekeepingAssignmentsApi: { getWorkspace: vi.fn(), assignWorker: vi.fn() } }));
@@ -64,22 +64,30 @@ describe('EmployeeTimeClockCard', () => {
     await waitFor(() => expect(timekeepingKiosksApi.assignWorkerPin).toHaveBeenCalledWith('21', { mode: 'custom', pin: '482910' }));
   });
 
-  it('allows 5-to-8-digit custom PINs in worker number + PIN mode', async () => {
+  it('uses configureWorkerCredential with worker number and 5-to-8-digit PIN in worker number + PIN mode', async () => {
     vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ modules: [{ key: 'timekeeping.phone_clock', on: true }] } as never);
     vi.mocked(timekeepingKiosksApi.getWorkspace).mockResolvedValue({
       company_id: 1, module_open: true, sites: [], devices: [], settings: { identification_mode: 'worker_code_and_pin', break_types: [] },
-      workers: [{ employee_id: '21', full_name: 'Ana Cruz', status: 'active', credential: null, assigned_sites: [] }],
+      workers: [{ employee_id: '21', full_name: 'Ana Cruz', status: 'active', credential, assigned_sites: [] }],
     });
     vi.mocked(timekeepingAssignmentsApi.getWorkspace).mockResolvedValue({
       company_id: 1, timezone: 'Pacific/Guam', workweek_starts_on_weekday: 1,
       sites: [], review_groups: [], work_categories: [], schedules: [], workers: [],
     });
-    vi.mocked(timekeepingKiosksApi.assignWorkerPin).mockResolvedValue({ pin: '48291', mode: 'custom', credential });
+    vi.mocked(timekeepingKiosksApi.configureWorkerCredential).mockResolvedValue({ credential });
     render(<MemoryRouter><EmployeeTimeClockCard employee={employee} enabled canEdit /></MemoryRouter>);
-    await screen.findByText('Needs a PIN');
+    expect(await screen.findByText(/Worker number/)).toBeTruthy();
+    expect(screen.queryByLabelText('Generate one')).toBeNull();
     await userEvent.click(screen.getByLabelText("I'll type one"));
     await userEvent.type(screen.getByLabelText('PIN (4–8 digits)'), '48291');
     await userEvent.click(screen.getByRole('button', { name: 'Save PIN' }));
-    await waitFor(() => expect(timekeepingKiosksApi.assignWorkerPin).toHaveBeenCalledWith('21', { mode: 'custom', pin: '48291' }));
+    await waitFor(() => expect(timekeepingKiosksApi.configureWorkerCredential).toHaveBeenCalledWith('21', { worker_code: '1101', pin: '48291' }));
+  });
+
+  it('shows a retryable error when loading fails instead of hiding the card', async () => {
+    vi.mocked(moduleSwitchesApi.get).mockRejectedValueOnce(new Error('Temporary outage'));
+    render(<MemoryRouter><EmployeeTimeClockCard employee={employee} enabled canEdit /></MemoryRouter>);
+    expect(await screen.findByText('Temporary outage')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 });

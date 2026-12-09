@@ -70,6 +70,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
   // State can lag a second Enter, so these refs are the real in-flight guards.
   const rotatingRef = useRef(false);
   const savingWorkerRef = useRef(false);
+  const assigningPinRef = useRef(false);
 
   const [editingWorkerId, setEditingWorkerId] = useState<string | null>(null);
   const [workerCode, setWorkerCode] = useState('');
@@ -97,6 +98,8 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
   }
 
   async function assignPin(worker: AdminKioskWorkerRow, mode: KioskPinMode = pinMode, pin?: string) {
+    if (assigningPinRef.current) return;
+    assigningPinRef.current = true;
     setBusy({ employeeId: worker.employee_id, action: 'pin' });
     setRowProblem(worker.employee_id, null);
     try {
@@ -131,6 +134,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
         if (isConflict(err)) void reload();
       }
     } finally {
+      assigningPinRef.current = false;
       setBusy(null);
     }
   }
@@ -155,6 +159,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
       setRowProblem(worker.employee_id, { employeeId: worker.employee_id, kind: 'error', text: errorText(err, 'Unable to unlock this worker number.') });
       if (isConflict(err)) void reload();
     } finally {
+      assigningPinRef.current = false;
       setBusy(null);
     }
   }
@@ -170,6 +175,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
       setRowProblem(worker.employee_id, { employeeId: worker.employee_id, kind: 'error', text: errorText(err, 'Unable to disable worker kiosk credential.') });
       if (isConflict(err)) void reload();
     } finally {
+      assigningPinRef.current = false;
       setBusy(null);
     }
   }
@@ -505,10 +511,11 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
           </fieldset>
           {pinMode === 'custom' && <div><label htmlFor="worker-custom-pin" className="text-sm font-medium">{digits}-digit PIN</label><input id="worker-custom-pin" inputMode="numeric" maxLength={digits} value={customPin} onChange={(event) => setCustomPin(event.target.value.replace(/\D/g, '').slice(0, digits))} className="mt-1 w-full rounded-md border px-3 py-2 font-mono" /></div>}
           <DialogFooter className="gap-2">
-            <Button type="button" variant="outline" onClick={() => setResetTarget(null)}>Cancel</Button>
+            <Button type="button" variant="outline" disabled={busy !== null} onClick={() => setResetTarget(null)}>Cancel</Button>
             <Button
               type="button"
-              disabled={pinMode === 'custom' && customPin.length !== digits}
+              loading={busy?.action === 'pin'}
+              disabled={busy !== null || (pinMode === 'custom' && customPin.length !== digits)}
               onClick={() => {
                 const target = resetTarget;
                 if (target) void assignPin(target, pinMode, pinMode === 'custom' ? customPin : undefined);

@@ -87,6 +87,8 @@ export interface AdminKioskWorkerRow {
 export interface TimekeepingKiosksWorkspace {
   company_id: number;
   module_open: boolean;
+  /** Company-scoped employee-surface `/kiosk` URL, when configured. */
+  kiosk_url?: string | null;
   sites: KioskSiteSummary[];
   devices: AdminKioskDevice[];
   workers: AdminKioskWorkerRow[];
@@ -168,8 +170,11 @@ export const timekeepingKiosksApi = {
   createDevice: (payload: { site_id: string; name: string }) =>
     api.post<CreateKioskDeviceResponse>('/admin/timekeeping_kiosks', payload),
 
-  revokeDevice: (deviceId: string, reason?: string) =>
-    api.post<{ device: AdminKioskDevice }>(`/admin/timekeeping_kiosks/${deviceId}/revoke`, reason ? { reason } : {}),
+  revokeDevice: (deviceId: string, reason?: string, options?: { pendingOnly?: boolean }) =>
+    api.post<{ device: AdminKioskDevice }>(`/admin/timekeeping_kiosks/${deviceId}/revoke`, {
+      ...(reason ? { reason } : {}),
+      ...(options?.pendingOnly ? { pending_only: true } : {}),
+    }),
 
   configureWorkerCredential: (employeeId: string, payload: { worker_code: string; pin: string }) =>
     api.put<{ credential: AdminKioskCredential }>(`/admin/timekeeping_kiosks/workers/${employeeId}/credential`, payload),

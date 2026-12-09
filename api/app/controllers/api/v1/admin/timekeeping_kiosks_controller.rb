@@ -49,6 +49,7 @@ module Api
             company: current_company,
             device_id: params[:id],
             reason: input["reason"],
+            pending_only: ActiveModel::Type::Boolean.new.cast(input["pending_only"]) == true,
             authorize: write_authorizer
           )
           render json: { device: device }

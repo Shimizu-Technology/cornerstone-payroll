@@ -742,8 +742,8 @@ export function KioskPinCard(): ReactElement | null {
         {generatedPin && (
           <div className="rounded-xl border-2 border-emerald-700 bg-emerald-50 p-4" role="status" aria-live="polite">
             <p className="font-semibold text-emerald-950">Your new time clock PIN</p>
-            <p className="my-3 font-mono text-3xl font-bold tracking-[0.2em] text-neutral-950">{generatedPin}</p>
-            <p className="mb-3 text-sm text-emerald-950">Save this PIN now. It will only be shown once.</p>
+            <p className="my-4 font-mono text-3xl font-bold tracking-[0.2em] text-neutral-950">{generatedPin}</p>
+            <p className="mb-4 text-sm text-emerald-950">Save this PIN now. It will only be shown once.</p>
             <div className="flex flex-wrap gap-2">
               <EmpButton variant="secondary" onClick={() => { void navigator.clipboard?.writeText(generatedPin); }}>Copy PIN</EmpButton>
               <EmpButton onClick={() => setGeneratedPin(null)}>Done — I saved it</EmpButton>
@@ -771,6 +771,8 @@ export function KioskPinCard(): ReactElement | null {
             onClose={() => setEditing(false)}
             onSaved={(next) => {
               update(next);
+              setGeneratedPin(null);
+              setGenerateError(null);
               setEditing(false);
               setNotice('PIN changed. Use your new PIN at the time clock.');
             }}

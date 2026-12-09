@@ -246,7 +246,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                             {device.re_pair_required ? 'Remove old pairing' : 'Revoke kiosk'}
                           </Button>
                         )}
-                        {device.status === 'pending_pairing' && (
+                        {workspace.module_open && device.status === 'pending_pairing' && (
                           <Button type="button" size="sm" variant="outline" disabled={revokingId !== null} onClick={() => onNewCode?.(device)}>New code</Button>
                         )}
                       </div>
@@ -254,7 +254,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                       <p role="status" aria-live="polite" data-testid={`device-feedback-${device.id}`} className="mt-1 min-h-5 max-w-sm text-xs text-red-700">
                         {rowErrors[device.id] ?? ''}
                       </p>
-                      {device.status === 'pending_pairing' && (
+                      {workspace.module_open && device.status === 'pending_pairing' && (
                         <p className="mt-1 max-w-sm text-xs text-amber-800">
                           Pairing is waiting for the tablet{device.pairing_expired ? ' and its code has expired' : ''}. Generate a fresh code here if needed.
                         </p>

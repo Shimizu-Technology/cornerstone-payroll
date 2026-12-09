@@ -143,7 +143,7 @@ describe('TimekeepingKiosks', () => {
 
   it('replaces an expired pending pairing with a fresh code from the device row', async () => {
     const pending = { ...baseWorkspace.devices[0], status: 'pending_pairing' as const, paired_at: null, expires_at: null, pairing_expired: true, pairing_expires_at: '2026-12-01T00:00:00Z' };
-    vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue({ ...baseWorkspace, devices: [pending] });
+    vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue({ ...baseWorkspace, kiosk_url: 'https://harbor.example.test/kiosk', devices: [pending] });
     const revoke = vi.spyOn(timekeepingKiosksApi, 'revokeDevice').mockResolvedValue({ device: { ...pending, status: 'revoked', revoked_at: '2026-12-09T00:00:00Z' } });
     vi.spyOn(timekeepingKiosksApi, 'createDevice').mockResolvedValue({
       device: { ...pending, id: '11', status: 'pending_pairing', pairing_expired: false, pairing_expires_at: '2026-12-11T00:00:00Z' },
@@ -152,9 +152,10 @@ describe('TimekeepingKiosks', () => {
     renderPage();
     const row = await screen.findByTestId('device-row-10');
     fireEvent.click(within(row).getByRole('button', { name: 'New code' }));
-    await waitFor(() => expect(revoke).toHaveBeenCalledWith('10', 'Pairing code replaced'));
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith('10', 'Pairing code replaced', { pendingOnly: true }));
     expect(await screen.findByText('N3W-C0DE')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Copy link' })).toBeTruthy();
+    expect(screen.getByText(/https:\/\/harbor\.example\.test\/kiosk/)).toBeTruthy();
     expect(screen.getByText(/Step 1:/)).toBeTruthy();
     expect(screen.getByText(/Step 3:/)).toBeTruthy();
   });

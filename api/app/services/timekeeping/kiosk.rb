@@ -197,6 +197,7 @@ module Timekeeping
       {
         company_id: company.id,
         module_open: module_open,
+        kiosk_url: EmployeeLinks::AppUrl.origin_for(company)&.then { |origin| "#{origin}/kiosk" },
         settings: serialize_settings(settings),
         pin_only_limit: KioskSettings::PIN_ONLY_LIMIT,
         pin_only_warning_at: KioskSettings::PIN_ONLY_WARNING_AT,
@@ -293,7 +294,7 @@ module Timekeeping
       end
     end
 
-    def revoke_device!(company:, device_id:, reason: nil, authorize:)
+    def revoke_device!(company:, device_id:, reason: nil, pending_only: false, authorize:)
       parsed_device_id = parse_positive_id!(device_id, code: "invalid_device", message: "Invalid kiosk device ID.")
       clean_reason = reason.is_a?(String) ? reason.strip.presence : nil
       if clean_reason && clean_reason.length > 240
@@ -307,6 +308,9 @@ module Timekeeping
         raise NotFoundError.new("device_not_found", "Kiosk device not found.") unless device
         if device.revoked?
           raise ConflictError.new("already_revoked", "This kiosk device has already been revoked.")
+        end
+        if pending_only && !device.pending_pairing?
+          raise ConflictError.new("already_paired", "This time clock is already paired. Refresh the list before revoking it.")
         end
 
         now = Time.current

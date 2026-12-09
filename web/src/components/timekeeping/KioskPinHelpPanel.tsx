@@ -120,6 +120,7 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
     loadSeq.current += 1;
     setBusy(worker.employee_id);
     setActionError(null);
+    setResetError(null);
     try {
       const result = await helpApi.reset(worker.employee_id, { mode: resetMode, ...(resetMode === 'custom' ? { pin: customPin } : {}) });
       replaceWorker(result.worker);
@@ -256,7 +257,7 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
             {resetMode === 'custom' && (
               <div>
                 <label htmlFor="pin-reset-custom" className="text-sm font-medium">{pinOnly ? '6-digit PIN' : 'PIN (4–8 digits)'}</label>
-                <input id="pin-reset-custom" inputMode="numeric" maxLength={pinOnly ? 6 : 8} value={customPin} onChange={(event) => setCustomPin(event.target.value.replace(/\D/g, '').slice(0, pinOnly ? 6 : 8))} className="mt-1 w-full rounded-md border px-3 py-2 font-mono" />
+                <input id="pin-reset-custom" inputMode="numeric" maxLength={pinOnly ? 6 : 8} value={customPin} onChange={(event) => { setCustomPin(event.target.value.replace(/\D/g, '').slice(0, pinOnly ? 6 : 8)); setResetError(null); }} className="mt-1 w-full rounded-md border px-3 py-2 font-mono" />
               </div>
             )}
             {resetError && <Alert tone="error">{resetError}</Alert>}
