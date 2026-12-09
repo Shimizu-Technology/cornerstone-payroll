@@ -592,6 +592,14 @@ module DemoCompany
 
       seed_contractor_for_w9!
       seed_remittance_data!
+      seed_harbor_finch_kiosk_settings!
+    end
+
+    def seed_harbor_finch_kiosk_settings!
+      return unless company.test_workspace_manifest["demo_fixture_key"] == Roster::KITCHEN
+
+      outcome = Timekeeping::KioskSettings.ensure_demo_pin_only!(company)
+      @seeded_items[:kiosk_settings_mode] = outcome.to_s
     end
 
     def assign_demo_personas!

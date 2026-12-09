@@ -111,6 +111,7 @@ export function IdleScreen({
   serverNow,
   timeZone,
   renewBy,
+  deviceName,
   banner,
   focusSeq,
   onDigit,
@@ -118,6 +119,7 @@ export function IdleScreen({
   onErase,
   onContinue,
   onChangeCode,
+  onSwitchDevice,
 }: {
   state: IdleLike;
   identification: KioskIdentification;
@@ -128,6 +130,7 @@ export function IdleScreen({
   serverNow: number | null;
   timeZone: string;
   renewBy: string | null;
+  deviceName?: string | null;
   /** W2's still-sending, saved and couldn't-save banners. They give way to worker messages. */
   banner?: ReactNode;
   focusSeq: number;
@@ -136,6 +139,7 @@ export function IdleScreen({
   onErase: () => void;
   onContinue: () => void;
   onChangeCode: () => void;
+  onSwitchDevice?: () => void;
 }): ReactElement {
   const headingRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -212,6 +216,9 @@ export function IdleScreen({
   else if (waiting) continueLabel = <><Icon name="pause" /><span>{t('lock.waitBtn', { time: waitWords })}</span></>;
 
   const showSub = isCode || !codeMode;
+  const showSwitchDevice = Boolean(
+    onSwitchDevice && deviceName && !hasMsg && !busy && !waiting && !renew && !banner && value.length === 0 && isCode === codeMode,
+  );
   const bodyClass = `k-body k-idle${hasMsg ? ' k-has-msg' : ''}${renew || banner ? ' k-has-renew' : ''}`;
 
   return (
@@ -239,6 +246,16 @@ export function IdleScreen({
         {messagePanel ? <div className="k-msg" data-kiosk-message="">{messagePanel}</div> : null}
         {renew}
         {!hasMsg && banner ? <div className="k-msg">{banner}</div> : null}
+        {showSwitchDevice ? (
+          <button
+            type="button"
+            className="k-btn k-btn-line k-btn-small k-device-switch"
+            data-kiosk-device-switch=""
+            onClick={onSwitchDevice}
+          >
+            <Icon name="tablet" /> {t('idle.switchDevice')}
+          </button>
+        ) : null}
       </section>
       <section className="k-act-idle" aria-label={t('keypad.label')} data-kiosk-zone="keypad">
         <Keypad

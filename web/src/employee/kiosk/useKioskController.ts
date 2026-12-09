@@ -287,6 +287,8 @@ export interface KioskController {
   continueEntry: () => void;
   retryOffline: () => void;
   openSetup: () => void;
+  /** Disconnects this browser from the paired time clock and opens setup (manager action). */
+  unpairDevice: () => void;
   /** Setup (4.17): sends the code; success shows Time clock ready. */
   pair: (code: string) => void;
   setupEdit: () => void;
@@ -650,6 +652,15 @@ export function useKioskController({
 
 
   const openSetup = useCallback(() => send({ type: 'OPEN_SETUP' }), [send]);
+  const unpairDevice = useCallback(() => {
+    if (modelRef.current.state.kind !== 'idle') return;
+    epochRef.current += 1;
+    bootSeqRef.current += 1;
+    persistToken(null);
+    tokenRef.current = null;
+    setDeviceToken(null);
+    send({ type: 'UNPAIR_DEVICE' });
+  }, [persistToken, send]);
   const serverNow = useCallback(() => serverNowMs(modelRef.current.config.serverClock), []);
 
   // ----- Exits (4.14) -----
@@ -1267,6 +1278,7 @@ export function useKioskController({
     continueEntry,
     retryOffline,
     openSetup,
+    unpairDevice,
     pair: (code) => { void pair(code); },
     setupEdit,
     setupBack,

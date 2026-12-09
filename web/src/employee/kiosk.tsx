@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react';
+import { useEffect, useState, type ReactElement, type ReactNode } from 'react';
 import { KIOSK_DEVICE_TOKEN_STORAGE_KEY } from './kiosk-api';
 import { BreakTypeScreen } from './kiosk/BreakTypeScreen';
 import { CheckScreen } from './kiosk/CheckScreen';
@@ -18,6 +18,7 @@ import type { KioskState, WorkerState } from './kiosk/state';
 import { StillHereDialog } from './kiosk/StillHereDialog';
 import { StopScreen } from './kiosk/StopScreen';
 import { SuccessScreen } from './kiosk/SuccessScreen';
+import { SwitchDeviceDialog } from './kiosk/SwitchDeviceDialog';
 import { TapGuardContext, useTapGuard } from './kiosk/tapGuard';
 import { monotonicNow, useMonotonicTick } from './kiosk/timers';
 import { UnconfirmedScreen } from './kiosk/UnconfirmedScreen';
@@ -119,6 +120,10 @@ function idleBanner(banners: IdleBanners, timeZone: string): ReactNode {
 function KioskBody({ controller }: { controller: KioskController }): ReactElement {
   const { model } = controller;
   const { state, config } = model;
+  const [switchOpen, setSwitchOpen] = useState(false);
+  useEffect(() => {
+    if (state.kind !== 'idle') setSwitchOpen(false);
+  }, [state.kind]);
   const interval = tickFor(state);
   // The tick only re-renders; times are read fresh, so a screen that just changed never shows a stale second.
   useMonotonicTick(interval ?? 1_000, interval !== null);
@@ -131,7 +136,7 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
   switch (state.kind) {
     case 'booting':
       return (
-        <Frame variant={device ? 'company' : 'generic'} companyName={device?.company_name} siteName={device?.site_name}>
+        <Frame variant={device ? 'company' : 'generic'} companyName={device?.company_name} siteName={device?.site_name} deviceName={device?.name}>
           <main className="k-body" data-kiosk-screen="booting">
             <div className="k-center" role="status">
               <span className="k-spin" aria-hidden="true" />
@@ -163,7 +168,7 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
 
     case 'setupReady':
       return (
-        <Frame variant="company" companyName={state.device.company_name} siteName={state.device.site_name}>
+        <Frame variant="company" companyName={state.device.company_name} siteName={state.device.site_name} deviceName={state.device.name}>
           <SetupReadyScreen
             device={state.device}
             renewBy={config.renewBy}
@@ -176,7 +181,7 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
 
     case 'stop':
       return (
-        <Frame variant={device ? 'company' : 'generic'} companyName={device?.company_name} siteName={device?.site_name}>
+        <Frame variant={device ? 'company' : 'generic'} companyName={device?.company_name} siteName={device?.site_name} deviceName={device?.name}>
           <StopScreen
             reason={state.reason}
             requiresManager={state.requiresManager}
@@ -202,7 +207,7 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
     case 'idle':
     case 'checking':
       return (
-        <Frame variant="company" companyName={device?.company_name} siteName={device?.site_name}>
+        <Frame variant="company" companyName={device?.company_name} siteName={device?.site_name} deviceName={device?.name}>
           <IdleScreen
             state={state}
             identification={config.identification}
@@ -211,6 +216,7 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
             serverNow={serverNow}
             timeZone={config.timezone}
             renewBy={config.renewBy}
+            deviceName={device?.name}
             banner={idleBanner(controller.banners, config.timezone)}
             focusSeq={model.screenSeq}
             onDigit={controller.digit}
@@ -218,7 +224,18 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
             onErase={controller.erase}
             onContinue={controller.continueEntry}
             onChangeCode={controller.changeCode}
+            onSwitchDevice={state.kind === 'idle' && device ? () => setSwitchOpen(true) : undefined}
           />
+          {switchOpen && state.kind === 'idle' && device ? (
+            <SwitchDeviceDialog
+              deviceName={device.name}
+              onCancel={() => setSwitchOpen(false)}
+              onConfirm={() => {
+                setSwitchOpen(false);
+                controller.unpairDevice();
+              }}
+            />
+          ) : null}
         </Frame>
       );
 
@@ -392,7 +409,7 @@ function WorkerViews({ state, controller, now }: { state: WorkerState; controlle
       );
   }
   return (
-    <Frame variant="worker" companyName={device?.company_name} siteName={device?.site_name} onNotMe={controller.notMe}>
+    <Frame variant="worker" companyName={device?.company_name} siteName={device?.site_name} deviceName={device?.name} onNotMe={controller.notMe}>
       {view}
       {state.stillHere ? (
         <StillHereDialog

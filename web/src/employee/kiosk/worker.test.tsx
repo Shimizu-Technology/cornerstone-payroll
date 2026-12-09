@@ -190,7 +190,7 @@ describe('worker screen (4.5 to 4.7)', () => {
     // A normal overnight shift names the day it started, with no "yesterday" and no warning (4.5).
     await signIn(session(working('2026-12-06T22:00:00+10:00')));
     expect(screen.getByText("You're clocked in")).toBeTruthy();
-    expect(screen.getByText('since Sunday 10:00 PM · 11 h 0 min')).toBeTruthy();
+    expect(screen.getByText('since Sunday 10:00 PM · 11:00:00')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Start break' })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/yesterday/i);
@@ -204,7 +204,7 @@ describe('worker screen (4.5 to 4.7)', () => {
       active_break: { id: '88', break_type: 'on_duty_meal', started_at: '2026-12-07T08:40:00+10:00', open_check: { state: 'ok' } },
     }));
     expect(screen.getByText("You're on an on-duty meal")).toBeTruthy();
-    expect(screen.getByText('since 8:40 AM · 20 min')).toBeTruthy();
+    expect(screen.getByText('since 8:40 AM · 0:20:00')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Back to work, End my break' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Go home, End my break and clock out' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Clock out' })).toBeNull();
@@ -397,7 +397,7 @@ describe('stale shift and short shift (4.20, 4.21, 11.2 #19)', () => {
     await boot();
     await signIn(stale());
     await tap('Yes, still working');
-    expect(screen.getByText('since Sunday 7:02 AM · 25 h 58 min')).toBeTruthy();
+    expect(screen.getByText('since Sunday 7:02 AM · 25:58:01')).toBeTruthy();
     expect(document.body.textContent).not.toContain('Clock out now');
     await tap('Clock out');
     await flush(5_000);
@@ -1051,5 +1051,52 @@ describe('the notice for a delivery with no usable time', () => {
     expect(notice.titleKey).toBe('notice.lastUnknown.tNoTime');
     expect(lastActionNotice({ state: 'not_saved', action_kind: 'clock_in', at: 'garbage' }, worker, TZ)!.titleKey).toBe('notice.lastNotSaved.tNoTime');
     expect(lastActionNotice({ state: 'saved_late', action_kind: 'clock_in', at: '' }, worker, TZ)!.titleKey).toBe('notice.lastSavedLate.tNoTime');
+  });
+});
+
+describe('live elapsed time, fresh PIN status, and device identity (Part A)', () => {
+  it('ticks elapsed shift time live every second while the worker screen is open and refreshes on every PIN entry', async () => {
+    await boot();
+    await signIn(session(working('2026-12-07T08:58:30+10:00')));
+    expect(screen.getByText('since 8:58 AM · 0:01:30')).toBeTruthy();
+
+    await flush(3_000);
+    expect(screen.getByText('since 8:58 AM · 0:01:33')).toBeTruthy();
+
+    await tap('Exit Change nothing');
+    expect(screen.getByRole('heading', { name: 'Enter your PIN' })).toBeTruthy();
+
+    // Entering the PIN again calls startSession fresh and displays the server's new elapsed time.
+    await signIn(session(working('2026-12-07T08:58:30+10:00'), {
+      server_now: '2026-12-07T09:05:12+10:00',
+      expires_at: '2026-12-07T09:07:12+10:00',
+      session_max_expires_at: '2026-12-07T09:20:12+10:00',
+      commit_grant: { token: 'grant-luis-2', expires_at: '2026-12-07T09:25:12+10:00' },
+    }));
+    expect(api.start).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('since 8:58 AM · 0:06:42')).toBeTruthy();
+  });
+
+  it('shows the paired device name in the header and lets a manager disconnect and re-pair from idle', async () => {
+    await boot();
+    expect(document.querySelector('.k-hdr-name')?.textContent).toContain('Counter Tablet');
+    const switchBtn = screen.getByRole('button', { name: 'Switch time clock' });
+
+    fireEvent.click(switchBtn);
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+    expect(screen.getByText('Switch this time clock?')).toBeTruthy();
+    expect(screen.getByText(/This browser is connected to Counter Tablet/)).toBeTruthy();
+
+    // Cancel keeps the paired idle screen and device token intact.
+    fireEvent.click(screen.getByRole('button', { name: 'Keep this time clock' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBe('dev-1');
+
+    // Confirming clears the stored token and lands on the pairing code setup screen.
+    fireEvent.click(screen.getByRole('button', { name: 'Switch time clock' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect and pair again' }));
+    await flush();
+    expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Set up this time clock' })).toBeTruthy();
   });
 });

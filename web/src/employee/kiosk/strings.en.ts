@@ -27,6 +27,11 @@ export const STRINGS = {
   'idle.renewSoon': "Manager: this time clock's setup ends {date}. Renew it in Payroll › Site kiosks.",
   'idle.renewUrgent.t': 'Manager: this time clock stops working on {date}.',
   'idle.renewUrgent.b': 'Renew it in Payroll › Site kiosks.',
+  'idle.switchDevice': 'Switch time clock',
+  'idle.switchTitle': 'Switch this time clock?',
+  'idle.switchBody': 'This browser is connected to {name}. Disconnecting lets you type a new pairing code from Payroll.',
+  'idle.switchConfirm': 'Disconnect and pair again',
+  'idle.switchCancel': 'Keep this time clock',
   'idle.failBanner': "A clock action at {time} couldn't be saved. If it was yours, tell your manager.",
   'idle.sendingBanner': 'A {action} from {time} is still sending. Sign in to check yours.',
   'idle.savedBanner': 'A {action} from {time} was saved.',
@@ -373,6 +378,7 @@ export function isManagerKey(key: string): boolean {
   return key.startsWith('setup.')
     || key.startsWith('ready.')
     || key.startsWith('idle.renew')
+    || key.startsWith('idle.switch')
     || /^stop\.[A-Za-z]+\.mgr$/.test(key)
     || key === 'stop.forManagers'
     || key === 'stop.setupAgain';
