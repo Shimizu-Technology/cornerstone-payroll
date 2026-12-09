@@ -164,7 +164,8 @@ describe('pay schedule effective configuration access', () => {
     });
     render(<PayScheduleSettings />);
     expect(await screen.findByText('Biweekly: periods start on Monday, paid 5 days after the period ends.')).toBeTruthy();
-    expect(screen.getByText('Overtime workweek starts on Sunday. Effective Jan 1, 2026.')).toBeTruthy();
+    expect(screen.getByText('Pay schedule effective Jan 1, 2026.')).toBeTruthy();
+    expect(screen.getByText('Overtime workweek starts on Sunday. Workweek effective Jan 1, 2026.')).toBeTruthy();
     expect(screen.getByText('Read-only schedule.')).toBeTruthy();
     expect(screen.getByText('Paydays on weekends and bank holidays')).toBeTruthy();
     expect(screen.queryByRole('group', { name: 'Pay schedule and legal workweek configuration' })).toBeNull();
@@ -598,8 +599,8 @@ describe('twice a month on set weekdays (semimonthly_nth_weekdays)', () => {
     expect(Array.from(secondPayday.options).map((o) => o.value)).toEqual(['4', '-1']);
 
     // Live two-payday preview for 2nd & 4th Wednesday (reference date is snapped Dec 10)
-    expect(screen.getByText(/Paid on the 2nd and 4th Wednesday of each month \(24 paydays\/year\)\./)).toBeTruthy();
-    expect(screen.getByText(/Next two: Wed, Dec 23, 2026 \(Dec 10 – Dec 23\) and Wed, Jan 13, 2027 \(Dec 24, 2026 – Jan 13, 2027\)\./)).toBeTruthy();
+    expect(screen.getByText(/Scheduled paydays are the 2nd and 4th Wednesday of each month \(24 paydays\/year\)\./)).toBeTruthy();
+    expect(screen.getByText(/Next two scheduled paydays \(before weekend or holiday moves\): Wed, Dec 23, 2026 \(Dec 10 – Dec 23\) and Wed, Jan 13, 2027 \(Dec 24, 2026 – Jan 13, 2027\)\./)).toBeTruthy();
 
     // Switching First payday to 1st opens 3rd, 4th, Last; selecting 3rd then switching back to 2nd resets to 4th
     change('First payday of the month', '1');
@@ -609,11 +610,11 @@ describe('twice a month on set weekdays (semimonthly_nth_weekdays)', () => {
     change('First payday of the month', '2');
     expect(secondPayday.value).toBe('4');
 
-    // Weekend payday shows inline note referencing "Keep the date"
+    // Weekend payday shows inline note referencing "Keep the date" and possible confirmation
     change('Payday weekday', '6');
-    expect(screen.getByText(/Weekend paydays move under this client’s holiday rule unless “Keep the date” is selected\./)).toBeTruthy();
+    expect(screen.getByText(/Unless “Keep the date” is selected, this client’s holiday rule may propose a different date or ask for confirmation for weekend paydays\./)).toBeTruthy();
     change('Payday weekday', '3');
-    expect(screen.queryByText(/Weekend paydays move under this client’s holiday rule/)).toBeNull();
+    expect(screen.queryByText(/may propose a different date or ask for confirmation for weekend paydays/)).toBeNull();
 
     // Admin can still choose another holiday rule and it sticks
     change('If a payday falls on a bank holiday', 'keep_in_calendar_year');
@@ -991,8 +992,9 @@ describe('twice a month on set weekdays (semimonthly_nth_weekdays)', () => {
     });
     const { container } = render(<PayScheduleSettings />);
 
-    expect(await screen.findByText('Twice a month: 2nd and 4th Wednesday, paid on the last day of the period (24 paydays/year).')).toBeTruthy();
-    expect(screen.getByText('Overtime workweek starts on Thursday. Effective Dec 10, 2026.')).toBeTruthy();
+    expect(await screen.findByText('Twice a month: scheduled paydays on the 2nd and 4th Wednesday, on the last day of the period (24 paydays/year, before weekend or holiday moves).')).toBeTruthy();
+    expect(screen.getByText('Pay schedule effective Dec 10, 2026.')).toBeTruthy();
+    expect(screen.getByText('Overtime workweek starts on Thursday. Workweek effective Dec 10, 2026.')).toBeTruthy();
     expect(screen.getByText('Read-only schedule.')).toBeTruthy();
     expect(screen.getByText('Older history entries are still open. Record them as prior-provider history before the first live payroll.')).toBeTruthy();
     expect(screen.getByText('Paydays on weekends and bank holidays')).toBeTruthy();
@@ -1006,5 +1008,170 @@ describe('twice a month on set weekdays (semimonthly_nth_weekdays)', () => {
     // Verify zero banned jargon words appear anywhere in rendered visible text
     const visibleText = container.textContent ?? '';
     expect(visibleText).not.toMatch(/\b(ordinal|cadence|anchor|offset)\b/i);
+  });
+
+  it('shows separate effective dates in the read-only summary when the schedule and workweek differ', async () => {
+    mocks.activeCompany = company({
+      test_workspace: false,
+      payroll_environment: 'live',
+      workspace_can_write: undefined,
+      workspace_write_permissions: undefined,
+    });
+    mocks.capabilities = ['payroll_operations'];
+    mocks.get.mockResolvedValue({
+      pay_schedule_settings: {
+        ...nthWeekdaySaved.pay_schedule_settings,
+        pay_schedule: {
+          ...nthWeekdaySaved.pay_schedule_settings.pay_schedule,
+          effective_on: '2026-12-10',
+        },
+        workweek: {
+          ...nthWeekdaySaved.pay_schedule_settings.workweek,
+          effective_on: '2026-12-15',
+        },
+      },
+    });
+
+    render(<PayScheduleSettings />);
+
+    expect(await screen.findByText('Pay schedule effective Dec 10, 2026.')).toBeTruthy();
+    expect(screen.getByText('Overtime workweek starts on Thursday. Workweek effective Dec 15, 2026.')).toBeTruthy();
+  });
+
+  it('rejects a cleared effective date inline and blocks saving an nth-weekday draft', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T12:00:00+10:00'));
+    mocks.get.mockResolvedValue(nthWeekdaySaved);
+    const user = userEvent.setup();
+    await openPage();
+
+    change('Effective date', '');
+    expect(document.getElementById('effective-on-error')?.textContent).toBe('Enter an effective date.');
+    expect(screen.getByLabelText('Effective date').getAttribute('aria-invalid')).toBe('true');
+
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it('disables writes while conflict reload is pending so a reload cannot race Confirm workweek only', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T12:00:00+10:00'));
+    let resolveReload!: (value: PayScheduleSettingsResponse) => void;
+    let callCount = 0;
+    mocks.get.mockImplementation(() => {
+      callCount += 1;
+      if (callCount === 1) return Promise.resolve(nthWeekdaySaved);
+      return new Promise((resolve) => { resolveReload = resolve; });
+    });
+    mocks.update.mockRejectedValueOnce(Object.assign(new Error('Conflict'), { status: 409 }));
+    const user = userEvent.setup();
+    await openPage();
+
+    change('If a payday falls on a bank holiday', 'previous_business_day');
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    expect(await screen.findByText(/Someone else updated this client’s holiday rule or schedule/)).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Reload latest settings' }));
+    expect(screen.getByRole('button', { name: 'Reloading…' }).matches(':disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Confirm workweek only' }).matches(':disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Confirm & save schedule' }).matches(':disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Cancel' }).matches(':disabled')).toBe(true);
+    expect(mocks.get.mock.calls[1]?.[1]).toEqual({ signal: expect.any(AbortSignal) });
+
+    await act(async () => {
+      resolveReload({
+        pay_schedule_settings: {
+          ...nthWeekdaySaved.pay_schedule_settings,
+          operating_profile_lock_version: 6,
+        },
+      });
+    });
+
+    expect(await screen.findByText(/Latest settings loaded\. Your draft changes were kept/)).toBeTruthy();
+    expect((screen.getByLabelText('If a payday falls on a bank holiday') as HTMLSelectElement).value).toBe('previous_business_day');
+    expect(screen.getByRole('button', { name: 'Confirm workweek only' }).matches(':disabled')).toBe(false);
+    expect(screen.getByRole('button', { name: 'Confirm & save schedule' }).matches(':disabled')).toBe(false);
+  });
+
+  it('compares the draft holiday rule against payday_rule_at_effective_on when a future rule is queued', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-08-03T12:00:00+10:00'));
+
+    const todayNoShift = {
+      rule: 'no_shift' as const,
+      rule_label: 'Keep the scheduled date',
+      calendar: 'fed_and_guam' as const,
+    };
+    const aug10QueuedRule = {
+      rule: 'next_business_day' as const,
+      rule_label: 'Next business day (within 7 days of the period end)',
+      calendar: 'fed_and_guam' as const,
+    };
+    const baseResponse: PayScheduleSettingsResponse = {
+      pay_schedule_settings: {
+        ...retainedSettings.pay_schedule_settings,
+        pay_schedule: {
+          ...retainedSettings.pay_schedule_settings.pay_schedule,
+          effective_on: '2026-01-01',
+          frequency: 'semimonthly',
+          period_rule: 'semimonthly',
+          pay_date_rule: 'days_after_period_end',
+          pay_date_offset_days: 5,
+        },
+        workweek: {
+          ...retainedSettings.pay_schedule_settings.workweek,
+          effective_on: '2026-01-01',
+        },
+        payday_rule: todayNoShift,
+        operating_profile_lock_version: 1,
+        open_calculated_history_runs: [],
+      },
+    };
+    mocks.get.mockImplementation(async (params) => ({
+      pay_schedule_settings: {
+        ...baseResponse.pay_schedule_settings,
+        payday_rule: todayNoShift,
+        payday_rule_at_effective_on: params?.effective_on && params.effective_on >= '2026-08-10'
+          ? aug10QueuedRule
+          : params?.effective_on
+            ? todayNoShift
+            : null,
+      },
+    }));
+
+    const user = userEvent.setup();
+    await openPage();
+
+    const holidaySelect = screen.getByLabelText('If a payday falls on a bank holiday') as HTMLSelectElement;
+    expect(holidaySelect.value).toBe('no_shift');
+
+    // Setting effective_on to 2026-08-10 loads the queued next_business_day rule as the effective-date baseline
+    change('Effective date', '2026-08-10');
+    await waitFor(() => expect(holidaySelect.value).toBe('next_business_day'));
+
+    // Saving while keeping next_business_day matches the Aug 10 baseline -> omits payday_non_business_day_rule
+    change('Confirmation source / notes', 'Keep queued Aug 10 rule');
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][0]).not.toHaveProperty('payday_non_business_day_rule');
+    expect(mocks.update.mock.calls[0][0]).not.toHaveProperty('operating_profile_lock_version');
+
+    // Re-open with the same queued Aug 10 rule and explicitly choose Keep the date (no_shift)
+    mocks.update.mockClear();
+    cleanup();
+    await openPage();
+    const holidaySelect2 = screen.getByLabelText('If a payday falls on a bank holiday') as HTMLSelectElement;
+    change('Effective date', '2026-08-10');
+    await waitFor(() => expect(holidaySelect2.value).toBe('next_business_day'));
+    change('If a payday falls on a bank holiday', 'no_shift');
+    change('Confirmation source / notes', 'Override queued Aug 10 rule back to Keep the date');
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][0]).toMatchObject({
+      effective_on: '2026-08-10',
+      payday_non_business_day_rule: 'no_shift',
+      operating_profile_lock_version: 1,
+    });
   });
 });

@@ -63,22 +63,29 @@ describe('nthWeekdaySchedule', () => {
       '2026-12-09',
     );
     expect(preview).toBe(
-      'Paid on the 2nd and 4th Wednesday of each month (24 paydays/year). Periods run Thursday through Wednesday (14 or 21 days). Next two: Wed, Dec 9, 2026 (Nov 26 – Dec 9) and Wed, Dec 23, 2026 (Dec 10 – Dec 23).',
+      'Scheduled paydays are the 2nd and 4th Wednesday of each month (24 paydays/year). Periods run Thursday through Wednesday (14 or 21 days). Next two scheduled paydays (before weekend or holiday moves): Wed, Dec 9, 2026 (Nov 26 – Dec 9) and Wed, Dec 23, 2026 (Dec 10 – Dec 23).',
     );
+    const previewLag = buildNthWeekdayPreviewText(
+      { weekday: 6, firstPayday: 2, secondPayday: 4, daysAfterPeriodEnd: 2 },
+      '2026-12-09',
+    );
+    expect(previewLag).toContain('Scheduled paydays are the 2nd and 4th Saturday of each month (24 paydays/year).');
+    expect(previewLag).toContain('scheduled 2 days after the period ends.');
+    expect(previewLag).toContain('Next two scheduled paydays (before weekend or holiday moves):');
     expect(describeNthWeekdayRule(2, 4, 3)).toBe('2nd and 4th Wednesday');
     expect(describeNthWeekdayShort(2, 4, 3)).toBe('2nd & 4th Wednesday');
 
     const readOnlyZero = buildNthWeekdayReadOnlySummary({
       weekday: 3, firstPayday: 2, secondPayday: 4, daysAfterPeriodEnd: 0,
     });
-    expect(readOnlyZero).toBe('Twice a month: 2nd and 4th Wednesday, paid on the last day of the period (24 paydays/year).');
+    expect(readOnlyZero).toBe('Twice a month: scheduled paydays on the 2nd and 4th Wednesday, on the last day of the period (24 paydays/year, before weekend or holiday moves).');
 
     const readOnlyLag = buildNthWeekdayReadOnlySummary({
       weekday: 5, firstPayday: 1, secondPayday: -1, daysAfterPeriodEnd: 3,
     });
-    expect(readOnlyLag).toBe('Twice a month: 1st and last Friday, paid 3 days after the period ends (24 paydays/year).');
+    expect(readOnlyLag).toBe('Twice a month: scheduled paydays on the 1st and last Friday, 3 days after the period ends (24 paydays/year, before weekend or holiday moves).');
 
-    for (const copy of [preview!, readOnlyZero!, readOnlyLag!]) {
+    for (const copy of [preview!, previewLag!, readOnlyZero!, readOnlyLag!]) {
       expect(copy).not.toMatch(/\b(ordinal|cadence|anchor|offset)\b/i);
     }
   });
@@ -160,6 +167,29 @@ describe('nthWeekdaySchedule', () => {
       message: "Effective date must be after the current configuration's effective date (2026-12-10)",
       suggestedDate: '2026-12-24',
       exampleDates: ['2026-12-24'],
+    });
+  });
+
+  it('rejects a cleared or invalid effective date', () => {
+    const config = { weekday: 3, firstPayday: 2, secondPayday: 4, daysAfterPeriodEnd: 0 };
+
+    expect(validateNthWeekdayEffectiveOn(config, '', '2026-12-01')).toEqual({
+      valid: false,
+      message: 'Enter an effective date.',
+      suggestedDate: null,
+      exampleDates: [],
+    });
+    expect(validateNthWeekdayEffectiveOn(config, '   ', '2026-12-01')).toEqual({
+      valid: false,
+      message: 'Enter an effective date.',
+      suggestedDate: null,
+      exampleDates: [],
+    });
+    expect(validateNthWeekdayEffectiveOn(config, '2026-02-30', '2026-12-01')).toEqual({
+      valid: false,
+      message: 'Enter a valid effective date.',
+      suggestedDate: null,
+      exampleDates: [],
     });
   });
 });

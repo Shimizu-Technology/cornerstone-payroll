@@ -48,12 +48,7 @@ import { correctionRunPath, currentAppPath, importedPayRunPath, payRunPath, type
 import { ApiError, companiesApi, payrollHistoryApi, payPeriodsApi, payScheduleSettingsApi, type PaydayDecision, type PayrollCommitSnapshot, type PayrollGoLiveGateState, type PayrollHistoryRecord } from '@/services/api';
 import type { PayPeriod, PayRunPurpose } from '@/types';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
-import {
-  describeNthWeekdayShort,
-  isValidPaydayPair,
-  isValidWeekday,
-  periodContainingDate,
-} from '@/lib/nthWeekdaySchedule';
+import { describeNthWeekdayShort } from '@/lib/nthWeekdaySchedule';
 
 const RUN_PURPOSE_LABELS: Record<PayRunPurpose, string> = {
   regular: 'Regular payroll',
@@ -711,33 +706,17 @@ export function PayPeriods() {
 
       if (schedule.period_rule === 'semimonthly_nth_weekdays') {
         const suggested = response.pay_schedule_settings.suggested_period;
-        let startIso = suggested?.start_date ?? '';
-        let endIso = suggested?.end_date ?? '';
+        const startIso = suggested?.start_date ?? '';
+        const endIso = suggested?.end_date ?? '';
         let selectedPayDate = suggested?.pay_date ?? '';
-
-        if ((!startIso || !endIso)
-          && isValidWeekday(schedule.semimonthly_weekday)
-          && isValidPaydayPair(schedule.semimonthly_first_ordinal, schedule.semimonthly_second_ordinal)
-          && schedule.pay_date_rule === 'days_after_period_end'
-        ) {
-          const fallback = periodContainingDate({
-            weekday: schedule.semimonthly_weekday,
-            firstPayday: schedule.semimonthly_first_ordinal!,
-            secondPayday: schedule.semimonthly_second_ordinal!,
-            daysAfterPeriodEnd: schedule.pay_date_offset_days ?? 0,
-          }, guamBusinessDate());
-          if (fallback) {
-            startIso = fallback.startDate;
-            endIso = fallback.endDate;
-            selectedPayDate = fallback.nominalPayDate;
-          }
-        }
 
         if (!startIso || !endIso) {
           if (!createDatesEditedRef.current) {
             setFormData((current) => ({ ...current, start_date: '', end_date: '', pay_date: '' }));
+            setScheduleContext(`${confirmation}: no scheduled pay period is available for this date. Enter and verify the pay period dates manually.`);
+          } else {
+            setScheduleContext(`${confirmation}: your entered dates were kept.`);
           }
-          setScheduleContext(`${confirmation}: enter and verify the pay period dates manually.`);
           return;
         }
 
@@ -761,19 +740,21 @@ export function PayPeriods() {
             pay_date: selectedPayDate,
           }));
           if (!isComparisonOnlyPayDate(selectedPayDate)) void loadCurrentNextCheckNumber();
+          const shortPair = describeNthWeekdayShort(
+            schedule.semimonthly_first_ordinal,
+            schedule.semimonthly_second_ordinal,
+            schedule.semimonthly_weekday,
+          );
+          setScheduleContext(
+            ruleMoved
+              ? `${confirmation}: dates filled from your schedule. Pay date moved for a bank holiday — check Pay Date below.`
+              : shortPair
+                ? `${confirmation}: dates filled from your schedule (${shortPair}).`
+                : `${confirmation}: dates filled from your schedule.`,
+          );
+        } else {
+          setScheduleContext(`${confirmation}: your entered dates were kept.`);
         }
-        const shortPair = describeNthWeekdayShort(
-          schedule.semimonthly_first_ordinal,
-          schedule.semimonthly_second_ordinal,
-          schedule.semimonthly_weekday,
-        );
-        setScheduleContext(
-          ruleMoved
-            ? `${confirmation}: dates filled from your schedule. Pay date moved for a bank holiday — check Pay Date below.`
-            : shortPair
-              ? `${confirmation}: dates filled from your schedule (${shortPair}).`
-              : `${confirmation}: dates filled from your schedule.`,
-        );
         return;
       }
 

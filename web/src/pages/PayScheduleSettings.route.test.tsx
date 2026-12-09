@@ -141,8 +141,9 @@ describe('/pay-schedule-settings route access for accountants', () => {
   it('lets an accountant open /pay-schedule-settings and renders only the read-only summary view', async () => {
     renderPayScheduleRoute();
 
-    expect(await screen.findByText('Twice a month: 2nd and 4th Wednesday, paid on the last day of the period (24 paydays/year).')).toBeTruthy();
-    expect(screen.getByText('Overtime workweek starts on Thursday. Effective Dec 10, 2026.')).toBeTruthy();
+    expect(await screen.findByText('Twice a month: scheduled paydays on the 2nd and 4th Wednesday, on the last day of the period (24 paydays/year, before weekend or holiday moves).')).toBeTruthy();
+    expect(screen.getByText('Pay schedule effective Dec 10, 2026.')).toBeTruthy();
+    expect(screen.getByText('Overtime workweek starts on Thursday. Workweek effective Dec 10, 2026.')).toBeTruthy();
     expect(screen.getByText('Read-only schedule.')).toBeTruthy();
     expect(screen.getByText('Paydays on weekends and bank holidays')).toBeTruthy();
     expect(screen.queryByText('Redirected to dashboard')).toBeNull();

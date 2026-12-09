@@ -873,6 +873,57 @@ RSpec.describe "Api::V1::Admin::PayScheduleSettings", type: :request do
       expect(response.parsed_body.dig("pay_schedule_settings", "payday_rule", "rule")).to eq("no_shift")
     end
 
+    it "returns payday_rule_at_effective_on for a queued future rule while keeping payday_rule scoped to today, and lets an explicit no_shift override the queued rule" do
+      allow(PayrollBusinessClock).to receive(:today).and_return(Date.new(2026, 8, 3))
+      allow_any_instance_of(Api::V1::Admin::PayScheduleSettingsController)
+        .to receive(:configuration_date).and_return(Date.new(2026, 8, 3))
+
+      ClientOperatingProfiles::UpdateService.new(
+        company: company,
+        actor: admin_user,
+        effective_on: "2026-08-10",
+        changes: { PaydayRule::RULE_SETTING => "next_business_day" },
+        reason: "Future holiday rule",
+        lock_version: 0
+      ).call
+
+      get "/api/v1/admin/pay_schedule_settings"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("pay_schedule_settings", "payday_rule", "rule")).to eq("no_shift")
+      expect(response.parsed_body.dig("pay_schedule_settings", "payday_rule_at_effective_on")).to be_nil
+
+      get "/api/v1/admin/pay_schedule_settings", params: { effective_on: "2026-08-10" }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("pay_schedule_settings", "payday_rule", "rule")).to eq("no_shift")
+      expect(response.parsed_body.dig("pay_schedule_settings", "payday_rule_at_effective_on", "rule")).to eq("next_business_day")
+      lock_version = response.parsed_body.dig("pay_schedule_settings", "operating_profile_lock_version")
+
+      put "/api/v1/admin/pay_schedule_settings", params: {
+        pay_schedule_settings: {
+          effective_on: "2026-08-10",
+          payday_non_business_day_rule: "no_shift",
+          operating_profile_lock_version: lock_version,
+          pay_schedule: {
+            frequency: "semimonthly",
+            period_rule: "semimonthly",
+            pay_date_rule: "days_after_period_end",
+            pay_date_offset_days: 5,
+            timezone: "Pacific/Guam",
+            notes: "Keep scheduled date on Aug 10"
+          },
+          workweek: {
+            starts_on_weekday: 0,
+            starts_at_minutes: 0,
+            timezone: "Pacific/Guam",
+            notes: "Confirmed workweek"
+          }
+        }
+      }, as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(PaydayRule.settings_for(company, on: Date.new(2026, 8, 10)).first).to eq("no_shift")
+    end
+
     it "filters open_calculated_history_runs server-side by schedule effective_on or preview effective_on and company" do
       other_company = create(:company, pay_frequency: "semimonthly")
       before_run = create(:pay_period, company: company, status: "calculated", committed_at: nil,

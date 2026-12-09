@@ -5379,6 +5379,7 @@ export interface PayScheduleSettingsResponse {
     };
     next_firm_schedule?: (FirmScheduleDates & { start_date: string; end_date: string }) | null;
     payday_rule?: { rule: PaydayRuleKey; rule_label: string; calendar: PaydayCalendarKey };
+    payday_rule_at_effective_on?: { rule: PaydayRuleKey; rule_label: string; calendar: PaydayCalendarKey } | null;
     operating_profile_lock_version?: number;
     suggested_period?: PayScheduleSuggestedPeriod | null;
     open_calculated_history_runs?: OpenCalculatedHistoryRun[];

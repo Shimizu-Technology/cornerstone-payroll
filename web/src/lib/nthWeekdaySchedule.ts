@@ -185,8 +185,21 @@ export function validateNthWeekdayEffectiveOn(
   effectiveOnIso: string,
   latestEffectiveOn?: string | null,
 ): NthWeekdayEffectiveValidation {
-  if (!effectiveOnIso || !parseDay(effectiveOnIso)) {
-    return { valid: true, message: null, suggestedDate: null, exampleDates: [] };
+  if (!effectiveOnIso || !effectiveOnIso.trim()) {
+    return {
+      valid: false,
+      message: 'Enter an effective date.',
+      suggestedDate: null,
+      exampleDates: [],
+    };
+  }
+  if (!parseDay(effectiveOnIso)) {
+    return {
+      valid: false,
+      message: 'Enter a valid effective date.',
+      suggestedDate: null,
+      exampleDates: [],
+    };
   }
 
   const latestDay = latestEffectiveOn ? parseDay(latestEffectiveOn) : null;
@@ -293,14 +306,14 @@ export function buildNthWeekdayPreviewText(config: NthWeekdayConfig, referenceIs
 
   const timing = config.daysAfterPeriodEnd === 0
     ? `Periods run ${SCHEDULE_WEEKDAYS[startWeekday]} through ${SCHEDULE_WEEKDAYS[endWeekday]} (${lengths}).`
-    : `Periods run ${SCHEDULE_WEEKDAYS[startWeekday]} through ${SCHEDULE_WEEKDAYS[endWeekday]} (${lengths}), paid ${config.daysAfterPeriodEnd} ${config.daysAfterPeriodEnd === 1 ? 'day' : 'days'} after the period ends.`;
+    : `Periods run ${SCHEDULE_WEEKDAYS[startWeekday]} through ${SCHEDULE_WEEKDAYS[endWeekday]} (${lengths}), scheduled ${config.daysAfterPeriodEnd} ${config.daysAfterPeriodEnd === 1 ? 'day' : 'days'} after the period ends.`;
 
-  const base = `Paid on the ${pairText} of each month (24 paydays/year). ${timing}`;
+  const base = `Scheduled paydays are the ${pairText} of each month (24 paydays/year). ${timing}`;
   if (nextTwo.length < 2) return base;
 
   const firstText = `${formatDate(nextTwo[0].nominalPayDate, { includeWeekday: true })} (${formatPreviewRange(nextTwo[0].startDate, nextTwo[0].endDate)})`;
   const secondText = `${formatDate(nextTwo[1].nominalPayDate, { includeWeekday: true })} (${formatPreviewRange(nextTwo[1].startDate, nextTwo[1].endDate)})`;
-  return `${base} Next two: ${firstText} and ${secondText}.`;
+  return `${base} Next two scheduled paydays (before weekend or holiday moves): ${firstText} and ${secondText}.`;
 }
 
 /** Plain-English read-only summary for accountants viewing a saved twice-a-month weekday schedule. */
@@ -314,7 +327,7 @@ export function buildNthWeekdayReadOnlySummary(config: {
   if (!pairText) return null;
   const days = config.daysAfterPeriodEnd ?? 0;
   const timing = days === 0
-    ? 'paid on the last day of the period'
-    : `paid ${days} ${days === 1 ? 'day' : 'days'} after the period ends`;
-  return `Twice a month: ${pairText}, ${timing} (24 paydays/year).`;
+    ? 'on the last day of the period'
+    : `${days} ${days === 1 ? 'day' : 'days'} after the period ends`;
+  return `Twice a month: scheduled paydays on the ${pairText}, ${timing} (24 paydays/year, before weekend or holiday moves).`;
 }

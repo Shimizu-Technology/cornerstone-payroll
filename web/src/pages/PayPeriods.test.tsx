@@ -615,6 +615,7 @@ describe('PayPeriods final paycheck query parameters', () => {
 });
 
 describe('twice a month on set weekdays (New Pay Period defaults)', () => {
+  beforeEach(() => vi.clearAllMocks());
   afterEach(() => vi.useRealTimers());
 
   const nthWeekdaySchedule = {
@@ -764,5 +765,87 @@ describe('twice a month on set weekdays (New Pay Period defaults)', () => {
 
     await waitFor(() => expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-11-12'));
     expect(screen.getByText('Confirmed: dates filled from your schedule. Pay date moved for a bank holiday — check Pay Date below.')).toBeTruthy();
+  });
+
+  it('preserves manual entry without regenerating a rejected period when suggested_period is null', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-30T12:00:00+10:00'));
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([]));
+    apiMocks.companyGet.mockResolvedValue({ company: { next_check_number: 1001 } });
+    apiMocks.payScheduleGet.mockResolvedValue({
+      pay_schedule_settings: {
+        pay_schedule: {
+          ...nthWeekdaySchedule,
+          effective_on: '2026-01-01',
+          ends_on: '2026-12-31',
+        },
+        suggested_period: null,
+      },
+    });
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+
+    expect(await screen.findByText('Confirmed: no scheduled pay period is available for this date. Enter and verify the pay period dates manually.')).toBeTruthy();
+    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('');
+    expect(apiMocks.paydayProposal).not.toHaveBeenCalled();
+  });
+
+  it('says entered dates were kept instead of schedule-filled when the operator edits dates while paydayProposal is pending', async () => {
+    let resolveProposal!: (value: unknown) => void;
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([]));
+    apiMocks.companyGet.mockResolvedValue({ company: { next_check_number: 1001 } });
+    apiMocks.payScheduleGet.mockResolvedValue({
+      pay_schedule_settings: {
+        pay_schedule: nthWeekdaySchedule,
+        suggested_period: {
+          start_date: '2026-10-29',
+          end_date: '2026-11-11',
+          pay_date: '2026-11-12',
+        },
+      },
+    });
+    apiMocks.paydayProposal.mockImplementationOnce(() => new Promise((resolve) => { resolveProposal = resolve; }));
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+    await waitFor(() => expect(apiMocks.paydayProposal).toHaveBeenCalledWith('2026-10-29', '2026-11-11'));
+
+    // Operator enters manual dates before paydayProposal resolves
+    fireEvent.change(screen.getByLabelText('Start Date'), { target: { value: '2026-11-01' } });
+    fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-11-15' } });
+    fireEvent.change(screen.getByLabelText('Pay Date'), { target: { value: '2026-11-18' } });
+
+    await act(async () => {
+      resolveProposal({
+        payday_decision: {
+          scheduled_on: '2026-11-11',
+          pay_on: '2026-11-12',
+          status: 'shifted',
+          rule: 'next_business_day',
+          rule_label: 'Next business day (within 7 days of the period end)',
+          calendar: 'fed_and_guam',
+          closure: 'Veterans Day',
+          reason: 'Wed Nov 11, 2026 is Veterans Day, a bank holiday. Moved to the next business day.',
+          year_change: false,
+          requires_confirmation: false,
+          previous_on: '2026-11-10',
+          next_on: '2026-11-12',
+          limit_on: '2026-11-18',
+          floor_on: '2026-11-11',
+          period_end: '2026-11-11',
+        },
+      });
+    });
+
+    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('2026-11-01');
+    expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe('2026-11-15');
+    expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-11-18');
+    expect(screen.getByText('Confirmed: your entered dates were kept.')).toBeTruthy();
+    expect(screen.queryByText(/dates filled from your schedule/i)).toBeNull();
   });
 });
