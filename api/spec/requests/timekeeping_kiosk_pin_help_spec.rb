@@ -209,7 +209,8 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
         "worker_code" => "1101", "set_by" => "staff", "locked_until" => nil, "can_change" => true
       )
       expect(response.parsed_body.fetch("kiosk_pin").keys).to contain_exactly(
-        "worker_code", "set_by", "configured_at", "locked_until", "can_change"
+        "worker_code", "set_by", "configured_at", "locked_until", "can_change",
+        "can_generate", "identification_mode", "pin_length", "pin_self_set_pending"
       )
       expect_no_secrets!("2468")
     end
@@ -231,7 +232,8 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       expect(audit.event_category).to eq("security")
       expect(audit.metadata.to_json).not_to include("5821")
       expect(audit.metadata.keys).to contain_exactly(
-        "credential_id", "employee_id", "clock_subject_id", "lock_event_ids", "closed_sessions_count"
+        "credential_id", "employee_id", "clock_subject_id", "lock_event_ids",
+        "closed_sessions_count", "identification_mode", "generation_mode"
       )
     end
 
@@ -353,7 +355,9 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       expect(body.fetch("workers").first).to include("full_name" => "Kai Reyes", "worker_code" => "1103")
       expect(body.fetch("workers").first.fetch("locked_until")).to be_present
       expect(body.fetch("workers").map { |row| row.fetch("worker_code") }).to contain_exactly("1101", "1102", "1103", "1104")
-      expect(body.fetch("workers").flat_map(&:keys).uniq).to contain_exactly("employee_id", "full_name", "worker_code", "locked_until")
+      expect(body.fetch("workers").flat_map(&:keys).uniq).to contain_exactly(
+        "employee_id", "full_name", "worker_code", "pin_self_set_pending", "locked_until"
+      )
       expect_no_secrets!("2468", "1357", "8642", "9753")
     end
 
@@ -666,16 +670,67 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       )
     end
 
-    it "keeps a worker from choosing their own PIN, and says the time clock assigns them" do
-      before_digest = credential_for(employee_a).pin_lookup_digest
-      get "/api/v1/employee/kiosk_pin", headers: worker_headers(worker_a, link_a)
-      expect(response.parsed_body.dig("kiosk_pin", "can_change")).to be(false)
+    it "lets a worker choose a 6-digit PIN or generate one in PIN-only mode, with neutral errors and a 5/day cap" do
+      other_pin = TenantScope.with_company(company.id) do
+        pin = Timekeeping::KioskPinLookup.generate!(company_id: company.id)
+        credential_for(employee_b).update!(
+          pin_verifier: Timekeeping::KioskPinVerifier.hash_pin(pin),
+          pin_lookup_digest: Timekeeping::KioskPinLookup.compute(pin, company_id: company.id),
+          pin_lookup_key_version: Timekeeping::KioskLookupKey::CURRENT_VERSION
+        )
+        pin
+      end
 
+      get "/api/v1/employee/kiosk_pin", headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:ok)
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
+      expect(response.parsed_body.fetch("kiosk_pin")).to include(
+        "can_change" => true,
+        "can_generate" => true,
+        "identification_mode" => "pin_only",
+        "pin_length" => 6,
+        "pin_self_set_pending" => false
+      )
+
+      # Format errors must require 6 digits in PIN-only mode.
       change_pin(worker_a, link_a, "5821")
-      expect(response).to have_http_status(:conflict)
-      expect(response.parsed_body.fetch("code")).to eq("pin_assigned_by_system")
-      expect(response.parsed_body.fetch("error")).to include("gives out PINs automatically")
-      expect(credential_for(employee_a).pin_lookup_digest).to eq(before_digest)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("code")).to eq("invalid_pin")
+
+      # Weak PIN and coworker's PIN return the exact same neutral error (no enumeration).
+      change_pin(worker_a, link_a, "123456")
+      expect(response).to have_http_status(:unprocessable_entity)
+      weak_body = response.parsed_body
+      expect(weak_body).to eq("code" => "pin_unavailable", "error" => "That PIN can't be used — try another.")
+
+      change_pin(worker_a, link_a, other_pin)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to eq(weak_body)
+
+      # Choosing a strong unused 6-digit PIN succeeds and updates the lookup digest.
+      before_digest = credential_for(employee_a).pin_lookup_digest
+      chosen_pin = %w[482917 593826 739184].find { |candidate| candidate != other_pin }
+      change_pin(worker_a, link_a, chosen_pin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(credential_for(employee_a).pin_lookup_digest).not_to eq(before_digest)
+      expect(Timekeeping::KioskPinVerifier.verify_pin(chosen_pin, credential_for(employee_a).pin_verifier)).to be(true)
+
+      # Option A: "Get a new PIN" generates a strong 6-digit PIN shown once with no-store.
+      post "/api/v1/employee/kiosk_pin/generate", headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
+      generated = response.parsed_body.fetch("pin")
+      expect(generated).to match(/\A\d{6}\z/)
+      expect(Timekeeping::KioskPinVerifier.verify_pin(generated, credential_for(employee_a).pin_verifier)).to be(true)
+
+      # Rejected attempts count toward the 5-per-24h cap (2 rejected + 1 chosen + 1 generated = 4 so far).
+      change_pin(worker_a, link_a, "111111")
+      expect(response).to have_http_status(:unprocessable_entity)
+
+      # 6th attempt in 24h is rate-limited.
+      change_pin(worker_a, link_a, "849273")
+      expect(response).to have_http_status(:too_many_requests)
+      expect(response.parsed_body.fetch("code")).to eq("pin_change_limited")
     end
   end
 

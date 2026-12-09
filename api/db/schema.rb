@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_09_153000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -7804,16 +7804,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.bigint "kiosk_device_id"
     t.bigint "kiosk_session_id"
     t.string "end_capture_channel"
+    t.datetime "undone_at"
+    t.string "undone_action_key", limit: 128
+    t.datetime "undo_reopened_at"
+    t.string "undo_reopened_action_key", limit: 128
     t.index ["actor_user_id"], name: "index_timekeeping_breaks_on_actor_user_id"
     t.index ["company_id", "clock_subject_id", "end_action_key"], name: "idx_timekeeping_breaks_scoped_end_key", unique: true, where: "(end_action_key IS NOT NULL)"
     t.index ["company_id", "clock_subject_id", "start_action_key"], name: "idx_timekeeping_breaks_scoped_start_key", unique: true
+    t.index ["company_id", "clock_subject_id", "undone_action_key"], name: "idx_timekeeping_breaks_scoped_undone_key", unique: true, where: "(undone_action_key IS NOT NULL)"
     t.index ["company_id", "kiosk_device_id"], name: "idx_timekeeping_breaks_kiosk_device", where: "(kiosk_device_id IS NOT NULL)"
     t.index ["company_id", "shift_id", "started_at", "id"], name: "idx_timekeeping_breaks_shift_history"
     t.index ["company_id", "shift_id"], name: "idx_timekeeping_breaks_one_active_per_shift", unique: true, where: "((status)::text = 'active'::text)"
     t.index ["employee_account_link_id"], name: "index_timekeeping_breaks_on_employee_account_link_id"
     t.index ["id", "company_id"], name: "idx_timekeeping_breaks_tenant_key", unique: true
     t.index ["module_switch_id", "company_id"], name: "idx_timekeeping_breaks_module_switch"
-    t.check_constraint "((break_type::text <> ALL (ARRAY['paid_rest'::character varying::text, 'on_duty_meal'::character varying::text])) OR paid = true AND qualifying_unpaid_meal = false) AND (break_type::text <> 'on_duty_meal'::text OR fully_relieved IS DISTINCT FROM true) AND (qualifying_unpaid_meal = false OR break_type::text = 'unpaid_meal'::text AND status::text = 'completed'::text AND fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval AND duration_seconds >= 1800 AND paid = false) AND (break_type::text <> 'unpaid_meal'::text OR status::text <> 'completed'::text OR qualifying_unpaid_meal = (fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval) AND paid = (NOT (fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval)))", name: "timekeeping_breaks_compensation_check"
     t.check_constraint "break_type::text = ANY (ARRAY['paid_rest'::character varying::text, 'unpaid_meal'::character varying::text, 'on_duty_meal'::character varying::text])", name: "timekeeping_breaks_type_check"
     t.check_constraint "capture_channel::text <> 'kiosk'::text OR kiosk_device_id IS NOT NULL AND kiosk_session_id IS NOT NULL AND employee_id IS NOT NULL AND actor_user_id IS NULL AND employee_account_link_id IS NULL", name: "timekeeping_breaks_kiosk_check"
     t.check_constraint "capture_channel::text <> 'manual_recovery'::text OR kiosk_device_id IS NULL AND kiosk_session_id IS NULL", name: "timekeeping_breaks_manual_no_kiosk_check"
@@ -7827,8 +7831,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.check_constraint "end_capture_channel IS NULL OR (end_capture_channel::text = ANY (ARRAY['phone'::character varying::text, 'manual_recovery'::character varying::text, 'kiosk'::character varying::text]))", name: "timekeeping_breaks_end_channel_check"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "timekeeping_breaks_metadata_check"
     t.check_constraint "notes IS NULL OR char_length(notes) <= 500", name: "timekeeping_breaks_notes_check"
-    t.check_constraint "status::text = 'active'::text AND ended_at IS NULL AND end_work_date IS NULL AND duration_seconds IS NULL AND end_action_key IS NULL AND qualifying_unpaid_meal = false AND fully_relieved IS DISTINCT FROM true OR status::text = 'completed'::text AND ended_at IS NOT NULL AND end_work_date IS NOT NULL AND ended_at >= started_at AND end_work_date >= start_work_date AND duration_seconds IS NOT NULL AND duration_seconds >= 0 AND duration_seconds::numeric = floor(EXTRACT(epoch FROM ended_at - started_at)) AND end_action_key IS NOT NULL", name: "timekeeping_breaks_lifecycle_check"
-    t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'completed'::character varying::text])", name: "timekeeping_breaks_status_check"
+    t.check_constraint "status::text = 'active'::text AND ended_at IS NULL AND end_work_date IS NULL AND duration_seconds IS NULL AND end_action_key IS NULL AND end_capture_channel IS NULL AND qualifying_unpaid_meal = false AND fully_relieved IS DISTINCT FROM true AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'completed'::text AND ended_at IS NOT NULL AND end_work_date IS NOT NULL AND ended_at >= started_at AND end_work_date >= start_work_date AND duration_seconds IS NOT NULL AND duration_seconds >= 0 AND duration_seconds::numeric = floor(EXTRACT(epoch FROM ended_at - started_at)) AND end_action_key IS NOT NULL AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'undone'::text AND ended_at = started_at AND end_work_date = start_work_date AND duration_seconds = 0 AND end_action_key IS NULL AND end_capture_channel IS NULL AND paid = false AND qualifying_unpaid_meal = false AND fully_relieved IS NULL AND undone_at IS NOT NULL AND undone_at >= started_at AND undone_action_key IS NOT NULL AND char_length(btrim(undone_action_key::text)) >= 1 AND char_length(btrim(undone_action_key::text)) <= 128", name: "timekeeping_breaks_lifecycle_check"
+    t.check_constraint "status::text = 'undone'::text OR ((break_type::text <> ALL (ARRAY['paid_rest'::character varying, 'on_duty_meal'::character varying]::text[])) OR paid = true AND qualifying_unpaid_meal = false) AND (break_type::text <> 'on_duty_meal'::text OR fully_relieved IS DISTINCT FROM true) AND (qualifying_unpaid_meal = false OR break_type::text = 'unpaid_meal'::text AND status::text = 'completed'::text AND fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval AND duration_seconds >= 1800 AND paid = false) AND (break_type::text <> 'unpaid_meal'::text OR status::text <> 'completed'::text OR qualifying_unpaid_meal = (fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval) AND paid = (NOT (fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval)))", name: "timekeeping_breaks_compensation_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'completed'::character varying, 'undone'::character varying]::text[])", name: "timekeeping_breaks_status_check"
+    t.check_constraint "undo_reopened_at IS NULL AND undo_reopened_action_key IS NULL OR undo_reopened_at IS NOT NULL AND undo_reopened_at >= started_at AND undo_reopened_action_key IS NOT NULL AND char_length(btrim(undo_reopened_action_key::text)) >= 1 AND char_length(btrim(undo_reopened_action_key::text)) <= 128", name: "timekeeping_breaks_undo_reopened_check"
     t.check_constraint "workweek_started_on <= start_work_date", name: "timekeeping_breaks_workweek_check"
     t.exclusion_constraint "company_id WITH =, shift_id WITH =, tsrange(started_at, ended_at, '[)'::text) WITH &&", using: :gist, name: "timekeeping_breaks_no_overlapping_intervals"
   end
@@ -8096,6 +8102,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.datetime "updated_at", null: false
     t.string "pin_lookup_digest"
     t.integer "pin_lookup_key_version", limit: 2
+    t.boolean "pin_self_set_pending", default: false, null: false
     t.index "company_id, lower(btrim((worker_code)::text))", name: "idx_tk_kiosk_creds_company_code", unique: true
     t.index ["company_id", "clock_subject_id"], name: "idx_tk_kiosk_creds_company_subject", unique: true
     t.index ["company_id", "employee_id"], name: "idx_tk_kiosk_creds_company_employee", unique: true
@@ -8108,6 +8115,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.check_constraint "pin_lookup_digest IS NULL AND pin_lookup_key_version IS NULL OR pin_lookup_digest IS NOT NULL AND pin_lookup_key_version IS NOT NULL", name: "tk_kiosk_creds_lookup_version_check"
     t.check_constraint "pin_lookup_digest IS NULL OR pin_lookup_digest IS NOT NULL AND pin_lookup_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tk_kiosk_creds_lookup_digest_check"
     t.check_constraint "pin_lookup_key_version IS NULL OR pin_lookup_key_version IS NOT NULL AND pin_lookup_key_version >= 1", name: "tk_kiosk_creds_lookup_version_min_check"
+    t.check_constraint "pin_self_set_pending = false OR pin_lookup_digest IS NULL AND pin_lookup_key_version IS NULL", name: "tk_kiosk_creds_self_set_pending_check"
     t.check_constraint "status::text = 'active'::text AND disabled_at IS NULL AND disabled_by_user_id IS NULL OR status::text = 'disabled'::text AND disabled_at IS NOT NULL AND disabled_by_user_id IS NOT NULL", name: "tk_kiosk_creds_lifecycle_check"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'disabled'::character varying::text])", name: "tk_kiosk_creds_status_check"
     t.check_constraint "worker_code::text ~ '^[A-Z0-9][A-Z0-9-]{1,23}$'::text", name: "tk_kiosk_creds_worker_code_check"
@@ -8179,11 +8187,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.datetime "created_at", null: false
     t.bigint "kiosk_device_id"
     t.bigint "kiosk_session_id"
+    t.datetime "undone_at"
+    t.string "undone_action_key", limit: 128
     t.index ["actor_user_id"], name: "index_timekeeping_punches_on_actor_user_id"
     t.index ["company_id", "clock_subject_id", "client_action_key"], name: "idx_timekeeping_punches_scoped_action_key", unique: true
     t.index ["company_id", "clock_subject_id", "occurred_at", "id"], name: "idx_timekeeping_punches_subject_history", order: { occurred_at: :desc, id: :desc }
+    t.index ["company_id", "clock_subject_id", "undone_action_key"], name: "idx_timekeeping_punches_scoped_undone_key", unique: true, where: "(undone_action_key IS NOT NULL)"
     t.index ["company_id", "kiosk_device_id"], name: "idx_tk_punches_company_kiosk_device", where: "(kiosk_device_id IS NOT NULL)"
-    t.index ["company_id", "shift_id", "punch_type"], name: "idx_timekeeping_punches_shift_type", unique: true
+    t.index ["company_id", "shift_id", "punch_type"], name: "idx_timekeeping_punches_shift_type", unique: true, where: "(undone_at IS NULL)"
     t.index ["employee_account_link_id"], name: "index_timekeeping_punches_on_employee_account_link_id"
     t.index ["id", "company_id", "clock_subject_id", "shift_id", "punch_type", "capture_channel", "client_action_key", "actor_user_id"], name: "idx_timekeeping_punches_action_target_key", unique: true
     t.index ["id", "company_id", "clock_subject_id", "shift_id", "punch_type", "capture_channel", "client_action_key"], name: "idx_tk_punches_action_identity_key", unique: true
@@ -8200,6 +8211,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.check_constraint "employee_account_link_id IS NULL OR employee_id IS NOT NULL", name: "timekeeping_punches_link_employee_check"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "timekeeping_punches_metadata_check"
     t.check_constraint "punch_type::text = ANY (ARRAY['clock_in'::character varying::text, 'clock_out'::character varying::text])", name: "timekeeping_punches_type_check"
+    t.check_constraint "undone_at IS NULL AND undone_action_key IS NULL OR undone_at IS NOT NULL AND undone_at >= occurred_at AND undone_action_key IS NOT NULL AND char_length(btrim(undone_action_key::text)) >= 1 AND char_length(btrim(undone_action_key::text)) <= 128", name: "timekeeping_punches_undone_check"
     t.check_constraint "workweek_started_on <= work_date", name: "timekeeping_punches_workweek_check"
   end
 
@@ -8477,17 +8489,23 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_09_150000) do
     t.string "entry_source", default: "phone", null: false
     t.integer "paid_break_seconds", default: 0, null: false
     t.integer "unpaid_break_seconds", default: 0, null: false
+    t.datetime "undone_at"
+    t.string "undone_action_key", limit: 128
+    t.datetime "undo_reopened_at"
+    t.string "undo_reopened_action_key", limit: 128
     t.index ["company_id", "clock_in_work_date"], name: "idx_timekeeping_shifts_company_work_date"
     t.index ["company_id", "clock_subject_id", "clocked_in_at", "id"], name: "idx_timekeeping_shifts_subject_history", order: { clocked_in_at: :desc, id: :desc }
+    t.index ["company_id", "clock_subject_id", "undone_action_key"], name: "idx_timekeeping_shifts_scoped_undone_key", unique: true, where: "(undone_action_key IS NOT NULL)"
     t.index ["company_id", "clock_subject_id"], name: "idx_timekeeping_shifts_one_active_per_subject", unique: true, where: "((status)::text = ANY (ARRAY[('working'::character varying)::text, ('on_break'::character varying)::text]))"
     t.index ["id", "company_id", "clock_subject_id"], name: "idx_timekeeping_shifts_subject_key", unique: true
     t.index ["id", "company_id"], name: "idx_timekeeping_shifts_tenant_key", unique: true
     t.index ["module_switch_id", "company_id"], name: "idx_timekeeping_shifts_module_switch"
-    t.check_constraint "(status::text = ANY (ARRAY['working'::character varying::text, 'on_break'::character varying::text])) AND clocked_out_at IS NULL AND clock_out_work_date IS NULL AND worked_seconds IS NULL OR status::text = 'completed'::text AND clocked_out_at IS NOT NULL AND clock_out_work_date IS NOT NULL AND clocked_out_at >= clocked_in_at AND clock_out_work_date >= clock_in_work_date AND worked_seconds IS NOT NULL AND worked_seconds >= 0", name: "timekeeping_shifts_lifecycle_check"
+    t.check_constraint "(status::text = ANY (ARRAY['working'::character varying, 'on_break'::character varying]::text[])) AND clocked_out_at IS NULL AND clock_out_work_date IS NULL AND worked_seconds IS NULL AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'completed'::text AND clocked_out_at IS NOT NULL AND clock_out_work_date IS NOT NULL AND clocked_out_at >= clocked_in_at AND clock_out_work_date >= clock_in_work_date AND worked_seconds IS NOT NULL AND worked_seconds >= 0 AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'undone'::text AND clocked_out_at = clocked_in_at AND clock_out_work_date = clock_in_work_date AND worked_seconds = 0 AND paid_break_seconds = 0 AND unpaid_break_seconds = 0 AND undone_at IS NOT NULL AND undone_at >= clocked_in_at AND undone_action_key IS NOT NULL AND char_length(btrim(undone_action_key::text)) >= 1 AND char_length(btrim(undone_action_key::text)) <= 128", name: "timekeeping_shifts_lifecycle_check"
     t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "timekeeping_shifts_timezone_check"
     t.check_constraint "entry_source::text = ANY (ARRAY['phone'::character varying::text, 'manual_recovery'::character varying::text])", name: "timekeeping_shifts_entry_source_check"
     t.check_constraint "paid_break_seconds >= 0", name: "timekeeping_shifts_paid_break_seconds_check"
-    t.check_constraint "status::text = ANY (ARRAY['working'::character varying::text, 'on_break'::character varying::text, 'completed'::character varying::text])", name: "timekeeping_shifts_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['working'::character varying, 'on_break'::character varying, 'completed'::character varying, 'undone'::character varying]::text[])", name: "timekeeping_shifts_status_check"
+    t.check_constraint "undo_reopened_at IS NULL AND undo_reopened_action_key IS NULL OR undo_reopened_at IS NOT NULL AND undo_reopened_at >= clocked_in_at AND undo_reopened_action_key IS NOT NULL AND char_length(btrim(undo_reopened_action_key::text)) >= 1 AND char_length(btrim(undo_reopened_action_key::text)) <= 128", name: "timekeeping_shifts_undo_reopened_check"
     t.check_constraint "unpaid_break_seconds >= 0", name: "timekeeping_shifts_unpaid_break_seconds_check"
     t.check_constraint "worked_seconds::numeric <= round(EXTRACT(epoch FROM clocked_out_at - clocked_in_at))", name: "timekeeping_shifts_worked_seconds_within_interval"
     t.check_constraint "workweek_started_on <= clock_in_work_date", name: "timekeeping_shifts_workweek_check"

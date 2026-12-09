@@ -84,12 +84,16 @@ module Api
           )
         end
 
-        # The PIN is shown once, on the slip; only a reset makes a new one.
+        # The PIN is shown once when generated; mode may be generate, custom, or worker_self_set.
         def assign_worker_pin
           skip_default_audit_log!
+          input = request.request_parameters
           render json: service.assign_worker_pin!(
             company: current_company,
             employee_id: params[:employee_id],
+            mode: input["mode"],
+            pin: input["pin"],
+            worker_code: input["worker_code"],
             authorize: write_authorizer
           )
         end
