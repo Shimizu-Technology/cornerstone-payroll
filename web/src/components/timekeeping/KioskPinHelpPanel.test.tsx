@@ -71,13 +71,13 @@ describe('KioskPinHelpPanel', () => {
     });
     render(<KioskPinHelpPanel helpApi={api} audience="supervisor" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Give Kai Reyes a new PIN' }));
-    expect(screen.getByText('Give Kai Reyes a new PIN?')).toBeTruthy();
+    expect(screen.getByText('Choose a time clock PIN for Kai Reyes')).toBeTruthy();
     expect(api.reset).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Give new PIN' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate PIN' }));
     expect(await screen.findByText('New time clock PIN for Kai Reyes')).toBeTruthy();
     expect(screen.getByText('902 451')).toBeTruthy();
-    expect(api.reset).toHaveBeenCalledWith('7');
+    expect(api.reset).toHaveBeenCalledWith('7', { mode: 'generate' });
 
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(screen.queryByText('902 451')).toBeNull());
@@ -91,7 +91,7 @@ describe('KioskPinHelpPanel', () => {
     });
     render(<KioskPinHelpPanel helpApi={api} audience="staff" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Give Kai Reyes a new PIN' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Give new PIN' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate PIN' }));
     expect(await screen.findByText('902 451')).toBeTruthy();
 
     fireEvent.keyDown(document, { key: 'Escape' });
@@ -115,7 +115,7 @@ describe('KioskPinHelpPanel', () => {
       expect(screen.queryByText(/Site kiosks/)).toBeNull();
       expect(screen.queryByText(/Number/)).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Give Ana Cruz a new PIN' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Give new PIN' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Generate PIN' }));
       expect(await screen.findByText('902 451')).toBeTruthy();
       expect(screen.queryByText(/Worker number/)).toBeNull();
       expect(screen.getByText(/They type just this PIN at the time clock/)).toBeTruthy();

@@ -84,6 +84,8 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
   const active = activeCredentialCount(workspace);
   const modeOptions = modes(pinLength(workspace), limit, active <= limit);
   const nearLimit = active >= pinOnlyWarningAt(workspace);
+  const needingPin = workspace.workers.filter((worker) => worker.status === 'active'
+    && (!worker.credential || worker.credential.status !== 'active' || worker.credential.pin_assigned === false)).length;
 
   if (!settings) {
     return (
@@ -189,6 +191,15 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
         )}
       </div>
 
+      {mode === 'pin_only' && needingPin > 0 && (
+        <div role="status" className="mt-4 rounded-lg border-2 border-amber-400 bg-amber-50 p-4 text-sm text-amber-950">
+          <p className="font-semibold">{needingPin} active {needingPin === 1 ? 'worker still needs' : 'workers still need'} a 6-digit PIN before this sign-in setup is ready.</p>
+          <Button type="button" className="mt-3" onClick={() => { void handleGivePins(); }} loading={givingPins} loadingLabel="Giving PINs…">
+            <KeyRound aria-hidden="true" className="mr-2 h-4 w-4" />Give PINs to workers who need one
+          </Button>
+        </div>
+      )}
+
       <fieldset className="mt-5" disabled={!moduleOpen || saving}>
         <legend className="text-sm font-medium text-neutral-800">Breaks at the time clock</legend>
         <div className="mt-2 space-y-2">
@@ -247,17 +258,8 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
               blocker.missing > 0 ? `${blocker.missing} ${blocker.missing === 1 ? 'worker has' : 'workers have'} no PIN yet` : null,
               blocker.duplicate > 0 ? `${blocker.duplicate} ${blocker.duplicate === 1 ? 'worker shares' : 'workers share'} a PIN with someone else` : null,
             ].filter(Boolean).join(', and ')}
-            . Give them new PINs, hand out the slips, then save again.
+            . Give them PINs, hand out the slips, then save again.
           </p>
-          <Button
-            type="button"
-            className="mt-3"
-            onClick={() => { void handleGivePins(); }}
-            loading={givingPins}
-            loadingLabel="Giving PINs…"
-          >
-            <KeyRound aria-hidden="true" className="mr-2 h-4 w-4" />Give PINs to workers who need one
-          </Button>
         </div>
       )}
 

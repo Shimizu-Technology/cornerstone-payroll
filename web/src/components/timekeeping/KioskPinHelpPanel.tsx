@@ -21,6 +21,11 @@ function spacedPin(pin: string): string {
 }
 
 function failureMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiError && error.data && typeof error.data === 'object') {
+    const code = (error.data as Record<string, unknown>).code;
+    if (code === 'pin_unavailable') return "That PIN can't be used — try another.";
+    if (code === 'employee_portal_required') return 'This worker needs an active employee portal account before they can set their own PIN. Generate or type a PIN instead.';
+  }
   if (error instanceof ApiError && error.status === 404) return 'This worker is no longer in your list. Refresh to see the current list.';
   if (error instanceof ApiError && error.status === 403) return 'Your access to this company changed. Refresh the page.';
   return error instanceof Error && error.message ? error.message : fallback;
@@ -62,6 +67,9 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [dialogue, setDialogue] = useState<Dialogue | null>(null);
+  const [resetMode, setResetMode] = useState<'generate' | 'custom' | 'worker_self_set'>('generate');
+  const [customPin, setCustomPin] = useState('');
+  const [resetError, setResetError] = useState<string | null>(null);
 
   // Only the latest load may update the panel, so a slow first load can't
   // replace the list refreshed after an unlock or reset.
@@ -113,12 +121,16 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
     setBusy(worker.employee_id);
     setActionError(null);
     try {
-      const result = await helpApi.reset(worker.employee_id);
+      const result = await helpApi.reset(worker.employee_id, { mode: resetMode, ...(resetMode === 'custom' ? { pin: customPin } : {}) });
       replaceWorker(result.worker);
-      setDialogue({ step: 'issued', worker: result.worker, pin: result.pin });
+      if (result.pin) setDialogue({ step: 'issued', worker: result.worker, pin: result.pin });
+      else setDialogue(null);
+      setCustomPin('');
     } catch (error) {
-      setDialogue(null);
-      setActionError(failureMessage(error, `Could not give ${worker.full_name} a new PIN.`));
+      const message = failureMessage(error, `Could not give ${worker.full_name} a new PIN.`);
+      const code = error instanceof ApiError && error.data && typeof error.data === 'object' ? (error.data as Record<string, unknown>).code : null;
+      if (code === 'employee_portal_required' || code === 'pin_unavailable') setResetError(message);
+      else { setDialogue(null); setActionError(message); }
       void load();
     } finally {
       setBusy(null);
@@ -182,7 +194,9 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
                 <p className="break-words font-medium text-neutral-900">{worker.full_name}</p>
                 <p className="flex flex-wrap items-center gap-2 text-sm text-neutral-600">
                   {!pinOnly && <span>Number <span className="font-mono">{worker.worker_code}</span></span>}
-                  {worker.locked_until
+                  {worker.pin_self_set_pending
+                    ? <Badge variant="warning">Waiting for worker to set PIN</Badge>
+                    : worker.locked_until
                     ? <Badge variant="danger">{lockedUntilLabel(worker.locked_until)}</Badge>
                     : <Badge variant="success">Can sign in</Badge>}
                 </p>
@@ -222,21 +236,33 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
       <Dialog
         open={dialogue !== null}
         dismissOnEscape={dialogue?.step !== 'issued'}
-        onOpenChange={(open) => { if (!open && busy === null && dialogue?.step !== 'issued') setDialogue(null); }}
+        onOpenChange={(open) => { if (!open && busy === null && dialogue?.step !== 'issued') { setDialogue(null); setCustomPin(''); } }}
       >
         {dialogue?.step === 'confirm' && (
           <DialogContent className="w-full max-w-md">
             <DialogHeader>
-              <DialogTitle>Give {dialogue.worker.full_name} a new PIN?</DialogTitle>
+                    <DialogTitle>Choose a time clock PIN for {dialogue.worker.full_name}</DialogTitle>
               <DialogDescription>
-                {pinOnly
-                  ? 'Their old PIN stops working now. You\u2019ll see the new PIN once, on the next screen.'
-                  : 'Their old PIN stops working now and their number is unlocked. You\u2019ll see the new PIN once, on the next screen.'}
+                {pinOnly ? 'Choose how they will get their PIN.' : 'Choose how they will get their new PIN.'}
               </DialogDescription>
             </DialogHeader>
+            <fieldset className="space-y-2" disabled={busy !== null}>
+              {[['worker_self_set', 'Let them set it in the app'], ['custom', "I'll type one"], ['generate', 'Generate one']].map(([value, label]) => (
+                <label key={value} className="flex min-h-11 items-center gap-2 rounded-lg border p-3 text-sm">
+                  <input type="radio" name="pin-reset-mode" checked={resetMode === value} onChange={() => { setResetMode(value as typeof resetMode); setResetError(null); }} />{label}
+                </label>
+              ))}
+            </fieldset>
+            {resetMode === 'custom' && (
+              <div>
+                <label htmlFor="pin-reset-custom" className="text-sm font-medium">{pinOnly ? '6-digit PIN' : 'PIN (4–8 digits)'}</label>
+                <input id="pin-reset-custom" inputMode="numeric" maxLength={pinOnly ? 6 : 8} value={customPin} onChange={(event) => setCustomPin(event.target.value.replace(/\D/g, '').slice(0, 8))} className="mt-1 w-full rounded-md border px-3 py-2 font-mono" />
+              </div>
+            )}
+            {resetError && <Alert tone="error">{resetError}</Alert>}
             <DialogFooter>
               <Button type="button" variant="ghost" disabled={busy !== null} onClick={() => setDialogue(null)}>Cancel</Button>
-              <Button type="button" loading={busy !== null} onClick={() => { void reset(dialogue.worker); }}>Give new PIN</Button>
+              <Button type="button" loading={busy !== null} disabled={resetMode === 'custom' && (pinOnly ? customPin.length !== 6 : customPin.length < 4)} onClick={() => { void reset(dialogue.worker); }}>{resetMode === 'worker_self_set' ? 'Ask worker to set PIN' : resetMode === 'custom' ? 'Save PIN' : 'Generate PIN'}</Button>
             </DialogFooter>
           </DialogContent>
         )}

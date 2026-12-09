@@ -15,7 +15,7 @@ import { MyJobCard } from './job';
 import { formatPhone } from '@/lib/display-phone';
 import { addressLines, longDate } from './format';
 import { useSignOut } from './hooks';
-import { changeKioskPin, guamDate, guamTime, kioskPinProblems, loadKioskPin, type KioskPinProblems, type KioskPinStatus } from './kiosk-pin';
+import { changeKioskPin, generateKioskPin, guamDate, guamTime, kioskPinProblems, loadKioskPin, type KioskPinProblems, type KioskPinStatus } from './kiosk-pin';
 import { SECURITY_PATH } from './security';
 import { Card, Chip, EmpButton, EmpButtonLink, Field, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
@@ -602,7 +602,7 @@ function kioskPinChangeMessage(error: unknown): string {
   if (error instanceof StepUpCancelledError) return "Not saved. To change your PIN, confirm it's you.";
   if (error instanceof EmployeeApiError) {
     switch (error.kind) {
-      case 'invalid': return "That PIN can't be used. Choose a different one.";
+      case 'invalid': return "That PIN can't be used — try another.";
       case 'conflict': return "Your company's time clock gives out PINs automatically. Ask your manager for a new one.";
       case 'rate_limited': return "You've changed your PIN too many times today. Try again tomorrow, or ask your manager.";
       case 'resource_not_found': return 'Your time clock number was turned off. Ask your manager.';
@@ -624,10 +624,10 @@ function KioskPinForm({ status, onSaved, onClose }: { status: KioskPinStatus; on
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [needsTwoStep, setNeedsTwoStep] = useState(false);
-  const digits = (value: string): string => value.replace(/\D/g, '').slice(0, 8);
+  const digits = (value: string): string => value.replace(/\D/g, '').slice(0, status.identificationMode === 'pin_only' ? 6 : 8);
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    const next = kioskPinProblems(pin, confirmation, status.workerCode);
+    const next = kioskPinProblems(pin, confirmation, status.workerCode, status.identificationMode === 'pin_only');
     setProblems(next);
     setError(null);
     setNeedsTwoStep(false);
@@ -654,11 +654,11 @@ function KioskPinForm({ status, onSaved, onClose }: { status: KioskPinStatus; on
     <form className="emp-form" onSubmit={(event) => { void submit(event); }} noValidate aria-label="New time clock PIN">
       <Field
         label="New PIN"
-        hint="4 to 8 digits. Avoid 1234, 1111 and your worker number."
+        hint={status.identificationMode === 'pin_only' ? 'Choose 6 digits. Avoid repeated digits and counting up or down.' : '4 to 8 digits. Avoid repeated digits and counting up or down.'}
         type="password"
         inputMode="numeric"
         autoComplete="new-password"
-        maxLength={8}
+        maxLength={status.identificationMode === 'pin_only' ? 6 : 8}
         value={pin}
         onChange={(event) => setPin(digits(event.target.value))}
         error={problems.pin}
@@ -670,7 +670,7 @@ function KioskPinForm({ status, onSaved, onClose }: { status: KioskPinStatus; on
         type="password"
         inputMode="numeric"
         autoComplete="new-password"
-        maxLength={8}
+        maxLength={status.identificationMode === 'pin_only' ? 6 : 8}
         value={confirmation}
         onChange={(event) => setConfirmation(digits(event.target.value))}
         error={problems.confirmation}
@@ -694,31 +694,64 @@ function KioskPinForm({ status, onSaved, onClose }: { status: KioskPinStatus; on
  * haven't given a time clock number.
  */
 export function KioskPinCard(): ReactElement | null {
-  const { readOnly, state: session } = useReadySession();
+  const { api, readOnly, state: session, reportError } = useReadySession();
   const brand = useBrand();
   const enabled = session.info.features.phoneClock === true && !readOnly;
   const { state, reload, update } = useEmployeeData<KioskPinStatus | null>(enabled ? 'kiosk-pin' : null, loadKioskPin, { refreshOnEntry: true });
   const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [generatedPin, setGeneratedPin] = useState<string | null>(null);
+  const [generating, setGenerating] = useState(false);
+  const [generateError, setGenerateError] = useState<string | null>(null);
   if (!enabled || state.status === 'loading') return null;
   if (state.status === 'error') return <Card title="Time clock PIN"><LoadProblem kind={state.kind} onRetry={reload} what="your time clock PIN" /></Card>;
   const status = state.data;
   if (!status) return null;
   const manager = askManager(brand, 'ask your manager');
+  const pinOnly = status.identificationMode === 'pin_only';
+  const canChoose = status.canChange || (pinOnly && status.pinSelfSetPending);
+  const getNewPin = async (): Promise<void> => {
+    if (generating) return;
+    setGenerating(true);
+    setGenerateError(null);
+    try {
+      const result = await generateKioskPin(api, session.link.id);
+      setGeneratedPin(result.pin);
+      if (result.status) update(result.status);
+    } catch (failure) {
+      if (isSessionError(failure)) reportError(failure);
+      else setGenerateError(kioskPinChangeMessage(failure));
+    } finally {
+      setGenerating(false);
+    }
+  };
   return (
     <Card title="Time clock PIN">
       <div className="space-y-4">
         {!editing && <SavedNotice notice={notice} />}
+        {status.pinSelfSetPending && <FormMessage tone="info"><strong>Set your 6-digit time clock PIN to start clocking in.</strong></FormMessage>}
+        {generatedPin && (
+          <div className="rounded-xl border-2 border-emerald-700 bg-emerald-50 p-4" role="status" aria-live="polite">
+            <p className="font-semibold text-emerald-950">Your new time clock PIN</p>
+            <p className="my-3 font-mono text-3xl font-bold tracking-[0.2em] text-neutral-950">{generatedPin}</p>
+            <p className="mb-3 text-sm text-emerald-950">Save this PIN now. It will only be shown once.</p>
+            <div className="flex flex-wrap gap-2">
+              <EmpButton variant="secondary" onClick={() => { void navigator.clipboard?.writeText(generatedPin); }}>Copy PIN</EmpButton>
+              <EmpButton onClick={() => setGeneratedPin(null)}>Done — I saved it</EmpButton>
+            </div>
+          </div>
+        )}
+        {generateError && <FormMessage tone="bad">{generateError}</FormMessage>}
         {status.lockedUntil && !editing && (
           <FormMessage tone="bad">
             <p>
               Your number is locked until {guamTime(status.lockedUntil)} after too many wrong PINs.
-              {status.canChange ? ' Changing your PIN unlocks it now.' : ` To get in sooner, ${manager}`}
+              {canChoose ? ' Changing your PIN unlocks it now.' : ` To get in sooner, ${manager}`}
             </p>
           </FormMessage>
         )}
         <div className="emp-details-list">
-          <DetailRow label="Worker number" value={status.workerCode} />
+          {!pinOnly && <DetailRow label="Worker number" value={status.workerCode} />}
           {editing ? <KioskPinForm
             status={status}
             onClose={() => setEditing(false)}
@@ -731,16 +764,21 @@ export function KioskPinCard(): ReactElement | null {
             <DetailRow
               label="PIN"
               value={status.setBy === 'you' ? `Set by you on ${guamDate(status.configuredAt)}` : `Set by your manager on ${guamDate(status.configuredAt)}`}
-              badge={status.canChange && status.setBy === 'staff' ? <Chip tone="warn" icon={KeyRound}>Change it to one only you know</Chip> : undefined}
-              action={status.canChange ? <ChangeButton label="Change time clock PIN" onClick={() => { setNotice(null); setEditing(true); }} /> : undefined}
+              badge={canChoose && status.setBy === 'staff' ? <Chip tone="warn" icon={KeyRound}>Change it to one only you know</Chip> : undefined}
+              action={canChoose ? <ChangeButton label={pinOnly ? 'Choose my own PIN' : 'Change time clock PIN'} onClick={() => { setNotice(null); setEditing(true); }} /> : undefined}
             />
           )}
         </div>
         <p className="emp-hint">
-          {status.canChange
-            ? `Use this number and PIN at the time clock. Keep your PIN private. Forgot it? Change it here, or ${manager}`
+          {canChoose
+            ? (pinOnly ? `Type your ${status.pinLength}-digit PIN at the time clock. Keep it private. You can change it here, or ${manager}.` : `Use this number and PIN at the time clock. Keep your PIN private. Forgot it? Change it here, or ${manager}`)
             : `Your company's time clock gives out PINs automatically, so you can't choose your own. Keep yours private. Forgot it? ${askManager(brand, 'Ask your manager')}`}
         </p>
+        {!editing && status.canGenerate && !generatedPin && (
+          <EmpButton variant="secondary" disabled={generating} onClick={() => { void getNewPin(); }}>
+            {generating ? 'Getting a new PIN…' : 'Get a new PIN'}
+          </EmpButton>
+        )}
       </div>
     </Card>
   );

@@ -73,6 +73,7 @@ export interface AdminKioskCredential {
   // From PIN only (PR B2); absent on older servers.
   pin_assigned?: boolean;
   code_typable?: boolean;
+  pin_self_set_pending?: boolean;
 }
 
 export interface AdminKioskWorkerRow {
@@ -118,6 +119,13 @@ export interface KioskPinSlip {
   worker_code: string | null;
   credential_id?: string;
   pin: string;
+}
+
+export type KioskPinMode = 'generate' | 'custom' | 'worker_self_set';
+export interface AssignWorkerPinResponse {
+  pin: string | null;
+  mode?: KioskPinMode;
+  credential: AdminKioskCredential & { pin_self_set_pending?: boolean };
 }
 
 export interface AssignAllPinsResponse {
@@ -172,8 +180,8 @@ export const timekeepingKiosksApi = {
   updateSettings: (payload: { identification_mode?: KioskIdentificationMode; break_types?: KioskBreakType[] }) =>
     api.put<UpdateKioskSettingsResponse>('/admin/timekeeping_kiosks/settings', payload),
 
-  assignWorkerPin: (employeeId: string) =>
-    api.post<{ pin: string; credential: AdminKioskCredential }>(`/admin/timekeeping_kiosks/workers/${employeeId}/pin`, {}),
+  assignWorkerPin: (employeeId: string, payload: { mode?: KioskPinMode; pin?: string; worker_code?: string } = {}) =>
+    api.post<AssignWorkerPinResponse>(`/admin/timekeeping_kiosks/workers/${employeeId}/pin`, payload),
 
   // By default only workers with a missing or duplicate PIN get one; rotating
   // every valid PIN needs confirm "ROTATE <n>".
