@@ -696,28 +696,29 @@ module Timekeeping
         KioskSettings.lock!(locked_company)
 
         credentials = TimekeepingKioskWorkerCredential.active.where(company_id: locked_company.id).order(:id).to_a
-        duplicate_keys = credentials.select(&:pin_assigned?)
+        eligible_credentials = credentials.reject(&:pin_self_set_pending?)
+        duplicate_keys = eligible_credentials.select(&:pin_assigned?)
           .group_by { |credential| [ credential.pin_lookup_key_version, credential.pin_lookup_digest ] }
           .select { |_key, group| group.size > 1 }
           .keys
           .to_set
-        needing = credentials.select do |credential|
-          (!credential.pin_assigned? && !credential.pin_self_set_pending?) ||
+        needing = eligible_credentials.select do |credential|
+          !credential.pin_assigned? ||
             duplicate_keys.include?([ credential.pin_lookup_key_version, credential.pin_lookup_digest ])
         end
-        valid_count = credentials.size - needing.size
+        valid_count = eligible_credentials.size - needing.size
         if rotate && confirm != "ROTATE #{valid_count}"
           raise ValidationError.new("rotation_confirmation_mismatch", "Type ROTATE #{valid_count} to give every worker a new PIN.",
             details: { "valid_pin_count" => valid_count })
         end
 
         now = Time.current
-        slips = (rotate ? credentials : needing).filter_map do |candidate|
+        slips = (rotate ? eligible_credentials : needing).filter_map do |candidate|
           # Worker lock order per credential, as sign-in and punches take it.
           employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: candidate.employee_id)
           TimekeepingClockSubject.where(company_id: locked_company.id).lock("FOR UPDATE").find_by(id: candidate.clock_subject_id)
           credential = TimekeepingKioskWorkerCredential.where(company_id: locked_company.id).lock("FOR UPDATE").find_by(id: candidate.id)
-          next unless employee && credential&.active?
+          next unless employee && credential&.active? && !credential.pin_self_set_pending?
 
           pin = KioskPinLookup.generate!(company_id: locked_company.id)
           credential.update!(system_pin_attributes(locked_company, pin, actor: actor, now: now))
@@ -4182,26 +4183,40 @@ module Timekeeping
       }
     end
 
-    # Completed (non-undone) hours for today and this workweek, using effective
-    # corrected worked_seconds when a shift has manager corrections. Active
-    # shift time is added live on the kiosk client using server_now offset.
+    # Completed (non-undone) hours for today and this workweek, using the latest
+    # manager correction's effective workweek, work date, and worked seconds
+    # when present. Active shift time is added live on the kiosk client using
+    # server_now offset.
     def worker_hours_summary(locked_company, subject, calendar:)
       today_date = calendar[:work_date]
       week_start = calendar[:workweek_started_on]
       completed_shifts = TimekeepingShift.where(
         company_id: locked_company.id,
         clock_subject_id: subject.id,
-        status: "completed",
-        workweek_started_on: week_start
-      ).includes(:corrections).to_a
+        status: "completed"
+      ).joins(
+        "LEFT JOIN LATERAL (" \
+        "  SELECT c.corrected_workweek_started_on, c.corrected_clock_in_work_date, c.corrected_worked_seconds " \
+        "  FROM timekeeping_shift_corrections c " \
+        "  WHERE c.company_id = timekeeping_shifts.company_id " \
+        "    AND c.shift_id = timekeeping_shifts.id " \
+        "  ORDER BY c.revision_number DESC, c.id DESC " \
+        "  LIMIT 1" \
+        ") latest_corr ON TRUE"
+      ).where(
+        "COALESCE(latest_corr.corrected_workweek_started_on, timekeeping_shifts.workweek_started_on) = ?",
+        week_start
+      ).pluck(
+        Arel.sql("COALESCE(latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date)"),
+        Arel.sql("COALESCE(latest_corr.corrected_worked_seconds, timekeeping_shifts.worked_seconds)")
+      )
 
       week_completed_seconds = 0
       today_completed_seconds = 0
-      completed_shifts.each do |shift|
-        latest_corr = shift.corrections.max_by { |c| [ c.revision_number, c.id ] }
-        secs = (latest_corr&.corrected_worked_seconds || shift.worked_seconds).to_i
+      completed_shifts.each do |effective_date, worked_seconds|
+        secs = worked_seconds.to_i
         week_completed_seconds += secs
-        today_completed_seconds += secs if shift.clock_in_work_date == today_date
+        today_completed_seconds += secs if effective_date == today_date
       end
 
       {

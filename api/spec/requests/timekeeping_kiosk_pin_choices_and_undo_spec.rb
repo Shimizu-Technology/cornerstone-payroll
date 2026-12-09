@@ -202,12 +202,21 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
         headers: kiosk_headers(device_token)
       expect(response).to have_http_status(:unauthorized)
 
-      # assign_all_worker_pins! does NOT overwrite worker_self_set pending workers.
+      # assign_all_worker_pins! does NOT overwrite worker_self_set pending workers, even with rotate_valid: true.
       post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all",
         params: {}.to_json,
         headers: admin_headers
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.fetch("assigned_count")).to eq(0)
+
+      # Only employee_b has a valid PIN (employee_a is pending self-set and excluded from rotation count & slips).
+      post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all",
+        params: { rotate_valid: true, confirm: "ROTATE 1" }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("assigned_count")).to eq(1)
+      expect(response.parsed_body.fetch("pins").map { |s| s["employee_id"] }).to eq([ employee_b.id.to_s ])
+      expect(TenantScope.with_company(company.id) { TimekeepingKioskWorkerCredential.find_by!(employee_id: employee_a.id).pin_self_set_pending? }).to be(true)
 
       # Worker sees pin_self_set_pending: true in employee app and chooses their own 6-digit PIN.
       get "/api/v1/employee/kiosk_pin", headers: worker_headers
@@ -398,6 +407,42 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
         "week_start_date" => "2026-12-06",
         "today_completed_seconds" => completed_seconds,
         "week_completed_seconds" => completed_seconds
+      )
+
+      # A manager correction moving a shift's date/workweek updates today vs week buckets accurately.
+      TenantScope.with_company(company.id) do
+        shift_row = TimekeepingShift.find(shift_id)
+        corrected_in = Time.find_zone("Pacific/Guam").local(2026, 12, 8, 9, 0, 0)
+        corrected_out = corrected_in + 3600.seconds
+        TimekeepingShiftCorrection.create!(
+          company: company,
+          clock_subject: shift_row.clock_subject,
+          employee: employee_a,
+          shift: shift_row,
+          module_switch: shift_row.module_switch,
+          review_group: review_group,
+          actor_user: admin,
+          revision_number: 1,
+          corrected_clocked_in_at: corrected_in,
+          corrected_clocked_out_at: corrected_out,
+          corrected_clock_in_work_date: Date.new(2026, 12, 8),
+          corrected_clock_out_work_date: Date.new(2026, 12, 8),
+          corrected_workweek_started_on: Date.new(2026, 12, 6),
+          corrected_worked_seconds: 3600,
+          timezone: "Pacific/Guam",
+          reason: "Move shift to yesterday with corrected duration",
+          action_key: "corr-hours-summary-1",
+          request_fingerprint: "a" * 64,
+          recorded_at: Time.current
+        )
+      end
+
+      corrected_session = start_session!(device_token, worker_pin)
+      expect(corrected_session.dig("worker", "hours_summary")).to eq(
+        "today_date" => "2026-12-09",
+        "week_start_date" => "2026-12-06",
+        "today_completed_seconds" => 0,
+        "week_completed_seconds" => 3600
       )
     end
 
