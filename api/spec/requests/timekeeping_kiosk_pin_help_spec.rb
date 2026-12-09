@@ -194,7 +194,9 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
   def expect_no_secrets!(*pins)
     expect(json_text).not_to include("scrypt$")
     expect(json_text).not_to match(/pin_verifier|pin_digest|pin_lookup/)
-    pins.each { |pin| expect(json_text).not_to include(pin) }
+    # Auto-incremented employee_id values can coincide with a 4-digit test PIN.
+    without_ids = json_text.gsub(/"employee_id"\s*:\s*"?\d+"?/, '"employee_id":"<id>"')
+    pins.each { |pin| expect(without_ids).not_to include(pin) }
   end
 
   describe "a worker's own PIN in the employee app" do
