@@ -34,6 +34,7 @@ vi.mock('@/services/api', () => ({
 vi.mock('@/lib/analytics', () => ({ analytics: { companySwitch: vi.fn() } }));
 vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => null }));
 vi.mock('@/hooks/useW2cCorrectionsAvailability', () => ({ useW2cCorrectionsAvailability: () => false }));
+vi.mock('@/hooks/useAccountingHandoffAvailability', () => ({ useAccountingHandoffAvailability: () => false }));
 vi.mock('@/support/grant', () => ({ supportToken: null }));
 vi.mock('./CompanySwitcher', () => ({ CompanySwitcher: () => null }));
 vi.mock('./OrganizationSwitcher', () => ({ OrganizationSwitcher: () => null }));

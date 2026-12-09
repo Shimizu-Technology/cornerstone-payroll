@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261207210000_create_accounting_handoff_measurements")
+require Rails.root.join("db/migrate/20261209150000_create_accounting_handoff_measurements")
 
 RSpec.describe CreateAccountingHandoffMeasurements do
   self.use_transactional_tests = false

@@ -13,6 +13,7 @@ import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
 import { useActivityHeartbeat } from '@/hooks/useActivityHeartbeat';
 import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
+import { useAccountingHandoffAvailability } from '@/hooks/useAccountingHandoffAvailability';
 import { canViewReleaseNotes, useReleaseNotesUnread } from '@/hooks/useReleaseNotesUnread';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -68,6 +69,10 @@ export function Layout() {
   const isClient = user?.role === 'client';
   const w2cCorrectionsAvailable = useW2cCorrectionsAvailability(
     activeCompanyId,
+    !isClient && hasCapability('payroll_operations'),
+  );
+  const accountingHandoffAvailable = useAccountingHandoffAvailability(
+    activeOrganizationId ?? user?.organization_id,
     !isClient && hasCapability('payroll_operations'),
   );
   const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
@@ -205,6 +210,7 @@ export function Layout() {
         onToggleCollapse={toggleCollapse}
         onOpenCommandPalette={(): void => openCommandPalette('all')}
         w2cCorrectionsAvailable={w2cCorrectionsAvailable}
+        accountingHandoffAvailable={accountingHandoffAvailable}
       />
 
       <div className="relative flex min-w-0 flex-1 flex-col overflow-x-clip lg:overflow-hidden">
@@ -315,6 +321,7 @@ export function Layout() {
         mode={commandPaletteMode}
         onModeChange={setCommandPaletteMode}
         w2cCorrectionsAvailable={w2cCorrectionsAvailable}
+        accountingHandoffAvailable={accountingHandoffAvailable}
       />
 
       <Dialog open={mobileNavOpen} onOpenChange={setMobileNavOpen} placement="left" onAfterClose={() => {
@@ -328,6 +335,7 @@ export function Layout() {
             onNavigate={() => setMobileNavOpen(false)}
             onOpenCommandPalette={() => openCommandPalette('all')}
             w2cCorrectionsAvailable={w2cCorrectionsAvailable}
+            accountingHandoffAvailable={accountingHandoffAvailable}
           />
           <button type="button" className="absolute right-3 top-3 z-40 inline-flex h-11 w-11 items-center justify-center rounded-full border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-100"
             onClick={() => setMobileNavOpen(false)} aria-label="Close navigation">
