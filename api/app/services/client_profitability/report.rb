@@ -138,7 +138,7 @@ module ClientProfitability
 
     def name_clients(buckets)
       company_names = Company.where(id: buckets.filter_map(&:company_id)).pluck(:id, :name).to_h
-      recipient_names = InvoiceRecipient.where(id: buckets.filter_map(&:invoice_recipient_id)).pluck(:id, :name).to_h
+      recipient_names = InvoiceRecipient.payroll_visible.where(id: buckets.filter_map(&:invoice_recipient_id)).pluck(:id, :name).to_h
       buckets.each do |bucket|
         bucket.name = company_names[bucket.company_id] || "Client ##{bucket.company_id}" if bucket.kind == "company"
         bucket.name = recipient_names[bucket.invoice_recipient_id] || "Customer ##{bucket.invoice_recipient_id}" if bucket.kind == "recipient"
@@ -277,7 +277,7 @@ module ClientProfitability
                                            service_month_through: @period.end_date,
                                            tax_prep_service_names: @settings.tax_prep_service_names, by_recipient: true,
                                            live_clients_only: true)
-      recipient_companies = InvoiceRecipient.where(id: rows.filter_map { |row| row[:invoice_recipient_id] }).pluck(:id, :company_id).to_h
+      recipient_companies = InvoiceRecipient.payroll_visible.where(id: rows.filter_map { |row| row[:invoice_recipient_id] }).pluck(:id, :company_id).to_h
       rows.each_with_object({}) do |row, totals|
         key = if row[:company_id]
           "company:#{row[:company_id]}"

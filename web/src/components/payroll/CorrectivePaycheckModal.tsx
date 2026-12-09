@@ -324,7 +324,7 @@ export function CorrectivePaycheckModal({
 
   return (
     <Dialog open={open} onOpenChange={handleDialogOpenChange} dismissOnEscape={!issuing}>
-      <DialogContent className="dialog-wide max-h-[90vh] overflow-y-auto">
+      <DialogContent className="dialog-wide max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Issue Corrective Paycheck</DialogTitle>
           <DialogDescription>

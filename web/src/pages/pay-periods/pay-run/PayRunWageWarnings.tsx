@@ -19,7 +19,7 @@ export function PayRunWageWarnings({ payPeriod, canReview }: Props) {
     <section aria-labelledby="wage-warnings-heading" className="rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900">
       <h2 id="wage-warnings-heading" className="flex items-center gap-2 font-semibold">
         <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-        Guam wage-law warnings
+        {payPeriod.wage_warnings.every((warning) => warning.code === 'supplemental_standalone') ? 'Bonus withholding warnings' : 'Guam wage-law warnings'}
       </h2>
       <ul className="mt-2 divide-y divide-warning-200">
         {payPeriod.wage_warnings.map((warning) => (
@@ -77,7 +77,7 @@ function WageWarning({ payPeriod, warning, canReview }: Props & { warning: Payro
               <Button type="button" variant="ghost" disabled={saving} onClick={() => { setEditing(false); setError(''); }}>Cancel</Button>
             </div>
           </form>
-        ) : <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => setEditing(true)}>Record review</Button>
+        ) : <Button type="button" variant="outline" size="sm" className="mt-2 min-h-11 sm:min-h-9" onClick={() => setEditing(true)}>Record review</Button>
       )}
     </li>
   );

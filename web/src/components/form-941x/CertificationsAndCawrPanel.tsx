@@ -23,6 +23,14 @@ const CAWR_STATUS_OPTIONS: Array<{ value: Exclude<Form941xCawrW2Status, 'w2c_lin
   { value: 'w2c_pending_preparation', label: 'Forms W-2c required and pending preparation' },
 ];
 
+const CAWR_STATUS_LABELS: Record<Form941xCawrW2Status, string> = {
+  w2_not_yet_filed: 'Forms W-2 not yet filed for this tax year',
+  w2_already_accurate: 'Already-filed Forms W-2 accurately reported wages and taxes',
+  w2c_filed_outside_app: 'Forms W-2c filed or prepared outside this app',
+  w2c_pending_preparation: 'Forms W-2c required and pending preparation',
+  w2c_linked: 'Linked to W-2c correction batch',
+};
+
 const PART2_LABELS: Record<string, string> = {
   line_4a_repaid_or_reimbursed: 'Line 4a — Repaid or reimbursed each affected employee (with prior-year written statements)',
   line_4b_employer_share_only: 'Line 4b — Overreported amounts are for the employer share only',
@@ -438,7 +446,7 @@ export function CertificationsSummaryPanel({ detail }: { detail: Form941xDetail 
           <>
             <p>
               W-2c required: <span className="font-medium text-neutral-900">{cawr.w2c_required === true ? 'Yes' : cawr.w2c_required === false ? 'No' : 'Not set'}</span>
-              {cawr.w2_status ? ` · ${cawr.w2_status.replace(/_/g, ' ')}` : ''}
+              {cawr.w2_status ? ` · ${CAWR_STATUS_LABELS[cawr.w2_status] ?? cawr.w2_status.replace(/_/g, ' ')}` : ''}
             </p>
             {cawr.explanation && <p>CAWR explanation: {cawr.explanation}</p>}
           </>

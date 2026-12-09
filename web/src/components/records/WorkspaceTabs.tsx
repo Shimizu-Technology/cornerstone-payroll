@@ -9,6 +9,8 @@ export interface WorkspaceTab {
   href: string;
   icon: LucideIcon;
   count?: number;
+  /** Active only on this exact path, not on paths below it. */
+  end?: boolean;
 }
 
 interface WorkspaceTabsProps {
@@ -30,10 +32,11 @@ export function WorkspaceTabs({ label, tabs }: WorkspaceTabsProps): ReactElement
   return (
     <nav ref={navRef} aria-label={label} className="min-w-0 max-w-full overflow-x-auto border-b border-neutral-200 bg-white px-4 sm:px-6 lg:px-8">
       <div className="flex min-w-max gap-2">
-        {tabs.map(({ id, label: tabLabel, mobileLabel, href, icon: Icon, count }): ReactElement => (
+        {tabs.map(({ id, label: tabLabel, mobileLabel, href, icon: Icon, count, end }): ReactElement => (
           <NavLink
             key={id}
             to={href}
+            end={end}
             aria-label={mobileLabel ? `${tabLabel}${typeof count === 'number' && count > 0 ? ` ${count}` : ''}` : undefined}
             preventScrollReset
             className={({ isActive }) => [

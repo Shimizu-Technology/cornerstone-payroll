@@ -24,7 +24,10 @@ namespace :rls do
         enforcement: RlsDatabase.enforcement_summary(connection),
         tables: RlsDatabase.table_status(connection),
         login_link_decision: RlsDatabase.login_link_decision_status(connection),
-        audit_logs_append_only: RlsDatabase.audit_logs_append_only_status(connection)
+        audit_logs_append_only: RlsDatabase.audit_logs_append_only_status(connection),
+        company_move_guard: RlsDatabase.company_move_guard_status(connection),
+        # Tax Practice and Website tables, verified apart from Payroll's phase.
+        isolated_runtime: RlsDatabase.isolated_runtime_status(connection)
       )
     end
   end

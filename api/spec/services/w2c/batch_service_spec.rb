@@ -5,10 +5,25 @@ require "rails_helper"
 RSpec.describe W2c::BatchService do
   include ActiveSupport::Testing::TimeHelpers
 
-  let(:company) { create(:company) }
+  let(:company) { create(:company, ein: "66-1234567") }
   let(:admin) { create(:user, role: :org_admin, organization: company.organization, company: company) }
   let(:employee) { create(:employee, company: company, first_name: "Ana", last_name: "Reyes") }
   let(:service) { described_class.new(actor: admin) }
+  let!(:submitter) do
+    FilingSubmitter.create!(
+      organization: company.organization,
+      ein: "66-7654321",
+      name: "Pacific Practice",
+      address_line1: "200 Chalan Santo Papa",
+      city: "Hagatna",
+      state: "GU",
+      zip: "96910",
+      contact_name: "Filing Contact",
+      contact_phone: "6715551234",
+      contact_email: "filing@example.com",
+      bso_user_id: "ABCDEFGH"
+    )
+  end
 
   around { |example| travel_to(Time.utc(2026, 12, 10, 2, 0, 0)) { example.run } }
 

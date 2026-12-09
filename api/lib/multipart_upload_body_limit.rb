@@ -26,6 +26,7 @@ class MultipartUploadBodyLimit
     %r{\A/admin/pay_periods/[^/]+/preview_import\z} => -> { 2 * PayrollIntake::PreviewService::MAX_FILE_BYTES },
     %r{\A/admin/pay_periods/[^/]+/payroll_intake_imports/preview\z} => -> { Api::V1::Admin::PayrollIntakeImportsController::MAX_FILES * PayrollIntake::PreviewService::MAX_FILE_BYTES },
     %r{\A/admin/historical_imports/preview\z} => -> { QuickbooksHistory::BundleParser::MAX_BUNDLE_BYTES },
+    %r{\A/admin/prior_provider_histories/import_register\z} => -> { PriorProviderHistory::RegisterFileParser::MAX_BYTES },
     %r{\A/admin/prior_provider_histories\z} => -> { PriorProviderHistory::Conversion::MAX_FILES * PriorProviderHistory::Conversion::MAX_FILE_BYTES + FORM_FIELDS_BYTES },
     %r{\A/admin/quickbooks_stub_upload/(?:preview|view_page|confirm)\z} => -> { EmployeeDocuments::QuickbooksStubPdf::MAX_BYTES },
     %r{\A/admin/payroll_filing_records/events\z} => -> { ClientDocument::MAX_FILE_SIZE },
@@ -35,6 +36,7 @@ class MultipartUploadBodyLimit
     %r{\A/admin/invoice_billing_profiles/[^/]+/(?:logo|sample_pdf)\z} => -> { InvoiceLogoStorageService::MAX_BYTES },
     %r{\A/admin/invoices/import\z} => -> { InvoiceArtifactStorageService::MAX_FILE_SIZE },
     %r{\A/admin/expenses/[^/]+/upload_artifact\z} => -> { ExpenseArtifactStorageService::MAX_FILE_SIZE },
+    %r{\A/tax_practice/returns/[^/]+/documents\z} => -> { TaxReturnDocument::MAX_BYTES },
     %r{\A/admin/invoice_chat_sessions/[^/]+/message\z} => -> { Api::V1::Admin::InvoiceChatSessionsController::MAX_ATTACHMENTS * InvoiceAiAttachmentContentService::MAX_ATTACHMENT_BYTES }
   }.freeze
 

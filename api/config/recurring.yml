@@ -79,6 +79,11 @@ production:
     queue: default
     schedule: every 5 minutes
 
+  retry_release_note_screenshot_cleanups:
+    class: ReleaseNoteScreenshotCleanupJob
+    queue: default
+    schedule: every 5 minutes
+
   clear_solid_queue_finished_jobs:
     command: "SolidQueue::Job.clear_finished_in_batches(sleep_between_batches: 0.3)"
     schedule: every hour at minute 12
@@ -101,6 +106,19 @@ production:
     class: DeleteExpiredW4DraftsJob
     queue: default
     schedule: "30 0 * * * Pacific/Guam"
+
+  # Marks kiosk punches that never arrived as not saved, 5 minutes after
+  # their delivery window, so the manager and the worker are told.
+  sweep_timekeeping_kiosk_intents:
+    class: TimekeepingKioskIntentSweepJob
+    queue: default
+    schedule: every minute
+
+  # Emails kiosk admins 7 days and 1 day before a time clock's setup ends.
+  remind_timekeeping_kiosk_renewals:
+    class: TimekeepingKioskRenewalReminderJob
+    queue: default
+    schedule: every hour at minute 20
 
   remind_w4_exempt_renewals:
     class: RemindW4ExemptRenewalsJob
@@ -138,6 +156,13 @@ production:
     class: TimekeepingPracticeChoicesRefreshJob
     queue: default
     schedule: every 15 minutes
+
+  # Operations Board cycles for the new ChST day (#977). No-op, touching no
+  # Tax table, until an organization turns on org.tax_practice.workspace.
+  generate_practice_operation_cycles:
+    class: PracticeOperationCycleGenerationJob
+    queue: default
+    schedule: "30 0 * * * Pacific/Guam"
 
   create_recurring_invoice_drafts:
     class: InvoiceRecurrenceDispatchJob

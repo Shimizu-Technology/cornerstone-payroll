@@ -74,6 +74,25 @@ module HoursSources
 
     NON_PAYABLE_PREVIEW_SOURCES = %w[native_clock native_clock_preview].freeze
 
+    # Read-only preflight check: returns true when a valid "keep" choice is
+    # already supplied for this item, so callers can omit skipped rows from
+    # worksheet draft overlap prompts without mutating the item or auditing.
+    def will_keep?(item, source:, can_keep: true, reviewed_replace: false, remember_keep: false)
+      return false unless can_keep && item&.persisted?
+
+      saved = self.class.source_for(item)
+      return false if saved.nil? || saved == source
+      return true if remember_keep && item.custom_columns_data.to_h["kept_hours_instead_of_schedule"] == saved
+      return false if saved == "schedule_allocation" || reviewed_replace
+
+      decision = @choices[item.employee_id.to_s]
+      return false unless decision&.fetch("choice", nil) == "keep" && @actor
+
+      token_data = [ item.company_id, item.pay_period_id, item.id, item.employee_id, item.updated_at.iso8601(6),
+        saved, source, @actor.id, @operation ]
+      verifier.verified(decision["token"]) == token_data
+    end
+
     # Draft hours must have a single owner. A rejected choice raises outside
     # the transaction so an earlier employee write can never survive a retry.
     def accept?(item, source:, can_keep: true, reviewed_replace: false, remember_keep: false)

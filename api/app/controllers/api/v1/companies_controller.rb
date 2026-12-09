@@ -6,6 +6,11 @@ module Api
       include CompanyRlsScoped
       def index
         return render json: { error: "Not authenticated" }, status: :unauthorized unless current_user
+        # A Tax-only login has no Payroll company access at all (#970).
+        if current_user.tax_only? && !Current.view_as_grant
+          return render json: { error: "Payroll companies aren't available to Tax-only staff.", code: "tax_only_payroll_forbidden" },
+            status: :forbidden
+        end
 
         companies = Company.includes(:organization, :migration_source_company, :created_by).where(id: current_user.accessible_company_ids)
                            .yield_self { |scope| params[:active].present? ? scope.where(active: ActiveModel::Type::Boolean.new.cast(params[:active])) : scope }
@@ -35,6 +40,7 @@ module Api
         @w9_signed_form_uploads_company_ids = w9_signed_form_uploads_enabled_company_ids(companies)
         @hr_checklists_company_ids = hr_checklists_enabled_company_ids(companies)
         @form_941x_company_ids = form_941x_workspace_company_ids(companies)
+        @firm_ops_company_ids = firm_ops_enabled_company_ids(companies)
 
         render json: {
           companies: companies.map do |company|
@@ -122,6 +128,7 @@ module Api
         summary[:w9_signed_form_uploads_enabled] = true if @w9_signed_form_uploads_company_ids&.include?(company.id)
         summary[:hr_checklists_enabled] = true if @hr_checklists_company_ids&.include?(company.id)
         summary[:form_941x_workspace_available] = true if @form_941x_company_ids&.include?(company.id)
+        summary[:firm_ops_enabled] = true if @firm_ops_company_ids&.include?(company.id)
         if @active_employee_lifecycle_company_ids
           if preloaded_profile&.client_portal_enabled? && preloaded_profile.lifecycle_mode_activation_failed_at.present? &&
               preloaded_profile.lifecycle_mode_activated_at.nil? && preloaded_profile.option_value("client_portal.employee_lifecycle_mode") == "client_managed"
@@ -262,6 +269,17 @@ module Api
         return Set.new if live_companies.empty?
 
         ModuleSwitch.enabled_company_ids(live_companies, HrTaskSources::KEY).to_set
+      end
+
+      # Display hint for client Team Access and the staff Client Inbox Payroll Run
+      # Board tab; each endpoint re-checks access and the switch itself.
+      def firm_ops_enabled_company_ids(companies)
+        return Set.new unless current_user.client? || (!Current.view_as_grant && StaffRolePolicy.allowed?(current_user, :payroll_operations))
+
+        operating = companies.select(&:operating?)
+        return Set.new if operating.empty?
+
+        ModuleSwitch.enabled_company_ids(operating, ModuleSwitch::FIRM_OPS_KEY).to_set
       end
     end
   end

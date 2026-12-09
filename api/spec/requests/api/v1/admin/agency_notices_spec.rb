@@ -3,6 +3,7 @@
 require "rails_helper"
 
 RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
+  include UploadScanHelpers
   include ActiveSupport::Testing::TimeHelpers
 
   let!(:organization) { create(:organization, status: "active") }
@@ -1425,5 +1426,127 @@ RSpec.describe "Api::V1::Admin::AgencyNotices", type: :request do
       expect(notice.lock_version).to eq(original_lock_version)
       expect(notice.linked_form_941x_id).to eq(f941x_a.id)
     end
+  end
+
+  describe "response_sent exclusion from overdue counts and overdue filter" do
+    it "excludes response_sent notices with a past due date from live_overdue_count and status=overdue filter while keeping them active" do
+      post "/api/v1/admin/agency_notices", params: {
+        company_id: company_a.id,
+        agency: "irs",
+        notice_code: "CP161",
+        title: "Past-due notice with response already sent",
+        tax_year: 2026,
+        quarter: 3,
+        notice_date: "2026-12-01",
+        received_on: "2026-12-02",
+        response_due_on: "2026-12-05"
+      }
+      expect(response).to have_http_status(:created), response.body
+      notice_id = response.parsed_body.dig("data", "id")
+      notice_lock_version = response.parsed_body.dig("data", "lock_version")
+
+      get "/api/v1/admin/agency_notices"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("summary", "overdue_count")).to eq(1)
+
+      patch "/api/v1/admin/agency_notices/#{notice_id}", params: {
+        status: "response_sent",
+        receipt_reference: "IRS-EFAX-123",
+        lock_version: notice_lock_version
+      }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("data", "overdue")).to be(false)
+      expect(response.parsed_body.dig("data", "due_soon")).to be(false)
+
+      get "/api/v1/admin/agency_notices"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("summary", "overdue_count")).to eq(0)
+      expect(response.parsed_body.dig("summary", "open_count")).to eq(1)
+
+      get "/api/v1/admin/agency_notices", params: { status: "overdue" }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["data"].map { |row| row["id"] }).not_to include(notice_id)
+    end
+  end
+
+  it "offers every file not held by its safety check while scanner enforcement is off, and only clean files when it is on" do
+    docs = %w[not_scanned pending clean infected error].index_with do |status|
+      create(:client_document, company: company_a, uploaded_by: org_admin, scan_status: status, title: "Notice #{status}")
+    end
+
+    get "/api/v1/admin/agency_notices/linkable_documents", params: { company_id: company_a.id }
+    expect(response.parsed_body.fetch("data").map { |doc| doc["id"] }).to contain_exactly(docs["not_scanned"].id, docs["clean"].id)
+
+    enforce_upload_scans!
+    get "/api/v1/admin/agency_notices/linkable_documents", params: { company_id: company_a.id }
+    expect(response.parsed_body.fetch("data").map { |doc| doc["id"] }).to eq([ docs["clean"].id ])
+  end
+
+  it "labels partially filed and rejected combined W-2c batches clearly in linkable_amendments" do
+    drt_orig = w2c_original_record(company_a, agency: "drt", tax_year: 2025, status: "accepted")
+    drt_amendment = w2c_amendment_record(company_a, parent: drt_orig, status: "submitted")
+    employee_a = create(:employee, company: company_a, first_name: "Ana", last_name: "Reyes")
+    partial_batch = w2c_filed_batch!(
+      company_a,
+      employee: employee_a,
+      before: w2c_values,
+      after: w2c_values("social_security_wages" => "51000.00"),
+      before_ssn: "123456789",
+      agencies: %w[ssa drt],
+      filing_records: { "drt" => drt_amendment }
+    )
+    ssa_orig = w2c_original_record(company_a, agency: "ssa", tax_year: 2024, status: "accepted")
+    ssa_rejected = w2c_amendment_record(company_a, parent: ssa_orig, status: "rejected")
+    rejected_batch = w2c_filed_batch!(
+      company_a,
+      employee: employee_a,
+      before: w2c_values,
+      after: w2c_values("social_security_wages" => "51500.00"),
+      before_ssn: "123456789",
+      agencies: %w[ssa drt],
+      tax_year: 2024,
+      filing_records: { "ssa" => ssa_rejected }
+    )
+    ssa_only_orig = w2c_original_record(company_a, agency: "ssa", tax_year: 2023, status: "accepted")
+    ssa_only_rejected = w2c_amendment_record(company_a, parent: ssa_only_orig, status: "rejected")
+    single_rejected_batch = w2c_filed_batch!(
+      company_a,
+      employee: employee_a,
+      before: w2c_values,
+      after: w2c_values("social_security_wages" => "52000.00"),
+      before_ssn: "123456789",
+      agencies: %w[ssa],
+      tax_year: 2023,
+      filing_records: { "ssa" => ssa_only_rejected }
+    )
+    drt_corr_orig = w2c_original_record(company_a, agency: "drt", tax_year: 2022, status: "accepted")
+    drt_needs_corr = w2c_amendment_record(company_a, parent: drt_corr_orig, status: "needs_correction")
+    single_corr_batch = w2c_filed_batch!(
+      company_a,
+      employee: employee_a,
+      before: w2c_values,
+      after: w2c_values("wages_tips_other_comp" => "52500.00"),
+      before_ssn: "123456789",
+      agencies: %w[drt],
+      tax_year: 2022,
+      filing_records: { "drt" => drt_needs_corr }
+    )
+
+    get "/api/v1/admin/agency_notices/linkable_amendments", params: { company_id: company_a.id }
+    expect(response).to have_http_status(:ok), response.body
+    batches = response.parsed_body.dig("data", "w2c_batches")
+    partial_row = batches.find { |b| b["id"] == partial_batch.id }
+    expect(partial_row["status"]).to eq("filed")
+    expect(partial_row["status_label"]).to eq("SSA pending · Guam DRT filed")
+
+    rejected_row = batches.find { |b| b["id"] == rejected_batch.id }
+    expect(rejected_row["status"]).to eq("filed")
+    expect(rejected_row["status_label"]).to eq("SSA rejected · Guam DRT pending")
+
+    single_rejected_row = batches.find { |b| b["id"] == single_rejected_batch.id }
+    expect(single_rejected_row["status_label"]).to eq("SSA rejected")
+
+    single_corr_row = batches.find { |b| b["id"] == single_corr_batch.id }
+    expect(single_corr_row["status_label"]).to eq("Guam DRT needs correction")
   end
 end

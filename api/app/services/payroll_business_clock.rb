@@ -3,6 +3,10 @@
 class PayrollBusinessClock
   TIME_ZONE = "Pacific/Guam"
 
+  def self.zone
+    ActiveSupport::TimeZone[TIME_ZONE]
+  end
+
   def self.today
     date_for(Time.current)
   end

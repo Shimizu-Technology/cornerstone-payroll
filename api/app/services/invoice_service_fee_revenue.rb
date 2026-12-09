@@ -15,7 +15,8 @@ class InvoiceServiceFeeRevenue
   # Unallocated invoices with no payroll client either way are kept.
   def self.call(finance_book:, service_month_from: nil, service_month_through: nil, tax_prep_service_names: nil, by_recipient: false,
                 live_clients_only: false)
-    invoices = Invoice.where(finance_book: finance_book, status: %w[open uncollectible]).includes(:line_items)
+    # Tax Practice invoices never feed firm reports (#976).
+    invoices = Invoice.payroll_visible.where(finance_book: finance_book, status: %w[open uncollectible]).includes(:line_items)
     if live_clients_only
       non_live = Company.contained.select(:id)
       invoices = invoices.where("invoices.company_id IS NULL OR invoices.company_id NOT IN (?)", non_live)

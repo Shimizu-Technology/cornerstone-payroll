@@ -89,7 +89,113 @@ Rails.application.routes.draw do
       post "cable_ticket", to: "cable_tickets#create" if payroll_routes
       post "activity/heartbeat", to: "activity_heartbeats#create" if payroll_routes
       resource :notification_settings, only: [ :show, :update ] if payroll_routes
+      resources :release_notes, only: [ :index ], format: false do
+        collection do
+          get :unread_count
+          post :mark_read
+        end
+        member do
+          get "screenshots/:screenshot_id", action: :screenshot
+        end
+      end if payroll_routes
       get "companies", to: "companies#index" if payroll_routes
+      # Tax Practice staff APIs (#970): isolated, grant-gated, never a Payroll company scope.
+      namespace :tax_practice, format: false do
+        get :context, to: "context#show"
+        get :admin_context, to: "context#admin"
+        # Tax Client Master and service catalog (#971).
+        resources :clients, only: %i[index show create update] do
+          collection { post :ensure_internal }
+          member do
+            post :archive
+            post :unarchive
+            post :reveal_sensitive
+          end
+          resources :contacts, controller: "client_contacts", only: %i[index create update destroy]
+          resources :dependents, controller: "client_dependents", only: %i[index create update destroy]
+          resources :service_types, controller: "client_service_types", only: %i[index create destroy]
+          # IRS §7216 consents and the consented Payroll company link (#974).
+          resources :consents, controller: "tax_return_consents", only: %i[index show create] do
+            member { post :revoke }
+          end
+          resource :payroll_link, only: %i[show update destroy]
+        end
+        resources :service_types, only: %i[index create update] do
+          resources :tasks, controller: "service_tasks", only: %i[index create update destroy]
+        end
+        resources :client_imports, only: :create do
+          collection { post :preview }
+        end
+        # Workflow stages, returns, Notice Responses and income sources (#972).
+        resources :workflow_stages, only: %i[index create update] do
+          collection do
+            post :seed_defaults
+            post :reorder
+          end
+          member do
+            post :activate
+            post :deactivate
+          end
+        end
+        resources :returns, controller: "tax_returns", only: %i[index show create update] do
+          collection { get :options }
+          member do
+            post :transition
+            get :events
+          end
+          resources :income_sources, controller: "tax_return_income_sources", only: %i[index create update destroy]
+          # Private Tax Documents Vault (#973).
+          resources :documents, controller: "tax_return_documents", only: %i[index show create update destroy] do
+            member { post :download_url }
+          end
+          # §7216-safe Invoice Center link and one-click payment sync (#976).
+          resource :invoice_link, controller: "tax_return_invoice_links", only: %i[show create destroy] do
+            post :sync_payment
+          end
+        end
+        # The Tax audit log viewer and export, Tax admins only (#981).
+        resources :audit_logs, only: :index do
+          collection { get :export }
+        end
+        # Non-payroll Operations Boards and the Daily Task Board (#977).
+        resources :operation_templates, only: %i[index show create update] do
+          resources :tasks, controller: "operation_template_tasks", only: %i[create update destroy] do
+            collection { post :reorder }
+          end
+        end
+        resources :operation_assignments, only: %i[index create update destroy]
+        resources :operation_cycles, only: %i[index show create]
+        resources :operation_tasks, only: %i[index update] do
+          member do
+            post :complete
+            post :reopen
+          end
+        end
+        resources :daily_tasks, only: %i[index show create update destroy] do
+          collection do
+            post :reorder
+            post :bulk_create
+            post :copy_to_date
+          end
+        end
+        resources :daily_task_imports, only: :create do
+          collection { post :preview }
+        end
+        # Transmittals, Tax Practice settings and notifications (#978).
+        resources :transmittals, controller: "tax_transmittals", only: %i[index show create update destroy] do
+          member do
+            post :transition
+            get :pdf
+          end
+        end
+        resource :settings, controller: "practice_settings", only: %i[show update]
+        resources :notifications, controller: "practice_notifications", only: %i[index show create update] do
+          member do
+            post :mark_read
+            post :dismiss
+          end
+        end
+      end if payroll_routes
 
       resources :form_500s, only: [] do
         collection do
@@ -135,6 +241,8 @@ Rails.application.routes.draw do
         get "work_summary/csv", to: "work_summary#csv", format: false
         get "work_summary/pdf", to: "work_summary#pdf", format: false
         get :schedule, to: "schedule#show", format: false
+        get :kiosk_pin, to: "kiosk_pin#show", format: false
+        patch :kiosk_pin, to: "kiosk_pin#update", format: false
         resources :statements, only: [ :index, :show ], format: false do
           get :pdf, on: :member
         end
@@ -167,12 +275,43 @@ Rails.application.routes.draw do
         get :status, to: "kiosks#status"
         post :sessions, to: "kiosks#create_session"
         post "sessions/end", to: "kiosks#end_session"
+        post "sessions/extend", to: "kiosks#extend_session"
         post "clock/in", to: "kiosks#clock_in"
         post "clock/out", to: "kiosks#clock_out"
+        post "breaks/start", to: "kiosks#start_break"
+        post "breaks/end", to: "kiosks#end_break"
+        post "sessions/leaving_report", to: "kiosks#report_leaving"
+        post "actions/intent", to: "kiosks#record_intent"
+        post "actions/:action_key/cancel", to: "kiosks#cancel_intent", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
+        post "actions/:action_key/failed", to: "kiosks#report_failed", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
       end if employee_routes
 
+      # Company-scoped time supervisor workspace (#874): team review, the
+      # Roles & access guide, team hours exports and activity (#883), and
+      # kiosk PIN help for their review groups (#877).
+      namespace :supervisor, format: false do
+        get :context, to: "context#show"
+        get :roles_access, to: "roles_access#show"
+        get :location_rules, to: "location_rules#show"
+        get "timekeeping_reviews", to: "timekeeping_reviews#index"
+        get "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
+        post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
+        post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
+        get "timekeeping_activity_history", to: "timekeeping_activity_history#index"
+        get "timekeeping_activity_history/export", to: "timekeeping_activity_history#export"
+        get "timekeeping_workforce_exports", to: "timekeeping_workforce_exports#show"
+        get "timekeeping_workforce_exports/download", to: "timekeeping_workforce_exports#download"
+        get :kiosk_pins, to: "kiosk_pins#index"
+        post "kiosk_pins/workers/:employee_id/unlock", to: "kiosk_pins#unlock"
+        post "kiosk_pins/workers/:employee_id/reset", to: "kiosk_pins#reset"
+      end if payroll_routes
+
       namespace :client do
+        get "dashboard_summary", to: "dashboard_summaries#show"
         resources :support_access_logs, only: :index
+        resource :team_access, only: [ :show ], controller: :team_access do
+          post :change_requests, action: :create_change_request
+        end
         resource :employee_intake_settings, only: :show
         resource :intake_profile, only: :show, controller: :intake_profiles
         get "employee_app_rollout/:company_id", to: "employee_app_rollouts#show"
@@ -327,9 +466,26 @@ Rails.application.routes.draw do
 
       namespace :admin do
         resource :filing_submitter, only: [ :show, :update ]
+        resources :release_notes, only: %i[index show create update destroy], format: false do
+          collection do
+            post :import_drafts
+          end
+          member do
+            post :approve
+            post :publish
+            post :unpublish
+            post :screenshots, action: :create_screenshot
+            get "screenshots/:screenshot_id", action: :screenshot
+            delete "screenshots/:screenshot_id", action: :destroy_screenshot
+          end
+        end
         get "client_inbox", to: "client_inbox#index"
         get "client_inbox/counts", to: "client_inbox#counts"
         get "client_inbox/hr_tasks", to: "client_inbox#hr_tasks"
+        get "client_inbox/run_board", to: "client_inbox#run_board"
+        resources :accounting_handoff_measurements, only: %i[index create destroy] do
+          get :availability, on: :collection
+        end
         resources :agency_notices, only: %i[index show create update] do
           collection do
             get :assignees
@@ -398,7 +554,11 @@ Rails.application.routes.draw do
         post "pay_periods/:pay_period_id/entry_resolutions", to: "payroll_entry_resolutions#create"
         delete "pay_periods/:pay_period_id/entry_resolutions", to: "payroll_entry_resolutions#destroy"
         resources :payroll_standing_changes, only: [ :index, :create, :update ]
-        resource :pay_schedule_settings, only: [ :show, :update ]
+        resource :pay_schedule_settings, only: [ :show, :update ] do
+          get :payday_calendar
+          get :payday_proposal
+        end
+        resource :fulfillment_step_defaults, only: [ :show, :update ]
         resource :payroll_go_live, only: [ :show ], controller: :payroll_go_live do
           post :preview_setup
           post :apply_setup
@@ -444,6 +604,8 @@ Rails.application.routes.draw do
         resources :companies, only: [ :index, :show, :create, :update ] do
           resource :hr_offboarding_options, only: [ :show, :update ]
           resource :module_switches, only: [ :show, :update ], controller: :company_module_switches
+          resource :entitlements, only: [ :show, :update ], controller: "companies/entitlements"
+          resource :checklist_items, only: [ :show, :update ], controller: "companies/checklist_items"
           resource :operating_profile, only: [ :show ], controller: :client_operating_profiles do
             patch :update, on: :member, path: ""
             post :activate_lifecycle_mode, on: :member
@@ -474,12 +636,29 @@ Rails.application.routes.draw do
           member do
             post "admin_users", to: "organizations#create_admin_user"
           end
+          resource :entitlements, only: [ :show, :update ], controller: "organizations/entitlements"
+          resource :config_defaults, only: [ :show, :update ], controller: "organizations/config_defaults"
+          resource :checklist_defaults, only: [ :show, :update ], controller: "organizations/checklist_defaults"
+          resources :module_switches, only: [ :index, :update ], param: :key,
+            constraints: { key: /[^\/]+/ }, format: false, controller: "organizations/module_switches"
+          resources :compliance_clearances, only: [ :index, :create ], controller: "organizations/compliance_clearances" do
+            member do
+              post :revoke
+            end
+          end
         end
+        get "platform/catalog", to: "platform/catalog#show"
         resources :company_assignments, only: [ :index, :create, :update, :destroy ] do
           collection do
             put :bulk_update
           end
         end
+        # Settings → Demo access: each demo company's approved addresses.
+        get "demo_access", to: "demo_access#index"
+        get "demo_access/:company_id", to: "demo_access#show", constraints: { company_id: /\d+/ }
+        patch "demo_access/:company_id", to: "demo_access#update", constraints: { company_id: /\d+/ }
+        post "demo_access/:company_id/emails", to: "demo_access#create_email", constraints: { company_id: /\d+/ }
+        delete "demo_access/:company_id/emails/:id", to: "demo_access#destroy_email", constraints: { company_id: /\d+/, id: /\d+/ }
         resources :users, only: [ :index, :show, :create, :update, :destroy ] do
           member do
             post :activate
@@ -495,6 +674,7 @@ Rails.application.routes.draw do
         end
         resources :tax_staff_access_grants, only: [ :index, :create, :update ] do
           collection do
+            post :invite
             patch :settings, action: :update_settings
           end
           member do
@@ -514,6 +694,9 @@ Rails.application.routes.draw do
           post :preview, on: :collection
           put :draft, on: :collection, action: :save_draft
           post "draft/confirm_registers", on: :collection, action: :confirm_registers
+          post "draft/resolve_unmatched", on: :collection, action: :resolve_unmatched
+          get :register_template, on: :collection
+          post :import_register, on: :collection
           delete :draft, on: :collection, action: :discard_draft
           member do
             post :activate
@@ -628,6 +811,7 @@ Rails.application.routes.draw do
             post "drafts/:draft_id/post", action: :post_draft, as: :post_draft
             post :messages
             post :seen
+            patch :firm_deadlines
             get :activity
           end
         end
@@ -768,15 +952,36 @@ Rails.application.routes.draw do
         post "timekeeping_assignments/work_categories/:id/archive", to: "timekeeping_assignments#archive_work_category"
         post "timekeeping_assignments/schedules", to: "timekeeping_assignments#create_schedule"
         post "timekeeping_assignments/schedules/:id/archive", to: "timekeeping_assignments#archive_schedule"
+        get "timekeeping_policy_settings", to: "timekeeping_policy_settings#show"
+        put "timekeeping_policy_settings", to: "timekeeping_policy_settings#update"
+        post "timekeeping_policy_settings/wording_approval", to: "timekeeping_policy_settings#wording_approval"
         get "timekeeping_kiosks", to: "timekeeping_kiosks#index"
         post "timekeeping_kiosks", to: "timekeeping_kiosks#create"
         post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"
+        post "timekeeping_kiosks/:id/unlock", to: "timekeeping_kiosks#unlock"
+        post "timekeeping_kiosks/:id/renew", to: "timekeeping_kiosks#renew"
+        post "timekeeping_kiosks/unlock_all", to: "timekeeping_kiosks#unlock_all"
+        get "timekeeping_kiosks/unsaved_actions", to: "timekeeping_kiosks#unsaved_actions"
+        post "timekeeping_kiosks/unsaved_actions/:id/handle", to: "timekeeping_kiosks#handle_unsaved_action"
+        put "timekeeping_kiosks/settings", to: "timekeeping_kiosks#update_settings"
+        post "timekeeping_kiosks/workers/pins/assign_all", to: "timekeeping_kiosks#assign_all_worker_pins"
+        post "timekeeping_kiosks/workers/:employee_id/pin", to: "timekeeping_kiosks#assign_worker_pin"
         put "timekeeping_kiosks/workers/:employee_id/credential", to: "timekeeping_kiosks#configure_worker_credential"
         post "timekeeping_kiosks/workers/:employee_id/credential/disable", to: "timekeeping_kiosks#disable_worker_credential"
+        post "timekeeping_kiosks/workers/:employee_id/credential/unlock", to: "timekeeping_kiosks#unlock_worker_credential"
+        get "timekeeping_kiosk_pins", to: "timekeeping_kiosk_pins#index"
+        post "timekeeping_kiosk_pins/workers/:employee_id/unlock", to: "timekeeping_kiosk_pins#unlock"
+        post "timekeeping_kiosk_pins/workers/:employee_id/reset", to: "timekeeping_kiosk_pins#reset"
         get "timekeeping_time_only_grants", to: "timekeeping_time_only_grants#index"
         post "timekeeping_time_only_grants", to: "timekeeping_time_only_grants#create"
         post "timekeeping_time_only_grants/:id/revoke", to: "timekeeping_time_only_grants#revoke"
 
+        get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
+        get "timekeeping_location_rules", to: "timekeeping_location_rules#show"
+        put "timekeeping_location_rules/policy", to: "timekeeping_location_rules#update_policy"
+        get "timekeeping_location_rules/place_search", to: "timekeeping_location_rules#place_search", format: false
+        put "timekeeping_location_rules/sites/:id/pin", to: "timekeeping_location_rules#update_site"
+        delete "timekeeping_location_rules/sites/:id/pin", to: "timekeeping_location_rules#clear_site"
         get  "timekeeping_reviews", to: "timekeeping_reviews#index"
         get  "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
@@ -787,6 +992,10 @@ Rails.application.routes.draw do
         post "timekeeping_work_details/shifts/:shift_id/lines", to: "timekeeping_work_details#correct_shift"
         post "timekeeping_work_details/day_logs/:id/lines", to: "timekeeping_work_details#correct_day_log"
         post "timekeeping_work_details/day_logs/:id/approve", to: "timekeeping_work_details#approve_day_log"
+        get  "timekeeping_activity_history", to: "timekeeping_activity_history#index", format: false
+        get  "timekeeping_activity_history/export", to: "timekeeping_activity_history#export", format: false
+        get  "timekeeping_workforce_exports", to: "timekeeping_workforce_exports#show", format: false
+        get  "timekeeping_workforce_exports/download", to: "timekeeping_workforce_exports#download", format: false
         get  "pay_periods/:pay_period_id/native_hours_preview", to: "timekeeping_native_hours_previews#show"
         post "pay_periods/:pay_period_id/native_hours_preview", to: "timekeeping_native_hours_previews#create"
 
@@ -818,6 +1027,9 @@ Rails.application.routes.draw do
         post "payroll_job_retry", to: "pay_periods#retry_stuck_job"
         resources :pay_periods do
           post :review_wage_warning, on: :member
+          patch :supplemental_withholding_method, on: :member
+          patch :worksheet_draft, on: :member, action: :save_worksheet_draft
+          delete :worksheet_draft, on: :member, action: :discard_worksheet_draft
 
           resource :aire_payroll_calendar, only: [ :show ], controller: :aire_payroll_calendars do
             post :publish
@@ -878,6 +1090,19 @@ Rails.application.routes.draw do
             post "settlement_cases/:settlement_case_id/route", action: :route_settlement_case, as: :settlement_case_route
           end
           resources :payroll_liabilities, only: [ :index ]
+          resources :custom_checklist_items, only: [ :index, :update ], controller: "pay_periods/custom_checklist_items"
+          post "fulfillment_steps/initialize", to: "pay_periods/fulfillment_steps#create", as: :initialize_fulfillment_steps
+          resource :loan_schedule, only: [ :show ], controller: "pay_periods/loan_schedules" do
+            post :decisions, action: :create_decision
+            post "decisions/:decision_id/revoke", action: :revoke_decision, as: :revoke_decision
+          end
+          resources :fulfillment_steps, only: [ :index, :update ], controller: "pay_periods/fulfillment_steps" do
+            get :linkable_documents, on: :collection
+            member do
+              post :proof, action: :attach_proof
+              get "proof_documents/:document_id", action: :download_proof, as: :proof_document
+            end
+          end
           member do
             get :client_review
             post :record_client_approval
@@ -1116,6 +1341,8 @@ Rails.application.routes.draw do
             post :suspend
             post :reactivate
             post :stop
+            get :loan_schedule
+            post :waive_scheduled_carry
           end
         end
 

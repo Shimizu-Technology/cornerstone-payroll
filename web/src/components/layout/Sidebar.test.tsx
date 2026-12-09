@@ -16,15 +16,39 @@ const actor = vi.hoisted(() => ({
   otherOpen: false,
   logoDigest: null as string | null,
   displayName: null as string | null,
+  firmOpsEnabled: false,
+  practicePortal: false,
+  accountingHandoff: false,
   employeeAppUrl: null as string | null,
   timeEntryUrl: null as string | null,
 }));
 const getBlobMock = vi.hoisted(() => vi.fn());
 vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: getBlobMock } }));
+const releaseNotesUnread = vi.hoisted(() => ({ hasUnread: false }));
 vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => null }));
+vi.mock('@/hooks/useReleaseNotesUnread', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/useReleaseNotesUnread')>();
+  return {
+    ...actual,
+    useReleaseNotesUnread: () => ({
+      unreadCount: releaseNotesUnread.hasUnread ? 2 : 0,
+      hasUnread: releaseNotesUnread.hasUnread,
+      majorNote: null,
+      dismissMajorNote: vi.fn(),
+      refresh: vi.fn(),
+    }),
+  };
+});
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
-  user: { role: actor.role, organization_id: 1, client_access_level: actor.access, name: 'Assigned accountant', email: 'accountant@example.test',
-    employee_app_url: actor.employeeAppUrl, time_entry_url: actor.timeEntryUrl },
+  user: {
+    role: actor.role,
+    organization_id: 1,
+    client_access_level: actor.access,
+    name: 'Assigned accountant',
+    email: 'accountant@example.test',
+    employee_app_url: actor.employeeAppUrl,
+    time_entry_url: actor.timeEntryUrl,
+  },
   isAccountant: true, signOut: vi.fn(),
   hasCapability: (capability: string) => actor.allowed && ['manage_own_aire_account_link', 'payroll_operations'].includes(capability),
 }) }));
@@ -41,9 +65,14 @@ vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
     brand_logo_digest: actor.logoDigest,
     payroll_intake_source_types: actor.mosa ? ['mosa_revel'] : [],
     client_capabilities: actor.delegated ? ['manage_client_configuration', 'manage_client_administration'] : [],
+    firm_ops_enabled: actor.firmOpsEnabled,
+    practice_portal: actor.practicePortal,
   },
   canViewClientManagement: false,
 }) }));
+vi.mock('@/hooks/useAccountingHandoffAvailability', () => ({
+  useAccountingHandoffAvailability: (_organizationId: number | null, enabled: boolean) => enabled && actor.accountingHandoff,
+}));
 vi.mock('./CompanySwitcher', () => ({ CompanySwitcher: () => null }));
 vi.mock('./OrganizationSwitcher', () => ({ OrganizationSwitcher: () => null }));
 beforeEach(() => {
@@ -60,8 +89,12 @@ beforeEach(() => {
   actor.otherOpen = false;
   actor.logoDigest = null;
   actor.displayName = null;
+  actor.firmOpsEnabled = false;
+  actor.practicePortal = false;
+  actor.accountingHandoff = false;
   actor.employeeAppUrl = null;
   actor.timeEntryUrl = null;
+  releaseNotesUnread.hasUnread = false;
 });
 afterEach(() => {
   cleanup();
@@ -69,26 +102,53 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe('Accountant personal connection navigation', () => {
-  it('offers personal connection without source or calendar configuration rights', () => {
+  it('offers personal connection and read-only Pay Schedule without source or calendar configuration rights', () => {
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
     expect(screen.getByRole('link', { name: 'Time tracking account' }).getAttribute('href')).toBe('/app/aire-account-connection');
-    expect(screen.queryByRole('link', { name: /Time Tracking Sources|Pay Schedule|Payroll Fields/ })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Pay Schedule' }).getAttribute('href')).toBe('/pay-schedule-settings');
+    expect(screen.queryByRole('link', { name: /Time Tracking Sources|Standing Changes|Payroll Fields/ })).toBeNull();
   });
-  it('hides personal connection when the server does not grant its capability', () => {
+  it('hides personal connection and Pay Schedule when the server does not grant their capabilities', () => {
     actor.allowed = false;
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
     expect(screen.queryByRole('link', { name: 'Time tracking account' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Pay Schedule' })).toBeNull();
   });
   it('offers selected-client settings after a grant while keeping Users, tax and source credentials restricted', () => {
     actor.delegated = true;
     const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.getByRole('link', { name: 'Pay Schedule' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Standing Changes' })).toBeTruthy();
     expect(screen.queryByRole('link', { name: /Time Tracking Sources|Users|Tax Configuration/ })).toBeNull();
     actor.selectedId = 8;
     view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.queryByRole('link', { name: 'Pay Schedule' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Standing Changes' })).toBeNull();
   });
 
+});
+
+describe('Re-keying log navigation', () => {
+  it('shows the re-keying log only when a reachable client can log or has logged sessions', () => {
+    const { unmount } = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.queryByRole('link', { name: 'Re-keying Log' })).toBeNull();
+    unmount();
+
+    actor.accountingHandoff = true;
+    render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.getByRole('link', { name: 'Re-keying Log' }).getAttribute('href')).toBe('/reports/accounting-handoff');
+  });
+
+  it('never shows it to client users or staff without payroll operations', () => {
+    actor.accountingHandoff = true;
+    actor.allowed = false;
+    const { unmount } = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.queryByRole('link', { name: 'Re-keying Log' })).toBeNull();
+    unmount();
+
+    actor.allowed = true;
+    actor.role = 'client';
+    render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.queryByRole('link', { name: 'Re-keying Log' })).toBeNull();
+  });
 });
 
 describe('Similar timekeeping choice pages', () => {
@@ -120,7 +180,6 @@ describe('Account menu', () => {
     expect(timeLink.getAttribute('href')).toBe('https://employees.example.test/time');
     expect(timeLink.textContent).toContain('Not paid time');
     expect(timeLink.getAttribute('title')).toMatch(/isn't paid time/);
-    // Every account menu entry is a 44px touch target.
     for (const name of ['Account & security', 'My employee app', /^Time for costing/, 'Notifications']) {
       expect(screen.getByRole('link', { name }).className).toContain('min-h-11');
     }
@@ -143,15 +202,27 @@ describe('Account menu', () => {
 
     const securityLink = screen.getByRole('link', { name: 'Account & security' });
     expect(securityLink.getAttribute('href')).toBe('/app/account-security');
+    expect(securityLink.className).toContain('min-h-11');
+    expect(screen.getByRole('link', { name: "What's new" }).getAttribute('href')).toBe('/app/whats-new');
+    expect(screen.queryByTestId('whats-new-unread-pill')).toBeNull();
     expect(screen.getByRole('link', { name: 'Notifications' }).getAttribute('href')).toBe('/app/notifications');
 
     fireEvent.click(securityLink);
     expect(onNavigate).toHaveBeenCalledTimes(1);
 
     actor.role = 'client';
+    releaseNotesUnread.hasUnread = true;
     view.rerender(<MemoryRouter><Sidebar onNavigate={onNavigate} /></MemoryRouter>);
-    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    expect(screen.getByTestId('account-menu-unread-dot')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu (unread updates)' }));
     expect(screen.getByRole('link', { name: 'Account & security' }).getAttribute('href')).toBe('/app/account-security');
+    const whatsNewLink = screen.getByRole('link', { name: /What's new \(unread updates\)/ });
+    expect(whatsNewLink.getAttribute('href')).toBe('/app/whats-new');
+    expect(whatsNewLink.className).toContain('min-h-11');
+    const unreadPill = screen.getByTestId('whats-new-unread-pill');
+    expect(unreadPill.textContent).toBe('New');
+    expect(unreadPill.getAttribute('aria-hidden')).toBe('true');
+    expect(unreadPill.getAttribute('aria-label')).toBeNull();
   });
 });
 
@@ -194,6 +265,27 @@ it.each(['manager', 'viewer'])('shows client branding navigation only to a %s', 
   render(<MemoryRouter><Sidebar /></MemoryRouter>);
   expect(Boolean(screen.queryByRole('link', { name: 'Employee app branding & help' }))).toBe(access === 'manager');
   expect(screen.getByText(access === 'manager' ? 'Client manager' : 'Client viewer')).toBeTruthy();
+});
+
+it('shows Team Access navigation only to client managers when payroll.firm_ops is ON and never to viewers or when OFF', () => {
+  actor.role = 'client';
+  actor.access = 'manager';
+  actor.firmOpsEnabled = false;
+  const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+  expect(screen.queryByRole('link', { name: 'Team Access' })).toBeNull();
+
+  actor.firmOpsEnabled = true;
+  view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+  expect(screen.getByRole('link', { name: 'Team Access' }).getAttribute('href')).toBe('/team-access');
+
+  actor.access = 'viewer';
+  view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+  expect(screen.queryByRole('link', { name: 'Team Access' })).toBeNull();
+
+  actor.access = 'manager';
+  actor.practicePortal = true;
+  view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+  expect(screen.queryByRole('link', { name: 'Team Access' })).toBeNull();
 });
 
 it('keeps To verify dormant and exposes it to payroll operators when a client is active or has open work', () => {

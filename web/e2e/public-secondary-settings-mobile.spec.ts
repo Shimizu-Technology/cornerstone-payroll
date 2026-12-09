@@ -3,19 +3,37 @@ import { expect, test, type Page } from '@playwright/test';
 const longEmail = 'alexandra.records.and.payroll@example-long-organization.test';
 const longFilename = 'September-2026-corrected-payroll-source-document-with-a-long-filename.pdf';
 
-const payScheduleSettings = { pay_schedule: { frequency: 'biweekly', period_rule: 'manual', period_start_weekday: 0, period_anchor_date: null, pay_date_rule: 'manual', pay_date_offset_days: 0, payroll_cutoff_days_before: 7, payroll_cutoff_at_minutes: 1020, timezone: 'Pacific/Guam', source: 'operator_confirmed', confirmation_status: 'confirmed', effective_on: '2026-01-01', notes: 'Confirmed by employer' }, workweek: { starts_on_weekday: 0, starts_at_minutes: 0, timezone: 'Pacific/Guam', source: 'operator_confirmed', confirmation_status: 'confirmed', effective_on: '2026-01-01', notes: 'Confirmed by employer' } };
+const defaultPaydayRule = {
+  rule: 'keep_in_calendar_year',
+  rule_label: 'Previous business day, keeping the pay count in the calendar year',
+  calendar: 'fed_and_guam',
+};
+
+const payScheduleSettings = {
+  pay_schedule: { frequency: 'biweekly', period_rule: 'manual', period_start_weekday: 0, period_anchor_date: null, pay_date_rule: 'manual', pay_date_offset_days: 0, payroll_cutoff_days_before: 7, payroll_cutoff_at_minutes: 1020, timezone: 'Pacific/Guam', source: 'operator_confirmed', confirmation_status: 'confirmed', effective_on: '2026-01-01', notes: 'Confirmed by employer' },
+  workweek: { starts_on_weekday: 0, starts_at_minutes: 0, timezone: 'Pacific/Guam', source: 'operator_confirmed', confirmation_status: 'confirmed', effective_on: '2026-01-01', notes: 'Confirmed by employer' },
+  payday_rule: defaultPaydayRule,
+};
 
 async function mockStaffSettings(page: Page, auditActivity = 'Updated payroll settings') {
   await page.route('**/api/v1/**', async (route) => {
-    const path = new URL(route.request().url()).pathname;
+    const url = new URL(route.request().url());
+    const path = url.pathname;
     let body: unknown = { data: [], meta: { current_page: 1, total_pages: 1, total_count: 0 } };
-    if (path.endsWith('/auth/me')) body = { user: { id: 1, email: 'owner@example.test', name: 'Review Owner', role: 'super_admin', organization_id: 1, company_id: 1 } };
+    if (path.endsWith('/auth/me')) body = { user: { id: 1, email: 'owner@example.test', name: 'Review Owner', role: 'super_admin', organization_id: 1, company_id: 1, capabilities: ['payroll_operations'] } };
     else if (path.endsWith('/companies')) body = { companies: [{ id: 1, name: 'Mobile Review Client', active: true, pay_frequency: 'biweekly', active_employees: 3, total_employees: 10, payroll_environment: 'live', client_capabilities: ['manage_client_configuration', 'manage_employee_status'] }], current_company_id: 1, can_switch_company: false };
     else if (path.endsWith('/admin/users')) body = { data: [{ id: 2, email: longEmail, name: 'Alexandra Records and Payroll', role: 'admin', organization_id: 1, active: true, created_at: '2026-09-01T00:00:00Z' }] };
     else if (path.endsWith('/admin/organizations')) body = { data: [{ id: 1, name: 'A Long Organization Name for Mobile Review', slug: 'long-organization-for-mobile-review', status: 'active', active: true, client_limit: 3, unlimited_clients: false, companies_count: 1, active_companies_count: 1, users_count: 1, org_admins: [{ id: 2, name: 'Alexandra Records and Payroll', email: longEmail, role: 'org_admin', active: true }], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }], meta: { current_page: 1, total_pages: 1, total_count: 1 } };
     else if (path.endsWith('/admin/audit_logs')) body = { data: [{ id: 11, action: 'updated', display_action: auditActivity, display_subject: 'Corrected September payroll settings for mobile review', summary: 'Settings updated', record_type: 'Company', record_id: 1, user_id: 2, user_name: 'Alexandra Records and Payroll', actor_email: longEmail, actor_role: 'admin', event_category: 'change', subject_name: 'Mobile Review Client', organization_id: 1, organization_name: 'Mobile Review', company_id: 1, company_name: 'Mobile Review Client', metadata: {}, ip_address: null, user_agent: null, request_id: null, created_at: '2026-09-01T00:00:00Z' }], meta: { current_page: 1, total_pages: 1, total_count: 1 } };
     else if (path.endsWith('/admin/client_documents')) body = { data: [{ id: 21, title: 'Corrected payroll source document for September 2026', category: 'payroll_source', file_name: longFilename, content_type: 'application/pdf', file_size: 1024, employee_id: null, employee_name: null, uploaded_by_id: 2, uploaded_by_name: 'Alexandra Records', visible_to_client: true, shared_by_staff: false, created_at: '2026-09-01T00:00:00Z', preview_status: 'ready', preview_available: true }] };
-    else if (path.endsWith('/admin/pay_schedule_settings')) body = { pay_schedule_settings: payScheduleSettings };
+    else if (path.endsWith('/admin/pay_schedule_settings')) {
+      body = {
+        pay_schedule_settings: {
+          ...payScheduleSettings,
+          payday_rule_at_effective_on: url.searchParams.get('effective_on') ? payScheduleSettings.payday_rule : null,
+        },
+      };
+    }
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
   });
 }
@@ -91,13 +109,25 @@ test('requires correcting an invalid AIRE payday before saving', async ({ page }
     },
   };
   const saves: unknown[] = [];
-  await page.route('**/api/v1/admin/pay_schedule_settings', async (route) => {
+  await page.route(/\/api\/v1\/admin\/pay_schedule_settings(?:\?.*)?$/, async (route) => {
+    const url = new URL(route.request().url());
     if (route.request().method() === 'PUT') {
       const payload = route.request().postDataJSON().pay_schedule_settings;
       saves.push(payload);
-      settings.pay_schedule = { ...settings.pay_schedule, ...payload.pay_schedule };
+      settings.pay_schedule = {
+        ...settings.pay_schedule,
+        ...payload.pay_schedule,
+        ...(payload.effective_on ? { effective_on: payload.effective_on } : {}),
+      };
     }
-    await route.fulfill({ json: { pay_schedule_settings: settings } });
+    await route.fulfill({
+      json: {
+        pay_schedule_settings: {
+          ...settings,
+          payday_rule_at_effective_on: url.searchParams.get('effective_on') ? settings.payday_rule : null,
+        },
+      },
+    });
   });
 
   await page.goto('/pay-schedule-settings');

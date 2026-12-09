@@ -14,6 +14,8 @@ module Timekeeping
     SCRYPT_P = 1
     SCRYPT_KEY_LENGTH = 32
     VERIFIER_PATTERN = /\Ascrypt\$(\d+)\$(\d+)\$(\d+)\$([0-9a-f]{32})\$([0-9a-f]{64})\z/
+    DUMMY_PIN = "000000"
+    DUMMY_SALT = ("\0" * 16).b.freeze
 
     module_function
 
@@ -54,6 +56,16 @@ module Timekeeping
       false
     end
 
+    # A failure that checked no real verifier (unknown number, wrong site,
+    # wrong-length PIN) runs one derivation with the same cost parameters, so
+    # every sign-in failure takes the same time (spec 6.2, Non-enumeration).
+    def dummy_verify!
+      OpenSSL::KDF.scrypt(DUMMY_PIN, salt: DUMMY_SALT, N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P, length: SCRYPT_KEY_LENGTH)
+      false
+    rescue OpenSSL::KDF::KDFError, ArgumentError
+      false
+    end
+
     def generate_pairing_code
       chars = Array.new(PAIRING_CODE_LENGTH) { PAIRING_ALPHABET[SecureRandom.random_number(PAIRING_ALPHABET.length)] }.join
       "#{chars[0, 5]}-#{chars[5, 5]}"
@@ -81,6 +93,11 @@ module Timekeeping
 
     def generate_session_token
       "kiosk_ses_#{SecureRandom.urlsafe_base64(32)}"
+    end
+
+    # 32 random bytes, base64url (kiosk spec 8.10); only its digest is kept.
+    def generate_commit_grant
+      SecureRandom.urlsafe_base64(32)
     end
 
     def digest_token(raw)
