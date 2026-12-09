@@ -159,6 +159,7 @@ module Api
               },
               next_firm_schedule: (next_firm_schedule if firm_ops),
               payday_rule: payday_rule_payload(on: payday_rule_effective_date(schedule)),
+              payday_rule_at_effective_on: (payday_rule_payload(on: preview_effective_on) if preview_effective_on),
               operating_profile_lock_version: operating_profile_lock_version,
               suggested_period: suggested_period_payload(schedule),
               open_calculated_history_runs: open_calculated_history_runs_payload(history_cutoff)

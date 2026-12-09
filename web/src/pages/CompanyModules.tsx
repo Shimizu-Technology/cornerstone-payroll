@@ -286,7 +286,9 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                       {readiness ? <>
                         <p className="text-sm text-neutral-700">
                           Confirmed {readiness.schedule_frequency} schedule · {readiness.pay_date_rule === 'days_after_period_end'
-                            ? `payday ${readiness.pay_date_offset_days} days after period end`
+                            ? (readiness.pay_date_offset_days === 0
+                              ? 'paid on period end'
+                              : `payday ${readiness.pay_date_offset_days} ${readiness.pay_date_offset_days === 1 ? 'day' : 'days'} after period end`)
                             : '15th and month-end paydays'}
                         </p>
                         {readiness.statutory_cap_warning && <Alert tone="warning">

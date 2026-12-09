@@ -565,6 +565,7 @@ function expectedAccountantSettings(opts: { hasStaffEntitlements?: boolean } = {
     ...(opts.hasStaffEntitlements === false
       ? []
       : [{ label: 'Company package', href: '/companies/7/package', icon: 'lucide-package' }]),
+    { label: 'Pay Schedule', href: '/pay-schedule-settings', icon: 'lucide-calendar-days' },
     { label: 'My Printer & Checks', href: '/check-settings', icon: 'lucide-printer' },
     { label: 'Payroll Fields', href: '/payroll-fields', icon: 'lucide-list-plus' },
     { label: 'Review AIRE history', href: '/app/aire-history-approval', icon: 'lucide-link2' },
@@ -1087,7 +1088,6 @@ describe('Extended sidebar parity matrix (optional flags, viewer vs manager, Fir
           { label: 'Time tracking account', href: '/app/aire-account-connection', icon: 'lucide-link2' },
           { label: 'Company package', href: '/companies/7/package', icon: 'lucide-package' },
           { label: 'Close-out checklist', href: '/companies/7/closeout-checklist', icon: 'lucide-list-checks' },
-          { label: 'Pay Schedule', href: '/pay-schedule-settings', icon: 'lucide-calendar-days' },
           { label: 'Employee app branding & help', href: '/companies/7/employee-app', icon: 'lucide-smartphone' },
           { label: 'Employee app switch', href: '/companies/7/employee-app/switch', icon: 'lucide-toggle-right' },
           { label: 'My Printer & Checks', href: '/check-settings', icon: 'lucide-printer' },

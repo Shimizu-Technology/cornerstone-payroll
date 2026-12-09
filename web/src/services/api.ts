@@ -5285,9 +5285,12 @@ export type ScheduleConfirmationStatus = 'confirmed' | 'needs_confirmation';
 export interface CompanyPayScheduleSetting {
   id?: number;
   frequency: 'weekly' | 'biweekly' | 'semimonthly' | 'monthly';
-  period_rule: 'manual' | 'weekly' | 'biweekly' | 'semimonthly';
+  period_rule: 'manual' | 'weekly' | 'biweekly' | 'semimonthly' | 'semimonthly_nth_weekdays';
   period_start_weekday?: number | null;
   period_anchor_date?: string | null;
+  semimonthly_weekday?: number | null;
+  semimonthly_first_ordinal?: number | null;
+  semimonthly_second_ordinal?: number | null;
   pay_date_rule: 'manual' | 'days_after_period_end' | 'semimonthly_15th_and_month_end';
   pay_date_offset_days?: number | null;
   payday_exception_reason?: string | null;
@@ -5381,6 +5384,19 @@ export interface PaydayYearCalendar {
   schedule_ends_on: string | null;
 }
 
+export interface PayScheduleSuggestedPeriod {
+  start_date: string;
+  end_date: string;
+  pay_date: string | null;
+}
+
+export interface OpenCalculatedHistoryRun {
+  id: number;
+  start_date: string;
+  end_date: string;
+  pay_date: string;
+}
+
 export interface PayScheduleSettingsResponse {
   pay_schedule_settings: {
     pay_schedule: CompanyPayScheduleSetting;
@@ -5395,15 +5411,26 @@ export interface PayScheduleSettingsResponse {
     };
     next_firm_schedule?: (FirmScheduleDates & { start_date: string; end_date: string }) | null;
     payday_rule?: { rule: PaydayRuleKey; rule_label: string; calendar: PaydayCalendarKey };
+    payday_rule_at_effective_on?: { rule: PaydayRuleKey; rule_label: string; calendar: PaydayCalendarKey } | null;
+    operating_profile_lock_version?: number;
+    suggested_period?: PayScheduleSuggestedPeriod | null;
+    open_calculated_history_runs?: OpenCalculatedHistoryRun[];
   };
 }
 
 export const payScheduleSettingsApi = {
-  get: () => api.get<PayScheduleSettingsResponse>('/admin/pay_schedule_settings'),
+  get: (params?: { effective_on?: string }, options?: { signal?: AbortSignal }) =>
+    api.get<PayScheduleSettingsResponse>(
+      '/admin/pay_schedule_settings',
+      params?.effective_on ? { effective_on: params.effective_on } : undefined,
+      options,
+    ),
   update: (data: {
     effective_on: string;
     workweek_only?: true;
-    pay_schedule?: Pick<CompanyPayScheduleSetting, 'frequency' | 'period_rule' | 'period_start_weekday' | 'period_anchor_date' | 'pay_date_rule' | 'pay_date_offset_days' | 'payroll_cutoff_days_before' | 'payroll_cutoff_at_minutes' | 'time_tracking_cutoff_rule' | 'time_tracking_cutoff_days' | 'timezone' | 'notes' | 'payday_exception_reason' | 'payday_exception_ends_on' | 'client_files_due_days_before_payday' | 'client_approval_due_days_before_payday'>;
+    payday_non_business_day_rule?: PaydayRuleKey;
+    operating_profile_lock_version?: number;
+    pay_schedule?: Pick<CompanyPayScheduleSetting, 'frequency' | 'period_rule' | 'period_start_weekday' | 'period_anchor_date' | 'semimonthly_weekday' | 'semimonthly_first_ordinal' | 'semimonthly_second_ordinal' | 'pay_date_rule' | 'pay_date_offset_days' | 'payroll_cutoff_days_before' | 'payroll_cutoff_at_minutes' | 'time_tracking_cutoff_rule' | 'time_tracking_cutoff_days' | 'timezone' | 'notes' | 'payday_exception_reason' | 'payday_exception_ends_on' | 'client_files_due_days_before_payday' | 'client_approval_due_days_before_payday'>;
     workweek: Pick<CompanyWorkweekSetting, 'starts_on_weekday' | 'starts_at_minutes' | 'timezone' | 'notes'>;
   }) => api.put<PayScheduleSettingsResponse>('/admin/pay_schedule_settings', { pay_schedule_settings: data }),
   paydayProposal: (startDate: string, endDate: string) =>

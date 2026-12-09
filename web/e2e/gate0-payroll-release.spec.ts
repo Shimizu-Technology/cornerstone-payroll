@@ -391,10 +391,21 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     await expect(accountantPage.getByText('Gate 0 Accountant')).toBeVisible();
     await expect(accountantPage.getByRole('link', { name: 'Timecard OCR' })).toBeVisible();
     await expect(accountantPage.getByRole('link', { name: 'Activity History' })).toBeVisible();
-    await expect(accountantPage.getByRole('link', { name: 'Pay Schedule' })).toHaveCount(0);
+    // Accountants have intentional read-only view access to Pay Schedule (only writes are denied);
+    // every other client-configuration link stays hidden.
+    await expect(accountantPage.getByRole('link', { name: 'Pay Schedule' })).toBeVisible();
     await expect(accountantPage.getByRole('link', { name: 'Change Requests' })).toHaveCount(0);
+    await expect(accountantPage.getByRole('link', { name: 'Standing Changes' })).toHaveCount(0);
+    await expect(accountantPage.getByRole('link', { name: 'Payroll Reminders' })).toHaveCount(0);
+    await expect(accountantPage.getByRole('link', { name: 'Close-out checklist' })).toHaveCount(0);
 
-    await accountantPage.goto('/pay-schedule-settings');
+    await accountantPage.getByRole('link', { name: 'Pay Schedule' }).click();
+    await expect(accountantPage).toHaveURL(/\/pay-schedule-settings$/);
+    await expect(accountantPage.getByText('Read-only schedule.')).toBeVisible();
+    await expect(accountantPage.getByRole('button', { name: 'Confirm & save schedule' })).toHaveCount(0);
+    await expect(accountantPage.getByLabel('Effective date')).toHaveCount(0);
+
+    await accountantPage.goto('/standing-changes');
     await expect(accountantPage).toHaveURL(/\/app$/);
     await accountantPage.goto('/settings/audit-logs');
     await expect(accountantPage.getByRole('heading', { name: 'Activity History' })).toBeVisible();

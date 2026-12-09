@@ -633,11 +633,11 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   {
     id: 'pay-schedule-settings',
     label: 'Pay Schedule',
-    description: 'Confirm payroll cadence and the legal overtime workweek.',
+    description: 'Confirm pay schedule and the legal overtime workweek.',
     group: 'settings',
     scope: 'client',
     href: () => '/pay-schedule-settings',
-    visible: (ctx) => ctx.canManageClientConfiguration,
+    visible: (ctx) => Boolean(ctx.activeCompanyId) && ctx.hasCapability('payroll_operations'),
     icon: CalendarDays,
     keywords: ['pay schedule', 'workweek', 'frequency', 'pay date'],
   },

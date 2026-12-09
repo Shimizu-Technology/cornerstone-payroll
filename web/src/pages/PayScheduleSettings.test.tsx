@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   authLoading: false,
   isSuperAdmin: false,
   capabilities: ['manage_client_configuration'],
-  get: vi.fn<() => Promise<PayScheduleSettingsResponse>>(),
+  get: vi.fn<(params?: { effective_on?: string }, options?: { signal?: AbortSignal }) => Promise<PayScheduleSettingsResponse>>(),
   update: vi.fn<(data: ScheduleUpdate) => Promise<PayScheduleSettingsResponse>>(),
   paydayCalendar: vi.fn((): Promise<unknown> => Promise.resolve({ payday_calendar: null, reason: 'No automatic pay schedule is set up.' })),
 }));
@@ -56,6 +56,26 @@ function savedSettings(data: ScheduleUpdate): PayScheduleSettingsResponse {
     workweek: { ...retainedSettings.pay_schedule_settings.workweek, ...data.workweek, id: 14, effective_on: data.effective_on },
   } };
 }
+function withEffectiveRule(
+  response: PayScheduleSettingsResponse,
+  params?: { effective_on?: string },
+): PayScheduleSettingsResponse {
+  if (!params?.effective_on) return response;
+  const fallbackRule = response.pay_schedule_settings.payday_rule ?? {
+    rule: 'keep_in_calendar_year' as const,
+    rule_label: 'Previous business day, keeping the pay count in the calendar year',
+    calendar: 'fed_and_guam' as const,
+  };
+  return {
+    pay_schedule_settings: {
+      ...response.pay_schedule_settings,
+      payday_rule_at_effective_on: response.pay_schedule_settings.payday_rule_at_effective_on ?? fallbackRule,
+    },
+  };
+}
+async function waitForSaveReady() {
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm & save schedule' }).matches(':disabled')).toBe(false));
+}
 async function openPage() {
   const view = render(<PayScheduleSettings />);
   await screen.findByLabelText('Pay frequency');
@@ -77,13 +97,15 @@ function assertReadOnly() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.get.mockReset();
+  mocks.update.mockReset();
   mocks.activeCompany = company();
   mocks.activeCompanyId = 2;
   mocks.companyLoading = false;
   mocks.authLoading = false;
   mocks.isSuperAdmin = false;
   mocks.capabilities = ['manage_client_configuration'];
-  mocks.get.mockResolvedValue(retainedSettings);
+  mocks.get.mockImplementation(async (params) => withEffectiveRule(retainedSettings, params));
   mocks.update.mockImplementation(async (data) => savedSettings(data));
 });
 afterEach(cleanup);
@@ -148,6 +170,33 @@ describe('pay schedule effective configuration access', () => {
     expect(screen.getByRole('heading', { name: 'Pay Schedule & Workweek' })).toBeTruthy();
   });
 
+  it('renders only a plain read-only summary, history notice when relevant, and payday calendar for ordinary staff without configuration capability', async () => {
+    mocks.activeCompany = company({ test_workspace: false, payroll_environment: 'live' });
+    mocks.capabilities = ['payroll_operations'];
+    mocks.get.mockResolvedValue({
+      pay_schedule_settings: {
+        ...retainedSettings.pay_schedule_settings,
+        payday_rule: {
+          rule: 'keep_in_calendar_year',
+          rule_label: 'Previous business day, keeping the pay count in the calendar year',
+          calendar: 'fed_and_guam',
+        },
+        open_calculated_history_runs: [],
+      },
+    });
+    render(<PayScheduleSettings />);
+    expect(await screen.findByText('Biweekly: periods start on Monday, paid 5 days after the period ends.')).toBeTruthy();
+    expect(screen.getByText('Pay schedule effective Jan 1, 2026.')).toBeTruthy();
+    expect(screen.getByText('Overtime workweek starts on Sunday. Workweek effective Jan 1, 2026.')).toBeTruthy();
+    expect(screen.getByText('Read-only schedule.')).toBeTruthy();
+    expect(screen.getByText('Paydays on weekends and bank holidays')).toBeTruthy();
+    expect(screen.queryByRole('group', { name: 'Pay schedule and legal workweek configuration' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Confirm & save schedule' })).toBeNull();
+    expect(screen.queryByLabelText('Effective date')).toBeNull();
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
   it.each([
     { label: 'payroll operator without configuration grant', setup: () => { mocks.activeCompany = company({ workspace_write_permissions: { payroll_operations: true, manage_client_configuration: false } }); } },
     { label: 'workspace with missing configuration grant', setup: () => { mocks.activeCompany = company({ workspace_write_permissions: { payroll_operations: true } }); } },
@@ -155,7 +204,6 @@ describe('pay schedule effective configuration access', () => {
     { label: 'sealed workspace', setup: () => { mocks.activeCompany = company({ test_workspace_sealed_at: '2026-01-01T00:00:00Z' }); } },
     { label: 'preserved backup', setup: () => { mocks.activeCompany = company({ test_workspace_purpose: 'backup_snapshot' }); } },
     { label: 'explicitly read-only ordinary client', setup: () => { mocks.activeCompany = company({ test_workspace: false, payroll_environment: 'live', test_workspace_read_only: true }); } },
-    { label: 'ordinary staff without configuration capability', setup: () => { mocks.activeCompany = company({ test_workspace: false, payroll_environment: 'live' }); mocks.capabilities = ['payroll_operations']; } },
     { label: 'loading auth', setup: () => { mocks.authLoading = true; } },
     { label: 'loading company', setup: () => { mocks.companyLoading = true; } },
     { label: 'missing company', setup: () => { mocks.activeCompany = null; } },
@@ -178,13 +226,14 @@ describe('pay schedule effective configuration access', () => {
     expect(screen.getByLabelText('Start time (Guam)').matches(':disabled')).toBe(true);
     change('Effective date', '2099-02-01');
     change('Pay frequency', 'weekly');
-    change('Period boundary rule', 'weekly');
+    change('How pay periods are set', 'weekly');
     change('Days after period end', '3');
     change('Time-tracking lock', 'after_previous_regular_payday');
     change('Calendar days after', '2');
     change('Lock time (Guam)', '16:30');
     change('Workweek starts on', '3');
     change('Confirmation source / notes', 'Confirmed revised employer agreement');
+    await waitForSaveReady();
     await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
     await screen.findByText('The new effective-dated schedule and legal workweek are confirmed. Existing payroll runs were not changed.');
     expect(mocks.update).toHaveBeenCalledExactlyOnceWith({
@@ -204,8 +253,9 @@ describe('pay schedule effective configuration access', () => {
     const current = structuredClone(retainedSettings);
     current.pay_schedule_settings.aire_connected = true;
     current.pay_schedule_settings.pay_schedule.pay_date_offset_days = 0;
-    mocks.get.mockResolvedValue(current);
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(current, params));
     await openPage();
+    await waitForSaveReady();
 
     expect(screen.getByText(/Enter 2–7 calendar days/)).toBeTruthy();
     const save = screen.getByRole('button', { name: 'Confirm & save schedule' });
@@ -239,8 +289,9 @@ describe('pay schedule effective configuration access', () => {
     Object.assign(current.pay_schedule_settings.pay_schedule, {
       pay_date_rule: 'semimonthly_15th_and_month_end', time_tracking_cutoff_rule: 'after_previous_regular_payday', time_tracking_cutoff_days: 7,
     });
-    mocks.get.mockResolvedValue(current);
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(current, params));
     await openPage();
+    await waitForSaveReady();
 
     change('Pay-date rule', 'days_after_period_end');
     expect((screen.getByLabelText('Time-tracking lock') as HTMLSelectElement).value).toBe('before_pay_date');
@@ -262,6 +313,11 @@ describe('pay schedule effective configuration access', () => {
   it('preserves the same-company draft through permission loss and restoration without reloading or auto-saving', async () => {
     const user = userEvent.setup();
     const view = await openPage();
+    await waitForSaveReady();
+    const initialEffectiveOn = (screen.getByLabelText('Effective date') as HTMLInputElement).value;
+    expect(mocks.get).toHaveBeenCalledTimes(2);
+    expect(mocks.get).toHaveBeenNthCalledWith(1);
+    expect(mocks.get).toHaveBeenNthCalledWith(2, { effective_on: initialEffectiveOn }, { signal: expect.any(AbortSignal) });
     change('Effective date', '2099-02-01');
     change('Confirmation source / notes', 'Retained confirmation draft');
     change('Lock time (Guam)', '16:30');
@@ -273,16 +329,19 @@ describe('pay schedule effective configuration access', () => {
     expect((screen.getByLabelText('Confirmation source / notes') as HTMLTextAreaElement).value).toBe('Retained confirmation draft');
     expect((screen.getByLabelText('Lock time (Guam)') as HTMLInputElement).value).toBe('16:30');
     expect((screen.getByLabelText('Workweek starts on') as HTMLSelectElement).value).toBe('3');
-    expect(mocks.get).toHaveBeenCalledTimes(1);
+    expect(mocks.get).toHaveBeenCalledTimes(2);
     expect(mocks.update).not.toHaveBeenCalled();
     mocks.activeCompany = company();
     view.rerender(<PayScheduleSettings />);
-    expect(screen.getByRole('button', { name: 'Confirm & save schedule' }).matches(':disabled')).toBe(false);
+    await waitForSaveReady();
     expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.get).toHaveBeenCalledTimes(3);
+    expect(mocks.get).toHaveBeenNthCalledWith(1);
+    expect(mocks.get).toHaveBeenNthCalledWith(2, { effective_on: initialEffectiveOn }, { signal: expect.any(AbortSignal) });
+    expect(mocks.get).toHaveBeenNthCalledWith(3, { effective_on: '2099-02-01' }, { signal: expect.any(AbortSignal) });
     await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
     expect(mocks.update.mock.calls[0][0]).toMatchObject({ effective_on: '2099-02-01', pay_schedule: { notes: 'Retained confirmation draft', payroll_cutoff_at_minutes: 990 }, workweek: { starts_on_weekday: 3 } });
-    expect(mocks.get).toHaveBeenCalledTimes(1);
   });
 
   it.each([403, 422])('retains rejected draft and permits a deliberate retry after server%s', async (status) => {
@@ -347,6 +406,7 @@ describe('C-01 firm schedule dates', () => {
     expect(screen.queryByText('Firm schedule dates')).toBeNull();
     change('Effective date', '2099-02-01');
     change('Confirmation source / notes', 'Confirmed revised employer agreement');
+    await waitForSaveReady();
     await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
     expect(mocks.update.mock.calls[0][0].pay_schedule).not.toHaveProperty('client_files_due_days_before_payday');
@@ -354,7 +414,7 @@ describe('C-01 firm schedule dates', () => {
   });
 
   it('shows firm dates apart from tax deposit dates and saves ordered offsets', async () => {
-    mocks.get.mockResolvedValue(firmSettings);
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(firmSettings, params));
     const user = userEvent.setup();
     await openPage();
     expect(screen.getByText('Firm schedule dates')).toBeTruthy();
@@ -368,6 +428,7 @@ describe('C-01 firm schedule dates', () => {
     change('Effective date', '2099-02-01');
     change('Confirmation source / notes', 'Confirmed revised employer agreement');
     change('Files due (calendar days before payday)', '1');
+    await waitForSaveReady();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
     expect(screen.getByText('Files due must be at least as many days before payday as Approve by.')).toBeTruthy();
     expect(mocks.update).not.toHaveBeenCalled();
@@ -382,10 +443,18 @@ describe('C-01 firm schedule dates', () => {
   });
 
   it('shows a non-blocking calendar warning', async () => {
-    mocks.get.mockResolvedValue({ pay_schedule_settings: { ...firmSettings.pay_schedule_settings, next_firm_schedule: {
-      ...firmSettings.pay_schedule_settings.next_firm_schedule!, warnings: ['Guam holidays for 2028 aren’t loaded yet, so firm dates in 2028 skip weekends only. Check them against the holiday calendar.'],
-    } } });
+    const warningSettings: PayScheduleSettingsResponse = {
+      pay_schedule_settings: {
+        ...firmSettings.pay_schedule_settings,
+        next_firm_schedule: {
+          ...firmSettings.pay_schedule_settings.next_firm_schedule!,
+          warnings: ['Guam holidays for 2028 aren’t loaded yet, so firm dates in 2028 skip weekends only. Check them against the holiday calendar.'],
+        },
+      },
+    };
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(warningSettings, params));
     await openPage();
+    await waitForSaveReady();
     expect(screen.getByText(/Guam holidays for 2028 aren’t loaded yet/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Confirm & save schedule' }).matches(':disabled')).toBe(false);
   });
@@ -401,7 +470,7 @@ describe('C-01 firm schedule dates', () => {
         },
       },
     };
-    mocks.get.mockResolvedValue(blankFirmSettings);
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(blankFirmSettings, params));
     mocks.update.mockResolvedValue(blankFirmSettings);
     const user = userEvent.setup();
     await openPage();
@@ -420,6 +489,7 @@ describe('C-01 firm schedule dates', () => {
 
     change('Effective date', '2099-02-01');
     change('Confirmation source / notes', 'Confirmed revised employer agreement');
+    await waitForSaveReady();
     await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
     expect(mocks.update.mock.calls[0][0].pay_schedule).toMatchObject({
@@ -441,5 +511,1232 @@ describe('C-01 firm schedule dates', () => {
       client_files_due_days_before_payday: null,
       client_approval_due_days_before_payday: null,
     });
+  });
+});
+
+describe('twice a month on set weekdays (semimonthly_nth_weekdays)', () => {
+  afterEach(() => vi.useRealTimers());
+
+  const nthWeekdaySaved: PayScheduleSettingsResponse = {
+    pay_schedule_settings: {
+      pay_schedule: {
+        id: 21,
+        effective_on: '2026-12-10',
+        frequency: 'semimonthly',
+        period_rule: 'semimonthly_nth_weekdays',
+        period_start_weekday: null,
+        period_anchor_date: null,
+        semimonthly_weekday: 3,
+        semimonthly_first_ordinal: 2,
+        semimonthly_second_ordinal: 4,
+        pay_date_rule: 'days_after_period_end',
+        pay_date_offset_days: 0,
+        payroll_cutoff_days_before: 7,
+        time_tracking_cutoff_rule: 'before_pay_date',
+        time_tracking_cutoff_days: 1,
+        payroll_cutoff_at_minutes: 1020,
+        timezone: 'Pacific/Guam',
+        source: 'operator_confirmed',
+        confirmation_status: 'confirmed',
+        notes: 'Confirmed by client office manager',
+      },
+      workweek: {
+        id: 22,
+        effective_on: '2026-12-10',
+        starts_on_weekday: 4,
+        starts_at_minutes: 0,
+        timezone: 'Pacific/Guam',
+        source: 'operator_confirmed',
+        confirmation_status: 'confirmed',
+        notes: 'Confirmed by client office manager',
+      },
+      payday_rule: {
+        rule: 'next_business_day',
+        rule_label: 'Next business day (within 7 days of the period end)',
+        calendar: 'fed_and_guam',
+      },
+      operating_profile_lock_version: 3,
+      open_calculated_history_runs: [],
+    },
+  };
+
+  it('configures set weekdays, snaps effective date, adjusts cutoff to 0, filters invalid second-payday options, preselects next business day at lag 0, shows preview and submits exact payload', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T12:00:00+10:00'));
+    mocks.get.mockImplementation(async (params) => withEffectiveRule({
+      pay_schedule_settings: {
+        ...retainedSettings.pay_schedule_settings,
+        payday_rule: {
+          rule: 'keep_in_calendar_year',
+          rule_label: 'Previous business day, keeping the pay count in the calendar year',
+          calendar: 'fed_and_guam',
+        },
+        operating_profile_lock_version: 4,
+        open_calculated_history_runs: [],
+      },
+    }, params));
+    const user = userEvent.setup();
+    const { container } = await openPage();
+
+    change('How pay periods are set', 'semimonthly_nth_weekdays');
+
+    // Automatically snaps effective date to next period start on or after today (Thu Dec 10, 2026)
+    const effectiveInput = screen.getByLabelText('Effective date') as HTMLInputElement;
+    expect(effectiveInput.value).toBe('2026-12-10');
+
+    // Automatically sets semimonthly (locked), days_after_period_end (locked with helper), 0 days, and cutoff 0
+    const frequency = screen.getByLabelText('Pay frequency') as HTMLSelectElement;
+    const payDateRule = screen.getByLabelText('Pay-date rule') as HTMLSelectElement;
+    const daysAfter = screen.getByLabelText('Days after period end') as HTMLInputElement;
+    const cutoffDays = screen.getByLabelText('Calendar days before') as HTMLInputElement;
+    expect(frequency.value).toBe('semimonthly');
+    expect(frequency.disabled).toBe(true);
+    expect(payDateRule.value).toBe('days_after_period_end');
+    expect(payDateRule.disabled).toBe(true);
+    expect(screen.getByText('Twice a month on set weekdays always uses Days after period ends.')).toBeTruthy();
+    expect(daysAfter.value).toBe('0');
+    expect(cutoffDays.value).toBe('0');
+
+    // Effective-date help text and plain lag-0 time-tracking note
+    expect(screen.getByText('Use the first day of the pay period where this schedule starts (for example, the day after the last prior payday).')).toBeTruthy();
+    expect(screen.getByText("Because payday is the last day of the period, connected time-tracking calendar sync can't be used with this schedule. Set at least 1 day after the period ends if you need it.")).toBeTruthy();
+
+    // Shortened holiday rule options, preselected to next_business_day at lag 0 with 7-day limit in helper text
+    const holidaySelect = screen.getByLabelText('If a payday falls on a bank holiday') as HTMLSelectElement;
+    expect(Array.from(holidaySelect.options).map((o) => o.textContent)).toEqual([
+      'Previous business day (same year)',
+      'Previous business day',
+      'Next business day',
+      'Keep the date',
+    ]);
+    expect(holidaySelect.value).toBe('next_business_day');
+    expect(screen.getByText(/If a payday falls on a weekend or bank holiday, pay the next business day \(within 7 days of the period end\)\./)).toBeTruthy();
+    const operatingProfileLink = screen.getByRole('link', { name: 'How this client runs → Paydays' });
+    expect(operatingProfileLink.getAttribute('href')).toBe('/companies/2/operating-profile');
+
+    // Verify every interactive control and link added for this feature has an accessible label and 44px target class
+    const labeledControls = [
+      effectiveInput,
+      frequency,
+      screen.getByLabelText('How pay periods are set'),
+      screen.getByLabelText('Payday weekday'),
+      screen.getByLabelText('First payday of the month'),
+      screen.getByLabelText('Second payday of the month'),
+      payDateRule,
+      daysAfter,
+      holidaySelect,
+      screen.getByLabelText('Workweek starts on'),
+    ];
+    for (const control of labeledControls) {
+      expect(control.className).toMatch(/\bmin-h-11\b/);
+    }
+    expect(operatingProfileLink.className).toMatch(/\bmin-h-11\b/);
+    const fieldset = screen.getByRole('group', { name: 'Pay schedule and legal workweek configuration' });
+    expect(fieldset.className).toMatch(/\bmin-w-0\b/);
+    for (const select of fieldset.querySelectorAll('select')) {
+      expect(select.className).toMatch(/\bmax-w-full\b/);
+    }
+    expect(container.textContent ?? '').not.toMatch(/\b(ordinal|cadence|anchor|offset)\b/i);
+
+    // Second-payday choices dynamically filtered for 2nd -> only 4th and Last (no 3rd)
+    const secondPayday = screen.getByLabelText('Second payday of the month') as HTMLSelectElement;
+    expect(Array.from(secondPayday.options).map((o) => o.value)).toEqual(['4', '-1']);
+
+    // Live two-payday preview for 2nd & 4th Wednesday (reference date is snapped Dec 10)
+    expect(screen.getByText(/Scheduled paydays are the 2nd and 4th Wednesday of each month \(24 paydays\/year\)\./)).toBeTruthy();
+    expect(screen.getByText(/Next two scheduled paydays \(before weekend or holiday moves\): Wed, Dec 23, 2026 \(Dec 10 – Dec 23\) and Wed, Jan 13, 2027 \(Dec 24, 2026 – Jan 13, 2027\)\./)).toBeTruthy();
+
+    // Switching First payday to 1st opens 3rd, 4th, Last; selecting 3rd then switching back to 2nd resets to 4th
+    change('First payday of the month', '1');
+    expect(Array.from(secondPayday.options).map((o) => o.value)).toEqual(['3', '4', '-1']);
+    change('Second payday of the month', '3');
+    expect(secondPayday.value).toBe('3');
+    change('First payday of the month', '2');
+    expect(secondPayday.value).toBe('4');
+
+    // Weekend payday shows inline note referencing "Keep the date" and possible confirmation
+    change('Payday weekday', '6');
+    expect(screen.getByText(/Unless “Keep the date” is selected, this client’s holiday rule may propose a different date or ask for confirmation for weekend paydays\./)).toBeTruthy();
+    change('Payday weekday', '3');
+    expect(screen.queryByText(/may propose a different date or ask for confirmation for weekend paydays/)).toBeNull();
+
+    // Admin can still choose another holiday rule and it sticks
+    change('If a payday falls on a bank holiday', 'keep_in_calendar_year');
+    expect(holidaySelect.value).toBe('keep_in_calendar_year');
+    change('Days after period end', '2');
+    expect(screen.queryByText(/connected time-tracking calendar sync can't be used/)).toBeNull();
+    change('Days after period end', '0');
+    expect(holidaySelect.value).toBe('keep_in_calendar_year');
+    expect(cutoffDays.value).toBe('0');
+
+    // Switch holiday rule back to next_business_day and save
+    change('If a payday falls on a bank holiday', 'next_business_day');
+    change('Workweek starts on', '4');
+    change('Confirmation source / notes', 'Confirmed with client office manager');
+    await waitForSaveReady();
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update).toHaveBeenCalledWith({
+      effective_on: '2026-12-10',
+      payday_non_business_day_rule: 'next_business_day',
+      operating_profile_lock_version: 4,
+      pay_schedule: {
+        frequency: 'semimonthly',
+        period_rule: 'semimonthly_nth_weekdays',
+        period_start_weekday: null,
+        period_anchor_date: null,
+        semimonthly_weekday: 3,
+        semimonthly_first_ordinal: 2,
+        semimonthly_second_ordinal: 4,
+        pay_date_rule: 'days_after_period_end',
+        pay_date_offset_days: 0,
+        payroll_cutoff_days_before: 7,
+        time_tracking_cutoff_rule: 'before_pay_date',
+        time_tracking_cutoff_days: 0,
+        payroll_cutoff_at_minutes: 1020,
+        timezone: 'Pacific/Guam',
+        notes: 'Confirmed with client office manager',
+      },
+      workweek: {
+        starts_on_weekday: 4,
+        starts_at_minutes: 0,
+        timezone: 'Pacific/Guam',
+        notes: 'Confirmed with client office manager',
+      },
+    });
+  });
+
+  it('validates off-grid effective_on inline with server examples and a one-tap snap button', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T12:00:00+10:00'));
+    mocks.get.mockResolvedValue(nthWeekdaySaved);
+    const user = userEvent.setup();
+    await openPage();
+
+    // Saved schedule starts Dec 10, so default next effective_on snaps to Thu Dec 24, 2026
+    const effectiveInput = screen.getByLabelText('Effective date') as HTMLInputElement;
+    expect(effectiveInput.value).toBe('2026-12-24');
+
+    // Typing an off-grid date shows PR 1's exact sentence and a one-tap Use button
+    change('Effective date', '2026-12-15');
+    expect(screen.getByText('Start this schedule on the first day of a pay period (for example Thu Dec 24, 2026).')).toBeTruthy();
+    const snapButton = screen.getByRole('button', { name: 'Use Thu Dec 24, 2026' });
+    expect(snapButton.className).toMatch(/\bmin-h-11\b/);
+
+    // Saving while off-grid is blocked client-side
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    expect(mocks.update).not.toHaveBeenCalled();
+
+    // Clicking the one-tap button snaps the date and clears the inline error
+    await user.click(snapButton);
+    expect(effectiveInput.value).toBe('2026-12-24');
+    expect(screen.queryByRole('button', { name: 'Use Thu Dec 24, 2026' })).toBeNull();
+  });
+
+  it('does not send payday_non_business_day_rule or lock version on a plain schedule save when the holiday rule is unchanged', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T12:00:00+10:00'));
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(nthWeekdaySaved, params));
+    const user = userEvent.setup();
+    await openPage();
+    await waitForSaveReady();
+
+    change('Confirmation source / notes', 'Updated notes without touching holiday rule');
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][0]).not.toHaveProperty('payday_non_business_day_rule');
+    expect(mocks.update.mock.calls[0][0]).not.toHaveProperty('operating_profile_lock_version');
+  });
+
+  it('does not override a saved Keep the date holiday rule for an already-configured nth-weekday schedule', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T12:00:00+10:00'));
+    mocks.get.mockResolvedValue({
+      pay_schedule_settings: {
+        ...nthWeekdaySaved.pay_schedule_settings,
+        pay_schedule: {
+          ...nthWeekdaySaved.pay_schedule_settings.pay_schedule,
+          pay_date_offset_days: 2,
+        },
+        payday_rule: {
+          rule: 'no_shift',
+          rule_label: 'Keep the scheduled date',
+          calendar: 'fed_and_guam',
+        },
+      },
+    });
+    await openPage();
+
+    const holidaySelect = screen.getByLabelText('If a payday falls on a bank holiday') as HTMLSelectElement;
+    expect(holidaySelect.value).toBe('no_shift');
+    change('Days after period end', '0');
+    expect(holidaySelect.value).toBe('no_shift');
+  });
+
+  it('keeps the admin draft (weekday and occurrences) after a 409 reload, shows what changed, and allows saving again', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T12:00:00+10:00'));
+    let serverUpdated = false;
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(serverUpdated
+      ? {
+          pay_schedule_settings: {
+            ...nthWeekdaySaved.pay_schedule_settings,
+            payday_rule: {
+              rule: 'previous_business_day',
+              rule_label: 'Previous business day',
+              calendar: 'fed_and_guam',
+            },
+            operating_profile_lock_version: 5,
+          },
+        }
+      : nthWeekdaySaved, params));
+    mocks.update
+      .mockImplementationOnce(async () => {
+        serverUpdated = true;
+        throw Object.assign(new Error('Conflict'), { status: 409 });
+      })
+      .mockImplementationOnce(async (data) => savedSettings(data));
+    const user = userEvent.setup();
+    await openPage();
+
+    change('Payday weekday', '5');
+    change('First payday of the month', '1');
+    change('Second payday of the month', '3');
+    // Snap effective date onto the new 1st & 3rd Friday grid via the one-tap button
+    await user.click(screen.getByRole('button', { name: /^Use / }));
+    change('If a payday falls on a bank holiday', 'no_shift');
+    await waitForSaveReady();
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+
+    expect(await screen.findByText(/Someone else updated this client’s holiday rule or schedule while you were editing/)).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Reload latest settings' }));
+
+    // Shows what changed on the server while preserving the admin's chosen weekday, occurrences, and holiday rule
+    expect(await screen.findByText(/Holiday rule is now Previous business day\./)).toBeTruthy();
+    expect((screen.getByLabelText('Payday weekday') as HTMLSelectElement).value).toBe('5');
+    expect((screen.getByLabelText('First payday of the month') as HTMLSelectElement).value).toBe('1');
+    expect((screen.getByLabelText('Second payday of the month') as HTMLSelectElement).value).toBe('3');
+    expect((screen.getByLabelText('If a payday falls on a bank holiday') as HTMLSelectElement).value).toBe('no_shift');
+
+    // Saving again uses the refreshed lock version with the kept draft
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2));
+    expect(mocks.update.mock.calls[1][0]).toMatchObject({
+      payday_non_business_day_rule: 'no_shift',
+      operating_profile_lock_version: 5,
+      pay_schedule: {
+        semimonthly_weekday: 5,
+        semimonthly_first_ordinal: 1,
+        semimonthly_second_ordinal: 3,
+      },
+    });
+  });
+
+  it('rejects dates on or before latest effective date (11/20 off-grid and 11/26 on-grid when latest is 12/01) and offers next period start', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T12:00:00+10:00'));
+    mocks.get.mockResolvedValue({
+      pay_schedule_settings: {
+        ...nthWeekdaySaved.pay_schedule_settings,
+        pay_schedule: {
+          ...nthWeekdaySaved.pay_schedule_settings.pay_schedule,
+          effective_on: '2026-12-01',
+        },
+        workweek: {
+          ...nthWeekdaySaved.pay_schedule_settings.workweek,
+          effective_on: '2026-12-01',
+        },
+      },
+    });
+    const user = userEvent.setup();
+    await openPage();
+
+    const effectiveInput = screen.getByLabelText('Effective date') as HTMLInputElement;
+    expect(effectiveInput.value).toBe('2026-12-10');
+
+    // 11/20: off-grid AND before 12/01 -> server's validate_effective_date! message first
+    change('Effective date', '2026-11-20');
+    expect(document.getElementById('effective-on-error')?.textContent).toContain("Effective date must be after the current configuration's effective date (2026-12-01)");
+    expect(screen.getByRole('button', { name: 'Use Thu Dec 10, 2026' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    expect(mocks.update).not.toHaveBeenCalled();
+
+    // 11/26: on-grid period start, still before 12/01 -> same message and Use Thu Dec 10, 2026
+    change('Effective date', '2026-11-26');
+    expect(document.getElementById('effective-on-error')?.textContent).toContain("Effective date must be after the current configuration's effective date (2026-12-01)");
+    const useButton = screen.getByRole('button', { name: 'Use Thu Dec 10, 2026' });
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    expect(mocks.update).not.toHaveBeenCalled();
+
+    // Tapping Use Thu Dec 10, 2026 snaps to 2026-12-10 and clears the alert
+    await user.click(useButton);
+    expect(effectiveInput.value).toBe('2026-12-10');
+    expect(document.getElementById('effective-on-error')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Use Thu Dec 10, 2026' })).toBeNull();
+  });
+
+  it('re-validates kept draft effective_on after a 409 reload moves the latest effective date forward', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T12:00:00+10:00'));
+    const initialSchedule: PayScheduleSettingsResponse = {
+      pay_schedule_settings: {
+        ...nthWeekdaySaved.pay_schedule_settings,
+        pay_schedule: {
+          ...nthWeekdaySaved.pay_schedule_settings.pay_schedule,
+          effective_on: '2026-11-26',
+        },
+        workweek: {
+          ...nthWeekdaySaved.pay_schedule_settings.workweek,
+          effective_on: '2026-11-26',
+        },
+        operating_profile_lock_version: 3,
+      },
+    };
+    const movedSchedule: PayScheduleSettingsResponse = {
+      pay_schedule_settings: {
+        ...nthWeekdaySaved.pay_schedule_settings,
+        pay_schedule: {
+          ...nthWeekdaySaved.pay_schedule_settings.pay_schedule,
+          effective_on: '2026-12-10',
+        },
+        workweek: {
+          ...nthWeekdaySaved.pay_schedule_settings.workweek,
+          effective_on: '2026-12-10',
+        },
+        operating_profile_lock_version: 4,
+      },
+    };
+    let serverMoved = false;
+    mocks.get.mockImplementation(async (params) => withEffectiveRule(serverMoved ? movedSchedule : initialSchedule, params));
+    mocks.update
+      .mockImplementationOnce(async () => {
+        serverMoved = true;
+        throw Object.assign(new Error('Conflict'), { status: 409 });
+      })
+      .mockImplementationOnce(async (data) => savedSettings(data));
+
+    const user = userEvent.setup();
+    await openPage();
+
+    // Default effective_on is 2026-12-10 (valid on-grid after 2026-11-26)
+    const effectiveInput = screen.getByLabelText('Effective date') as HTMLInputElement;
+    expect(effectiveInput.value).toBe('2026-12-10');
+
+    change('If a payday falls on a bank holiday', 'previous_business_day');
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    expect(await screen.findByText(/Someone else updated this client’s holiday rule or schedule while you were editing/)).toBeTruthy();
+
+    // Reloading moves latest effective_on to 2026-12-10 while keeping the draft at 2026-12-10
+    await user.click(screen.getByRole('button', { name: 'Reload latest settings' }));
+    expect(await screen.findByText(/Saved schedule is now effective Dec 10, 2026\./)).toBeTruthy();
+    expect(effectiveInput.value).toBe('2026-12-10');
+
+    // Kept draft date is now on the new latest effective date -> shows server error & Use Thu Dec 24, 2026
+    expect(screen.getByText("Effective date must be after the current configuration's effective date (2026-12-10)")).toBeTruthy();
+    const useButton = screen.getByRole('button', { name: 'Use Thu Dec 24, 2026' });
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+
+    // Tapping Use Thu Dec 24, 2026 fixes the date while keeping the draft holiday rule, then save succeeds
+    await user.click(useButton);
+    expect(effectiveInput.value).toBe('2026-12-24');
+    await waitForSaveReady();
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2));
+    expect(mocks.update.mock.calls[1][0]).toMatchObject({
+      effective_on: '2026-12-24',
+      payday_non_business_day_rule: 'previous_business_day',
+      operating_profile_lock_version: 4,
+    });
+  });
+
+  it('refetches open calculated history runs for a 2024 default schedule when the admin sets Dec 10, 2026 without clobbering the draft', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T12:00:00+10:00'));
+
+    const allCalculatedRuns = [
+      { id: 201, start_date: '2026-10-08', end_date: '2026-10-28', pay_date: '2026-10-28' },
+    ];
+    mocks.get.mockImplementation(async (params) => {
+      const cutoff = params?.effective_on ?? '2024-01-01';
+      return {
+        pay_schedule_settings: {
+          ...retainedSettings.pay_schedule_settings,
+          pay_schedule: {
+            ...retainedSettings.pay_schedule_settings.pay_schedule,
+            effective_on: '2024-01-01',
+            period_rule: 'manual',
+            pay_date_rule: 'manual',
+            source: 'legacy_system_default',
+            confirmation_status: 'needs_confirmation',
+          },
+          workweek: {
+            ...retainedSettings.pay_schedule_settings.workweek,
+            effective_on: '2024-01-01',
+            source: 'legacy_system_default',
+            confirmation_status: 'needs_confirmation',
+          },
+          open_calculated_history_runs: allCalculatedRuns.filter((run) => run.start_date < cutoff),
+        },
+      };
+    });
+
+    await openPage();
+
+    // Initial GET used default cutoff 2024-01-01 so no 2026 runs were returned yet
+    expect(mocks.get).toHaveBeenCalledWith();
+    expect(screen.queryByText(/Older history entries are still open/)).toBeNull();
+
+    // Admin edits draft notes and sets Dec 10, 2026
+    change('Confirmation source / notes', 'Client confirmed switch for Dec 10');
+    change('Effective date', '2026-12-10');
+
+    // Debounced refetch passes effective_on=2026-12-10, shows the notice, and keeps the draft intact
+    expect(await screen.findByText('Older history entries are still open. Record them as prior-provider history before the first live payroll.')).toBeTruthy();
+    expect(mocks.get).toHaveBeenCalledWith({ effective_on: '2026-12-10' }, { signal: expect.any(AbortSignal) });
+    expect((screen.getByLabelText('Effective date') as HTMLInputElement).value).toBe('2026-12-10');
+    expect((screen.getByLabelText('Confirmation source / notes') as HTMLTextAreaElement).value).toBe('Client confirmed switch for Dec 10');
+  });
+
+  it('shows the prior-provider history gate notice only when uncommitted calculated runs precede effective_on', async () => {
+    mocks.get.mockResolvedValue({
+      pay_schedule_settings: {
+        ...nthWeekdaySaved.pay_schedule_settings,
+        open_calculated_history_runs: [
+          { id: 101, start_date: '2026-10-08', end_date: '2026-10-28', pay_date: '2026-10-28' },
+        ],
+      },
+    });
+    await openPage();
+
+    change('Effective date', '2026-12-10');
+    expect(screen.getByText('Older history entries are still open. Record them as prior-provider history before the first live payroll.')).toBeTruthy();
+    const historyLink = screen.getByRole('link', { name: 'Open Prior-provider history' });
+    expect(historyLink.getAttribute('href')).toBe('/companies/2/prior-provider-history');
+
+    // Moving effective_on on or before the earliest run hides the notice
+    change('Effective date', '2026-10-01');
+    expect(screen.queryByText(/Older history entries are still open/)).toBeNull();
+  });
+
+  it('shows only a plain read-only summary, history notice, and payday calendar for accountants without edit form or sticky save bar', async () => {
+    mocks.activeCompany = company({
+      test_workspace: false,
+      payroll_environment: 'live',
+      workspace_can_write: undefined,
+      workspace_write_permissions: undefined,
+    });
+    mocks.capabilities = ['payroll_operations'];
+    mocks.get.mockResolvedValue({
+      pay_schedule_settings: {
+        ...nthWeekdaySaved.pay_schedule_settings,
+        open_calculated_history_runs: [
+          { id: 101, start_date: '2026-10-08', end_date: '2026-10-28', pay_date: '2026-10-28' },
+        ],
+      },
+    });
+    const { container } = render(<PayScheduleSettings />);
+
+    expect(await screen.findByText('Twice a month: scheduled paydays on the 2nd and 4th Wednesday, on the last day of the period (24 paydays/year, before weekend or holiday moves).')).toBeTruthy();
+    expect(screen.getByText('Pay schedule effective Dec 10, 2026.')).toBeTruthy();
+    expect(screen.getByText('Overtime workweek starts on Thursday. Workweek effective Dec 10, 2026.')).toBeTruthy();
+    expect(screen.getByText('Read-only schedule.')).toBeTruthy();
+    expect(screen.getByText('Older history entries are still open. Record them as prior-provider history before the first live payroll.')).toBeTruthy();
+    expect(screen.getByText('Paydays on weekends and bank holidays')).toBeTruthy();
+
+    // No edit form, no effective-date input, no sticky save bar
+    expect(screen.queryByRole('group', { name: 'Pay schedule and legal workweek configuration' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Confirm & save schedule' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    expect(screen.queryByLabelText('Effective date')).toBeNull();
+
+    // Verify zero banned jargon words appear anywhere in rendered visible text
+    const visibleText = container.textContent ?? '';
+    expect(visibleText).not.toMatch(/\b(ordinal|cadence|anchor|offset)\b/i);
+  });
+
+  it('shows separate effective dates in the read-only summary when the schedule and workweek differ', async () => {
+    mocks.activeCompany = company({
+      test_workspace: false,
+      payroll_environment: 'live',
+      workspace_can_write: undefined,
+      workspace_write_permissions: undefined,
+    });
+    mocks.capabilities = ['payroll_operations'];
+    mocks.get.mockResolvedValue({
+      pay_schedule_settings: {
+        ...nthWeekdaySaved.pay_schedule_settings,
+        pay_schedule: {
+          ...nthWeekdaySaved.pay_schedule_settings.pay_schedule,
+          effective_on: '2026-12-10',
+        },
+        workweek: {
+          ...nthWeekdaySaved.pay_schedule_settings.workweek,
+          effective_on: '2026-12-15',
+        },
+      },
+    });
+
+    render(<PayScheduleSettings />);
+
+    expect(await screen.findByText('Pay schedule effective Dec 10, 2026.')).toBeTruthy();
+    expect(screen.getByText('Overtime workweek starts on Thursday. Workweek effective Dec 15, 2026.')).toBeTruthy();
+  });
+
+  it('rejects a cleared effective date inline and blocks saving an nth-weekday draft', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T12:00:00+10:00'));
+    mocks.get.mockResolvedValue(nthWeekdaySaved);
+    const user = userEvent.setup();
+    await openPage();
+
+    change('Effective date', '');
+    expect(document.getElementById('effective-on-error')?.textContent).toBe('Enter an effective date.');
+    expect(screen.getByLabelText('Effective date').getAttribute('aria-invalid')).toBe('true');
+
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it('disables writes while conflict reload is pending so a reload cannot race Confirm workweek only', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T12:00:00+10:00'));
+    let resolveReload!: (value: PayScheduleSettingsResponse) => void;
+    let conflictTriggered = false;
+    mocks.get.mockImplementation((params) => {
+      if (!conflictTriggered) return Promise.resolve(withEffectiveRule(nthWeekdaySaved, params));
+      return new Promise((resolve) => { resolveReload = resolve; });
+    });
+    mocks.update.mockImplementationOnce(async () => {
+      conflictTriggered = true;
+      throw Object.assign(new Error('Conflict'), { status: 409 });
+    });
+    const user = userEvent.setup();
+    await openPage();
+    await waitForSaveReady();
+
+    change('If a payday falls on a bank holiday', 'previous_business_day');
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    expect(await screen.findByText(/Someone else updated this client’s holiday rule or schedule/)).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Reload latest settings' }));
+    expect(screen.getByRole('button', { name: 'Reloading…' }).matches(':disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Confirm workweek only' }).matches(':disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Confirm & save schedule' }).matches(':disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Cancel' }).matches(':disabled')).toBe(true);
+    expect(mocks.get.mock.calls.at(-1)?.[1]).toEqual({ signal: expect.any(AbortSignal) });
+
+    await act(async () => {
+      resolveReload(withEffectiveRule({
+        pay_schedule_settings: {
+          ...nthWeekdaySaved.pay_schedule_settings,
+          operating_profile_lock_version: 6,
+        },
+      }, { effective_on: '2026-12-24' }));
+    });
+
+    expect(await screen.findByText(/Latest settings loaded\. Your draft changes were kept/)).toBeTruthy();
+    expect((screen.getByLabelText('If a payday falls on a bank holiday') as HTMLSelectElement).value).toBe('previous_business_day');
+    expect(screen.getByRole('button', { name: 'Confirm workweek only' }).matches(':disabled')).toBe(false);
+    expect(screen.getByRole('button', { name: 'Confirm & save schedule' }).matches(':disabled')).toBe(false);
+  });
+
+  it('compares the draft holiday rule against payday_rule_at_effective_on when a future rule is queued', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-08-03T12:00:00+10:00'));
+
+    const todayNoShift = {
+      rule: 'no_shift' as const,
+      rule_label: 'Keep the scheduled date',
+      calendar: 'fed_and_guam' as const,
+    };
+    const aug10QueuedRule = {
+      rule: 'next_business_day' as const,
+      rule_label: 'Next business day (within 7 days of the period end)',
+      calendar: 'fed_and_guam' as const,
+    };
+    const baseResponse: PayScheduleSettingsResponse = {
+      pay_schedule_settings: {
+        ...retainedSettings.pay_schedule_settings,
+        pay_schedule: {
+          ...retainedSettings.pay_schedule_settings.pay_schedule,
+          effective_on: '2026-01-01',
+          frequency: 'semimonthly',
+          period_rule: 'semimonthly',
+          pay_date_rule: 'days_after_period_end',
+          pay_date_offset_days: 5,
+        },
+        workweek: {
+          ...retainedSettings.pay_schedule_settings.workweek,
+          effective_on: '2026-01-01',
+        },
+        payday_rule: todayNoShift,
+        operating_profile_lock_version: 1,
+        open_calculated_history_runs: [],
+      },
+    };
+    mocks.get.mockImplementation(async (params) => ({
+      pay_schedule_settings: {
+        ...baseResponse.pay_schedule_settings,
+        payday_rule: todayNoShift,
+        payday_rule_at_effective_on: params?.effective_on && params.effective_on >= '2026-08-10'
+          ? aug10QueuedRule
+          : params?.effective_on
+            ? todayNoShift
+            : null,
+      },
+    }));
+
+    const user = userEvent.setup();
+    await openPage();
+
+    const holidaySelect = screen.getByLabelText('If a payday falls on a bank holiday') as HTMLSelectElement;
+    expect(holidaySelect.value).toBe('no_shift');
+
+    // Setting effective_on to 2026-08-10 loads the queued next_business_day rule as the effective-date baseline
+    change('Effective date', '2026-08-10');
+    await waitFor(() => expect(holidaySelect.value).toBe('next_business_day'));
+
+    // Saving while keeping next_business_day matches the Aug 10 baseline -> omits payday_non_business_day_rule
+    change('Confirmation source / notes', 'Keep queued Aug 10 rule');
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][0]).not.toHaveProperty('payday_non_business_day_rule');
+    expect(mocks.update.mock.calls[0][0]).not.toHaveProperty('operating_profile_lock_version');
+
+    // Re-open with the same queued Aug 10 rule and explicitly choose Keep the date (no_shift)
+    mocks.update.mockClear();
+    cleanup();
+    await openPage();
+    const holidaySelect2 = screen.getByLabelText('If a payday falls on a bank holiday') as HTMLSelectElement;
+    change('Effective date', '2026-08-10');
+    await waitFor(() => expect(holidaySelect2.value).toBe('next_business_day'));
+    change('If a payday falls on a bank holiday', 'no_shift');
+    change('Confirmation source / notes', 'Override queued Aug 10 rule back to Keep the date');
+    await user.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
+
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][0]).toMatchObject({
+      effective_on: '2026-08-10',
+      payday_non_business_day_rule: 'no_shift',
+      operating_profile_lock_version: 1,
+    });
+  });
+
+  it('disables Confirm & save and shows status while the changed effective-date baseline is pending', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-08-03T12:00:00+10:00'));
+
+    const todayNoShift = {
+      rule: 'no_shift' as const,
+      rule_label: 'Keep the scheduled date',
+      calendar: 'fed_and_guam' as const,
+    };
+    const aug10QueuedRule = {
+      rule: 'next_business_day' as const,
+      rule_label: 'Next business day (within 7 days of the period end)',
+      calendar: 'fed_and_guam' as const,
+    };
+    const baseSettings = {
+      ...retainedSettings.pay_schedule_settings,
+      payday_rule: todayNoShift,
+      operating_profile_lock_version: 2,
+      open_calculated_history_runs: [],
+    };
+    let resolveAug10!: (value: PayScheduleSettingsResponse) => void;
+    mocks.get.mockImplementation((params) => {
+      if (!params?.effective_on) {
+        return Promise.resolve({ pay_schedule_settings: { ...baseSettings, payday_rule_at_effective_on: null } });
+      }
+      if (params.effective_on === '2026-08-10') {
+        return new Promise((resolve) => { resolveAug10 = resolve; });
+      }
+      return Promise.resolve({
+        pay_schedule_settings: { ...baseSettings, payday_rule_at_effective_on: todayNoShift },
+      });
+    });
+
+    const user = userEvent.setup();
+    await openPage();
+    await waitForSaveReady();
+
+    const saveButton = screen.getByRole('button', { name: 'Confirm & save schedule' });
+    expect(saveButton.matches(':disabled')).toBe(false);
+
+    change('Effective date', '2026-08-10');
+
+    // Immediately disabled while pending (both before and during the request)
+    expect(saveButton.matches(':disabled')).toBe(true);
+    expect(screen.getByText('Checking the holiday rule for that date…')).toBeTruthy();
+    await user.click(saveButton);
+    expect(mocks.update).not.toHaveBeenCalled();
+
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledWith(
+      { effective_on: '2026-08-10' },
+      { signal: expect.any(AbortSignal) },
+    ));
+    expect(saveButton.matches(':disabled')).toBe(true);
+    expect(screen.getByText('Checking the holiday rule for that date…')).toBeTruthy();
+
+    await act(async () => {
+      resolveAug10({
+        pay_schedule_settings: { ...baseSettings, payday_rule_at_effective_on: aug10QueuedRule },
+      });
+    });
+
+    await waitForSaveReady();
+    expect(screen.queryByText('Checking the holiday rule for that date…')).toBeNull();
+    expect((screen.getByLabelText('If a payday falls on a bank holiday') as HTMLSelectElement).value).toBe('next_business_day');
+
+    change('If a payday falls on a bank holiday', 'no_shift');
+    change('Confirmation source / notes', 'Override queued rule after baseline loaded');
+    await user.click(saveButton);
+
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][0]).toMatchObject({
+      effective_on: '2026-08-10',
+      payday_non_business_day_rule: 'no_shift',
+      operating_profile_lock_version: 2,
+    });
+  });
+
+  it('shows a plain error with Retry and keeps save disabled when the effective-date baseline fails', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-08-03T12:00:00+10:00'));
+
+    const todayNoShift = {
+      rule: 'no_shift' as const,
+      rule_label: 'Keep the scheduled date',
+      calendar: 'fed_and_guam' as const,
+    };
+    const baseSettings = {
+      ...retainedSettings.pay_schedule_settings,
+      payday_rule: todayNoShift,
+      operating_profile_lock_version: 2,
+      open_calculated_history_runs: [],
+    };
+    mocks.get.mockImplementation((params) => {
+      if (!params?.effective_on) {
+        return Promise.resolve({ pay_schedule_settings: { ...baseSettings, payday_rule_at_effective_on: null } });
+      }
+      if (params.effective_on === '2026-08-10') {
+        return Promise.reject(new Error('Network error'));
+      }
+      return Promise.resolve({
+        pay_schedule_settings: { ...baseSettings, payday_rule_at_effective_on: null },
+      });
+    });
+
+    const user = userEvent.setup();
+    await openPage();
+
+    change('Effective date', '2026-08-10');
+
+    expect(await screen.findByText('Could not check the holiday rule for that date. Retry before saving.')).toBeTruthy();
+    expect(screen.queryByText('Checking the holiday rule for that date…')).toBeNull();
+    const retryButton = screen.getByRole('button', { name: 'Retry' });
+    expect(retryButton.className).toMatch(/\bmin-h-11\b/);
+    const saveButton = screen.getByRole('button', { name: 'Confirm & save schedule' });
+    expect(saveButton.matches(':disabled')).toBe(true);
+
+    await user.click(saveButton);
+    expect(mocks.update).not.toHaveBeenCalled();
+
+    // Missing payday_rule_at_effective_on in a 200 response also fails closed
+    change('Effective date', '2026-08-15');
+    expect(await screen.findByText('Could not check the holiday rule for that date. Retry before saving.')).toBeTruthy();
+    expect(saveButton.matches(':disabled')).toBe(true);
+    await user.click(saveButton);
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it('retries a failed effective-date baseline and enables save once it succeeds', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-08-03T12:00:00+10:00'));
+
+    const todayNoShift = {
+      rule: 'no_shift' as const,
+      rule_label: 'Keep the scheduled date',
+      calendar: 'fed_and_guam' as const,
+    };
+    const aug10QueuedRule = {
+      rule: 'next_business_day' as const,
+      rule_label: 'Next business day (within 7 days of the period end)',
+      calendar: 'fed_and_guam' as const,
+    };
+    const baseSettings = {
+      ...retainedSettings.pay_schedule_settings,
+      payday_rule: todayNoShift,
+      operating_profile_lock_version: 2,
+      open_calculated_history_runs: [],
+    };
+    let aug10Attempts = 0;
+    let resolveRetry!: (value: PayScheduleSettingsResponse) => void;
+    mocks.get.mockImplementation((params) => {
+      if (!params?.effective_on) {
+        return Promise.resolve({ pay_schedule_settings: { ...baseSettings, payday_rule_at_effective_on: null } });
+      }
+      if (params.effective_on === '2026-08-10') {
+        aug10Attempts += 1;
+        if (aug10Attempts === 1) {
+          return Promise.reject(new Error('Temporary outage'));
+        }
+        return new Promise((resolve) => { resolveRetry = resolve; });
+      }
+      return Promise.resolve({
+        pay_schedule_settings: { ...baseSettings, payday_rule_at_effective_on: todayNoShift },
+      });
+    });
+
+    const user = userEvent.setup();
+    await openPage();
+
+    change('Effective date', '2026-08-10');
+    expect(await screen.findByText('Could not check the holiday rule for that date. Retry before saving.')).toBeTruthy();
+    const saveButton = screen.getByRole('button', { name: 'Confirm & save schedule' });
+    expect(saveButton.matches(':disabled')).toBe(true);
+
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(screen.queryByText('Could not check the holiday rule for that date. Retry before saving.')).toBeNull();
+    expect(screen.getByText('Checking the holiday rule for that date…')).toBeTruthy();
+    expect(saveButton.matches(':disabled')).toBe(true);
+    await waitFor(() => expect(aug10Attempts).toBe(2));
+
+    await act(async () => {
+      resolveRetry({
+        pay_schedule_settings: { ...baseSettings, payday_rule_at_effective_on: aug10QueuedRule },
+      });
+    });
+
+    await waitForSaveReady();
+    expect(screen.queryByText('Checking the holiday rule for that date…')).toBeNull();
+    expect((screen.getByLabelText('If a payday falls on a bank holiday') as HTMLSelectElement).value).toBe('next_business_day');
+
+    change('If a payday falls on a bank holiday', 'no_shift');
+    change('Confirmation source / notes', 'Override queued rule after retry succeeded');
+    await user.click(saveButton);
+
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][0]).toMatchObject({
+      effective_on: '2026-08-10',
+      payday_non_business_day_rule: 'no_shift',
+      operating_profile_lock_version: 2,
+    });
+  });
+
+  it('ignores a stale effective-date baseline response for an older date and waits for the current date', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-08-03T12:00:00+10:00'));
+
+    const todayNoShift = {
+      rule: 'no_shift' as const,
+      rule_label: 'Keep the scheduled date',
+      calendar: 'fed_and_guam' as const,
+    };
+    const aug10Rule = {
+      rule: 'previous_business_day' as const,
+      rule_label: 'Previous business day',
+      calendar: 'fed_and_guam' as const,
+    };
+    const aug20Rule = {
+      rule: 'next_business_day' as const,
+      rule_label: 'Next business day (within 7 days of the period end)',
+      calendar: 'fed_and_guam' as const,
+    };
+    const baseSettings = {
+      ...retainedSettings.pay_schedule_settings,
+      payday_rule: todayNoShift,
+      operating_profile_lock_version: 2,
+      open_calculated_history_runs: [],
+    };
+    let resolveAug10!: (value: PayScheduleSettingsResponse) => void;
+    let resolveAug20!: (value: PayScheduleSettingsResponse) => void;
+    let signalAug10: AbortSignal | undefined;
+    mocks.get.mockImplementation((params, options) => {
+      if (!params?.effective_on) {
+        return Promise.resolve({ pay_schedule_settings: { ...baseSettings, payday_rule_at_effective_on: null } });
+      }
+      if (params.effective_on === '2026-08-10') {
+        signalAug10 = options?.signal;
+        return new Promise((resolve) => { resolveAug10 = resolve; });
+      }
+      if (params.effective_on === '2026-08-20') {
+        return new Promise((resolve) => { resolveAug20 = resolve; });
+      }
+      return Promise.resolve({
+        pay_schedule_settings: { ...baseSettings, payday_rule_at_effective_on: todayNoShift },
+      });
+    });
+
+    const user = userEvent.setup();
+    await openPage();
+
+    const saveButton = screen.getByRole('button', { name: 'Confirm & save schedule' });
+    const holidaySelect = screen.getByLabelText('If a payday falls on a bank holiday') as HTMLSelectElement;
+
+    change('Effective date', '2026-08-10');
+    await waitFor(() => expect(resolveAug10).toBeTypeOf('function'));
+
+    // Change to a newer date while the older date's request is still in-flight
+    change('Effective date', '2026-08-20');
+    expect(signalAug10?.aborted).toBe(true);
+    await waitFor(() => expect(resolveAug20).toBeTypeOf('function'));
+
+    // Stale response for 2026-08-10 resolves out of order -> must be ignored
+    await act(async () => {
+      resolveAug10({
+        pay_schedule_settings: { ...baseSettings, payday_rule_at_effective_on: aug10Rule },
+      });
+    });
+
+    expect(holidaySelect.value).toBe('no_shift');
+    expect(screen.getByText('Checking the holiday rule for that date…')).toBeTruthy();
+    expect(saveButton.matches(':disabled')).toBe(true);
+    await user.click(saveButton);
+    expect(mocks.update).not.toHaveBeenCalled();
+
+    // Current response for 2026-08-20 resolves -> unlocks save with 2026-08-20 baseline
+    await act(async () => {
+      resolveAug20({
+        pay_schedule_settings: { ...baseSettings, payday_rule_at_effective_on: aug20Rule },
+      });
+    });
+
+    await waitForSaveReady();
+    expect(screen.queryByText('Checking the holiday rule for that date…')).toBeNull();
+    expect(holidaySelect.value).toBe('next_business_day');
+
+    change('Confirmation source / notes', 'Keep Aug 20 queued rule');
+    await user.click(saveButton);
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][0]).not.toHaveProperty('payday_non_business_day_rule');
+    expect(mocks.update.mock.calls[0][0]).not.toHaveProperty('operating_profile_lock_version');
+  });
+
+  it('fetches the baseline immediately on load for the initial computed draft date, disables save while pending, and enables save on success', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T12:00:00+10:00'));
+
+    const todayRule = {
+      rule: 'no_shift' as const,
+      rule_label: 'Keep the scheduled date',
+      calendar: 'fed_and_guam' as const,
+    };
+    const dec24QueuedRule = {
+      rule: 'next_business_day' as const,
+      rule_label: 'Next business day (within 7 days of the period end)',
+      calendar: 'fed_and_guam' as const,
+    };
+    const savedOnDec10: PayScheduleSettingsResponse = {
+      pay_schedule_settings: {
+        ...nthWeekdaySaved.pay_schedule_settings,
+        payday_rule: todayRule,
+        operating_profile_lock_version: 3,
+      },
+    };
+    let resolveDec24!: (value: PayScheduleSettingsResponse) => void;
+    mocks.get.mockImplementation((params) => {
+      if (!params?.effective_on) {
+        return Promise.resolve({
+          pay_schedule_settings: { ...savedOnDec10.pay_schedule_settings, payday_rule_at_effective_on: null },
+        });
+      }
+      if (params.effective_on === '2026-12-24') {
+        return new Promise((resolve) => { resolveDec24 = resolve; });
+      }
+      return Promise.resolve(withEffectiveRule(savedOnDec10, params));
+    });
+
+    const user = userEvent.setup();
+    await openPage();
+
+    // Saved schedule is 2026-12-10; buildForm computes 2026-12-24 and fetches baseline right away
+    expect((screen.getByLabelText('Effective date') as HTMLInputElement).value).toBe('2026-12-24');
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledWith(
+      { effective_on: '2026-12-24' },
+      { signal: expect.any(AbortSignal) },
+    ));
+
+    const saveButton = screen.getByRole('button', { name: 'Confirm & save schedule' });
+    expect(saveButton.matches(':disabled')).toBe(true);
+    expect(screen.getByText('Checking the holiday rule for that date…')).toBeTruthy();
+    await user.click(saveButton);
+    expect(mocks.update).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveDec24({
+        pay_schedule_settings: {
+          ...savedOnDec10.pay_schedule_settings,
+          payday_rule_at_effective_on: dec24QueuedRule,
+        },
+      });
+    });
+
+    await waitForSaveReady();
+    expect(screen.queryByText('Checking the holiday rule for that date…')).toBeNull();
+    expect((screen.getByLabelText('If a payday falls on a bank holiday') as HTMLSelectElement).value).toBe('next_business_day');
+
+    // Explicitly selecting Keep the date overrides the queued Dec 24 rule instead of dropping it
+    change('If a payday falls on a bank holiday', 'no_shift');
+    change('Confirmation source / notes', 'Override queued Dec 24 rule');
+    await user.click(saveButton);
+
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][0]).toMatchObject({
+      effective_on: '2026-12-24',
+      payday_non_business_day_rule: 'no_shift',
+      operating_profile_lock_version: 3,
+    });
+  });
+
+  it('shows error with Retry and keeps save disabled when the initial computed draft date baseline fails', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T12:00:00+10:00'));
+
+    const dec24Rule = {
+      rule: 'next_business_day' as const,
+      rule_label: 'Next business day (within 7 days of the period end)',
+      calendar: 'fed_and_guam' as const,
+    };
+    let dec24Attempts = 0;
+    mocks.get.mockImplementation((params) => {
+      if (!params?.effective_on) {
+        return Promise.resolve({
+          pay_schedule_settings: { ...nthWeekdaySaved.pay_schedule_settings, payday_rule_at_effective_on: null },
+        });
+      }
+      if (params.effective_on === '2026-12-24') {
+        dec24Attempts += 1;
+        if (dec24Attempts === 1) {
+          return Promise.reject(new Error('Baseline fetch failed'));
+        }
+        return Promise.resolve({
+          pay_schedule_settings: {
+            ...nthWeekdaySaved.pay_schedule_settings,
+            payday_rule_at_effective_on: dec24Rule,
+          },
+        });
+      }
+      return Promise.resolve(withEffectiveRule(nthWeekdaySaved, params));
+    });
+
+    const user = userEvent.setup();
+    await openPage();
+
+    expect((screen.getByLabelText('Effective date') as HTMLInputElement).value).toBe('2026-12-24');
+    expect(await screen.findByText('Could not check the holiday rule for that date. Retry before saving.')).toBeTruthy();
+    expect(screen.queryByText('Checking the holiday rule for that date…')).toBeNull();
+    const retryButton = screen.getByRole('button', { name: 'Retry' });
+    expect(retryButton.className).toMatch(/\bmin-h-11\b/);
+    const saveButton = screen.getByRole('button', { name: 'Confirm & save schedule' });
+    expect(saveButton.matches(':disabled')).toBe(true);
+
+    await user.click(saveButton);
+    expect(mocks.update).not.toHaveBeenCalled();
+
+    await user.click(retryButton);
+    await waitForSaveReady();
+    expect(dec24Attempts).toBe(2);
+    expect(screen.queryByText('Could not check the holiday rule for that date. Retry before saving.')).toBeNull();
+  });
+
+  it('shows error with Retry and keeps save disabled when the initial computed draft date lookup omits payday_rule_at_effective_on', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-09T12:00:00+10:00'));
+
+    const dec24Rule = {
+      rule: 'next_business_day' as const,
+      rule_label: 'Next business day (within 7 days of the period end)',
+      calendar: 'fed_and_guam' as const,
+    };
+    let dec24Attempts = 0;
+    mocks.get.mockImplementation((params) => {
+      if (!params?.effective_on) {
+        return Promise.resolve({
+          pay_schedule_settings: { ...nthWeekdaySaved.pay_schedule_settings, payday_rule_at_effective_on: null },
+        });
+      }
+      if (params.effective_on === '2026-12-24') {
+        dec24Attempts += 1;
+        return Promise.resolve({
+          pay_schedule_settings: {
+            ...nthWeekdaySaved.pay_schedule_settings,
+            payday_rule_at_effective_on: dec24Attempts === 1 ? null : dec24Rule,
+          },
+        });
+      }
+      return Promise.resolve(withEffectiveRule(nthWeekdaySaved, params));
+    });
+
+    const user = userEvent.setup();
+    await openPage();
+
+    expect((screen.getByLabelText('Effective date') as HTMLInputElement).value).toBe('2026-12-24');
+    expect(await screen.findByText('Could not check the holiday rule for that date. Retry before saving.')).toBeTruthy();
+    expect(screen.queryByText('Checking the holiday rule for that date…')).toBeNull();
+    const retryButton = screen.getByRole('button', { name: 'Retry' });
+    const saveButton = screen.getByRole('button', { name: 'Confirm & save schedule' });
+    expect(saveButton.matches(':disabled')).toBe(true);
+
+    await user.click(saveButton);
+    expect(mocks.update).not.toHaveBeenCalled();
+
+    await user.click(retryButton);
+    await waitForSaveReady();
+    expect(dec24Attempts).toBe(2);
+    expect(screen.queryByText('Could not check the holiday rule for that date. Retry before saving.')).toBeNull();
+  });
+
+  it('allows plain saves with no extra lookup when effective_on equals the saved schedule effective_on', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-08-03T12:00:00+10:00'));
+
+    const savedSettingsSameDate: PayScheduleSettingsResponse = {
+      pay_schedule_settings: {
+        ...retainedSettings.pay_schedule_settings,
+        pay_schedule: {
+          ...retainedSettings.pay_schedule_settings.pay_schedule,
+          effective_on: '2026-01-01',
+        },
+        payday_rule: {
+          rule: 'keep_in_calendar_year',
+          rule_label: 'Previous business day, keeping the pay count in the calendar year',
+          calendar: 'fed_and_guam',
+        },
+        operating_profile_lock_version: 2,
+        open_calculated_history_runs: [],
+      },
+    };
+    mocks.get.mockImplementation((params) => {
+      if (!params?.effective_on) {
+        return Promise.resolve(savedSettingsSameDate);
+      }
+      // Keep the computed draft date lookup pending so only matching the saved date can enable save
+      return new Promise(() => {});
+    });
+
+    const user = userEvent.setup();
+    await openPage();
+
+    const saveButton = screen.getByRole('button', { name: 'Confirm & save schedule' });
+    expect(saveButton.matches(':disabled')).toBe(true);
+    const callsBeforeMatch = mocks.get.mock.calls.length;
+
+    // Matching the currently saved schedule's effective_on unlocks plain save with no extra lookup
+    change('Effective date', '2026-01-01');
+    expect(saveButton.matches(':disabled')).toBe(false);
+    expect(screen.queryByText('Checking the holiday rule for that date…')).toBeNull();
+    expect(mocks.get).toHaveBeenCalledTimes(callsBeforeMatch);
+
+    change('Confirmation source / notes', 'Plain save at saved effective date');
+    await user.click(saveButton);
+
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    expect(mocks.update.mock.calls[0][0]).not.toHaveProperty('payday_non_business_day_rule');
+    expect(mocks.update.mock.calls[0][0]).not.toHaveProperty('operating_profile_lock_version');
+    expect(mocks.get).not.toHaveBeenCalledWith({ effective_on: '2026-01-01' }, expect.anything());
   });
 });
