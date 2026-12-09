@@ -23,6 +23,27 @@ class TaxStaffAccessGrant < ApplicationRecord
   scope :revoked, -> { where(status: "revoked") }
   scope :for_organization, ->(organization_id) { where(organization_id: organization_id) }
 
+  # What tax_staff_grant_lookup returns for an active grant (#970).
+  ActiveLookup = Data.define(:id, :organization_id, :user_id, :tax_role, :status) do
+    def admin?
+      tax_role == "admin"
+    end
+  end
+
+  # The user's active grant in the organization, read through the SECURITY
+  # DEFINER tax_staff_grant_lookup and never from the query cache, so a
+  # revocation takes effect on the very next request. nil when there is none.
+  def self.lookup_active(user_id:, organization_id:)
+    return nil unless user_id.present? && organization_id.present?
+
+    sql = sanitize_sql_array([
+      "SELECT id, organization_id, user_id, tax_role, status FROM tax_staff_grant_lookup(?, ?)",
+      Integer(user_id), Integer(organization_id)
+    ])
+    row = uncached { connection.select_one(sql) }
+    row && ActiveLookup.new(**row.symbolize_keys.slice(*ActiveLookup.members))
+  end
+
   def active?
     status == "active"
   end

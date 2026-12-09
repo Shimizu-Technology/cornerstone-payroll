@@ -447,8 +447,19 @@ module Form941x
       assign_attributes!(partner, attrs)
       switch_to_in_app_original!(partner)
       apply_sibling_calculation!(partner, attrs)
+      ensure_carried_proof_usable!(partner)
       partner.save!
       partner
+    end
+
+    # The partner row is a new link to the draft's proof, so the proof must be
+    # usable now, as when it is picked by id. Its evidence trigger would refuse
+    # a file still held by its scan.
+    def ensure_carried_proof_usable!(partner)
+      ids = [ partner.external_original_document_id, partner.statute_extension_document_id ].compact
+      ClientDocument.where(company_id: partner.company_id, id: ids).order(:id).each do |document|
+        document.ensure_usable_for!(:download, staff_read: false)
+      end
     end
 
     def audit_paired_action!(action:, group_id:, adjustment:, claim:, extra: {})

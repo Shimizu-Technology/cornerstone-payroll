@@ -68,7 +68,7 @@ RSpec.describe "Company entitlement enforcement (staff)", type: :request do
       expect(rows.fetch("hr.w4_summary")).to include("combined_status" => "entitled_ready", "advisory" => true, "entitled" => false)
       expect(rows.fetch("payroll.register_import")).to include(
         "on" => false, "owning_module" => "company.register_import", "also_entitled_by" => [ "org.firm_ops" ],
-        "combined_status" => "entitled_off_readiness_pending", "advisory" => true
+        "combined_status" => "entitled_ready", "advisory" => true
       )
 
       assign_organization!(mode: "enforced")
@@ -82,7 +82,7 @@ RSpec.describe "Company entitlement enforcement (staff)", type: :request do
       expect(rows.fetch("payroll.register_import")).to include("combined_status" => "not_in_plan", "entitled" => false)
 
       assign_company!("workforce_suite", addons: %w[company.register_import])
-      expect(statuses.fetch("payroll.register_import")).to include("entitled" => true, "combined_status" => "entitled_off_readiness_pending")
+      expect(statuses.fetch("payroll.register_import")).to include("entitled" => true, "combined_status" => "entitled_ready")
 
       assign_company!("workforce_suite")
       assign_organization!(mode: "enforced", modules: %w[org.firm_ops])

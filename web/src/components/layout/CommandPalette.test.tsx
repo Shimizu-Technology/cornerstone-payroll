@@ -8,13 +8,14 @@ import { CommandPalette } from './CommandPalette';
 const access = vi.hoisted(() => ({ configuration: false, fields: false, viewAs: false }));
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => access.configuration }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
+  user: { role: 'accountant' },
   isAdmin: false, isSuperAdmin: false, isAccountant: true, isClient: false,
   hasCapability: (capability: string) =>
     (capability === 'manage_payroll_fields' && access.fields)
     || (capability === 'start_view_as' && access.viewAs),
 }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
-  companies: [], activeCompany: { id: 1 }, canSwitchCompany: false, switchCompany: vi.fn(),
+  companies: [], activeCompany: { id: 1 }, activeCompanyId: 1, activeOrganizationId: 1, canViewClientManagement: false, canSwitchCompany: false, switchCompany: vi.fn(),
 }) }));
 beforeEach(() => { access.configuration = false; access.fields = false; access.viewAs = false; Element.prototype.scrollIntoView = vi.fn(); });
 afterEach(cleanup);

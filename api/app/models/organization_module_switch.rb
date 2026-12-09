@@ -3,7 +3,12 @@
 class OrganizationModuleSwitch < ApplicationRecord
   FIRM_OPS_KEY = "org.firm_ops.enabled"
   TAX_STAFF_SHARED_LOGIN_KEY = "org.tax_staff_shared_login"
-  KEYS = [ FIRM_OPS_KEY, TAX_STAFF_SHARED_LOGIN_KEY ].freeze
+  # Tax Practice operational switches (#970).
+  TAX_PRACTICE_WORKSPACE_KEY = "org.tax_practice.workspace"
+  TAX_PRACTICE_CLIENT_PORTAL_KEY = "org.tax_practice.client_portal"
+  TAX_PRACTICE_PUBLIC_INTAKE_KEY = "org.tax_practice.public_intake"
+  TAX_PRACTICE_KEYS = [ TAX_PRACTICE_WORKSPACE_KEY, TAX_PRACTICE_CLIENT_PORTAL_KEY, TAX_PRACTICE_PUBLIC_INTAKE_KEY ].freeze
+  KEYS = [ FIRM_OPS_KEY, TAX_STAFF_SHARED_LOGIN_KEY, *TAX_PRACTICE_KEYS ].freeze
   REASON_MAX_LENGTH = 500
   CLOSING_ATTRIBUTES = %w[turned_off_at turned_off_by_id off_reason updated_at].freeze
 

@@ -13,7 +13,12 @@ module Timekeeping
     # a session's lines must still add up to its worked minutes and a day
     # log's to its submitted total. It appends a revision with a reason.
     class Review
-      Result = Data.define(:payload, :status_code, :replayed)
+      # covered: the saved hours exports a correction was acknowledged against.
+      Result = Data.define(:payload, :status_code, :replayed, :covered) do
+        def initialize(payload:, status_code:, replayed:, covered: [])
+          super
+        end
+      end
 
       CONTROLLER_PATH = "api/v1/admin/timekeeping_work_details"
       # With a required-from date the window starts there (at most a year
@@ -103,7 +108,7 @@ module Timekeeping
         raise settings_changed
       end
 
-      def correct_shift!(company:, actor:, shift_id:, lines:, reason:, action_key:, expected_version:)
+      def correct_shift!(company:, actor:, shift_id:, lines:, reason:, action_key:, expected_version:, export_acknowledged: false)
         key = WorkLines.normalize_action_key!(action_key)
         text = WorkLines.normalize_reason!(reason)
         expected = WorkLines.parse_expected_version!(expected_version)
@@ -146,8 +151,12 @@ module Timekeeping
             kind: "shift_split", shift: shift, work_date: session[:work_date], created_by_user: fresh_actor, current_revision_number: 1,
             total_minutes: total, review_status: "not_required", version: 1, created_at: now, updated_at: now
           )
+          covered = HoursReport::ExportGuard.require_acknowledged!(
+            company: locked_company, actor: fresh_actor, work_dates: [ session[:work_date] ], group_id: context.fetch(:review_group).id,
+            person_key: "employee:#{context.fetch(:subject).employee_id}", acknowledged: export_acknowledged
+          )
           apply_correction!(locked_company, fresh_actor, log, resolved, session[:work_date], key, fingerprint, text, now,
-            metadata: { shift_id: shift.id, entry_source: shift.entry_source })
+            metadata: { shift_id: shift.id, entry_source: shift.entry_source }, covered: covered, acknowledged: export_acknowledged)
         end
       rescue ActiveRecord::RecordNotUnique => error
         raise unless error.message.include?(KEY_INDEX)
@@ -155,12 +164,12 @@ module Timekeeping
         raise key_reused
       end
 
-      def correct_day_log!(company:, actor:, work_log_id:, lines:, reason:, action_key:, expected_version:)
+      def correct_day_log!(company:, actor:, work_log_id:, lines:, reason:, action_key:, expected_version:, export_acknowledged: false)
         key = WorkLines.normalize_action_key!(action_key)
         text = WorkLines.normalize_reason!(reason)
         expected = WorkLines.parse_expected_version!(expected_version)
 
-        with_day_log_locks(company: company, actor: actor, work_log_id: work_log_id, action_name: "correct_day_log") do |locked_company, fresh_actor, log, now|
+        with_day_log_locks(company: company, actor: actor, work_log_id: work_log_id, action_name: "correct_day_log") do |locked_company, fresh_actor, log, now, group_id|
           parsed = WorkLines.parse_lines!(lines, work_date: log.work_date)
           fingerprint = WorkLines.fingerprint(
             version: 1, kind: "day_log_correction", company_id: locked_company.id, work_log_id: log.id, expected_version: expected,
@@ -182,7 +191,12 @@ module Timekeeping
           setting = WorkLines.settings_for(locked_company, lock: "FOR SHARE")
           resolved = WorkLines.resolve_lines!(company: locked_company, lines: parsed, work_date: log.work_date, setting: setting,
             unchanged_choice_ids: unchanged_choice_ids(log, nil))
-          apply_correction!(locked_company, fresh_actor, log, resolved, log.work_date, key, fingerprint, text, now, metadata: {})
+          covered = HoursReport::ExportGuard.require_acknowledged!(
+            company: locked_company, actor: fresh_actor, work_dates: [ log.work_date ], group_id: group_id,
+            person_key: "employee:#{log.employee_id}", acknowledged: export_acknowledged
+          )
+          apply_correction!(locked_company, fresh_actor, log, resolved, log.work_date, key, fingerprint, text, now, metadata: {},
+            covered: covered, acknowledged: export_acknowledged)
         end
       rescue ActiveRecord::RecordNotUnique => error
         raise unless error.message.include?(KEY_INDEX)
@@ -217,7 +231,7 @@ module Timekeeping
 
       private
 
-      def apply_correction!(locked_company, fresh_actor, log, resolved, work_date, key, fingerprint, reason, now, metadata:)
+      def apply_correction!(locked_company, fresh_actor, log, resolved, work_date, key, fingerprint, reason, now, metadata:, covered: [], acknowledged: false)
         previous = log.persisted? ? WorkLines.current_lines_by_log([ log ])[log.id] : nil
         number = previous ? log.current_revision_number + 1 : 1
         log.save! unless log.persisted?
@@ -232,12 +246,14 @@ module Timekeeping
           user: fresh_actor, company: locked_company, action: "timekeeping_work_lines_corrected", work_log: log, event_category: "timekeeping",
           metadata: metadata.merge(
             reason: reason, revision_id: revision.id, revision_number: number, previous_revision_id: previous&.id,
+            export_acknowledged: acknowledged == true && covered.any?, covered_export_ids: covered.map(&:id),
+            covered_export_references: covered.map(&:reference),
             previous_lines: previous ? previous.lines.map { |line| line_summary(line) } : nil,
             lines: revision.lines.map { |line| line_summary(line) }
           )
         )
         setting = WorkLines.settings_for(locked_company)
-        Result.new(payload: item_payload(locked_company, log, setting), status_code: :created, replayed: false)
+        Result.new(payload: item_payload(locked_company, log, setting), status_code: :created, replayed: false, covered: covered)
       end
 
       def line_summary(line)
@@ -361,7 +377,7 @@ module Timekeeping
                   raise ForbiddenError.new("review_group_unauthorized", "You are not assigned to the review group for this worker.")
                 end
 
-                yield locked_company, fresh_actor, log, Time.current.floor(6)
+                yield locked_company, fresh_actor, log, Time.current.floor(6), group
               end
             end
           end

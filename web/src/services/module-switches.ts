@@ -1,5 +1,6 @@
 import api from '@/services/api';
 import { sendPayrollApprovalRequest } from '@/services/payroll-approval-api';
+import type { CombinedSwitchStatus, EnforcementMode } from '@/services/platform-entitlements';
 
 interface ModuleChange {
   id: number;
@@ -36,6 +37,15 @@ export interface CompanyModule {
   missed_notifications: number;
   missed_task_sources?: number;
   history: ModuleChange[];
+  // Entitlement status (PlatformEntitlements::CompanyView#switch_status), separate from readiness.
+  owning_module?: string;
+  also_entitled_by?: string[];
+  entitled?: boolean;
+  enforcement_mode?: EnforcementMode;
+  enforcement_scope?: 'company' | 'organization';
+  /** The plan isn't enforced for this switch's scope, so not_in_plan never appears. */
+  advisory?: boolean;
+  combined_status?: CombinedSwitchStatus;
 }
 
 export interface W4ReadinessCheck {

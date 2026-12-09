@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { CheckCircle2, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { CheckCircle2, Pencil, RefreshCw } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { controlClassName } from '@/components/ui/field-styles';
+import { WorkLinesCorrectionForm, type CorrectionSubmit } from '@/components/timekeeping/WorkLinesCorrection';
+import { CONFLICT_HELP, errorText, isConflict } from '@/lib/work-line-corrections';
 import { ApiError } from '@/services/api';
 import {
   timekeepingWorkDetailsApi,
@@ -12,16 +14,7 @@ import {
   type WorkDetailLine,
   type WorkDetailsWorkspace,
 } from '@/services/timekeeping-work-details';
-import {
-  applyLinePatch, categoriesForClient, checkLines, draftFromSaved, durationLabel, minutesToFields, newDraftLine, parseCatalog, parseSavedLine,
-  periodLabel, periodOptionGroups, tasksForCategory, toApiLine,
-  type WorkChoiceCatalog, type WorkLineDraft, type WorkRules,
-} from '@/lib/work-lines';
-
-function createActionKey(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return `wd_${crypto.randomUUID()}`;
-  return `wd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
-}
+import { durationLabel, parseCatalog, periodLabel, type WorkChoiceCatalog, type WorkRules } from '@/lib/work-lines';
 
 function dayLabel(isoDay: string): string {
   const [year, month, day] = isoDay.split('-').map(Number);
@@ -35,40 +28,6 @@ function sourceLabel(item: WorkDetailItem): string {
 }
 
 const MISSING_LABEL = { client: 'Needs client', category: 'Needs category', task: 'Needs task' } as const;
-
-function errorText(error: unknown, fallback: string): string {
-  if (error instanceof ApiError) {
-    const data = error.data as { error?: string } | undefined;
-    return data?.error ?? error.message ?? fallback;
-  }
-  return error instanceof Error ? error.message : fallback;
-}
-
-/** The server refused because the screen's version was behind: the rules or the work changed after it loaded. */
-function isConflict(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 409;
-}
-
-const CONFLICT_HELP = 'We refreshed the list with the latest. Check it, then try again.';
-
-const RETIRED_WORD: Record<string, string> = { archived: 'archived', merged: 'merged' };
-
-/** Choices already on the work that Tax archived or merged since, by id, labelled so they can stay chosen. */
-function retiredLabels(lines: WorkDetailLine[]): Record<string, string> {
-  const labels: Record<string, string> = {};
-  lines.forEach((line) => {
-    [line.client, line.category, line.task].forEach((choice) => {
-      if (choice && choice.status && choice.status !== 'active') labels[choice.id] = `${choice.name} (${RETIRED_WORD[choice.status] ?? 'no longer available'})`;
-    });
-  });
-  return labels;
-}
-
-/** The saved choice, when the catalog no longer offers it, so the line keeps showing what it holds. */
-function RetiredOption({ id, offered, labels }: { id: string; offered: Array<{ id: string }>; labels: Record<string, string> }) {
-  if (!id || offered.some((row) => row.id === id) || !labels[id]) return null;
-  return <option value={id}>{labels[id]}</option>;
-}
 
 function LineSummary({ line }: { line: WorkDetailLine }) {
   const names = [line.client?.name ?? 'No client', line.category?.name ?? 'No category', line.task?.name].filter(Boolean).join(' · ');
@@ -90,149 +49,19 @@ function LineSummary({ line }: { line: WorkDetailLine }) {
   );
 }
 
-function StaffLinesEditor({ lines, onChange, catalog, workDate, problems, retired }: {
-  lines: WorkLineDraft[]; onChange: (lines: WorkLineDraft[]) => void; catalog: WorkChoiceCatalog; workDate: string;
-  problems: Record<string, string>; retired: Record<string, string>;
-}) {
-  const update = (key: string, patch: Partial<WorkLineDraft>) => onChange(lines.map((line) => (line.key === key ? applyLinePatch(catalog, line, patch) : line)));
-
-  return (
-    <ol className="space-y-3" aria-label="Corrected lines">
-      {lines.map((line, index) => {
-        const tasks = tasksForCategory(catalog, line.categoryId);
-        const categories = categoriesForClient(catalog, line.clientId);
-        const id = `wd-${line.key}`;
-        // A saved period outside the usual range stays chosen, at the top of its group.
-        const periodGroups = periodOptionGroups(workDate, line.period);
-        return (
-          <li key={line.key} className="rounded-xl border border-neutral-200 p-3" data-testid="correction-line">
-            <div className="grid gap-2 sm:grid-cols-6">
-              <label className="text-xs font-medium text-neutral-700 sm:col-span-1">Hours
-                <input id={`${id}-hours`} className={controlClassName()} inputMode="numeric" value={line.hours} onChange={(event) => update(line.key, { hours: event.target.value })} />
-              </label>
-              <label className="text-xs font-medium text-neutral-700 sm:col-span-1">Minutes
-                <input id={`${id}-minutes`} className={controlClassName()} inputMode="numeric" value={line.minutes} onChange={(event) => update(line.key, { minutes: event.target.value })} />
-              </label>
-              <label className="text-xs font-medium text-neutral-700 sm:col-span-2">Client
-                <select className={controlClassName()} value={line.clientId} onChange={(event) => update(line.key, { clientId: event.target.value })}>
-                  <option value="">Choose a client</option>
-                  <RetiredOption id={line.clientId} offered={catalog.clients} labels={retired} />
-                  {catalog.clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
-                </select>
-              </label>
-              <label className="text-xs font-medium text-neutral-700 sm:col-span-2">Category
-                <select className={controlClassName()} value={line.categoryId} disabled={!line.clientId} onChange={(event) => update(line.key, { categoryId: event.target.value })}>
-                  <option value="">Choose a category</option>
-                  <RetiredOption id={line.categoryId} offered={categories} labels={retired} />
-                  {categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
-                </select>
-              </label>
-              <label className="text-xs font-medium text-neutral-700 sm:col-span-2">Task
-                <select className={controlClassName()} value={line.taskId} disabled={tasks.length === 0 && !line.taskId} onChange={(event) => update(line.key, { taskId: event.target.value })}>
-                  <option value="">{tasks.length ? 'Choose a task' : 'No tasks for this category'}</option>
-                  <RetiredOption id={line.taskId} offered={tasks} labels={retired} />
-                  {tasks.map((task) => <option key={task.id} value={task.id}>{task.name}</option>)}
-                </select>
-              </label>
-              <label className="text-xs font-medium text-neutral-700 sm:col-span-2">Service period
-                <select className={controlClassName()} value={line.period} onChange={(event) => update(line.key, { period: event.target.value })}>
-                  <option value="">No period</option>
-                  {periodGroups.map((group) => (
-                    <optgroup key={group.label} label={group.label}>
-                      {group.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                    </optgroup>
-                  ))}
-                </select>
-              </label>
-              <label className="text-xs font-medium text-neutral-700 sm:col-span-2">Comments
-                <input className={controlClassName()} maxLength={500} value={line.description} onChange={(event) => update(line.key, { description: event.target.value })} />
-              </label>
-            </div>
-            <div className="mt-2 flex min-h-8 items-center justify-between gap-2">
-              <p className="text-sm font-medium text-danger-700" aria-live="polite">{problems[line.key] ?? ''}</p>
-              {lines.length > 1 && (
-                <Button type="button" variant="ghost" size="sm" onClick={() => onChange(lines.filter((row) => row.key !== line.key))} aria-label={`Remove line ${index + 1}`}>
-                  <Trash2 aria-hidden="true" className="size-4" />
-                </Button>
-              )}
-            </div>
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
 function CorrectionForm({ item, catalog, rules, onDone, onConflict }: {
   item: WorkDetailItem; catalog: WorkChoiceCatalog; rules: WorkRules; onDone: (message: string) => void; onConflict: () => void;
 }) {
-  // Choices Tax archived or merged since stay on the lines already holding them, so fixing one line doesn't mean rewriting another.
-  const [lines, setLines] = useState<WorkLineDraft[]>(() => item.lines.flatMap((line) => {
-    const saved = parseSavedLine(line);
-    return saved ? [draftFromSaved(saved, { keepRetired: true })] : [];
-  }));
-  const retired = retiredLabels(item.lines);
-  const [reason, setReason] = useState('');
-  const [actionKey, setActionKey] = useState<string | null>(null);
-  const [tried, setTried] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const check = checkLines(lines, { catalog, rules, workDate: item.work_date, targetMinutes: item.total_minutes });
-
-  const change = (next: WorkLineDraft[]) => {
-    setActionKey(null);
-    setError('');
-    setLines(next);
-  };
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setTried(true);
-    setError('');
-    if (!check.ok || !reason.trim()) {
-      setError(!reason.trim() ? 'Enter a reason for the correction.' : 'Fix the lines marked above. They must add up to the recorded time.');
-      return;
-    }
-    const key = actionKey ?? createActionKey();
-    setActionKey(key);
-    setSaving(true);
-    try {
-      const body = { action_key: key, expected_version: item.version, reason: reason.trim(), lines: lines.map(toApiLine) };
-      if (item.kind === 'shift' && item.shift_id) await timekeepingWorkDetailsApi.correctShift(item.shift_id, body);
-      else if (item.work_log_id) await timekeepingWorkDetailsApi.correctDayLog(item.work_log_id, body);
-      onDone(`Corrected ${item.employee.name}'s time for ${dayLabel(item.work_date)}.`);
-    } catch (err) {
-      if (isConflict(err)) {
-        // The version is stale: reload so a second Save carries the current one.
-        setActionKey(null);
-        setError(`${errorText(err, 'This work changed after you opened it.')} ${CONFLICT_HELP}`);
-        onConflict();
-      } else {
-        setError(errorText(err, 'Could not save the correction.'));
-      }
-    } finally {
-      setSaving(false);
-    }
+  async function save(body: CorrectionSubmit, confirmed: boolean) {
+    const request = { ...body, expected_version: item.version, ...(confirmed ? { export_acknowledged: true } : {}) };
+    if (item.kind === 'shift' && item.shift_id) await timekeepingWorkDetailsApi.correctShift(item.shift_id, request);
+    else if (item.work_log_id) await timekeepingWorkDetailsApi.correctDayLog(item.work_log_id, request);
   }
 
-  const remaining = check.remainingMinutes ?? 0;
   return (
-    <form className="mt-3 space-y-3" onSubmit={(event) => { void submit(event); }} noValidate aria-label={`Correct ${item.employee.name} on ${item.work_date}`}>
-      <StaffLinesEditor lines={lines} onChange={change} catalog={catalog} workDate={item.work_date} problems={tried ? check.problems : {}} retired={retired} />
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Button type="button" variant="outline" size="sm" onClick={() => change([...lines, newDraftLine(remaining > 0 ? minutesToFields(remaining) : {})])}>
-          <Plus aria-hidden="true" className="mr-1 size-4" /> Add line
-        </Button>
-        <p className="text-sm font-semibold tabular-nums" role="status" data-testid="correction-remaining">
-          {remaining === 0 ? `All ${durationLabel(item.total_minutes)} allocated` : remaining > 0 ? `${durationLabel(remaining)} left of ${durationLabel(item.total_minutes)}` : `${durationLabel(-remaining)} over`}
-        </p>
-      </div>
-      <label className="block text-sm font-medium text-neutral-800">Reason for the correction
-        <textarea className="mt-1 block w-full rounded-xl border p-3 text-base sm:text-sm" rows={2} maxLength={500} value={reason} onChange={(event) => setReason(event.target.value)} />
-      </label>
-      <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save correction'}</Button>
-      <div className="min-h-12">{error && <Alert tone="error">{error}</Alert>}</div>
-    </form>
+    <WorkLinesCorrectionForm label={`Correct ${item.employee.name} on ${item.work_date}`} lines={item.lines} workDate={item.work_date}
+      totalMinutes={item.total_minutes} catalog={catalog} rules={rules} save={save} onConflict={onConflict}
+      onDone={() => onDone(`Corrected ${item.employee.name}'s time for ${dayLabel(item.work_date)}.`)} />
   );
 }
 

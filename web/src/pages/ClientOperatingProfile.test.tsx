@@ -384,9 +384,9 @@ describe('Client operating profile editor', () => {
 
     expect((screen.getByRole('combobox', { name: 'Hours source' }) as HTMLSelectElement).value).toBe('connected_app');
     expect(screen.getByText('This client has no active connected time source.')).toBeTruthy();
-    expect(screen.getByText('Off · Available in Milestone 4')).toBeTruthy();
-    expect(screen.getByText('Cornerstone approves first · Available in Milestone 4')).toBeTruthy();
-    expect(screen.queryByText(/Available in Milestone undefined/)).toBeNull();
+    expect(screen.getByText('Off · Coming soon')).toBeTruthy();
+    expect(screen.getByText('Cornerstone approves first · Coming soon')).toBeTruthy();
+    expect(screen.queryByText(/Milestone/)).toBeNull();
     expect(screen.queryByRole('combobox', { name: 'Employee lifecycle mode' })).toBeNull();
     expect(screen.queryByRole('combobox', { name: 'Employee portal enabled' })).toBeNull();
     // A dormant preference: editable before the employee portal launches.
@@ -502,7 +502,7 @@ describe('Employee lifecycle controls', () => {
     vi.mocked(operatingProfileApi.get).mockResolvedValue({ ...fixture, catalog: [...catalog, deprecated, catalogDeprecated],
       editable_keys: [...fixture.editable_keys, catalogDeprecated.id] });
     open();
-    await screen.findByText(/Cornerstone approves first · Available in Milestone 4/);
+    await screen.findByText(/Cornerstone approves first · Coming soon/);
     expect(screen.queryByRole('combobox', { name: 'Employee lifecycle mode' })).toBeNull();
     expect(screen.queryByText('Legacy review-first pay')).toBeNull();
     expect(screen.queryByText('Retired option')).toBeNull();

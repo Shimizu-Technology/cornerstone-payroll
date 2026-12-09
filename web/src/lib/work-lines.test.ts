@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applyLinePatch, categoriesForClient, checkLines, draftFromSaved, draftMinutes, missingDetails, newDraftLine, parseSavedLine, periodLabel,
+  applyLinePatch, categoriesForClient, checkLines, draftFromSaved, draftMinutes, durationLabel, missingDetails, newDraftLine, parseSavedLine, periodLabel,
   periodOptionGroups, toApiLine, usableLine, usableLines,
   type WorkChoiceCatalog, type WorkRules,
 } from './work-lines';
@@ -121,5 +121,15 @@ describe('choices that hang off a parent', () => {
     expect(draftFromSaved(saved!, { keepRetired: true })).toMatchObject({ clientId: '2', categoryId: '10', taskId: '20' });
     const retiredCategory = { ...saved!, client: { ...saved!.client!, status: 'active' }, category: { ...saved!.category!, status: 'merged' } };
     expect(draftFromSaved(retiredCategory)).toMatchObject({ clientId: '2', categoryId: '', taskId: '' });
+  });
+});
+
+describe('durationLabel', () => {
+  it('writes whole hours and minutes', () => {
+    expect([0, 5, 30, 60, 90, 125, 1440].map(durationLabel)).toEqual(['0 min', '5 min', '30 min', '1 h', '1 h 30 min', '2 h 5 min', '24 h']);
+  });
+
+  it('puts one minus in front of a negative total, never one on each part', () => {
+    expect([-30, -60, -90, -125].map(durationLabel)).toEqual(['-30 min', '-1 h', '-1 h 30 min', '-2 h 5 min']);
   });
 });

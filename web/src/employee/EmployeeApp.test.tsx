@@ -313,32 +313,69 @@ describe('employee app shell', () => {
     }));
     render(<EmployeeApp />);
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'Set up two-step sign-in' })).toBeTruthy();
-    await userEvent.click(screen.getByRole('link', { name: 'Set up two-step sign-in' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Add your phone to keep your pay secure' })).toBeTruthy();
+    expect(screen.queryByTestId('dev-preview-step-up')).toBeNull();
+    await userEvent.click(screen.getByRole('link', { name: 'Set up now' }));
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Sign-in & security' })).toBeTruthy();
     expect(window.location.pathname).toBe('/security');
     expect(document.title).toBe('Sign-in & security · Cornerstone Payroll');
-    expect(screen.getByText(/When you finish, select Done/i)).toBeTruthy();
+    expect(screen.getByText(/When you finish, tap Done/i)).toBeTruthy();
     expect(screen.getByTestId('dev-preview-account-settings')).toBeTruthy();
     // The page opens without the employee session the API is refusing.
     expect(screen.queryByRole('navigation', { name: 'Main' })).toBeNull();
 
     await userEvent.click(screen.getByRole('link', { name: 'Done' }));
-    expect(await screen.findByRole('heading', { level: 1, name: 'Set up two-step sign-in' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Add your phone to keep your pay secure' })).toBeTruthy();
     expect(window.location.pathname).toBe('/');
   });
 
-  it('asks an enrolled login that skipped the second step to sign in again, not to set it up', async () => {
+  it('opens the verify step by itself for an enrolled login, then opens pay without signing out', async () => {
+    signedIn();
+    let linkCalls = 0;
+    const fetchMock = respond({
+      '/employee/links': () => {
+        linkCalls += 1;
+        return linkCalls === 1
+          ? Response.json({ error: 'Multi-factor authentication is required.', code: 'mfa_required' }, { status: 403 })
+          : Response.json([{ id: 3, company_name: 'Harbor Finch Kitchen' }]);
+      },
+      '/employee/context': () => Response.json({ first_name: 'Maya', features: { stubs: true } }),
+      '/employee/statements': () => Response.json({ statements: [], years: [2026], next_page: null }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<EmployeeApp />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'One more step to keep your pay secure' })).toBeTruthy();
+    const prompt = await screen.findByTestId('dev-preview-step-up');
+    expect(screen.queryByRole('link', { name: 'Set up now' })).toBeNull();
+    expect(linkCalls).toBe(1);
+
+    await userEvent.click(within(prompt).getByRole('button', { name: 'Confirm' }));
+    expect(await screen.findByRole('navigation', { name: 'Main' })).toBeTruthy();
+    expect(linkCalls).toBe(2);
+    expect(sessionStorage.getItem('employee-dev-preview-signed-in')).toBe('true');
+  });
+
+  it('leaves one Verify now button after the verify step is closed, and keeps sign-out as the fallback', async () => {
     signedIn();
     vi.stubGlobal('fetch', respond({
       '/employee/links': () => Response.json({ error: 'Multi-factor authentication is required.', code: 'mfa_required' }, { status: 403 }),
     }));
     render(<EmployeeApp />);
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'Complete two-step sign-in' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Sign out and sign in again' })).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Set up two-step sign-in' })).toBeNull();
+    await userEvent.click(within(await screen.findByTestId('dev-preview-step-up')).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByTestId('dev-preview-step-up')).toBeNull();
+    expect(screen.getByRole('heading', { level: 1, name: 'One more step to keep your pay secure' })).toBeTruthy();
+    expect(screen.getByText('Tap Verify now to finish signing in.').getAttribute('role')).toBe('status');
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Verify now', 'Having trouble? Sign out and start over']);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Verify now' }));
+    expect(await screen.findByTestId('dev-preview-step-up')).toBeTruthy();
+    await userEvent.click(within(screen.getByTestId('dev-preview-step-up')).getByRole('button', { name: 'Cancel' }));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Having trouble? Sign out and start over' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Your pay, on your phone' })).toBeTruthy();
   });
 
   it('shows a calm retryable temporarily-unavailable message on 403 employee_app_unavailable without clearing the session', async () => {

@@ -11,8 +11,11 @@ module Timekeeping
     MAX_CORRECTION_SHIFT_SECONDS = Timekeeping::PhoneClock::MAX_RECOVERY_SHIFT_SECONDS
     DAILY_ALERT_THRESHOLD_SECONDS = 8 * 3600
     SHIFTS_LIMIT = 100
+    SUPERVISOR_HIDDEN_DECISION_METADATA_KEYS = %w[work_profile_pay_basis work_profile_overtime_status].freeze
     CURSOR_VERSION = 1
     MAX_CURSOR_LENGTH = 256
+    LOCATION_ATTEMPT_LOOKBACK = 2.hours
+    LOCATION_ATTEMPTS_LIMIT = 10
 
     class Error < StandardError
       attr_reader :code, :status, :details
@@ -51,14 +54,82 @@ module Timekeeping
 
     Result = Data.define(:status_code, :payload, :replayed)
 
+    LONG_BREAK_REVIEW_TYPE = "long_break_review"
+    MEAL_RELIEF_BASES = %w[confirmed_with_worker worker_answer_at_kiosk].freeze
+    MAX_UNPAID_MEAL_INTERVALS = 10
+
+    # A real unpaid meal a manager placed inside a long break (spec 8.13).
+    # duration_seconds is whole seconds, so totals never drift by a rounded second.
+    MealInterval = Data.define(:started_at, :ended_at, :duration_seconds, :source_break_id, :relief_basis) do
+      def self.build(started_at:, ended_at:, source_break_id:, relief_basis:)
+        new(
+          started_at: started_at,
+          ended_at: ended_at,
+          duration_seconds: TimekeepingBreak.actual_interval_seconds(started_at, ended_at),
+          source_break_id: source_break_id,
+          relief_basis: relief_basis
+        )
+      end
+
+      def self.from_stored(row)
+        build(
+          started_at: Time.iso8601(row.fetch("started_at")).utc,
+          ended_at: Time.iso8601(row.fetch("ended_at")).utc,
+          source_break_id: Integer(row.fetch("source_break_id")),
+          relief_basis: row.fetch("relief_basis")
+        )
+      end
+
+      def self.format_utc(time)
+        utc = time.utc
+        utc.nsec.zero? ? utc.iso8601 : utc.iso8601(6)
+      end
+
+      def as_stored
+        {
+          "started_at" => self.class.format_utc(started_at),
+          "ended_at" => self.class.format_utc(ended_at),
+          "duration_seconds" => duration_seconds,
+          "source_break_id" => source_break_id,
+          "relief_basis" => relief_basis
+        }
+      end
+
+      def fingerprint_value
+        [ started_at.utc.iso8601(6), ended_at.utc.iso8601(6), duration_seconds, source_break_id, relief_basis ]
+      end
+
+      # Unsaved, so PolicyEvaluator and NativeDayProjection treat it like a recorded qualifying meal.
+      def to_break
+        TimekeepingBreak.new(
+          break_type: "unpaid_meal", status: "completed", started_at: started_at, ended_at: ended_at,
+          duration_seconds: duration_seconds, paid: false, fully_relieved: true, qualifying_unpaid_meal: true
+        )
+      end
+    end
+
     EffectiveShiftProxy = Data.define(
       :id, :company_id, :clock_subject_id, :status, :entry_source,
       :clocked_in_at, :clocked_out_at, :clock_in_work_date, :clock_out_work_date,
       :workweek_started_on, :timezone, :worked_seconds, :paid_break_seconds,
-      :unpaid_break_seconds, :breaks, :shift_exceptions, :corrected
+      :unpaid_break_seconds, :breaks, :shift_exceptions, :corrected,
+      :corrected_unpaid_meal_intervals
     ) do
+      def initialize(corrected_unpaid_meal_intervals: [], **attributes)
+        super(corrected_unpaid_meal_intervals: corrected_unpaid_meal_intervals.freeze, **attributes)
+      end
+
       def completed?
         status == "completed"
+      end
+
+      # Breaks a correction's meal intervals replace: they stop counting as breaks at all.
+      def replaced_break_ids
+        corrected_unpaid_meal_intervals.map(&:source_break_id).uniq
+      end
+
+      def corrected_unpaid_meal_breaks
+        corrected_unpaid_meal_intervals.map(&:to_break)
       end
 
       def active?
@@ -89,6 +160,7 @@ module Timekeeping
         return false unless user.is_a?(User) && company.is_a?(Company)
         return false unless user.active? && user.payroll_access_allowed?(deactivate_closed_practice: false)
         return false unless company.active? && company.operating? && !company.practice_copy?
+        return supervisor_can_review_company?(user: user, company: company) if user.time_supervisor?
         return false unless StaffRolePolicy.allowed?(user, :staff_workspace)
         return false unless StaffRolePolicy.allowed?(user, :manage_client_configuration, company: company)
         return false unless user.can_access_company?(company.id)
@@ -104,6 +176,15 @@ module Timekeeping
           controller_path: controller_path,
           action_name: action_name
         )
+      end
+
+      # A company-scoped time supervisor (#874) reviews only companies it holds
+      # an active, unexpired assignment to, in its own organization, read fresh
+      # on every check. Review groups narrow it further, exactly as for staff.
+      def supervisor_can_review_company?(user:, company:)
+        user.organization_id == company.organization_id &&
+          company.organization&.active? == true &&
+          user.supervisor_company_ids.include?(company.id)
       end
 
       def assigned_review_group_ids_for(company:, actor:, lock: nil)
@@ -187,7 +268,8 @@ module Timekeeping
             unpaid_break_seconds: correction.corrected_unpaid_break_seconds,
             breaks: break_rows,
             shift_exceptions: exc_rows,
-            corrected: true
+            corrected: true,
+            corrected_unpaid_meal_intervals: meal_intervals_from(correction)
           )
         else
           EffectiveShiftProxy.new(
@@ -210,6 +292,14 @@ module Timekeeping
             corrected: false
           )
         end
+      end
+
+      def meal_intervals_from(correction)
+        return [] unless correction
+
+        Array(correction.corrected_unpaid_meal_intervals)
+          .map { |row| MealInterval.from_stored(row) }
+          .sort_by { |interval| [ interval.started_at, interval.ended_at, interval.source_break_id ] }
       end
 
       def format_precise_iso8601(time, timezone)
@@ -271,7 +361,7 @@ module Timekeeping
           :breaks,
           :punches,
           :recovery_events,
-          { shift_exceptions: :actor_user },
+          { shift_exceptions: %i[actor_user kiosk_device] },
           { work_choice_record: %i[site work_category schedule review_group] },
           { corrections: :actor_user },
           { review_decisions: :actor_user },
@@ -301,6 +391,8 @@ module Timekeeping
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
 
+      location_attempts_by_shift = load_location_block_attempts_by_shift(page_candidates)
+
       serialized = page_candidates.map do |shift|
         shift_window = effective_policy_window_for(shift, now: now)
         local_subject_shifts = filter_context_shifts_for_window(
@@ -317,9 +409,13 @@ module Timekeeping
           assigned_group_ids: assigned_group_ids,
           review_groups_by_id: review_groups_by_id,
           self_employee_ids: self_employee_ids,
+          supervisor_view: actor.time_supervisor?,
+          location_attempts_by_shift: location_attempts_by_shift,
           now: now
         )
       end
+
+      attach_kiosk_unsaved_actions!(company.id, page_candidates, serialized)
 
       if requested_status && requested_status != "all"
         serialized.select! { |row| row["current_review_status"] == requested_status }
@@ -382,7 +478,7 @@ module Timekeeping
           :breaks,
           :punches,
           :recovery_events,
-          { shift_exceptions: :actor_user },
+          { shift_exceptions: %i[actor_user kiosk_device] },
           { work_choice_record: %i[site work_category schedule review_group] },
           { corrections: :actor_user },
           { review_decisions: :actor_user },
@@ -418,19 +514,20 @@ module Timekeeping
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
 
-      {
-        "shift" => serialize_shift_review(
-          company: company,
-          shift: shift,
-          subject_shifts: subject_shifts,
-          dated_meal_waivers: dated_meal_waivers,
-          historical_assignments_by_subject: historical_assignments_by_subject,
-          assigned_group_ids: assigned_group_ids,
-          review_groups_by_id: review_groups_by_id,
-          self_employee_ids: self_employee_ids,
-          now: now
-        )
-      }
+      row = serialize_shift_review(
+        company: company,
+        shift: shift,
+        subject_shifts: subject_shifts,
+        dated_meal_waivers: dated_meal_waivers,
+        historical_assignments_by_subject: historical_assignments_by_subject,
+        assigned_group_ids: assigned_group_ids,
+        review_groups_by_id: review_groups_by_id,
+        self_employee_ids: self_employee_ids,
+        supervisor_view: actor.time_supervisor?,
+        now: now
+      )
+      attach_kiosk_unsaved_actions!(company.id, [ shift ], [ row ])
+      { "shift" => row }
     rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
       raise ValidationError.new(
         "ambiguous_cross_date_unpaid_break",
@@ -656,7 +753,8 @@ module Timekeeping
       corrected_clocked_in_at:, corrected_clocked_out_at:,
       reason:, expected_correction_revision:, expected_decision_number:,
       expected_revision_token:,
-      corrected_paid_break_seconds: nil, corrected_unpaid_break_seconds: nil
+      corrected_paid_break_seconds: nil, corrected_unpaid_break_seconds: nil,
+      unpaid_meal_intervals: nil, export_acknowledged: false
     )
       key = normalize_action_key!(action_key)
       parsed_shift_id = parse_required_positive_id(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
@@ -668,6 +766,8 @@ module Timekeeping
       exp_token = normalize_revision_token!(expected_revision_token)
       parsed_paid = parse_optional_non_negative_int!(corrected_paid_break_seconds, code: "invalid_break_seconds", message: "corrected_paid_break_seconds must be a non-negative integer.")
       parsed_unpaid = parse_optional_non_negative_int!(corrected_unpaid_break_seconds, code: "invalid_break_seconds", message: "corrected_unpaid_break_seconds must be a non-negative integer.")
+      # nil means omitted: the latest correction's intervals carry forward. [] clears them.
+      requested_meal_intervals = normalize_unpaid_meal_intervals!(unpaid_meal_intervals)
 
       if out_at <= in_at
         raise ValidationError.new("invalid_shift_interval", "Corrected clock-out must be after corrected clock-in.")
@@ -696,22 +796,25 @@ module Timekeeping
 
         # Fingerprint ONLY stable normalized incoming inputs before reading or
         # computing mutable defaults (break defaults from prior revisions).
+        fingerprint_params = {
+          corrected_clocked_in_at: in_at.utc.iso8601(6),
+          corrected_clocked_out_at: out_at.utc.iso8601(6),
+          corrected_paid_break_seconds: parsed_paid,
+          corrected_unpaid_break_seconds: parsed_unpaid,
+          reason: normalized_reason,
+          expected_correction_revision: exp_corr,
+          expected_decision_number: exp_dec,
+          expected_revision_token: exp_token
+        }
+        # Only when sent, so corrections recorded before M9 keep replaying.
+        fingerprint_params[:unpaid_meal_intervals] = requested_meal_intervals.map(&:fingerprint_value) unless requested_meal_intervals.nil?
         fingerprint = build_fingerprint(
           action: "correct_shift",
           company_id: locked_company.id,
           clock_subject_id: subject.id,
           shift_id: shift.id,
           actor_user_id: fresh_actor.id,
-          params: {
-            corrected_clocked_in_at: in_at.utc.iso8601(6),
-            corrected_clocked_out_at: out_at.utc.iso8601(6),
-            corrected_paid_break_seconds: parsed_paid,
-            corrected_unpaid_break_seconds: parsed_unpaid,
-            reason: normalized_reason,
-            expected_correction_revision: exp_corr,
-            expected_decision_number: exp_dec,
-            expected_revision_token: exp_token
-          }
+          params: fingerprint_params
         )
 
         existing = TimekeepingShiftCorrection.find_by(
@@ -799,8 +902,51 @@ module Timekeeping
           raise ValidationError.new("future_correction_time", "Corrected shift times cannot be in the future.")
         end
 
-        resolved_paid = parsed_paid.nil? ? (latest_correction&.corrected_paid_break_seconds || shift.paid_break_seconds) : parsed_paid
-        resolved_unpaid = parsed_unpaid.nil? ? (latest_correction&.corrected_unpaid_break_seconds || shift.unpaid_break_seconds) : parsed_unpaid
+        meal_intervals_carried_forward = requested_meal_intervals.nil?
+        meal_intervals = meal_intervals_carried_forward ? self.class.meal_intervals_from(latest_correction) : requested_meal_intervals
+        meal_intervals_cleared = !meal_intervals_carried_forward && meal_intervals.empty?
+        # Carried-forward intervals are validated again against this revision's shift.
+        validate_unpaid_meal_intervals!(meal_intervals, breaks: breaks, exceptions: exceptions, in_at: in_at, out_at: out_at)
+
+        recorded_qualifying_unpaid = breaks.select do |brk|
+          brk.completed? && !brk.paid? && brk.qualifying_unpaid_meal? &&
+            brk.started_at && brk.ended_at &&
+            brk.started_at >= in_at && brk.ended_at <= out_at
+        end.sum { |b| b.duration_seconds.to_i }
+        meal_interval_seconds = meal_intervals.sum(&:duration_seconds)
+        paid_break_base = nil
+
+        if meal_intervals.any?
+          computed_unpaid = recorded_qualifying_unpaid + meal_interval_seconds
+          if !parsed_unpaid.nil? && parsed_unpaid != computed_unpaid
+            raise ValidationError.new(
+              "meal_intervals_total_mismatch",
+              "Unpaid break seconds must equal the recorded unpaid meals plus the real meal intervals (#{computed_unpaid}s). Leave them out to use that total.",
+              details: {
+                "requested_unpaid_break_seconds" => parsed_unpaid,
+                "recorded_qualifying_unpaid_break_seconds" => recorded_qualifying_unpaid,
+                "meal_interval_seconds" => meal_interval_seconds,
+                "expected_unpaid_break_seconds" => computed_unpaid
+              }
+            )
+          end
+          resolved_unpaid = computed_unpaid
+          replaced_seconds = replaced_break_seconds(breaks: breaks, meal_intervals: meal_intervals)
+          if parsed_paid.nil?
+            paid_break_base = paid_break_base_seconds(shift: shift, latest_correction: latest_correction, breaks: breaks)
+            resolved_paid = [ paid_break_base - replaced_seconds, 0 ].max
+          else
+            resolved_paid = parsed_paid
+            paid_break_base = parsed_paid + replaced_seconds
+          end
+        elsif meal_intervals_cleared
+          # A cleared deduction can't linger: fall back to the shift's recorded totals.
+          resolved_paid = parsed_paid.nil? ? shift.paid_break_seconds : parsed_paid
+          resolved_unpaid = parsed_unpaid.nil? ? shift.unpaid_break_seconds : parsed_unpaid
+        else
+          resolved_paid = parsed_paid.nil? ? (latest_correction&.corrected_paid_break_seconds || shift.paid_break_seconds) : parsed_paid
+          resolved_unpaid = parsed_unpaid.nil? ? (latest_correction&.corrected_unpaid_break_seconds || shift.unpaid_break_seconds) : parsed_unpaid
+        end
 
         if (resolved_paid + resolved_unpaid) > elapsed_seconds
           raise ValidationError.new("invalid_break_seconds", "Total break duration cannot exceed the corrected shift duration.")
@@ -810,12 +956,8 @@ module Timekeeping
         out_work_date = PayrollBusinessClock.date_for(out_at)
 
         if in_cal[:work_date] < out_work_date && resolved_unpaid.positive?
-          exact_unpaid_breaks = breaks.select do |brk|
-            brk.completed? && !brk.paid? && brk.qualifying_unpaid_meal? &&
-              brk.started_at && brk.ended_at &&
-              brk.started_at >= in_at && brk.ended_at <= out_at
-          end
-          exact_unpaid_total = exact_unpaid_breaks.sum { |b| b.duration_seconds.to_i }
+          # Named meal intervals place the deduction on the right dates, so they count as exact.
+          exact_unpaid_total = recorded_qualifying_unpaid + meal_interval_seconds
           if resolved_unpaid != exact_unpaid_total
             raise ValidationError.new(
               "ambiguous_cross_date_unpaid_break",
@@ -859,6 +1001,15 @@ module Timekeeping
           )
         end
 
+        # Time in a saved hours export (p2.05) is corrected only on the
+        # reviewer's confirmation, checked here under the company lock so a
+        # concurrent export can't slip in between.
+        covered_exports = HoursReport::ExportGuard.require_acknowledged!(
+          company: locked_company, actor: fresh_actor, group_id: review_group.id, person_key: "employee:#{subject.employee_id}",
+          work_dates: [ latest_correction ? latest_correction.corrected_clock_in_work_date : shift.clock_in_work_date, in_cal[:work_date] ],
+          acknowledged: export_acknowledged
+        )
+
         prior_effective = effective_shift_values(shift, latest_correction, now: now, breaks: breaks)
 
         correction = TimekeepingShiftCorrection.create!(
@@ -880,6 +1031,7 @@ module Timekeeping
           corrected_paid_break_seconds: resolved_paid,
           corrected_unpaid_break_seconds: resolved_unpaid,
           corrected_worked_seconds: worked_seconds,
+          corrected_unpaid_meal_intervals: meal_intervals.map(&:as_stored),
           reason: normalized_reason,
           action_key: key,
           request_fingerprint: fingerprint,
@@ -892,7 +1044,10 @@ module Timekeeping
             "prior_paid_break_seconds" => prior_effective[:paid_break_seconds],
             "prior_unpaid_break_seconds" => prior_effective[:unpaid_break_seconds],
             "prior_correction_revision" => actual_corr
-          }
+          }.merge(meal_interval_correction_metadata(
+            meal_intervals, carried_forward: meal_intervals_carried_forward, cleared: meal_intervals_cleared,
+            paid_break_base: paid_break_base
+          ))
         )
 
         AuditLog.create!(
@@ -906,7 +1061,10 @@ module Timekeeping
             "review_group_id" => review_group.id,
             "revision_number" => correction.revision_number,
             "corrected_worked_seconds" => correction.corrected_worked_seconds,
-            "corrected_clock_in_work_date" => correction.corrected_clock_in_work_date.iso8601
+            "corrected_clock_in_work_date" => correction.corrected_clock_in_work_date.iso8601,
+            "export_acknowledged" => export_acknowledged == true && covered_exports.any?,
+            "covered_export_references" => covered_exports.map(&:reference),
+            "unpaid_meal_interval_count" => meal_intervals.length
           }
         )
 
@@ -1021,6 +1179,43 @@ module Timekeeping
       snapshot.merge(decision_current: decision_current, policy_summary: policy_summary)
     end
 
+    # Whether each shift's latest review decision still covers the material
+    # evidence it was made on, for many shifts at once (the staff hours
+    # report). The shifts need breaks, punches, recovery_events,
+    # shift_exceptions, corrections, review_decisions and work_choice_record
+    # preloaded; the subject context and waivers load in one query each, as
+    # the review workspace does. A shift whose cross-date allocation is
+    # ambiguous maps to false (waiting for review).
+    def decision_currency_for_shifts(company:, shifts:, now:)
+      return {} if shifts.empty?
+
+      @batch_cache = { workweeks: {}, earliest: {}, profiles: {} }
+      context = load_effective_context_shifts_by_subject(company_id: company.id, shifts: shifts, now: now)
+      waivers = load_dated_meal_waivers_by_subject(company_id: company.id, shifts: shifts, now: now)
+      shifts.to_h do |shift|
+        latest_correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
+        latest_decision = shift.review_decisions.max_by { |row| [ row.decision_number, row.id ] }
+        subject_shifts = filter_context_shifts_for_window(
+          context[shift.clock_subject_id] || [ shift ], shift: shift, window: effective_policy_window_for(shift, now: now)
+        )
+        snapshot = build_material_snapshot(
+          company: company, shift: shift, latest_correction: latest_correction, latest_decision: latest_decision,
+          subject_shifts: subject_shifts, dated_meal_waivers: waivers[shift.clock_subject_id] || [],
+          breaks: shift.breaks.sort_by { |row| [ row.started_at, row.id ] },
+          punches: shift.punches.sort_by { |row| [ row.occurred_at, row.id ] },
+          recovery_events: shift.recovery_events.sort_by { |row| [ row.occurred_at, row.id ] },
+          exceptions: shift.shift_exceptions.sort_by { |row| [ row.recorded_at, row.id ] }, now: now
+        )
+        [ shift.id, decision_covers_current_material?(
+          decision: latest_decision, latest_correction: latest_correction, current_material_fingerprint: snapshot[:material_evidence_fingerprint]
+        ) ]
+      rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
+        [ shift.id, false ]
+      end
+    ensure
+      @batch_cache = nil
+    end
+
     # Practice work-line corrections (Timekeeping::WorkLines::Review) take the
     # same reviewer locks and checks as a shift correction.
     def with_shift_review_locks(company:, actor:, shift_id:, request_method:, action_name:, &)
@@ -1028,7 +1223,101 @@ module Timekeeping
         action_name: action_name, &)
     end
 
+    # Public batch seam for workforce hours exports (#883): each shift's
+    # current review status by the same #914 material snapshot and decision
+    # freshness check as the review queue, with policy context loaded once
+    # per worker and the company's workweeks and the workers' work profiles
+    # loaded once for the whole batch. Shifts must preload breaks, punches, recovery_events,
+    # shift_exceptions, corrections, review_decisions, work_choice_record and
+    # clock_subject. Context is complete worker evidence, used only to decide
+    # freshness and never returned.
+    def current_review_states_for(company:, shifts:, now:)
+      return {} if shifts.empty?
+
+      preload_batch_policy_context(company: company, shifts: shifts)
+      context_shifts_by_subject = load_effective_context_shifts_by_subject(company_id: company.id, shifts: shifts, now: now)
+      dated_waivers_by_subject = load_dated_meal_waivers_by_subject(company_id: company.id, shifts: shifts, now: now)
+
+      shifts.each_with_object({}) do |shift, states|
+        latest_correction = shift.corrections.max_by { |c| [ c.revision_number, c.id ] }
+        latest_decision = shift.review_decisions.max_by { |d| [ d.decision_number, d.id ] }
+        subject_shifts = filter_context_shifts_for_window(
+          context_shifts_by_subject[shift.clock_subject_id] || [ shift ],
+          shift: shift,
+          window: effective_policy_window_for(shift, now: now)
+        )
+        snapshot = build_material_snapshot(
+          company: company,
+          shift: shift,
+          latest_correction: latest_correction,
+          latest_decision: latest_decision,
+          subject_shifts: subject_shifts,
+          dated_meal_waivers: dated_waivers_by_subject[shift.clock_subject_id] || [],
+          breaks: shift.breaks.sort_by { |b| [ b.started_at, b.id ] },
+          punches: shift.punches.sort_by { |p| [ p.occurred_at, p.id ] },
+          recovery_events: shift.recovery_events.sort_by { |r| [ r.occurred_at, r.id ] },
+          exceptions: shift.shift_exceptions.sort_by { |e| [ e.recorded_at, e.id ] },
+          now: now
+        )
+        current = decision_covers_current_material?(
+          decision: latest_decision,
+          latest_correction: latest_correction,
+          current_material_fingerprint: snapshot[:material_evidence_fingerprint]
+        )
+        states[shift.id] = {
+          review_status: current ? latest_decision.review_status : "pending",
+          decision: current ? latest_decision : nil,
+          latest_correction: latest_correction
+        }
+      end
+    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
+      raise ValidationError.new(
+        "ambiguous_cross_date_unpaid_break",
+        Timekeeping::PolicyEvaluator::AMBIGUOUS_CROSS_DATE_ALLOCATION_MESSAGE
+      )
+    ensure
+      @batch_policy_context = nil
+    end
+
     private
+
+    # The company's workweek rows and the batch workers' work profiles, read
+    # once, so the per-shift policy facts do no queries of their own.
+    def preload_batch_policy_context(company:, shifts:)
+      employee_ids = shifts.filter_map { |shift| shift.clock_subject&.employee_id }.uniq
+      @batch_policy_context = {
+        company_id: company.id,
+        workweeks: CompanyWorkweek.where(company_id: company.id).order(effective_on: :desc, id: :desc).to_a,
+        profiles: EmployeeWorkProfile.where(company_id: company.id, employee_id: employee_ids)
+          .order(effective_on: :desc, id: :desc).group_by(&:employee_id)
+      }
+    end
+
+    def batch_policy_context_for(company_id)
+      context = @batch_policy_context
+      context if context && context[:company_id] == company_id
+    end
+
+    def policy_workweek_for(company_id, date)
+      context = batch_policy_context_for(company_id)
+      return CompanyWorkweek.for_date(company_id, date) unless context
+
+      context[:workweeks].find { |row| row.effective_on <= date && (row.ends_on.nil? || row.ends_on >= date) }
+    end
+
+    def policy_earliest_workweek_effective_on(company_id)
+      context = batch_policy_context_for(company_id)
+      return CompanyWorkweek.where(company_id: company_id).minimum(:effective_on) unless context
+
+      context[:workweeks].map(&:effective_on).min
+    end
+
+    def policy_work_profile_for(company_id, employee_id, date)
+      context = batch_policy_context_for(company_id)
+      return EmployeeWorkProfile.for_date(employee_id, date) unless context
+
+      Array(context[:profiles][employee_id]).find { |row| row.effective_on <= date && (row.ends_on.nil? || row.ends_on >= date) }
+    end
 
     def require_module_on!(company)
       raise ModuleSwitch::Off, SWITCH_KEY unless company && ModuleSwitch.on?(company, SWITCH_KEY)
@@ -1214,7 +1503,7 @@ module Timekeeping
 
       loaded = if combined_scope
         combined_scope
-          .includes(:breaks, { shift_exceptions: :actor_user }, :corrections, :work_choice_record)
+          .includes(:breaks, { shift_exceptions: %i[actor_user kiosk_device] }, :corrections, :work_choice_record)
           .to_a
       else
         []
@@ -1442,12 +1731,15 @@ module Timekeeping
         assigned_group_ids: assigned_group_ids,
         review_groups_by_id: review_groups_by_id,
         self_employee_ids: self_employee_ids,
+        supervisor_view: actor.time_supervisor?,
         now: now
       )
 
+      attach_kiosk_unsaved_actions!(company.id, [ shift ], [ serialized_shift ])
+
       {
         "action" => "decide_shift",
-        "decision" => serialize_decision(decision),
+        "decision" => serialize_decision(decision, supervisor_view: actor.time_supervisor?),
         "shift" => serialized_shift
       }
     end
@@ -1467,27 +1759,67 @@ module Timekeeping
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
 
+      serialized_shift = serialize_shift_review(
+        company: company,
+        shift: shift,
+        subject_shifts: subject_shifts,
+        dated_meal_waivers: dated_meal_waivers,
+        historical_assignments_by_subject: historical_assignments_by_subject,
+        assigned_group_ids: assigned_group_ids,
+        review_groups_by_id: review_groups_by_id,
+        self_employee_ids: self_employee_ids,
+        supervisor_view: actor.time_supervisor?,
+        now: now
+      )
+      attach_kiosk_unsaved_actions!(company.id, [ shift ], [ serialized_shift ])
+
       {
         "action" => "correct_shift",
         "correction" => serialize_correction(correction),
-        "shift" => serialize_shift_review(
-          company: company,
-          shift: shift,
-          subject_shifts: subject_shifts,
-          dated_meal_waivers: dated_meal_waivers,
-          historical_assignments_by_subject: historical_assignments_by_subject,
-          assigned_group_ids: assigned_group_ids,
-          review_groups_by_id: review_groups_by_id,
-          self_employee_ids: self_employee_ids,
-          now: now
-        )
+        "shift" => serialized_shift
       }
+    end
+
+    # Kiosk punches of this worker that didn't save, on the shift's work dates
+    # and not yet marked handled (kiosk spec 8.14). The list rides on rows
+    # the reviewer can already see, so it opens no other path to a shift. A
+    # lost clock-in usually made no shift, so Site kiosks › Didn't save is
+    # where that one shows.
+    def attach_kiosk_unsaved_actions!(company_id, shifts, rows)
+      return if shifts.empty?
+
+      dates_by_shift = shifts.to_h do |shift|
+        [ shift.id, shift.clock_in_work_date..(shift.clock_out_work_date || shift.clock_in_work_date) ]
+      end
+      zone = ActiveSupport::TimeZone[PayrollBusinessClock::TIME_ZONE]
+      from = dates_by_shift.values.map(&:begin).min
+      to = dates_by_shift.values.map(&:end).max
+      intents = TimekeepingKioskActionIntent.where(company_id: company_id, clock_subject_id: shifts.map(&:clock_subject_id).uniq)
+        .problems
+        .unreviewed
+        .where(commit_due_at: zone.local(from.year, from.month, from.day)...zone.local(to.year, to.month, to.day).tomorrow)
+        .order(:commit_due_at, :id)
+        .to_a
+      shifts.zip(rows).each do |shift, row|
+        range = dates_by_shift.fetch(shift.id)
+        row["kiosk_unsaved_actions"] = intents
+          .select { |intent| intent.clock_subject_id == shift.clock_subject_id && range.cover?(PayrollBusinessClock.date_for(intent.commit_due_at)) }
+          .map do |intent|
+            {
+              "id" => intent.id.to_s,
+              "action_kind" => intent.action_kind,
+              "at" => intent.commit_due_at.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
+              "outcome" => intent.outcome,
+              "outcome_reason" => intent.outcome_reason
+            }
+          end
+      end
     end
 
     def serialize_shift_review(
       company:, shift:, subject_shifts:, historical_assignments_by_subject:,
       assigned_group_ids:, review_groups_by_id:, self_employee_ids:, now:,
-      dated_meal_waivers: []
+      dated_meal_waivers: [], supervisor_view: false, location_attempts_by_shift: nil
     )
       corrections = shift.corrections.sort_by { |c| [ c.revision_number, c.id ] }
       decisions = shift.review_decisions.sort_by { |d| [ d.decision_number, d.id ] }
@@ -1630,8 +1962,10 @@ module Timekeeping
         end
       end
 
+      location_flagged = location_flagged?(punches, recovery_events)
       has_exceptions = visible_exceptions.any? ||
         recovery_events.any? ||
+        location_flagged ||
         policy_summary["meal_waiver_pending_employer_attestation"] ||
         policy_summary["split_shift_exceeds_14_hours"] ||
         (policy_summary["meal_required"] && !policy_summary["qualifying_unpaid_meal_taken"] && !policy_summary["meal_waiver_effective"]) ||
@@ -1681,7 +2015,8 @@ module Timekeeping
           "timezone" => effective[:timezone],
           "worked_seconds" => effective[:worked_seconds],
           "paid_break_seconds" => effective[:paid_break_seconds],
-          "unpaid_break_seconds" => effective[:unpaid_break_seconds]
+          "unpaid_break_seconds" => effective[:unpaid_break_seconds],
+          "unpaid_meal_intervals" => serialize_meal_intervals(effective_proxy.corrected_unpaid_meal_intervals)
         },
         "compensable_time" => {
           "known_compensable_worked_seconds" => effective[:worked_seconds],
@@ -1704,7 +2039,7 @@ module Timekeeping
         },
         "pay_policy" => {
           "workweek" => visible_policy_facts[:workweek],
-          "work_profile" => full_policy_facts[:work_profile]
+          "work_profile" => supervisor_view ? supervisor_work_profile(full_policy_facts[:work_profile]) : full_policy_facts[:work_profile]
         },
         "policy_summary" => policy_summary,
         "work_choice" => shift.work_choice_record ? Timekeeping::Assignments.serialize_shift_work_choice(shift.work_choice_record) : nil,
@@ -1716,9 +2051,12 @@ module Timekeeping
             "occurred_at" => self.class.format_precise_iso8601(punch.occurred_at, punch.timezone),
             "work_date" => punch.work_date.iso8601,
             "timezone" => punch.timezone,
-            "notes" => punch.metadata&.dig("notes")
+            "notes" => punch.metadata&.dig("notes"),
+            "location_check" => punch.metadata&.dig("location_check")
           }
         end,
+        "location_flagged" => location_flagged,
+        "location_block_attempts" => location_block_attempts(shift, recovery_events, preloaded: location_attempts_by_shift),
         "breaks" => breaks.map do |brk|
           {
             "id" => brk.id.to_s,
@@ -1748,7 +2086,8 @@ module Timekeeping
             "evidence_summary" => exc.evidence_summary,
             "recorded_at" => self.class.format_precise_iso8601(exc.recorded_at, exc.timezone),
             "actor_user_id" => exc.actor_user_id,
-            "actor_name" => exc.actor_user&.name
+            "actor_name" => exc.actor_user&.name.presence,
+            "actor_label" => exc.actor_label
           }
         end,
         "recovery_events" => recovery_events.map do |ev|
@@ -1763,8 +2102,9 @@ module Timekeeping
           }
         end,
         "corrections" => corrections.map { |c| serialize_correction(c) },
-        "decisions" => decisions.map { |d| serialize_decision(d) },
-        "current_decision" => decision_current ? serialize_decision(latest_decision) : nil,
+        "long_break_corrections" => long_break_correction_sources(breaks: breaks, exceptions: exceptions),
+        "decisions" => decisions.map { |d| serialize_decision(d, supervisor_view: supervisor_view) },
+        "current_decision" => decision_current ? serialize_decision(latest_decision, supervisor_view: supervisor_view) : nil,
         "source_revision" => {
           "shift_id" => shift.id.to_s,
           "clock_subject_id" => shift.clock_subject_id.to_s,
@@ -1782,6 +2122,60 @@ module Timekeeping
           "revision_token" => snapshot[:revision_token]
         }
       }
+    end
+
+    # p3.03: a phone clock-in let through but flagged by the site location
+    # rules, or a shift the worker recovered because the rules refused it.
+    def location_flagged?(punches, recovery_events)
+      punches.any? { |punch| punch.metadata&.dig("location_check", "decision") == "allowed_flagged" } ||
+        recovery_events.any? { |event| event.recovery_source == "location_blocked" }
+    end
+
+    # The refused clock-ins behind a location-blocked recovery: the worker's
+    # own rejected attempts from two hours before the recovered start to the
+    # recovered end. Result, distance and accuracy only, never coordinates.
+    # preloaded: the batch from load_location_block_attempts_by_shift, so the
+    # workspace list runs one query for the page instead of one per shift.
+    def location_block_attempts(shift, recovery_events, preloaded: nil)
+      return [] unless location_attempts_apply?(shift, recovery_events)
+      return preloaded.fetch(shift.id, []) if preloaded
+
+      load_location_block_attempts_by_shift([ shift ]).fetch(shift.id, [])
+    end
+
+    def location_attempts_apply?(shift, recovery_events)
+      shift.clocked_out_at.present? && recovery_events.any? { |event| event.recovery_source == "location_blocked" }
+    end
+
+    def load_location_block_attempts_by_shift(shifts)
+      eligible = shifts.select { |shift| location_attempts_apply?(shift, shift.recovery_events) }
+      return {} if eligible.empty?
+
+      from = eligible.map { |shift| shift.clocked_in_at - LOCATION_ATTEMPT_LOOKBACK }.min
+      to = eligible.map(&:clocked_out_at).max
+      actions = TimekeepingClockAction
+        .where(company_id: eligible.map(&:company_id).uniq, clock_subject_id: eligible.map(&:clock_subject_id).uniq,
+          action_type: "clock_in", capture_channel: "phone", outcome_kind: "rejected")
+        .where(created_at: from..to)
+        .where("outcome_payload->>'code' IN (?)", Timekeeping::PhoneClock::LOCATION_BLOCK_CODES.values)
+        .order(:created_at, :id)
+        .to_a
+      actions_by_subject = actions.group_by(&:clock_subject_id)
+
+      eligible.to_h do |shift|
+        window = (shift.clocked_in_at - LOCATION_ATTEMPT_LOOKBACK)..shift.clocked_out_at
+        attempts = (actions_by_subject[shift.clock_subject_id] || [])
+          .select { |action| action.company_id == shift.company_id && window.cover?(action.created_at) }
+          .first(LOCATION_ATTEMPTS_LIMIT)
+          .map do |action|
+            {
+              "attempted_at" => self.class.format_precise_iso8601(action.created_at, shift.timezone),
+              "code" => action.outcome_payload["code"],
+              "location_check" => action.outcome_payload["location_check"]
+            }
+          end
+        [ shift.id, attempts ]
+      end
     end
 
     def build_material_snapshot(
@@ -1836,7 +2230,7 @@ module Timekeeping
       workweek_for_date = {}
       resolve_ww = lambda do |date|
         workweek_for_date[date] ||= begin
-          ww = CompanyWorkweek.for_date(company.id, date)
+          ww = policy_workweek_for(company.id, date)
           start_weekday = ww&.starts_on_weekday || 0
           date - ((date.wday - start_weekday) % 7).days
         end
@@ -1857,7 +2251,7 @@ module Timekeeping
           .sort_by(&:id)
           .map { |b| [ b.id, b.duration_seconds, b.started_at.utc.iso8601(6), b.ended_at&.utc&.iso8601(6) ] }
 
-        list << {
+        neighbor = {
           id: other.id,
           status: other.status,
           effective_clocked_in_at: other_proxy.clocked_in_at.utc.iso8601(6),
@@ -1868,6 +2262,10 @@ module Timekeeping
           latest_correction_revision: other_latest&.revision_number || 0,
           unpaid_breaks: other_unpaid_breaks
         }
+        if other_proxy.corrected_unpaid_meal_intervals.any?
+          neighbor[:unpaid_meal_intervals] = other_proxy.corrected_unpaid_meal_intervals.map(&:fingerprint_value)
+        end
+        list << neighbor
       end.sort_by { |entry| entry[:id] }
 
       workday_threshold_predicates = full_workday_eval[:dates].sort.map do |date|
@@ -1945,15 +2343,7 @@ module Timekeeping
         worked_seconds: shift.worked_seconds,
         paid_break_seconds: shift.paid_break_seconds,
         unpaid_break_seconds: shift.unpaid_break_seconds,
-        correction: latest_correction ? {
-          id: latest_correction.id,
-          revision_number: latest_correction.revision_number,
-          clocked_in_at: latest_correction.corrected_clocked_in_at.utc.iso8601(6),
-          clocked_out_at: latest_correction.corrected_clocked_out_at.utc.iso8601(6),
-          worked_seconds: latest_correction.corrected_worked_seconds,
-          paid_break_seconds: latest_correction.corrected_paid_break_seconds,
-          unpaid_break_seconds: latest_correction.corrected_unpaid_break_seconds
-        } : nil,
+        correction: latest_correction ? material_correction_evidence(latest_correction) : nil,
         punches: punches.sort_by(&:id).map { |p| [ p.id, p.punch_type, p.occurred_at.utc.iso8601(6) ] },
         breaks: breaks.sort_by(&:id).map do |b|
           [ b.id, b.break_type, b.status, b.paid?, b.qualifying_unpaid_meal?, b.duration_seconds, b.started_at.utc.iso8601(6), b.ended_at&.utc&.iso8601(6) ]
@@ -1968,6 +2358,22 @@ module Timekeeping
         threshold_predicates: threshold_predicates
       )
       Digest::SHA256.hexdigest(canonical)
+    end
+
+    def material_correction_evidence(correction)
+      evidence = {
+        id: correction.id,
+        revision_number: correction.revision_number,
+        clocked_in_at: correction.corrected_clocked_in_at.utc.iso8601(6),
+        clocked_out_at: correction.corrected_clocked_out_at.utc.iso8601(6),
+        worked_seconds: correction.corrected_worked_seconds,
+        paid_break_seconds: correction.corrected_paid_break_seconds,
+        unpaid_break_seconds: correction.corrected_unpaid_break_seconds
+      }
+      # Added only when present, so fingerprints recorded before M9 still match.
+      intervals = self.class.meal_intervals_from(correction)
+      evidence[:unpaid_meal_intervals] = intervals.map(&:fingerprint_value) if intervals.any?
+      evidence
     end
 
     def serialize_correction(correction)
@@ -1988,13 +2394,28 @@ module Timekeeping
         "corrected_paid_break_seconds" => correction.corrected_paid_break_seconds,
         "corrected_unpaid_break_seconds" => correction.corrected_unpaid_break_seconds,
         "corrected_worked_seconds" => correction.corrected_worked_seconds,
+        "unpaid_meal_intervals" => serialize_meal_intervals(self.class.meal_intervals_from(correction)),
         "reason" => correction.reason,
         "recorded_at" => self.class.format_precise_iso8601(correction.recorded_at, correction.timezone),
         "metadata" => correction.metadata
       }
     end
 
-    def serialize_decision(decision)
+    # A time supervisor reviews hours, not pay: the audience payload says only
+    # whether overtime review applies, never the pay basis, the standard
+    # weekly hours or the exempt/nonexempt label behind it.
+    def supervisor_work_profile(work_profile)
+      profile = work_profile.is_a?(Hash) ? work_profile : {}
+      exempt = profile["overtime_status"] == "exempt" && profile["confirmation_status"] == "confirmed"
+      {
+        "overtime_review_applies" => !exempt,
+        "confirmation_status" => profile["confirmation_status"]
+      }
+    end
+
+    def serialize_decision(decision, supervisor_view: false)
+      metadata = Timekeeping::ReviewVisibility.project_decision_metadata(metadata: decision.metadata)
+      SUPERVISOR_HIDDEN_DECISION_METADATA_KEYS.each { |key| metadata.delete(key) } if supervisor_view
       {
         "id" => decision.id.to_s,
         "shift_id" => decision.shift_id.to_s,
@@ -2010,7 +2431,7 @@ module Timekeeping
         "compensable_worked_seconds" => decision.compensable_worked_seconds,
         "reason" => decision.reason,
         "decided_at" => self.class.format_precise_iso8601(decision.decided_at, PayrollBusinessClock::TIME_ZONE),
-        "metadata" => Timekeeping::ReviewVisibility.project_decision_metadata(metadata: decision.metadata)
+        "metadata" => metadata
       }
     end
 
@@ -2042,6 +2463,30 @@ module Timekeeping
       end
     end
 
+    # Workweek rules and work profiles, read once per company/date/employee
+    # while decision_currency_for_shifts runs over many shifts, and fresh
+    # every time otherwise (a write path always reads under its locks).
+    def workweek_row(company_id, date)
+      return CompanyWorkweek.for_date(company_id, date) unless @batch_cache
+
+      cache = @batch_cache[:workweeks]
+      cache.fetch([ company_id, date ]) { cache[[ company_id, date ]] = CompanyWorkweek.for_date(company_id, date) }
+    end
+
+    def earliest_workweek_effective_on(company_id)
+      return CompanyWorkweek.where(company_id: company_id).minimum(:effective_on) unless @batch_cache
+
+      cache = @batch_cache[:earliest]
+      cache.fetch(company_id) { cache[company_id] = CompanyWorkweek.where(company_id: company_id).minimum(:effective_on) }
+    end
+
+    def work_profile_for(employee_id, date)
+      return EmployeeWorkProfile.for_date(employee_id, date) unless @batch_cache
+
+      cache = @batch_cache[:profiles]
+      cache.fetch([ employee_id, date ]) { cache[[ employee_id, date ]] = EmployeeWorkProfile.for_date(employee_id, date) }
+    end
+
     def compute_pay_policy_facts(company:, employee_id:, shift:, latest_correction:, subject_shifts:, now:, breaks: nil)
       effective = effective_shift_values(shift, latest_correction, now: now, breaks: breaks)
       effective_proxy = self.class.effective_shift_proxy_for(shift, latest_correction, breaks: breaks)
@@ -2049,7 +2494,7 @@ module Timekeeping
       workweek_cache = {}
       workweek_for = lambda do |work_date|
         workweek_cache[work_date] ||= begin
-          ww = CompanyWorkweek.for_date(company.id, work_date)
+          ww = policy_workweek_for(company.id, work_date)
           start_weekday = ww&.starts_on_weekday || 0
           {
             row: ww,
@@ -2093,14 +2538,14 @@ module Timekeeping
         end
       end
 
-      work_profile = employee_id ? EmployeeWorkProfile.for_date(employee_id, effective[:clock_in_work_date]) : nil
+      work_profile = employee_id ? policy_work_profile_for(company.id, employee_id, effective[:clock_in_work_date]) : nil
       # Only a confirmed exempt work profile may suppress overtime evidence.
       exempt = work_profile&.confirmed? == true && work_profile.exempt? == true
 
       allocations_by_ww = {}
       midweek_change_by_ww = {}
       effective_row_by_ww = {}
-      earliest_ww_effective_on = CompanyWorkweek.where(company_id: company.id).minimum(:effective_on)
+      earliest_ww_effective_on = policy_earliest_workweek_effective_on(company.id)
       touched_workweeks.each do |ww_start|
         ww_rows = (ww_start..(ww_start + 6.days)).each_with_object([]) do |d, acc|
           row = workweek_for.call(d)[:row]
@@ -2256,6 +2701,173 @@ module Timekeeping
           "standard_weekly_hours" => nil
         }
       }
+    end
+
+    def normalize_unpaid_meal_intervals!(raw)
+      return nil if raw.nil?
+
+      unless raw.is_a?(Array) && raw.length <= MAX_UNPAID_MEAL_INTERVALS
+        raise ValidationError.new(
+          "invalid_meal_intervals",
+          "unpaid_meal_intervals must be a list of at most #{MAX_UNPAID_MEAL_INTERVALS} intervals."
+        )
+      end
+
+      raw.map do |entry|
+        entry = entry.to_unsafe_h if entry.respond_to?(:to_unsafe_h)
+        unless entry.is_a?(Hash)
+          raise ValidationError.new("invalid_meal_intervals", "Each meal interval needs started_at, ended_at, source_break_id and relief_basis.")
+        end
+
+        entry = entry.stringify_keys
+        started_at = parse_required_timestamp!(entry["started_at"], code: "invalid_meal_intervals", message: "Each meal interval needs a valid ISO-8601 started_at.")
+        ended_at = parse_required_timestamp!(entry["ended_at"], code: "invalid_meal_intervals", message: "Each meal interval needs a valid ISO-8601 ended_at.")
+        source_break_id = parse_required_positive_id(entry["source_break_id"], code: "invalid_meal_intervals", message: "Each meal interval needs the source_break_id of the long break it corrects.")
+        relief_basis = entry["relief_basis"].is_a?(String) ? entry["relief_basis"].strip : ""
+        unless MEAL_RELIEF_BASES.include?(relief_basis)
+          raise ValidationError.new("invalid_meal_intervals", "relief_basis must be one of: #{MEAL_RELIEF_BASES.join(', ')}.")
+        end
+        unless ended_at > started_at
+          raise ValidationError.new("invalid_meal_intervals", "Each meal interval must end after it starts.")
+        end
+
+        MealInterval.build(started_at: started_at, ended_at: ended_at, source_break_id: source_break_id, relief_basis: relief_basis)
+      end.sort_by { |interval| [ interval.started_at, interval.ended_at, interval.source_break_id ] }
+    end
+
+    # Spec 8.13: an interval corrects a completed, flagged long break of this shift, sits inside that
+    # break and the corrected shift, lasts at least 30:00 unrounded, and overlaps no other meal.
+    def validate_unpaid_meal_intervals!(meal_intervals, breaks:, exceptions:, in_at:, out_at:)
+      return if meal_intervals.empty?
+
+      breaks_by_id = breaks.index_by(&:id)
+      reviews_by_break_id = long_break_reviews_by_break_id(exceptions)
+      recorded_meals = breaks.select { |brk| brk.completed? && brk.qualifying_unpaid_meal? && brk.started_at && brk.ended_at }
+
+      meal_intervals.each_with_index do |interval, index|
+        details = {
+          "source_break_id" => interval.source_break_id.to_s,
+          "started_at" => MealInterval.format_utc(interval.started_at),
+          "ended_at" => MealInterval.format_utc(interval.ended_at)
+        }
+        brk = breaks_by_id[interval.source_break_id]
+        unless brk&.completed? && brk.started_at && brk.ended_at && !brk.qualifying_unpaid_meal?
+          raise ValidationError.new(
+            "meal_interval_source_invalid",
+            "A meal interval must name a completed break of this shift that isn't already an unpaid meal.",
+            details: details
+          )
+        end
+
+        reviews = reviews_by_break_id[brk.id.to_s] || []
+        if reviews.empty?
+          raise ValidationError.new(
+            "meal_interval_review_required",
+            "Only a break flagged for long-break review can be corrected with a real meal interval.",
+            details: details
+          )
+        end
+        if interval.started_at < brk.started_at || interval.ended_at > brk.ended_at
+          raise ValidationError.new(
+            "meal_interval_outside_break",
+            "The real meal must fall inside the recorded break.",
+            details: details
+          )
+        end
+        if interval.started_at < in_at || interval.ended_at > out_at
+          raise ValidationError.new(
+            "meal_interval_outside_shift",
+            "The real meal must fall inside the corrected shift.",
+            details: details
+          )
+        end
+        if interval.duration_seconds < TimekeepingBreak::QUALIFYING_UNPAID_MEAL_SECONDS
+          raise ValidationError.new(
+            "meal_interval_too_short",
+            "A meal under 30 minutes stays paid under the Guam rule, so it can't be deducted.",
+            details: details.merge("duration_seconds" => interval.duration_seconds)
+          )
+        end
+        previous = index.positive? ? meal_intervals[index - 1] : nil
+        overlaps_meal = recorded_meals.any? { |meal| interval.started_at < meal.ended_at && meal.started_at < interval.ended_at }
+        if overlaps_meal || (previous && interval.started_at < previous.ended_at)
+          raise ValidationError.new(
+            "meal_interval_overlap",
+            "Real meal intervals can't overlap each other or a recorded unpaid meal.",
+            details: details
+          )
+        end
+        if interval.relief_basis == "worker_answer_at_kiosk" && reviews.none? { |exc| exc.metadata.to_h["worker_said_relieved"] == true }
+          raise ValidationError.new(
+            "meal_interval_relief_basis_invalid",
+            "The worker didn't say they did no work during this break. Confirm the meal with the worker instead.",
+            details: details
+          )
+        end
+      end
+    end
+
+    def long_break_reviews_by_break_id(exceptions)
+      exceptions
+        .select { |exc| exc.exception_type == LONG_BREAK_REVIEW_TYPE }
+        .group_by { |exc| exc.metadata.to_h["break_id"].to_s }
+    end
+
+    # Recorded seconds of the breaks these intervals replace: they stop counting as breaks at all.
+    def replaced_break_seconds(breaks:, meal_intervals:)
+      durations = breaks.to_h { |brk| [ brk.id, brk.duration_seconds.to_i ] }
+      meal_intervals.map(&:source_break_id).uniq.sum { |id| durations.fetch(id, 0) }
+    end
+
+    # Paid break seconds before any replaced break is taken out. Each interval correction stores it,
+    # so every later revision subtracts its own replaced breaks from the same base: a carried-forward
+    # revision keeps its paid total, and a swapped or dropped break never adds back more than an
+    # earlier revision actually deducted (a clamped or overridden total stays clamped).
+    def paid_break_base_seconds(shift:, latest_correction:, breaks:)
+      return shift.paid_break_seconds unless latest_correction
+
+      stored = latest_correction.metadata.to_h["paid_break_base_seconds"]
+      return stored if stored.is_a?(Integer)
+
+      prior_intervals = self.class.meal_intervals_from(latest_correction)
+      latest_correction.corrected_paid_break_seconds + replaced_break_seconds(breaks: breaks, meal_intervals: prior_intervals)
+    end
+
+    def meal_interval_correction_metadata(meal_intervals, carried_forward:, cleared:, paid_break_base:)
+      if cleared
+        { "unpaid_meal_intervals_source" => "cleared" }
+      elsif meal_intervals.any?
+        {
+          "unpaid_meal_intervals_source" => carried_forward ? "carried_forward" : "request",
+          "paid_break_base_seconds" => paid_break_base
+        }
+      else
+        {}
+      end
+    end
+
+    # The long breaks a manager can fix with a real meal interval, for the ShiftReview correction form.
+    def long_break_correction_sources(breaks:, exceptions:)
+      reviews_by_break_id = long_break_reviews_by_break_id(exceptions)
+      breaks.filter_map do |brk|
+        reviews = reviews_by_break_id[brk.id.to_s]
+        next if reviews.blank?
+        next unless brk.completed? && brk.started_at && brk.ended_at && !brk.qualifying_unpaid_meal?
+
+        {
+          "source_break_id" => brk.id.to_s,
+          "exception_ids" => reviews.map { |exc| exc.id.to_s },
+          "break_type" => brk.break_type,
+          "started_at" => self.class.format_precise_iso8601(brk.started_at, brk.timezone),
+          "ended_at" => self.class.format_precise_iso8601(brk.ended_at, brk.timezone),
+          "duration_seconds" => brk.duration_seconds,
+          "worker_said_relieved" => reviews.any? { |exc| exc.metadata.to_h["worker_said_relieved"] == true }
+        }
+      end
+    end
+
+    def serialize_meal_intervals(meal_intervals)
+      meal_intervals.map(&:as_stored)
     end
 
     def resolve_calendar(company_id, instant)

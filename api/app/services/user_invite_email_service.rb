@@ -37,7 +37,9 @@ class UserInviteEmailService
     def send_invite(user:, invited_by:, invitation_url: nil, clerk_invitation_id: nil)
       record = ->(outcome) { record_email_status(user, outcome, clerk_invitation_id: clerk_invitation_id) }
       demo_company = DemoOutbound.demo_company_for(user)
-      if demo_company && !DemoOutbound.permit?(company: demo_company, email: user.email, channel: "user_invite_email", user: user)
+      demo_organization = DemoOutbound.demo_organization_for(user)
+      if (demo_company || demo_organization) && !DemoOutbound.permit?(company: demo_company, organization: demo_organization,
+          email: user.email, channel: "user_invite_email", user: user)
         return record.call(:refused)
       end
       unless acceptance_url?(invitation_url)
@@ -53,7 +55,7 @@ class UserInviteEmailService
       display_url = invitation_url
 
       key = idempotency_key(user: user, clerk_invitation_id: clerk_invitation_id, invitation_url: invitation_url)
-      response = DemoOutbound.scoped(demo_company) do
+      response = DemoOutbound.scoped(demo_company, organization: demo_organization) do
         StagingMailTransport.deliver(
           {
             from: from_email,

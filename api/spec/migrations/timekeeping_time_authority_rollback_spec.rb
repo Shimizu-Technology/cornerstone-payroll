@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261207200000_create_timekeeping_time_authority_boundaries")
+require Rails.root.join("db/migrate/20261209165000_create_timekeeping_time_authority_boundaries")
 
 RSpec.describe "Native-time switch dates rollback" do
   let(:company) { create(:company, name: "Switch Dates Rollback Client") }

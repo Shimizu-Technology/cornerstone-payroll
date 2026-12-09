@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { ArrowLeft, CalendarDays, ClipboardList, Plus, Scissors, Send, Trash2 } from 'lucide-react';
+import { ArrowLeft, CalendarDays, ChartColumn, ClipboardList, Plus, Scissors, Send, Trash2 } from 'lucide-react';
 import {
   applyLinePatch, categoriesForClient, checkLines, durationLabel, MAX_COMMENT_LENGTH, minutesToFields, missingSentence, newDraftLine,
   periodLabel, periodOptionGroups, tasksForCategory, toApiLine, usableLine, usableLines,
@@ -13,6 +13,7 @@ import { focusHeadingOnNextScreen } from './focus';
 import { useEmployeeData } from './useEmployeeData';
 import { Card, Chip, EmpButton, Field, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { parseLineProblems, type SavedWorkLog, type WorkLinesState, type WorkSession } from './work-lines-contracts';
+import { WORK_SUMMARY_PATH } from './work-summary';
 import { readWorkLineDrafts, writeWorkLineDrafts, type WorkLineDrafts } from './workLineDrafts';
 
 /** Log my day and splitting a clock session (p2.03), under the time clock. */
@@ -597,6 +598,14 @@ export function WorkLinesScreen(): ReactElement {
           )}
         </Card>
       )}
+
+      <Card title="Work summary">
+        <p className="text-sm text-neutral-700">See your hours for a pay period by client and task, and download them as CSV or PDF.</p>
+        <Link to={WORK_SUMMARY_PATH} className="emp-btn emp-btn-secondary emp-btn-small mt-3" onClick={focusHeadingOnNextScreen}>
+          <ChartColumn aria-hidden="true" className="size-4" />
+          View work summary
+        </Link>
+      </Card>
     </Page>
   );
 }

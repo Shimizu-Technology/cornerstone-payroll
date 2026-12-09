@@ -2451,7 +2451,7 @@ module Api
         def employee_pay_history_items(employee, period)
           scope = employee.payroll_items
                           .joins(:pay_period)
-                          .includes(:pay_period, :payroll_item_field_entries, :check_events, :direct_deposit_payment_confirmation)
+                          .includes(:pay_period, :payroll_item_field_entries, { payroll_item_deductions: :deduction_type }, :check_events, :direct_deposit_payment_confirmation)
                           .financially_reportable.reportable
                           .where(pay_periods: { id: reportable_pay_periods(period).select(:id) })
                           .order("pay_periods.pay_date DESC, payroll_items.id DESC")
@@ -3116,8 +3116,13 @@ module Api
           Array(entries).sum(0.to_d) { |entry| entry["amount"].to_d }
         end
 
+        # A loan field superseded by a named loan override is reported through
+        # its loan's own deduction row, so it is not listed again here.
         def active_payroll_field_entries(item)
-          item.payroll_item_field_entries.select(&:active?)
+          @active_payroll_field_entries ||= {}.compare_by_identity
+          @active_payroll_field_entries[item] ||= item.payroll_item_field_entries.select do |entry|
+            entry.active? && !QuickbooksPayrollReportData.overridden_loan_field_entry?(item, entry)
+          end
         end
 
         def payroll_adjustment_rows(item)

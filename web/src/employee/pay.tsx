@@ -675,7 +675,7 @@ function EarningRow({ line }: { line: EarningLine }): ReactElement {
   );
 }
 
-function AmountRow({ line, tax }: { line: TaxLine; tax: true } | { line: AmountLine; tax?: false }): ReactElement {
+function AmountRow({ line, tax, notes }: { line: TaxLine; tax: true; notes?: string[] } | { line: AmountLine; tax?: false; notes?: string[] }): ReactElement {
   const label = tax ? line.displayLabel ?? line.label : line.label;
   const term = tax && line.kind === 'guam_income_tax' ? 'Withholding'
     : tax && (line.kind === 'social_security' || line.kind === 'medicare' || line.kind === 'additional_medicare') ? 'FICA' : null;
@@ -684,6 +684,7 @@ function AmountRow({ line, tax }: { line: TaxLine; tax: true } | { line: AmountL
       <th scope="row">
         <span className="block"><MaskedText text={label} /></span>
         {term && <span className="emp-term block">{term}</span>}
+        {notes?.map((note, idx) => <span key={idx} className="emp-term block"><MaskedText text={note} /></span>)}
       </th>
       <td><Money value={line.amount} /></td>
       <td className="emp-ytd"><Money value={line.ytd} /></td>
@@ -749,7 +750,7 @@ function StubDetail({ id, siblings, linkSuffix = '', newScreen = false }: { id: 
   return <StubDetailView state={state} reload={reload} siblings={siblings} linkSuffix={linkSuffix} newScreen={newScreen} />;
 }
 
-function StubDetailView({
+export function StubDetailView({
   state,
   reload,
   siblings,
@@ -816,9 +817,19 @@ function StubDetailView({
         )}
         {stub.deductions.length > 0 && (
           <StubTable caption="Deductions" total={sum(stub.deductions)}>
-            {stub.deductions.map((line, index) => <AmountRow key={`${line.label}-${index}`} line={line} />)}
+            {stub.deductions.map((line, index) => {
+              const rowLoanNotes = stub.loanNotes
+                .filter((note) => note.kind === 'deduction' && note.deductionLabel === line.label)
+                .flatMap((note) => note.lines);
+              return <AmountRow key={`${line.label}-${index}`} line={line} notes={rowLoanNotes.length ? rowLoanNotes : undefined} />;
+            })}
           </StubTable>
         )}
+        {stub.loanNotes.filter((note) => note.kind === 'statement').map((note, index) => (
+          <div key={`${note.loanName}-${index}`} role="status" className="space-y-1">
+            {note.lines.map((line, lineIdx) => <p key={lineIdx} className="emp-hint"><MaskedText text={line} /></p>)}
+          </div>
+        ))}
         {stub.otherPay.length > 0 && (
           <StubTable caption="Added after taxes" total={sum(stub.otherPay)}>
             {stub.otherPay.map((line, index) => <AmountRow key={`${line.label}-${index}`} line={line} />)}

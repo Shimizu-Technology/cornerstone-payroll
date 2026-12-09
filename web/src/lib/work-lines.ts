@@ -88,11 +88,14 @@ export function draftMinutes(line: Pick<WorkLineDraft, 'hours' | 'minutes'>): nu
   return total >= 1 && total <= MAX_LINE_MINUTES ? total : null;
 }
 
+/** Whole hours and minutes, with one leading minus for a negative total ("-1 h 30 min", never "-1 h -30 min"). */
 export function durationLabel(minutes: number): string {
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  if (hours === 0) return `${rest} min`;
-  return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
+  const sign = minutes < 0 ? '-' : '';
+  const total = Math.abs(minutes);
+  const hours = Math.floor(total / 60);
+  const rest = total % 60;
+  if (hours === 0) return `${sign}${rest} min`;
+  return rest === 0 ? `${sign}${hours} h` : `${sign}${hours} h ${rest} min`;
 }
 
 export function rulesApply(rules: WorkRules | null, workDate: string): boolean {

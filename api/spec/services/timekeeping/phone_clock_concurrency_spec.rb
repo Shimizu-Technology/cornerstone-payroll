@@ -814,10 +814,13 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       ActiveRecord::Base.connection
     end
 
+    # The handoff launches on the 2026 Form W-4 edition, and Payroll has no final
+    # 2027 edition, so the whole example (fixtures included) stays in 2026
+    # Guam time instead of failing once the calendar reaches January.
     around do |example|
       previous = ENV[AssistedW4ProxyIp::SECRET_ENV]
       ENV[AssistedW4ProxyIp::SECRET_ENV] = "synthetic-assist-proxy"
-      example.run
+      travel_to(Time.find_zone("Pacific/Guam").local(2026, 6, 20, 10)) { example.run }
     ensure
       ENV[AssistedW4ProxyIp::SECRET_ENV] = previous
     end

@@ -6,6 +6,7 @@ import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
 import {
   timekeepingReviewsApi,
   type TimekeepingReviewWorkspace,
+  type TimekeepingShiftExceptionItem,
   type TimekeepingShiftReviewItem,
 } from '@/services/timekeeping-reviews';
 
@@ -203,6 +204,24 @@ describe('TimekeepingShiftReview', () => {
     expect(timekeepingReviewsApi.getWorkspace).toHaveBeenLastCalledWith(
       expect.not.objectContaining({ cursor: expect.any(String) }),
     );
+  });
+
+  it('shows Guam times, plain status words and the kiosk source instead of raw ISO text (audit NIT-1)', async () => {
+    const shift = buildShift();
+    shift.entry_source = 'phone';
+    shift.punches[0].capture_channel = 'kiosk';
+    shift.original.clocked_in_at = '2026-12-08T18:50:57.121539+10:00';
+    shift.original.clocked_out_at = null;
+    shift.pay_policy.work_profile.overtime_status = 'needs_review';
+    shift.pay_policy.work_profile.confirmation_status = 'needs_confirmation';
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText('In: Dec 8, 2026, 6:50:57 PM ChST')).toBeTruthy();
+    expect(screen.queryByText(/121539/)).toBeNull();
+    expect(screen.getByText(/Source: Kiosk ·/)).toBeTruthy();
+    expect(screen.getByText(/OT status: Needs review \(Needs confirmation\)/)).toBeTruthy();
+    expect(screen.queryByText(/needs_review/)).toBeNull();
   });
 
   it('shows original capture evidence and identifies a review-group workweek subtotal', async () => {
@@ -649,7 +668,7 @@ describe('TimekeepingShiftReview', () => {
       shift_id: '101',
       exception_type: 'split_shift_emergency' as const,
       authority_kind: 'worker_report' as const,
-      capture_channel: 'phone',
+      capture_channel: 'phone' as const,
       work_date: '2026-12-05',
       related_shift_id: '102',
       worker_consented: false,
@@ -741,6 +760,44 @@ describe('TimekeepingShiftReview', () => {
     });
   });
 
+  it('reads kiosk review exceptions as words and "By: Kiosk (Counter Tablet)", never "User #null"', async () => {
+    const kioskReview: TimekeepingShiftExceptionItem = {
+      id: '950',
+      shift_id: '101',
+      exception_type: 'long_break_review',
+      authority_kind: 'worker_report',
+      capture_channel: 'kiosk',
+      work_date: '2026-12-05',
+      related_shift_id: null,
+      worker_consented: false,
+      employer_consented: false,
+      extraordinary_emergency: false,
+      reason: 'The break was longer than its limit, so it stays paid until a manager checks it.',
+      evidence_summary: 'Unpaid meal open 4 h 35 min; limit 1 h 30 min. Worker answer: still on break.',
+      recorded_at: '2026-12-05T15:35:00+10:00',
+      actor_user_id: null,
+      actor_name: null,
+      actor_label: 'Kiosk (Counter Tablet)',
+    };
+    const staleReview: TimekeepingShiftExceptionItem = {
+      ...kioskReview,
+      id: '951',
+      exception_type: 'stale_shift_review',
+      reason: 'The worker said they forgot to clock out.',
+    };
+    const shift = buildShift({ exceptions: [kioskReview, staleReview] });
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValueOnce(buildWorkspace([shift]));
+    vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift });
+
+    render(<TimekeepingShiftReview />);
+
+    expect(await screen.findByText('Long break')).toBeTruthy();
+    expect(screen.getByText('Forgotten clock-out')).toBeTruthy();
+    expect(screen.getAllByText(/By: Kiosk \(Counter Tablet\)/)).toHaveLength(2);
+    expect(screen.queryByText(/User #null/)).toBeNull();
+    expect(screen.queryByText(/long_break_review/)).toBeNull();
+  });
+
   it('blocks mutations and displays a warning when self-review is blocked', async () => {
     const ownShift = buildShift({ self_review_blocked: true });
     vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValueOnce(buildWorkspace([ownShift]));
@@ -750,6 +807,40 @@ describe('TimekeepingShiftReview', () => {
     expect(await screen.findByText(/Self-review is prohibited/i)).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Save decision' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Record correction' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('reviews through the supervisor API and never offers employer attestation to a time supervisor', async () => {
+    const shift = buildShift();
+    const supervisorApi = {
+      getWorkspace: vi.fn().mockResolvedValue(buildWorkspace([shift])),
+      getShiftDetail: vi.fn().mockResolvedValue({ shift }),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={supervisorApi} />);
+
+    expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+    expect(supervisorApi.getWorkspace).toHaveBeenCalled();
+    expect(timekeepingReviewsApi.getWorkspace).not.toHaveBeenCalled();
+    expect(screen.queryByText('Employer exception attestation')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Record employer attestation' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save decision' })).toBeTruthy();
+  });
+
+  it('tells a supervisor plainly when team review is switched off', async () => {
+    const supervisorApi = {
+      getWorkspace: vi.fn().mockRejectedValue(new ApiError('Phone clock is switched off for this company.', 404, undefined, { code: 'module_switched_off' })),
+      getShiftDetail: vi.fn(),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={supervisorApi} />);
+
+    expect(await screen.findByText('Team time review is not switched on for this company yet.')).toBeTruthy();
   });
 
   it('shows unauthorized scope message when reviewer is not assigned to any review group', async () => {
@@ -833,5 +924,301 @@ describe('TimekeepingShiftReview', () => {
         }),
       );
     });
+  });
+  describe('Real break time correction (long break, spec 8.13)', () => {
+    function longBreakShift(
+      workerSaidRelieved = false,
+      times: { clockIn?: string; clockOut?: string; mealStart?: string; mealEnd?: string } = {},
+    ): TimekeepingShiftReviewItem {
+      const mealStart = times.mealStart ?? '2026-12-07T23:30:00+10:00';
+      const mealEnd = times.mealEnd ?? '2026-12-08T04:05:00+10:00';
+      const totals = {
+        clocked_in_at: times.clockIn ?? '2026-12-07T21:30:00+10:00',
+        clocked_out_at: times.clockOut ?? '2026-12-08T06:00:00+10:00',
+        clock_in_work_date: '2026-12-07',
+        clock_out_work_date: '2026-12-08',
+        workweek_started_on: '2026-12-06',
+        timezone: 'Pacific/Guam',
+        worked_seconds: 30600,
+        paid_break_seconds: 17400,
+        unpaid_break_seconds: 0,
+      };
+      return buildShift({
+        original: totals,
+        effective: { ...totals, corrected: false, unpaid_meal_intervals: [] },
+        policy_summary: {},
+        breaks: [
+          {
+            id: '1', break_type: 'paid_rest', status: 'completed', paid: true, qualifying_unpaid_meal: false,
+            started_at: '2026-12-07T22:30:00+10:00', ended_at: '2026-12-07T22:45:00+10:00', duration_seconds: 900, notes: null,
+          },
+          {
+            id: '2', break_type: 'unpaid_meal', status: 'completed', paid: true, qualifying_unpaid_meal: false,
+            started_at: mealStart, ended_at: mealEnd, duration_seconds: 16500, notes: null,
+          },
+        ],
+        long_break_corrections: [{
+          source_break_id: '2', exception_ids: ['9'], break_type: 'unpaid_meal',
+          started_at: mealStart, ended_at: mealEnd,
+          duration_seconds: 16500, worker_said_relieved: workerSaidRelieved,
+        }],
+      });
+    }
+
+    function preview() {
+      const dl = screen.getByTestId('correction-preview');
+      return Object.fromEntries(
+        Array.from(dl.querySelectorAll('div')).map((row) => [row.querySelector('dt')?.textContent, row.querySelector('dd')?.textContent]),
+      );
+    }
+
+    it('prefills the recorded break, previews paid and unpaid time, and sends the interval without totals', async () => {
+      const shift = longBreakShift();
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+      vi.mocked(timekeepingReviewsApi.createCorrection).mockResolvedValueOnce({
+        action: 'correct_shift',
+        correction: {
+          id: '801', shift_id: '101', revision_number: 1, supersedes_correction_id: null, review_group_id: 3,
+          actor_user_id: 7, actor_name: 'Marco Manager',
+          corrected_clocked_in_at: shift.effective.clocked_in_at, corrected_clocked_out_at: shift.effective.clocked_out_at as string,
+          corrected_clock_in_work_date: '2026-12-07', corrected_clock_out_work_date: '2026-12-08',
+          corrected_workweek_started_on: '2026-12-06', timezone: 'Pacific/Guam',
+          corrected_paid_break_seconds: 900, corrected_unpaid_break_seconds: 2700, corrected_worked_seconds: 27900,
+          reason: 'Confirmed the real meal', recorded_at: '2026-12-19T18:00:00+10:00', metadata: {},
+        },
+        shift,
+      });
+
+      render(<TimekeepingShiftReview />);
+      expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+
+      const start = screen.getByLabelText(/Real break start/) as HTMLInputElement;
+      const end = screen.getByLabelText(/Real break end/) as HTMLInputElement;
+      expect(screen.getByRole('group', { name: 'Real break time' })).toBeTruthy();
+      // Inputs may drop ':00' seconds when they normalize a datetime-local value.
+      expect(start.value).toMatch(/^2026-12-07T23:30(:00)?$/);
+      expect(end.value).toMatch(/^2026-12-08T04:05(:00)?$/);
+      expect(start.disabled).toBe(true);
+      expect(preview()).toEqual({ 'Paid breaks': '4 h 50 min', 'Unpaid meals': '0 min', Worked: '8 h 30 min' });
+      const kioskOption = screen.getByRole('option', { name: /said so at the time clock/ }) as HTMLOptionElement;
+      expect(kioskOption.disabled).toBe(true);
+
+      fireEvent.click(screen.getByRole('checkbox', { name: /Take the real meal off this meal break/ }));
+      expect(start.disabled).toBe(false);
+      fireEvent.change(end, { target: { value: '2026-12-08T00:15:00' } });
+      expect(preview()).toEqual({ 'Paid breaks': '15 min', 'Unpaid meals': '45 min', Worked: '7 h 45 min' });
+      expect((screen.getByLabelText('Unpaid break minutes') as HTMLInputElement).value).toBe('45');
+      expect((screen.getByLabelText('Paid break minutes') as HTMLInputElement).value).toBe('15');
+      expect((screen.getByLabelText('Paid break minutes') as HTMLInputElement).readOnly).toBe(true);
+      expect((screen.getByLabelText('Unpaid break minutes') as HTMLInputElement).readOnly).toBe(true);
+
+      fireEvent.change(screen.getByLabelText('Correction reason'), { target: { value: 'Confirmed the real meal' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Record correction' }));
+
+      await waitFor(() => expect(timekeepingReviewsApi.createCorrection).toHaveBeenCalledTimes(1));
+      const payload = vi.mocked(timekeepingReviewsApi.createCorrection).mock.calls[0][1];
+      expect(payload.unpaid_meal_intervals).toEqual([{
+        started_at: '2026-12-07T23:30:00+10:00', ended_at: '2026-12-08T00:15:00+10:00', source_break_id: 2, relief_basis: 'confirmed_with_worker',
+      }]);
+      expect(payload).not.toHaveProperty('corrected_paid_break_seconds');
+      expect(payload).not.toHaveProperty('corrected_unpaid_break_seconds');
+    });
+
+    async function renderAndEnable(shift: TimekeepingShiftReviewItem) {
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+      vi.mocked(timekeepingReviewsApi.createCorrection).mockRejectedValueOnce(new ApiError('Stop here.', 422));
+      render(<TimekeepingShiftReview />);
+      expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+      fireEvent.change(screen.getByLabelText('Correction reason'), { target: { value: 'Confirmed the real meal' } });
+    }
+
+    async function submittedPayload() {
+      fireEvent.click(screen.getByRole('button', { name: 'Record correction' }));
+      await waitFor(() => expect(timekeepingReviewsApi.createCorrection).toHaveBeenCalledTimes(1));
+      return vi.mocked(timekeepingReviewsApi.createCorrection).mock.calls[0][1];
+    }
+
+    it('sends the exact microsecond start when only the end is edited, and shows whole seconds', async () => {
+      const mealStart = '2026-12-07T23:30:00.412839+10:00';
+      await renderAndEnable(longBreakShift(false, { mealStart, mealEnd: '2026-12-08T04:05:00.118204+10:00' }));
+      const start = screen.getByLabelText(/Real break start/) as HTMLInputElement;
+      expect(start.value).not.toContain('.');
+
+      fireEvent.click(screen.getByRole('checkbox', { name: /Take the real meal off this meal break/ }));
+      fireEvent.change(screen.getByLabelText(/Real break end/), { target: { value: '2026-12-08T00:15:00' } });
+      expect(screen.getByTestId('real-break-problem-2').textContent).toBe('');
+
+      const payload = await submittedPayload();
+      expect(payload.unpaid_meal_intervals).toEqual([{
+        started_at: mealStart, ended_at: '2026-12-08T00:15:00+10:00', source_break_id: 2, relief_basis: 'confirmed_with_worker',
+      }]);
+    });
+
+    it('accepts a Go home break that ends at the microsecond clock-out', async () => {
+      const clockOut = '2026-12-08T06:00:00.731455+10:00';
+      await renderAndEnable(longBreakShift(false, {
+        clockOut, mealStart: '2026-12-07T23:30:00.412839+10:00', mealEnd: clockOut,
+      }));
+      fireEvent.click(screen.getByRole('checkbox', { name: /Take the real meal off this meal break/ }));
+      expect(screen.getByTestId('real-break-problem-2').textContent).toBe('');
+      expect((screen.getByRole('button', { name: 'Record correction' }) as HTMLButtonElement).disabled).toBe(false);
+
+      const payload = await submittedPayload();
+      expect(payload.corrected_clocked_out_at).toBe(clockOut);
+      expect(payload.unpaid_meal_intervals?.[0]).toMatchObject({ started_at: '2026-12-07T23:30:00.412839+10:00', ended_at: clockOut });
+    });
+
+    it('leaves saved real breaks out on a revision that only moves the clock-out, so the server carries them forward', async () => {
+      const saved = {
+        started_at: '2026-12-07T13:30:00.412839Z', ended_at: '2026-12-07T14:15:00Z', duration_seconds: 2699,
+        source_break_id: 2, relief_basis: 'confirmed_with_worker' as const,
+      };
+      const base = longBreakShift(false, { mealStart: '2026-12-07T23:30:00.412839+10:00' });
+      const corrected = {
+        ...base,
+        effective: { ...base.effective, corrected: true, paid_break_seconds: 900, unpaid_break_seconds: 2699, unpaid_meal_intervals: [saved] },
+      };
+      await renderAndEnable(corrected);
+      expect((screen.getByRole('checkbox', { name: /Take the real meal off this meal break/ }) as HTMLInputElement).checked).toBe(true);
+      fireEvent.change(screen.getByLabelText('Corrected clock-out'), { target: { value: '2026-12-08T05:30:00' } });
+
+      const payload = await submittedPayload();
+      expect(payload.corrected_clocked_out_at).toBe('2026-12-08T05:30:00+10:00');
+      expect(payload).not.toHaveProperty('unpaid_meal_intervals');
+      expect(payload).not.toHaveProperty('corrected_paid_break_seconds');
+      expect(payload).not.toHaveProperty('corrected_unpaid_break_seconds');
+    });
+
+    it('offers the kiosk answer only when the worker said they did no work', async () => {
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([longBreakShift(true)]));
+      render(<TimekeepingShiftReview />);
+      expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+      const kioskOption = screen.getByRole('option', { name: 'The worker said so at the time clock' }) as HTMLOptionElement;
+      expect(kioskOption.disabled).toBe(false);
+      // Named by its visible label, so voice control users can say what they see.
+      expect(screen.getByRole('combobox', { name: 'How you know they did no work' })).toBeTruthy();
+    });
+
+    it('UI-07: problems and the save result fill reserved space, so the button never moves', async () => {
+      const shift = longBreakShift();
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+      vi.mocked(timekeepingReviewsApi.createCorrection).mockRejectedValueOnce(
+        new ApiError('The real meal must fall inside the corrected shift.', 422),
+      );
+
+      render(<TimekeepingShiftReview />);
+      expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+      const button = screen.getByRole('button', { name: 'Record correction' }) as HTMLButtonElement;
+      const problemLine = screen.getByTestId('real-break-problem-2');
+      const statusLine = screen.getByTestId('correction-status');
+      expect(problemLine.textContent).toBe('');
+      expect(problemLine.className).toContain('min-h-9');
+      expect(statusLine.textContent).toBe('');
+      expect(statusLine.className).toContain('min-h-10');
+      // The status line sits after the button, so its text can't push the button.
+      expect(button.compareDocumentPosition(statusLine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      fireEvent.change(screen.getByLabelText('Correction reason'), { target: { value: 'Confirmed the real meal' } });
+      fireEvent.click(screen.getByRole('checkbox', { name: /Take the real meal off this meal break/ }));
+      fireEvent.change(screen.getByLabelText(/Real break end/), { target: { value: '2026-12-07T23:59:59' } });
+      expect(screen.getByTestId('real-break-problem-2')).toBe(problemLine);
+      expect(problemLine.textContent).toMatch(/under 30 minutes/);
+      expect(button.disabled).toBe(true);
+
+      fireEvent.change(screen.getByLabelText(/Real break end/), { target: { value: '2026-12-08T00:15:00' } });
+      expect(problemLine.textContent).toBe('');
+      expect(button.disabled).toBe(false);
+      fireEvent.click(button);
+
+      await waitFor(() => expect(statusLine.textContent).toBe('The real meal must fall inside the corrected shift.'));
+      expect(screen.getByRole('button', { name: 'Record correction' })).toBe(button);
+      expect(screen.getAllByText('The real meal must fall inside the corrected shift.')).toHaveLength(1);
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+  });
+
+  it('renders overtime review applicability without pay basis when mounted for a supervisor', async () => {
+    const supervisorShift = buildShift({
+      pay_policy: {
+        workweek: {
+          starts_on_weekday: 0,
+          timezone: 'Pacific/Guam',
+          confirmation_status: 'confirmed',
+          workweek_started_on: '2026-11-29',
+        },
+        work_profile: {
+          overtime_review_applies: true,
+          confirmation_status: 'confirmed',
+        },
+      },
+    });
+    const exemptSupervisorShift = buildShift({
+      id: '102',
+      employee: { id: 12, full_name: 'Ben Santos', status: 'active' },
+      pay_policy: {
+        workweek: {
+          starts_on_weekday: 0,
+          timezone: 'Pacific/Guam',
+          confirmation_status: 'confirmed',
+          workweek_started_on: '2026-11-29',
+        },
+        work_profile: {
+          overtime_review_applies: false,
+          confirmation_status: 'confirmed',
+        },
+      },
+    });
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(
+      buildWorkspace([supervisorShift, exemptSupervisorShift]),
+    );
+    vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift: exemptSupervisorShift });
+
+    render(<TimekeepingShiftReview audience="supervisor" />);
+    expect(await screen.findByText('Overtime review: Applies (Confirmed)')).toBeTruthy();
+    expect(screen.queryByText(/Work profile:/)).toBeNull();
+    expect(screen.queryByText(/OT status:/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Ben Santos/ }));
+    expect(await screen.findByText('Overtime review: Not required (Confirmed)')).toBeTruthy();
+  });
+
+  it('asks for the saved-export confirmation when a clock correction touches exported time, keeping the form, then records it with the confirmation', async () => {
+    const shift = buildShift();
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+    vi.mocked(timekeepingReviewsApi.createCorrection)
+      .mockRejectedValueOnce(new ApiError('This time is in a saved export. Confirm that you are correcting exported time.', 422, undefined, {
+        code: 'export_acknowledgement_required', covered_export_count: 1,
+      }))
+      .mockResolvedValueOnce({
+        action: 'correct_shift',
+        correction: {
+          id: '701', shift_id: '101', revision_number: 1, supersedes_correction_id: null, review_group_id: 3, actor_user_id: 7, actor_name: 'Marco Manager',
+          corrected_clocked_in_at: '2026-12-05T08:00:00+10:00', corrected_clocked_out_at: '2026-12-05T18:30:00+10:00',
+          corrected_clock_in_work_date: '2026-12-05', corrected_clock_out_work_date: '2026-12-05', corrected_workweek_started_on: '2026-11-29',
+          timezone: 'Pacific/Guam', corrected_paid_break_seconds: 600, corrected_unpaid_break_seconds: 1800, corrected_worked_seconds: 36000,
+          reason: 'Forgot to clock out', recorded_at: '2026-12-05T19:00:00+10:00', metadata: {},
+        },
+        shift,
+      });
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+    expect(screen.queryByLabelText(/I understand this time is in a saved export/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Correction reason'), { target: { value: 'Forgot to clock out' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record correction' }));
+
+    const confirm = await screen.findByLabelText(/I understand this time is in a saved export/);
+    expect(await screen.findByText(/Tick the box below the reason/)).toBeTruthy();
+    expect((screen.getByLabelText('Correction reason') as HTMLInputElement).value).toBe('Forgot to clock out');
+    expect(vi.mocked(timekeepingReviewsApi.createCorrection).mock.calls[0][1]).not.toHaveProperty('export_acknowledged');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Record correction' }));
+    expect(await screen.findByText('Confirm that you are correcting time in a saved export.')).toBeTruthy();
+    expect(timekeepingReviewsApi.createCorrection).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(confirm);
+    fireEvent.click(screen.getByRole('button', { name: 'Record correction' }));
+    await waitFor(() => expect(timekeepingReviewsApi.createCorrection).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(timekeepingReviewsApi.createCorrection).mock.calls[1][1]).toMatchObject({ reason: 'Forgot to clock out', export_acknowledged: true });
   });
 });

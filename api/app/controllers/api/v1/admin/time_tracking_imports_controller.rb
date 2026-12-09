@@ -31,7 +31,8 @@ module Api
             mappings: permitted[:mappings] || [],
             applied_by: current_user,
             acknowledge_negative_adjustments: permitted[:acknowledge_negative_adjustments],
-            negative_adjustment_note: permitted[:negative_adjustment_note]
+            negative_adjustment_note: permitted[:negative_adjustment_note],
+            worksheet_expectation: PayPeriodWorksheetDrafts.expectation(params)
           ).call
 
           status = results[:errors].any? ? :unprocessable_entity : :ok

@@ -299,6 +299,10 @@ module Timekeeping
     def archive_site!(company:, id:, authorize:)
       with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
         site = find_catalog_record!(TimekeepingSite, locked_company, id, "site")
+        if Timekeeping::SiteLocationRules.last_active_pin?(locked_company, site)
+          raise ValidationError.new("last_site_pin", "Turn location rules off before archiving the last pinned site.")
+        end
+
         archive_catalog_record!(site, locked_company, locked_actor, action: "timekeeping_site#archive")
         serialize_site(site)
       end
@@ -853,7 +857,7 @@ module Timekeeping
 
     def eligible_reviewers_for(company, exclude_user_id: nil)
       candidates = User.where(organization_id: company.organization_id, active: true)
-        .where(role: %w[super_admin org_admin admin manager accountant])
+        .where(role: %w[super_admin org_admin admin manager accountant time_supervisor])
         .order(Arel.sql("lower(name) ASC, id ASC"))
       candidates = candidates.where.not(id: exclude_user_id) if exclude_user_id.present?
       candidates = candidates.to_a

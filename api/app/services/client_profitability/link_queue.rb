@@ -24,7 +24,7 @@ module ClientProfitability
     def recipients
       @recipients ||= begin
         book = @settings.effective_finance_book
-        book ? InvoiceRecipient.where(organization_id: @organization.id, finance_book_id: book.id, company_id: nil, active: true).order(:name).to_a : []
+        book ? InvoiceRecipient.payroll_visible.where(organization_id: @organization.id, finance_book_id: book.id, company_id: nil, active: true).order(:name).to_a : []
       end
     end
 
