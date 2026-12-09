@@ -272,6 +272,7 @@ export const STRINGS = {
   'success.undoHint': 'Tapped the wrong button? Tap Undo now, or tell your manager later.',
   'success.undoExpired': 'Too late to undo here. Tell your manager so they can fix it in Payroll.',
   'success.undoFailed': "Couldn't undo right now. Try again, or tell your manager.",
+  'success.undoUnknown': "We don't know if the undo went through. Sign in again to check your status.",
   'success.fixLater': 'Tapped the wrong thing? Tell your manager. They can fix it in Payroll.',
   'success.forgotBreak': '{type}: paid for now. Your manager will check the time.',
   'success.longBreak': '{type}: {dur} · paid for now. Your manager will check it.',

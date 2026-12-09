@@ -39,13 +39,18 @@ export function sinceLine(startIso: string | null | undefined, serverNow: number
 /**
  * Today and this-week totals from the server's completed hours_summary plus any active shift's
  * live elapsed seconds (computed from the server clock offset, never the tablet's wall clock).
+ * An unpaid meal in progress doesn't count, as the server's worked_seconds leaves it out. Meals
+ * already ended on this shift still count: the worker payload carries no break history for them.
  */
 export function workerHoursTotals(worker: KioskWorker, serverNow: number | null): { today: string; week: string } | null {
   const summary = worker.hours_summary;
   if (!summary) return null;
   const activeShift = worker.status !== 'clocked_out' ? worker.active_shift : null;
   const shiftStart = isoMs(activeShift?.clocked_in_at);
-  const activeSec = shiftStart !== null && serverNow !== null ? Math.max(0, (serverNow - shiftStart) / 1000) : 0;
+  const brk = worker.status === 'on_break' && worker.active_break?.break_type === 'unpaid_meal' ? worker.active_break : null;
+  const mealStart = isoMs(brk?.started_at);
+  const mealSec = mealStart !== null && serverNow !== null ? Math.max(0, (serverNow - mealStart) / 1000) : 0;
+  const activeSec = shiftStart !== null && serverNow !== null ? Math.max(0, (serverNow - shiftStart) / 1000 - mealSec) : 0;
   const activeCountsToday = !activeShift?.clock_in_work_date || activeShift.clock_in_work_date === summary.today_date;
   const activeCountsWeek = !activeShift?.workweek_started_on || activeShift.workweek_started_on === summary.week_start_date;
   return {

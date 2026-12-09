@@ -329,6 +329,7 @@ function KioskBody({
           <SuccessScreen
             content={successContent(state.result, state.pending, name, device?.site_name ?? '', config.timezone)}
             clearsAt={state.clearsAt}
+            windowMs={state.windowMs}
             bumpUntil={state.bumpUntil}
             newShift={state.nextSession !== null}
             canUndo={state.canUndo}

@@ -430,6 +430,29 @@ describe('kioskReducer', () => {
       expect(m.state).toMatchObject({ clearsAt: 70_000 });
       expect(run(m, { type: 'SUCCESS_TAP', now: 69_500 })).toBe(m);
     });
+
+    it('Undo hides at its deadline however often taps keep the screen up, and a failed Undo never outlasts the 60 s cap', () => {
+      const result = { action: 'clock_out' } as KioskClockActionResponse;
+      const saving = run(signedIn('working'), { type: 'BEGIN_SAVE', pending, now: 3_000 });
+      // Tapped at 3 s, so Undo is offered until 15 s; it shows at 4 s with a 5 s window.
+      let m = run(saving, { type: 'SAVE_OK', result, canUndo: true, undoUntil: 15_000, now: 4_000 });
+      expect(m.state).toMatchObject({ kind: 'success', canUndo: true, undoUntil: 15_000, windowMs: 5_000, clearsAt: 9_000 });
+      m = run(m, { type: 'SUCCESS_TAP', now: 8_000 }, { type: 'SUCCESS_TAP', now: 12_000 });
+      expect(m.state).toMatchObject({ canUndo: true, clearsAt: 17_000 });
+      expect(run(m, { type: 'UNDO_CLOSE', now: 14_999 })).toBe(m);
+      const closed = run(m, { type: 'UNDO_CLOSE', now: 15_000 });
+      expect(closed.state).toMatchObject({ kind: 'success', canUndo: false, keepSession: true, clearsAt: 17_000 });
+      // Taps keep restarting the same 5 s the bar shows, never 15 s.
+      expect(run(closed, { type: 'SUCCESS_TAP', now: 16_000 }).state).toMatchObject({ clearsAt: 21_000 });
+
+      // An Undo answered past its deadline doesn't bring the button back, and the screen still ends by shownAt + 60 s.
+      const late = run(m, { type: 'UNDO_START' }, { type: 'UNDO_FAILED', errorKey: 'success.undoFailed', now: 62_000 });
+      expect(late.state).toMatchObject({ canUndo: false, undoError: 'success.undoFailed', clearsAt: 64_000, windowMs: 5_000 });
+
+      // A save that landed after the deadline never offers Undo.
+      const tooLate = run(saving, { type: 'SAVE_OK', result, canUndo: true, undoUntil: 15_000, now: 15_000 });
+      expect(tooLate.state).toMatchObject({ canUndo: false, keepSession: false, undoUntil: null, windowMs: 15_000 });
+    });
   });
 
   it('counts a screen change only when the screen changes, not on each digit', () => {

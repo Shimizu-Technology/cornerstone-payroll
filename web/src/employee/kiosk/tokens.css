@@ -426,6 +426,7 @@
 /* SaveFailed: place Try now lower in the action column, clear of Clock out in Band A and Done in Band B. */
 .k-res-failed .k-band-a { margin-top: auto; }
 .k-res-failed .k-row-b { margin-top: 16px; }
+@media (max-width: 599px) and (max-height: 740px) { .k-res-failed .k-row-b { margin-top: 0; } }
 /* Phones: working and on-break actions sit below Band Q (clear of question answers);
    margin-top: auto absorbs notices in .k-info so action buttons stay put (4.22, UI-07). */
 @media (max-width: 599px) {

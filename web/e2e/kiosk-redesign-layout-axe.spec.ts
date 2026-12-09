@@ -80,9 +80,6 @@ const KNOWN_FINDINGS: Record<string, string[]> = {
   // key's bottom edge (spec 5: every label wraps to 2 lines without clipping).
   '390x844 +40%': ERASE_ALL_SPILLS,
   '375x667 +40%': ERASE_ALL_SPILLS,
-  // The clock-in-not-saved notice makes the portrait worker screen 2 px taller than the screen
-  // (spec 5: worker screens on tablets never scroll, at +40% text too).
-  '820x1180 +40%': ['worker: clock-in not saved | main overflows'],
 };
 
 const AXE_RULES = ['color-contrast', 'button-name', 'label', 'target-size', 'nested-interactive'];

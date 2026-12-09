@@ -2,7 +2,6 @@ import type { ReactElement } from 'react';
 import { secondsWords, t } from './i18n';
 import { Icon } from './icons';
 import { BottomRow } from './parts';
-import { SUCCESS_MS, SUCCESS_UNDO_MS } from './state';
 import type { StringKey } from './strings.en';
 import { useHeadingFocus, type SuccessContent } from './view';
 
@@ -13,6 +12,7 @@ import { useHeadingFocus, type SuccessContent } from './view';
 export function SuccessScreen({
   content,
   clearsAt,
+  windowMs,
   bumpUntil,
   newShift,
   canUndo = false,
@@ -26,6 +26,8 @@ export function SuccessScreen({
 }: {
   content: SuccessContent;
   clearsAt: number;
+  /** The auto-return window a tap restarts: the bar's full width. */
+  windowMs: number;
   bumpUntil: number | null;
   newShift: boolean;
   canUndo?: boolean;
@@ -38,7 +40,6 @@ export function SuccessScreen({
   onUndo?: () => void;
 }): ReactElement {
   const headingRef = useHeadingFocus(focusSeq);
-  const totalMs = canUndo || undoError !== null ? SUCCESS_UNDO_MS : SUCCESS_MS;
   const leftMs = Math.max(0, clearsAt - now);
   const bump = bumpUntil !== null && now < bumpUntil;
   const done = (
@@ -66,7 +67,7 @@ export function SuccessScreen({
       </section>
       <section className="k-act" data-kiosk-zone="action">
         <div className={`k-bar${bump ? ' k-bump' : ''}`} aria-hidden="true">
-          <i style={{ width: `${Math.min(100, (leftMs / totalMs) * 100)}%` }} />
+          <i style={{ width: `${Math.min(100, (leftMs / windowMs) * 100)}%` }} />
         </div>
         <p className="k-bar-label" data-kiosk-clears="">
           {undoing

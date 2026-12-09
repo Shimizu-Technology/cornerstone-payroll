@@ -974,6 +974,38 @@ describe('PR 2 Undo & hours summary edge cases', () => {
     expect(priorWeek).toEqual({ today: '30 min', week: '2 h 0 min' });
   });
 
+  it('workerHoursTotals leaves an unpaid meal in progress out of the live portion, but not a paid rest break', () => {
+    const serverNow = Date.parse('2026-12-07T09:00:00+10:00');
+    const onBreak = (breakType: 'unpaid_meal' | 'paid_rest') => workerHoursTotals({
+      display_name: 'Ana C.',
+      status: 'on_break',
+      active_shift: {
+        id: '203',
+        status: 'on_break',
+        timezone: 'Pacific/Guam',
+        clocked_in_at: '2026-12-07T05:00:00+10:00',
+        clocked_out_at: null,
+        clock_in_work_date: '2026-12-07',
+        clock_out_work_date: null,
+        workweek_started_on: '2026-12-06',
+        crosses_midnight: false,
+        worked_seconds: null,
+      },
+      active_break: { id: '91', break_type: breakType, started_at: '2026-12-07T08:15:00+10:00' },
+      allowed_work_categories: [],
+      assignment_version: 1,
+      hours_summary: {
+        today_date: '2026-12-07',
+        week_start_date: '2026-12-06',
+        today_completed_seconds: 0,
+        week_completed_seconds: 3_600,
+      },
+    }, serverNow);
+    // 4 h on the clock, 45 min of it on the meal so far.
+    expect(onBreak('unpaid_meal')).toEqual({ today: '3 h 15 min', week: '4 h 15 min' });
+    expect(onBreak('paid_rest')).toEqual({ today: '4 h 0 min', week: '5 h 0 min' });
+  });
+
   it('hides Undo when a saved punch carries review_exceptions', async () => {
     await bootWithFakeTimers();
     const startSession = vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana', {

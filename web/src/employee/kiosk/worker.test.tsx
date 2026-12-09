@@ -299,7 +299,7 @@ describe('immediate tap-time save and audited Undo (Item 5)', () => {
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
   });
 
-  it('a tap with under 60 s left extends in the background, and the immediate save waits for that extend (4.10, 7.1)', async () => {
+  it('a tap with under 60 s left extends in the background, and the save goes at once without waiting for it (4.10, 7.1)', async () => {
     await boot();
     let finishExtend!: () => void;
     api.extend.mockImplementation(() => new Promise((resolve) => {
@@ -310,12 +310,112 @@ describe('immediate tap-time save and audited Undo (Item 5)', () => {
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Clock out' }));
     expect(api.extend).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Clock out' }));
+    expect(api.clockOut).toHaveBeenCalledTimes(1);
     await flush();
-    expect(heading('Saving your clock-out…')).toBeTruthy();
-    expect(api.clockOut).not.toHaveBeenCalled();
+    expect(heading("You're clocked out")).toBeTruthy();
     finishExtend();
     await flush();
     expect(api.clockOut).toHaveBeenCalledTimes(1);
+  });
+
+  // Each tap's own setup: the session it signs in with, the button, and the punch it sends.
+  const intentTaps: { name: string; kind: string; worker: Partial<KioskWorker>; prep?: () => void; taps: (string | RegExp)[]; sent: () => MockInstance }[] = [
+    { name: 'clock in', kind: 'clock_in', worker: {}, taps: ['Line cook, Clock in'], sent: () => api.clockIn },
+    { name: 'clock out', kind: 'clock_out', worker: working(), taps: ['Clock out'], sent: () => api.clockOut },
+    { name: 'start a rest break', kind: 'break_start', worker: working(), taps: [/^Start rest break/], sent: () => api.startBreak },
+    {
+      name: 'back to work', kind: 'break_end',
+      worker: { ...working(), status: 'on_break', active_break: { id: '88', break_type: 'paid_rest', started_at: '2026-12-07T08:50:00+10:00', open_check: { state: 'ok' } } },
+      taps: [/^Back to work/], sent: () => api.endBreak,
+    },
+    {
+      name: 'go home from a break', kind: 'break_end_clock_out',
+      worker: { ...working(), status: 'on_break', active_break: { id: '88', break_type: 'paid_rest', started_at: '2026-12-07T08:50:00+10:00', open_check: { state: 'ok' } } },
+      taps: [/^Go home/], sent: () => api.endBreak,
+    },
+    {
+      name: 'forgot to clock out', kind: 'clock_out',
+      worker: working('2026-12-06T07:02:00+10:00', { open_check: { state: 'stale', reason: 'elapsed', open_seconds: 93_480, occurrence: null } }),
+      taps: ['No, I forgot to clock out'], sent: () => api.clockOut,
+    },
+  ];
+  for (const c of intentTaps) {
+    it(`${c.name}: the tap sends its intent notice with the punch's own key, before the punch`, async () => {
+      await boot();
+      api.startBreak.mockResolvedValue({
+        action: 'break_start', action_key: 'k', saved: true, status: 'on_break', timezone: TZ, site: { id: '5', name: 'Kitchen Main' },
+        break: { id: '90', break_type: 'paid_rest', started_at: '2026-12-07T09:00:07+10:00' }, shift: shift('2026-12-07T05:00:00+10:00'),
+      });
+      api.endBreak.mockResolvedValue({
+        action: c.kind === 'break_end' ? 'break_end' : 'break_end_clock_out', action_key: 'k', saved: true,
+        status: c.kind === 'break_end' ? 'working' : 'completed', timezone: TZ, site: { id: '5', name: 'Kitchen Main' },
+        break: { id: '88', break_type: 'paid_rest', started_at: '2026-12-07T08:50:00+10:00', ended_at: '2026-12-07T09:00:07+10:00', duration_seconds: 607, paid: true },
+        shift: shift('2026-12-07T05:00:00+10:00'),
+      });
+      await signIn(session(c.worker));
+      for (const name of c.taps) await tap(name);
+      const sent = c.sent();
+      expect(sent).toHaveBeenCalledTimes(1);
+      const actionKey = (sent.mock.calls[0][2] as { actionKey: string }).actionKey;
+      expect(api.intent).toHaveBeenCalledTimes(1);
+      expect(api.intent).toHaveBeenCalledWith('dev-1', 'ses-luis', { actionKey, kind: c.kind, elapsedMs: 0 });
+      expect(api.intent.mock.invocationCallOrder[0]).toBeLessThan(sent.mock.invocationCallOrder[0]);
+    });
+  }
+
+  it('an Undo with no answer is sent again with the same key, and an answer on a resend lands', async () => {
+    await boot();
+    const undoSpy = vi.spyOn(kioskApi, 'undoAction')
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockResolvedValueOnce({
+        undone: true, undone_action: 'clock_out', original_action_key: 'k', server_now: NOW,
+        worker: { status: 'working', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: null, assignment_version: 3, allowed_work_categories: CATS },
+      });
+    await signIn(session(working()));
+    await tap('Clock out');
+    const key = api.clockOut.mock.calls[0][2].actionKey;
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(undoSpy).toHaveBeenCalledTimes(2);
+    expect(undoSpy.mock.calls[1]).toEqual(['dev-1', 'ses-luis', { actionKey: key }]);
+    expect(screen.getByText('Undone.')).toBeTruthy();
+  });
+
+  it('an Undo still unanswered after two resends says it couldn\'t be confirmed and stops offering Undo', async () => {
+    await boot();
+    const undoSpy = vi.spyOn(kioskApi, 'undoAction').mockRejectedValue(new KioskApiError('x', 503, 'service_unavailable'));
+    await signIn(session(working()));
+    await tap('Clock out');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(undoSpy).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('alert').textContent).toBe("We don't know if the undo went through. Sign in again to check your status.");
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    await flush(5_000);
+    expect(heading('Enter your PIN')).toBeTruthy();
+    expect(undoSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('Undo hides 12 s after the tap even while taps keep the success screen up', async () => {
+    await boot();
+    await signIn(session(working()));
+    await tap('Clock out');
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    // Touch the screen every 4 s: each touch restarts the 5 s, so the screen outlives the Undo offer.
+    for (let i = 0; i < 2; i += 1) {
+      await flush(4_000);
+      fireEvent.pointerDown(document.querySelector('main') as Element);
+      await flush();
+    }
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await flush(3_999);
+    fireEvent.pointerDown(document.querySelector('main') as Element);
+    await flush();
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await flush(1);
+    expect(heading("You're clocked out")).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy();
   });
 });
 
@@ -753,20 +853,21 @@ function pendingExtend() {
 const SHORT = { expires_at: '2026-12-07T09:00:55+10:00' };
 
 describe('extend and commit fences (4.10, 7.1)', () => {
-  it('an extend answered "session expired" while waiting to save clears to idle and sends nothing', async () => {
+  it('an extend answered "session expired" while a save is out leaves the save to finish, on the commit grant if need be', async () => {
     await boot();
     const extend = pendingExtend();
+    api.clockOut.mockRejectedValueOnce(new KioskApiError('x', 401, 'kiosk_session_expired'));
     await signIn(session(working(), SHORT));
     await flush(INPUT_LOCK_MS);
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Clock out' }));
     fireEvent.click(screen.getByRole('button', { name: 'Clock out' }));
-    await flush();
-    expect(heading('Saving your clock-out…')).toBeTruthy();
+    expect(api.clockOut).toHaveBeenCalledTimes(1);
     extend[0].reject(new KioskApiError('x', 401, 'kiosk_session_expired'));
     await flush();
-    expect(heading('Enter your PIN')).toBeTruthy();
-    await flush(10_000);
-    expect(api.clockOut).not.toHaveBeenCalled();
+    expect(heading('Enter your PIN')).toBeNull();
+    expect(heading("You're clocked out")).toBeTruthy();
+    expect(api.clockOut).toHaveBeenCalledTimes(2);
+    expect(api.clockOut.mock.calls[1][2]).toMatchObject({ actionKey: api.clockOut.mock.calls[0][2].actionKey, commitGrant: 'grant-luis' });
   });
 
   it('an extend in flight for one worker is never joined or cleared by the next worker\'s', async () => {
@@ -786,22 +887,26 @@ describe('extend and commit fences (4.10, 7.1)', () => {
     expect(api.extend.mock.calls[1][1]).toBe('ses-ana');
   });
 
-  it('a commit that waited for an extend never starts once the screen was stopped meanwhile', async () => {
+  it('a save sent at tap time goes once, even when the screen is stopped while its extend is out', async () => {
     await boot();
     const extend = pendingExtend();
+    let finishClockOut!: () => void;
+    api.clockOut.mockImplementationOnce(() => new Promise((resolve) => { finishClockOut = () => resolve(clockOutResult()); }));
     await signIn(session(working(), SHORT));
     await flush(INPUT_LOCK_MS);
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Clock out' }));
     fireEvent.click(screen.getByRole('button', { name: 'Clock out' }));
     await flush();
     expect(heading('Saving your clock-out…')).toBeTruthy();
+    expect(api.clockOut).toHaveBeenCalledTimes(1);
     // The site closes while the extend is still out: the stop screen replaces the session, and the device token stays.
     extend[0].reject(new KioskApiError('x', 403, 'site_archived'));
     await flush();
     expect(heading('Saving your clock-out…')).toBeNull();
-    expect(api.clockOut).not.toHaveBeenCalled();
+    finishClockOut();
     await flush(60_000);
-    expect(api.clockOut).not.toHaveBeenCalled();
+    expect(heading('Saving your clock-out…')).toBeNull();
+    expect(api.clockOut).toHaveBeenCalledTimes(1);
   });
 });
 
