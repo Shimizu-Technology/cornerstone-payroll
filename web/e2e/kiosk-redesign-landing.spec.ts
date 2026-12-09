@@ -52,13 +52,13 @@ function guardCovered(vp: Viewport, text: TextSize): boolean {
  */
 const EXPECTED_GUARD_COVERED: Record<string, string[]> = {
   '375x667 normal': [
-    'backToWork(meal)→mealQuestion', 'goHome(meal)→mealQuestion', 'clockOut(short)→shortCheck',
+    'backToWork(meal)→mealQuestion', 'backToWork(422 over 30)→mealQuestion', 'goHome(meal)→mealQuestion', 'clockOut(short)→shortCheck',
     'stillWorking→actions', 'forgotBreak→actions', 'goBack(short)→actions', 'continue→lost clock-in',
     'stillOnBreak→actions', 'stillWorking(long break)→chained check', 'chained stillOnBreak→actions',
     'chained forgotBreak→actions', 'stillHereYes→worker',
   ],
   '375x667 +40%': [
-    'goHome(meal)→mealQuestion', 'clockOut(short)→shortCheck',
+    'backToWork(meal)→mealQuestion', 'backToWork(422 over 30)→mealQuestion', 'goHome(meal)→mealQuestion', 'clockOut(short)→shortCheck',
     'stillWorking→actions', 'stillOnBreak→actions', 'forgotBreak→actions', 'goBack(short)→actions', 'continue→lost clock-in',
     'continue→actions', 'newShift→actions',
     'stillWorking(long break)→chained check', 'chained stillOnBreak→actions', 'chained forgotBreak→actions',
