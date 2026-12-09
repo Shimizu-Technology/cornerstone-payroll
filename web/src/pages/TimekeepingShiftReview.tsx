@@ -300,7 +300,7 @@ function isBulkEligible(shift: TimekeepingShiftReviewItem): boolean {
 interface TimekeepingShiftReviewProps {
   /** A company-scoped time supervisor (#874) reviews through /supervisor and never records employer attestations. */
   audience?: 'staff' | 'supervisor';
-  reviewsApi?: TimekeepingReviewsApi;
+  reviewsApi?: Omit<TimekeepingReviewsApi, 'bulkDecide'> & Partial<Pick<TimekeepingReviewsApi, 'bulkDecide'>>;
 }
 
 export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi = timekeepingReviewsApi }: TimekeepingShiftReviewProps = {}) {
