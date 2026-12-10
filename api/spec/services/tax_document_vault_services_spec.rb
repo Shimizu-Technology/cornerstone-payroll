@@ -134,12 +134,12 @@ RSpec.describe "Tax Documents Vault services" do
   describe "Tax Practice switch readiness" do
     let(:memo) { { isolated_runtime: nil, org_admin_mfa: :enrolled } }
 
-    def check(key)
-      OrganizationModuleSwitchService.evaluate_readiness(organization, OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY, memo)
+    def check(key, org: organization, readiness_memo: memo)
+      OrganizationModuleSwitchService.evaluate_readiness(org, OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY, readiness_memo)
         .find { |readiness| readiness.key == key }
     end
 
-    it "blocks turning on Tax Practice without a real scanner or Tax storage, and leaves Payroll switches alone" do
+    it "blocks turning on Tax Practice on a live organization without a real scanner or Tax storage, and leaves Payroll switches alone" do
       expect(check("tax_malware_scanner_ready").status).to eq("passed")
       expect(check("tax_document_storage_ready").status).to eq("passed")
 
@@ -150,6 +150,33 @@ RSpec.describe "Tax Documents Vault services" do
 
       firm_ops = OrganizationModuleSwitchService.evaluate_readiness(organization, OrganizationModuleSwitch::FIRM_OPS_KEY, memo)
       expect(firm_ops.map(&:key)).not_to include("tax_malware_scanner_ready", "tax_document_storage_ready")
+    end
+
+    it "exempts immutable demo organizations from scanner and storage switch readiness with paused-upload detail while keeping isolation and MFA blocking" do
+      demo_org = create(:organization, demo: true)
+      TaxDocumentScanner.allow_noop = false
+      allow(TaxDocumentStorage).to receive(:configuration_failure).and_return("missing")
+
+      expect(check("tax_malware_scanner_ready", org: demo_org)).to have_attributes(
+        status: "passed",
+        blocking?: false,
+        detail: a_string_including("Demo organizations", "uploads stay paused")
+      )
+      expect(check("tax_document_storage_ready", org: demo_org)).to have_attributes(
+        status: "passed",
+        blocking?: false,
+        detail: a_string_including("Demo organizations", "uploads stay paused")
+      )
+
+      failing_memo = { isolated_runtime: RuntimeError.new("no"), org_admin_mfa: :not_enrolled }
+      expect(check("tax_isolation_ready", org: demo_org, readiness_memo: failing_memo)).to have_attributes(status: "failed", blocking?: true)
+      expect(check("org_admin_mfa_enrolled", org: demo_org, readiness_memo: failing_memo)).to have_attributes(status: "failed", blocking?: true)
+
+      # When a real scanner and storage are configured on a demo org, report the live-ready wording.
+      TaxDocumentScanner.adapter = real_scanner
+      allow(TaxDocumentStorage).to receive(:configuration_failure).and_return(nil)
+      expect(check("tax_malware_scanner_ready", org: demo_org).detail).to include("scanned for malware")
+      expect(check("tax_document_storage_ready", org: demo_org).detail).to include("private storage and quarantine")
     end
   end
 
