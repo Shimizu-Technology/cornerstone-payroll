@@ -330,7 +330,7 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
         setNotice(
           count === 0
             ? `Imported ${file.name}. None of its ${countOf(summary?.row_count ?? 0, "paycheck")} matched this client’s employees yet; add them to employees below.`
-            : `Imported ${count} ${count === 1 ? "paycheck" : "paychecks"} from ${file.name}. Review what the file left for you below before moving on.`
+            : `Imported ${countOf(count, "paycheck")} from ${file.name}. Review what the file left for you below before moving on.`
         );
       } catch (err) {
         // A year change since the upload started abandoned it; its error belongs to no page now.
@@ -874,7 +874,7 @@ function PayDatesStep({ page, payload, onChange }: { page: HistoryPage; payload:
         <div className="overflow-hidden rounded-xl border border-neutral-200">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 bg-neutral-50 px-3 py-2 text-sm">
             <span className="font-semibold">
-              {payload.periods.length} pay {payload.periods.length === 1 ? "date" : "dates"} · {payload.periods.reduce((sum, period) => sum + period.paychecks.length, 0)} paychecks · {money(totals)} gross
+              {countOf(payload.periods.length, "pay date")} · {countOf(payload.periods.reduce((sum, period) => sum + period.paychecks.length, 0), "paycheck")} · {money(totals)} gross
             </span>
             <Button
               variant="ghost"
@@ -1363,7 +1363,7 @@ function PaycheckEditor({
   const [more, setMore] = useState(hiddenProblem);
   const field = (key: AmountKey, label: string = amountLabels[key]) => (
     <Input key={key} label={label} aria-label={ABBREVIATED.includes(key) ? amountLabels[key] : undefined} title={ABBREVIATED.includes(key) ? amountLabels[key] : undefined}
-      inputMode="decimal" value={row[key]} error={problems[key]} onChange={(e) => onChange(setPaycheckAmount(row, key, e.target.value))} />
+      labelTitle={ABBREVIATED.includes(key) ? amountLabels[key] : undefined} inputMode="decimal" value={row[key]} error={problems[key]} onChange={(e) => onChange(setPaycheckAmount(row, key, e.target.value))} />
   );
   return (
     <div className="@container space-y-3 rounded-xl border border-neutral-200 p-3">

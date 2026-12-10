@@ -262,7 +262,7 @@ export function takeoverProblem(payload: Pick<HistoryPayload, "takeover_on" | "t
 export function initialPayload(page: HistoryPage): HistoryPayload {
   if (page.draft?.payload) return page.draft.payload;
   const periods = page.candidates.map(normalizeCandidate);
-  const lastPay = periods.map((period) => period.pay_date).sort().at(-1);
+  const lastPay = lastPayDate(periods);
   // Without suggested runs, the page's tax year (else the Guam business year), never the browser clock.
   const year = page.tax_year ?? Number(page.business_date?.slice(0, 4) || currentBusinessDate().slice(0, 4));
   const takeover = lastPay ? defaultTakeover(lastPay) : `${year}-11-01`;

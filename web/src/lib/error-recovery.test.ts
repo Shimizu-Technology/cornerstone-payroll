@@ -17,3 +17,14 @@ it('adds no generic boilerplate when the message states the rule that failed', (
   expect(errorRecovery('Something went wrong')).toMatch(/contact support/);
   expect(errorRecovery('Request failed')).toMatch(/contact support/);
 });
+
+it('keeps the generic guidance for runtime and system failures that say cannot or must', () => {
+  [
+    "Cannot read properties of undefined (reading 'id')",
+    'Cannot connect to server',
+    'Action cannot be completed',
+    'adjustment_attributes must be an object.',
+    'Something must have gone wrong',
+    'Payload must be an array',
+  ].forEach((message) => expect(errorRecovery(message)).toMatch(/contact support/));
+});

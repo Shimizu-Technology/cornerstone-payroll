@@ -146,6 +146,73 @@ RSpec.describe PayrollWageWarnings do
       expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked"))
     end
 
+    it "uses standard weekly hours above 60 when covered hours are blank" do
+      item = salary_item(30_000, { overtime_status: "needs_review", standard_weekly_hours: 70 })
+      expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked"))
+
+      item.update!(timekeeping_context_snapshot: { overtime_status: "needs_review", standard_weekly_hours: 40 })
+      expect(warnings).to be_empty
+    end
+
+    it "uses a work profile's standard weekly hours when the run has no overtime snapshot" do
+      profile = create(:employee_work_profile, employee: worker, company: period.company, effective_on: period.start_date,
+        overtime_status: "needs_review", exemption_category: nil, standard_weekly_hours: 70,
+        daily_schedule: { "monday" => 14, "tuesday" => 14, "wednesday" => 14, "thursday" => 14, "friday" => 14 })
+      salary_item(30_000)
+      expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked"))
+
+      profile.update!(standard_weekly_hours: 40, daily_schedule: { "monday" => 8, "tuesday" => 8, "wednesday" => 8, "thursday" => 8, "friday" => 8 })
+      expect(warnings).to be_empty
+    end
+
+    it "uses the hours recorded on the paycheck, per week of the period" do
+      # The factory period runs 14 days, so 150 hours is 75 a week.
+      item = salary_item(30_000, { overtime_status: "needs_review" })
+      item.update!(hours_worked: 80, overtime_hours: 70)
+      expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked"))
+
+      item.update!(hours_worked: 80, overtime_hours: 40)
+      expect(warnings).to be_empty
+    end
+
+    {
+      "semimonthly" => [ 1_202.50, 1_202.49 ], "weekly" => [ 555.00, 554.99 ], "monthly" => [ 2_405.00, 2_404.99 ]
+    }.each do |frequency, (clears, below)|
+      it "converts a #{frequency} per-period salary to a year" do
+        item = salary_item(clears, { overtime_status: "needs_review" }, employee: { salary_type: "per_period", pay_frequency: frequency })
+        expect(warnings).to be_empty
+
+        item.update!(pay_rate: below)
+        expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked"))
+      end
+    end
+
+    it "warns when a salary override lowers an annual salary's paycheck" do
+      salary_item(48_000, { overtime_status: "needs_review" }).update!(salary_override: 800)
+      expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked"))
+    end
+
+    it "uses the floor effective at period end" do
+      # $8.75/hr from 2020-03-01: 8.75 × 60 × 52 = $27,300.
+      period.update!(start_date: Date.new(2021, 8, 18), end_date: Date.new(2021, 8, 31), pay_date: Date.new(2021, 9, 3))
+      item = salary_item(27_300)
+      expect(warnings).to be_empty
+
+      item.update!(pay_rate: 27_299.99)
+      expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked"))
+    end
+
+    it "checks a variable salary only through its override" do
+      item = salary_item(0, { overtime_status: "needs_review" }, employee: { salary_type: "variable", pay_frequency: "biweekly" })
+      expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked"))
+
+      item.update!(salary_override: 1_110)
+      expect(warnings).to be_empty
+
+      item.update!(salary_override: 1_109.99)
+      expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked"))
+    end
+
     it "still warns when the salary basis is missing" do
       salary_item(288_000, { overtime_status: "nonexempt" }, employee: { pay_frequency: "biweekly" })
       expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked"))

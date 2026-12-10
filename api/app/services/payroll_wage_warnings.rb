@@ -9,7 +9,8 @@ class PayrollWageWarnings
   MINIMUM_WAGES = Rails.application.config_for(:guam_minimum_wages).to_h
     .map { |date, amount| [ Date.iso8601(date.to_s), BigDecimal(amount) ] }.sort.freeze
   # When a salary's covered hours or overtime status are unknown, a salary
-  # still clears the floor at this many hours a week is not flagged.
+  # that still clears the floor at this many hours a week (or the employee's
+  # configured or recorded weekly hours, when higher) is not flagged.
   PLAUSIBLE_WEEKLY_HOURS = 60
 
   def self.floor_on(date)
@@ -151,15 +152,10 @@ class PayrollWageWarnings
     when "salary"
       return [] unless @period.includes_base_salary?
 
-      timekeeping = item.timekeeping_context_snapshot.to_h
-      profile = nil if timekeeping["overtime_status"].present?
-      status = timekeeping["overtime_status"].presence || profile&.overtime_status
+      status = work_setting(item, profile, "overtime_status").presence
       return [] if status == "exempt"
 
-      rate = if status == "nonexempt"
-        covered_hours = profile ? profile.salary_covers_weekly_hours : timekeeping["salary_covers_weekly_hours"]
-        salary_rate(item, covered_hours)
-      end
+      rate = salary_rate(item, work_setting(item, profile, "salary_covers_weekly_hours")) if status == "nonexempt"
       [ [ "salary", "salary equivalent", rate ] ]
     else
       []
@@ -172,16 +168,35 @@ class PayrollWageWarnings
 
   # The salary equivalent is unknown (no covered hours, or the overtime status
   # is unset or under review). Only a salary that would fall below the floor
-  # at the configured weekly hours or PLAUSIBLE_WEEKLY_HOURS, whichever is
-  # higher, needs staff to confirm the setup.
+  # at the most weekly hours it could cover (covered, standard or recorded
+  # hours, and never fewer than PLAUSIBLE_WEEKLY_HOURS) needs staff to
+  # confirm the setup.
   def salary_clears_floor?(item, profile, floor)
     annual = self.class.annual_salary(**salary_basis(item))
     return false unless annual&.positive?
 
-    timekeeping = item.timekeeping_context_snapshot.to_h
-    configured = timekeeping["overtime_status"].present? ? timekeeping["salary_covers_weekly_hours"] : profile&.salary_covers_weekly_hours
-    hours = [ configured.to_d, PLAUSIBLE_WEEKLY_HOURS ].max
+    hours = [
+      work_setting(item, profile, "salary_covers_weekly_hours").to_d,
+      work_setting(item, profile, "standard_weekly_hours").to_d,
+      recorded_weekly_hours(item),
+      PLAUSIBLE_WEEKLY_HOURS
+    ].max
     annual / (52 * hours) >= floor
+  end
+
+  # The run's timekeeping snapshot when it recorded an overtime status,
+  # otherwise the work profile effective at period end.
+  def work_setting(item, profile, key)
+    timekeeping = item.timekeeping_context_snapshot.to_h
+    source = timekeeping["overtime_status"].present? ? nil : profile
+    source ? source.public_send(key) : timekeeping[key]
+  end
+
+  # Regular and overtime hours recorded on the paycheck, per week of the period.
+  def recorded_weekly_hours(item)
+    hours = item.hours_worked.to_d + item.overtime_hours.to_d
+    weeks = BigDecimal((@period.end_date - @period.start_date).to_i + 1) / 7
+    weeks.positive? ? hours / weeks : 0
   end
 
   def salary_basis(item)

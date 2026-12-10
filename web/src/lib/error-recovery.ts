@@ -1,3 +1,5 @@
+const SYSTEM_PHRASING = /\b(cannot|can['’]t|could not|unable to) (be )?(read|connect|load|fetch|reach|complete|process|save|find|access|pars)\w*|\bmust be an? (object|array|list|hash|string|number|ISO.?8601)\b|\bsomething must have\b|\bmust have (been|failed|gone)\b|\b(undefined|null|NaN|TypeError|ReferenceError|SyntaxError|NoMethodError)\b|\b[a-z]+_[a-z_]+\b/i;
+
 /** Guidance supplements the original error; it never clears a payroll blocker. */
 export function errorRecovery(message: string): string | null {
   if (/Open Employees → .+ → Pay setup → Set up retirement/.test(message)) return null;
@@ -38,7 +40,8 @@ export function errorRecovery(message: string): string | null {
   if (/^[A-Z][\w ()'-]{0,40} (is required|can't be blank|has already been taken|is invalid|is not valid)\b/.test(message)) return null;
   // Keep useful server-supplied instructions instead of adding generic clutter.
   if (/\b(try again|retry|recalculate|reload|refresh|verify|check|review|choose|add|attach|select|contact|sign in|ask)\b/i.test(message)) return null;
-  // A validation rule ("Start date must be after …") already says what to fix.
-  if (/\b(must|cannot|can['’]t|can only|is required|are required|needs? to|is not allowed|doesn['’]t match|does not match)\b/i.test(message)) return null;
+  // A validation rule ("Start date must be after …") already says what to fix;
+  // runtime and system failures ("Cannot read properties of undefined") don't.
+  if (!SYSTEM_PHRASING.test(message) && /\b(must|cannot|can['’]t|can only|is required|are required|needs? to|is not allowed|doesn['’]t match|does not match)\b/i.test(message)) return null;
   return 'Check the information for this action. If the message does not identify a field or the problem continues, contact support with the page, action, and this error message.';
 }
