@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { guamTime, isWeakPin, kioskPinProblems, parseKioskPin } from './kiosk-pin';
+import { guamTime, kioskPinProblems, parseKioskPin } from './kiosk-pin';
 
 describe('parseKioskPin', () => {
   it('reads the worker’s own number and who set the PIN, and treats null as "no number yet"', () => {
@@ -13,19 +13,11 @@ describe('parseKioskPin', () => {
   });
 });
 
-describe('isWeakPin', () => {
-  it('matches the server: repeated digits, runs either way (wrapping), and common PINs', () => {
-    for (const pin of ['0000', '1111', '1234', '7890', '8901', '4321', '0987', '123456', '2580', '1212']) {
-      expect(isWeakPin(pin), pin).toBe(true);
-    }
-    for (const pin of ['5821', '2468', '1357', '902451']) expect(isWeakPin(pin), pin).toBe(false);
-  });
-});
-
 describe('kioskPinProblems', () => {
-  it('checks format, strength, the worker number, then the confirmation', () => {
+  it('checks format, the worker number, then the confirmation, and allows simple PINs', () => {
     expect(kioskPinProblems('12a', '12a', '1101')).toEqual({ pin: 'Enter 4 to 8 digits.' });
-    expect(kioskPinProblems('1234', '1234', '1101').pin).toMatch(/harder to guess/);
+    expect(kioskPinProblems('1234', '1234', '1101')).toEqual({});
+    expect(kioskPinProblems('123456', '123456', '1101', true)).toEqual({});
     expect(kioskPinProblems('1101', '1101', '1101')).toEqual({ pin: "Your PIN can't be the same as your worker number." });
     expect(kioskPinProblems('5821', '5822', '1101')).toEqual({ confirmation: "The two PINs don't match." });
     expect(kioskPinProblems('5821', '5821', '1101')).toEqual({});

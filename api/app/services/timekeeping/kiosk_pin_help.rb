@@ -44,10 +44,11 @@ module Timekeeping
     # forgotten PIN is the main reason to be here. The controller requires a
     # recent sign-in check first.
     #
-    # In PIN-only mode (Option B): 6 digits required; weak PINs, worker-number
-    # matches, and duplicates all return the same neutral error
-    # ("That PIN can't be used — try another.") and record a security audit row
-    # that counts against the 5-per-24h cap so coworker PINs cannot be probed.
+    # In PIN-only mode (Option B): 6 digits required. Simple PINs like 123456
+    # are allowed. Worker-number matches and duplicates both return the same
+    # neutral error ("That PIN can't be used. Pick a different one.") and record
+    # a security audit row that counts against the 5-per-24h cap so coworker
+    # PINs cannot be probed.
     def change_own_pin!(link:, user:, pin:, pin_confirmation:, impersonated: false, verified_session: nil,
                         verified_assisted_fence_generation: nil)
       rejection_to_raise = nil
@@ -74,9 +75,7 @@ module Timekeeping
 
           assert_self_change_allowance!(locked_company, credential, now)
 
-          reject_reason = if KioskPinPolicy.weak?(pin) || KioskPinLookup.weak?(pin)
-            "weak"
-          elsif credential.worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, credential.worker_code.to_s)
+          reject_reason = if credential.worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, credential.worker_code.to_s)
             "matches_worker_number"
           elsif KioskPinLookup.matching(pin, company_id: locked_company.id).where.not(id: credential.id).exists?
             "duplicate"
@@ -318,17 +317,15 @@ module Timekeeping
         when "custom"
           if settings.pin_only?
             raise ValidationError.new("invalid_pin", "PIN must be 6 digits.") unless KioskPinLookup.valid_format?(pin)
-            if KioskPinPolicy.weak?(pin) || KioskPinLookup.weak?(pin) ||
-                (credential.worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, credential.worker_code.to_s)) ||
+            # Neutral for staff and supervisors alike here; Site kiosks gives
+            # staff the specific reason (Kiosk#staff_custom_pin_problem).
+            if (credential.worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, credential.worker_code.to_s)) ||
                 KioskPinLookup.matching(pin, company_id: locked_company.id).where.not(id: credential.id).exists?
               raise ValidationError.new("pin_unavailable", Kiosk::PIN_UNAVAILABLE_MESSAGE)
             end
             credential.update!(system_pin_attributes(locked_company, pin, actor: actor, now: now))
           else
             raise ValidationError.new("invalid_pin", "PIN must be 4 to 8 digits.") unless KioskPinVerifier.valid_pin_format?(pin)
-            if KioskPinPolicy.weak?(pin)
-              raise ValidationError.new("weak_pin", "Choose a PIN that's harder to guess. Avoid repeated digits and counting up or down.")
-            end
             KioskPinPolicy.assert_not_worker_number!(pin, credential.worker_code)
             credential.update!(new_pin_attributes(KioskPinVerifier.hash_pin(pin), actor: actor, now: now))
           end

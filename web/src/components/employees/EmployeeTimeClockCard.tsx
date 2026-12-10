@@ -2,11 +2,12 @@ import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { Link } from 'react-router';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { timekeepingKiosksApi, type AdminKioskCredential, type KioskIdentificationMode, type KioskPinMode } from '@/services/timekeeping-kiosks';
-import { ApiError as HttpApiError } from '@/services/api';
 import { timekeepingAssignmentsApi, type TimekeepingSite, type TimekeepingWorkerAssignment } from '@/services/timekeeping-assignments';
 import { moduleSwitchesApi } from '@/services/module-switches';
-import { suggestWorkerCode } from '@/pages/timekeeping-kiosks/kiosk-admin';
+import { apiErrorCode, staffPinProblemText, suggestWorkerCode } from '@/pages/timekeeping-kiosks/kiosk-admin';
+import { useStaffPinCheck } from '@/pages/timekeeping-kiosks/useStaffPinCheck';
 import type { Employee } from '@/types';
 
 interface Props { employee: Employee; enabled: boolean; canEdit: boolean }
@@ -29,6 +30,8 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
   const [issuedPin, setIssuedPin] = useState<{ pin: string; workerCode: string | null } | null>(null);
   const [moduleOn, setModuleOn] = useState<boolean | null>(null);
   const [reloadSeq, setReloadSeq] = useState(0);
+  const { notify } = useFeedback();
+  const pinCheck = useStaffPinCheck(mode === 'pin_only' && pinChoice === 'custom' ? String(employee.id) : null, pin, 6);
 
   const load = useCallback(async (isLive: () => boolean): Promise<void> => {
     setLoading(true);
@@ -81,6 +84,8 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
 
   const pinOnly = mode === 'pin_only';
 
+  const workerName = [employee.first_name, employee.last_name].filter(Boolean).join(' ');
+
   const savePin = async (): Promise<void> => {
     if (saving) return;
     setSaving(true);
@@ -96,6 +101,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
         setCredential(result.credential);
         setWorkerCode(result.credential.worker_code);
         setIssuedPin({ pin, workerCode: result.credential.worker_code });
+        notify({ tone: 'success', message: `PIN saved for ${workerName}.` });
       } else {
         const result = await timekeepingKiosksApi.assignWorkerPin(String(employee.id), {
           mode: pinChoice,
@@ -106,16 +112,21 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
         if (result.pin) {
           setIssuedPin({ pin: result.pin, workerCode: pinOnly ? null : result.credential.worker_code });
         }
+        notify({
+          tone: 'success',
+          message: pinChoice === 'worker_self_set' ? `${workerName} can now set their PIN in the employee app.` : `PIN saved for ${workerName}.`,
+        });
       }
       setPin('');
     } catch (failure) {
-      const code = failure instanceof HttpApiError && failure.data && typeof failure.data === 'object' ? (failure.data as Record<string, unknown>).code : null;
-      setSaveError(
-        code === 'pin_unavailable'
-          ? "That PIN can't be used — try another."
-          : code === 'employee_portal_required'
-            ? 'This worker needs an active employee portal account before they can set their own PIN. Generate or type a PIN instead.'
-            : failure instanceof Error ? failure.message : 'Could not save the time clock PIN.',
+      const code = apiErrorCode(failure);
+      // A typed PIN the server refused shows its reason under the PIN, and Save stays off until it changes.
+      const pinProblem = pinOnly && pinChoice === 'custom' ? staffPinProblemText(code) : null;
+      if (pinProblem) pinCheck.refuse(String(employee.id), pin, pinProblem);
+      else setSaveError(
+        code === 'employee_portal_required'
+          ? 'This worker needs an active employee portal account before they can set their own PIN. Generate or type a PIN instead.'
+          : failure instanceof Error ? failure.message : 'Could not save the time clock PIN.',
       );
     } finally {
       setSaving(false);
@@ -203,7 +214,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
       ];
 
   const customPinInvalid = pinOnly
-    ? pin.length !== 6
+    ? pin.length !== 6 || pinCheck.check.state === 'checking' || pinCheck.check.state === 'problem'
     : (pin.length < 4 || pin.length > 8 || workerCode.trim() === '');
 
   return (
@@ -301,8 +312,22 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
                       maxLength={pinOnly ? 6 : 8}
                       value={pin}
                       onChange={(event) => { setPin(event.target.value.replace(/\D/g, '').slice(0, pinOnly ? 6 : 8)); setSaveError(null); }}
+                      readOnly={saving}
+                      autoComplete="off"
+                      aria-describedby={pinOnly ? `employee-pin-status-${employee.id}` : undefined}
+                      aria-invalid={pinCheck.check.state === 'problem' || undefined}
                       className="mt-1 w-full rounded-md border px-4 py-2 font-mono"
                     />
+                    {pinOnly && (
+                      <p
+                        id={`employee-pin-status-${employee.id}`}
+                        role="status"
+                        aria-live="polite"
+                        className={`mt-1 min-h-10 text-xs ${pinCheck.check.state === 'problem' ? 'text-red-700' : 'text-neutral-600'}`}
+                      >
+                        {pinCheck.check.state === 'problem' ? pinCheck.check.message : pinCheck.check.state === 'checking' ? 'Checking that PIN…' : ''}
+                      </p>
+                    )}
                   </div>
                 )}
                 {saveError && <p role="alert" className="text-sm text-red-700">{saveError}</p>}

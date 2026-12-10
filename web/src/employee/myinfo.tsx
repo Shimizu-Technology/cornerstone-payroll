@@ -602,7 +602,7 @@ function kioskPinChangeMessage(error: unknown): string {
   if (error instanceof StepUpCancelledError) return "Not saved. To change your PIN, confirm it's you.";
   if (error instanceof EmployeeApiError) {
     switch (error.kind) {
-      case 'invalid': return "That PIN can't be used — try another.";
+      case 'invalid': return "That PIN can't be used. Pick a different one.";
       case 'conflict': return "Your company's time clock gives out PINs automatically. Ask your manager for a new one.";
       case 'rate_limited': return "You've changed your PIN too many times today. Try again tomorrow, or ask your manager.";
       case 'resource_not_found': return 'Your time clock number was turned off. Ask your manager.';
@@ -654,7 +654,7 @@ function KioskPinForm({ status, onSaved, onClose }: { status: KioskPinStatus; on
     <form className="emp-form" onSubmit={(event) => { void submit(event); }} noValidate aria-label="New time clock PIN">
       <Field
         label="New PIN"
-        hint={status.identificationMode === 'pin_only' ? 'Choose 6 digits. Avoid repeated digits and counting up or down.' : '4 to 8 digits. Avoid repeated digits and counting up or down.'}
+        hint={status.identificationMode === 'pin_only' ? 'Choose 6 digits.' : '4 to 8 digits.'}
         type="password"
         inputMode="numeric"
         autoComplete="new-password"

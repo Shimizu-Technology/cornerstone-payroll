@@ -50,20 +50,14 @@ module Timekeeping
       end.reduce(:or)
     end
 
-    # All one digit or a straight run up or down: the first PINs anyone tries.
-    def weak?(pin)
-      steps = pin.chars.map(&:to_i).each_cons(2).map { |a, b| b - a }.uniq
-      steps == [ 0 ] || steps == [ 1 ] || steps == [ -1 ]
-    end
-
-    # Redraws weak PINs (including KioskPinPolicy common patterns and the
-    # worker's own number when known) and any PIN already in use in the company
-    # under a live key version. Callers hold the company's kiosk advisory lock,
+    # Redraws simple PINs (KioskPinPolicy.simple?), the worker's own number
+    # when known, and any PIN already in use in the company under a live key
+    # version. Callers hold the company's kiosk advisory lock,
     # so no other assignment can take the same PIN before it is saved.
     def generate!(company_id:, versions: live_versions(company_id), random: SecureRandom, worker_code: nil)
       MAX_DRAWS.times do
         pin = format("%06d", random.random_number(1_000_000))
-        next if weak?(pin) || KioskPinPolicy.weak?(pin) ||
+        next if KioskPinPolicy.simple?(pin) ||
           (worker_code.present? && pin == worker_code.to_s) ||
           matching(pin, company_id: company_id, versions: versions).exists?
 
