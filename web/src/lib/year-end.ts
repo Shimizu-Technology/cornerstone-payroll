@@ -68,6 +68,29 @@ export interface YearEndIssue {
   employee_ids?: number[];
 }
 
+/** A street line the SSA W-2 e-file writes differently from the stored address, or one still too long to write. */
+export interface YearEndAddressChange {
+  field: 'address_line1' | 'address_line2';
+  /** The stored line, as entered. */
+  before: string;
+  /** What the e-file writes: USPS-abbreviated, or the Address for SSA filing line. */
+  after: string;
+  source: 'abbreviated' | 'ssa_address';
+}
+
+/** The Address for SSA filing lines: each replaces its stored line in the e-file only. */
+export interface YearEndSsaAddress {
+  ssa_address_line1: string | null;
+  ssa_address_line2: string | null;
+}
+
+export interface YearEndEmployeeAddressChanges extends YearEndSsaAddress {
+  employee_id: number;
+  name: string;
+  changes: YearEndAddressChange[];
+  edit_path: string;
+}
+
 export interface YearEndDecision {
   id: number;
   filing_type: 'w2_gu' | 'form_1099';
@@ -361,6 +384,10 @@ export type YearEndStep =
       filing_contact_name?: string | null;
       kind_of_employer?: string;
       email: string | null;
+      ssa_address_line1?: string | null;
+      ssa_address_line2?: string | null;
+      /** E-file street lines that differ from the stored address (W-2 e-file clients only). */
+      efile_address_changes?: YearEndAddressChange[];
     }>
   | StepBase<'people', {
       employees: YearEndPerson[];
@@ -374,6 +401,8 @@ export type YearEndStep =
       duplicate_tins?: Array<Array<{ employee_id: number; name: string }>>;
       link_candidates?: YearEndLinkCandidate[];
       linked_checks?: YearEndLinkedChecks[];
+      /** W-2 employees whose e-file street lines differ from the stored address. */
+      efile_address_changes?: YearEndEmployeeAddressChanges[];
       w2_employee_count: number;
       contractor_count: number;
       contractor_error: string | null;

@@ -525,6 +525,8 @@ module Api
             :w9_on_file,
             :address_line1,
             :address_line2,
+            :ssa_address_line1,
+            :ssa_address_line2,
             :city,
             :state,
             :zip,

@@ -138,6 +138,45 @@ RSpec.describe YearEnd::Checklist do
     expect(overview.call[:issue_count]).to eq(result[:issue_count])
   end
 
+  it "lists e-file address lines that do not fit by name and shows which ones were abbreviated" do
+    pay(Date.new(2026, 3, 6))
+    decide
+    company.update!(address_line1: "1270 North Marine Corps Drive", address_line2: "Attention Payroll Office Suite 201")
+    employee.update!(first_name: "Ana", last_name: "Cruz", address_line1: "777 Pale San Vitores Road #305", address_line2: nil)
+    other = create(:employee, company: company, department: department, first_name: "Ben", last_name: "Santos", address_line1: "1234 Marine Corps Drive")
+    pay(Date.new(2026, 3, 6), worker: other)
+
+    result = checklist
+    employer = step(result, "employer")
+    people = step(result, "people")
+    expect(employer[:issues]).to include(a_hash_including(code: "EMPLOYER_EFILE_INVALID", field: "ssa_address",
+                                                            message: a_string_including("Employer: the address line 2 \"ATTENTION PAYROLL OFFICE STE 201\" is 32 characters")))
+    expect(employer[:data][:efile_address_changes]).to eq([
+      { field: "address_line1", before: "1270 North Marine Corps Drive", after: "1270 N MARINE CORPS DR", source: "abbreviated" },
+      { field: "address_line2", before: "Attention Payroll Office Suite 201", after: "ATTENTION PAYROLL OFFICE STE 201", source: "abbreviated" }
+    ])
+    expect(people[:issues]).to include(a_hash_including(code: "EMPLOYEE_EFILE_INVALID", employee_id: employee.id, field: "ssa_address",
+                                                          message: a_string_including("Ana Cruz: the street address \"777 PALE SAN VITORES RD #305\" is 28 characters")))
+    expect(people[:data][:efile_address_changes]).to contain_exactly(
+      a_hash_including(employee_id: employee.id, name: "Ana Cruz", ssa_address_line1: nil,
+                       changes: [ { field: "address_line1", before: "777 Pale San Vitores Road #305", after: "777 PALE SAN VITORES RD #305", source: "abbreviated" } ]),
+      a_hash_including(employee_id: other.id, name: "Ben Santos",
+                       changes: [ { field: "address_line1", before: "1234 Marine Corps Drive", after: "1234 MARINE CORPS DR", source: "abbreviated" } ])
+    )
+    row = YearEnd::ClientsOverview.new(user: accountant, year: 2026).call[:clients].find { |entry| entry[:company_id] == company.id }
+    expect(row).to include(status: result[:status], issue_count: result[:issue_count])
+    expect(described_class.new(company: company.reload, year: 2026, user: accountant).w2_mark_ready_blockers.pluck(:field)).to include("ssa_address")
+
+    employee.update!(ssa_address_line1: "777 PSV Rd #305")
+    company.update!(ssa_address_line2: "Attn Payroll Ste 201")
+    result = checklist
+    expect(step(result, "employer")[:issues].pluck(:field)).not_to include("ssa_address")
+    expect(step(result, "people")[:issues].pluck(:field)).not_to include("ssa_address")
+    expect(step(result, "people")[:data][:efile_address_changes].find { |entry| entry[:employee_id] == employee.id })
+      .to include(ssa_address_line1: "777 PSV Rd #305", changes: [ a_hash_including(after: "777 PSV RD #305", source: "ssa_address") ])
+    expect(employee.reload.address_line1).to eq("777 Pale San Vitores Road #305")
+  end
+
   it "keeps employee e-file issues for people named Employer Jones and Submitter Jones" do
     pay(Date.new(2026, 3, 6))
     decide

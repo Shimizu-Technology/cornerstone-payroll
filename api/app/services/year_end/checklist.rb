@@ -145,6 +145,8 @@ module YearEnd
       end.map do |problem|
         field = if problem[:code].in?(%i[address_missing address_invalid state_invalid])
           "address"
+        elsif problem[:code] == :address_too_long
+          "ssa_address"
         end
         issue("EMPLOYER_EFILE_INVALID", problem[:message], field: field)
       end + wage_base_config_issues
@@ -195,6 +197,8 @@ module YearEnd
         if company.demo? && problem[:code] == :employee_name_invalid && employee&.first_name == "Employee" && employee.last_name.to_s.match?(/\A\d+\z/)
           next issue("DEMO_PLACEHOLDER_NAME_EXPECTED", "Expected demo e-file preflight error: #{message}.", employee_id: employee.id, expected_for_demo: true)
         end
+
+        next issue("EMPLOYEE_EFILE_INVALID", message, employee_id: problem[:employee_id], field: "ssa_address") if problem[:code] == :address_too_long
 
         issue("EMPLOYEE_EFILE_INVALID", message, employee_id: problem[:employee_id])
       end
@@ -396,6 +400,8 @@ module YearEnd
         data: {
           name: company.name, ein: company.ein,
           address_line1: company.address_line1, address_line2: company.address_line2,
+          ssa_address_line1: company.ssa_address_line1, ssa_address_line2: company.ssa_address_line2,
+          efile_address_changes: efile_preflight? ? Efw2Formatting.filing_address_changes(company) : [],
           city: company.city, state: company.state, zip: company.zip,
           phone: company.phone, email: company.email,
           filing_contact_name: company.filing_contact_name, kind_of_employer: company.kind_of_employer, employment_code: company.employment_code, establishment_number: company.establishment_number
@@ -483,6 +489,7 @@ module YearEnd
           duplicate_tins: duplicates.map { |group| group.map { |employee| { employee_id: employee.id, name: employee.full_name } } },
           link_candidates: files?("form_1099") ? link_candidates(payees + smaller) : [],
           linked_checks: files?("form_1099") ? linked_check_groups : [],
+          efile_address_changes: efile_address_changes,
           w2_employee_count: files?("w2_gu") ? w2_employees.size : 0,
           contractor_count: files?("form_1099") && contractors_available? ? reportable_contractors.size : 0,
           contractor_error: @contractor_error
@@ -605,6 +612,26 @@ module YearEnd
     def contractors_available?
       reportable_contractors
       @contractor_error.nil?
+    end
+
+    # W-2 employees whose e-file street lines differ from the stored address:
+    # USPS-abbreviated to fit, or replaced by an Address for SSA filing.
+    def efile_address_changes
+      return [] unless efile_preflight?
+
+      w2_employees.filter_map do |employee|
+        changes = Efw2Formatting.filing_address_changes(employee)
+        next if changes.empty?
+
+        {
+          employee_id: employee.id,
+          name: employee.full_name,
+          changes: changes,
+          ssa_address_line1: employee.ssa_address_line1,
+          ssa_address_line2: employee.ssa_address_line2,
+          edit_path: "/companies/#{company.id}/employees/#{employee.id}/edit"
+        }
+      end
     end
 
     def person_row(employee, w2:)

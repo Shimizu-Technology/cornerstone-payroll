@@ -5094,6 +5094,8 @@ export interface CompanyFormData {
   active?: boolean;
   address_line1?: string;
   address_line2?: string;
+  ssa_address_line1?: string;
+  ssa_address_line2?: string;
   city?: string;
   state?: string;
   zip?: string;
