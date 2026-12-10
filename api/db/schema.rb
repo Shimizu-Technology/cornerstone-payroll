@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_10_100000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_10_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -830,6 +830,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_10_100000) do
     t.string "brand_logo_scan_status", default: "not_scanned", null: false
     t.string "payday_rule_baseline"
     t.date "payday_rule_baseline_until"
+    t.string "ssa_address_line1"
+    t.string "ssa_address_line2"
     t.index "lower((subdomain_slug)::text)", name: "index_live_and_demo_companies_on_lower_subdomain_slug", unique: true, where: "((subdomain_slug IS NOT NULL) AND (((payroll_environment)::text = 'live'::text) OR ((COALESCE(test_workspace_purpose, ''::character varying))::text = 'demo'::text)))"
     t.index "lower((subdomain_slug)::text)", name: "index_live_companies_on_lower_subdomain_slug", unique: true, where: "(((payroll_environment)::text = 'live'::text) AND (subdomain_slug IS NOT NULL))"
     t.index "organization_id, ((test_workspace_manifest ->> 'demo_fixture_key'::text))", name: "index_demo_companies_on_organization_fixture_key", unique: true, where: "(((demo = true) OR ((COALESCE(test_workspace_purpose, ''::character varying))::text = 'demo'::text)) AND (COALESCE((test_workspace_manifest ->> 'demo_fixture_key'::text), ''::text) <> ''::text))"
@@ -2872,6 +2874,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_10_100000) do
     t.bigint "company_job_role_id"
     t.string "legacy_stub_regular_wage_label"
     t.boolean "readiness_gate_enforced", default: false, null: false
+    t.string "ssa_address_line1"
+    t.string "ssa_address_line2"
     t.index "lower(btrim((email)::text, ' \t\n\v\f\r'::text))", name: "index_employees_on_lower_email", where: "(email IS NOT NULL)"
     t.index ["company_id", "id"], name: "idx_employees_readiness_gate_enforced", where: "(readiness_gate_enforced = true)"
     t.index ["company_id", "last_name", "first_name"], name: "index_employees_on_company_id_and_last_name_and_first_name"

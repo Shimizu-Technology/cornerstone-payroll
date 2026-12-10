@@ -267,3 +267,13 @@ RSpec.describe "Phone number lookup request log filtering" do
     expect(request.request_parameters["phone_number"]).to eq("+16715550108")
   end
 end
+
+RSpec.describe "SSA filing address request log filtering" do
+  it "redacts the Address for SSA filing lines in bodies and query strings" do
+    raw_query = "employee%5Bssa_address_line1%5D=777+PSV+Rd+%23305&ssa_address_line2=Unit+9&lock_version=1"
+    request = ActionDispatch::Request.new(Rails.application.env_config.merge(Rack::MockRequest.env_for("/api/v1/test?#{raw_query}")))
+    expect(request.filtered_path).not_to include("PSV", "Unit+9")
+    expect(request.filtered_parameters).to include("employee" => { "ssa_address_line1" => "[FILTERED]" },
+                                                    "ssa_address_line2" => "[FILTERED]", "lock_version" => "1")
+  end
+end
