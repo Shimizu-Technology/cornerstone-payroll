@@ -5,6 +5,7 @@
 @source not "./employee";
 @source not "./EmployeeApp.tsx";
 @import "./theme.css";
+@import "./ios-date-inputs.css";
 
 /*
  * Tailwind v4 draws a bare `border` in the text colour, so dividers, cards and
@@ -218,26 +219,6 @@ h6,
 /* Handwritten workflow fields share the phone baseline of Input/Select/Textarea. */
 @media (max-width: 639px) {
   input:not([type="checkbox"]):not([type="radio"]), select, textarea { font-size: 1rem; }
-}
-
-/*
- * iOS Safari draws date and time inputs as native controls that ignore the shared
- * control height and keep a minimum width wider than a phone column, so they pushed
- * dialogs sideways and ran under the buttons beside them. Without the native
- * appearance they take the width and height they are given, like a text input.
- * `-webkit-touch-callout` is iOS-only, so desktop browsers keep their pickers as they are.
- */
-@supports (-webkit-touch-callout: none) {
-  @layer base {
-    input:is([type="date"], [type="time"], [type="datetime-local"], [type="month"], [type="week"]) {
-      -webkit-appearance: none;
-      appearance: none;
-      min-width: 0;
-    }
-    input::-webkit-date-and-time-value {
-      text-align: start;
-    }
-  }
 }
 
 @layer base {

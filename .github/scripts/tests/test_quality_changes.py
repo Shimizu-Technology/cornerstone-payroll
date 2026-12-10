@@ -257,6 +257,7 @@ class QualityChangesClassificationTest(unittest.TestCase):
             "web/src/employee/ui.tsx",
             "web/src/employee/brand.ts",
             "web/src/employee/employee.css",
+            "web/src/ios-date-inputs.css",
             "web/src/EmployeeApp.tsx",
             "web/src/employee-main.tsx",
             "web/src/services/api.ts",
