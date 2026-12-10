@@ -102,6 +102,7 @@ function FeedbackToast({ entry, dismiss }: { entry: FeedbackEntry; dismiss: (id:
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const remaining = useRef(10_000);
+  const messageId = useId();
   const paused = hovered || focused;
   useEffect(() => {
     if (paused || (entry.tone !== 'success' && entry.tone !== 'info')) return;
@@ -117,8 +118,10 @@ function FeedbackToast({ entry, dismiss }: { entry: FeedbackEntry; dismiss: (id:
     onFocusCapture={() => setFocused(true)} onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false); }}
     className={`pointer-events-auto flex items-start gap-3 rounded-2xl border p-3 shadow-xl shadow-neutral-950/15 motion-safe:animate-[feedback-enter_160ms_ease-out] ${style}`}>
     <span className={`mt-1 rounded-full p-2 ${accent}`}><Icon aria-hidden="true" className="h-5 w-5" /></span>
-    <div className="min-w-0 flex-1 py-1"><p className="text-sm font-semibold">{label}</p><div className="mt-1 break-words text-sm leading-6 [&_a]:underline [&_button]:min-h-11 [&_button]:min-w-11">{entry.content?.() || entry.children || entry.message}</div>{recovery && <p className="mt-2 break-words text-sm leading-6 text-neutral-700"><span className="font-semibold">What to do: </span>{recovery}</p>}</div>
-    <button type="button" aria-label={`Dismiss notification: ${entry.message}`} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-neutral-600 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500" onClick={() => dismiss(entry.id)}><X aria-hidden="true" className="h-5 w-5" /></button>
+    <div className="min-w-0 flex-1 py-1"><p className="text-sm font-semibold">{label}</p><div id={messageId} className="mt-1 break-words text-sm leading-6 [&_a]:underline [&_button]:min-h-11 [&_button]:min-w-11">{entry.content?.() || entry.children || entry.message}</div>{recovery && <p className="mt-2 break-words text-sm leading-6 text-neutral-700"><span className="font-semibold">What to do: </span>{recovery}</p>}</div>
+    {/* Named without the message, so a toast about "Truck loan" never shares a
+        button name with the Truck loan row; the message is its description. */}
+    <button type="button" aria-label="Dismiss notification" aria-describedby={messageId} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-neutral-600 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500" onClick={() => dismiss(entry.id)}><X aria-hidden="true" className="h-5 w-5" /></button>
   </div>;
 }
 

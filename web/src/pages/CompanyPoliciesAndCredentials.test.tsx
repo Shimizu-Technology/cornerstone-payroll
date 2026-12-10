@@ -184,7 +184,7 @@ describe('CompanyPolicies save confirmations', () => {
       await user.click(form.getByRole('button', { name: 'Publish policy' }));
       expect(await screen.findByText('Published Safety Rules.')).toBeTruthy();
       expect(api.post).toHaveBeenCalledTimes(attempt);
-      await user.click(screen.getByRole('button', { name: 'Dismiss notification: Published Safety Rules.' }));
+      await user.click(screen.getByRole('button', { name: 'Dismiss notification', description: 'Published Safety Rules.' }));
       expect(screen.queryByText('Published Safety Rules.')).toBeNull();
     }
   });

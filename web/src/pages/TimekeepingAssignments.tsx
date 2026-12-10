@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useRunWithFeedback } from '@/components/ui/run-with-feedback';
 import { ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -60,6 +61,7 @@ export default function TimekeepingAssignments() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const { notify } = useFeedback();
+  const run = useRunWithFeedback();
   const [switchedOff, setSwitchedOff] = useState(false);
 
   // Catalog form state
@@ -168,36 +170,34 @@ export default function TimekeepingAssignments() {
 
   async function runCatalogAction(action: () => Promise<void>, successMessage: string) {
     setSaving(true);
-    setError('');
-    try {
-      await action();
-      notify({ tone: 'success', message: successMessage });
-      await loadWorkspace();
-      if (selectedEmployeeIdRef.current !== null) {
-        await loadWorkerDetail(selectedEmployeeIdRef.current, evidencePageRef.current, { preserveDraft: true });
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Action failed.');
-    } finally {
-      setSaving(false);
-    }
+    // Results go straight to the toast, so a repeated identical failure shows again;
+    // a reload that fails after the save is one warning.
+    await run(action, {
+      success: successMessage,
+      error: 'Action failed.',
+      refresh: async () => {
+        await loadWorkspace();
+        if (selectedEmployeeIdRef.current !== null) {
+          await loadWorkerDetail(selectedEmployeeIdRef.current, evidencePageRef.current, { preserveDraft: true });
+        }
+      },
+    });
+    setSaving(false);
   }
 
   async function runAssignmentSave(targetEmployeeId: number, action: () => Promise<void>, successMessage: string) {
     setSaving(true);
-    setError('');
-    try {
-      await action();
-      notify({ tone: 'success', message: successMessage });
-      await loadWorkspace();
-      if (selectedEmployeeIdRef.current === targetEmployeeId) {
-        await loadWorkerDetail(targetEmployeeId, evidencePageRef.current, { preserveDraft: false });
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Action failed.');
-    } finally {
-      setSaving(false);
-    }
+    await run(action, {
+      success: successMessage,
+      error: 'Action failed.',
+      refresh: async () => {
+        await loadWorkspace();
+        if (selectedEmployeeIdRef.current === targetEmployeeId) {
+          await loadWorkerDetail(targetEmployeeId, evidencePageRef.current, { preserveDraft: false });
+        }
+      },
+    });
+    setSaving(false);
   }
 
   function toggleDay(day: number) {
@@ -534,7 +534,7 @@ export default function TimekeepingAssignments() {
                 e.preventDefault();
                 if (!scheduleName.trim() || scheduleDays.length === 0) return;
                 if (parsedStartMinutes === null || parsedEndMinutes === null || !scheduleWindowValid) {
-                  setError('Enter valid start and end times (HH:MM) for the schedule window.');
+                  notify({ tone: 'error', message: 'Enter valid start and end times (HH:MM) for the schedule window.' });
                   return;
                 }
                 void runCatalogAction(async () => {

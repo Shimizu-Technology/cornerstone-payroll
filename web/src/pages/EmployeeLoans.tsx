@@ -255,9 +255,7 @@ export default function EmployeeLoans() {
         ...(loanSchedulesEnabled && formData.schedule_key ? { deduction_schedule: formData.deduction_schedule } : {}),
         notes: formData.notes || undefined,
       });
-      // Toasts here never repeat the loan's name: its row button carries that name,
-      // and the toast's Dismiss button is named after its message.
-      notify({ tone: 'success', message: formData.tracking_mode === 'recurring_no_balance' ? 'Deduction added.' : 'Loan added.' });
+      notify({ tone: 'success', message: `${formData.name.trim() || (formData.tracking_mode === 'recurring_no_balance' ? 'Deduction' : 'Loan')} added.` });
       setShowForm(false);
       resetForm();
       await loadLoans();
@@ -338,7 +336,7 @@ export default function EmployeeLoans() {
     try {
       const res = await employeeLoansApi.markPaidOff(loan.id, undefined, 'Marked paid off from Employee Loans page');
       await keepUpdatedLoanVisible(res.loan);
-      notify({ tone: 'success', message: 'Loan marked paid off.' });
+      notify({ tone: 'success', message: `${loan.name || 'Loan'} marked paid off.` });
     } catch (err) {
       setLoanActionError(err instanceof Error ? err.message : 'Failed to mark loan paid off');
     } finally {
@@ -355,7 +353,7 @@ export default function EmployeeLoans() {
     setLoanActionId(loan.id);
     setLoanActionError(null);
     const outcome = await run(() => employeeLoansApi.suspend(loan.id, 'Paused from Employee Loans page'), {
-      success: "Deduction paused. It won't be taken from paychecks until you resume it.", error: 'Failed to pause deduction', silent: () => true,
+      success: `${loan.name} paused. It won't be taken from paychecks until you resume it.`, error: 'Failed to pause deduction', silent: () => true,
       refresh: res => keepUpdatedLoanVisible(res.loan),
     });
     if (!outcome.ok) setLoanActionError(outcome.message);
@@ -375,7 +373,7 @@ export default function EmployeeLoans() {
     setLoanActionId(loan.id);
     setLoanActionError(null);
     const outcome = await run(() => employeeLoansApi.reactivate(loan.id, 'Resumed from Employee Loans page'), {
-      success: "Deduction resumed. It applies after the next recalculation.", error: 'Failed to resume deduction', silent: () => true,
+      success: `${loan.name} resumed. It applies after the next recalculation.`, error: 'Failed to resume deduction', silent: () => true,
       refresh: res => keepUpdatedLoanVisible(res.loan),
     });
     if (!outcome.ok) setLoanActionError(outcome.message);
@@ -392,7 +390,7 @@ export default function EmployeeLoans() {
     setLoanActionId(loan.id);
     setLoanActionError(null);
     const outcome = await run(() => employeeLoansApi.stop(loan.id, stopReason.trim()), {
-      success: 'Deduction stopped permanently. Its history is kept.', error: 'Failed to stop deduction', silent: () => true,
+      success: `${loan.name} stopped permanently. Its history is kept.`, error: 'Failed to stop deduction', silent: () => true,
       refresh: async res => { setStopReason(''); await keepUpdatedLoanVisible(res.loan); },
     });
     if (!outcome.ok) setLoanActionError(outcome.message);
@@ -410,7 +408,7 @@ export default function EmployeeLoans() {
     setLoanActionError(null);
     try {
       await employeeLoansApi.delete(loan.id);
-      notify({ tone: 'success', message: recordLabel === 'loan' ? 'Loan deleted.' : 'Deduction deleted.' });
+      notify({ tone: 'success', message: `${loan.name || (recordLabel === 'loan' ? 'Loan' : 'Deduction')} deleted.` });
       setExpandedLoanId(null);
       setExpandedLoan(null);
       await loadLoans();

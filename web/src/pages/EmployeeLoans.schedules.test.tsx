@@ -119,10 +119,11 @@ describe('EmployeeLoans scheduled deductions UI', () => {
       payment_amount: 100,
       deduction_schedule: 'second_payday_of_month',
     })));
-    // The toast must not repeat the loan's name: its Dismiss button would then
-    // match the loan's own row button (the release lane opens the loan by name).
-    expect((await screen.findByRole('status')).textContent).toContain('Loan added.');
+    // The toast names the loan, but its Dismiss button doesn't, so a lookup of the
+    // loan's row button by name (as the release lane does) can't hit the toast.
+    expect((await screen.findByRole('status')).textContent).toContain('Truck loan added.');
     expect(screen.queryAllByRole('button', { name: /Truck loan/ })).toHaveLength(0);
+    expect(screen.getByRole('button', { name: 'Dismiss notification', description: 'Truck loan added.' })).toBeTruthy();
   });
 
   it('loads GET /loan_schedule, validates waive_scheduled_carry, and posts apply_to_carried_amount on record_payment', async () => {
@@ -423,11 +424,11 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     apiMocks.getLoan.mockResolvedValue({ loan: pausedLoan });
     apiMocks.listLoans.mockResolvedValue({ loans: [pausedLoan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: false, can_manage_loan_schedule_exceptions: true });
     fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
-    expect(await screen.findByText("Deduction paused. It won't be taken from paychecks until you resume it.")).toBeTruthy();
+    expect(await screen.findByText("Truck loan paused. It won't be taken from paychecks until you resume it.")).toBeTruthy();
 
     apiMocks.getLoan.mockResolvedValue({ loan: activeLoan });
     fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
-    expect(await screen.findByText('Deduction resumed. It applies after the next recalculation.')).toBeTruthy();
+    expect(await screen.findByText('Truck loan resumed. It applies after the next recalculation.')).toBeTruthy();
     expect(screen.queryByText('Failed to resume deduction')).toBeNull();
     confirmSpy.mockRestore();
   });

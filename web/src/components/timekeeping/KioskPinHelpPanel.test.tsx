@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import type { KioskPinHelp, KioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { KioskLockedBanner, KioskPinHelpPanel } from './KioskPinHelpPanel';
 
 // Fictional workers.
@@ -33,6 +34,18 @@ function fakeApi(data: KioskPinHelp): KioskPinHelpApi {
 afterEach(cleanup);
 
 describe('KioskPinHelpPanel', () => {
+  it('reports an unlock failure and a successful unlock as toasts for a time supervisor', async () => {
+    const api = fakeApi(help());
+    vi.mocked(api.unlock)
+      .mockRejectedValueOnce(new ApiError('The server is busy. Try again.', 503))
+      .mockResolvedValueOnce({ worker: { employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: null } });
+    render(<FeedbackProvider><KioskPinHelpPanel helpApi={api} audience="supervisor" /></FeedbackProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: "Unlock Kai Reyes's number" }));
+    await waitFor(() => expect(document.querySelector('[data-feedback-portal] [role="alert"]')?.textContent).toContain('The server is busy. Try again.'));
+    fireEvent.click(await screen.findByRole('button', { name: "Unlock Kai Reyes's number" }));
+    await waitFor(() => expect(document.querySelector('[data-feedback-portal] [role="status"]')?.textContent).toContain("Kai Reyes's number is unlocked."));
+  });
+
   it('alerts staff to locked workers and lists each worker with its state', async () => {
     render(<KioskPinHelpPanel helpApi={fakeApi(help())} audience="staff" />);
     const alert = await screen.findByRole('alert');

@@ -110,7 +110,7 @@ describe('shared action feedback', () => {
     }
     render(<FeedbackProvider><RepeatedValidation /></FeedbackProvider>);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification: Choose a pay date' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification', description: /Choose a pay date/ }));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByTestId('validation-state').textContent).toBe('blocked');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -125,7 +125,7 @@ describe('shared action feedback', () => {
     const view = () => <FeedbackProvider><ActionFeedback tone="error" message="Could not save" /><ActionFeedback tone="error" message="Could not save" /></FeedbackProvider>;
     const { rerender } = render(view());
     expect(screen.getAllByRole('alert')).toHaveLength(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification: Could not save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification', description: 'Could not save' }));
     rerender(view());
     expect(screen.queryByRole('alert')).toBeNull();
   });
@@ -172,7 +172,7 @@ describe('shared action feedback', () => {
     const { rerender } = render(view('Could not save'));
     act(() => vi.advanceTimersByTime(60_000));
     expect(screen.getByRole('alert').textContent).toContain('Could not save');
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification: Could not save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification', description: 'Could not save' }));
     rerender(view(''));
     rerender(view('Could not save'));
     expect(screen.getByRole('alert').textContent).toContain('Could not save');
@@ -196,7 +196,7 @@ describe('shared action feedback', () => {
     act(() => vi.advanceTimersByTime(20_000));
     expect(screen.getByRole('status').textContent).toContain('Employee updated.');
     fireEvent.mouseLeave(toast);
-    const close = screen.getByRole('button', { name: 'Dismiss notification: Employee updated.' });
+    const close = screen.getByRole('button', { name: 'Dismiss notification', description: 'Employee updated.' });
     fireEvent.focus(close);
     act(() => vi.advanceTimersByTime(20_000));
     expect(screen.getByRole('status')).toBeTruthy();
@@ -240,7 +240,7 @@ describe('shared action feedback', () => {
     const cancel = screen.getByRole('button', { name: 'Cancel' });
     cancel.focus();
     fireEvent.keyDown(cancel, { key: 'Tab' });
-    const dismiss = screen.getByRole('button', { name: 'Dismiss notification: Saved action result' });
+    const dismiss = screen.getByRole('button', { name: 'Dismiss notification', description: 'Saved action result' });
     expect(document.activeElement).toBe(dismiss);
     fireEvent.keyDown(dismiss, { key: 'Tab' });
     expect(document.activeElement).toBe(notify);

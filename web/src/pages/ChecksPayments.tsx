@@ -218,9 +218,11 @@ export function ChecksPayments() {
   const [paymentConfirmation, setPaymentConfirmation] = useState('');
   const [paymentDate, setPaymentDate] = useState(guamBusinessDate());
 
-  const loadChecks = useCallback(async () => {
+  // After a save, the caller reports a failed reload itself (one "saved, reload" warning),
+  // so the list doesn't add a second, contradictory error.
+  const loadChecks = useCallback(async ({ afterSave = false }: { afterSave?: boolean } = {}) => {
     setLoading(true);
-    setError(null);
+    if (!afterSave) setError(null);
     try {
       const response = await nonEmployeeChecksApi.list({
         ...(statusFilter === 'active' ? { active: 'true' } : {}),
@@ -228,6 +230,7 @@ export function ChecksPayments() {
       });
       setChecks(response.non_employee_checks);
     } catch (err) {
+      if (afterSave) throw err;
       setError(err instanceof Error ? err.message : 'Failed to load checks');
     } finally {
       setLoading(false);
@@ -441,7 +444,7 @@ export function ChecksPayments() {
       const linked = 'Check linked to the payroll check it duplicated. It no longer counts as a separate payment.';
       setCheckRegisterRefreshVersion(value => value + 1);
       // The link is saved; a list that fails to reload is a warning, not a failed link.
-      await loadChecks().then(() => notify({ tone: 'success', message: linked }), () => notify({ tone: 'warning', message: refreshWarning(linked) }));
+      await loadChecks({ afterSave: true }).then(() => notify({ tone: 'success', message: linked }), () => notify({ tone: 'warning', message: refreshWarning(linked) }));
     } catch (err) {
       setLinkError(err instanceof Error ? err.message : 'Could not link this check');
     } finally {
