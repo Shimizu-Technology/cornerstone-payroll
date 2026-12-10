@@ -885,6 +885,33 @@ RSpec.describe "Api::V1::Admin::Organizations", type: :request do
       expect(DemoOutbound.organization_listed?(demo_org, "keep-demo-admin@example.com")).to be(true)
     end
 
+    it "revokes the newly approved demo organization email when Clerk invitation replacement fails" do
+      demo_org = create(:organization, demo: true, name: "Failed Replace Demo")
+      demo_company = create(:company, organization: demo_org, name: "Failed Replace HQ")
+      demo_org.update!(primary_company: demo_company)
+      pending_demo = create(
+        :user,
+        organization: demo_org,
+        company: demo_company,
+        role: "org_admin",
+        email: "stay-demo-admin@example.com",
+        clerk_id: "pending_#{SecureRandom.uuid}",
+        clerk_invitation_id: "inv_demo_stay",
+        invitation_status: "pending"
+      )
+      DemoAccess.authorize_organization_invite!(organization: demo_org, email: pending_demo.email, actor: super_admin)
+      allow_any_instance_of(Api::V1::Admin::OrganizationsController)
+        .to receive(:invite_user)
+        .and_return({ success: false, error: "Clerk rejected replacement" })
+
+      patch "/api/v1/admin/organizations/#{demo_org.id}/admin_users/#{pending_demo.id}",
+        params: { user: { email: "aborted-demo-admin@example.com" } }, as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(DemoOutbound.organization_listed?(demo_org, "aborted-demo-admin@example.com")).to be(false)
+      expect(DemoOutbound.organization_listed?(demo_org, "stay-demo-admin@example.com")).to be(true)
+    end
+
     it "returns 422 cleanly when admin email is an empty mailto link" do
       post "/api/v1/admin/organizations/#{managed_org.id}/admin_users",
         params: { user: { email: "mailto:" } }, as: :json

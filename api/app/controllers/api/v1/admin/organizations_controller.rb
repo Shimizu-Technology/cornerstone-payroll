@@ -366,6 +366,11 @@ module Api
             end
             unless clerk_result[:success]
               record_invitation_failure(@admin_user, clerk_result)
+              DemoAccess.revoke_organization_email_if_unused!(
+                organization: @organization,
+                email: clerk_replacement_attrs[:email],
+                actor: current_user
+              )
               code = clerk_result[:previous_invitation] == :accepted ? "invitation_already_accepted" : "invitation_update_failed"
               return render json: { error: clerk_result[:error].presence || "Could not update pending invitation.", code: code },
                 status: :unprocessable_entity

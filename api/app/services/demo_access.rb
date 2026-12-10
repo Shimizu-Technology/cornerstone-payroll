@@ -80,13 +80,13 @@ module DemoAccess
         approval = DemoEmailApproval.create!(company: company, email: email, source: source, created_by: actor)
         audit!(company, actor, "demo_access#email_approved", approval, email: approval.email, source: source)
         :approved
-      rescue ActiveRecord::RecordNotUnique
-        :listed
       rescue ActiveRecord::RecordInvalid => error
         raise unless error.record.errors.of_kind?(:email, :taken)
 
         :listed
       end
+    rescue ActiveRecord::RecordNotUnique
+      :listed
     end
   end
 
@@ -115,13 +115,13 @@ module DemoAccess
         audit_organization!(organization, actor, "demo_access#organization_email_approved", approval,
           email: approval.email, source: source)
         :approved
-      rescue ActiveRecord::RecordNotUnique
-        :listed
       rescue ActiveRecord::RecordInvalid => error
         raise unless error.record.errors.of_kind?(:email, :taken)
 
         :listed
       end
+    rescue ActiveRecord::RecordNotUnique
+      :listed
     end
   end
 
