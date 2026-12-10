@@ -19,6 +19,7 @@ vi.mock('@clerk/react', () => ({
 }));
 
 const auth = vi.hoisted(() => ({
+  user: null as { id: number } | null,
   isAuthenticated: false,
   isLoading: false,
   authProblem: { status: 503, code: 'write_maintenance', message: 'Payroll is in a short maintenance window.' } as unknown,
@@ -26,6 +27,9 @@ const auth = vi.hoisted(() => ({
   signOut: vi.fn(),
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth }));
+vi.mock('@/lib/useVerifySecondFactor', () => ({
+  useVerifySecondFactor: () => () => Promise.resolve('cancelled'),
+}));
 vi.mock('@/components/auth/AccountAccessNotice', () => ({
   AccountAccessNotice: () => <div role="status">maintenance notice</div>,
 }));
@@ -33,6 +37,7 @@ vi.mock('@/components/auth/AccountAccessNotice', () => ({
 beforeEach(() => {
   window.sessionStorage.clear();
   clerk.isSignedIn = false;
+  auth.user = null;
   auth.isAuthenticated = false;
   auth.authProblem = null;
   auth.signOut.mockReset().mockResolvedValue(undefined);
@@ -44,13 +49,14 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function renderLogin(search = '') {
+async function renderLogin(search = '', path = '/login') {
   vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
   const { Login } = await import('./Login');
   render(
-    <MemoryRouter initialEntries={[`/login${search}`]}>
+    <MemoryRouter initialEntries={[`${path}${search}`]}>
       <Routes>
         <Route path="/login" element={<Login />} />
+        <Route path="/login/invite/:inviteUserId" element={<Login />} />
         <Route path="/app" element={<h1>Payroll workspace</h1>} />
         <Route path="/companies/:companyId/pay-runs/:id/:tab" element={<h1>Payroll review target</h1>} />
       </Routes>
@@ -98,33 +104,89 @@ it('opens the workspace when the invitation has already produced an authenticate
   expect(screen.queryByTestId('clerk-sign-in')).toBeNull();
 });
 
-it('asks the signed-in Clerk user to sign out and keeps the invitation URL', async () => {
+const signUpTicket = '?__clerk_status=sign_up&__clerk_ticket=fake-ticket';
+
+function signInAs(userId: number) {
   clerk.isSignedIn = true;
   auth.isAuthenticated = true;
-  auth.signOut.mockRejectedValueOnce(new Error('Synthetic sign-out failure'));
-  const search = '?__clerk_status=sign_up&__clerk_ticket=fake-ticket';
-  await renderLogin(search);
+  auth.user = { id: userId };
+}
 
-  expect(screen.getByRole('heading', { name: 'You’re signed in as other-account@example.test.' })).toBeTruthy();
-  expect(screen.getByText('Sign out to accept this invitation.')).toBeTruthy();
+it('opens the sign-up form on the invited login\'s own landing page', async () => {
+  await renderLogin(signUpTicket, '/login/invite/42');
+
+  expect(screen.getByTestId('clerk-sign-up').getAttribute('data-redirect')).toBe('/app');
+  expect(screen.queryByText(/different account/)).toBeNull();
+});
+
+// Leon's report: a fresh sign-up from the invitation (or coming back to the
+// link after it) is the invitee's own session, which /auth/me has bound.
+it.each([
+  ['the session the sign-up just made', '/login/invite/42'],
+  ['an invitation sent before links named the login', '/login'],
+])('takes the invitee straight into Payroll from %s without asking to sign out', async (_label, path) => {
+  signInAs(42);
+  await renderLogin(signUpTicket, path);
+
+  expect(screen.getByRole('heading', { name: 'Payroll workspace' })).toBeTruthy();
+  expect(screen.queryByText(/sign out/i)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Switch account' })).toBeNull();
+  expect(auth.signOut).not.toHaveBeenCalled();
+});
+
+it('takes the invitee in when they come back to an existing-account invitation link signed in', async () => {
+  signInAs(42);
+  await renderLogin('?__clerk_status=sign_in&__clerk_ticket=fake-ticket', '/login/invite/42');
+
+  expect(screen.getByRole('heading', { name: 'Payroll workspace' })).toBeTruthy();
+});
+
+it('shows progress while the invitee\'s new session is still being connected', async () => {
+  clerk.isSignedIn = true;
+  await renderLogin(signUpTicket, '/login/invite/42');
+
+  expect(screen.getByRole('status').textContent).toContain('Finishing your invitation');
+  expect(screen.queryByText(/sign out/i)).toBeNull();
+  expect(screen.queryByTestId('clerk-sign-up')).toBeNull();
+});
+
+it('keeps the second-step prompt for the invitee without asking to switch accounts', async () => {
+  clerk.isSignedIn = true;
+  auth.authProblem = { status: 403, code: 'mfa_required', message: 'Multi-factor authentication is required.' };
+  await renderLogin(signUpTicket, '/login/invite/42');
+
+  expect(screen.getByRole('heading', { name: 'One more step to keep payroll secure.' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Switch account' })).toBeNull();
+  expect(screen.queryByText('Finishing your invitation…')).toBeNull();
+});
+
+it('offers a one-click switch back to the invitation when another Payroll login is signed in', async () => {
+  signInAs(7);
+  auth.signOut.mockRejectedValueOnce(new Error('Synthetic sign-out failure'));
+  await renderLogin(signUpTicket, '/login/invite/42');
+
+  expect(screen.getByRole('heading', { name: 'This invitation is for a different account.' })).toBeTruthy();
+  expect(screen.getByText(/You’re signed in as other-account@example.test\./)).toBeTruthy();
   expect(screen.queryByRole('heading', { name: 'Payroll workspace' })).toBeNull();
   expect(screen.queryByTestId('clerk-sign-up')).toBeNull();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Switch account' }));
   expect(await screen.findByText('Could not sign out. Try again.')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Switch account' }));
 
   await waitFor(() => expect(screen.queryByText('Could not sign out. Try again.')).toBeNull());
-  expect(auth.signOut.mock.calls).toEqual([[{ redirectUrl: `/login${search}` }], [{ redirectUrl: `/login${search}` }]]);
+  const backToInvitation = { redirectUrl: `/login/invite/42${signUpTicket}` };
+  expect(auth.signOut.mock.calls).toEqual([[backToInvitation], [backToInvitation]]);
 });
 
-it('keeps the access notice for a signed-in invitee alongside the sign-out prompt', async () => {
+it('keeps the access notice for a signed-in invitee without a sign-out prompt', async () => {
   clerk.isSignedIn = true;
   auth.authProblem = { status: 503, code: 'write_maintenance', message: 'Payroll is in a short maintenance window.' };
-  await renderLogin('?__clerk_status=sign_up&__clerk_ticket=fake-ticket');
+  await renderLogin(signUpTicket, '/login/invite/42');
 
   expect(screen.getByRole('status').textContent).toContain('maintenance notice');
-  expect(screen.getByText('Sign out to accept this invitation.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Switch account' })).toBeNull();
+  expect(screen.queryByText('Finishing your invitation…')).toBeNull();
 });
 
 it('links to the privacy policy and terms from the sign-in card', async () => {

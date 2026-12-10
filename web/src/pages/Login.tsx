@@ -1,6 +1,6 @@
 import { Show, SignIn, SignUp, useClerk, useUser } from '@clerk/react';
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react';
-import { Link, Navigate, useLocation } from 'react-router';
+import { Link, Navigate, useLocation, useParams } from 'react-router';
 import { ShieldCheck, Clock3, Landmark } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { isMfaRequiredCode } from '@/services/api';
@@ -246,14 +246,18 @@ function MfaEnrollmentPrompt() {
   );
 }
 
-function SignedInInvitation({ returnTo }: { returnTo: string }) {
+/**
+ * The invitation was sent to a different Payroll login than the one signed in.
+ * One click signs out and comes straight back to this invitation.
+ */
+function SwitchAccountForInvitation({ returnTo }: { returnTo: string }) {
   const { user } = useUser();
   const { signOut } = useAuth();
   const [signingOut, setSigningOut] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
   const email = user?.primaryEmailAddress?.emailAddress;
 
-  async function acceptWithAnotherAccount() {
+  async function switchAccount() {
     setSigningOut(true);
     setSignOutFailed(false);
     try {
@@ -268,22 +272,39 @@ function SignedInInvitation({ returnTo }: { returnTo: string }) {
   return (
     <div className="space-y-3 rounded-2xl border border-neutral-200 bg-neutral-50 p-4">
       <div role="alert">
-        <h2 className="break-words text-xl font-semibold text-neutral-900">
-          {email ? <>You&rsquo;re signed in as {email}.</> : 'You’re already signed in.'}
-        </h2>
-        <p className="mt-1 text-sm text-neutral-700">Sign out to accept this invitation.</p>
+        <h2 className="text-xl font-semibold text-neutral-900">This invitation is for a different account.</h2>
+        <p className="mt-1 break-words text-sm text-neutral-700">
+          {email ? <>You&rsquo;re signed in as {email}. </> : null}
+          Switch accounts to accept it. You&rsquo;ll come straight back here.
+        </p>
       </div>
-      <Button type="button" onClick={() => { void acceptWithAnotherAccount(); }} loading={signingOut} className="min-h-11">
-        Sign out
+      <Button type="button" onClick={() => { void switchAccount(); }} loading={signingOut} className="min-h-11">
+        Switch account
       </Button>
       {signOutFailed && <p role="alert" className="text-sm text-danger-900">Could not sign out. Try again.</p>}
     </div>
   );
 }
 
+/** The invitee's own session, made or resumed from the invitation: /auth/me is binding it. */
+function FinishingInvitation() {
+  return (
+    <p role="status" className="rounded-2xl border border-neutral-200 bg-neutral-50 p-4 text-base text-neutral-800">
+      Finishing your invitation&hellip;
+    </p>
+  );
+}
+
+/** The login an invitation was sent to, from /login/invite/:inviteUserId (null for older links). */
+function invitedUserIdFrom(value: string | undefined): number | null {
+  const id = value && /^[1-9]\d*$/.test(value) ? Number(value) : NaN;
+  return Number.isSafeInteger(id) ? id : null;
+}
+
 export function Login() {
-  const { isAuthenticated, isLoading, authProblem, refreshUser, signOut } = useAuth();
-  const { search } = useLocation();
+  const { user, isAuthenticated, isLoading, authProblem, refreshUser, signOut } = useAuth();
+  const { pathname, search } = useLocation();
+  const { inviteUserId } = useParams();
   const params = new URLSearchParams(search);
   const hasTicket = Boolean(params.get('__clerk_ticket'));
   const queryReturnTo = hasTicket ? null : sanitizeAuthReturnPath(params.get('return_to'));
@@ -321,7 +342,14 @@ export function Login() {
 
   // Invitations always ignore any stale return_to and land on /app.
   const returnTo = hasTicket ? '/app' : (queryReturnTo ?? readStoredAuthReturnPath() ?? '/app');
-  if (isAuthenticated && !hasTicket) {
+  // A session on the invitation page is normally the invitee's own: made by
+  // the sign-up just finished, or resumed after leaving mid-way. /auth/me has
+  // already bound it, so it goes straight in. Only a session for another
+  // Payroll login is asked to switch. The API binds by the invitation's own
+  // metadata either way; this id only chooses what the page shows.
+  const invitedUserId = hasTicket ? invitedUserIdFrom(inviteUserId) : null;
+  const invitationForAnotherAccount = isAuthenticated && invitedUserId !== null && user?.id !== invitedUserId;
+  if (isAuthenticated && !invitationForAnotherAccount) {
     return <Navigate to={returnTo} replace />;
   }
 
@@ -385,7 +413,12 @@ export function Login() {
 
         <section className="cornerstone-sign-in order-1 min-w-0 overflow-hidden rounded-3xl border border-neutral-200/80 bg-white/90 px-3 py-4 shadow-xl shadow-neutral-200/50 backdrop-blur-sm sm:p-6 lg:order-2 lg:p-8">
           {accessNotice}
-          <Show when="signed-out" fallback={hasTicket && <SignedInInvitation returnTo={`/login${search}`} />}>
+          <Show
+            when="signed-out"
+            fallback={hasTicket && (invitationForAnotherAccount
+              ? <SwitchAccountForInvitation returnTo={`${pathname}${search}`} />
+              : !authProblem && <FinishingInvitation />)}
+          >
             {needsInviteSignUp ? <SignUp {...clerkFormProps} signInUrl="/login" /> : <SignIn {...clerkFormProps} />}
             {hasTicket && (
               <p className="mt-3 text-sm text-neutral-700">

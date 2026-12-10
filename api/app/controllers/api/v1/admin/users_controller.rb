@@ -1198,7 +1198,7 @@ module Api
         end
 
         def create_clerk_invitation(user, ignore_existing: false)
-          PayrollInvitation.new.send_invite(user, redirect_url: invitation_redirect_url, actor: current_user, ignore_existing: ignore_existing)
+          PayrollInvitation.new.send_invite(user, redirect_url: invitation_redirect_url(user), actor: current_user, ignore_existing: ignore_existing)
         end
 
         def user_json(user)

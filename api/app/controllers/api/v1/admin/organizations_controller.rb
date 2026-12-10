@@ -958,7 +958,7 @@ module Api
         def invite_user(user, ignore_existing: false, attributes: {}, require_active: false, &commit)
           PayrollInvitation.new.send_invite(
             user,
-            redirect_url: invitation_redirect_url,
+            redirect_url: invitation_redirect_url(user),
             actor: current_user,
             ignore_existing: ignore_existing,
             attributes: attributes,
