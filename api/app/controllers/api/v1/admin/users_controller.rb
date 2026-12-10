@@ -145,6 +145,7 @@ module Api
               )
             end
             authorize_demo_access!(user, demo_targets)
+            authorize_demo_organization_access!(user)
             user.save!
             sync_company_assignments!(user, company_ids: company_ids, role: user.role, company_ids_provided: company_ids_provided)
             user.association(:company_assignments).reset
@@ -364,6 +365,7 @@ module Api
               require_effective_grant: !was_active_client || had_effective_grant
             )
             @user.save!
+            authorize_demo_organization_access!(@user) if permitted.key?(:email)
             @user.association(:company_assignments).reset
             if tax_grant_update_requested
               TaxStaffAccess::GrantService.new(actor: current_user, session_claims: @clerk_token_payload).apply_locked_grant_update!(
@@ -555,6 +557,7 @@ module Api
           end
 
           before_values = user_audit_snapshot(@user)
+          authorize_demo_resend!(@user)
           clerk_result = create_clerk_invitation(@user, ignore_existing: true)
           if clerk_result[:success] && clerk_result[:url].present?
             @user.update!(invited_at: Time.current)
@@ -1072,8 +1075,8 @@ module Api
         end
 
         # A client or time supervisor login on a demo needs an address listed
-        # for each demo it can open. This admin's invite approves it while the
-        # demo's "Only allow listed addresses" switch is off (DemoAccess).
+        # for each demo it can open. A staff admin's invite automatically
+        # approves the address they type for that demo (DemoAccess).
         def authorize_demo_access!(user, companies)
           # Ascending id, so two invites naming the same demos lock them in one order.
           demos = companies.select(&:demo?).uniq(&:id).sort_by(&:id)
@@ -1089,6 +1092,42 @@ module Api
         rescue DemoAccess::Error => error
           user.errors.add(:base, error.message)
           raise ActiveRecord::RecordInvalid, user
+        end
+
+        def authorize_demo_organization_access!(user, source: nil)
+          organization = user.organization
+          # Only firm staff and standalone tax_only roles get organization-wide
+          # demo approvals; client and time supervisor logins stay scoped
+          # strictly to their demo companies.
+          return unless organization&.demo? && (user.staff_member? || user.tax_only?) && user.email.to_s.match?(URI::MailTo::EMAIL_REGEXP)
+
+          resolved_source = source || (user.tax_only? ? "tax_staff_invite" : (user.organization_admin? ? "org_admin_invite" : "staff_invite"))
+          DemoAccess.authorize_organization_invite!(
+            organization: organization,
+            email: user.email,
+            actor: current_user,
+            source: resolved_source
+          )
+          if user.company&.demo? && DemoAccess.approver?(current_user, user.company)
+            DemoAccess.authorize_invite!(company: user.company, email: user.email, actor: current_user, source: "admin_added")
+          end
+        rescue DemoAccess::NotApproved
+          user.errors.add(:email, DemoAccess::NOT_APPROVED_MESSAGE)
+          raise ActiveRecord::RecordInvalid, user
+        rescue DemoAccess::Error => error
+          user.errors.add(:base, error.message)
+          raise ActiveRecord::RecordInvalid, user
+        end
+
+        def authorize_demo_resend!(user)
+          if user.organization&.demo? && (user.staff_member? || user.tax_only?) && DemoAccess.organization_approver?(current_user, user.organization)
+            authorize_demo_organization_access!(user)
+          end
+          return unless (user.client? || user.time_supervisor?) && user.company&.demo?
+
+          demo_ids = ([ user.company_id ] + current_assignment_ids_for(user)).compact.uniq
+          demos = Company.demo.where(id: demo_ids).select { |company| DemoAccess.approver?(current_user, company) }
+          authorize_demo_access!(user, demos)
         end
 
         def current_assignment_ids_for(user)

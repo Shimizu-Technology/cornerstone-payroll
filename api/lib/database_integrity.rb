@@ -4,6 +4,7 @@ require_relative "../db/migrate/support/m3_7_child_companies"
 require_relative "../db/migrate/support/login_link_decision_function"
 require_relative "../db/migrate/support/login_eligible_link_function"
 require_relative "../db/migrate/support/demo_email_approval_function"
+require_relative "../db/migrate/support/demo_organization_email_approval_function"
 require_relative "../db/migrate/support/demo_shape_migration_functions"
 require_relative "../db/migrate/support/payroll_bridge_overlap_evidence_guards"
 require_relative "../db/migrate/support/timekeeping_phone_clock_guards"
@@ -34,6 +35,7 @@ module DatabaseIntegrity
   # Function attributes the body comparison can't see. A trigger guard keyed on
   # current_user must stay SECURITY INVOKER with a pinned search_path.
   FUNCTION_ATTRIBUTES = {
+    DemoOrganizationEmailApprovalFunction::NAME => DemoOrganizationEmailApprovalFunction::FUNCTION_ATTRIBUTES,
     CompanyOrganizationMoveGuard::FUNCTION_NAME => CompanyOrganizationMoveGuard::FUNCTION_ATTRIBUTES,
     IsolatedTaxRlsRuntimeFunctions::RUNTIME_STATE_NAME => IsolatedTaxRlsRuntimeFunctions::RUNTIME_STATE_ATTRIBUTES,
     TaxAuditLogGuards::TRIGGER_FUNCTION_NAME => TaxAuditLogGuards::TRIGGER_FUNCTION_ATTRIBUTES,
@@ -119,6 +121,7 @@ module DatabaseIntegrity
     schema = connection.select_value("SELECT current_schema()")
     File.read(PATH) + M3_7ChildCompanies.schema_sql + LoginLinkDecisionFunction.schema_sql(schema) +
       LoginEligibleLinkFunction.schema_sql(schema) + DemoEmailApprovalFunction.schema_sql(schema) +
+      DemoOrganizationEmailApprovalFunction.schema_sql(schema) +
       DemoShapeMigrationFunctions.schema_sql(schema, include_agency_notices: true, include_form_941x: true, include_w2c: true) +
       PayrollBridgeOverlapEvidenceGuards.schema_sql + TimekeepingPhoneClockGuards.schema_sql(include_worker_undo: true) +
       TimekeepingBreaksAndRecoveryGuards.schema_sql(include_kiosk: true, include_worker_undo: true) +

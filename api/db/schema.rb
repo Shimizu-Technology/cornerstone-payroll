@@ -1346,6 +1346,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_10_120000) do
     t.check_constraint "source::text = ANY (ARRAY['admin_added'::character varying::text, 'client_invite'::character varying::text, 'supervisor_invite'::character varying::text])", name: "demo_email_approvals_source_check"
   end
 
+  create_table "demo_organization_email_approvals", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "email", null: false
+    t.string "source", null: false
+    t.bigint "created_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["created_by_id"], name: "idx_demo_org_email_approvals_created_by", where: "(created_by_id IS NOT NULL)"
+    t.index ["organization_id", "email"], name: "idx_demo_org_email_approvals_org_email", unique: true
+    t.check_constraint "email::text = lower(btrim(email::text)) AND char_length(email::text) >= 3 AND char_length(email::text) <= 254 AND POSITION(('@'::text) IN (email)) > 1", name: "demo_org_email_approvals_email_check"
+    t.check_constraint "source::text = ANY (ARRAY['admin_added'::character varying::text, 'org_admin_invite'::character varying::text, 'staff_invite'::character varying::text, 'tax_staff_invite'::character varying::text])", name: "demo_org_email_approvals_source_check"
+  end
+
   create_table "demo_shape_conversions", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.bigint "company_id", null: false
@@ -9295,6 +9308,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_10_120000) do
   add_foreign_key "demo_access_settings", "users", column: "updated_by_id", on_delete: :nullify
   add_foreign_key "demo_email_approvals", "companies", on_delete: :restrict
   add_foreign_key "demo_email_approvals", "users", column: "created_by_id", on_delete: :nullify
+  add_foreign_key "demo_organization_email_approvals", "organizations", on_delete: :restrict
+  add_foreign_key "demo_organization_email_approvals", "users", column: "created_by_id", on_delete: :nullify
   add_foreign_key "demo_shape_conversions", "companies"
   add_foreign_key "demo_shape_conversions", "organizations"
   add_foreign_key "demo_shape_conversions", "users", column: "actor_id"

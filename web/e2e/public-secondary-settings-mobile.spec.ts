@@ -53,9 +53,9 @@ for (const width of [320, 390]) {
     await expectFitsViewport(page, width);
 
     await page.goto('/settings/organizations');
-    await expect(page.getByRole('button', { name: 'Rename Alexandra Records and Payroll' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Edit Alexandra Records and Payroll' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Deactivate Alexandra Records and Payroll' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Delete Alexandra Records and Payroll' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Remove Alexandra Records and Payroll' })).toBeVisible();
     await expectFitsViewport(page, width);
 
     await page.goto('/settings/clients');
