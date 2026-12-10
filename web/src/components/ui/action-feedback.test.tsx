@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { useState } from 'react';
+import { useState, type ReactElement } from 'react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
 import { ActionFeedback, FeedbackProvider, useFeedback, useFeedbackState } from './action-feedback';
 import { Dialog, DialogContent, DialogTitle } from './dialog';
@@ -14,6 +14,24 @@ function NotifyButton({ tone = 'error' }: { tone?: 'error' | 'success' }) {
 }
 
 describe('shared action feedback', () => {
+  it('dismisses only the caller\'s own copy of a shared error message', () => {
+    function Source({ label }: { label: string }): ReactElement {
+      const { notify, dismiss } = useFeedback();
+      return <>
+        <button onClick={() => notify({ tone: 'error', message: 'Could not reach the server.' })}>Fail {label}</button>
+        <button onClick={() => dismiss({ tone: 'error', message: 'Could not reach the server.' })}>Recover {label}</button>
+      </>;
+    }
+    render(<FeedbackProvider><Source label="A" /><Source label="B" /></FeedbackProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Fail A' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fail B' }));
+    expect(screen.getAllByText('Could not reach the server.')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Recover A' }));
+    expect(screen.getByText('Could not reach the server.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Recover B' }));
+    expect(screen.queryByText('Could not reach the server.')).toBeNull();
+  });
+
   it.each(['component', 'imperative'])('shows one maintenance notice and retains the form (%s feedback)', async (style) => {
     const { departmentsApi } = await import('@/services/api');
     const message = 'Payroll is in a short maintenance window. Changes are paused.';

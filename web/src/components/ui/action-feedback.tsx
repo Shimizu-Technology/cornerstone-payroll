@@ -15,7 +15,7 @@ interface FeedbackContextValue {
   notify: (input: FeedbackInput, owner?: string) => void;
   publish: (input: FeedbackInput, owner: string, content: () => ReactNode) => void;
   release: (owner: string) => void;
-  dismissNotice: (input: FeedbackInput) => void;
+  dismissNotice: (input: FeedbackInput, owner: string) => void;
 }
 const FeedbackContext = createContext<FeedbackContextValue | null>(null);
 const tones = {
@@ -83,9 +83,13 @@ export function FeedbackProvider({ children, scopeKey = 'default' }: { children:
     }
     setEntries((current) => current.filter((entry) => entry.id !== id));
   }, []);
-  const dismissNotice = useCallback((input: FeedbackInput) => {
-    setEntries((current) => current.filter((entry) => entry.scope !== scopeKey
-      || entry.tone !== input.tone || entry.message !== input.message));
+  // Withdraws only this owner's claim, so another component showing the same message keeps its toast.
+  const dismissNotice = useCallback((input: FeedbackInput, owner: string) => {
+    setEntries((current) => current.flatMap((entry) => {
+      if (entry.scope !== scopeKey || entry.tone !== input.tone || entry.message !== input.message || !entry.owners.includes(owner)) return [entry];
+      const owners = entry.owners.filter((value) => value !== owner);
+      return owners.length ? [{ ...entry, owners }] : [];
+    }));
   }, [scopeKey]);
   const value = useMemo(() => ({ notify, publish, release, dismissNotice }), [notify, publish, release, dismissNotice]);
   useEffect(() => { setEntries((current) => current.filter((entry) => entry.scope === scopeKey)); }, [scopeKey]);
@@ -153,7 +157,7 @@ export function useFeedback(): { notify: (input: FeedbackInput) => void; dismiss
   useEffect(() => () => release?.(owner), [owner, release]);
   const notify = useCallback((input: FeedbackInput) => publish?.(input, owner), [owner, publish]);
   const dismissNotice = feedback?.dismissNotice;
-  const dismiss = useCallback((input: FeedbackInput) => dismissNotice?.(input), [dismissNotice]);
+  const dismiss = useCallback((input: FeedbackInput) => dismissNotice?.(input, owner), [dismissNotice, owner]);
   return useMemo(() => ({ notify, dismiss }), [notify, dismiss]);
 }
 
