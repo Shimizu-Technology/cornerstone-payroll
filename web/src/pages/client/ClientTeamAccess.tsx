@@ -617,7 +617,6 @@ export function ClientTeamAccess(): ReactElement {
                   </div>
 
                   <div
-                    aria-live="polite"
                     className="min-h-[4.5rem]"
                     data-testid="team-access-request-feedback"
                   >
@@ -629,9 +628,9 @@ export function ClientTeamAccess(): ReactElement {
                         {submitError}
                       </div>
                     )}
+                    {/* The toast announces the request; this card only keeps the Messages link. */}
                     {submittedThread && !submitError && (
                       <div
-                        role="status"
                         className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-sm text-emerald-900"
                       >
                         <p className="font-medium">Request sent. Cornerstone replies in Messages.</p>

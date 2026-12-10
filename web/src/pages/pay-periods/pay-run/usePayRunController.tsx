@@ -98,11 +98,14 @@ export function usePayRunController({
   const { notify, dismiss } = useFeedback();
   // Every failure is a toast; a retry shows it again and a resolved error withdraws it.
   const shownError = useRef<string | null>(null);
+  const runLoaded = payPeriod !== null;
   useEffect(() => {
-    if (shownError.current && shownError.current !== error) dismiss({ tone: 'error', message: shownError.current });
-    if (error) notify({ tone: 'error', message: error });
-    shownError.current = error;
-  }, [dismiss, error, errorFeedbackAttempt, notify]);
+    // With no run loaded, the page itself shows the error, so no toast repeats it.
+    const toasted = error && runLoaded ? error : null;
+    if (shownError.current && shownError.current !== toasted) dismiss({ tone: 'error', message: shownError.current });
+    if (toasted) notify({ tone: 'error', message: toasted });
+    shownError.current = toasted;
+  }, [dismiss, error, errorFeedbackAttempt, notify, runLoaded]);
   const [worksheetRefreshWarning, setWorksheetRefreshWarning] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
   const [processingAction, setProcessingAction] = useState<'calculate' | 'approve' | 'unapprove' | 'commit' | 'refresh' | 'restore' | null>(null);

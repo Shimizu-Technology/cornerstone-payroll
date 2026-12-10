@@ -108,8 +108,18 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   // Step results are toasts, like every other save, so nothing here moves (UI-07).
-  const { notify } = useFeedback();
-  const setFeedback = useCallback((feedback: Feedback): void => { if (feedback) notify(feedback); }, [notify]);
+  const { notify, dismiss } = useFeedback();
+  // A new attempt withdraws the last error; the new result replaces it.
+  const lastError = useRef<string | null>(null);
+  const setFeedback = useCallback((feedback: Feedback): void => {
+    if (!feedback) {
+      if (lastError.current) dismiss({ tone: 'error', message: lastError.current });
+      lastError.current = null;
+      return;
+    }
+    lastError.current = feedback.tone === 'error' ? feedback.message : null;
+    notify(feedback);
+  }, [dismiss, notify]);
   const request = useRef(0);
   const hasView = useRef(false);
   const navigate = useNavigate();

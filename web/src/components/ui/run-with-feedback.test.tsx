@@ -36,6 +36,17 @@ describe('runWithFeedback', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it('saves, then refreshes; a failed refresh is one warning that the change was saved', async () => {
+    const notify = vi.fn();
+    const refreshed = await runWithFeedback(notify, async () => 'ok', { success: 'Check voided.', error: 'Not voided.', refresh: async () => undefined });
+    expect(refreshed).toEqual({ ok: true, value: 'ok' });
+    expect(notify).toHaveBeenLastCalledWith({ tone: 'success', message: 'Check voided.' });
+    notify.mockClear();
+    const stale = await runWithFeedback(notify, async () => 'ok', { success: 'Check voided.', error: 'Not voided.', refresh: async () => { throw new Error('offline'); } });
+    expect(stale.ok).toBe(true);
+    expect(notify.mock.calls).toEqual([[{ tone: 'warning', message: "Check voided. The page couldn't refresh; reload to see the latest." }]]);
+  });
+
   it('uses the fallback for blank messages', () => {
     expect(feedbackErrorMessage(new Error('  '), 'Try again.')).toBe('Try again.');
   });

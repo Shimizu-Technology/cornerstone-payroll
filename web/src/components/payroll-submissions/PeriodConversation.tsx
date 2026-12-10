@@ -56,7 +56,8 @@ export function PeriodConversation({ api, periodRef, threadId, onThreadCreated }
       retry.current = null;
       // Keep anything typed while the message was sending.
       setBody(currentBody => (currentBody.trim() === text ? '' : currentBody));
-      notify({ tone: 'success', message: 'Message sent to the client.' });
+      // Both sides use this conversation, so the confirmation names no audience.
+      notify({ tone: 'success', message: 'Message sent.' });
       if (!threadId) onThreadCreated(); else await load();
     } catch (err) { notify({ tone: 'error', message: err instanceof Error ? err.message : 'Your message was not sent. Try again.' }); } finally { setBusy(false); }
   };

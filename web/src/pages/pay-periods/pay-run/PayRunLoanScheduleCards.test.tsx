@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LoanScheduleRunBoard, PayPeriod } from '@/types';
 import { PayRunLoanScheduleCards } from './PayRunLoanScheduleCards';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 const apiMocks = vi.hoisted(() => ({
   createPayPeriod: vi.fn(),
@@ -145,6 +147,7 @@ describe('PayRunLoanScheduleCards', () => {
       7
     ));
     expect(onChanged).toHaveBeenCalled();
+    expect(await screen.findByText(/Created the .* draft payroll paid on/)).toBeTruthy();
 
     // Yes/No fallback still works once the draft save has finished.
     await waitFor(() => expect(screen.getByRole('button', { name: 'Yes' })).toHaveProperty('disabled', false));

@@ -11,7 +11,7 @@ import { appendUniqueById, hasMorePages } from '@/lib/paged-list';
 import { InboxReturnLink } from './InboxReturnLink';
 import { ResourceActivity, type ResourceActivityApi } from './ResourceActivity';
 import { useDisplayedMessages } from './useDisplayedMessages';
-import { MessageComposer, type ComposerSend } from './MessageComposer';
+import { MessageComposer, type ComposerSend, type ComposerSent } from './MessageComposer';
 import { MessageAttachments } from './MessageAttachments';
 import { FileRequestCard } from './FileRequestCard';
 import { stepLabel, type PortalDocumentsApi } from './portalFiles';
@@ -529,7 +529,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
     applyListedThread(response.data);
   }, [applyListedThread, companyId, fetchThread]);
 
-  const createThread = async ({ subject, body, document_ids, idempotency_key }: ComposerSend): Promise<void> => {
+  const createThread = async ({ subject, body, document_ids, idempotency_key }: ComposerSend): Promise<ComposerSent> => {
     if (unavailableRef.current) throw new Error('This client is unavailable.');
     const generation = dataGeneration.current;
     if (linkedPeriod && periodApi) {
@@ -544,6 +544,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
       window.dispatchEvent(new Event('portal-work-changed'));
       setLinkedPeriod(null);
       setNewFormOpen(false);
+      let refreshFailed = false;
       try {
         const threadResponse = await fetchThread(posted.thread_id);
         if (threadResponse && generation === dataGeneration.current && !unavailableRef.current && threadResponse.data.company_id === companyId) {
@@ -551,10 +552,10 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
           setSelectedThread(threadResponse.data);
         }
       } catch {
-        setError('Message sent. The conversation could not refresh. Reload to see it.');
+        refreshFailed = true;
       }
       openConversation(posted.thread_id);
-      return;
+      return { refreshFailed };
     }
     if (!subject && !body && !document_ids.length) throw new Error('Add a subject or message to start a conversation.');
     const response = await api.create({ subject: subject || 'Portal message', body: body || undefined, document_ids: document_ids.length ? document_ids : undefined, idempotency_key });
@@ -565,7 +566,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
     openConversation(response.data.id);
   };
 
-  const sendReply = async (thread: ClientPortalThread, { body, document_ids, idempotency_key }: ComposerSend): Promise<void> => {
+  const sendReply = async (thread: ClientPortalThread, { body, document_ids, idempotency_key }: ComposerSend): Promise<ComposerSent> => {
     if (unavailableRef.current) throw new Error('This client is unavailable.');
     const generation = dataGeneration.current;
     await api.createMessage(thread.id, { body: body || undefined, document_ids: document_ids.length ? document_ids : undefined, idempotency_key });
@@ -575,7 +576,8 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
     try {
       await refreshSelected(thread.id);
     } catch {
-      setError('Message sent. The conversation could not refresh. Reload to see it.');
+      // The composer turns this into one "sent, reload" warning.
+      return { refreshFailed: true };
     }
   };
 

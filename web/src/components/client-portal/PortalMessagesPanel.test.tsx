@@ -188,7 +188,9 @@ it('reports send success distinctly when refreshing the saved reply fails', asyn
   api.get.mockRejectedValueOnce(new Error('refresh offline'));
   fireEvent.change(screen.getByPlaceholderText('Reply client'), { target: { value: 'Saved reply' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-  await screen.findByText('Message sent. The conversation could not refresh. Reload to see it.');
+  const warning = await screen.findByText("Message sent. The page couldn't refresh; reload to see the latest.");
+  expect(warning.closest('[data-feedback-tone="warning"]')).toBeTruthy();
+  expect(screen.queryByText('Message sent.')).toBeNull();
   expect((screen.getByPlaceholderText('Reply client') as HTMLTextAreaElement).value).toBe('');
   expect(api.createMessage).toHaveBeenCalledOnce();
 });
