@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
+import { ApiError } from '@/services/api';
 import {
   timekeepingKiosksApi,
   type AdminKioskCredential,
@@ -159,6 +160,161 @@ describe('TimekeepingKiosks', () => {
     expect(screen.getByText(/https:\/\/harbor\.example\.test\/kiosk/)).toBeTruthy();
     expect(screen.getByText(/Step 1:/)).toBeTruthy();
     expect(screen.getByText(/Step 3:/)).toBeTruthy();
+  });
+
+  describe('pairing follow-ups', () => {
+    const issued = { ...baseWorkspace.devices[0], id: '11', name: 'Back Desk', status: 'pending_pairing' as const, paired_at: null, expires_at: null };
+    const issuedPairing: CreateKioskDeviceResponse = { device: issued, pairing_code: 'K7M9P-2Q4WX', pairing_expires_at: '2099-01-01T00:00:00Z' };
+    const waiting = { ...baseWorkspace, devices: [baseWorkspace.devices[0], issued] };
+    const paired = { ...baseWorkspace, devices: [baseWorkspace.devices[0], { ...issued, status: 'paired' as const, paired_at: '2026-12-10T08:00:00+10:00' }] };
+
+    async function issueCode() {
+      fireEvent.change(await screen.findByLabelText('Kiosk name'), { target: { value: 'Back Desk' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create pairing code' }));
+      expect(await screen.findByText('K7M9P-2Q4WX')).toBeTruthy();
+    }
+
+    async function tick(ms: number) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    }
+
+    afterEach(() => {
+      vi.useRealTimers();
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    });
+
+    it('checks every 15 seconds while the code is shown and flips to paired without a reload', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const get = vi.spyOn(timekeepingKiosksApi, 'getWorkspace')
+        .mockResolvedValueOnce(baseWorkspace)
+        .mockResolvedValueOnce(waiting)
+        .mockResolvedValueOnce(waiting)
+        .mockResolvedValue(paired);
+      vi.spyOn(timekeepingKiosksApi, 'createDevice').mockResolvedValue(issuedPairing);
+      renderPage();
+      await issueCode();
+      expect(within(screen.getByRole('region', { name: 'New kiosk pairing code' })).getByRole('button', { name: 'New code' })).toBeTruthy();
+      expect(get).toHaveBeenCalledTimes(2);
+
+      await tick(15_000);
+      expect(get).toHaveBeenCalledTimes(3);
+      expect(screen.getByText('K7M9P-2Q4WX')).toBeTruthy();
+
+      await tick(15_000);
+      expect(await screen.findByText('Back Desk is paired and ready.')).toBeTruthy();
+      expect(screen.queryByText('K7M9P-2Q4WX')).toBeNull();
+      expect(screen.queryByRole('region', { name: 'New kiosk pairing code' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'New code' })).toBeNull();
+      const callsWhenPaired = get.mock.calls.length;
+
+      // Paired: no more checks.
+      await tick(60_000);
+      expect(get).toHaveBeenCalledTimes(callsWhenPaired);
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+      expect(screen.queryByText('Back Desk is paired and ready.')).toBeNull();
+    });
+
+    it('skips checks while the tab is hidden and stops when the page closes', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const get = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValueOnce(baseWorkspace).mockResolvedValue(waiting);
+      vi.spyOn(timekeepingKiosksApi, 'createDevice').mockResolvedValue(issuedPairing);
+      const { unmount } = renderPage();
+      await issueCode();
+      expect(get).toHaveBeenCalledTimes(2);
+
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      await tick(45_000);
+      expect(get).toHaveBeenCalledTimes(2);
+
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      await tick(15_000);
+      expect(get).toHaveBeenCalledTimes(3);
+
+      unmount();
+      await tick(60_000);
+      expect(get).toHaveBeenCalledTimes(3);
+    });
+
+    it('stops checking once the code is revoked', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const get = vi.spyOn(timekeepingKiosksApi, 'getWorkspace')
+        .mockResolvedValueOnce(baseWorkspace)
+        .mockResolvedValueOnce(waiting)
+        .mockResolvedValue({ ...baseWorkspace, devices: [baseWorkspace.devices[0], { ...issued, status: 'revoked' as const }] });
+      vi.spyOn(timekeepingKiosksApi, 'createDevice').mockResolvedValue(issuedPairing);
+      vi.spyOn(timekeepingKiosksApi, 'revokeDevice').mockResolvedValue({ device: { ...issued, status: 'revoked' } });
+      renderPage();
+      await issueCode();
+      fireEvent.click(within(await screen.findByTestId('device-row-11')).getByRole('button', { name: 'Revoke kiosk' }));
+      await waitFor(() => expect(screen.queryByText('K7M9P-2Q4WX')).toBeNull());
+      const callsAfterRevoke = get.mock.calls.length;
+      await tick(60_000);
+      expect(get).toHaveBeenCalledTimes(callsAfterRevoke);
+    });
+
+    it('sends no unconditional revoke for a device that paired after the page loaded', async () => {
+      const pending = { ...baseWorkspace.devices[0], status: 'pending_pairing' as const, paired_at: null, expires_at: null };
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace')
+        .mockResolvedValueOnce({ ...baseWorkspace, devices: [pending] })
+        .mockResolvedValue(baseWorkspace);
+      const revoke = vi.spyOn(timekeepingKiosksApi, 'revokeDevice').mockRejectedValue(new ApiError(
+        'This time clock is already paired. Refresh the list before revoking it.', 409, undefined,
+        { code: 'already_paired', error: 'This time clock is already paired. Refresh the list before revoking it.' },
+      ));
+      const create = vi.spyOn(timekeepingKiosksApi, 'createDevice');
+      renderPage();
+      fireEvent.click(within(await screen.findByTestId('device-row-10')).getByRole('button', { name: 'New code' }));
+      expect(await screen.findByText('This time clock is already paired. Refresh the list before revoking it.')).toBeTruthy();
+      // The only revoke is the pending-only one the server refused, and no new code is made.
+      expect(revoke).toHaveBeenCalledTimes(1);
+      expect(revoke).toHaveBeenCalledWith('10', 'Pairing code replaced', { pendingOnly: true });
+      expect(create).not.toHaveBeenCalled();
+      await waitFor(() => expect(screen.getByTestId('device-status-10').textContent).toBe('Paired'));
+      expect(within(screen.getByTestId('device-row-10')).queryByRole('button', { name: 'New code' })).toBeNull();
+    });
+
+    it('refreshes and lets the admin retry when the old code is revoked but the new one fails', async () => {
+      const pending = { ...baseWorkspace.devices[0], status: 'pending_pairing' as const, name: 'Front Tablet', paired_at: null, expires_at: null };
+      const get = vi.spyOn(timekeepingKiosksApi, 'getWorkspace')
+        .mockResolvedValueOnce({ ...baseWorkspace, devices: [pending] })
+        .mockResolvedValue({ ...baseWorkspace, devices: [{ ...pending, status: 'revoked' as const }] });
+      vi.spyOn(timekeepingKiosksApi, 'revokeDevice').mockResolvedValue({ device: { ...pending, status: 'revoked' } });
+      const create = vi.spyOn(timekeepingKiosksApi, 'createDevice')
+        .mockRejectedValueOnce(new Error('Server busy.'))
+        .mockResolvedValueOnce({ ...issuedPairing, device: { ...issued, name: 'Front Tablet' } });
+      renderPage();
+      fireEvent.click(within(await screen.findByTestId('device-row-10')).getByRole('button', { name: 'New code' }));
+      expect(await screen.findByText('Server busy. The previous pending code was revoked; create a new code above.')).toBeTruthy();
+      expect(get).toHaveBeenCalledTimes(2);
+      await waitFor(() => expect(screen.getByTestId('device-status-10').textContent).toBe('Revoked'));
+      expect(within(screen.getByTestId('device-row-10')).queryByRole('button', { name: 'New code' })).toBeNull();
+
+      fireEvent.change(screen.getByLabelText('Kiosk name'), { target: { value: 'Front Tablet' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create pairing code' }));
+      expect(await screen.findByText('K7M9P-2Q4WX')).toBeTruthy();
+      expect(create).toHaveBeenLastCalledWith({ site_id: '5', name: 'Front Tablet' });
+    });
+
+    it('reports a copied kiosk link only after the clipboard write resolves', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue({ ...baseWorkspace, kiosk_url: 'https://harbor.example.test/kiosk' });
+      vi.spyOn(timekeepingKiosksApi, 'createDevice').mockResolvedValue(issuedPairing);
+      const write = deferred<void>();
+      const writeText = vi.fn().mockReturnValueOnce(write.promise).mockRejectedValueOnce(new Error('denied'));
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+      renderPage();
+      await issueCode();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
+      expect(writeText).toHaveBeenCalledWith('https://harbor.example.test/kiosk');
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.queryByText('Time clock link copied.')).toBeNull();
+      write.resolve();
+      expect(await screen.findByText('Time clock link copied.')).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
+      expect(await screen.findByText('Could not copy automatically. Copy the link shown in Step 1.')).toBeTruthy();
+      expect(screen.queryByText('Time clock link copied.')).toBeNull();
+    });
   });
 
   it('marks a pairing from an earlier activation as re-pair required and removes it', async () => {

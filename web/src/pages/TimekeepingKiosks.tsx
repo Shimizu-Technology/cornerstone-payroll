@@ -18,10 +18,12 @@ import { KioskSettingsCard } from './timekeeping-kiosks/KioskSettingsCard';
 import { KioskWorkersPanel } from './timekeeping-kiosks/KioskWorkersPanel';
 import { PinSlipsDialog } from './timekeeping-kiosks/PinSlipsDialog';
 import { UnsavedActionsPanel } from './timekeeping-kiosks/UnsavedActionsPanel';
-import { devicePause, errorText, pinsMayHaveChanged, type KioskToastTone } from './timekeeping-kiosks/kiosk-admin';
+import { devicePause, errorText, isConflict, pinsMayHaveChanged, type KioskToastTone } from './timekeeping-kiosks/kiosk-admin';
 
 type KioskTab = 'devices' | 'workers' | 'settings' | 'unsaved';
 const TABS: KioskTab[] = ['devices', 'workers', 'settings', 'unsaved'];
+
+const PAIRING_POLL_MS = 15_000;
 
 function readTab(value: string | null): KioskTab {
   return TABS.includes(value as KioskTab) ? value as KioskTab : 'devices';
@@ -127,6 +129,29 @@ export default function TimekeepingKiosks() {
     void loadWorkspace();
   }, [loadWorkspace]);
 
+  // While a pairing code is on screen, check quietly for the tablet to pair so
+  // the code and its New code action give way to "paired" without a reload.
+  const waitingDeviceId = issuedPairing
+    && workspace?.devices.find((device) => device.id === issuedPairing.device.id)?.status === 'pending_pairing'
+    ? issuedPairing.device.id
+    : null;
+  const waitingUntil = issuedPairing?.pairing_expires_at;
+  useEffect(() => {
+    if (!waitingDeviceId) return;
+    let stopped = false;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible' || (waitingUntil && Date.parse(waitingUntil) < Date.now())) return;
+      timekeepingKiosksApi.getWorkspace().then((latest) => {
+        if (stopped) return;
+        if (latest.devices.find((device) => device.id === waitingDeviceId)?.status !== 'pending_pairing') void loadWorkspace();
+      }).catch(() => { /* The next check or a manual refresh catches up. */ });
+    }, PAIRING_POLL_MS);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [waitingDeviceId, waitingUntil, loadWorkspace]);
+
   async function handleCreateDevice(event: FormEvent) {
     event.preventDefault();
     // A second Enter must not issue a second pairing code while the first is in flight.
@@ -170,6 +195,8 @@ export default function TimekeepingKiosks() {
         notify('error', `${errorText(err, 'Unable to create a fresh pairing code.')} The previous pending code was revoked; create a new code above.`);
       } else {
         notify('error', errorText(err, 'Unable to create a fresh pairing code.'));
+        // The server refuses to revoke a device that paired since this page loaded; show it as paired.
+        if (isConflict(err)) void reloadWorkspace();
       }
     } finally {
       creatingRef.current = false;
@@ -407,6 +434,14 @@ export default function TimekeepingKiosks() {
                 const liveDevice = workspace.devices.find((device) => device.id === issuedPairing.device.id);
                 const stillPending = !liveDevice || liveDevice.status === 'pending_pairing';
                 const kioskUrl = workspace.kiosk_url ?? null;
+                if (liveDevice?.status === 'paired') {
+                  return (
+                    <div role="status" className="mt-4 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-sm text-emerald-950">
+                      <p className="font-semibold">{issuedPairing.device.name} is paired and ready.</p>
+                      <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => setIssuedPairing(null)}>Done</Button>
+                    </div>
+                  );
+                }
                 return (
                 <div
                   role="region"
