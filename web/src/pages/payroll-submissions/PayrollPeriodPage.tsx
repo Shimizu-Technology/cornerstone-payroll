@@ -1,4 +1,5 @@
 import { clientPayrollStatus } from '@/lib/clientPayrollStatus';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { payRunPath } from '@/lib/routes';
 import { ApiError } from '@/services/api';
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
@@ -53,20 +54,19 @@ function DraftFiles({ draft, api, audience }: { draft: SubmissionDraft; api: typ
 
 function StaffActions({ period, onDone, mode = 'draft', busy, setBusy }: { mode?: 'status' | 'draft'; period: PeriodDetail; onDone: (detail: PeriodDetail) => void; busy: boolean; setBusy: (busy: boolean) => void }) {
   const api = adminPayrollSubmissionsApi;
-  const [error, setError] = useState<string | null>(null);
+  const { notify } = useFeedback();
   const current = period.submissions.find(s => s.current);
   const can = (action: string) => period.allowed_actions.includes(action as never);
-  const run = async (work: () => Promise<{ data: PeriodDetail }>) => {
-    setBusy(true); setError(null);
-    try { onDone((await work()).data); } catch (err) { setError(err instanceof Error ? err.message : 'That did not save. Try again.'); } finally { setBusy(false); }
+  const run = async (work: () => Promise<{ data: PeriodDetail }>, success: string) => {
+    setBusy(true);
+    try { onDone((await work()).data); notify({ tone: 'success', message: success }); } catch (err) { notify({ tone: 'error', message: err instanceof Error ? err.message : 'That did not save. Try again.' }); } finally { setBusy(false); }
   };
   return <div className="space-y-4">
     {mode === 'status' && can('acknowledge') && current && <div className="space-y-2">
       <p className="text-sm text-neutral-700">Confirming tells the client you have revision {current.revision}.</p>
-      <Button type="button" disabled={busy} onClick={() => void run(() => api.acknowledge(period.ref, current.id))}>Confirm receipt of revision {current.revision}</Button>
+      <Button type="button" disabled={busy} onClick={() => void run(() => api.acknowledge(period.ref, current.id), `Receipt of revision ${current.revision} confirmed. The client can see it.`)}>Confirm receipt of revision {current.revision}</Button>
     </div>}
-    {mode === 'status' && can('start_review') && <Button type="button" variant="outline" disabled={busy} onClick={() => void run(() => api.startReview(period.ref))}>Start review</Button>}
-    {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
+    {mode === 'status' && can('start_review') && <Button type="button" variant="outline" disabled={busy} onClick={() => void run(() => api.startReview(period.ref), 'Review started. The client sees this period as in review.')}>Start review</Button>}
   </div>;
 }
 

@@ -1,5 +1,5 @@
 import { formatGuamDateTime } from '@/lib/utils';
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedback, useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { ArrowLeft, CheckCircle2, FileQuestion, MessageSquare, Plus, Wifi } from 'lucide-react';
@@ -139,6 +139,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const [selectedThread, setSelectedThread] = useState<ClientPortalThread | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
   const [connected, setConnected] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
   const [refreshingAccess, setRefreshingAccess] = useState(false);
@@ -588,6 +589,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
       if (generation !== dataGeneration.current || unavailableRef.current || response.data.company_id !== companyId) return;
       setSelectedThread(response.data);
       applyListedThread(response.data);
+      notify({ tone: 'success', message: status === 'resolved' ? 'Conversation marked resolved.' : 'Conversation reopened.' });
     } catch (err) {
       if (generation === dataGeneration.current && !unavailableRef.current) setError(err instanceof Error ? err.message : 'Failed to update conversation status');
     }

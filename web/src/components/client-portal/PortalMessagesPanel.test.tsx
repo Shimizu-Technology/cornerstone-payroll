@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 
 import { MemoryRouter, useLocation } from 'react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
 import type { ComponentProps, ReactElement } from 'react';
 import type { ClientPortalThread } from '@/services/api';
 import { PortalMessagesPanel } from './PortalMessagesPanel';
 import { clearAllDrafts } from './messageDrafts';
 import type { PortalDocumentsApi } from './portalFiles';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 type Callbacks = { onConnected: () => void; onUnavailable: () => void; onError: () => void; onThread: (value: { thread: ClientPortalThread }) => void };
 const mocks = vi.hoisted(() => ({ company: 2, refresh: vi.fn(), subscribe: vi.fn(), callbacks: [] as Callbacks[] }));
@@ -540,7 +542,7 @@ it('lets staff cancel asking again without sending that note with an acceptance,
   fireEvent.click(screen.getByRole('button', { name: 'Accept file' }));
   await waitFor(() => expect(accept).toHaveBeenCalledOnce());
   expect(accept.mock.calls[0][1]).toEqual(expect.objectContaining({ response_message_id: 9, body: undefined }));
-  expect(await screen.findByText(/Saved\. The conversation could not refresh/)).toBeTruthy();
+  expect(await screen.findByText(/File accepted\. The request is closed\. The conversation could not refresh/)).toBeTruthy();
   expect(screen.queryByText('That did not save. Try again.')).toBeNull();
   accept.mockRestore();
 });

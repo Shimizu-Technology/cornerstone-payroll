@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type R
 import { FolderOpen, Paperclip, Send, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { LabeledTextarea } from '@/components/payroll-submissions/LabeledTextarea';
 import type { ClientDocument } from '@/services/api';
 import { FilePickerDialog } from './FilePickerDialog';
@@ -26,6 +27,8 @@ type Props = {
   disabled?: boolean;
   rows?: number;
   actions?: ReactNode;
+  /** The toast after a successful send. */
+  sentMessage?: string;
   onSend: (payload: ComposerSend) => Promise<void>;
 };
 
@@ -39,7 +42,8 @@ function uploadMessage(error: unknown): string {
 // the message is then sent with its own retry key. A failure at either step
 // keeps the text and every file that already uploaded, and a retry reuses
 // both keys, so nothing is saved twice.
-export function MessageComposer({ draftKey, documentsApi, label, placeholder, withSubject = false, requireAttachment = false, uploadFields, submitLabel, disabled = false, rows = 3, actions, onSend }: Props): ReactElement {
+export function MessageComposer({ draftKey, documentsApi, label, placeholder, withSubject = false, requireAttachment = false, uploadFields, submitLabel, disabled = false, rows = 3, actions, sentMessage = 'Message sent.', onSend }: Props): ReactElement {
+  const { notify } = useFeedback();
   const statusId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<MessageDraft>(() => readDraft(draftKey));
@@ -132,7 +136,8 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
     setError(null);
     try {
       if (!(await uploadPending(key))) {
-        setError('Some files did not upload. Try again, or remove them to send without them. Your message is kept.');
+        // Each file's own problem shows on its chip; the toast says what happened.
+        notify({ tone: 'error', message: 'Some files did not upload. Try again, or remove them to send without them. Your message is kept.' });
         return;
       }
       const ready = readDraft(key);
@@ -150,10 +155,11 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
         const unchanged = latest.body.trim() === ready.body.trim() && latest.subject.trim() === subject;
         return unchanged && !remaining.length ? EMPTY_DRAFT : { subject: unchanged ? '' : latest.subject, body: unchanged ? '' : latest.body, attachments: remaining };
       });
-      setStatus('Sent');
+      setStatus('');
+      notify({ tone: 'success', message: sentMessage });
     } catch (err) {
       setStatus('');
-      setError(`${err instanceof Error && err.message ? err.message : 'Your message was not sent.'} Your text and files are kept, so you can try again.`);
+      notify({ tone: 'error', message: `${err instanceof Error && err.message ? err.message : 'Your message was not sent.'} Your text and files are kept, so you can try again.` });
     } finally {
       setSending(false);
     }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Link } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { MessageAttachments } from '@/components/client-portal/MessageAttachments';
@@ -21,6 +22,7 @@ export function PeriodConversation({ api, periodRef, threadId, onThreadCreated }
   const [body, setBody] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { notify } = useFeedback();
   const retry = useRef<{ body: string; key: string } | null>(null);
   const load = useCallback(async (): Promise<void> => {
     if (!threadId) { setThread(null); return; }
@@ -54,8 +56,9 @@ export function PeriodConversation({ api, periodRef, threadId, onThreadCreated }
       retry.current = null;
       // Keep anything typed while the message was sending.
       setBody(currentBody => (currentBody.trim() === text ? '' : currentBody));
+      notify({ tone: 'success', message: 'Message sent to the client.' });
       if (!threadId) onThreadCreated(); else await load();
-    } catch (err) { setError(err instanceof Error ? err.message : 'Your message was not sent. Try again.'); } finally { setBusy(false); }
+    } catch (err) { notify({ tone: 'error', message: err instanceof Error ? err.message : 'Your message was not sent. Try again.' }); } finally { setBusy(false); }
   };
 
   return (

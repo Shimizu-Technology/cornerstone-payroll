@@ -10,6 +10,7 @@ import { Select } from '@/components/ui/select';
 import { MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { formatGuamDateTime } from '@/lib/utils';
@@ -82,6 +83,7 @@ export function ClientTeamAccess(): ReactElement {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittedThread, setSubmittedThread] = useState<{ threadId: number; summary: string } | null>(null);
+  const { notify } = useFeedback();
 
   const idempotencyKeyRef = useRef<string>(createIdempotencyKey());
   const loadGenerationRef = useRef(0);
@@ -227,6 +229,7 @@ export function ClientTeamAccess(): ReactElement {
             : `Request to update ${response.request.target_name}’s role sent to Cornerstone.`;
 
       setSubmittedThread({ threadId: response.thread_id, summary: actionLabel });
+      notify({ tone: 'success', message: actionLabel });
       setTargetName('');
       setTargetEmail('');
       setNotes('');
@@ -240,7 +243,9 @@ export function ClientTeamAccess(): ReactElement {
           setServerBlocked('manager_only');
         }
       }
-      setSubmitError(err instanceof Error ? err.message : 'Could not send your request. Please try again.');
+      // Validation stays beside the form; a refused send is reported as a toast.
+      setSubmittedThread(null);
+      notify({ tone: 'error', message: err instanceof Error ? err.message : 'Could not send your request. Please try again.' });
     } finally {
       setSubmitting(false);
     }
@@ -629,7 +634,7 @@ export function ClientTeamAccess(): ReactElement {
                         role="status"
                         className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-sm text-emerald-900"
                       >
-                        <p className="font-medium">{submittedThread.summary}</p>
+                        <p className="font-medium">Request sent. Cornerstone replies in Messages.</p>
                         <Link
                           to={`/messages?thread_id=${submittedThread.threadId}`}
                           className="mt-1 inline-flex min-h-11 items-center gap-1.5 font-semibold text-primary-700 underline underline-offset-2 hover:text-primary-800"

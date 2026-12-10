@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
-import { ActionFeedback } from '@/components/ui/action-feedback';
+import { ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview';
 import { clientPayPeriodsApi } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
@@ -14,6 +14,7 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone }: {
   payPeriod: PayPeriod; companyId: number; onDone: () => Promise<void>;
 }) {
   const viewOnly = useClientViewOnly();
+  const { notify } = useFeedback();
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   const [note, setNote] = useState('');
@@ -66,6 +67,9 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone }: {
       });
       else await clientPayPeriodsApi.requestChanges(payPeriod.id, companyId, { revision_id: review.id, note: note.trim() });
       if (!active.current) return;
+      notify({ tone: 'success', message: approve
+        ? `Payroll approved. Cornerstone has your approval of revision ${review.revision}.`
+        : 'Change request sent to Cornerstone. They will post an updated preview.' });
       setConfirmed(false); setNote(''); await onDone();
     } catch (cause) { await handleFailure(cause, 'Could not send your decision. Your note is still here.'); }
     finally { setBusy(false); }

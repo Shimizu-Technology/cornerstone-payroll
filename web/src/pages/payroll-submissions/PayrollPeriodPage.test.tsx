@@ -120,6 +120,7 @@ it('lets staff confirm the exact current revision and records the page as seen',
   await waitFor(() => expect(mocks.acknowledge).toHaveBeenCalledWith('9', 2));
   expect(mocks.seen).toHaveBeenCalledWith('9', 41);
   expect(await screen.findByRole('button', { name: 'Start review' })).toBeTruthy();
+  expect(screen.getByText('Receipt of revision 2 confirmed. The client can see it.').closest('[role="status"]')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Post draft for review' })).toBeNull();
 });
 
