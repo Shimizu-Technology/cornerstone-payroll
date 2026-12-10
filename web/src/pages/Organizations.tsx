@@ -69,7 +69,7 @@ function isLastActiveOrgAdmin(organization: OrganizationSummary, admin: Organiza
 
 function AdminStatusBadge({ admin }: { admin: OrganizationAdminSummary }) {
   if (admin.active === false) {
-    return <Badge variant="secondary">Inactive</Badge>;
+    return <Badge variant="outline">Inactive</Badge>;
   }
   if (isInviteFailed(admin)) {
     return <Badge variant="warning">Invite failed</Badge>;
