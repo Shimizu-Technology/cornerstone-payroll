@@ -68,6 +68,59 @@ RSpec.describe Efw2AddressAbbreviation do
     end
   end
 
+  it "keeps ROUTE and HIGHWAY with their number as the street name" do
+    expect(abbreviate("1234 North Route 16 Apartment 12")).to eq("1234 N ROUTE 16 APT 12")
+    expect(abbreviate("1 Old Highway 16 Suite 5")).to eq("1 OLD HIGHWAY 16 STE 5")
+    expect(abbreviate("12345 South Highway 1 #2")).to eq("12345 S HIGHWAY 1 #2")
+  end
+
+  it "treats an abbreviated directional like the full word in NORTH SOUTH pairs" do
+    expect(abbreviate("12345678901234567 North South")).to eq("12345678901234567 N SOUTH")
+    expect(abbreviate("12345678901234567 N South")).to eq("12345678901234567 N SOUTH")
+    expect(abbreviate("123 North Street North Apt 12345")).to eq("123 NORTH ST N APT 12345")
+  end
+
+  it "keeps ordinal street names and leading LOT or # numbers as part of the street" do
+    expect(abbreviate("1234 5th Avenue Suite 100")).to eq("1234 5TH AVE STE 100")
+    expect(abbreviate("12345 10th Street North")).to eq("12345 10TH ST N")
+    expect(abbreviate("Lot 5, Marine Corps Drive")).to eq("LOT 5 MARINE CORPS DR")
+    expect(abbreviate("#123 Marine Corps Drive")).to eq("#123 MARINE CORPS DR")
+  end
+
+  it "returns a line that fits byte for byte, without normalizing spaces" do
+    expect(described_class.abbreviate("123  MAIN ST", width: 22)).to eq("123  MAIN ST")
+    expect(described_class.abbreviate("P.O. BOX 1", width: 22)).to eq("P.O. BOX 1")
+  end
+
+  # Real-world Guam and US street lines, including forms staff type by hand.
+  let(:addresses) do
+    [
+    "1270 North Marine Corps Drive, Suite 101", "590 South Marine Corps Drive", "1024 North Marine Corps Drive",
+    "777 Route 4, Sinajana", "Route 16, Barrigada Heights", "1234 North Route 16 Apartment 12", "1 Old Highway 16 Suite 5",
+    "12345 South Highway 1 #2", "238 Archbishop Flores Street, Suite 801", "414 West Soledad Avenue, Suite 600",
+    "143 Chalan Pasaheru Suite 1", "1246 Pale San Vitores Road", "777 Pale San Vitores Road #305",
+    "Tumon Sands Plaza, 1082 Pale San Vitores Road, Suite 201", "Gov. Carlos G. Camacho Road, Tamuning", "Army Drive, Building 3",
+    "Ypao Road, Unit 4B", "Lot 5, Marine Corps Drive", "#123 Marine Corps Drive", "Lot 10 Block 3 Tract 1234 Dededo",
+    "8th Floor, Bank of Guam Building", "Hengi Building 2nd Floor", "P.O. Box 24688 GMF", "Post Office Box 315 Hagatna",
+    "PO Box 1234, Station A", "1600 Pennsylvania Avenue Northwest", "350 Fifth Avenue, 34th Floor", "1 Infinite Loop",
+    "1234 East West Highway Apartment 1200", "123 North Street North Apt 12345", "12345678901234567 North South",
+    "12345678901234567 N South", "4059 Mt. Lee Drive", "2211 N. First Street, Building 3", "100 Avenue of the Americas",
+    "33 1/2 Avenue, Suite 200", "39.2 Road Apartment 7", "1234 5th Avenue Suite 100", "12345 10th Street North",
+    "500 Northeast Multnomah Street Suite 1000", "123  Main St", "1234 Chalan Pale Duenas Tamuning",
+    "1 Hill Road Apartment 4B Northwest Side"
+    ]
+  end
+
+  it "is idempotent, never lengthens a line, and leaves fitting lines alone over real-world addresses" do
+    addresses.each do |address|
+      cleaned = Efw2Formatting.clean(address)
+      once = described_class.abbreviate(cleaned, width: 22)
+      expect(described_class.abbreviate(once, width: 22)).to eq(once), "#{address}: #{once.inspect}"
+      expect(once.length).to be <= cleaned.length
+      expect(once).to eq(cleaned) if cleaned.length <= 22
+    end
+  end
+
   it "is deterministic and never truncates" do
     long = "1234 CHALAN PALE DUENAS TAMUNING GUAM"
     expect(abbreviate(long)).to eq(long)

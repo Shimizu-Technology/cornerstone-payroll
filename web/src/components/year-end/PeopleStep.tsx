@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { employeesApi } from '@/services/api';
 import { employeeEditPath } from '@/lib/routes';
-import { personAnchor, type YearEndChecklist, type YearEndPerson, type ActiveYearEndStep, type YearEndIssue, type YearEndEmployeeAddressChanges } from '@/lib/year-end';
+import { personAnchor, type YearEndChecklist, type YearEndPerson, type ActiveYearEndStep, type YearEndIssue, type YearEndEmployeeAddressChanges, ADDRESS_LINE_LABELS } from '@/lib/year-end';
 import { useStillMounted } from './useStillMounted';
 import { LinkedChecksList, OneOffPayeeList, SmallerOneOffPayeeList } from './OneOffPayees';
 import { AddressChangeList, SSA_ADDRESS_WIDTH, SsaAddressForm } from './SsaFilingAddress';
@@ -156,6 +156,7 @@ function EfileIssueRow({ issue, entry, companyId, canEditInline, returnTo, onSav
 }): ReactElement {
   const [editing, setEditing] = useState(false);
   const name = entry?.name ?? 'this employee';
+  const line = issue.address_line ? ` (${ADDRESS_LINE_LABELS[issue.address_line].toLowerCase()})` : '';
   const canAddSsaAddress = canEditInline && issue.field === 'ssa_address' && issue.employee_id !== undefined;
 
   return (
@@ -163,7 +164,7 @@ function EfileIssueRow({ issue, entry, companyId, canEditInline, returnTo, onSav
       <p className="[overflow-wrap:anywhere]">{issue.message}</p>
       <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
         {canAddSsaAddress && !editing && (
-          <Button size="sm" onClick={() => setEditing(true)} aria-label={`Add address for SSA filing for ${name}`}>Add address for SSA filing</Button>
+          <Button size="sm" onClick={() => setEditing(true)} aria-label={`Add address for SSA filing${line} for ${name}`}>Add address for SSA filing</Button>
         )}
         {issue.employee_id && <Link to={employeeEditPath(companyId, issue.employee_id, { returnTo })}>Edit employee</Link>}
       </div>

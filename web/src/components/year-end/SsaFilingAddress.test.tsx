@@ -63,16 +63,16 @@ it('saves an Address for SSA filing from a too-long address issue without touchi
   vi.mocked(employeesApi.update).mockResolvedValue({} as Awaited<ReturnType<typeof employeesApi.update>>);
   const onSaved = vi.fn().mockResolvedValue(undefined);
   const issue = {
-    code: 'EMPLOYEE_EFILE_INVALID', employee_id: 9, field: 'ssa_address',
+    code: 'EMPLOYEE_EFILE_INVALID', employee_id: 9, field: 'ssa_address', address_line: 'address_line1' as const,
     message: 'Ana Cruz: the street address "777 PALE SAN VITORES RD #305" is 28 characters even after USPS abbreviation; the SSA e-file allows 22. Enter a shorter street address under Address for SSA filing',
   };
   render(<MemoryRouter><PeopleStep checklist={checklist} step={peopleStep({ efile_address_changes: [tooLong] }, [issue])} onSaved={onSaved} onRefresh={vi.fn()} /></MemoryRouter>);
 
   expect(screen.getByText('Too long: 28 of 22')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Add address for SSA filing for Ana Cruz' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add address for SSA filing (street address) for Ana Cruz' }));
   const street = screen.getByLabelText('Street address for SSA filing') as HTMLInputElement;
   expect(street.maxLength).toBe(22);
-  fireEvent.change(street, { target: { value: ' 777 PSV Rd #305 ' } });
+  fireEvent.change(street, { target: { value: ' 777  PSV Rd #305 ' } });
   expect(screen.getByText('15 of 22 characters')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Save address for SSA filing' }));
 
@@ -115,4 +115,24 @@ it('opens the employer Address for SSA filing form when the employer address sti
 it('hides the employer e-file address section when nothing changes', () => {
   render(<MemoryRouter><EmployerStep checklist={checklist} step={employerStep({ address_line1: '2 Palm St', efile_address_changes: [] })} onSaved={vi.fn()} /></MemoryRouter>);
   expect(screen.queryByText('Address lines for the SSA e-file')).toBeNull();
+});
+
+it('opens the employer form when an address becomes too long after the step first rendered', () => {
+  const fits = employerStep({ efile_address_changes: [{ field: 'address_line1', before: '1270 North Marine Corps Drive', after: '1270 N MARINE CORPS DR', source: 'abbreviated' }] });
+  const { rerender } = render(<MemoryRouter><EmployerStep checklist={checklist} step={fits} onSaved={vi.fn()} /></MemoryRouter>);
+  expect(screen.queryByLabelText('Street address for SSA filing')).toBeNull();
+
+  const tooLongStep = employerStep({ address_line2: 'Attention Payroll Office Suite 201' }, [{ code: 'EMPLOYER_EFILE_INVALID', field: 'ssa_address', address_line: 'address_line2', message: 'Employer: too long' }]);
+  rerender(<MemoryRouter><EmployerStep checklist={checklist} step={tooLongStep} onSaved={vi.fn()} /></MemoryRouter>);
+  expect(screen.getByLabelText('Street address for SSA filing')).toBeTruthy();
+
+  rerender(<MemoryRouter><EmployerStep checklist={checklist} step={fits} onSaved={vi.fn()} /></MemoryRouter>);
+  expect(screen.queryByLabelText('Street address for SSA filing')).toBeNull();
+});
+
+it('gives each too-long line of one employee its own button name', () => {
+  const issue = (line: 'address_line1' | 'address_line2') => ({ code: 'EMPLOYEE_EFILE_INVALID', employee_id: 9, field: 'ssa_address', address_line: line, message: `Ana Cruz: ${line} too long` });
+  render(<MemoryRouter><PeopleStep checklist={checklist} step={peopleStep({ efile_address_changes: [tooLong] }, [issue('address_line1'), issue('address_line2')])} onSaved={vi.fn()} onRefresh={vi.fn()} /></MemoryRouter>);
+  expect(screen.getByRole('button', { name: 'Add address for SSA filing (street address) for Ana Cruz' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Add address for SSA filing (address line 2) for Ana Cruz' })).toBeTruthy();
 });

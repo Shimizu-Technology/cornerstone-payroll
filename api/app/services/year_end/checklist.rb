@@ -148,7 +148,7 @@ module YearEnd
         elsif problem[:code] == :address_too_long
           "ssa_address"
         end
-        issue("EMPLOYER_EFILE_INVALID", problem[:message], field: field)
+        issue("EMPLOYER_EFILE_INVALID", problem[:message], field: field, **problem.slice(:address_line))
       end + wage_base_config_issues
     end
 
@@ -198,7 +198,9 @@ module YearEnd
           next issue("DEMO_PLACEHOLDER_NAME_EXPECTED", "Expected demo e-file preflight error: #{message}.", employee_id: employee.id, expected_for_demo: true)
         end
 
-        next issue("EMPLOYEE_EFILE_INVALID", message, employee_id: problem[:employee_id], field: "ssa_address") if problem[:code] == :address_too_long
+        if problem[:code] == :address_too_long
+          next issue("EMPLOYEE_EFILE_INVALID", message, employee_id: problem[:employee_id], field: "ssa_address", address_line: problem[:address_line])
+        end
 
         issue("EMPLOYEE_EFILE_INVALID", message, employee_id: problem[:employee_id])
       end

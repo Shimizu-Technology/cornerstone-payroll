@@ -35,6 +35,8 @@ function EmployerSsaAddress({ checklist, step, onSaved }: {
   const tooLong = step.issues.some((issue) => issue.field === 'ssa_address');
   const [editing, setEditing] = useState(tooLong);
   const stillMounted = useStillMounted();
+  // A newly too-long address opens the form; one that now fits closes it.
+  useEffect(() => { setEditing(tooLong); }, [tooLong]);
   if (!checklist.files_w2 || (changes.length === 0 && !tooLong)) return null;
   const hasSsaAddress = Boolean(step.data.ssa_address_line1 || step.data.ssa_address_line2);
 

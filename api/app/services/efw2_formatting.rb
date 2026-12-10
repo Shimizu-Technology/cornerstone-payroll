@@ -22,13 +22,13 @@ module Efw2Formatting
       @scope, @employee_id = scope, employee_id
     end
 
-    def add(code, message)
-      self << { scope: @scope, employee_id: @employee_id, code: code, message: message }
+    def add(code, message, **details)
+      self << { scope: @scope, employee_id: @employee_id, code: code, message: message, **details }
     end
   end
 
-  def add_problem(problems, code, message)
-    problems.is_a?(Problems) ? problems.add(code, message) : problems << message
+  def add_problem(problems, code, message, **details)
+    problems.is_a?(Problems) ? problems.add(code, message, **details) : problems << message
   end
 
   def clean(value, name: false)
@@ -40,10 +40,14 @@ module Efw2Formatting
     ActiveSupport::Inflector.transliterate(value.to_s.unicode_normalize(:nfkd).gsub(/\p{Mn}/, "").gsub(/[ĐđØøŁłÆæŒœÐðÞþß]/, { "Đ" => "D", "đ" => "d", "Ø" => "O", "ø" => "o", "Ł" => "L", "ł" => "l", "Æ" => "AE", "æ" => "ae", "Œ" => "OE", "œ" => "oe", "Ð" => "D", "ð" => "d", "Þ" => "TH", "þ" => "th", "ß" => "ss" }).tr("’‘ʼ", "'''"))
   end
 
+  # Street lines are checked as the e-file writes them: the Address for SSA
+  # filing line when entered, otherwise the stored line.
   def validate_text(object, label, fields, problems)
     fields.each do |field|
-      text = transliterated(object.public_send(field))
-      add_problem(problems, :text_unsupported, "#{label}: #{field.to_s.humanize.downcase} contains letters that cannot be written in the e-file; edit this field") if text.include?("?") || text.match?(/[^\x00-\x7F]/)
+      override = object.try(SSA_ADDRESS_FIELDS[field]).presence if SSA_ADDRESS_FIELDS.key?(field)
+      text = transliterated(override || object.public_send(field))
+      name = override ? "Address for SSA filing #{ADDRESS_LINES.fetch(field)}" : field.to_s.humanize.downcase
+      add_problem(problems, :text_unsupported, "#{label}: #{name} contains letters that cannot be written in the e-file; edit this field") if text.include?("?") || text.match?(/[^\x00-\x7F]/)
     end
   end
 
@@ -105,16 +109,18 @@ module Efw2Formatting
     Efw2AddressAbbreviation.abbreviate(clean(object.public_send(field)), width: ADDRESS_LINE_WIDTH)
   end
 
-  # Street lines the e-file writes differently from the stored address, and
-  # lines still too long to write, for staff to review:
+  # Street lines the e-file writes differently from the stored address, lines
+  # still too long to write, and every Address for SSA filing line (even one
+  # matching the stored line), for staff to review:
   # { field:, before:, after:, source: "abbreviated" | "ssa_address" }.
   def filing_address_changes(object)
     ADDRESS_LINES.keys.filter_map do |field|
       after = filing_address_line(object, field)
-      next if after == clean(object.public_send(field)) && after.length <= ADDRESS_LINE_WIDTH
+      override = object.try(SSA_ADDRESS_FIELDS.fetch(field)).present?
+      next if !override && after == clean(object.public_send(field)) && after.length <= ADDRESS_LINE_WIDTH
 
       { field: field.to_s, before: object.public_send(field).to_s.squish, after: after,
-        source: object.try(SSA_ADDRESS_FIELDS.fetch(field)).present? ? "ssa_address" : "abbreviated" }
+        source: override ? "ssa_address" : "abbreviated" }
     end
   end
 
@@ -132,7 +138,7 @@ module Efw2Formatting
       else
         "#{label}: the #{name} \"#{line}\" is #{line.length} characters even after USPS abbreviation; the SSA e-file allows #{ADDRESS_LINE_WIDTH}. Shorten the #{name}"
       end
-      add_problem(problems, :address_too_long, message)
+      add_problem(problems, :address_too_long, message, address_line: field.to_s)
     end
     add_problem(problems, :address_missing, "#{label}: street and city required") if clean(object.address_line1).blank? || clean(object.city).blank?
     add_problem(problems, :state_invalid, "#{label}: Use the 2-letter code, e.g. GU") if object.state.to_s.strip.length > 2

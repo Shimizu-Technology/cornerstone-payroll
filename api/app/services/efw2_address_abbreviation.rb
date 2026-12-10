@@ -53,10 +53,21 @@ module Efw2AddressAbbreviation
   }.freeze
   NUMBERED_ROUTES = { "ROUTE" => "RTE", "HIGHWAY" => "HWY" }.freeze
   UNIT_ABBREVIATIONS = UNIT_DESIGNATORS.values.to_set.freeze
+  # Designators that also start Guam street lines ("LOT 5 MARINE CORPS DR", "#123 ...");
+  # they mark a unit only after the street has started.
+  TRAILING_ONLY_DESIGNATORS = %w[LOT].freeze
+  # Already-standard forms count as the same word, so a second pass changes nothing.
+  DIRECTIONAL_WORDS = (DIRECTIONALS.keys + DIRECTIONALS.values).to_set.freeze
+  # C1 suffixes whose standard abbreviation is the name itself.
+  SUFFIXES_KEPT_AS_IS = %w[LOOP PARK PASS PATH PIKE RUN WALK WAY].freeze
+  SUFFIX_WORDS = (STREET_SUFFIXES.keys + STREET_SUFFIXES.values + SUFFIXES_KEPT_AS_IS).to_set.freeze
+  ROUTE_WORDS = (NUMBERED_ROUTES.keys + NUMBERED_ROUTES.values).to_set.freeze
+  ORDINAL = /\A\d+(?:ST|ND|RD|TH)\z/
 
-  # The line that fits, or the shortest standard form when nothing fits.
+  # The line unchanged when it fits; otherwise the shortest standard form,
+  # which may still be too long. abbreviate(abbreviate(x)) == abbreviate(x).
   def abbreviate(line, width:)
-    text = line.to_s.squish
+    text = line.to_s
     return text if text.length <= width
 
     standard = standard_form(text)
@@ -86,7 +97,8 @@ module Efw2AddressAbbreviation
   # A designator followed by a unit number, or a "#" unit, ends the street name.
   def unit_designator?(tokens, index)
     token = tokens[index]
-    return true if token.start_with?("#")
+    return index.positive? if token.start_with?("#")
+    return false if index.zero? && TRAILING_ONLY_DESIGNATORS.include?(token)
 
     (UNIT_DESIGNATORS.key?(token) || UNIT_ABBREVIATIONS.include?(token)) && unit_number?(tokens[index + 1])
   end
@@ -95,24 +107,34 @@ module Efw2AddressAbbreviation
     token.present? && (token.match?(/\d/) || token.match?(/\A[A-Z]\z/) || token.start_with?("#"))
   end
 
+  # Leading house number tokens ("123", "12B", "#123", "1/2"), never an ordinal street name ("5TH").
+  def house_number?(token)
+    token.match?(/\d/) && !token.match?(ORDINAL)
+  end
+
   # House number, optional pre-directional, street name, suffix, optional
-  # post-directional, optional unit number with no designator.
+  # post-directional, optional unit number with no designator. A numbered
+  # route ("ROUTE 16", "HIGHWAY 1") is the whole street name: no suffix and
+  # no post-directional, and the route word stays for the last-resort step.
   def abbreviate_street(tokens)
     tokens = tokens.dup
-    first = tokens.index { |token| !token.match?(/\d/) }
+    first = tokens.index { |token| !house_number?(token) }
     return tokens if first.nil? || tokens[0, 2] == %w[PO BOX]
 
     last = tokens.length - 1
-    last -= 1 if last > first && tokens[last].match?(/\d/)
-    # NORTH SOUTH / EAST WEST: the second word is part of the street name (233.23).
-    if last > first && DIRECTIONALS.key?(tokens[last]) && !DIRECTIONALS.key?(tokens[last - 1])
-      tokens[last] = DIRECTIONALS.fetch(tokens[last])
-      last -= 1
-    end
-    # Only the suffix; with two suffix words in a row, only the second (234.2).
-    if last > first && STREET_SUFFIXES.key?(tokens[last])
-      tokens[last] = STREET_SUFFIXES.fetch(tokens[last])
-      last -= 1
+    numbered_route = last > first && house_number?(tokens[last]) && ROUTE_WORDS.include?(tokens[last - 1])
+    unless numbered_route
+      last -= 1 if last > first && house_number?(tokens[last])
+      # NORTH SOUTH / EAST WEST: the second word is part of the street name (233.23).
+      if last > first && DIRECTIONAL_WORDS.include?(tokens[last]) && !DIRECTIONAL_WORDS.include?(tokens[last - 1])
+        tokens[last] = DIRECTIONALS.fetch(tokens[last], tokens[last])
+        last -= 1
+      end
+      # Only the suffix; with two suffix words in a row, only the second (234.2).
+      if last > first && SUFFIX_WORDS.include?(tokens[last])
+        tokens[last] = STREET_SUFFIXES.fetch(tokens[last], tokens[last])
+        last -= 1
+      end
     end
     # A directional is the street name itself unless more of the name follows it (233.3).
     tokens[first] = DIRECTIONALS.fetch(tokens[first]) if DIRECTIONALS.key?(tokens[first]) && last > first

@@ -2,16 +2,17 @@ import { useState, type ReactElement } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import type { YearEndAddressChange, YearEndSsaAddress } from '@/lib/year-end';
+import { ADDRESS_LINE_LABELS, type YearEndAddressChange, type YearEndSsaAddress } from '@/lib/year-end';
 import { useStillMounted } from './useStillMounted';
 
 /** SSA EFW2 Location and Delivery Address fields hold 22 characters each. */
 export const SSA_ADDRESS_WIDTH = 22;
 
-const LINE_LABELS: Record<YearEndAddressChange['field'], string> = {
-  address_line1: 'Street address',
-  address_line2: 'Address line 2',
-};
+
+/** Collapses runs of whitespace and trims, as the server does before saving and counting. */
+function squish(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
+}
 
 /** Each stored line next to what the W-2 e-file writes for it. */
 export function AddressChangeList({ changes }: { changes: YearEndAddressChange[] }): ReactElement {
@@ -21,7 +22,7 @@ export function AddressChangeList({ changes }: { changes: YearEndAddressChange[]
         const tooLong = change.after.length > SSA_ADDRESS_WIDTH;
         return (
           <li key={change.field} className="min-w-0">
-            <p className="text-xs font-semibold text-neutral-600">{LINE_LABELS[change.field]}</p>
+            <p className="text-xs font-semibold text-neutral-600">{ADDRESS_LINE_LABELS[change.field]}</p>
             <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
               <span className="text-neutral-700 [overflow-wrap:anywhere]">{change.before || 'Blank'}</span>
               <span aria-hidden="true" className="text-neutral-500">→</span>
@@ -62,7 +63,7 @@ export function SsaAddressForm({ name, initial, onSave, onCancel }: {
       value={values[key]}
       onChange={(event) => setValues((current) => ({ ...current, [key]: event.target.value }))}
       maxLength={SSA_ADDRESS_WIDTH}
-      helperText={`${values[key].trim().length} of ${SSA_ADDRESS_WIDTH} characters`}
+      helperText={`${squish(values[key]).length} of ${SSA_ADDRESS_WIDTH} characters`}
       disabled={saving}
       autoComplete="off"
     />
@@ -77,7 +78,7 @@ export function SsaAddressForm({ name, initial, onSave, onCancel }: {
         setSaving(true);
         setError(null);
         try {
-          await onSave({ ssa_address_line1: values.ssa_address_line1.trim(), ssa_address_line2: values.ssa_address_line2.trim() });
+          await onSave({ ssa_address_line1: squish(values.ssa_address_line1), ssa_address_line2: squish(values.ssa_address_line2) });
         } catch (err) {
           if (stillMounted()) setError(err instanceof Error ? err.message : 'Could not save the address for SSA filing.');
         } finally {

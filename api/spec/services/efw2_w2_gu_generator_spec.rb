@@ -162,13 +162,13 @@ RSpec.describe Efw2W2GuGenerator do
       fresh = described_class.new(company: company.reload, year: 2026, submitter: submitter.reload, report: report)
 
       expect(fresh.structured_problems).to include(
-        { scope: :employee, employee_id: employee.id, code: :address_too_long,
+        { scope: :employee, employee_id: employee.id, code: :address_too_long, address_line: "address_line1",
           message: "José! A. O'Neil JR: the street address \"777 PALE SAN VITORES RD #305\" is 28 characters even after USPS abbreviation; " \
                    "the SSA e-file allows 22. Enter a shorter street address under Address for SSA filing" },
-        { scope: :employer, employee_id: nil, code: :address_too_long,
+        { scope: :employer, employee_id: nil, code: :address_too_long, address_line: "address_line2",
           message: "Employer: the address line 2 \"ATTENTION PAYROLL OFFICE STE 201\" is 32 characters even after USPS abbreviation; " \
                    "the SSA e-file allows 22. Enter a shorter address line 2 under Address for SSA filing" },
-        { scope: :submitter, employee_id: nil, code: :address_too_long,
+        { scope: :submitter, employee_id: nil, code: :address_too_long, address_line: "address_line1",
           message: "Submitter: the street address \"777 PALE SAN VITORES RD\" is 23 characters even after USPS abbreviation; the SSA e-file allows 22. Shorten the street address" }
       )
       expect { fresh.generate }.to raise_error(described_class::InvalidFile, /José! A\. O'Neil JR: the street address.*Address for SSA filing/)
@@ -195,6 +195,32 @@ RSpec.describe Efw2W2GuGenerator do
         { field: "address_line1", before: "1234 Chalan Pale Duenas Tamuning", after: "1234 CHALAN P DUENAS", source: "ssa_address" },
         { field: "address_line2", before: "", after: "ATTN PAYROLL", source: "ssa_address" }
       ])
+    end
+
+    it "checks the letters of the line the e-file writes: the Address for SSA filing line when entered" do
+      employee.update_columns(address_line1: "123 Chalan 李")
+      problems = -> { described_class.new(company: company.reload, year: 2026, submitter: submitter, report: report).structured_problems }
+      expect(problems.call).to include(hash_including(code: :text_unsupported, employee_id: employee.id, message: /address line1 contains letters/))
+
+      employee.update!(ssa_address_line1: "123 Chalan Lujan")
+      expect(problems.call.pluck(:code)).not_to include(:text_unsupported)
+      expect(field(generate_records, "RW", 88, 109)).to eq("123 CHALAN LUJAN".ljust(22))
+
+      employee.update_columns(ssa_address_line1: "123 Chalan 李")
+      expect(problems.call).to include(hash_including(code: :text_unsupported, message: /Address for SSA filing street address contains letters/))
+    end
+
+    it "lists an Address for SSA filing line even when it matches the stored line" do
+      employee.update!(address_line1: "123 Main St", ssa_address_line1: "123 MAIN ST")
+      expect(Efw2Formatting.filing_address_changes(employee)).to eq([
+        { field: "address_line1", before: "123 Main St", after: "123 MAIN ST", source: "ssa_address" }
+      ])
+    end
+
+    it "writes a line that already fits exactly as cleaned, including repeated spaces" do
+      employee.update_columns(address_line1: "123  Main St")
+      expect(field(generate_records, "RW", 88, 109)).to eq("123  MAIN ST".ljust(22))
+      expect(Efw2Formatting.filing_address_changes(employee.reload)).to eq([])
     end
 
     it "refuses to save an Address for SSA filing line that cannot be written in 22 characters" do

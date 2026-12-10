@@ -66,6 +66,8 @@ export interface YearEndIssue {
   payee_key?: string;
   /** Contractor records that share one TIN. */
   employee_ids?: number[];
+  /** The stored street line a too-long e-file address issue is about. */
+  address_line?: 'address_line1' | 'address_line2';
 }
 
 /** A street line the SSA W-2 e-file writes differently from the stored address, or one still too long to write. */
@@ -77,6 +79,11 @@ export interface YearEndAddressChange {
   after: string;
   source: 'abbreviated' | 'ssa_address';
 }
+
+export const ADDRESS_LINE_LABELS: Record<YearEndAddressChange['field'], string> = {
+  address_line1: 'Street address',
+  address_line2: 'Address line 2',
+};
 
 /** The Address for SSA filing lines: each replaces its stored line in the e-file only. */
 export interface YearEndSsaAddress {

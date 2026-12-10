@@ -149,13 +149,13 @@ RSpec.describe YearEnd::Checklist do
     result = checklist
     employer = step(result, "employer")
     people = step(result, "people")
-    expect(employer[:issues]).to include(a_hash_including(code: "EMPLOYER_EFILE_INVALID", field: "ssa_address",
+    expect(employer[:issues]).to include(a_hash_including(code: "EMPLOYER_EFILE_INVALID", field: "ssa_address", address_line: "address_line2",
                                                             message: a_string_including("Employer: the address line 2 \"ATTENTION PAYROLL OFFICE STE 201\" is 32 characters")))
     expect(employer[:data][:efile_address_changes]).to eq([
       { field: "address_line1", before: "1270 North Marine Corps Drive", after: "1270 N MARINE CORPS DR", source: "abbreviated" },
       { field: "address_line2", before: "Attention Payroll Office Suite 201", after: "ATTENTION PAYROLL OFFICE STE 201", source: "abbreviated" }
     ])
-    expect(people[:issues]).to include(a_hash_including(code: "EMPLOYEE_EFILE_INVALID", employee_id: employee.id, field: "ssa_address",
+    expect(people[:issues]).to include(a_hash_including(code: "EMPLOYEE_EFILE_INVALID", employee_id: employee.id, field: "ssa_address", address_line: "address_line1",
                                                           message: a_string_including("Ana Cruz: the street address \"777 PALE SAN VITORES RD #305\" is 28 characters")))
     expect(people[:data][:efile_address_changes]).to contain_exactly(
       a_hash_including(employee_id: employee.id, name: "Ana Cruz", ssa_address_line1: nil,
