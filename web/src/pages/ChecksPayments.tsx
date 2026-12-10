@@ -2,7 +2,7 @@ import { PaymentReleaseReasonSelect } from '@/components/checks/PaymentReleaseRe
 import type { PaymentReleaseReason } from '@/types';
 import { formatDate } from '@/lib/display-date';
 import { stagingCsv, stagingFilename } from '../lib/staging';
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { CheckCircle2, Copy, Download, FileText, Search, Settings, Trash2 } from 'lucide-react';
@@ -184,6 +184,7 @@ export function ChecksPayments() {
   const [liabilityError, setLiabilityError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
   const [showForm, setShowForm] = useState(false);
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState<FormState>(() => initialFormState());
@@ -324,6 +325,7 @@ export function ChecksPayments() {
     setCreating(true);
     try {
       await nonEmployeeChecksApi.create(payload);
+      notify({ tone: 'success', message: `Check to ${payload.payable_to} created.` });
       setShowForm(false);
       setForm(initialFormState());
       await Promise.all([loadChecks(), loadLiabilities()]);
@@ -378,6 +380,7 @@ export function ChecksPayments() {
     try {
       const response = await nonEmployeeChecksApi.markPrinted(check.id);
       handleSavedCheck(response.non_employee_check);
+      notify({ tone: 'success', message: 'Check marked printed.' });
       await loadLiabilities();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to mark printed');
@@ -396,6 +399,7 @@ export function ChecksPayments() {
         confirmation_number: paymentConfirmation.trim() || undefined,
       });
       handleSavedCheck(response.non_employee_check);
+      notify({ tone: 'success', message: 'Payment marked paid.' });
       setPayingCheck(null);
       setPaymentConfirmation('');
       await loadLiabilities();
@@ -453,6 +457,7 @@ export function ChecksPayments() {
       } else {
         await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim());
       }
+      notify({ tone: 'success', message: 'Check voided.' });
       await Promise.all([loadChecks(), loadLiabilities()]);
       setVoidingId(null);
       setVoidReason('');
@@ -468,6 +473,7 @@ export function ChecksPayments() {
     setBusyId(check.id);
     try {
       await nonEmployeeChecksApi.delete(check.id);
+      notify({ tone: 'success', message: 'Check deleted.' });
       setChecks(prev => prev.filter(c => c.id !== check.id));
       await loadLiabilities();
     } catch (err) {

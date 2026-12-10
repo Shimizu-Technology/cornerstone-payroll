@@ -1,4 +1,4 @@
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useState, useEffect, useCallback } from 'react';
 import { AlertCircle, ChevronDown, ChevronRight, CircleDollarSign, Link2, Plus, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -65,6 +65,7 @@ export default function EmployeeLoans() {
   const [expandingId, setExpandingId] = useState<number | null>(null);
   const [loanActionId, setLoanActionId] = useState<number | null>(null);
   const [loanActionError, setLoanActionError, loanActionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
   const [stopReason, setStopReason] = useState('');
 
   const loadLoans = useCallback(async () => {
@@ -252,6 +253,7 @@ export default function EmployeeLoans() {
         ...(loanSchedulesEnabled && formData.schedule_key ? { deduction_schedule: formData.deduction_schedule } : {}),
         notes: formData.notes || undefined,
       });
+      notify({ tone: 'success', message: `${formData.name.trim() || 'Deduction'} added.` });
       setShowForm(false);
       resetForm();
       await loadLoans();
@@ -279,6 +281,7 @@ export default function EmployeeLoans() {
       );
       await keepUpdatedLoanVisible(res.loan);
       setPaymentAmount('');
+      notify({ tone: 'success', message: 'Payment recorded.' });
     } catch (error) {
       setLoanActionError(error instanceof Error ? error.message : 'Could not record the payment');
     } finally {
@@ -300,6 +303,7 @@ export default function EmployeeLoans() {
       setExpandedLoan(res.loan);
       setAdditionAmount('');
       setAdditionNotes('');
+      notify({ tone: 'success', message: 'Added to the loan balance.' });
       loadLoans();
     } catch (error) {
       setLoanActionError(error instanceof Error ? error.message : 'Could not add to the loan balance');
@@ -324,6 +328,7 @@ export default function EmployeeLoans() {
     try {
       const res = await employeeLoansApi.markPaidOff(loan.id, undefined, 'Marked paid off from Employee Loans page');
       await keepUpdatedLoanVisible(res.loan);
+      notify({ tone: 'success', message: `${loan.name || 'Loan'} marked paid off.` });
     } catch (err) {
       setLoanActionError(err instanceof Error ? err.message : 'Failed to mark loan paid off');
     } finally {
@@ -402,6 +407,7 @@ export default function EmployeeLoans() {
     setLoanActionError(null);
     try {
       await employeeLoansApi.delete(loan.id);
+      notify({ tone: 'success', message: `${loan.name || (recordLabel === 'loan' ? 'Loan' : 'Deduction')} deleted.` });
       setExpandedLoanId(null);
       setExpandedLoan(null);
       await loadLoans();
@@ -721,6 +727,7 @@ export default function EmployeeLoans() {
                           });
                           setExpandedLoan(result.loan);
                           setEditDeductionSchedule(result.loan.deduction_schedule || 'every_payday');
+                          notify({ tone: 'success', message: 'Repayment schedule saved.' });
                           await loadLoanScheduleDetail(result.loan);
                           await loadLoans();
                         } catch (error) {
