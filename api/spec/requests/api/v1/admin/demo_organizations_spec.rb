@@ -149,13 +149,112 @@ RSpec.describe "Demo organizations", type: :request do
       expect(row.metadata).to include("user_id" => recipient.id)
     end
 
-    it "refuses inviting a login in a demo organization at an address off the allow-list" do
+    it "refuses inviting a login in a demo organization at an address off the allow-list with organization copy" do
       user = create(:user, organization: demo_org, company: demo_org_company, role: :manager, email: "real@client.example",
         clerk_id: "pending_#{SecureRandom.uuid}", invitation_status: "pending")
       clerk = instance_double(ClerkInvitationService, configured?: true)
       expect(clerk).not_to receive(:create_invitation)
       result = PayrollInvitation.new(clerk: clerk).send_invite(user, redirect_url: "https://app.example/accept", actor: super_admin)
-      expect(result).to include(success: false, refused: :recipient_not_allowed)
+      expect(result).to include(
+        success: false,
+        refused: :recipient_not_allowed,
+        error: Organization::DEMO_RECIPIENT_REFUSED_MESSAGE
+      )
+      expect(result[:error]).to eq("This email address can't be used for this organization.")
+    end
+
+    it "auto-approves a staff-typed first org admin email when creating a demo organization while keeping untyped outbound blocked" do
+      clerk = instance_double(ClerkInvitationService, configured?: true)
+      allow(ClerkInvitationService).to receive(:new).and_return(clerk)
+      expect(clerk).to receive(:create_invitation).with(hash_including(email: "demo-owner@external.example"))
+        .and_return({ success: true, invitation_id: "inv_demo_org_1", url: "https://clerk.example/accept/1" })
+      allow(UserInviteEmailService).to receive(:configured?).and_return(true)
+      allow(SendUserInviteEmailJob).to receive(:perform_later).and_return(true)
+
+      post "/api/v1/admin/organizations", params: {
+        organization: {
+          name: "Tax Sandbox Demo",
+          primary_company_name: "Tax Sandbox Primary",
+          demo: true,
+          admin: { email: "demo-owner@external.example", name: "Sandbox Owner" }
+        }
+      }, headers: sign_in(super_admin), as: :json
+
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body["invitation_delivery_status"]).to eq("queued")
+      demo = Organization.find_by!(name: "Tax Sandbox Demo")
+      expect(DemoOutbound.organization_listed?(demo, "demo-owner@external.example")).to be(true)
+      expect(DemoOutbound.organization_permit?(organization: demo, email: "demo-owner@external.example", channel: "user_invite_email")).to be(true)
+      expect(DemoOutbound.organization_permit?(organization: demo, email: "untyped-auto@external.example", channel: "payroll_reminder")).to be(false)
+    end
+
+    it "auto-approves a previously failed demo org admin email on resend_invitation" do
+      failed_admin = create(
+        :user,
+        organization: demo_org,
+        company: demo_org_company,
+        role: :org_admin,
+        email: "retry-admin@external.example",
+        clerk_id: "pending_#{SecureRandom.uuid}",
+        invitation_status: "pending",
+        invite_email_status: "refused"
+      )
+      clerk = instance_double(ClerkInvitationService, configured?: true)
+      allow(ClerkInvitationService).to receive(:new).and_return(clerk)
+      expect(clerk).to receive(:create_invitation).with(hash_including(email: "retry-admin@external.example", ignore_existing: true))
+        .and_return({ success: true, invitation_id: "inv_retry_1", url: "https://clerk.example/accept/retry" })
+      allow(UserInviteEmailService).to receive(:configured?).and_return(true)
+      allow(SendUserInviteEmailJob).to receive(:perform_later).and_return(true)
+
+      post "/api/v1/admin/organizations/#{demo_org.id}/admin_users/#{failed_admin.id}/resend_invitation",
+        headers: sign_in(super_admin), as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["invitation_delivery_status"]).to eq("queued")
+      expect(DemoOutbound.organization_listed?(demo_org, "retry-admin@external.example")).to be(true)
+    end
+
+    it "auto-approves a staff-typed tax_only invite email inside a demo organization" do
+      demo_org.update!(primary_company: demo_org_company)
+      result = TaxStaffAccess::GrantService.new(
+        actor: super_admin,
+        session_claims: { "sub" => super_admin.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true }
+      ).invite_tax_only!(
+        organization_id: demo_org.id,
+        email: "tax-prep@external.example",
+        name: "Demo Preparer",
+        tax_role: "employee",
+        tax_user_id: 90123
+      )
+      expect(result.user.email).to eq("tax-prep@external.example")
+      expect(DemoOutbound.organization_listed?(demo_org, "tax-prep@external.example")).to be(true)
+      expect(DemoOutbound.permit?(company: nil, organization: demo_org, user: result.user, email: "tax-prep@external.example", channel: "user_invite_email")).to be(true)
+    end
+
+    it "keeps demo-company client/supervisor lists strictly per company inside a demo organization so removal cuts off access" do
+      demo_a = create_demo_company(organization: demo_org, name: "Demo Client A", fixture_key: "demo-org-client-a")
+      demo_b = create_demo_company(organization: demo_org, name: "Demo Client B", fixture_key: "demo-org-client-b")
+      demo_org.update!(primary_company: demo_org_company)
+      demo_admin = create(:user, organization: demo_org, company: demo_org_company, role: :org_admin, clerk_id: "user_demo_org_a")
+
+      post "/api/v1/admin/users",
+        params: { user: { email: "client-a@external.example", name: "Client A", role: "client", company_ids: [ demo_a.id ] } },
+        headers: sign_in(demo_admin), as: :json
+      expect(response).to have_http_status(:created), response.body
+
+      client_user = User.find_by!(email: "client-a@external.example")
+      # Company-only approval, NOT org-wide approval.
+      expect(DemoOutbound.organization_listed?(demo_org, "client-a@external.example")).to be(false)
+      expect(DemoOutbound.listed?(demo_a, "client-a@external.example")).to be(true)
+      expect(DemoOutbound.listed?(demo_b, "client-a@external.example")).to be(false)
+      expect(DemoOutbound.permit?(company: demo_a, email: "client-a@external.example", channel: "portal_notification")).to be(true)
+      expect(DemoOutbound.permit?(company: demo_b, email: "client-a@external.example", channel: "portal_notification")).to be(false)
+
+      # Removing from demo_a immediately cuts off login and outbound email.
+      approval = TenantScope.with_company(demo_a.id) { DemoEmailApproval.find_by!(company_id: demo_a.id, email: "client-a@external.example") }
+      DemoAccess.remove!(company: demo_a, approval_id: approval.id, actor: demo_admin)
+      expect(User.find(client_user.id).payroll_access_allowed?).to be(false)
+      expect(DemoOutbound.permit?(company: demo_a, email: "client-a@external.example", channel: "portal_notification", user: client_user)).to be(false)
     end
   end
 end

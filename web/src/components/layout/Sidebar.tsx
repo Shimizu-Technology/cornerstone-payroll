@@ -1,15 +1,13 @@
 import { usePortalCounts } from '@/hooks/usePortalCounts';
 import { createPortal } from 'react-dom';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router';
 import {
-  Bell,
+  ChevronDown,
   Search,
   PanelLeftClose,
   PanelLeftOpen,
   LogOut,
-  ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
@@ -17,6 +15,7 @@ import { canViewReleaseNotes, useReleaseNotesUnread } from '@/hooks/useReleaseNo
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
 import { useAccountingHandoffAvailability } from '@/hooks/useAccountingHandoffAvailability';
+import { useRemittanceQueueAvailability } from '@/hooks/useRemittanceQueueAvailability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
@@ -24,7 +23,12 @@ import { CompanySwitcher } from './CompanySwitcher';
 import { OrganizationSwitcher } from './OrganizationSwitcher';
 import { roleLabel } from '@/lib/role-labels';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
-import { buildNavigationContext, getVisibleNavigationGroups } from './navigation';
+import {
+  buildNavigationContext,
+  getVisibleNavigationGroups,
+  type NavigationContext,
+  type VisibleNavigationGroup,
+} from './navigation';
 
 interface NavItem {
   name: string;
@@ -43,6 +47,70 @@ interface SidebarProps {
   onOpenCommandPalette?: () => void;
   w2cCorrectionsAvailable?: boolean;
   accountingHandoffAvailable?: boolean;
+  remittanceQueueAvailable?: boolean;
+}
+
+const OPEN_GROUPS_KEY_PREFIX = 'sidebar-open-groups:';
+
+/** The groups a person chose to keep open; closed is the default, so only opened groups are stored. */
+function readOpenGroups(key: string): Set<string> {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? '{}');
+    if (!parsed || typeof parsed !== 'object') return new Set();
+    return new Set(Object.entries(parsed).filter(([, open]) => open === true).map(([groupId]) => groupId));
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * Which foldable groups are open, remembered per user in this browser. A folded group
+ * also opens by itself while you are on one of its pages; closing it there hides it
+ * only until you leave that page, so later visits (a deep link, ⌘K, an in-page link)
+ * still open it.
+ */
+interface OpenGroups {
+  isOpen: (groupId: string, containsCurrentPage: boolean) => boolean;
+  setGroupOpen: (groupId: string, open: boolean, containsCurrentPage: boolean) => void;
+}
+
+function useOpenGroups(userId: number | string | null | undefined, pathname: string): OpenGroups {
+  const key = `${OPEN_GROUPS_KEY_PREFIX}${userId ?? 'anonymous'}`;
+  const [stored, setStored] = useState(() => ({ key, open: readOpenGroups(key) }));
+  const [closedHere, setClosedHere] = useState<{ groupId: string; pathname: string } | null>(null);
+  // The signed-in user can arrive after the first render: read that user's choices once.
+  if (stored.key !== key) setStored({ key, open: readOpenGroups(key) });
+  // A close on one page lasts until you leave it; coming back later opens the group again.
+  if (closedHere && closedHere.pathname !== pathname) setClosedHere(null);
+
+  const isOpen = (groupId: string, containsCurrentPage: boolean): boolean =>
+    stored.open.has(groupId) ||
+    (containsCurrentPage && !(closedHere?.groupId === groupId && closedHere.pathname === pathname));
+
+  const setGroupOpen = (groupId: string, open: boolean, containsCurrentPage: boolean): void => {
+    const next = new Set(stored.open);
+    if (open) next.add(groupId);
+    else next.delete(groupId);
+    setStored({ key, open: next });
+    setClosedHere(!open && containsCurrentPage ? { groupId, pathname } : null);
+    try {
+      localStorage.setItem(key, JSON.stringify(Object.fromEntries([...next].map((groupId) => [groupId, true]))));
+    } catch { /* ignore */ }
+  };
+
+  return { isOpen, setGroupOpen };
+}
+
+/** Links whose pages have child pages that belong to other links (Employee app branding vs. /employee-app/rollout). */
+function matchesExactly(href: string): boolean {
+  const path = href.split('?')[0];
+  return path === '/app' || path === '/reports' || path.endsWith('/employee-app');
+}
+
+function hrefIsActive(href: string, pathname: string): boolean {
+  const path = href.split('?')[0];
+  if (matchesExactly(href)) return pathname === path;
+  return pathname === path || pathname.startsWith(`${path}/`);
 }
 
 function FloatingTooltip({ anchorRef, label, visible }: { anchorRef: React.RefObject<HTMLElement | null>; label: string; visible: boolean }) {
@@ -108,7 +176,7 @@ function CollapsedNavLink({
       <NavLink
         ref={anchorRef}
         to={item.href}
-        end={item.href === '/app' || item.href === '/reports' || (item.href.endsWith('/employees') && isContactDetailsRoute)}
+        end={matchesExactly(item.href) || (item.href.endsWith('/employees') && isContactDetailsRoute)}
         onClick={onNavigate}
         aria-current={tabMatches ? 'page' : false}
         aria-label={item.count ? `${item.name}, ${item.count} ${item.href === '/messages' ? 'unread' : 'waiting on staff'}` : item.name}
@@ -118,15 +186,15 @@ function CollapsedNavLink({
         onBlur={() => setTooltipVisible(false)}
         className={({ isActive }) =>
           cn(
-            'group relative flex min-h-11 items-center rounded-xl text-sm font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 lg:min-h-0',
-            collapsed ? 'justify-center px-2 py-2.5 lg:py-2' : 'gap-3 px-3 py-2.5 lg:py-2',
+            'group relative flex min-h-[42px] items-center rounded-xl text-[15px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2',
+            collapsed ? 'justify-center px-2 py-2' : 'gap-3 px-3 py-2',
             isActive && tabMatches
               ? collapsed
                 ? 'bg-primary-100 text-primary-800 shadow-sm ring-1 ring-primary-300'
-                : 'bg-primary-50 text-primary-700 shadow-sm ring-1 ring-primary-200'
+                : 'bg-primary-50 font-semibold text-primary-800 shadow-sm ring-1 ring-primary-200'
               : collapsed
-                ? 'text-neutral-600 hover:bg-primary-50 hover:text-primary-700 hover:ring-1 hover:ring-primary-200'
-                : 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900'
+                ? 'text-neutral-700 hover:bg-primary-50 hover:text-primary-700 hover:ring-1 hover:ring-primary-200'
+                : 'text-neutral-800 hover:bg-neutral-900/5 hover:text-neutral-950'
           )
         }
       >
@@ -139,39 +207,99 @@ function CollapsedNavLink({
   );
 }
 
-function NavSection({ items, collapsed, onNavigate }: { items: NavItem[]; collapsed?: boolean; onNavigate?: () => void }) {
-  return (
-    <>
-      {items.map((item) => (
-        <CollapsedNavLink key={item.name} item={item} collapsed={collapsed} onNavigate={onNavigate} />
-      ))}
-    </>
-  );
+function toNavItems(group: VisibleNavigationGroup, navContext: NavigationContext): NavItem[] {
+  return group.entries.map((entry) => {
+    const Icon = entry.icon;
+    return {
+      name: entry.label,
+      href: entry.href(navContext),
+      icon: <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />,
+      count: entry.count?.(navContext),
+      matchesTab: entry.matchesTab,
+    };
+  });
 }
 
-function SectionDivider({ icon, label, collapsed }: { icon: React.ReactNode; label: string; collapsed?: boolean }) {
-  return (
-    <div className={cn('my-5', collapsed ? 'px-1' : 'px-2')}>
-      <div className={cn(
-        'flex items-center border-t border-neutral-200 pt-4',
-        collapsed ? 'justify-center' : 'gap-2'
-      )}>
-        {icon}
-        {!collapsed && (
-          <span className="text-xs font-semibold text-neutral-600">
-            {label}
-          </span>
-        )}
+function NavGroup({
+  group,
+  items,
+  headingStyle,
+  open,
+  onToggle,
+  collapsed,
+  onNavigate,
+}: {
+  group: VisibleNavigationGroup;
+  items: NavItem[];
+  /** Section headings (All clients, Your firm) are capitalized; groups inside the client frame are not. */
+  headingStyle: 'section' | 'client';
+  open: boolean;
+  onToggle: () => void;
+  collapsed?: boolean;
+  onNavigate?: () => void;
+}): React.ReactElement {
+  const label = group.label ?? '';
+  const linksId = useId();
+  const links = (
+    <div id={linksId}>
+      {items.map((item) => (
+        <CollapsedNavLink key={item.href + item.name} item={item} collapsed={collapsed} onNavigate={onNavigate} />
+      ))}
+    </div>
+  );
+
+  // The icon rail has no room for headings, so it lists every link under a divider.
+  if (collapsed) {
+    return (
+      <div data-nav-group={group.group.id} role="group" aria-label={label} className="border-t border-neutral-200 pt-2 first:border-t-0 first:pt-0">
+        {links}
       </div>
+    );
+  }
+
+  if (group.foldable) {
+    return (
+      <div data-nav-group={group.group.id} role="group" aria-label={label} className="pt-2">
+        <button
+          type="button"
+          data-nav-fold
+          aria-expanded={open}
+          aria-controls={open ? linksId : undefined}
+          onClick={onToggle}
+          className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-neutral-300 bg-white px-3 text-left text-[13px] font-bold uppercase tracking-wide text-neutral-800 transition-colors hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
+        >
+          <ChevronDown className={cn('h-4 w-4 shrink-0 motion-safe:transition-transform', !open && '-rotate-90')} aria-hidden="true" />
+          <span className="min-w-0 flex-1">{label}</span>{' '}
+          <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-semibold normal-case tracking-normal tabular-nums text-neutral-700">
+            {items.length}<span className="sr-only">{items.length === 1 ? ' link' : ' links'}</span>
+          </span>
+        </button>
+        {open && <div className="pt-2">{links}</div>}
+      </div>
+    );
+  }
+
+  return (
+    <div data-nav-group={group.group.id} role="group" aria-label={label}>
+      <p className={cn(
+        'px-3 text-neutral-700',
+        headingStyle === 'section'
+          ? 'pb-1.5 pt-4 text-[13px] font-bold uppercase tracking-wide'
+          : 'pb-1 pt-3 text-sm font-bold'
+      )}>
+        {label}
+      </p>
+      {links}
     </div>
   );
 }
 
-export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette, w2cCorrectionsAvailable: w2cCorrectionsAvailableProp, accountingHandoffAvailable: accountingHandoffAvailableProp }: SidebarProps) {
+export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette, w2cCorrectionsAvailable: w2cCorrectionsAvailableProp, accountingHandoffAvailable: accountingHandoffAvailableProp, remittanceQueueAvailable: remittanceQueueAvailableProp }: SidebarProps) {
   const counts = usePortalCounts();
   const { user, isAccountant, hasCapability, signOut } = useAuth();
   const { activeCompany, activeCompanyId, activeOrganizationId, canViewClientManagement, companies } = useCompany();
   const navigate = useNavigate();
+  const location = useLocation();
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const isClient = user?.role === 'client';
@@ -187,17 +315,23 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     accountingHandoffAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
   );
   const accountingHandoffAvailable = accountingHandoffAvailableProp ?? fetchedAccountingHandoffAvailable;
+  const fetchedRemittanceQueueAvailable = useRemittanceQueueAvailability(
+    `${user?.id}:${activeOrganizationId}`,
+    remittanceQueueAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
+  );
+  const remittanceQueueAvailable = remittanceQueueAvailableProp ?? fetchedRemittanceQueueAvailable;
   const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
   const clientLogoFailed = Boolean(clientLogoUrl) && failedLogoUrl === clientLogoUrl;
   const showClientBrand = isClient && Boolean(clientLogoUrl) && !clientLogoFailed;
   const clientBrandName = activeCompany?.brand_display_name || activeCompany?.name || 'Cornerstone Payroll';
-  const collapseButtonRef = useRef<HTMLButtonElement | null>(null);
+  const expandButtonRef = useRef<HTMLButtonElement | null>(null);
   const commandButtonRef = useRef<HTMLButtonElement | null>(null);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
-  const [collapseTooltipVisible, setCollapseTooltipVisible] = useState(false);
+  const [expandTooltipVisible, setExpandTooltipVisible] = useState(false);
   const [commandTooltipVisible, setCommandTooltipVisible] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const { isOpen: isGroupOpen, setGroupOpen } = useOpenGroups(user?.id, location.pathname);
   // /auth/me entitlements: links leave only when the plan is enforced and lacks the module.
   const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule } = useEntitlements();
   const navContext = buildNavigationContext({
@@ -216,9 +350,15 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     permitsOrganizationModule,
     w2cCorrectionsAvailable,
     accountingHandoffAvailable,
+    remittanceQueueAvailable,
     counts,
   });
-  const navigationGroups = getVisibleNavigationGroups(navContext);
+  const navigationGroups = getVisibleNavigationGroups(navContext, { includeAccountMenu: true });
+  const sidebarGroups = navigationGroups.filter(({ group }) => group.placement !== 'account_menu');
+  const accountEntries = navigationGroups.find(({ group }) => group.placement === 'account_menu')?.entries ?? [];
+  const allClientsGroups = sidebarGroups.filter(({ group }) => group.section === 'all_clients');
+  const clientGroups = sidebarGroups.filter(({ group }) => group.section === 'client');
+  const firmGroups = sidebarGroups.filter(({ group }) => group.section === 'firm');
 
   useEffect(() => {
     if (!userMenuOpen) return;
@@ -237,6 +377,24 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     await signOut();
     setUserMenuOpen(false);
     navigate('/login', { replace: true });
+  };
+
+  const renderGroup = (group: VisibleNavigationGroup, headingStyle: 'section' | 'client'): React.ReactNode => {
+    const items = toNavItems(group, navContext);
+    const containsCurrentPage = items.some((item) => hrefIsActive(item.href, location.pathname));
+    const open = !group.foldable || isGroupOpen(group.group.id, containsCurrentPage);
+    return (
+      <NavGroup
+        key={group.group.id}
+        group={group}
+        items={items}
+        headingStyle={headingStyle}
+        open={open}
+        onToggle={() => setGroupOpen(group.group.id, !open, containsCurrentPage)}
+        collapsed={collapsed}
+        onNavigate={onNavigate}
+      />
+    );
   };
 
   return (
@@ -283,105 +441,110 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
         </NavLink>
       </div>
 
-      {/* Workspace selectors — hide when collapsed */}
+      {/* Organization — hide when collapsed */}
       {!collapsed && <OrganizationSwitcher onNavigate={onNavigate} />}
-      {!collapsed && <CompanySwitcher />}
 
-      {/* Nav */}
-      <nav className={cn('min-h-0 flex-1 overflow-y-auto py-3', collapsed ? 'px-2' : 'px-4')}>
-        {navigationGroups.map(({ group, label, entries }) => {
-          const items: NavItem[] = entries.map((entry) => {
-            const Icon = entry.icon;
-            return {
-              name: entry.label,
-              href: entry.href(navContext),
-              icon: <Icon className="h-[18px] w-[18px] shrink-0" />,
-              count: entry.count?.(navContext),
-              matchesTab: entry.matchesTab,
-            };
-          });
-          const GroupIcon = group.icon;
-
-          if (!label || !GroupIcon) {
-            return (
-              <div key={group.id} className="space-y-1">
-                <NavSection items={items} collapsed={collapsed} onNavigate={onNavigate} />
-              </div>
-            );
-          }
-
-          return (
-            <Fragment key={group.id}>
-              <SectionDivider icon={<GroupIcon className="h-3.5 w-3.5 shrink-0 text-neutral-400" />} label={label} collapsed={collapsed} />
-              <div className="space-y-1.5">
-                <NavSection items={items} collapsed={collapsed} onNavigate={onNavigate} />
-              </div>
-            </Fragment>
-          );
-        })}
-      </nav>
-
-      {/* Collapse toggle + user */}
-      <div className="shrink-0 space-y-1.5 border-t border-neutral-200/70 p-2.5">
-        {onOpenCommandPalette && (
-          <button
-            ref={commandButtonRef}
-            type="button"
-            onClick={onOpenCommandPalette}
-            onMouseEnter={() => setCommandTooltipVisible(true)}
-            onMouseLeave={() => setCommandTooltipVisible(false)}
-            onFocus={() => setCommandTooltipVisible(true)}
-            onBlur={() => setCommandTooltipVisible(false)}
-            className={cn(
-              'group relative flex min-h-11 w-full min-w-11 items-center rounded-lg px-2 py-2 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-700 transition-colors lg:min-h-0',
-              collapsed ? 'justify-center' : 'gap-2'
-            )}
-            aria-label="Open command menu"
-          >
-            <Search className="h-4 w-4" />
-            {!collapsed && (
-              <>
-                <span className="text-xs">Command menu</span>
-                <span className="ml-auto hidden rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-xs font-semibold text-neutral-600 group-hover:text-neutral-900 lg:inline-flex">
-                  {platformShortcut('K')}
-                </span>
-              </>
-            )}
-          </button>
+      {/* Show menu (icon rail) and Find a page or client */}
+      <div className={cn('shrink-0 space-y-2 border-b border-neutral-200/70', collapsed ? 'px-2 py-2.5' : 'px-3 py-3')}>
+        {collapsed && onToggleCollapse && (
+          <>
+            <button
+              ref={expandButtonRef}
+              type="button"
+              onClick={onToggleCollapse}
+              onMouseEnter={() => setExpandTooltipVisible(true)}
+              onMouseLeave={() => setExpandTooltipVisible(false)}
+              onFocus={() => setExpandTooltipVisible(true)}
+              onBlur={() => setExpandTooltipVisible(false)}
+              className="flex min-h-11 w-full items-center justify-center rounded-xl bg-primary-700 text-white shadow-sm transition-colors hover:bg-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2"
+              aria-label="Show menu"
+            >
+              <PanelLeftOpen className="h-5 w-5" aria-hidden="true" />
+            </button>
+            <FloatingTooltip anchorRef={expandButtonRef} label={`Show menu ${platformShortcut('B')}`} visible={expandTooltipVisible} />
+          </>
         )}
-        {collapsed && onOpenCommandPalette && <FloatingTooltip anchorRef={commandButtonRef} label={`Command menu ${platformShortcut('K')}`} visible={commandTooltipVisible} />}
-        {onToggleCollapse && (
-          <button
-            ref={collapseButtonRef}
-            onClick={onToggleCollapse}
-            onMouseEnter={() => setCollapseTooltipVisible(true)}
-            onMouseLeave={() => setCollapseTooltipVisible(false)}
-            onFocus={() => setCollapseTooltipVisible(true)}
-            onBlur={() => setCollapseTooltipVisible(false)}
-            className={cn(
-              'group relative flex w-full items-center rounded-lg px-2 py-2 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-700 transition-colors',
-              collapsed ? 'justify-center' : 'gap-2'
-            )}
-            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          >
-            {collapsed
-              ? <PanelLeftOpen className="h-4 w-4" />
-              : <>
-                  <PanelLeftClose className="h-4 w-4" />
-                  <span className="text-xs">Collapse</span>
-                  <span className="ml-auto rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-xs font-semibold text-neutral-600 group-hover:text-neutral-900">
-                    {platformShortcut('B')}
+        {onOpenCommandPalette && (
+          <>
+            <button
+              ref={commandButtonRef}
+              type="button"
+              onClick={onOpenCommandPalette}
+              onMouseEnter={() => setCommandTooltipVisible(true)}
+              onMouseLeave={() => setCommandTooltipVisible(false)}
+              onFocus={() => setCommandTooltipVisible(true)}
+              onBlur={() => setCommandTooltipVisible(false)}
+              className={cn(
+                'group flex min-h-11 w-full items-center rounded-xl border border-neutral-300 bg-neutral-50 text-[15px] font-medium text-neutral-900 shadow-xs transition-colors hover:border-neutral-400 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2',
+                collapsed ? 'justify-center px-2' : 'gap-2.5 px-3'
+              )}
+              aria-label={collapsed ? 'Find a page or client' : undefined}
+            >
+              <Search className="h-[18px] w-[18px] shrink-0 text-neutral-700" aria-hidden="true" />
+              {!collapsed && (
+                <>
+                  <span>Find a page or client…</span>
+                  <span className="ml-auto hidden rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-xs font-semibold text-neutral-600 lg:inline-flex" aria-hidden="true">
+                    {platformShortcut('K')}
                   </span>
                 </>
-            }
+              )}
+            </button>
+            {collapsed && <FloatingTooltip anchorRef={commandButtonRef} label={`Find a page or client ${platformShortcut('K')}`} visible={commandTooltipVisible} />}
+          </>
+        )}
+      </div>
+
+      {/* Nav: all clients, then the selected client's frame, then the firm */}
+      <nav aria-label="Main menu" className={cn('relative min-h-0 flex-1 overflow-y-auto pb-4', collapsed ? 'space-y-2 px-2 pt-2' : 'px-3 pt-1')}>
+        {allClientsGroups.map((group) => renderGroup(group, 'section'))}
+
+        {clientGroups.length > 0 && (
+          <section
+            data-nav-section="client"
+            aria-label={activeCompany ? `Working on ${activeCompany.name}` : 'Selected client'}
+            className={cn(
+              collapsed
+                ? 'space-y-2 rounded-xl border-l-4 border-amber-300 pl-1'
+                : 'mt-3 rounded-2xl border-2 border-amber-200 bg-amber-50/70 px-1.5 pb-2'
+            )}
+          >
+            {!collapsed && <CompanySwitcher label={isClient ? 'Your company' : 'Working on'} />}
+            {!collapsed && !isClient && !activeCompany && (
+              <p className="px-3 pb-1 pt-2 text-sm text-neutral-700">Choose a client to see its payroll and people.</p>
+            )}
+            {clientGroups.map((group) => renderGroup(group, 'client'))}
+          </section>
+        )}
+
+        {firmGroups.length > 0 && (
+          <div className={cn(!collapsed && 'mt-3')}>
+            {firmGroups.map((group) => renderGroup(group, 'section'))}
+          </div>
+        )}
+      </nav>
+
+      {/* Hide menu + account */}
+      <div className="shrink-0 space-y-1.5 border-t border-neutral-200/70 p-2.5">
+        {onToggleCollapse && !collapsed && (
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            className="group relative flex min-h-11 w-full items-center gap-2.5 rounded-xl px-3 text-sm font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-neutral-900"
+          >
+            <PanelLeftClose className="h-[18px] w-[18px]" aria-hidden="true" />
+            <span>Hide menu</span>
+            <span className="ml-auto rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-xs font-semibold text-neutral-600 group-hover:text-neutral-900" aria-hidden="true">
+              {platformShortcut('B')}
+            </span>
           </button>
         )}
-        {collapsed && <FloatingTooltip anchorRef={collapseButtonRef} label={`Expand sidebar ${platformShortcut('B')}`} visible={collapseTooltipVisible} />}
         <div className="relative" ref={userMenuRef}>
           {userMenuOpen && (
-            <div className={cn(
-              'absolute z-50 overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-lg',
-              collapsed ? 'bottom-0 left-full ml-2 w-56' : 'bottom-full left-0 right-0 mb-2'
+            <div data-testid="account-menu" className={cn(
+              // Opens upward from your name; on a short screen it scrolls rather than running off the top.
+              'absolute z-50 overflow-y-auto overscroll-contain rounded-xl border border-neutral-200 bg-white shadow-lg',
+              collapsed ? 'bottom-0 left-full ml-2 max-h-[calc(100dvh-2rem)] w-64' : 'bottom-full left-0 right-0 mb-2 max-h-[calc(100dvh-10rem)]'
             )}>
               {!collapsed && (
                 <div className="border-b border-neutral-100 px-4 py-3">
@@ -390,53 +553,40 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                   <p className="mt-1 truncate text-xs text-neutral-600">{user?.company_name}</p>
                 </div>
               )}
-              <NavLink
-                to="/app/account-security"
-                onClick={() => { setUserMenuOpen(false); onNavigate?.(); }}
-                className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-700 hover:bg-neutral-50"
-              >
-                <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-                Account &amp; security
-              </NavLink>
-              {showWhatsNew && (
-                <NavLink
-                  to="/app/whats-new"
-                  onClick={() => { setUserMenuOpen(false); onNavigate?.(); }}
-                  className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-700 hover:bg-neutral-50"
-                >
-                  <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span className="flex-1">What&apos;s new</span>
-                  {hasUnreadReleaseNotes && (
-                    <>
-                      <span
-                        data-testid="whats-new-unread-pill"
-                        className="inline-flex items-center rounded-full bg-primary-100 px-2.5 py-0.5 text-[15px] font-semibold text-primary-800"
-                        aria-hidden="true"
-                      >
-                        New
-                      </span>
-                      {' '}
-                      <span className="sr-only">(unread updates)</span>
-                    </>
-                  )}
-                </NavLink>
-              )}
-              {user?.role !== 'employee' && (
-                <NavLink
-                  to="/app/notifications"
-                  onClick={() => { setUserMenuOpen(false); onNavigate?.(); }}
-                  className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-700 hover:bg-neutral-50"
-                >
-                  <Bell className="h-4 w-4" />
-                  Notifications
-                </NavLink>
-              )}
+              {accountEntries.map((entry) => {
+                const Icon = entry.icon;
+                const showUnread = entry.id === 'whats-new' && showWhatsNew && hasUnreadReleaseNotes;
+                return (
+                  <NavLink
+                    key={entry.id}
+                    to={entry.href(navContext)}
+                    onClick={() => { setUserMenuOpen(false); onNavigate?.(); }}
+                    className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-800 hover:bg-neutral-50"
+                  >
+                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="flex-1">{entry.label}</span>
+                    {showUnread && (
+                      <>
+                        <span
+                          data-testid="whats-new-unread-pill"
+                          className="inline-flex items-center rounded-full bg-primary-100 px-2.5 py-0.5 text-[15px] font-semibold text-primary-800"
+                          aria-hidden="true"
+                        >
+                          New
+                        </span>
+                        {' '}
+                        <span className="sr-only">(unread updates)</span>
+                      </>
+                    )}
+                  </NavLink>
+                );
+              })}
               <button
                 type="button"
                 className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-danger-600 hover:bg-danger-50"
                 onClick={() => void handleSignOut()}
               >
-                <LogOut className="h-4 w-4" />
+                <LogOut className="h-4 w-4" aria-hidden="true" />
                 Log out
               </button>
             </div>
@@ -444,6 +594,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
           <button
             type="button"
             onClick={() => setUserMenuOpen((open) => !open)}
+            aria-expanded={userMenuOpen}
             className={cn(
               'flex w-full items-center rounded-xl border border-neutral-200/80 bg-neutral-50/70 hover:bg-neutral-100 transition-colors',
               collapsed ? 'justify-center px-1.5 py-2' : 'gap-3 px-3 py-2.5'
@@ -462,8 +613,8 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
             </div>
             {!collapsed && (
               <div className="min-w-0 flex-1 text-left">
-                <p className="truncate text-sm font-medium text-neutral-900">{user?.name || 'User'}</p>
-                <p className="truncate text-xs text-neutral-600">
+                <p className="truncate text-sm font-semibold text-neutral-900">{user?.name || 'User'}</p>
+                <p className="truncate text-[13px] text-neutral-700">
                   {isClient ? (user?.client_access_level === 'viewer' ? 'Client viewer' : 'Client manager') : roleLabel(user?.role)}
                 </p>
               </div>

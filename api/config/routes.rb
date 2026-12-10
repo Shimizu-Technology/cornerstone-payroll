@@ -625,6 +625,9 @@ Rails.application.routes.draw do
           end
           member do
             post "admin_users", to: "organizations#create_admin_user"
+            patch "admin_users/:user_id", to: "organizations#update_admin_user"
+            post "admin_users/:user_id/resend_invitation", to: "organizations#resend_admin_invitation"
+            delete "admin_users/:user_id", to: "organizations#destroy_admin_user"
           end
           resource :entitlements, only: [ :show, :update ], controller: "organizations/entitlements"
           resource :config_defaults, only: [ :show, :update ], controller: "organizations/config_defaults"

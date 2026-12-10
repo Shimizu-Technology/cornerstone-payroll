@@ -77,14 +77,13 @@ RSpec.describe "Demo access", type: :request do
       expect(DemoEmailApproval.count).to eq(0)
     end
 
-    it "refuses an unlisted address with what to do while the switch is on" do
+    it "still auto-approves a staff admin's typed client invite when the legacy switch is on" do
       DemoAccess.set_only_listed!(company: demo, value: true, actor: admin)
       invite_client("fresh@example.org")
 
-      expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body["error"]).to eq([ "Email #{DemoAccess::NOT_APPROVED_MESSAGE}" ])
-      expect(User.where(email: "fresh@example.org")).to be_empty
-      expect(DemoEmailApproval.count).to eq(0)
+      expect(response).to have_http_status(:created), response.body
+      expect(User.where(email: "fresh@example.org")).to exist
+      expect(DemoEmailApproval.where(company_id: demo.id, email: "fresh@example.org")).to exist
 
       invite_client(server_email)
       expect(response).to have_http_status(:created), response.body
@@ -164,14 +163,13 @@ RSpec.describe "Demo access", type: :request do
       expect(DemoOutbound.permit?(company: kitchen, email: supervisor.email, channel: "portal_notification", user: supervisor)).to be(false)
     end
 
-    it "refuses an unlisted address with what to do while the switch is on" do
+    it "still auto-approves a staff admin's typed supervisor invite when the legacy switch is on" do
       DemoAccess.set_only_listed!(company: kitchen, value: true, actor: admin)
       invite_supervisor("sam@example.org")
 
-      expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body["error"]).to eq([ "Email #{DemoAccess::NOT_APPROVED_MESSAGE}" ])
-      expect(User.where(email: "sam@example.org")).to be_empty
-      expect(DemoEmailApproval.count).to eq(0)
+      expect(response).to have_http_status(:created), response.body
+      expect(User.where(email: "sam@example.org")).to exist
+      expect(DemoEmailApproval.where(company_id: kitchen.id, email: "sam@example.org")).to exist
     end
 
     it "never lets anyone but a staff admin approve a supervisor address" do

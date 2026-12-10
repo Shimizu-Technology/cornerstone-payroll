@@ -39,6 +39,45 @@ export const VIEWPORTS = [
 ] as const;
 export type Viewport = (typeof VIEWPORTS)[number];
 
+/**
+ * Every size the time clock must fit with no page scroll (the layout spec): the five above, phones
+ * upright and turned sideways, and tablets both ways. `tablet` picks the project as above.
+ */
+export const FIT_VIEWPORTS = [
+  ...VIEWPORTS,
+  { name: '430x932', width: 430, height: 932, tablet: false },
+  { name: '667x375', width: 667, height: 375, tablet: false },
+  { name: '844x390', width: 844, height: 390, tablet: false },
+  { name: '932x430', width: 932, height: 430, tablet: false },
+  { name: '768x1024', width: 768, height: 1024, tablet: true },
+  { name: '1024x768', width: 1024, height: 768, tablet: true },
+  { name: '1366x1024', width: 1366, height: 1024, tablet: true },
+] as const;
+export type FitViewport = (typeof FIT_VIEWPORTS)[number];
+
+/**
+ * What a device actually shows in Safari with its toolbars up (the sizes Leon saw on his iPhone),
+ * plus a short landscape tablet window. The layout spec checks them at normal text.
+ */
+export const SAFARI_VIEWPORTS = [
+  { name: '375x555', width: 375, height: 555, tablet: false },
+  { name: '390x664', width: 390, height: 664, tablet: false },
+  { name: '667x325', width: 667, height: 325, tablet: false },
+  { name: '812x325', width: 812, height: 325, tablet: false },
+  { name: '844x340', width: 844, height: 340, tablet: false },
+  { name: '768x920', width: 768, height: 920, tablet: true },
+  { name: '900x540', width: 900, height: 540, tablet: true },
+] as const;
+export type SafariViewport = (typeof SAFARI_VIEWPORTS)[number];
+
+/** The landing map and tap matrix run at the five sizes and on phones turned sideways. */
+export const LANDING_VIEWPORTS = [
+  ...VIEWPORTS,
+  { name: '667x375', width: 667, height: 375, tablet: false },
+  { name: '844x390', width: 844, height: 390, tablet: false },
+] as const;
+export type LandingViewport = (typeof LANDING_VIEWPORTS)[number];
+
 /** Normal text, and +40% text through the dev-only pseudo-locale (`?kioskPseudo=1`, kiosk spec 9). */
 export const TEXT_SIZES = [
   { name: 'normal', pseudo: false },
@@ -47,7 +86,7 @@ export const TEXT_SIZES = [
 export type TextSize = (typeof TEXT_SIZES)[number];
 
 /** Tags the projects grep on: kiosk-tablet, kiosk-phone, and kiosk-ipad-webkit (1180×820 only). */
-export function viewportTag(vp: Viewport): string {
+export function viewportTag(vp: { name: string; tablet: boolean }): string {
   return vp.tablet ? (vp.name === '1180x820' ? '@kiosk-tablet @kiosk-ipad' : '@kiosk-tablet') : '@kiosk-phone';
 }
 
@@ -128,6 +167,12 @@ export interface MockState {
   held: (() => Promise<void>)[];
   /** Refuse the next N sign-ins as a wrong PIN. */
   wrongPins: number;
+  /** The pairing's end, when it isn't the fixture's (an urgent renewal banner within 2 days). */
+  expiresAt: string | null;
+  /** The status lock, when it isn't open (a paused time clock). */
+  lock: Record<string, unknown> | null;
+  /** Refuse every pairing with this error code (Setup's red banner). */
+  pairError: string | null;
   /** Every request the time clock sent, in order; `attended` is false once the worker has left (X-Kiosk-Attended). */
   calls: { method: string; path: string; body: Record<string, unknown> | null; attended: boolean }[];
 }
@@ -217,21 +262,23 @@ async function handle(route: Route, holder: Holder): Promise<void> {
   const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
   state.calls.push({ method: req.method(), path, body, attended: (await req.allHeaders())['x-kiosk-attended'] !== 'false' });
 
+  const dev = state.expiresAt ? { ...device, expires_at: state.expiresAt } : device;
   if (path === '/status') {
     if (state.statusDown) return abort();
     return json(200, {
-      device,
+      device: dev,
       timezone: TZ,
       server_now: NOW,
       local_date: '2026-12-07',
       identification: { mode: 'pin_only', pin_length: 6 },
       break_types: ['paid_rest', 'unpaid_meal'],
-      lock: { state: 'open' },
-      renew_by: device.expires_at,
+      lock: state.lock ?? { state: 'open' },
+      renew_by: dev.expires_at,
       phone_clock_allowed: true,
     });
   }
   if (path === '/pair') {
+    if (state.pairError) return json(422, { code: state.pairError, error: 'raw' });
     return json(201, { device_token: DEVICE_TOKEN, device, timezone: TZ, server_now: NOW, local_date: '2026-12-07', identification: { mode: 'pin_only', pin_length: 6 }, break_types: ['paid_rest', 'unpaid_meal'], lock: { state: 'open' }, renew_by: device.expires_at, phone_clock_allowed: true });
   }
   if (path === '/sessions') {
@@ -281,6 +328,9 @@ export interface KioskOptions {
   statusDown?: boolean;
   holdPunches?: boolean;
   wrongPins?: number;
+  expiresAt?: string;
+  lock?: Record<string, unknown>;
+  pairError?: string;
 }
 
 /** Answers every held punch (see `holdPunches`). */
@@ -353,6 +403,9 @@ export async function openKiosk(page: Page, options: KioskOptions = {}): Promise
     holdPunches: Boolean(options.holdPunches),
     held: [],
     wrongPins: options.wrongPins ?? 0,
+    expiresAt: options.expiresAt ?? null,
+    lock: options.lock ?? null,
+    pairError: options.pairError ?? null,
     calls: [],
   };
   const existing = mocks.get(page);
@@ -595,6 +648,6 @@ export async function expectNoSecretsInStorage(page: Page, pin = PIN): Promise<v
 }
 
 /** Every kiosk spec runs on the fake clock with reduced motion and the site's time zone. */
-export function useKioskContext(vp: Viewport) {
+export function useKioskContext(vp: { width: number; height: number }) {
   test.use({ viewport: { width: vp.width, height: vp.height }, contextOptions: { reducedMotion: 'reduce' }, timezoneId: TZ });
 }

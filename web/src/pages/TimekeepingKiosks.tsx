@@ -312,7 +312,7 @@ export default function TimekeepingKiosks() {
   return (
     <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
       <header>
-        <h1 className="text-2xl font-bold text-neutral-900">Site Kiosks</h1>
+        <h1 className="text-2xl font-bold text-neutral-900">Time-clock kiosks</h1>
         <p className="mt-1 text-sm text-neutral-600">
           Pair shared time clocks, choose how workers sign in, give PINs, unlock paused time clocks and follow up on clock actions that didn’t save.
         </p>

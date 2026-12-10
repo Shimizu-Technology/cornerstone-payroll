@@ -277,7 +277,7 @@ export function ClientInbox(): ReactElement {
   };
 
   return <div ref={container}>
-    <Header contextLabel="Workspace" contextValue="All accessible clients" title="Client Inbox" description="Portal work across your accessible clients. Choose an item to enter that client." actions={<RemittanceQueueLink />} />
+    <Header contextLabel="Workspace" contextValue="All accessible clients" title="Inbox" description="Portal work across your accessible clients. Choose an item to enter that client." actions={<RemittanceQueueLink />} />
     <div className="space-y-5 p-4 sm:p-6 lg:p-8">
       {(hrTasksAvailable || runBoardAvailable) && (
         <div role="tablist" aria-label="Inbox views" data-scroll-row className="flex w-fit max-w-full flex-nowrap overflow-x-auto rounded-xl border border-neutral-200 bg-neutral-100 p-1">

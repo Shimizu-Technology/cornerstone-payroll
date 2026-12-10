@@ -45,7 +45,7 @@ export default function StandingChangesSettings() {
     finally { setBusy(false); }
   };
   return <>
-    <Header title="Standing Changes" description="Default rows for this client’s pay period files" />
+    <Header title="Recurring pay changes" description="Default rows for this client’s pay period files" />
     <div className="mx-auto max-w-4xl space-y-5 p-4 sm:p-6">
       <h2 className="text-lg font-semibold">Changes {activeCompany?.name || 'this client'} sends every period</h2>
       <p className="text-sm text-neutral-600">Staff enter a new amount or hours on the pay run each period, or choose None this period. Saving these defaults does not change a sent revision.</p>

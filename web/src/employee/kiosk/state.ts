@@ -47,7 +47,7 @@ export const SHORT_SHIFT_MS = 60 * 60_000;
 /** The meal question asks from 29:00 (4.9). */
 export const MEAL_QUESTION_MS = 29 * 60_000;
 /** Job tiles per page: tablet, phone, short phone (4.7). */
-export const PAGE_TILES = { tablet: 6, phone: 3, shortPhone: 2 } as const;
+export const PAGE_TILES = { tablet: 6, phone: 3, shortPhone: 2, compact: 4 } as const;
 export const OFFLINE_RETRY_STEPS_S = [5, 10, 20, 30] as const;
 export const CODE_MIN_DIGITS = 2;
 export const CODE_MAX_DIGITS = 24;

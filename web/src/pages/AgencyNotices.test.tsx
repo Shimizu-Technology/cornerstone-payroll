@@ -1541,7 +1541,7 @@ describe('AgencyNotices page', () => {
     expect((screen.getByLabelText('Client', { selector: '#notice-filter-client' }) as HTMLSelectElement).value).toBe('10');
     expect((screen.getByLabelText('Status', { selector: '#notice-filter-status' }) as HTMLSelectElement).value).toBe('overdue');
 
-    const backLink = screen.getByRole('link', { name: 'Back to Client Inbox' });
+    const backLink = screen.getByRole('link', { name: 'Back to Inbox' });
     expect(backLink.getAttribute('href')).toBe('/app/client-inbox?view=runs');
 
     fireEvent.change(screen.getByLabelText('Client', { selector: '#notice-filter-client' }), { target: { value: '' } });

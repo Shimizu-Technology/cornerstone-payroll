@@ -204,7 +204,7 @@ export function PayrollGoLive(): ReactElement {
         <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
           <div className="max-w-3xl">
             <div className="flex items-center gap-2 text-xs font-bold text-sky-300"><Route className="h-4 w-4" /> Controlled payroll launch</div>
-            <h1 className="mt-3 font-display text-3xl font-bold tracking-tight sm:text-4xl">Payroll go-live</h1>
+            <h1 className="mt-3 font-display text-3xl font-bold tracking-tight sm:text-4xl">Go-live checklist</h1>
             <p className="mt-3 max-w-2xl text-sm leading-6 text-neutral-300">Copy reviewed live setup into {activeCompany?.name || 'the successor client'}, prove two parallel payrolls against QuickBooks, and preserve an attributed approval record.</p>
           </div>
           <Badge className="w-fit border border-white/15 bg-white/10 px-3 py-1.5 text-white">

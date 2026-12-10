@@ -141,7 +141,7 @@ export default function TimekeepingRolesAccess(): ReactElement {
   return (
     <PageContainer className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold">Roles &amp; access</h1>
+        <h1 className="text-2xl font-semibold">Timekeeping access</h1>
         <p className="text-sm text-muted-foreground">Who can see and change this company&apos;s time, and what stays private.</p>
       </div>
       {state.status === 'loading' && <p role="status" className="text-sm text-neutral-600">Loading…</p>}

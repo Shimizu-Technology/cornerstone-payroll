@@ -71,7 +71,7 @@ export function Dashboard(): ReactElement {
   const importedCount = stats?.ytd_totals?.imported_payroll_count ?? 0;
 
   return <div>
-    <Header title="Home" actions={<Button onClick={() => navigate(payRunsHref)}>{readOnlyWorkspace ? 'Browse Pay Periods' : 'Manage pay periods'}</Button>} />
+    <Header title="Client overview" actions={<Button onClick={() => navigate(payRunsHref)}>{readOnlyWorkspace ? 'Browse Pay Periods' : 'Manage pay periods'}</Button>} />
     <div className="space-y-6 p-4 sm:p-6 lg:p-8">
       {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
       <Card>
@@ -122,7 +122,7 @@ export function Dashboard(): ReactElement {
         })}
       </CardContent></Card>}
 
-      <Card><CardContent className="pt-5"><Link to="/app/client-inbox" className="font-semibold text-primary-800 underline">Client Inbox</Link><p className="mt-2 text-sm text-neutral-600">{portalCounts ? `${portalCounts.waiting_count} waiting on staff · ${portalCounts.unread_count} unread across your clients` : 'Open portal work across your clients'}</p></CardContent></Card>
+      <Card><CardContent className="pt-5"><Link to="/app/client-inbox" className="font-semibold text-primary-800 underline">Inbox</Link><p className="mt-2 text-sm text-neutral-600">{portalCounts ? `${portalCounts.waiting_count} waiting on staff · ${portalCounts.unread_count} unread across your clients` : 'Open portal work across your clients'}</p></CardContent></Card>
       <nav aria-label="Payroll shortcuts" className="flex flex-wrap gap-4 text-sm font-semibold text-primary-800">
         <Link className="rounded px-1 py-2 underline" to={readOnlyWorkspace && activeCompanyId ? employeesPath(activeCompanyId) : employeeHref}>{readOnlyWorkspace ? 'Browse employees' : 'Add employee'}</Link>
         <Link className="rounded px-1 py-2 underline" to={payRunsHref}>{readOnlyWorkspace ? 'Browse pay periods' : 'Run payroll'}</Link>
