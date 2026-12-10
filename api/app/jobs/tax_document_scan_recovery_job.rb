@@ -7,6 +7,9 @@
 #   Tax malware scanning or Tax storage is unconfigured.
 # - Skips documents that have an active ScanTaxReturnDocumentJob poll lease so
 #   long legitimate backoff waits (30m/1h/2h) do not spawn duplicate chains.
+# - Measures pending age from the current pending cycle's start (recorded in
+#   Solid Cache or the row's updated_at, never created_at) so rescanned
+#   documents get a fresh retry and alert window.
 # - Emits a scrubbed Rails.error.report alert (table + ID + status only, zero
 #   PII) for any live document pending longer than 30 minutes.
 # - Caps recovery at MAX_PENDING_AGE by handing the job the final attempt index
@@ -36,11 +39,12 @@ class TaxDocumentScanRecoveryJob < ApplicationJob
         .where(scan_status: "pending", updated_at: ...(now - STALE_AFTER))
         .order(:updated_at, :id)
         .limit(BATCH_SIZE)
-        .pluck(:id, :organization_id, :updated_at, :created_at, :scanned_at)
+        .pluck(:id, :organization_id, :updated_at)
     end
 
-    stale_rows.each do |id, organization_id, updated_at, created_at, scanned_at|
-      if updated_at <= now - STUCK_ALERT_AFTER || (scanned_at.nil? && created_at <= now - STUCK_ALERT_AFTER)
+    stale_rows.each do |id, organization_id, updated_at|
+      pending_started_at = ScanTaxReturnDocumentJob.pending_since(id) || updated_at
+      if pending_started_at <= now - STUCK_ALERT_AFTER
         report_stuck_pending!(id)
       end
 
@@ -49,7 +53,8 @@ class TaxDocumentScanRecoveryJob < ApplicationJob
       claimed = claim_for_recovery!(id, organization_id, previous_updated_at: updated_at, now: now)
       next unless claimed
 
-      exhausted = updated_at <= now - MAX_PENDING_AGE || (scanned_at.nil? && created_at <= now - MAX_PENDING_AGE)
+      ScanTaxReturnDocumentJob.record_pending_since!(id, pending_started_at) if ScanTaxReturnDocumentJob.pending_since(id).nil?
+      exhausted = pending_started_at <= now - MAX_PENDING_AGE
       attempt = exhausted ? ScanTaxReturnDocumentJob::POLL_DELAYS.length : RECOVERY_ATTEMPT
       ScanTaxReturnDocumentJob.claim_poll_lease!(id, ttl: STALE_AFTER)
       ScanTaxReturnDocumentJob.perform_later(id, organization_id, attempt: attempt)

@@ -237,7 +237,8 @@ module Api
             return
           end
 
-          ScanTaxReturnDocumentJob.clear_poll_lease!(reloaded.id)
+          ScanTaxReturnDocumentJob.clear_scan_tracking!(reloaded.id)
+          ScanTaxReturnDocumentJob.record_pending_since!(reloaded.id, now)
           enqueue_scan(reloaded, force_upload: true)
           render json: { document: TaxReturnDocumentPayload.summary(reloaded) }
         end

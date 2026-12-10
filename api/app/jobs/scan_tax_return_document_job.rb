@@ -37,9 +37,15 @@ class ScanTaxReturnDocumentJob < ApplicationJob
   STUCK_ALERT_ATTEMPT = 4
   POLL_LEASE_PREFIX = "tax_doc_scan_poll_lease:"
   POLL_LEASE_BUFFER = 5.minutes
+  PENDING_SINCE_PREFIX = "tax_doc_scan_pending_since:"
+  PENDING_SINCE_TTL = 24.hours
 
   def self.poll_lease_key(document_id)
     "#{POLL_LEASE_PREFIX}#{Integer(document_id)}"
+  end
+
+  def self.pending_since_key(document_id)
+    "#{PENDING_SINCE_PREFIX}#{Integer(document_id)}"
   end
 
   def self.poll_lease_active?(document_id)
@@ -58,6 +64,30 @@ class ScanTaxReturnDocumentJob < ApplicationJob
     Rails.cache.delete(poll_lease_key(document_id))
   rescue StandardError
     false
+  end
+
+  def self.record_pending_since!(document_id, time = Time.current)
+    Rails.cache.write(pending_since_key(document_id), time.to_i, expires_in: PENDING_SINCE_TTL)
+  rescue StandardError
+    false
+  end
+
+  def self.pending_since(document_id)
+    epoch = Rails.cache.read(pending_since_key(document_id))
+    Time.zone.at(Integer(epoch)) if epoch.present?
+  rescue StandardError
+    nil
+  end
+
+  def self.clear_pending_since!(document_id)
+    Rails.cache.delete(pending_since_key(document_id))
+  rescue StandardError
+    false
+  end
+
+  def self.clear_scan_tracking!(document_id)
+    clear_poll_lease!(document_id)
+    clear_pending_since!(document_id)
   end
 
   def perform(document_id, organization_id, attempt: 0, force_upload: false)
@@ -79,22 +109,22 @@ class ScanTaxReturnDocumentJob < ApplicationJob
     rescue StandardError
       settled = settle!(document, "error")
       TaxDocumentScanner.cleanup(document)
-      self.class.clear_poll_lease!(document.id)
+      self.class.clear_scan_tracking!(document.id)
       report_scan_alert!(TaxDocumentScanner::ScanErrorAlert, document, status: "error") if settled
       raise
     end
 
     case status
     when "clean"
-      self.class.clear_poll_lease!(document.id)
+      self.class.clear_scan_tracking!(document.id)
       promote!(document, storage)
     when "infected"
-      self.class.clear_poll_lease!(document.id)
+      self.class.clear_scan_tracking!(document.id)
       discard!(document, storage)
     when "pending"
       handle_pending_or_exhaust!(document, attempt: attempt_index, reason: "awaiting_verdict")
     else
-      self.class.clear_poll_lease!(document.id)
+      self.class.clear_scan_tracking!(document.id)
       settled = settle!(document, status)
       report_scan_alert!(TaxDocumentScanner::ScanErrorAlert, document, status: status) if settled && status == "error"
     end
@@ -105,7 +135,7 @@ class ScanTaxReturnDocumentJob < ApplicationJob
   def handle_pending_or_exhaust!(document, attempt:, reason:, error_class: nil)
     if attempt >= POLL_DELAYS.length
       TaxDocumentScanner.cleanup(document)
-      self.class.clear_poll_lease!(document.id)
+      self.class.clear_scan_tracking!(document.id)
       settled = settle!(document, "error")
       report_scan_alert!(TaxDocumentScanner::ScanErrorAlert, document, status: "error") if settled
       PayrollTelemetry.log(:warn, "tax_document_scan_exhausted",
@@ -117,11 +147,13 @@ class ScanTaxReturnDocumentJob < ApplicationJob
       return
     end
 
-    if attempt >= STUCK_ALERT_ATTEMPT || document.updated_at <= STUCK_ALERT_AFTER.ago
+    pending_started_at = self.class.pending_since(document.id) || document.updated_at
+    if attempt >= STUCK_ALERT_ATTEMPT || pending_started_at <= STUCK_ALERT_AFTER.ago
       report_scan_alert!(TaxDocumentScanner::StuckPendingAlert, document, status: "pending")
     end
 
     delay = POLL_DELAYS[attempt]
+    self.class.record_pending_since!(document.id, pending_started_at) if self.class.pending_since(document.id).nil?
     self.class.claim_poll_lease!(document.id, ttl: delay + POLL_LEASE_BUFFER)
     PayrollTelemetry.log(:info, "tax_document_scan_deferred",
       tax_return_document_id: document.id,

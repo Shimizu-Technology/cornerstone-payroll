@@ -184,6 +184,46 @@ RSpec.describe "Tax document async scanning, recovery sweep, and backup job" do
         "tax_return_documents id=#{ancient.id} status=pending"
       )
     end
+
+    it "gives an old (>5h) rescanned document a fresh alert and retry window based on the rescan time, not created_at" do
+      TaxDocumentScanner.adapter = Class.new do
+        def initial_status = "pending"
+        def scan(document:, storage:, **) = "pending"
+      end.new
+
+      rescanned = create_pending_document!(filename: "old-rescanned.pdf")
+      rescan_time = 20.minutes.ago
+      TenantScope.as_tax_system(reason: "Simulate an old document rescanned 20m ago", actor: "spec") do
+        TaxReturnDocument.where(id: rescanned.id)
+          .update_all(created_at: 6.hours.ago, updated_at: rescan_time, scanned_at: nil)
+      end
+      ScanTaxReturnDocumentJob.record_pending_since!(rescanned.id, rescan_time)
+
+      reported = []
+      allow(Rails.error).to receive(:report) { |error, **opts| reported << [ error, opts ] }
+
+      described_class.perform_now
+
+      # 20m after rescan: recovered with RECOVERY_ATTEMPT (not exhausted) and NO false stuck alert.
+      enqueued = enqueued_jobs.select { |job| job[:job] == ScanTaxReturnDocumentJob }
+      expect(enqueued.size).to eq(1)
+      expect(enqueued.first[:args].last).to include("attempt" => TaxDocumentScanRecoveryJob::RECOVERY_ATTEMPT)
+      expect(reported).to be_empty
+
+      # After the rescan cycle itself exceeds 4h (even with a newer updated_at), recovery alerts and caps retries.
+      clear_enqueued_jobs
+      ScanTaxReturnDocumentJob.clear_poll_lease!(rescanned.id)
+      ScanTaxReturnDocumentJob.record_pending_since!(rescanned.id, 5.hours.ago)
+      TenantScope.as_tax_system(reason: "Age updated_at past 15m stale threshold", actor: "spec") do
+        TaxReturnDocument.where(id: rescanned.id).update_all(updated_at: 20.minutes.ago)
+      end
+
+      described_class.perform_now
+      enqueued = enqueued_jobs.select { |job| job[:job] == ScanTaxReturnDocumentJob }
+      expect(enqueued.size).to eq(1)
+      expect(enqueued.first[:args].last).to include("attempt" => ScanTaxReturnDocumentJob::POLL_DELAYS.length)
+      expect(reported.map { |err, _| err.class }).to eq([ TaxDocumentScanner::StuckPendingAlert ])
+    end
   end
 
   describe TaxDocumentBackupJob do

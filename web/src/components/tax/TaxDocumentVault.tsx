@@ -212,7 +212,7 @@ function DocumentRow({ returnId, document, onChange, onDelete }: DocumentRowProp
             </Badge>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 flex-wrap items-center gap-1">
           {document.scan_status === 'error' && (
             <Button type="button" variant="outline" disabled={busy} onClick={rescan}>
               <RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Rescan
