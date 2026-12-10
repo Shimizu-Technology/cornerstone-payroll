@@ -464,7 +464,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
       </div>
 
       {/* Nav: all clients, then the selected client's frame, then the firm */}
-      <nav aria-label="Main menu" className={cn('min-h-0 flex-1 overflow-y-auto pb-4', collapsed ? 'space-y-2 px-2 pt-2' : 'px-3 pt-1')}>
+      <nav aria-label="Main menu" className={cn('relative min-h-0 flex-1 overflow-y-auto pb-4', collapsed ? 'space-y-2 px-2 pt-2' : 'px-3 pt-1')}>
         {allClientsGroups.map((group) => renderGroup(group, 'section'))}
 
         {clientGroups.length > 0 && (

@@ -16,7 +16,7 @@ import { Select } from '@/components/ui/select';
 import { NumericInput } from '@/components/ui/numeric-input';
 import { CONTROL_HEIGHT, controlClassName, FIELD_LABEL } from '@/components/ui/field-styles';
 import { nonEmployeeChecksApi, companiesApi, payrollLiabilityCenterApi, type CompanyDetail } from '@/services/api';
-import { useAuth } from '@/contexts/AuthContext';
+import { useOptionalAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import type { NonEmployeeCheck, NonEmployeeCheckType, OutgoingPaymentMethod, PaymentPeriodType, PayrollLiabilityCenter as PayrollLiabilityCenterData, PayrollLiabilityCenterObligation } from '@/types';
 import { NonEmployeeCheckEditModal } from '@/components/checks/NonEmployeeCheckEditModal';
@@ -178,8 +178,8 @@ function periodPayload(form: Pick<FormState, 'payment_period_type' | 'tax_year' 
 
 export function ChecksPayments() {
   const { activeCompanyId } = useCompany();
-  const { hasCapability } = useAuth();
-  const canUsePrinterProfiles = hasCapability('use_printer_profiles');
+  // The check preview harness renders this page without an auth provider; no provider, no printer link.
+  const canUsePrinterProfiles = useOptionalAuth()?.hasCapability('use_printer_profiles') === true;
   const [checks, setChecks] = useState<NonEmployeeCheck[]>([]);
   const [company, setCompany] = useState<CompanyDetail | null>(null);
   const [liabilityCenter, setLiabilityCenter] = useState<PayrollLiabilityCenterData | null>(null);

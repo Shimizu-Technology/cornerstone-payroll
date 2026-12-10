@@ -24,7 +24,8 @@ async function fixture(page: Page) {
 
 async function switchToSecondClient(page: Page, width: number) {
   if (width < 1024) await page.getByRole('button', { name: 'Open navigation' }).click();
-  await page.getByRole('button', { name: /First client/ }).first().click();
+  const menu = width < 1024 ? page.getByRole('dialog', { name: 'Navigation' }) : page.getByRole('navigation', { name: 'Main menu' });
+  await menu.getByRole('button', { name: /First client/ }).click();
   await page.getByRole('button', { name: 'Second client' }).click();
 }
 

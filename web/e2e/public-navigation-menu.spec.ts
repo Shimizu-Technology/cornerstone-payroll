@@ -1,0 +1,204 @@
+import { expect, test, type Page } from '@playwright/test';
+
+// The payroll menu reads top to bottom by scope: work across all clients, then the
+// selected client inside a framed "Working on" block, then the firm's own setup.
+type Role = 'org_admin' | 'manager' | 'client';
+
+const CAPABILITIES: Record<Role, string[]> = {
+  org_admin: [
+    'payroll_operations', 'manage_payroll_fields', 'use_printer_profiles', 'manage_own_aire_account_link',
+    'view_client_profitability', 'manage_employee_app_switch', 'manage_organization_modules', 'manage_release_notes',
+  ],
+  manager: ['payroll_operations', 'manage_payroll_fields', 'use_printer_profiles', 'manage_own_aire_account_link'],
+  client: [],
+};
+
+const CLIENTS = ['Harbor Finch Kitchen', 'Coral Path Bakery', 'Latte Stone Coffee', 'Reef Line Charters', 'Sunset Point Grill', 'Banyan Hardware'];
+
+async function mockApi(page: Page, role: Role) {
+  const isClient = role === 'client';
+  const companies = CLIENTS.map((name, index) => ({
+    id: 14 + index,
+    organization_id: 1,
+    organization_name: 'Cornerstone Demo Firm',
+    name,
+    active: true,
+    demo: false,
+    pay_frequency: 'biweekly',
+    active_employees: 6 + index,
+    total_employees: 6 + index,
+    payroll_environment: 'live',
+    client_capabilities: isClient ? [] : ['manage_client_configuration', 'manage_client_administration'],
+  }));
+  await page.route('**/api/v1/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    let body: unknown = { data: [] };
+    if (path.endsWith('/auth/me')) {
+      body = {
+        user: {
+          id: 1,
+          email: 'demo@example.test',
+          name: 'Demo User',
+          role,
+          organization_id: 1,
+          company_id: 14,
+          client_access_level: isClient ? 'manager' : null,
+          capabilities: CAPABILITIES[role],
+          assigned_company_ids: companies.map((company) => company.id),
+        },
+      };
+    } else if (path.endsWith('/companies')) {
+      body = {
+        companies: isClient ? companies.slice(0, 1) : companies,
+        current_company_id: 14,
+        can_manage_clients: !isClient,
+        can_switch_company: !isClient,
+      };
+    } else if (path.endsWith('/remittance_queue/availability')) {
+      body = { available: false };
+    }
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+  });
+}
+
+const groupHeadings = async (page: Page) => {
+  const nav = page.getByRole('navigation', { name: 'Main menu' });
+  await expect(nav.getByRole('link', { name: /^(Inbox|Dashboard)$/ })).toBeVisible();
+  return nav.locator('[data-nav-group]').evaluateAll((groups) => groups.map((group) => group.getAttribute('aria-label')));
+};
+
+test.describe('Payroll menu on a computer', () => {
+  test('an org admin sees all-clients work, the framed client, and folded firm groups', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await mockApi(page, 'org_admin');
+    await page.goto('/app');
+
+    const nav = page.getByRole('navigation', { name: 'Main menu' });
+    await expect(nav.getByRole('link', { name: 'Inbox' })).toBeVisible();
+    expect(await groupHeadings(page)).toEqual([
+      'All clients', 'Payroll', 'Client portal', 'People', 'Time & shifts', 'Client setup', 'Your firm (all clients)', 'Firm finances (all clients)',
+    ]);
+    const frame = nav.getByRole('region', { name: 'Working on Harbor Finch Kitchen' });
+    await expect(frame.getByRole('link', { name: 'Client overview' })).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('heading', { name: 'Client overview', level: 1 })).toBeVisible();
+
+    // Setup and firm groups fold with a count; daily work never does.
+    const firm = nav.getByRole('button', { name: /^Your firm \(all clients\)/ });
+    await expect(firm).toHaveAttribute('aria-expanded', 'false');
+    await expect(nav.getByRole('link', { name: 'Users & access' })).toHaveCount(0);
+    await firm.click();
+    await expect(nav.getByRole('link', { name: 'Users & access' })).toBeVisible();
+    await page.reload();
+    await expect(nav.getByRole('button', { name: /^Your firm \(all clients\)/ })).toHaveAttribute('aria-expanded', 'true');
+
+    // Rows are comfortable to read and click.
+    const box = await nav.getByRole('link', { name: 'Pay periods' }).boundingBox();
+    expect(box?.height).toBeGreaterThanOrEqual(42);
+
+    // The switcher has its own client search.
+    await frame.getByRole('button', { name: /Harbor Finch Kitchen/ }).click();
+    await page.getByRole('searchbox', { name: 'Search clients' }).fill('latte');
+    await expect(page.getByRole('button', { name: 'Coral Path Bakery' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Latte Stone Coffee' }).click();
+    await expect(nav.getByRole('region', { name: 'Working on Latte Stone Coffee' })).toBeVisible();
+
+    // Personal pages live in the account menu.
+    await page.getByRole('button', { name: 'Open account menu' }).click();
+    for (const name of ['Account & security', 'Notifications', 'My printer & checks', 'My time-clock login']) {
+      await expect(page.getByTestId('account-menu').getByRole('link', { name })).toBeVisible();
+    }
+  });
+
+  test('Find a page or client opens search that knows old names and everyday words', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await mockApi(page, 'org_admin');
+    await page.goto('/app');
+
+    await page.getByRole('button', { name: 'Find a page or client…' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Find a page or client' });
+    const input = dialog.getByRole('textbox', { name: 'Find a page or client' });
+    await input.fill('printer');
+    await expect(dialog.getByRole('button', { name: /^My printer & checks/ })).toBeVisible();
+    await input.fill('Standing Changes');
+    await expect(dialog.getByRole('button', { name: /^Recurring pay changes/ })).toContainText('Used to be called “Standing Changes”');
+    await input.fill('reminder');
+    await dialog.getByRole('button', { name: /^Payroll reminders/ }).click();
+    await expect(page).toHaveURL(/\/payroll-reminders$/);
+    await expect(page.getByRole('heading', { name: 'Payroll reminders', level: 1 })).toBeVisible();
+    // Client setup opens by itself on one of its own pages.
+    await expect(page.getByRole('button', { name: /^Client setup/ })).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  test('Hide menu leaves an icon rail with a clear Show menu button', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await mockApi(page, 'manager');
+    await page.goto('/app');
+    await page.getByRole('button', { name: 'Hide menu' }).click();
+    await expect(page.getByRole('button', { name: 'Show menu' })).toBeVisible();
+    await page.getByRole('button', { name: 'Show menu' }).click();
+    await expect(page.getByRole('button', { name: 'Hide menu' })).toBeVisible();
+  });
+
+  test('a processor sees only the firm pages their role allows', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await mockApi(page, 'manager');
+    await page.goto('/app');
+    expect(await groupHeadings(page)).toEqual(['All clients', 'Payroll', 'Client portal', 'People', 'Client setup', 'Your firm (all clients)']);
+    await page.getByRole('button', { name: /^Your firm \(all clients\)/ }).click();
+    const firm = page.getByRole('group', { name: 'Your firm (all clients)' });
+    await expect(firm.getByRole('link')).toHaveText(['All clients']);
+  });
+
+  test('a client manager keeps a short menu with nothing firm-wide', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await mockApi(page, 'client');
+    await page.goto('/app');
+    await expect(page.getByRole('link', { name: 'Dashboard' })).toBeVisible();
+    expect(await groupHeadings(page)).toEqual(['Payroll', 'Files & messages', 'People', 'Settings']);
+    await expect(page.locator('[data-nav-fold]')).toHaveCount(0);
+  });
+});
+
+test.describe('Payroll menu on a 390px phone', () => {
+  test('the top bar names the scope and offers Find', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockApi(page, 'org_admin');
+    await page.goto('/app/client-inbox');
+
+    const topBar = page.locator('[data-app-top-bar]');
+    await expect(topBar.getByTestId('phone-header-scope')).toHaveText('All clientsInbox');
+    await expect(topBar.getByText('Harbor Finch Kitchen')).toHaveCount(0);
+
+    await page.goto('/app/account-security');
+    await expect(topBar.getByTestId('phone-header-scope')).toHaveText('Just youAccount & security');
+
+    await page.goto('/companies/14/employees');
+    await expect(topBar.getByTestId('phone-header-scope')).toContainText('Working on');
+    await expect(topBar.getByTestId('phone-header-scope')).toContainText('Harbor Finch Kitchen');
+
+    // Tapping the client name opens client search directly.
+    await topBar.getByRole('button', { name: /Working on Harbor Finch Kitchen/ }).click();
+    await expect(page.getByRole('dialog', { name: 'Switch client' })).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    await topBar.getByRole('button', { name: 'Find a page or client' }).click();
+    await expect(page.getByRole('dialog', { name: 'Find a page or client' })).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // Nothing scrolls sideways at phone width.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+
+  test('the drawer keeps the same order with the client framed', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockApi(page, 'manager');
+    await page.goto('/app');
+    await page.getByRole('button', { name: 'Open navigation' }).click();
+    const drawer = page.getByRole('dialog', { name: 'Navigation' });
+    await expect(drawer.getByRole('button', { name: 'Find a page or client…' })).toBeVisible();
+    await expect(drawer.getByRole('region', { name: 'Working on Harbor Finch Kitchen' })).toBeVisible();
+    await expect(drawer.getByRole('button', { name: 'Hide menu' })).toHaveCount(0);
+    await drawer.getByRole('link', { name: 'Inbox' }).click();
+    await expect(page).toHaveURL(/\/app\/client-inbox$/);
+  });
+});

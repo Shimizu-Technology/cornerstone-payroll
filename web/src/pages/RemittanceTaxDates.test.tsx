@@ -22,7 +22,7 @@ vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({ activeCompanyId, activeOrganizationId: 1 }),
 }));
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ hasCapability: (capability: string) => capability === 'use_printer_profiles' }),
+  useOptionalAuth: () => ({ hasCapability: (capability: string) => capability === 'use_printer_profiles' }),
 }));
 vi.mock('@/components/checks/CheckRegister', () => ({ CheckRegister: () => null }));
 
