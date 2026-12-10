@@ -87,6 +87,31 @@ RSpec.describe Efw2AddressAbbreviation do
     expect(abbreviate("#123 Marine Corps Drive")).to eq("#123 MARINE CORPS DR")
   end
 
+  it "recognizes a unit whose letter is a full directional on the first pass, keeping the letter as entered" do
+    {
+      "1234 Main Street, Building West" => "1234 MAIN ST BLDG WEST",
+      "1234 Main Street, Floor West" => "1234 MAIN ST FL WEST",
+      "1234 Main Street, Room North" => "1234 MAIN ST RM NORTH",
+      "1234 Main Street, Department East" => "1234 MAIN ST DEPT EAST",
+      "1234 Marine Corps Drive, Building North" => "1234 MARINE CORPS DR BLDG NORTH",
+      "1234 Chalan San Antonio, Suite East" => "1234 CHALAN SAN ANTONIO STE EAST",
+      "1234 Marine Corps Drive Apartment South" => "1234 MARINE CORPS DR APT SOUTH"
+    }.each do |input, expected|
+      once = abbreviate(input)
+      expect(once).to eq(expected), "#{input} => #{once}"
+      expect(described_class.abbreviate(once, width: 22)).to eq(once)
+    end
+  end
+
+  it "reads dotted compound directionals as one directional" do
+    expect(abbreviate("123456 Main Street N.W.")).to eq("123456 MAIN ST NW")
+    expect(abbreviate("1234 N.W. 23rd Street, Apt. #4")).to eq("1234 NW 23RD ST APT #4")
+    expect(abbreviate("1234 S.E. Boulevard, Suite 100")).to eq("1234 SE BLVD STE 100")
+    expect(abbreviate("1234 Main Street, N. E. Wing 22")).to eq("1234 MAIN STREET NE WING 22")
+    expect(abbreviate("P.O. Box 12345, Hagatna Main")).to eq("PO BOX 12345 HAGATNA MAIN")
+    expect(abbreviate("39.2 Road Apartment 7 Upper Unit")).to eq("39.2 ROAD APT 7 UPPER UNIT")
+  end
+
   it "returns a line that fits byte for byte, without normalizing spaces" do
     expect(described_class.abbreviate("123  MAIN ST", width: 22)).to eq("123  MAIN ST")
     expect(described_class.abbreviate("P.O. BOX 1", width: 22)).to eq("P.O. BOX 1")
@@ -107,7 +132,11 @@ RSpec.describe Efw2AddressAbbreviation do
     "12345678901234567 N South", "4059 Mt. Lee Drive", "2211 N. First Street, Building 3", "100 Avenue of the Americas",
     "33 1/2 Avenue, Suite 200", "39.2 Road Apartment 7", "1234 5th Avenue Suite 100", "12345 10th Street North",
     "500 Northeast Multnomah Street Suite 1000", "123  Main St", "1234 Chalan Pale Duenas Tamuning",
-    "1 Hill Road Apartment 4B Northwest Side"
+    "1 Hill Road Apartment 4B Northwest Side", "1234 Main Street, Building West", "1234 Main Street, Floor West",
+    "1234 Main Street, Room North", "1234 Main Street, Department East", "1234 Marine Corps Drive, Building North",
+    "1234 Chalan San Antonio, Suite East", "1234 Marine Corps Drive Apartment South", "123456 Main Street N.W.",
+    "1234 N.W. 23rd Street, Apt. #4", "1234 S.E. Boulevard, Suite 100", "1234 S.W. Marine Corps Drive Suite 2001",
+    "1234 Northwest Marine Corps Drive Building Northwest"
     ]
   end
 

@@ -79,6 +79,8 @@ module Efw2AddressAbbreviation
   private
 
   def standard_form(text)
+    # N.W., S. E. and the like are one directional (NW), not two.
+    text = text.gsub(/(?<![A-Z0-9])([NS])\. ?([EW])\.?(?=[ ,]|\z)/, '\\1\\2')
     tokens = text.gsub(/(?<!\d)\.|\.(?!\d)/, " ").tr(",", " ").split
     tokens = po_box(tokens)
     unit_start = tokens.each_index.find { |i| unit_designator?(tokens, i) } || tokens.length
@@ -103,8 +105,10 @@ module Efw2AddressAbbreviation
     (UNIT_DESIGNATORS.key?(token) || UNIT_ABBREVIATIONS.include?(token)) && unit_number?(tokens[index + 1])
   end
 
+  # A unit number or letter, including a full directional used as the unit
+  # letter ("BUILDING WEST"), which stays as entered.
   def unit_number?(token)
-    token.present? && (token.match?(/\d/) || token.match?(/\A[A-Z]\z/) || token.start_with?("#"))
+    token.present? && (token.match?(/\d/) || token.match?(/\A[A-Z]\z/) || token.start_with?("#") || DIRECTIONALS.fetch(token, "").length == 1)
   end
 
   # Leading house number tokens ("123", "12B", "#123", "1/2"), never an ordinal street name ("5TH").
