@@ -15,7 +15,7 @@
 // are tested at their edges, not near them.
 import { expect, test, type Page } from '@playwright/test';
 import {
-  VIEWPORTS,
+  LANDING_VIEWPORTS,
   advance,
   boxOf,
   centerOf,
@@ -83,7 +83,7 @@ async function proceed(page: Page, _state: MockState, t: Transition): Promise<vo
   await expect.poll(() => currentScreen(page), { message: `${t.id}: a forward tap on ${before} works after the lock` }).not.toBe(before);
 }
 
-for (const vp of VIEWPORTS) {
+for (const vp of LANDING_VIEWPORTS) {
   test.describe(`kiosk double and triple taps ${vp.name} ${viewportTag(vp)}`, () => {
     useKioskContext(vp);
 
