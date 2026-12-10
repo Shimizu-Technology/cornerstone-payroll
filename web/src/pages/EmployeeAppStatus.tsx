@@ -129,7 +129,7 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
 
           <section aria-label="Filters" className="space-y-3">
             <div>
-              <div className="-m-1 flex flex-nowrap gap-2 overflow-x-auto p-1" role="group" aria-label="Show only" data-scroll-row>
+              <div className="-m-2 flex flex-nowrap gap-2 overflow-x-auto p-2" role="group" aria-label="Show only" data-scroll-row>
                 <FilterChip label="All active employees" count={summary.total} pressed={filter === null} onClick={() => setFilter(null)} />
                 {STATUS_FILTERS.map(([key, label]) => (
                   <FilterChip key={key} label={label} count={summary[key]} pressed={filter === key}

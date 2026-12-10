@@ -670,7 +670,7 @@ export function Box12Classifications({
               ) : (
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="-m-1 flex min-w-0 flex-nowrap gap-1.5 overflow-x-auto p-1" role="group" aria-label="Filter employees" data-scroll-row>
+                    <div className="-m-2 flex min-w-0 flex-nowrap gap-1.5 overflow-x-auto p-2" role="group" aria-label="Filter employees" data-scroll-row>
                       {([
                         ['all', `All (${employees.length})`],
                         ['unresolved', `Needs review (${employees.filter(isEmployeeActionNeeded).length})`],

@@ -102,7 +102,7 @@ export function StaffEmployeeContactDetails(): ReactElement {
       <div className="relative z-0 space-y-8 p-4 sm:p-6 lg:p-8">
         {canViewSharedInboxReport && (
           <div className="border-b border-neutral-200 pb-4">
-            <div role="tablist" aria-label="Contact details sections" data-scroll-row className="-m-1 flex flex-nowrap gap-2 overflow-x-auto p-1">
+            <div role="tablist" aria-label="Contact details sections" data-scroll-row className="-m-2 flex flex-nowrap gap-2 overflow-x-auto p-2">
               <button
                 type="button"
                 role="tab"

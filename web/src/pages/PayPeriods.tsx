@@ -1011,7 +1011,7 @@ export function PayPeriods() {
 
         {/* Status filter tabs: one row that scrolls sideways when it doesn't fit */}
         <div className="mb-4">
-          <div role="group" aria-label="Filter pay periods by status" data-scroll-row className="-m-1 flex flex-nowrap gap-2 overflow-x-auto p-1">
+          <div role="group" aria-label="Filter pay periods by status" data-scroll-row className="-m-2 flex flex-nowrap gap-2 overflow-x-auto p-2">
             <Button
               variant={statusFilter === undefined ? 'primary' : 'outline'}
               size="sm"
