@@ -230,7 +230,7 @@ describe('Sidebar entitlement adaptation', () => {
   it('marks only the entry for the open Organization Package tab as current', () => {
     actor.clientManagement = true;
     actor.extraCapabilities = ['manage_organization_modules'];
-    const current = () => ['Firm plan & defaults', 'Pay-run checklist (all clients)'].filter((name) => link(name)?.getAttribute('aria-current') === 'page');
+    const current = (): string[] => ['Firm plan & defaults', 'Pay-run checklist (all clients)'].filter((name) => link(name)?.getAttribute('aria-current') === 'page');
     let view = renderSidebar(staff(), '/settings/organization-package?tab=firm-defaults');
     expect(current()).toEqual(['Firm plan & defaults']);
     view.unmount();

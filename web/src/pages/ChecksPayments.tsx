@@ -780,9 +780,11 @@ export function ChecksPayments() {
             {form.payment_method === 'check' && <div className="mt-4 rounded-xl border border-primary-100 bg-primary-50 p-4 text-sm text-primary-900">
               Checks &amp; payments uses the same stock type and X/Y alignment as payroll checks.
               Before printing on live check stock, test on plain paper or a photocopy of the real check first.
-              <Link to="/check-settings" className="ml-1 font-medium text-blue-700 underline underline-offset-2">
-                Open My printer &amp; checks
-              </Link>
+              {canUsePrinterProfiles && (
+                <Link to="/check-settings" className="ml-1 font-medium text-blue-700 underline underline-offset-2">
+                  Open My printer &amp; checks
+                </Link>
+              )}
             </div>}
             <div className="mt-4 grid grid-cols-1 gap-2 sm:flex">
               <Button onClick={handleCreate} disabled={creating}>{creating ? 'Creating...' : form.liability_entry_ids.length > 0 ? 'Prepare Payment' : 'Create Payment'}</Button>

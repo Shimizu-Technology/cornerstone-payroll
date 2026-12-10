@@ -23,7 +23,7 @@ const staff = (overrides: Record<string, unknown> = {}) => ({
   company_id: 7, company_plan: 'base', company_addons: [], company_modules: ['core.payroll'], company_legacy: false,
   payer_type: 'firm', enforcement_mode: 'advisory', limits_summary: {}, ...overrides,
 });
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Searches the open menu (by today's name or the old one) and reports whether the command with that label is offered. */
 async function offers(query: string, label = query): Promise<boolean> {
   const input = screen.getByRole('textbox', { name: 'Find a page or client' });

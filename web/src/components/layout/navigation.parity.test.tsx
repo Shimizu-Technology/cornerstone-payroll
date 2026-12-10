@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, useLocation } from 'react-router';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthEntitlements, StaffAuthEntitlements } from '@/services/platform-entitlements';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
@@ -20,6 +20,8 @@ interface TestCompany {
   historical_payroll_enabled: boolean;
   firm_ops_enabled: boolean;
   practice_portal: boolean;
+  test_workspace?: boolean;
+  migration_rehearsal_status?: string;
   form_941x_workspace_available: boolean;
   client_managed_employee_lifecycle: boolean;
   has_open_employee_verifications: boolean;
@@ -39,6 +41,7 @@ const ROLE_CAPABILITIES: Record<TestRole, string[]> = {
     'manage_employee_app_switch',
     'manage_organization_modules',
     'manage_release_notes',
+    'manage_client_administration',
   ],
   org_admin: [
     'payroll_operations',
@@ -49,12 +52,15 @@ const ROLE_CAPABILITIES: Record<TestRole, string[]> = {
     'manage_employee_app_switch',
     'manage_organization_modules',
     'manage_release_notes',
+    'manage_client_administration',
   ],
+  // Mirrors StaffRolePolicy::CAPABILITY_ROLES: managers hold manage_client_administration, accountants don't.
   manager: [
     'payroll_operations',
     'manage_payroll_fields',
     'use_printer_profiles',
     'manage_own_aire_account_link',
+    'manage_client_administration',
   ],
   accountant: [
     'payroll_operations',
@@ -112,10 +118,10 @@ vi.mock('@/hooks/useW2cCorrectionsAvailability', () => ({
   useW2cCorrectionsAvailability: (_companyId: number | null, enabled: boolean) => enabled && state.w2cAvailable,
 }));
 vi.mock('@/hooks/useRemittanceQueueAvailability', () => ({
-  useRemittanceQueueAvailability: (_scope: string, enabled: boolean) => enabled && state.remittanceAvailable,
+  useRemittanceQueueAvailability: (_scope: string, enabled: boolean): boolean => enabled && state.remittanceAvailable,
 }));
 vi.mock('@/hooks/useAccountingHandoffAvailability', () => ({
-  useAccountingHandoffAvailability: (_organizationId: number | null, enabled: boolean) => enabled && state.accountingHandoffAvailable,
+  useAccountingHandoffAvailability: (_organizationId: number | null, enabled: boolean): boolean => enabled && state.accountingHandoffAvailable,
 }));
 vi.mock('@/support/grant', () => ({ supportToken: null }));
 vi.mock('./CompanySwitcher', () => ({ CompanySwitcher: () => null }));
@@ -217,6 +223,7 @@ interface ScenarioOptions {
   taxWorkspaceActive?: boolean;
   taxPracticeModule?: boolean;
   remittanceAvailable?: boolean;
+  practiceCopy?: boolean;
 }
 
 function configureScenario(role: TestRole, clientKind: ClientKind, options: ScenarioOptions = {}) {
@@ -253,6 +260,7 @@ function configureScenario(role: TestRole, clientKind: ClientKind, options: Scen
       historical_payroll_enabled: options.historicalPayrollEnabled ?? false,
       firm_ops_enabled: options.clientFirmOpsEnabled ?? false,
       practice_portal: options.practicePortal ?? false,
+      test_workspace: options.practiceCopy ?? false,
       form_941x_workspace_available: options.form941xAvailable ?? false,
       client_managed_employee_lifecycle: options.clientManagedLifecycle ?? false,
       has_open_employee_verifications: false,
@@ -334,8 +342,12 @@ interface StaffScenario {
   form941x?: boolean;
   w2c?: boolean;
   verifyHref?: string | null;
+  /** Updates to verify for another client (the selected one has none): listed with the firm-wide work. */
+  verifyElsewhereHref?: string | null;
   accountingHandoff?: boolean;
   remittance?: boolean;
+  /** The overrides report capability; super admins, org admins and managers hold it. */
+  overridesReport?: boolean;
 }
 
 /** The sidebar groups a staff member sees, top to bottom: all clients, the selected client's frame, then the firm. */
@@ -352,8 +364,10 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
     form941x = false,
     w2c = false,
     verifyHref = null,
+    verifyElsewhereHref = null,
     accountingHandoff = false,
     remittance = false,
+    overridesReport = scenario.role !== 'accountant',
   } = scenario;
   const superAdmin = role === 'super_admin';
   const admin = role === 'super_admin' || role === 'org_admin';
@@ -361,7 +375,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
   // Super admins, org admins and managers hold the selected client's configuration and administration grants.
   const clientGrants = company && !accountant;
   const timekeeping = demo && company;
-  const companyPath = (path: string, fallback: string) => (company ? `/companies/7${path}` : fallback);
+  const companyPath = (path: string, fallback: string): string => (company ? `/companies/7${path}` : fallback);
 
   const sections: RenderedSidebarSection[] = [
     {
@@ -371,6 +385,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
         ...(remittance ? [item('Withheld money', '/app/remittance-queue', 'lucide-piggy-bank')] : []),
         ...(payrollOperations ? [item('Agency notices', '/app/agency-notices', 'lucide-file-exclamation-point')] : []),
         item('Year-end filing', '/year-end', 'lucide-calendar-check'),
+        ...(verifyElsewhereHref && payrollOperations ? [item('Updates to verify', verifyElsewhereHref, 'lucide-badge-check')] : []),
       ],
     },
     {
@@ -475,6 +490,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
             item('Tax rates & tables', '/settings/tax-config', 'lucide-percent'),
           ]
         : []),
+      ...(overridesReport ? [item('Exceptions & approvals', '/reports/overrides', 'lucide-shield-alert')] : []),
       ...(accountingHandoff && payrollOperations ? [item('Re-keying log', '/reports/accounting-handoff', 'lucide-timer')] : []),
       ...(admin
         ? [
@@ -513,7 +529,7 @@ interface ClientScenario {
 
 /** A client portal login's sidebar: the same groups, in their own words, with nothing firm-wide. */
 function expectedClientSections({ portals = true, company = true, viewer = false, teamAccess = false }: ClientScenario = {}): RenderedSidebarSection[] {
-  const companyPath = (path: string, fallback: string) => (company ? `/companies/7${path}` : fallback);
+  const companyPath = (path: string, fallback: string): string => (company ? `/companies/7${path}` : fallback);
   const sections: RenderedSidebarSection[] = [
     {
       section: 'Payroll',
@@ -563,12 +579,12 @@ function expectedClientSections({ portals = true, company = true, viewer = false
 // matrix on origin/main (not generated from navigation.ts). The regroup may move or rename links,
 // but no role may gain or lose a page — except the buried pages it deliberately surfaces (each
 // gated exactly like the page's own route) and Firm defaults, which is now a tab found in ⌘K.
-const BEFORE_PRIMARY_STAFF = (portals: boolean) => [
+const BEFORE_PRIMARY_STAFF = (portals: boolean): string[] => [
   '/app', '/app/client-inbox', '/app/agency-notices', '/companies/7/employees',
   ...(portals ? ['/companies/7/employee-app/rollout', '/companies/7/employee-app/status'] : []),
   '/companies/7/employees/contact-details', '/departments', '/companies/7/pay-runs', '/checks-payments', '/reports', '/year-end', '/employee-loans',
 ];
-const BEFORE_PRIMARY_CLIENT = (portals: boolean) => [
+const BEFORE_PRIMARY_CLIENT = (portals: boolean): string[] => [
   '/app', '/payroll-files', '/messages', '/companies/7/employees',
   ...(portals ? ['/companies/7/employee-app/rollout', '/companies/7/employee-app/status'] : []),
   '/companies/7/employees/contact-details', '/departments', '/companies/7/pay-runs', '/reports', '/documents', '/change-requests', '/support-access',
@@ -579,7 +595,7 @@ const BEFORE_TIMEKEEPING_DEMO = [
   '/companies/7/timekeeping-assignments', '/companies/7/timekeeping-kiosks', '/companies/7/timekeeping-review', '/companies/7/timekeeping-roles-access',
   '/companies/7/timekeeping-location-rules', '/companies/7/timekeeping-workforce-exports', '/companies/7/timekeeping-activity-history',
 ];
-const BEFORE_SETTINGS = (role: TestRole, demo: boolean, portals: boolean) => {
+const BEFORE_SETTINGS = (role: TestRole, demo: boolean, portals: boolean): string[] => {
   if (role === 'accountant') {
     return ['/app/aire-account-connection', '/companies/7/operating-profile', '/companies/7/package', '/pay-schedule-settings', '/check-settings', '/payroll-fields', '/app/aire-history-approval'];
   }
@@ -593,11 +609,11 @@ const BEFORE_SETTINGS = (role: TestRole, demo: boolean, portals: boolean) => {
     ...(admin ? ['/time-tracking-sources', '/app/aire-history-approval'] : []),
   ];
 };
-const BEFORE_PORTAL = (clientConfiguration: boolean) => [
+const BEFORE_PORTAL = (clientConfiguration: boolean): string[] => [
   '/settings/payroll-submissions', '/settings/client-messages', '/settings/client-documents',
   ...(clientConfiguration ? ['/settings/client-change-requests'] : []),
 ];
-const BEFORE_ADMIN = (superAdmin: boolean, demo: boolean) => [
+const BEFORE_ADMIN = (superAdmin: boolean, demo: boolean): string[] => [
   ...(superAdmin ? ['/settings/organizations'] : []),
   '/settings/activity', '/settings/clients', '/settings/organization-package', '/settings/organization-package?tab=firm-defaults',
   '/settings/organization-package?tab=checklists', '/settings/tax-config', '/settings/users',
@@ -622,8 +638,12 @@ function beforeRegroupHrefs(role: TestRole, clientKind: ClientKind): string[] {
 /** Buried pages the regroup surfaces, each shown only to people its own route already lets in. */
 function surfacedHrefs(role: TestRole, clientKind: ClientKind): string[] {
   if (role === 'client') return [];
-  // Company policies and Licenses & certificates: payroll staff on a client whose plan has Portals & HR.
-  return clientKind === 'no_portals' ? [] : ['/companies/7/policies', '/companies/7/credentials'];
+  return [
+    // Company policies and Licenses & certificates: payroll staff on a client whose plan has Portals & HR.
+    ...(clientKind === 'no_portals' ? [] : ['/companies/7/policies', '/companies/7/credentials']),
+    // Exceptions & approvals: the overrides report capability (not accountants).
+    ...(role === 'accountant' ? [] : ['/reports/overrides']),
+  ];
 }
 
 /** The account menu's own links, which were in the account menu before the regroup too. */
@@ -709,7 +729,7 @@ describe('Sidebar regroup matrix across roles and client types (labels, hrefs, a
     );
     const nav = screen.getByRole('navigation', { name: 'Main menu' });
     const frame = within(nav).getByRole('region', { name: 'Working on Demo Client' });
-    const groupIds = (container: Element) =>
+    const groupIds = (container: Element): Array<string | null> =>
       Array.from(container.querySelectorAll('[data-nav-group]')).map((group) => group.getAttribute('data-nav-group'));
     expect(groupIds(frame)).toEqual(['payroll', 'client_portal', 'people', 'time', 'client_setup']);
     expect(groupIds(nav)).toEqual(['all_clients', 'payroll', 'client_portal', 'people', 'time', 'client_setup', 'firm', 'firm_finances', 'platform']);
@@ -727,6 +747,9 @@ describe('Sidebar regroup matrix across roles and client types (labels, hrefs, a
         accountingHandoffAvailable: true,
         remittanceAvailable: true,
         clientFirmOpsEnabled: role === 'client',
+        taxStaff: true,
+        taxWorkspaceActive: true,
+        taxPracticeModule: true,
       });
       const view = render(
         <MemoryRouter>
@@ -750,10 +773,10 @@ describe('Folding: only setup and firm groups fold, with a count, remembered per
     );
     const folds = screen.getAllByRole('button', { expanded: false }).filter((button) => button.hasAttribute('data-nav-fold'));
     expect(folds.map((button) => button.textContent)).toEqual([
-      'Client setup11 links',
-      'Your firm (all clients)8 links',
-      'Firm finances (all clients)4 links',
-      'Platform1 link',
+      'Client setup 11 links',
+      'Your firm (all clients) 9 links',
+      'Firm finances (all clients) 4 links',
+      'Platform 1 link',
     ]);
     for (const daily of ['Inbox', 'Pay periods', 'Messages', 'Employees']) {
       expect(screen.getByRole('link', { name: daily })).toBeTruthy();
@@ -791,6 +814,66 @@ describe('Folding: only setup and firm groups fold, with a count, remembered per
     expect(screen.getByRole('button', { name: /^Your firm \(all clients\)/ }).getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByRole('button', { name: /^Client setup/ }).getAttribute('aria-expanded')).toBe('false');
     expect(localStorage.getItem('sidebar-open-groups:1')).toBe(JSON.stringify({ firm: true }));
+  });
+
+  it('opens a folded group again on a later visit after you closed it on one of its pages', () => {
+    function GoTo({ path }: { path: string }): React.ReactElement {
+      const navigate = useNavigate();
+      return <button type="button" onClick={() => navigate(path)}>{`Go to ${path}`}</button>;
+    }
+    configureScenario('org_admin', 'normal');
+    render(
+      <MemoryRouter initialEntries={['/standing-changes']}>
+        <GoTo path="/app" />
+        <GoTo path="/payroll-reminders" />
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const clientSetup = (): HTMLElement => screen.getByRole('button', { name: /^Client setup/ });
+    expect(clientSetup().getAttribute('aria-expanded')).toBe('true');
+
+    // Closing it here hides it on this page and stores nothing.
+    fireEvent.click(clientSetup());
+    expect(clientSetup().getAttribute('aria-expanded')).toBe('false');
+    expect(localStorage.getItem('sidebar-open-groups:1')).toBe('{}');
+
+    // Somewhere else it stays folded; arriving at another of its pages (⌘K, a deep or in-page link) opens it again.
+    fireEvent.click(screen.getByRole('button', { name: 'Go to /app' }));
+    expect(clientSetup().getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(screen.getByRole('button', { name: 'Go to /payroll-reminders' }));
+    expect(clientSetup().getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('link', { name: 'Payroll reminders' }).getAttribute('aria-current')).toBe('page');
+  });
+
+  it('points each fold button at the links it shows and reads its count as a separate word', () => {
+    configureScenario('org_admin', 'normal');
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const firm = screen.getByRole('button', { name: /^Your firm \(all clients\)/ });
+    expect(firm.getAttribute('aria-controls')).toBeNull();
+    fireEvent.click(firm);
+    const controls = firm.getAttribute('aria-controls');
+    expect(controls).toBeTruthy();
+    expect(within(document.getElementById(controls!)!).getByRole('link', { name: 'Users & access' })).toBeTruthy();
+    expect(firm.textContent).toMatch(/^Your firm \(all clients\) \d+ links$/);
+  });
+
+  it('keeps Employee app pages from opening Client setup or marking Employee app branding current', () => {
+    configureScenario('org_admin', 'normal');
+    render(
+      <MemoryRouter initialEntries={['/companies/7/employee-app/rollout']}>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('link', { name: 'Employee app' }).getAttribute('aria-current')).toBe('page');
+    const clientSetup = screen.getByRole('button', { name: /^Client setup/ });
+    expect(clientSetup.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(clientSetup);
+    expect(screen.getByRole('link', { name: 'Employee app branding & help' }).getAttribute('aria-current')).toBeNull();
+    expect(screen.getByRole('link', { name: 'Turn employee app on or off' }).getAttribute('aria-current')).toBeNull();
   });
 
   it('never folds a client portal login’s Settings', () => {
@@ -835,7 +918,20 @@ describe('Account menu holds the personal pages', () => {
 });
 
 describe('Surfaced pages keep their own route gates', () => {
-  it('shows Withheld money only when the queue has something for payroll staff', () => {
+  it('hides Company policies and Licenses & certificates on a practice copy, as How this client runs does', () => {
+    configureScenario('org_admin', 'normal', { practiceCopy: true });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const people = readSidebarSections().find((section) => section.section === 'People');
+    expect(people?.items.map((link) => link.label)).not.toContain('Company policies');
+    expect(people?.items.map((link) => link.label)).not.toContain('Licenses & certificates');
+  });
+
+
+  it('shows Withheld money only when an eligible live client has the queue turned on, and only to payroll staff', () => {
     configureScenario('manager', 'normal', { remittanceAvailable: true });
     const view = render(
       <MemoryRouter>
@@ -855,7 +951,7 @@ describe('Surfaced pages keep their own route gates', () => {
   });
 
   it('shows Exceptions & approvals only with the overrides report capability', () => {
-    configureScenario('org_admin', 'normal', { capabilities: [...ROLE_CAPABILITIES.org_admin, 'manage_client_administration'] });
+    configureScenario('org_admin', 'normal');
     const view = render(
       <MemoryRouter>
         <Sidebar />
@@ -865,7 +961,20 @@ describe('Surfaced pages keep their own route gates', () => {
     expect(firm?.items).toContainEqual(item('Exceptions & approvals', '/reports/overrides', 'lucide-shield-alert'));
     view.unmount();
 
-    configureScenario('org_admin', 'normal');
+    configureScenario('org_admin', 'normal', {
+      capabilities: ROLE_CAPABILITIES.org_admin.filter((capability) => capability !== 'manage_client_administration'),
+    });
+    const withoutCapability = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    readSidebarSections();
+    expect(screen.queryByRole('link', { name: 'Exceptions & approvals' })).toBeNull();
+    withoutCapability.unmount();
+
+    // Accountants never hold it.
+    configureScenario('accountant', 'normal');
     render(
       <MemoryRouter>
         <Sidebar />
@@ -911,10 +1020,7 @@ describe('Surfaced pages keep their own route gates', () => {
     ['Payroll Fields', 'Pay items & deductions'],
     ['AIRE', 'Review time history'],
   ])('finds %s → %s in ⌘K', async (query, label) => {
-    configureScenario('super_admin', 'demo', {
-      capabilities: [...ROLE_CAPABILITIES.super_admin, 'manage_client_administration'],
-      remittanceAvailable: true,
-    });
+    configureScenario('super_admin', 'demo', { remittanceAvailable: true });
     render(
       <MemoryRouter>
         <CommandPalette open onOpenChange={vi.fn()} />
@@ -923,6 +1029,32 @@ describe('Surfaced pages keep their own route gates', () => {
     await userEvent.setup().type(screen.getByRole('textbox', { name: 'Find a page or client' }), query);
     const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
     expect(within(dialog).getByRole('button', { name: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) })).toBeTruthy();
+  });
+
+  it('tells duplicate client names apart in ⌘K client search and leaves out test workspaces that are not ready', async () => {
+    const extra = (id: number, name: string, overrides: Partial<TestCompany> = {}): TestCompany => ({
+      id, name, active: true, demo: false, organization_id: 1, historical_payroll_enabled: false, firm_ops_enabled: false,
+      practice_portal: false, form_941x_workspace_available: false, client_managed_employee_lifecycle: false,
+      has_open_employee_verifications: false, client_capabilities: [], active_employees: 4, pay_frequency: 'biweekly', ...overrides,
+    });
+    configureScenario('org_admin', 'normal', {
+      canSwitchCompany: true,
+      extraCompanies: [
+        extra(21, 'Harbor Finch Kitchen'),
+        extra(22, 'HARBOR FINCH KITCHEN'),
+        extra(23, 'Harbor Finch Practice', { test_workspace: true, migration_rehearsal_status: 'preparing' }),
+      ],
+    });
+    render(
+      <MemoryRouter>
+        <CommandPalette open mode="companies" onOpenChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+    await userEvent.setup().type(screen.getByRole('textbox', { name: 'Search clients' }), 'harbor');
+    const dialog = screen.getByRole('dialog', { name: 'Switch client' });
+    expect(within(dialog).getByRole('button', { name: /^Harbor Finch Kitchen · Client #21/ })).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: /^HARBOR FINCH KITCHEN · Client #22/ })).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: /Harbor Finch Practice/ })).toBeNull();
   });
 
   it('labels each ⌘K result with what it acts on', async () => {
@@ -934,7 +1066,7 @@ describe('Surfaced pages keep their own route gates', () => {
     );
     const user = userEvent.setup();
     const input = screen.getByRole('textbox', { name: 'Find a page or client' });
-    const badge = async (query: string, label: RegExp) => {
+    const badge = async (query: string, label: RegExp): Promise<string | null | undefined> => {
       await user.clear(input);
       await user.type(input, query);
       return within(screen.getByRole('button', { name: label })).getAllByText(/./)[1]?.textContent;
@@ -962,7 +1094,7 @@ describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Fi
     );
   });
 
-  it('points Updates to verify to another active org company with open verifications when the active client has none', () => {
+  it('lists Updates to verify with the firm-wide work, not inside the selected client, when it opens another client with open work', () => {
     configureScenario('accountant', 'normal', {
       extraCompanies: [
         {
@@ -986,7 +1118,9 @@ describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Fi
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'accountant', verifyHref: '/companies/9/verifications' }));
+    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'accountant', verifyElsewhereHref: '/companies/9/verifications' }));
+    const frame = screen.getByRole('region', { name: 'Working on Normal Client' });
+    expect(within(frame).queryByRole('link', { name: 'Updates to verify' })).toBeNull();
   });
 
   it('shows Import old payroll and Go-live checklist in Client setup when historical_payroll_enabled is on for staff', () => {
@@ -1123,6 +1257,7 @@ describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Fi
       expectedStaffSections({
         role: 'org_admin',
         payrollOperations: false,
+        overridesReport: false,
         form941x: true,
         w2c: true,
         verifyHref: '/companies/7/verifications',
@@ -1672,6 +1807,7 @@ describe('Tax Practice navigation stays merge-dark per role (shared navigation.t
     configureScenario('org_admin', 'normal', { taxStaff: true, taxWorkspaceActive: true, taxPracticeModule: true });
     renderSidebar();
     const order = readSidebarSections().map((section) => section.section);
+    expect(order.indexOf('Firm finances (all clients)')).toBeGreaterThanOrEqual(0);
     expect(order.indexOf('Tax Practice')).toBeGreaterThan(order.indexOf('Firm finances (all clients)'));
     const taxGroup = screen.getByRole('group', { name: 'Tax Practice' });
     expect(taxGroup.closest('[data-nav-section="client"]')).toBeNull();

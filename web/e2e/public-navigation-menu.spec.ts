@@ -4,12 +4,14 @@ import { expect, test, type Page } from '@playwright/test';
 // selected client inside a framed "Working on" block, then the firm's own setup.
 type Role = 'org_admin' | 'manager' | 'client';
 
+// Mirrors StaffRolePolicy::CAPABILITY_ROLES for these roles.
 const CAPABILITIES: Record<Role, string[]> = {
   org_admin: [
     'payroll_operations', 'manage_payroll_fields', 'use_printer_profiles', 'manage_own_aire_account_link',
     'view_client_profitability', 'manage_employee_app_switch', 'manage_organization_modules', 'manage_release_notes',
+    'manage_client_administration',
   ],
-  manager: ['payroll_operations', 'manage_payroll_fields', 'use_printer_profiles', 'manage_own_aire_account_link'],
+  manager: ['payroll_operations', 'manage_payroll_fields', 'use_printer_profiles', 'manage_own_aire_account_link', 'manage_client_administration'],
   client: [],
 };
 
@@ -61,7 +63,7 @@ async function mockApi(page: Page, role: Role) {
   });
 }
 
-const groupHeadings = async (page: Page) => {
+const groupHeadings = async (page: Page): Promise<Array<string | null>> => {
   const nav = page.getByRole('navigation', { name: 'Main menu' });
   await expect(nav.getByRole('link', { name: /^(Inbox|Dashboard)$/ })).toBeVisible();
   return nav.locator('[data-nav-group]').evaluateAll((groups) => groups.map((group) => group.getAttribute('aria-label')));
@@ -146,7 +148,7 @@ test.describe('Payroll menu on a computer', () => {
     expect(await groupHeadings(page)).toEqual(['All clients', 'Payroll', 'Client portal', 'People', 'Client setup', 'Your firm (all clients)']);
     await page.getByRole('button', { name: /^Your firm \(all clients\)/ }).click();
     const firm = page.getByRole('group', { name: 'Your firm (all clients)' });
-    await expect(firm.getByRole('link')).toHaveText(['All clients']);
+    await expect(firm.getByRole('link')).toHaveText(['All clients', 'Exceptions & approvals']);
   });
 
   test('a client manager keeps a short menu with nothing firm-wide', async ({ page }) => {
@@ -187,6 +189,24 @@ test.describe('Payroll menu on a 390px phone', () => {
 
     // Nothing scrolls sideways at phone width.
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+
+  test('the account menu stays on screen and scrolls on a short landscape phone', async ({ page }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    await mockApi(page, 'org_admin');
+    await page.goto('/app');
+    await page.getByRole('button', { name: 'Open navigation' }).click();
+    const drawer = page.getByRole('dialog', { name: 'Navigation' });
+    await drawer.getByRole('button', { name: 'Open account menu' }).click();
+    const menu = drawer.getByTestId('account-menu');
+    await expect(menu).toBeVisible();
+    const box = await menu.boundingBox();
+    expect(box?.y).toBeGreaterThanOrEqual(0);
+    // The top entry can be scrolled into view and opened.
+    const top = menu.getByRole('link', { name: 'Account & security' });
+    await top.scrollIntoViewIfNeeded();
+    await top.click();
+    await expect(page).toHaveURL(/\/app\/account-security$/);
   });
 
   test('the drawer keeps the same order with the client framed', async ({ page }) => {

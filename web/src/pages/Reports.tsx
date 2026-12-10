@@ -4634,7 +4634,7 @@ function ReportsContent() {
             {hasCapability('manage_client_administration') && (
               <Link to="/reports/overrides"
                 className="mt-6 flex min-h-12 items-center justify-between gap-3 rounded-xl border border-primary-200 bg-white px-4 py-3 text-sm font-semibold text-primary-800 hover:border-primary-300">
-                <span>Exceptions &amp; approvals<span className="block text-xs font-normal text-neutral-600">Every time someone overrode a warning or approved an exception, across your clients.</span></span>
+                <span>Exceptions &amp; approvals<span className="block text-xs font-normal text-neutral-600">Warnings someone overrode and exceptions they approved across your clients, for the dates you choose.</span></span>
                 <span aria-hidden="true">→</span>
               </Link>
             )}

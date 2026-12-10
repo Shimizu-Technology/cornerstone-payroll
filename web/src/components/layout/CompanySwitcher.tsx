@@ -5,9 +5,7 @@ import { DemoBadge } from '@/components/ui/demo-badge';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { getCompanySwitchRedirect } from '@/lib/company-switching';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
-
-const isTestWorkspace = (company: { test_workspace?: boolean; payroll_environment: string }) =>
-  company.test_workspace ?? company.payroll_environment === 'migration_rehearsal';
+import { clientLabels, isTestWorkspace, isUnreadyTestWorkspace } from '@/lib/client-switch-labels';
 
 interface CompanySwitcherProps {
   /** Small heading above the client name, e.g. "Working on". */
@@ -31,17 +29,7 @@ export function CompanySwitcher({ label = 'Working on' }: CompanySwitcherProps) 
     : organizationCompanies;
   const productionCompanies = matchingCompanies.filter(company => !isTestWorkspace(company));
   const testWorkspaces = matchingCompanies.filter(isTestWorkspace);
-  // A workspace label must distinguish similar client records without changing
-  // the employer name printed on reports, checks, or earnings statements.
-  const normalizedName = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-  const nameCounts = new Map<string, number>();
-  organizationCompanies.forEach(company => {
-    const name = normalizedName(company.name);
-    nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
-  });
-  const hasDuplicateName = (company: { name: string }) => (nameCounts.get(normalizedName(company.name)) || 0) > 1;
-  const clientLabel = (company: { id: number; name: string }) =>
-    hasDuplicateName(company) ? `${company.name} · Client #${company.id}` : company.name;
+  const { hasDuplicateName, clientLabel } = clientLabels(organizationCompanies);
   const activeLabel = activeCompany ? clientLabel(activeCompany) : null;
 
   useEffect(() => {
@@ -154,7 +142,7 @@ export function CompanySwitcher({ label = 'Working on' }: CompanySwitcherProps) 
               onChange={event => setQuery(event.target.value)}
               onKeyDown={event => {
                 if (event.key !== 'Enter') return;
-                const firstMatch = [...productionCompanies, ...testWorkspaces].find(company => !(isTestWorkspace(company) && company.migration_rehearsal_status !== 'ready'));
+                const firstMatch = [...productionCompanies, ...testWorkspaces].find(company => !isUnreadyTestWorkspace(company));
                 if (!firstMatch) return;
                 event.preventDefault();
                 handleCompanySelect(firstMatch.id);
@@ -176,7 +164,7 @@ export function CompanySwitcher({ label = 'Working on' }: CompanySwitcherProps) 
                 {group.label}
               </div>
               {group.items.map(company => {
-                const workspaceUnavailable = isTestWorkspace(company) && company.migration_rehearsal_status !== 'ready';
+                const workspaceUnavailable = isUnreadyTestWorkspace(company);
                 return (
                   <button
                     type="button"

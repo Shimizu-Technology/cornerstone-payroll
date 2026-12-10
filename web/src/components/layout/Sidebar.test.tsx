@@ -88,7 +88,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 /** Opens every folded sidebar group (Client setup, Your firm…) and the account menu. */
-function openEverything() {
+function openEverything(): void {
   for (const fold of screen.queryAllByRole('button', { expanded: false }).filter((button) => button.hasAttribute('data-nav-fold'))) {
     fireEvent.click(fold);
   }

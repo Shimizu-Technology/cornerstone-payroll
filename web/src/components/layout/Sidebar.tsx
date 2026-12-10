@@ -1,6 +1,6 @@
 import { usePortalCounts } from '@/hooks/usePortalCounts';
 import { createPortal } from 'react-dom';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router';
 import {
   ChevronDown,
@@ -52,33 +52,62 @@ interface SidebarProps {
 
 const OPEN_GROUPS_KEY_PREFIX = 'sidebar-open-groups:';
 
-function readOpenGroups(key: string): Record<string, boolean> {
+/** The groups a person chose to keep open; closed is the default, so only opened groups are stored. */
+function readOpenGroups(key: string): Set<string> {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? '{}');
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+    if (!parsed || typeof parsed !== 'object') return new Set();
+    return new Set(Object.entries(parsed).filter(([, open]) => open === true).map(([groupId]) => groupId));
   } catch {
-    return {};
+    return new Set();
   }
 }
 
-/** Which foldable groups each person opened or closed, remembered per user in this browser. */
-function useOpenGroups(userId: number | string | null | undefined) {
+/**
+ * Which foldable groups are open, remembered per user in this browser. A folded group
+ * also opens by itself while you are on one of its pages; closing it there hides it
+ * only until you leave that page, so later visits (a deep link, ⌘K, an in-page link)
+ * still open it.
+ */
+interface OpenGroups {
+  isOpen: (groupId: string, containsCurrentPage: boolean) => boolean;
+  setGroupOpen: (groupId: string, open: boolean, containsCurrentPage: boolean) => void;
+}
+
+function useOpenGroups(userId: number | string | null | undefined, pathname: string): OpenGroups {
   const key = `${OPEN_GROUPS_KEY_PREFIX}${userId ?? 'anonymous'}`;
   const [stored, setStored] = useState(() => ({ key, open: readOpenGroups(key) }));
-  const choices = stored.key === key ? stored.open : readOpenGroups(key);
+  const [closedHere, setClosedHere] = useState<{ groupId: string; pathname: string } | null>(null);
+  // The signed-in user can arrive after the first render: read that user's choices once.
+  if (stored.key !== key) setStored({ key, open: readOpenGroups(key) });
 
-  const setGroupOpen = (groupId: string, open: boolean) => {
-    const next = { ...choices, [groupId]: open };
+  const isOpen = (groupId: string, containsCurrentPage: boolean): boolean =>
+    stored.open.has(groupId) ||
+    (containsCurrentPage && !(closedHere?.groupId === groupId && closedHere.pathname === pathname));
+
+  const setGroupOpen = (groupId: string, open: boolean, containsCurrentPage: boolean): void => {
+    const next = new Set(stored.open);
+    if (open) next.add(groupId);
+    else next.delete(groupId);
     setStored({ key, open: next });
-    try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* ignore */ }
+    setClosedHere(!open && containsCurrentPage ? { groupId, pathname } : null);
+    try {
+      localStorage.setItem(key, JSON.stringify(Object.fromEntries([...next].map((groupId) => [groupId, true]))));
+    } catch { /* ignore */ }
   };
 
-  return { choices, setGroupOpen };
+  return { isOpen, setGroupOpen };
+}
+
+/** Links whose pages have child pages that belong to other links (Employee app branding vs. /employee-app/rollout). */
+function matchesExactly(href: string): boolean {
+  const path = href.split('?')[0];
+  return path === '/app' || path === '/reports' || path.endsWith('/employee-app');
 }
 
 function hrefIsActive(href: string, pathname: string): boolean {
   const path = href.split('?')[0];
-  if (path === '/app') return pathname === path;
+  if (matchesExactly(href)) return pathname === path;
   return pathname === path || pathname.startsWith(`${path}/`);
 }
 
@@ -145,7 +174,7 @@ function CollapsedNavLink({
       <NavLink
         ref={anchorRef}
         to={item.href}
-        end={item.href === '/app' || item.href === '/reports' || (item.href.endsWith('/employees') && isContactDetailsRoute)}
+        end={matchesExactly(item.href) || (item.href.endsWith('/employees') && isContactDetailsRoute)}
         onClick={onNavigate}
         aria-current={tabMatches ? 'page' : false}
         aria-label={item.count ? `${item.name}, ${item.count} ${item.href === '/messages' ? 'unread' : 'waiting on staff'}` : item.name}
@@ -206,10 +235,11 @@ function NavGroup({
   onToggle: () => void;
   collapsed?: boolean;
   onNavigate?: () => void;
-}) {
+}): React.ReactElement {
   const label = group.label ?? '';
+  const linksId = useId();
   const links = (
-    <div className="space-y-0.5">
+    <div id={linksId}>
       {items.map((item) => (
         <CollapsedNavLink key={item.href + item.name} item={item} collapsed={collapsed} onNavigate={onNavigate} />
       ))}
@@ -232,16 +262,17 @@ function NavGroup({
           type="button"
           data-nav-fold
           aria-expanded={open}
+          aria-controls={open ? linksId : undefined}
           onClick={onToggle}
           className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-neutral-300 bg-white px-3 text-left text-[13px] font-bold uppercase tracking-wide text-neutral-800 transition-colors hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
         >
           <ChevronDown className={cn('h-4 w-4 shrink-0 motion-safe:transition-transform', !open && '-rotate-90')} aria-hidden="true" />
-          <span className="min-w-0 flex-1">{label}</span>
+          <span className="min-w-0 flex-1">{label}</span>{' '}
           <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-semibold normal-case tracking-normal tabular-nums text-neutral-700">
             {items.length}<span className="sr-only">{items.length === 1 ? ' link' : ' links'}</span>
           </span>
         </button>
-        {open && <div className="pt-1">{links}</div>}
+        {open && <div className="pt-2">{links}</div>}
       </div>
     );
   }
@@ -298,7 +329,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const [expandTooltipVisible, setExpandTooltipVisible] = useState(false);
   const [commandTooltipVisible, setCommandTooltipVisible] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const { choices: openGroupChoices, setGroupOpen } = useOpenGroups(user?.id);
+  const { isOpen: isGroupOpen, setGroupOpen } = useOpenGroups(user?.id, location.pathname);
   // /auth/me entitlements: links leave only when the plan is enforced and lacks the module.
   const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule } = useEntitlements();
   const navContext = buildNavigationContext({
@@ -346,11 +377,10 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     navigate('/login', { replace: true });
   };
 
-  const renderGroup = (group: VisibleNavigationGroup, headingStyle: 'section' | 'client') => {
+  const renderGroup = (group: VisibleNavigationGroup, headingStyle: 'section' | 'client'): React.ReactNode => {
     const items = toNavItems(group, navContext);
-    // A folded group opens by itself while you are on one of its pages, until you choose otherwise.
     const containsCurrentPage = items.some((item) => hrefIsActive(item.href, location.pathname));
-    const open = !group.foldable || (openGroupChoices[group.group.id] ?? containsCurrentPage);
+    const open = !group.foldable || isGroupOpen(group.group.id, containsCurrentPage);
     return (
       <NavGroup
         key={group.group.id}
@@ -358,7 +388,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
         items={items}
         headingStyle={headingStyle}
         open={open}
-        onToggle={() => setGroupOpen(group.group.id, !open)}
+        onToggle={() => setGroupOpen(group.group.id, !open, containsCurrentPage)}
         collapsed={collapsed}
         onNavigate={onNavigate}
       />
@@ -510,8 +540,9 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
         <div className="relative" ref={userMenuRef}>
           {userMenuOpen && (
             <div data-testid="account-menu" className={cn(
-              'absolute z-50 overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-lg',
-              collapsed ? 'bottom-0 left-full ml-2 w-64' : 'bottom-full left-0 right-0 mb-2'
+              // Opens upward from your name; on a short screen it scrolls rather than running off the top.
+              'absolute z-50 overflow-y-auto overscroll-contain rounded-xl border border-neutral-200 bg-white shadow-lg',
+              collapsed ? 'bottom-0 left-full ml-2 max-h-[calc(100dvh-2rem)] w-64' : 'bottom-full left-0 right-0 mb-2 max-h-[calc(100dvh-10rem)]'
             )}>
               {!collapsed && (
                 <div className="border-b border-neutral-100 px-4 py-3">

@@ -141,6 +141,8 @@ export interface NavigationCompany {
   historical_payroll_enabled?: boolean;
   firm_ops_enabled?: boolean;
   practice_portal?: boolean;
+  test_workspace?: boolean;
+  payroll_environment?: string;
   form_941x_workspace_available?: boolean;
   client_managed_employee_lifecycle?: boolean;
   has_open_employee_verifications?: boolean;
@@ -209,6 +211,8 @@ export interface NavigationEntry {
   matchPrefix?: boolean;
   /** Found in ⌘K only; the sidebar reaches it through another entry's page. */
   searchOnly?: boolean;
+  /** Other URLs that open this same page, so the phone header names it there too. */
+  alsoAt?: string[];
 }
 
 export const NAVIGATION_GROUPS: readonly NavigationGroup[] = [
@@ -251,6 +255,19 @@ const TAX_INELIGIBLE_ROLES = new Set(['client', 'employee', 'portal_employee', '
 
 const isDemoCompanyStaff = (ctx: NavigationContext) =>
   Boolean(ctx.activeCompanyId) && ctx.activeCompany?.demo === true && !ctx.isClient;
+
+/** Mirrors Company#practice_copy?: a test workspace that isn't a demo company. */
+const isPracticeCopy = (ctx: NavigationContext) =>
+  (ctx.activeCompany?.test_workspace ?? ctx.activeCompany?.payroll_environment === 'migration_rehearsal') &&
+  ctx.activeCompany?.demo !== true;
+
+/** Policies and licenses open from How this client runs, which hides them on practice copies. */
+const showsHrComplianceLinks = (ctx: NavigationContext) =>
+  !ctx.isClient &&
+  Boolean(ctx.activeCompanyId) &&
+  ctx.hasCapability('payroll_operations') &&
+  permitsPortals(ctx) &&
+  !isPracticeCopy(ctx);
 
 export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   // ── All clients (firm-wide work, above the client switcher) ──────────
@@ -301,6 +318,25 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => !ctx.isClient,
     icon: CalendarCheck,
     keywords: ['year-end', 'year end', 'w-2', 'w2', 'w-2gu', 'w-3', '1099', 'filing'],
+  },
+  {
+    // When the selected client has no queue, the link opens another client's, so it
+    // sits with the firm-wide work instead of inside the selected client's frame.
+    id: 'employee-verifications-other-client',
+    label: 'Updates to verify',
+    formerLabel: 'To verify',
+    description: 'Changes clients made themselves that Cornerstone should double-check. Opens a client that has open work.',
+    group: 'all_clients',
+    scope: 'firm',
+    href: (ctx) =>
+      ctx.verificationCompany ? `/companies/${ctx.verificationCompany.id}/verifications` : '/verifications',
+    visible: (ctx) =>
+      !ctx.isClient &&
+      ctx.hasCapability('payroll_operations') &&
+      Boolean(ctx.verificationCompany) &&
+      ctx.verificationCompany?.id !== ctx.activeCompanyId,
+    icon: BadgeCheck,
+    keywords: ['to verify', 'verifications', 'queue', 'employees'],
   },
 
   // ── Payroll (selected client) ────────────────────────────────────────
@@ -527,7 +563,11 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'client',
     href: (ctx) =>
       ctx.verificationCompany ? `/companies/${ctx.verificationCompany.id}/verifications` : '/verifications',
-    visible: (ctx) => !ctx.isClient && Boolean(ctx.verificationCompany) && ctx.hasCapability('payroll_operations'),
+    visible: (ctx) =>
+      !ctx.isClient &&
+      ctx.hasCapability('payroll_operations') &&
+      Boolean(ctx.verificationCompany) &&
+      ctx.verificationCompany?.id === ctx.activeCompanyId,
     icon: BadgeCheck,
     keywords: ['to verify', 'verifications', 'queue', 'employees'],
   },
@@ -597,8 +637,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     group: 'people',
     scope: 'client',
     href: (ctx) => (ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/policies` : '/policies'),
-    visible: (ctx) =>
-      !ctx.isClient && Boolean(ctx.activeCompanyId) && ctx.hasCapability('payroll_operations') && permitsPortals(ctx),
+    visible: showsHrComplianceLinks,
     icon: BookOpenCheck,
     keywords: ['policies', 'policy', 'handbook', 'acknowledgments', 'sign'],
   },
@@ -609,8 +648,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     group: 'people',
     scope: 'client',
     href: (ctx) => (ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/credentials` : '/credentials'),
-    visible: (ctx) =>
-      !ctx.isClient && Boolean(ctx.activeCompanyId) && ctx.hasCapability('payroll_operations') && permitsPortals(ctx),
+    visible: showsHrComplianceLinks,
     icon: IdCard,
     keywords: ['licenses', 'certificates', 'credentials', 'health card', 'health certificate', 'food handler', 'expiry'],
   },
@@ -1025,7 +1063,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     id: 'overrides-report',
     label: 'Exceptions & approvals',
     formerLabel: 'Overrides',
-    description: 'Every time someone overrode a warning or approved an exception, across all clients.',
+    description: 'Warnings someone overrode and exceptions they approved across all clients, for the dates you choose.',
     group: 'firm',
     scope: 'firm',
     href: () => '/reports/overrides',
@@ -1247,6 +1285,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     group: 'account',
     scope: 'personal',
     href: () => '/app/aire-account-connection',
+    alsoAt: ['/app/time-account-connection'],
     visible: (ctx) => ctx.hasCapability('manage_own_aire_account_link'),
     icon: Fingerprint,
     keywords: ['aire', 'time tracking', 'time tracking account', 'clock', 'account', 'connection'],
@@ -1417,22 +1456,28 @@ export function resolveNavigationScope(
     return options.isAdmin && !hasCompanyFilter ? 'firm' : 'client';
   }
 
-  return resolveNavigationEntry(pathname)?.scope ?? null;
+  return resolveNavigationEntry(pathname, search)?.scope ?? null;
 }
 
-/** The first navigation entry whose page is at this URL (or under it, for `matchPrefix` entries). */
-export function resolveNavigationEntry(pathname: string): NavigationEntry | null {
+/**
+ * The first navigation entry whose page is at this URL (or under it, for `matchPrefix`
+ * entries). Entries for one tab of a page (?tab=) match only on their own tab.
+ */
+export function resolveNavigationEntry(pathname: string, search = ''): NavigationEntry | null {
   const normalized = normalizePath(pathname);
   const normalizedCompanyPath = normalizeCompanySegment(normalized);
+  const tab = new URLSearchParams(search).get('tab');
 
   for (const entry of NAVIGATION_ENTRIES) {
+    if (entry.matchesTab && !entry.matchesTab(tab)) continue;
     const staticPath = normalizePath(entry.href(PROBE_STATIC_CTX));
     const companyPath = normalizePath(entry.href(PROBE_COMPANY_CTX));
 
     if (
       normalized === staticPath ||
       normalized === companyPath ||
-      normalizedCompanyPath === companyPath
+      normalizedCompanyPath === companyPath ||
+      entry.alsoAt?.some((path) => normalizePath(path) === normalized)
     ) {
       return entry;
     }

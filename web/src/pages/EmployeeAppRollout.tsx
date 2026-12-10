@@ -64,7 +64,7 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
 
   return (
     <div>
-      <Header title="Employee app rollout" mobileSticky={false} actions={(
+      <Header title="Employee app" mobileSticky={false} actions={(
         <div className="flex flex-wrap gap-x-4">
           <Link className={textLink} to={employeeAppStatusPath(companyId)}>Who has signed in</Link>
           {showSettings && <Link className={textLink} to={employeeAppSettingsPath(companyId)}>Branding and Help settings</Link>}

@@ -156,15 +156,22 @@ describe('Phone header says what the page acts on, and offers Find', () => {
   it.each([
     { path: '/app/client-inbox', scopeLabel: 'All clients', page: 'Inbox' },
     { path: '/year-end', scopeLabel: 'All clients', page: 'Year-end filing' },
-    { path: '/settings/clients', scopeLabel: 'All clients', page: 'All clients' },
+    { path: '/settings/organization-package?tab=checklists', scopeLabel: 'All clients', page: 'Pay-run checklist (all clients)' },
+    { path: '/settings/organization-package?tab=firm-defaults', scopeLabel: 'All clients', page: 'Firm plan & defaults' },
     { path: '/reports/overrides', scopeLabel: 'All clients', page: 'Exceptions & approvals' },
     { path: '/check-settings', scopeLabel: 'Just you', page: 'My printer & checks' },
     { path: '/app/aire-account-connection', scopeLabel: 'Just you', page: 'My time-clock login' },
+    { path: '/app/time-account-connection', scopeLabel: 'Just you', page: 'My time-clock login' },
     { path: '/app/account-security', scopeLabel: 'Just you', page: 'Account & security' },
     { path: '/settings/organizations', scopeLabel: 'Platform', page: 'Organizations' },
   ])('shows "$scopeLabel" and the page name on $path', ({ path, scopeLabel, page }) => {
     const scopeBlock = within(renderAt(path)).getByTestId('phone-header-scope');
     expect(scopeBlock.textContent).toBe(`${scopeLabel}${page}`);
+  });
+
+  it('says All clients once on the All clients page', () => {
+    const scopeBlock = within(renderAt('/settings/clients')).getByTestId('phone-header-scope');
+    expect(scopeBlock.textContent).toBe('All clients');
   });
 
   it('shows "Working on" and the client on client pages', () => {

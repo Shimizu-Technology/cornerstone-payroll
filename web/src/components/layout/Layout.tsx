@@ -91,7 +91,7 @@ export function Layout() {
   const showClientHeader = routeScope !== null ? routeScope === 'client' : !financePage;
   // The phone header says what the page acts on: the client on client pages, all
   // clients on firm pages, and just you on your own account pages.
-  const routeLabel = resolveNavigationEntry(location.pathname)?.label ?? 'Cornerstone Payroll';
+  const routeLabel = resolveNavigationEntry(location.pathname, location.search)?.label ?? 'Cornerstone Payroll';
   const staffScopeLabel = financePage
     ? activeOrganizationName || 'All clients'
     : routeScope === 'personal'
@@ -283,7 +283,10 @@ export function Layout() {
             </button>
           ) : (
             <div data-testid="phone-header-scope" className="min-w-0 flex-1 px-2">
-              <p className="truncate text-xs font-bold uppercase tracking-wide text-primary-700">{staffScopeLabel}</p>
+              {/* All clients is its own page name too; say it once. */}
+              {staffScopeLabel !== routeLabel && (
+                <p className="truncate text-xs font-bold uppercase tracking-wide text-primary-700">{staffScopeLabel}</p>
+              )}
               <p className="truncate text-[15px] font-bold text-neutral-950">{routeLabel}</p>
             </div>
           )}
