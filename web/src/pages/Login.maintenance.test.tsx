@@ -166,11 +166,13 @@ it.each([
   ['mfa_enrollment_required', 'Add your phone to keep payroll secure.'],
 ])('keeps the %s step for the invitee without asking to sign out or switch accounts', async (code, heading) => {
   clerk.isSignedIn = true;
+  clerk.publicMetadata = { payroll_user_id: 42 };
   auth.authProblem = { status: 403, code, message: 'Multi-factor authentication is required.' };
   await renderLogin(signUpTicket, '/login/invite/42');
 
   expect(screen.getByRole('heading', { name: heading })).toBeTruthy();
   expectNoSignOutPrompt();
+  expect(screen.queryByRole('button', { name: 'Use a different account' })).toBeNull();
   expect(screen.queryByText('Finishing your invitation…')).toBeNull();
 });
 
@@ -187,6 +189,27 @@ it('offers a different account during the second step, back to the same invitati
   expect(await screen.findByText('Could not sign out. Try again.')).toBeTruthy();
   expect(auth.signOut).toHaveBeenCalledWith({ redirectUrl: `/login/invite/42${signUpTicket}` });
   expect(screen.queryByRole('heading', { name: 'Payroll workspace' })).toBeNull();
+});
+
+it('disables "Use a different account" while its sign-out runs, then allows a retry', async () => {
+  clerk.isSignedIn = true;
+  auth.authProblem = { status: 403, code: 'mfa_required', message: 'Multi-factor authentication is required.' };
+  let failSignOut: (error: Error) => void = () => undefined;
+  auth.signOut.mockReturnValueOnce(new Promise((_resolve, reject) => { failSignOut = reject; }));
+  await renderLogin(signUpTicket, '/login/invite/42');
+
+  const useDifferent = screen.getByRole('button', { name: 'Use a different account' });
+  fireEvent.click(useDifferent);
+  await waitFor(() => expect(useDifferent.hasAttribute('disabled')).toBe(true));
+  fireEvent.click(useDifferent);
+  expect(auth.signOut).toHaveBeenCalledTimes(1);
+
+  failSignOut(new Error('Synthetic sign-out failure'));
+  expect(await screen.findByText('Could not sign out. Try again.')).toBeTruthy();
+  expect(useDifferent.hasAttribute('disabled')).toBe(false);
+  fireEvent.click(useDifferent);
+  await waitFor(() => expect(screen.queryByText('Could not sign out. Try again.')).toBeNull());
+  expect(auth.signOut).toHaveBeenCalledTimes(2);
 });
 
 it('keeps only the second step for the invited login\'s own new account', async () => {
@@ -278,6 +301,21 @@ it('keeps the access notice for a signed-in invitee without a sign-out prompt', 
 
   fireEvent.click(screen.getByRole('button', { name: 'Sign in with a different account' }));
   expect(auth.signOut).toHaveBeenCalledWith({ redirectUrl: `/login/invite/42${signUpTicket}` });
+});
+
+it('reports a failed account switch from the access notice and lets the invitee try again', async () => {
+  clerk.isSignedIn = true;
+  auth.authProblem = { status: 503, code: 'write_maintenance', message: 'Payroll is in a short maintenance window.' };
+  auth.signOut.mockRejectedValueOnce(new Error('Synthetic sign-out failure'));
+  await renderLogin(signUpTicket, '/login/invite/42');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in with a different account' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('Could not sign out. Try again.');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in with a different account' }));
+  await waitFor(() => expect(screen.queryByText('Could not sign out. Try again.')).toBeNull());
+  const backToInvitation = { redirectUrl: `/login/invite/42${signUpTicket}` };
+  expect(auth.signOut.mock.calls).toEqual([[backToInvitation], [backToInvitation]]);
 });
 
 it('links to the privacy policy and terms from the sign-in card', async () => {

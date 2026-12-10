@@ -94,9 +94,10 @@ function hasInvitationTicket(search: string): boolean {
  * same link, so the ticket isn't lost; a failure there is reported here,
  * since AuthContext reports only the plain sign-out's.
  */
-function useSignOutHere(): { signOutHere: () => void; signOutFailed: boolean } {
+function useSignOutHere(): { signOutHere: () => void; signingOut: boolean; signOutFailed: boolean } {
   const { signOut } = useAuth();
   const { pathname, search } = useLocation();
+  const [signingOut, setSigningOut] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
   const signOutHere = useCallback(() => {
     setSignOutFailed(false);
@@ -104,9 +105,12 @@ function useSignOutHere(): { signOutHere: () => void; signOutFailed: boolean } {
       void signOut().catch(() => undefined);
       return;
     }
-    signOut({ redirectUrl: `${pathname}${search}` }).catch(() => setSignOutFailed(true));
+    setSigningOut(true);
+    signOut({ redirectUrl: `${pathname}${search}` })
+      .catch(() => setSignOutFailed(true))
+      .finally(() => setSigningOut(false));
   }, [pathname, search, signOut]);
-  return { signOutHere, signOutFailed };
+  return { signOutHere, signingOut, signOutFailed };
 }
 
 /**
@@ -322,7 +326,7 @@ function SwitchAccountForInvitation({ returnTo }: { returnTo: string }): ReactEl
  */
 function InvitationAccountChoice({ invitedUserId }: { invitedUserId: number | null }): ReactElement | null {
   const { user } = useUser();
-  const { signOutHere, signOutFailed } = useSignOutHere();
+  const { signOutHere, signingOut, signOutFailed } = useSignOutHere();
   const email = user?.primaryEmailAddress?.emailAddress;
   if (invitedUserId !== null && user?.publicMetadata?.payroll_user_id === invitedUserId) return null;
 
@@ -332,7 +336,7 @@ function InvitationAccountChoice({ invitedUserId }: { invitedUserId: number | nu
         {email ? <>Signed in as {email}. </> : null}
         Not the account this invitation was sent to?
       </p>
-      <Button type="button" variant="outline" onClick={signOutHere} className="min-h-11">
+      <Button type="button" variant="outline" onClick={signOutHere} loading={signingOut} className="min-h-11">
         Use a different account
       </Button>
       {signOutFailed && <p role="alert" className="text-sm text-danger-900">Could not sign out. Try again.</p>}
@@ -357,7 +361,7 @@ function invitedUserIdFrom(value: string | undefined): number | null {
 
 export function Login() {
   const { user, isAuthenticated, isLoading, authProblem, refreshUser } = useAuth();
-  const { signOutHere } = useSignOutHere();
+  const { signOutHere, signOutFailed } = useSignOutHere();
   const { pathname, search } = useLocation();
   const { inviteUserId } = useParams();
   const params = new URLSearchParams(search);
@@ -427,6 +431,10 @@ export function Login() {
       onSignOut={authProblem.status === 401 ? undefined : signOutHere}
     />
   );
+  // The notice's own sign-out button stays put, so clicking it again retries.
+  const accessNoticeSignOutFailed = !mfaRequired && authProblem && signOutFailed && (
+    <p role="alert" className="mb-6 text-sm text-danger-900">Could not sign out. Try again.</p>
+  );
 
   return (
     <div className="min-h-screen bg-transparent px-3 py-4 sm:px-4 sm:py-10 lg:px-8">
@@ -468,6 +476,7 @@ export function Login() {
 
         <section className="cornerstone-sign-in order-1 min-w-0 overflow-hidden rounded-3xl border border-neutral-200/80 bg-white/90 px-3 py-4 shadow-xl shadow-neutral-200/50 backdrop-blur-sm sm:p-6 lg:order-2 lg:p-8">
           {accessNotice}
+          {accessNoticeSignOutFailed}
           <Show
             when="signed-out"
             fallback={hasTicket && (invitationForAnotherAccount
