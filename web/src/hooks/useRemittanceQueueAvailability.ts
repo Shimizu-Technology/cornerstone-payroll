@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { ApiError } from '@/services/api';
 import { remittanceQueueApi } from '@/services/remittance-queue';
 
 /** Waits before retrying a failed check: a dropped request shouldn't hide the link for the whole session. */
@@ -11,8 +10,10 @@ const RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
  * for another organization.
  */
 function isTransientFailure(error: unknown): boolean {
-  if (!(error instanceof ApiError)) return true;
-  return error.status === 408 || error.status === 429 || error.status >= 500 || error.status === 0;
+  // Read the status rather than importing ApiError, so screens that mock the API module still load this hook.
+  const status = typeof error === 'object' && error !== null && 'status' in error ? (error as { status: unknown }).status : undefined;
+  if (typeof status !== 'number') return true;
+  return status === 408 || status === 429 || status >= 500 || status === 0;
 }
 
 /**
