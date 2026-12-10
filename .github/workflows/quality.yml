@@ -395,7 +395,9 @@ jobs:
     needs: [changes]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 15
+    # The public lane alone takes about 11 minutes; the iPhone WebKit lane (incl. the
+    # phone-width no-sideways-scroll checks) runs after it.
+    timeout-minutes: 25
     container:
       image: mcr.microsoft.com/playwright:v1.61.1-noble
       options: --ipc=host
