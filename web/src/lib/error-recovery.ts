@@ -40,6 +40,8 @@ export function errorRecovery(message: string): string | null {
   if (/^[A-Z][\w ()'-]{0,40} (is required|can't be blank|has already been taken|is invalid|is not valid)\b/.test(message)) return null;
   // Keep useful server-supplied instructions instead of adding generic clutter.
   if (/\b(try again|retry|recalculate|reload|refresh|verify|check|review|choose|add|attach|select|contact|sign in|ask)\b/i.test(message)) return null;
+  // Only as an instruction ("Fix the items…", "…, then send again"), never in a failure ("Could not download the file").
+  if (/(?:^|[.!?;:,]\s+|\b(?:please|then|and|or|can|still)\s+)(?:fix\b(?!-)|send (?:it )?again\b|correct the\b|download the\b)/i.test(message)) return null;
   // A validation rule ("Start date must be after …") already says what to fix;
   // runtime and system failures ("Cannot read properties of undefined") don't.
   if (!SYSTEM_PHRASING.test(message) && /\b(must|cannot|can['’]t|can only|is required|are required|needs? to|is not allowed|doesn['’]t match|does not match)\b/i.test(message)) return null;
