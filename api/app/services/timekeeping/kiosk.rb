@@ -2575,6 +2575,10 @@ module Timekeeping
           token_digest: token_digest, lock_mode: "FOR SHARE")
         now = Time.current
         refusal = { outcome: "refused", outcome_reason: reason, outcome_attended: attended, outcome_at: now }
+        session = lock_session_for_intent(locked_company, TimekeepingKioskSession.where(company_id: locked_company.id,
+          kiosk_device_id: device.id, id: context[:kiosk_session_id], clock_subject_id: context[:clock_subject_id]))
+        next false unless session
+
         intent = lock_intent(locked_company, device, key)
         if intent
           next false unless intent.outcome.nil? && intent.action_kind == kind
@@ -2583,10 +2587,6 @@ module Timekeeping
 
           intent.update!(refusal)
         else
-          session = TimekeepingKioskSession.find_by(company_id: locked_company.id, kiosk_device_id: device.id,
-            id: context[:kiosk_session_id], clock_subject_id: context[:clock_subject_id])
-          next false unless session
-
           # A concurrent /actions/intent notice can win the insert; the row it
           # left is checked against this kind and session, then refused if open.
           row = insert_intent!(
@@ -3132,8 +3132,8 @@ module Timekeeping
     # Intent notices (spec 8.10, "How a notice authenticates"): the session
     # token while the session is active; after that the grant, for up to 24
     # hours after it expires, revoked or not, since a notice can only close
-    # an intent and changes no timecard. Locks the session row before any
-    # intent, the order a punch uses.
+    # an intent and changes no timecard. Locks the clock subject, then the
+    # session row, before any intent, the order a punch uses.
     def with_kiosk_notice_session(company_id:, device_id:, device_token:, session_token:, commit_grant:)
       device_digest = KioskPinVerifier.digest_token(device_token)
       session_digest = KioskPinVerifier.digest_token(session_token)
@@ -3154,18 +3154,14 @@ module Timekeeping
         # grant takes over, with its 24-hour cap, if one came along.
         token_session_expired = false
         session = if session_digest
-          found = TimekeepingKioskSession.active
-            .where(company_id: locked_company.id, kiosk_device_id: device.id, session_token_digest: session_digest)
-            .lock("FOR UPDATE")
-            .first
+          found = lock_session_for_intent(locked_company, TimekeepingKioskSession.active
+            .where(company_id: locked_company.id, kiosk_device_id: device.id, session_token_digest: session_digest))
           token_session_expired = found.present? && !found.usable?(now)
           found if found&.usable?(now)
         end
         if session.nil? && grant_digest
-          session = TimekeepingKioskSession
-            .where(company_id: locked_company.id, kiosk_device_id: device.id, commit_grant_digest: grant_digest)
-            .lock("FOR UPDATE")
-            .first
+          session = lock_session_for_intent(locked_company, TimekeepingKioskSession
+            .where(company_id: locked_company.id, kiosk_device_id: device.id, commit_grant_digest: grant_digest))
           session = nil unless session && now < session.commit_grant_expires_at + KioskDelivery::NOTICE_GRANT_GRACE
         end
         unless session
@@ -3174,6 +3170,19 @@ module Timekeeping
 
         yield locked_company, device, session, now
       end
+    end
+
+    # An intent row's foreign keys take FOR KEY SHARE on its clock subject and
+    # session. A punch holds the subject FOR UPDATE while it waits for the
+    # session, so a writer that locked the session first and then inserted an
+    # intent deadlocked with the punch of the same tap (production, Dec 10).
+    # Every intent writer locks the subject first, then the session.
+    def lock_session_for_intent(locked_company, scope)
+      session_id, clock_subject_id = scope.pick(:id, :clock_subject_id)
+      return unless session_id
+
+      TimekeepingClockSubject.where(company_id: locked_company.id).lock("FOR KEY SHARE").find_by(id: clock_subject_id)
+      scope.where(clock_subject_id: clock_subject_id).lock("FOR UPDATE").find_by(id: session_id)
     end
 
     def notice_unauthorized_error

@@ -270,7 +270,28 @@ module Api
 
           device_id, company_id = resolved
           TenantScope.with_company(company_id) do
-            yield company_id, device_id, token
+            retrying_deadlock_once { yield company_id, device_id, token }
+          end
+        end
+
+        # A deadlock rolls the request's whole transaction back, so nothing was
+        # saved and the request runs once more from the top. The tablet would
+        # otherwise tell the worker it doesn't know whether the punch saved.
+        # Only when no transaction of a caller's is still open to roll back
+        # with it (a test's own transaction is not joinable, so it isn't one).
+        def retrying_deadlock_once
+          retried = false
+          begin
+            yield
+          rescue ActiveRecord::Deadlocked => error
+            raise if retried || ApplicationRecord.with_connection { |connection| connection.current_transaction.joinable? }
+
+            # Logged so a new lock-order problem shows up before it fails twice.
+            Rails.logger.warn("[kiosk] retrying after deadlock action=#{action_name} request_id=#{request.request_id} " \
+              "error=#{error.message.lines.first&.strip}")
+            ApplicationRecord.with_connection(&:clear_query_cache)
+            retried = true
+            retry
           end
         end
 
