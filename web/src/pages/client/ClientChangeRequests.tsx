@@ -171,12 +171,7 @@ export function ClientChangeRequests() {
         description={profileRequestsEnabled ? 'Review address requests and see applied contact changes.' : 'Track payroll-sensitive updates submitted for payroll team approval.'} />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
-        {notice && (
-          <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
-            <span>{notice}</span>
-            <Button variant="ghost" size="sm" onClick={() => setNotice(null)}>Dismiss</Button>
-          </div>
-        )}
+        {notice && <ActionFeedback tone="success" message={notice} />}
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
 
         {profileRequestsEnabled && (

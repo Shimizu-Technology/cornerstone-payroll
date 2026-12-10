@@ -6,7 +6,7 @@ import { InboxReturnLink } from '@/components/client-portal/InboxReturnLink';
 import { LoadMoreFooter } from '@/components/ui/load-more';
 import type { BoundedListMeta } from '@/services/api';
 import { appendUniqueById } from '@/lib/paged-list';
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Download, Eye, FileText, FolderOpen, Send, ShieldCheck, Trash2, Users, X } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
@@ -97,6 +97,7 @@ export function AdminClientDocumentsPage() {
   const [uploadProgress, setUploadProgress] = useState('');
   const [category, setCategory] = useState('');
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
   const [success, setSuccess] = useState<string | null>(null);
   const [inboxDocument, setInboxDocument] = useState<ClientDocument | null>(null);
   const [previewDocument, setPreviewDocument] = useState<ClientDocument | null>(null);
@@ -274,6 +275,7 @@ export function AdminClientDocumentsPage() {
       const response = await adminClientDocumentsApi.review(id);
       setInboxDocument(current => current?.id === id && deepDocumentIdRef.current === id ? response.data : current);
       window.dispatchEvent(new Event('portal-work-changed'));
+      notify({ tone: 'success', message: 'Document marked reviewed.' });
     } catch (error) {
       if (deepDocumentIdRef.current === id) setError(error instanceof Error ? error.message : 'Could not mark reviewed');
     }

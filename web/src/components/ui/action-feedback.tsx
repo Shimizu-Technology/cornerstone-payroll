@@ -111,7 +111,8 @@ function FeedbackToast({ entry, dismiss }: { entry: FeedbackEntry; dismiss: (id:
   }, [dismiss, entry.id, entry.tone, paused]);
   const { label, icon: Icon, style, accent } = tones[entry.tone];
   const recovery = entry.tone === 'error' ? errorRecovery(entry.message) : null;
-  return <div role={entry.tone === 'error' ? 'alert' : 'status'} aria-atomic="true" data-feedback-tone={entry.tone}
+  // Confirmations wait for the screen reader to finish; only errors interrupt.
+  return <div role={entry.tone === 'error' ? 'alert' : 'status'} aria-live={entry.tone === 'error' ? 'assertive' : 'polite'} aria-atomic="true" data-feedback-tone={entry.tone}
     onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
     onFocusCapture={() => setFocused(true)} onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false); }}
     className={`pointer-events-auto flex items-start gap-3 rounded-2xl border p-3 shadow-xl shadow-neutral-950/15 motion-safe:animate-[feedback-enter_160ms_ease-out] ${style}`}>
