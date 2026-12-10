@@ -28,3 +28,11 @@ it('keeps the generic guidance for runtime and system failures that say cannot o
     'Payload must be an array',
   ].forEach((message) => expect(errorRecovery(message)).toMatch(/contact support/));
 });
+
+it('adds no generic boilerplate when the message already tells the user what to do next', () => {
+  [
+    'Your files were not sent. Fix the items marked in the form, then send again.',
+    'This workbook is for a different pay period. Download the template on this page for Nov 22 – Dec 5, 2026 and copy your hours into it.',
+  ].forEach((message) => expect(errorRecovery(message)).toBeNull());
+  expect(errorRecovery('Upload failed')).toMatch(/contact support/);
+});
