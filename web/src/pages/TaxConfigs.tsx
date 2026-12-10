@@ -278,7 +278,7 @@ export default function TaxConfigs() {
   return (
     <div>
       <Header
-        title="Tax Configuration"
+        title="Tax rates & tables"
         organizationWide
         description="Manage annual tax rates, brackets, deductions, and retirement limits"
         actions={

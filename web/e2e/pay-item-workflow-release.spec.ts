@@ -387,7 +387,7 @@ test.describe('Pay-item scope, accountant workflow, and saved payroll regression
 
   test('accountant can open the shared library and sees client scope and assignment impact', async ({ page }) => {
     await page.goto(`/companies/${fixture.companies.mosa}/payroll-fields`);
-    await expect(page.getByRole('heading', { name: 'Client-wide payroll fields', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Pay items & deductions', exact: true })).toBeVisible();
     await expect(page.getByTestId(`shared-field-${fixture.fields.fixed}`)).toContainText('Shared fixed allowance');
     await expect(page.getByText('Private allowance', { exact: true })).toHaveCount(0);
     const response = await mosaApi.get('admin/payroll_fields');

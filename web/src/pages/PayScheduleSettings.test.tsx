@@ -167,7 +167,7 @@ describe('pay schedule effective configuration access', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(mocks.get).toHaveBeenCalledTimes(1);
     expect(mocks.update).not.toHaveBeenCalled();
-    expect(screen.getByRole('heading', { name: 'Pay Schedule & Workweek' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Pay schedule & workweek' })).toBeTruthy();
   });
 
   it('renders only a plain read-only summary, history notice when relevant, and payday calendar for ordinary staff without configuration capability', async () => {

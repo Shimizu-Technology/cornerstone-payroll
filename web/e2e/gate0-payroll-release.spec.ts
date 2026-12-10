@@ -196,23 +196,23 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
 
     const sidebar = page.locator('aside');
     await expect(sidebar).toBeVisible();
-    await page.getByRole('button', { name: 'Collapse sidebar' }).click();
+    await page.getByRole('button', { name: 'Hide menu' }).click();
     await expect(sidebar).toBeVisible();
     await expect(sidebar).toHaveCSS('width', '64px');
-    await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Show menu' })).toBeVisible();
     expect(await page.getByTestId('app-shell').evaluate((root) => getComputedStyle(root).getPropertyValue('--sidebar-width'))).toBe('4rem');
     expect(await page.evaluate(() => localStorage.getItem('sidebar-collapsed'))).toBe('true');
 
     await page.reload();
-    await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
-    await page.getByRole('button', { name: 'Expand sidebar' }).click();
+    await expect(page.getByRole('button', { name: 'Show menu' })).toBeVisible();
+    await page.getByRole('button', { name: 'Show menu' }).click();
     await expect(sidebar).toHaveCSS('width', '288px');
     expect(await page.evaluate(() => localStorage.getItem('sidebar-collapsed'))).toBe('false');
 
     await page.keyboard.press('Control+b');
-    await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Show menu' })).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
-    await expect(page.getByRole('button', { name: 'Expand sidebar' })).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Show menu' })).toBeHidden();
     await expect(page.getByRole('button', { name: 'Open navigation' })).toBeVisible();
     await page.getByRole('button', { name: 'Open navigation' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
@@ -389,17 +389,19 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     const accountantPage = await accountantContext.newPage();
     await accountantPage.goto('/app');
     await expect(accountantPage.getByText('Gate 0 Accountant')).toBeVisible();
-    await expect(accountantPage.getByRole('link', { name: 'Timecard OCR' })).toBeVisible();
-    await expect(accountantPage.getByRole('link', { name: 'Activity History' })).toBeVisible();
-    // Accountants have intentional read-only view access to Pay Schedule (only writes are denied);
+    await expect(accountantPage.getByRole('link', { name: 'Scan timecards' })).toBeVisible();
+    // Client setup starts folded; it holds this client's activity history and pay schedule.
+    await accountantPage.getByRole('button', { name: /^Client setup/ }).click();
+    await expect(accountantPage.getByRole('link', { name: 'Activity history' })).toBeVisible();
+    // Accountants have intentional read-only view access to Pay schedule & workweek (only writes are denied);
     // every other client-configuration link stays hidden.
-    await expect(accountantPage.getByRole('link', { name: 'Pay Schedule' })).toBeVisible();
-    await expect(accountantPage.getByRole('link', { name: 'Change Requests' })).toHaveCount(0);
-    await expect(accountantPage.getByRole('link', { name: 'Standing Changes' })).toHaveCount(0);
-    await expect(accountantPage.getByRole('link', { name: 'Payroll Reminders' })).toHaveCount(0);
-    await expect(accountantPage.getByRole('link', { name: 'Close-out checklist' })).toHaveCount(0);
+    await expect(accountantPage.getByRole('link', { name: 'Pay schedule & workweek' })).toBeVisible();
+    await expect(accountantPage.getByRole('link', { name: 'Change requests' })).toHaveCount(0);
+    await expect(accountantPage.getByRole('link', { name: 'Recurring pay changes' })).toHaveCount(0);
+    await expect(accountantPage.getByRole('link', { name: 'Payroll reminders' })).toHaveCount(0);
+    await expect(accountantPage.getByRole('link', { name: 'Pay-run checklist' })).toHaveCount(0);
 
-    await accountantPage.getByRole('link', { name: 'Pay Schedule' }).click();
+    await accountantPage.getByRole('link', { name: 'Pay schedule & workweek' }).click();
     await expect(accountantPage).toHaveURL(/\/pay-schedule-settings$/);
     await expect(accountantPage.getByText('Read-only schedule.')).toBeVisible();
     await expect(accountantPage.getByRole('button', { name: 'Confirm & save schedule' })).toHaveCount(0);
@@ -408,7 +410,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     await accountantPage.goto('/standing-changes');
     await expect(accountantPage).toHaveURL(/\/app$/);
     await accountantPage.goto('/settings/audit-logs');
-    await expect(accountantPage.getByRole('heading', { name: 'Activity History' })).toBeVisible();
+    await expect(accountantPage.getByRole('heading', { name: 'Activity history' })).toBeVisible();
     await expect(accountantPage.getByText(`recorded actions for Synthetic Payroll Company`)).toBeVisible();
     await accountantContext.close();
   });
@@ -906,7 +908,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     await expect(page.getByRole('dialog', { name: 'New Pay Period' })).toHaveCount(0);
 
     await page.goto(`/companies/${fixture.company_id}/pay-runs`);
-    await expect(page.getByRole('heading', { name: 'Pay Periods' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Pay periods' })).toBeVisible();
     await page.getByRole('button', { name: /^More actions for / }).first().click();
     await page.getByRole('dialog', { name: 'Pay period actions' }).getByRole('button', { name: 'Edit', exact: true }).click();
     await expect(page.getByRole('dialog', { name: 'Edit Pay Period' })).toBeVisible();
@@ -1441,7 +1443,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
   test('shows comparison-only payroll guidance while cutover approval is open', async ({ page }): Promise<void> => {
     await page.goto(`/companies/${fixture.other_company_id}/pay-runs`);
 
-    await expect(page.getByRole('heading', { name: 'Pay Periods' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Pay periods' })).toBeVisible();
     await expect(page.getByText('Live payroll stays locked during cutover review')).toBeVisible();
     await expect(page.getByText(/created as comparison runs and cannot be committed/)).toBeVisible();
 
@@ -1526,8 +1528,8 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     await page.goto(`/pay-periods?status=draft&sort=pay_date&direction=asc`);
     await expect(page).toHaveURL(new RegExp(`/companies/${fixture.company_id}/pay-runs\\?`));
     await expect(page).toHaveURL(/status=draft/);
-    await expect(page.getByRole('heading', { name: 'Pay Periods' })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Pay Periods' })).toHaveAttribute('href', `/companies/${fixture.company_id}/pay-runs`);
+    await expect(page.getByRole('heading', { name: 'Pay periods' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Pay periods' })).toHaveAttribute('href', `/companies/${fixture.company_id}/pay-runs`);
 
     await page.goto(`/companies/${fixture.company_id}/pay-runs?sort=pay_date&direction=asc&year=2026&search=Aug`);
     await expect(page.getByRole('table').getByText('Aug 2 – 15, 2026')).toBeVisible();
@@ -1723,7 +1725,7 @@ test.describe('Gate 0 deterministic payroll release lane', () => {
     };
 
     await page.goto(`/companies/${fixture.company_id}/pay-runs?status=draft&sort=pay_date&direction=asc&year=2026&search=Aug%202%20-%2015%2C%202026`);
-    await expect(page.getByRole('heading', { name: 'Pay Periods' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Pay periods' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'View' }).first()).toBeVisible();
     await expectNoPageOverflow();
 

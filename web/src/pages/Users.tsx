@@ -914,7 +914,7 @@ export function Users() {
   return (
     <div>
       <Header
-        title="User Management"
+        title="Users & access"
         organizationWide
         description="Manage staff accounts, roles, and payroll client access"
         actions={
