@@ -670,7 +670,7 @@ export function Box12Classifications({
               ) : (
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter employees">
+                    <div className="-m-1 flex min-w-0 flex-nowrap gap-1.5 overflow-x-auto p-1" role="group" aria-label="Filter employees" data-scroll-row>
                       {([
                         ['all', `All (${employees.length})`],
                         ['unresolved', `Needs review (${employees.filter(isEmployeeActionNeeded).length})`],
@@ -680,7 +680,7 @@ export function Box12Classifications({
                           key={key}
                           size="sm"
                           variant={filter === key ? 'primary' : 'outline'}
-                          className="min-h-10"
+                          className="min-h-10 shrink-0"
                           onClick={() => setFilter(key)}
                         >
                           {label}

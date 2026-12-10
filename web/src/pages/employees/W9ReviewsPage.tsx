@@ -67,7 +67,7 @@ function ReviewQueue({ companyId }: { companyId: number }) {
         <Link className="inline-block text-sm font-medium text-primary-700 underline" to={employeesPath(companyId)}>
           Back to Employees
         </Link>
-        <div className="flex flex-wrap gap-2" role="group" aria-label="W-9 review filters">
+        <div className="-m-1 flex min-w-0 flex-nowrap gap-2 overflow-x-auto p-1" role="group" aria-label="W-9 review filters" data-scroll-row>
           {([
             ['pending', 'Pending review'],
             ['applied_for_pending_tin', 'Applied For follow-up'],
@@ -77,6 +77,7 @@ function ReviewQueue({ companyId }: { companyId: number }) {
               key={key}
               type="button"
               size="sm"
+              className="shrink-0"
               variant={filter === key ? 'primary' : 'outline'}
               aria-pressed={filter === key}
               onClick={() => setFilter(key)}

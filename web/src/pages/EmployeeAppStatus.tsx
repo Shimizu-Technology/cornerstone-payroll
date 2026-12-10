@@ -128,12 +128,14 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
           </section>
 
           <section aria-label="Filters" className="space-y-3">
-            <div className="flex flex-wrap gap-2" role="group" aria-label="Show only">
-              <FilterChip label="All active employees" count={summary.total} pressed={filter === null} onClick={() => setFilter(null)} />
-              {STATUS_FILTERS.map(([key, label]) => (
-                <FilterChip key={key} label={label} count={summary[key]} pressed={filter === key}
-                  onClick={() => setFilter((current) => (current === key ? null : key))} />
-              ))}
+            <div>
+              <div className="-m-1 flex flex-nowrap gap-2 overflow-x-auto p-1" role="group" aria-label="Show only" data-scroll-row>
+                <FilterChip label="All active employees" count={summary.total} pressed={filter === null} onClick={() => setFilter(null)} />
+                {STATUS_FILTERS.map(([key, label]) => (
+                  <FilterChip key={key} label={label} count={summary[key]} pressed={filter === key}
+                    onClick={() => setFilter((current) => (current === key ? null : key))} />
+                ))}
+              </div>
             </div>
             <div className="grid gap-3 sm:grid-cols-3">
               <div className="space-y-1.5">
@@ -236,7 +238,7 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
 function FilterChip({ label, count, pressed, onClick }: { label: string; count: number; pressed: boolean; onClick: () => void }) {
   return (
     <button type="button" aria-pressed={pressed} onClick={onClick}
-      className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-4 text-sm font-semibold transition-colors ${pressed
+      className={`inline-flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-full border px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 ${pressed
         ? 'border-primary-700 bg-primary-700 text-white'
         : 'border-neutral-300 bg-white text-neutral-800 hover:border-primary-300'}`}>
       {label}{' '}
