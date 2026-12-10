@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/services/api';
 import { useRemittanceQueueAvailability } from './useRemittanceQueueAvailability';
 
 const availability = vi.hoisted(() => vi.fn());
@@ -10,6 +11,7 @@ afterEach(() => {
   cleanup();
   availability.mockReset();
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe('useRemittanceQueueAvailability', () => {
@@ -26,6 +28,45 @@ describe('useRemittanceQueueAvailability', () => {
     const disabled = renderHook(() => useRemittanceQueueAvailability('1:3', false));
     expect(disabled.result.current).toBe(false);
     expect(availability).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['403 (no payroll access, or another organization)', 403],
+    ['404 (a support view)', 404],
+    ['401', 401],
+    ['422', 422],
+  ])('takes %s as the answer: no link, no retry, no focus or online listener', async (_label, status) => {
+    vi.useFakeTimers();
+    const addListener = vi.spyOn(window, 'addEventListener');
+    availability.mockRejectedValue(new ApiError('Refused', status));
+    const { result } = renderHook(() => useRemittanceQueueAvailability('1:1', true));
+    for (let step = 0; step < 3; step += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    }
+    expect(availability).toHaveBeenCalledTimes(1);
+    expect(result.current).toBe(false);
+    expect(addListener.mock.calls.some(([type]) => type === 'focus' || type === 'online')).toBe(false);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(availability).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['503', new ApiError('Unavailable', 503)],
+    ['429', new ApiError('Slow down', 429)],
+    ['408', new ApiError('Timed out', 408)],
+    ['a dropped connection', new TypeError('Failed to fetch')],
+  ])('retries after %s', async (_label, error) => {
+    vi.useFakeTimers();
+    availability.mockRejectedValueOnce(error).mockResolvedValue({ available: true });
+    const { result } = renderHook(() => useRemittanceQueueAvailability('1:1', true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(availability).toHaveBeenCalledTimes(2);
+    expect(result.current).toBe(true);
   });
 
   it('retries a failed check after a pause instead of hiding the link for good', async () => {

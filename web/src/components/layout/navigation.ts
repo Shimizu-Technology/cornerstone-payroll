@@ -185,7 +185,7 @@ export interface NavigationContext {
   permitsOrganizationModule: (moduleKey: string, organizationId: number | null | undefined) => boolean;
   w2cCorrectionsAvailable: boolean;
   accountingHandoffAvailable: boolean;
-  /** The withheld-money (remittance) queue has something to show for this staff member. */
+  /** At least one eligible live payroll client has the withheld-money (remittance) queue turned on for this staff member. */
   remittanceQueueAvailable: boolean;
   counts?: NavigationCounts | null;
 }
@@ -213,6 +213,11 @@ export interface NavigationEntry {
   searchOnly?: boolean;
   /** Other URLs that open this same page, so the phone header names it there too. */
   alsoAt?: string[];
+  /**
+   * The id of the entry whose page this link opens. The phone header names that page by
+   * the other entry, so a firm-wide shortcut never relabels a client's page.
+   */
+  shortcutTo?: string;
 }
 
 export const NAVIGATION_GROUPS: readonly NavigationGroup[] = [
@@ -323,6 +328,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     // When the selected client has no queue, the link opens another client's, so it
     // sits with the firm-wide work instead of inside the selected client's frame.
     id: 'employee-verifications-other-client',
+    shortcutTo: 'employee-verifications',
     label: 'Updates to verify',
     formerLabel: 'To verify',
     description: 'Changes clients made themselves that Cornerstone should double-check. Opens a client that has open work.',
@@ -1469,7 +1475,7 @@ export function resolveNavigationEntry(pathname: string, search = ''): Navigatio
   const tab = new URLSearchParams(search).get('tab');
 
   for (const entry of NAVIGATION_ENTRIES) {
-    if (entry.matchesTab && !entry.matchesTab(tab)) continue;
+    if (entry.shortcutTo || (entry.matchesTab && !entry.matchesTab(tab))) continue;
     const staticPath = normalizePath(entry.href(PROBE_STATIC_CTX));
     const companyPath = normalizePath(entry.href(PROBE_COMPANY_CTX));
 

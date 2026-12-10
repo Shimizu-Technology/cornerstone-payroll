@@ -10,6 +10,8 @@ const scope = vi.hoisted(() => ({
   companyName: 'Harbor Bakery LLC',
   organizationName: 'Cornerstone Accounting',
   hasUnreadReleaseNotes: false,
+  companies: undefined as Array<{ id: number; name: string; organization_id: number }> | undefined,
+  canSwitchCompany: false,
 }));
 
 vi.mock('@/hooks/useReleaseNotesUnread', async (importOriginal) => {
@@ -38,6 +40,8 @@ vi.mock('@/contexts/CompanyContext', () => ({
     activeCompanyId: 7,
     activeOrganizationId: 1,
     activeOrganizationName: scope.organizationName,
+    companies: scope.companies,
+    canSwitchCompany: scope.canSwitchCompany,
   }),
 }));
 
@@ -59,6 +63,8 @@ beforeEach(() => {
   scope.companyName = 'Harbor Bakery LLC';
   scope.organizationName = 'Cornerstone Accounting';
   scope.hasUnreadReleaseNotes = false;
+  scope.companies = undefined;
+  scope.canSwitchCompany = false;
 });
 
 afterEach(() => {
@@ -123,6 +129,7 @@ describe('Behavior fix 2: Phone header shows active client name only on client-s
     '/settings/payroll-submissions',
     '/settings/client-change-requests',
     '/settings/audit-logs?company_id=7',
+    '/companies/7/verifications',
   ])('shows the active client name on client-scoped route %s', (path) => {
     const topBar = renderAt(path);
     expect(within(topBar).getByText(scope.companyName)).toBeTruthy();
@@ -178,6 +185,33 @@ describe('Phone header says what the page acts on, and offers Find', () => {
     const scopeBlock = within(renderAt('/companies/7/pay-runs')).getByTestId('phone-header-scope');
     expect(scopeBlock.textContent).toContain('Working on');
     expect(scopeBlock.textContent).toContain(scope.companyName);
+  });
+
+  it('keeps Updates to verify a client page even though a firm-wide shortcut opens it too', () => {
+    const scopeBlock = within(renderAt('/companies/7/verifications')).getByTestId('phone-header-scope');
+    expect(scopeBlock.textContent).toContain('Working on');
+    expect(scopeBlock.textContent).not.toContain('All clients');
+  });
+
+  it('offers client switching only among the active organization’s clients, naming duplicates by number', () => {
+    scope.canSwitchCompany = true;
+    scope.companies = [
+      { id: 7, name: scope.companyName, organization_id: 1 },
+      { id: 9, name: 'Second Client', organization_id: 2 },
+    ];
+    const onlyOne = within(renderAt('/companies/7/pay-runs')).getByTestId('phone-header-scope');
+    expect((onlyOne as HTMLButtonElement).disabled).toBe(true);
+    expect(onlyOne.textContent).not.toContain('Client #');
+    cleanup();
+
+    scope.companies = [
+      { id: 7, name: scope.companyName, organization_id: 1 },
+      { id: 8, name: scope.companyName, organization_id: 1 },
+    ];
+    const duplicate = within(renderAt('/companies/7/pay-runs')).getByTestId('phone-header-scope');
+    expect((duplicate as HTMLButtonElement).disabled).toBe(false);
+    expect(duplicate.textContent).toContain(`${scope.companyName} · Client #7`);
+    expect(duplicate.getAttribute('aria-label')).toBe(`Working on ${scope.companyName} · Client #7. Switch client`);
   });
 
   it('puts a Find button in the phone top bar', () => {

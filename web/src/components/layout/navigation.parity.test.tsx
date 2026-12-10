@@ -825,6 +825,7 @@ describe('Folding: only setup and firm groups fold, with a count, remembered per
     render(
       <MemoryRouter initialEntries={['/standing-changes']}>
         <GoTo path="/app" />
+        <GoTo path="/standing-changes" />
         <GoTo path="/payroll-reminders" />
         <Sidebar />
       </MemoryRouter>,
@@ -838,6 +839,11 @@ describe('Folding: only setup and firm groups fold, with a count, remembered per
     expect(localStorage.getItem('sidebar-open-groups:1')).toBe('{}');
 
     // Somewhere else it stays folded; arriving at another of its pages (⌘K, a deep or in-page link) opens it again.
+    fireEvent.click(screen.getByRole('button', { name: 'Go to /app' }));
+    expect(clientSetup().getAttribute('aria-expanded')).toBe('false');
+    // Coming back to the page where you closed it opens it again too.
+    fireEvent.click(screen.getByRole('button', { name: 'Go to /standing-changes' }));
+    expect(clientSetup().getAttribute('aria-expanded')).toBe('true');
     fireEvent.click(screen.getByRole('button', { name: 'Go to /app' }));
     expect(clientSetup().getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(screen.getByRole('button', { name: 'Go to /payroll-reminders' }));
@@ -1043,6 +1049,9 @@ describe('Surfaced pages keep their own route gates', () => {
         extra(21, 'Harbor Finch Kitchen'),
         extra(22, 'HARBOR FINCH KITCHEN'),
         extra(23, 'Harbor Finch Practice', { test_workspace: true, migration_rehearsal_status: 'preparing' }),
+        // Another organization's client: never offered, and it doesn't make a name a duplicate.
+        extra(31, 'Harbor Finch Bistro', { organization_id: 2 }),
+        extra(32, 'Normal Client', { organization_id: 2 }),
       ],
     });
     render(
@@ -1055,6 +1064,12 @@ describe('Surfaced pages keep their own route gates', () => {
     expect(within(dialog).getByRole('button', { name: /^Harbor Finch Kitchen · Client #21/ })).toBeTruthy();
     expect(within(dialog).getByRole('button', { name: /^HARBOR FINCH KITCHEN · Client #22/ })).toBeTruthy();
     expect(within(dialog).queryByRole('button', { name: /Harbor Finch Practice/ })).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: /Harbor Finch Bistro/ })).toBeNull();
+
+    const user = userEvent.setup();
+    await user.clear(screen.getByRole('textbox', { name: 'Search clients' }));
+    await user.type(screen.getByRole('textbox', { name: 'Search clients' }), 'normal');
+    expect(within(dialog).getByRole('button', { name: /^Normal Client/ }).textContent).not.toContain('Client #');
   });
 
   it('labels each ⌘K result with what it acts on', async () => {

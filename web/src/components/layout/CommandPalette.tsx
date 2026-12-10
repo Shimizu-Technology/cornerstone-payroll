@@ -18,7 +18,7 @@ import { useRemittanceQueueAvailability } from '@/hooks/useRemittanceQueueAvaila
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
-import { clientLabels, isUnreadyTestWorkspace } from '@/lib/client-switch-labels';
+import { clientLabels, isUnreadyTestWorkspace, organizationClients } from '@/lib/client-switch-labels';
 import { getCompanySwitchRedirect } from '@/lib/company-switching';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
 import { newEmployeePath } from '@/lib/routes';
@@ -246,11 +246,12 @@ export function CommandPalette({
       });
     }
 
-    if (canSwitchCompany && companies.length > 1) {
-      // Same rules as the sidebar switcher: duplicate names show their client number,
-      // and test workspaces that aren't ready can't be picked.
-      const { clientLabel } = clientLabels(companies);
-      companies.filter((company) => !isUnreadyTestWorkspace(company)).forEach((company) => {
+    // Same rules as the sidebar switcher: the active organization's clients, duplicate
+    // names with their client number, and no test workspaces that aren't ready.
+    const switchableClients = organizationClients(companies, activeOrganizationId);
+    if (canSwitchCompany && switchableClients.length > 1) {
+      const { clientLabel } = clientLabels(switchableClients);
+      switchableClients.filter((company) => !isUnreadyTestWorkspace(company)).forEach((company) => {
         add({
           id: `company-${company.id}`,
           label: clientLabel(company),

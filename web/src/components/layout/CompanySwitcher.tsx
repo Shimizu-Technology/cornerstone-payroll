@@ -5,7 +5,7 @@ import { DemoBadge } from '@/components/ui/demo-badge';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { getCompanySwitchRedirect } from '@/lib/company-switching';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
-import { clientLabels, isTestWorkspace, isUnreadyTestWorkspace } from '@/lib/client-switch-labels';
+import { clientLabels, isTestWorkspace, isUnreadyTestWorkspace, organizationClients } from '@/lib/client-switch-labels';
 
 interface CompanySwitcherProps {
   /** Small heading above the client name, e.g. "Working on". */
@@ -22,7 +22,7 @@ export function CompanySwitcher({ label = 'Working on' }: CompanySwitcherProps) 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dropdownId = useId();
   const searchId = useId();
-  const organizationCompanies = companies.filter(company => !activeOrganizationId || company.organization_id === activeOrganizationId);
+  const organizationCompanies = organizationClients(companies, activeOrganizationId);
   const normalizedQuery = query.trim().toLowerCase();
   const matchingCompanies = normalizedQuery
     ? organizationCompanies.filter(company => company.name.toLowerCase().includes(normalizedQuery))

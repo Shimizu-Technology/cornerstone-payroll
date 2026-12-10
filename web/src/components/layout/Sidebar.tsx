@@ -80,6 +80,8 @@ function useOpenGroups(userId: number | string | null | undefined, pathname: str
   const [closedHere, setClosedHere] = useState<{ groupId: string; pathname: string } | null>(null);
   // The signed-in user can arrive after the first render: read that user's choices once.
   if (stored.key !== key) setStored({ key, open: readOpenGroups(key) });
+  // A close on one page lasts until you leave it; coming back later opens the group again.
+  if (closedHere && closedHere.pathname !== pathname) setClosedHere(null);
 
   const isOpen = (groupId: string, containsCurrentPage: boolean): boolean =>
     stored.open.has(groupId) ||

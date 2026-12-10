@@ -9,6 +9,14 @@ interface SwitchableClient {
   migration_rehearsal_status?: string | null;
 }
 
+/** The clients a switcher offers: the active organization's, or every client when none is chosen. */
+export function organizationClients<T extends { organization_id?: number | null }>(
+  companies: readonly T[],
+  activeOrganizationId: number | null | undefined,
+): T[] {
+  return companies.filter((company) => !activeOrganizationId || company.organization_id === activeOrganizationId);
+}
+
 export function isTestWorkspace(company: Pick<SwitchableClient, 'test_workspace' | 'payroll_environment'>): boolean {
   return company.test_workspace ?? company.payroll_environment === 'migration_rehearsal';
 }

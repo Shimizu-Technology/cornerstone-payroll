@@ -6,6 +6,7 @@ import { DemoBadge } from '@/components/ui/demo-badge';
 import { Sidebar } from './Sidebar';
 import { CommandPalette } from './CommandPalette';
 import { resolveNavigationEntry, resolveNavigationScope } from './navigation';
+import { clientLabels, organizationClients } from '@/lib/client-switch-labels';
 import { FinanceWriteNotice } from '@/components/finance/FinanceWriteNotice';
 import { MajorReleaseBanner } from '@/components/release-notes/MajorReleaseBanner';
 import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
@@ -99,7 +100,9 @@ export function Layout() {
       : routeScope === 'platform'
         ? 'Platform'
         : 'All clients';
-  const canSwitchFromHeader = canSwitchCompany && (companies?.length ?? 0) > 1;
+  const organizationCompanies = organizationClients(companies ?? [], activeOrganizationId);
+  const canSwitchFromHeader = canSwitchCompany && organizationCompanies.length > 1;
+  const activeClientLabel = activeCompany ? clientLabels(organizationCompanies).clientLabel(activeCompany) : null;
   const practicePortal = activeCompany?.practice_portal === true;
   const readOnlyWorkspace = !practicePortal && !canWriteCompany(activeCompany);
   const outlet = useOutlet();
@@ -269,13 +272,13 @@ export function Layout() {
               data-testid="phone-header-scope"
               disabled={!canSwitchFromHeader}
               onClick={() => openCommandPalette('companies')}
-              aria-label={canSwitchFromHeader ? `Working on ${activeCompany?.name ?? 'a client'}. Switch client` : undefined}
+              aria-label={canSwitchFromHeader ? `Working on ${activeClientLabel ?? 'a client'}. Switch client` : undefined}
               className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-xl px-2 text-left transition-colors enabled:hover:bg-amber-50 disabled:cursor-default"
             >
               <span className="min-w-0 flex-1">
                 <span className="block text-xs font-bold uppercase tracking-wide text-amber-800">Working on</span>
                 <span className="flex min-w-0 items-center gap-1.5">
-                  <span className="truncate text-[15px] font-bold text-neutral-950">{activeCompany?.name || 'Choose a client'}</span>
+                  <span className="truncate text-[15px] font-bold text-neutral-950">{activeClientLabel || 'Choose a client'}</span>
                   {activeCompany?.demo && <DemoBadge />}
                 </span>
               </span>
