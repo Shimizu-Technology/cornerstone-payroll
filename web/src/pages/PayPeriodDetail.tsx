@@ -25,6 +25,7 @@ import { PayRunProcessingActions } from './pay-periods/pay-run/PayRunProcessingA
 import { RefreshSetupDialog } from './pay-periods/pay-run/RefreshSetupDialog';
 import { WorksheetDraftGuardDialog } from './pay-periods/pay-run/WorksheetDraftControls';
 import { PayRunDialogs } from './pay-periods/pay-run/PayRunDialogs';
+import { payRunErrorHasDetail } from './pay-periods/pay-run/payRunFeedbackDetail';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import type { PayRunWorkspaceTab } from '@/lib/routes';
 
@@ -57,16 +58,16 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
   const navigate = useNavigate();
   const feedbackRoute = state.status === 'ready' ? payRunPath(state.sections.processing.companyId, state.sections.processing.payPeriod.id, 'work', { returnTo: state.sections.processing.returnTo }) : null;
   const feedback = state.status === 'ready' ? state.sections.feedback : null;
-  const hasFeedback = Boolean(feedback && (feedback.error || feedback.calculationNotice || feedback.calendarRefreshError || feedback.worksheetRefreshWarning || feedback.savedImportReloadRequired || feedback.calculationFailures.length));
+  const detailedError = feedback?.error && payRunErrorHasDetail(feedback) ? feedback.error : null;
+  const hasFeedback = Boolean(feedback && (detailedError || feedback.calendarRefreshError || feedback.worksheetRefreshWarning || feedback.savedImportReloadRequired || feedback.calculationFailures.length));
   const failureOutcome = feedback?.calculationFailures.length ? JSON.stringify(feedback.calculationFailures) : null;
   const feedbackOutcome = useMemo(() => [
-    feedback?.error ? `${feedback.errorFeedbackAttempt}:${feedback.error}` : null,
-    feedback?.calculationNotice || null,
+    detailedError ? `${feedback?.errorFeedbackAttempt}:${detailedError}` : null,
     feedback?.calendarRefreshError || null,
     feedback?.worksheetRefreshWarning || null,
     feedback?.savedImportReloadRequired ? 'saved-import-reload' : null,
     failureOutcome,
-  ] as const, [feedback?.error, feedback?.errorFeedbackAttempt, feedback?.calculationNotice, feedback?.calendarRefreshError, feedback?.worksheetRefreshWarning, feedback?.savedImportReloadRequired, failureOutcome]);
+  ] as const, [detailedError, feedback?.errorFeedbackAttempt, feedback?.calendarRefreshError, feedback?.worksheetRefreshWarning, feedback?.savedImportReloadRequired, failureOutcome]);
   const lastFeedback = useRef<{ route: string; outcome: typeof feedbackOutcome } | null>(null);
   const feedbackFocusPending = useRef(false);
   useEffect(() => {
