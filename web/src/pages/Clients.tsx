@@ -793,7 +793,7 @@ export function Clients() {
     <>
       <Header
         organizationWide
-        title={canManageClients ? 'Client Management' : 'Client Info'}
+        title="All clients"
         subtitle={canManageClients ? 'Manage payroll clients' : 'View and update your assigned clients'}
         actions={canManageClients && !showForm && (
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">

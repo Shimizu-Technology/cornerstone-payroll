@@ -71,7 +71,7 @@ export function Dashboard(): ReactElement {
   const importedCount = stats?.ytd_totals?.imported_payroll_count ?? 0;
 
   return <div>
-    <Header title="Home" actions={<Button onClick={() => navigate(payRunsHref)}>{readOnlyWorkspace ? 'Browse Pay Periods' : 'Manage pay periods'}</Button>} />
+    <Header title="Client overview" actions={<Button onClick={() => navigate(payRunsHref)}>{readOnlyWorkspace ? 'Browse Pay Periods' : 'Manage pay periods'}</Button>} />
     <div className="space-y-6 p-4 sm:p-6 lg:p-8">
       {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
       <Card>

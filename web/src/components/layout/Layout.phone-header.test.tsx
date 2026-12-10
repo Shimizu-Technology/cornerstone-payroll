@@ -152,6 +152,33 @@ describe('Behavior fix 2: Phone header shows active client name only on client-s
   });
 });
 
+describe('Phone header says what the page acts on, and offers Find', () => {
+  it.each([
+    { path: '/app/client-inbox', scopeLabel: 'All clients', page: 'Inbox' },
+    { path: '/year-end', scopeLabel: 'All clients', page: 'Year-end filing' },
+    { path: '/settings/clients', scopeLabel: 'All clients', page: 'All clients' },
+    { path: '/reports/overrides', scopeLabel: 'All clients', page: 'Exceptions & approvals' },
+    { path: '/check-settings', scopeLabel: 'Just you', page: 'My printer & checks' },
+    { path: '/app/aire-account-connection', scopeLabel: 'Just you', page: 'My time-clock login' },
+    { path: '/app/account-security', scopeLabel: 'Just you', page: 'Account & security' },
+    { path: '/settings/organizations', scopeLabel: 'Platform', page: 'Organizations' },
+  ])('shows "$scopeLabel" and the page name on $path', ({ path, scopeLabel, page }) => {
+    const scopeBlock = within(renderAt(path)).getByTestId('phone-header-scope');
+    expect(scopeBlock.textContent).toBe(`${scopeLabel}${page}`);
+  });
+
+  it('shows "Working on" and the client on client pages', () => {
+    const scopeBlock = within(renderAt('/companies/7/pay-runs')).getByTestId('phone-header-scope');
+    expect(scopeBlock.textContent).toContain('Working on');
+    expect(scopeBlock.textContent).toContain(scope.companyName);
+  });
+
+  it('puts a Find button in the phone top bar', () => {
+    const topBar = renderAt('/app');
+    expect(within(topBar).getByRole('button', { name: 'Find a page or client' }).textContent).toBe('Find');
+  });
+});
+
 describe('Phone navigation unread indicator', () => {
   it('shows an unread dot on the mobile menu button when staff or clients have unread release notes', () => {
     scope.hasUnreadReleaseNotes = false;

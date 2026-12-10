@@ -225,7 +225,7 @@ function CompanyVerificationQueue({ companyId }: { companyId: number }) {
   const reviewedRevision = selectedDecision?.revision ?? fixRevision;
 
   return <>
-    <Header title="To verify" description="Review employee changes made by your clients."
+    <Header title="Updates to verify" description="Review employee changes made by your clients."
       actions={inboxPath ? <Link className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline" to={inboxPath}>Back to Client Inbox</Link> : undefined} />
     <div className="grid min-w-0 gap-5 p-4 lg:grid-cols-[minmax(16rem,2fr)_minmax(0,3fr)] lg:p-8">
       <section className={selectedId ? 'hidden min-w-0 lg:block' : 'min-w-0'} aria-labelledby="verification-list-heading">

@@ -79,7 +79,7 @@ function HistorySummary({ companyId }: { companyId: number }) {
 
   const missingConfirmations = summary?.mappings.some((row) => row.confirmation_required && !confirmed.includes(row.source_user_uuid));
   return <>
-    <Header title="Review AIRE history" description="Review the history once, then approve its accounting coverage. Calendar publication and connected payroll activation are separate operator steps." />
+    <Header title="Review time history" description="Review the history once, then approve its accounting coverage. Calendar publication and connected payroll activation are separate operator steps." />
     <div className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6">
       <Link className="text-sm text-primary-700 underline" to="/app/time-account-connection">My AIRE account connection</Link>
       {error && <div role="alert" className="rounded-xl border border-danger-200 bg-danger-50 p-4 text-danger-800">{error}</div>}

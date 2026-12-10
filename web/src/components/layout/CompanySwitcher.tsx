@@ -9,17 +9,28 @@ import { platformShortcut } from '@/lib/keyboard-shortcuts';
 const isTestWorkspace = (company: { test_workspace?: boolean; payroll_environment: string }) =>
   company.test_workspace ?? company.payroll_environment === 'migration_rehearsal';
 
-export function CompanySwitcher() {
+interface CompanySwitcherProps {
+  /** Small heading above the client name, e.g. "Working on". */
+  label?: string;
+}
+
+export function CompanySwitcher({ label = 'Working on' }: CompanySwitcherProps) {
   const { companies, activeCompany, activeOrganizationId, canSwitchCompany, switchCompany } = useCompany();
   const location = useLocation();
   const navigate = useNavigate();
   const [isOpen, setIsOpen] = useState(false);
+  const [query, setQuery] = useState('');
   const dropdownRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dropdownId = useId();
+  const searchId = useId();
   const organizationCompanies = companies.filter(company => !activeOrganizationId || company.organization_id === activeOrganizationId);
-  const productionCompanies = organizationCompanies.filter(company => !isTestWorkspace(company));
-  const testWorkspaces = organizationCompanies.filter(isTestWorkspace);
+  const normalizedQuery = query.trim().toLowerCase();
+  const matchingCompanies = normalizedQuery
+    ? organizationCompanies.filter(company => company.name.toLowerCase().includes(normalizedQuery))
+    : organizationCompanies;
+  const productionCompanies = matchingCompanies.filter(company => !isTestWorkspace(company));
+  const testWorkspaces = matchingCompanies.filter(isTestWorkspace);
   // A workspace label must distinguish similar client records without changing
   // the employer name printed on reports, checks, or earnings statements.
   const normalizedName = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
@@ -43,6 +54,11 @@ export function CompanySwitcher() {
     return () => document.removeEventListener('click', handleClickOutside);
   }, []);
 
+  const toggleOpen = (): void => {
+    setQuery('');
+    setIsOpen(!isOpen);
+  };
+
   const handleCompanySelect = (companyId: number): void => {
     setIsOpen(false);
 
@@ -63,12 +79,10 @@ export function CompanySwitcher() {
 
   if (!canSwitchCompany || organizationCompanies.length <= 1) {
     return (
-      <div className="shrink-0 border-b border-neutral-200/70 px-4 py-3">
-        <div className="flex items-center justify-between gap-2">
-          <p className="text-xs font-semibold text-neutral-600">Payroll client</p>
-        </div>
+      <div className="sticky top-0 z-20 rounded-t-2xl bg-amber-50 px-2.5 pb-2 pt-2.5">
+        <p className="text-xs font-bold uppercase tracking-wide text-amber-800">{label}</p>
         <div className="mt-0.5 flex items-center gap-1.5">
-          <p className={`min-w-0 text-sm font-semibold text-neutral-900 ${activeCompany && hasDuplicateName(activeCompany) ? 'break-words' : 'truncate'}`}>
+          <p className={`min-w-0 text-[15px] font-bold text-neutral-950 ${activeCompany && hasDuplicateName(activeCompany) ? 'break-words' : 'truncate'}`}>
             {activeLabel || 'Loading...'}
           </p>
           {activeCompany?.demo && <DemoBadge />}
@@ -81,38 +95,39 @@ export function CompanySwitcher() {
   }
 
   return (
-    <div className="relative shrink-0 border-b border-neutral-200/70 px-4 py-3" ref={dropdownRef}>
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-xs font-semibold text-neutral-600">Payroll client</p>
-        <span className="hidden rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-xs font-semibold text-neutral-600 lg:inline-flex">
-          {platformShortcut('Option K')}
-        </span>
-      </div>
+    <div className="sticky top-0 z-20 rounded-t-2xl bg-amber-50 px-1 pb-1.5 pt-2" ref={dropdownRef}>
       <button
         type="button"
         ref={triggerRef}
-        aria-label={activeCompany && hasDuplicateName(activeCompany) ? `Payroll client: ${activeLabel}` : undefined}
+        aria-label={activeCompany && hasDuplicateName(activeCompany) ? `${label}: ${activeLabel}` : undefined}
         aria-expanded={isOpen}
         aria-controls={isOpen ? dropdownId : undefined}
-        onClick={() => setIsOpen(!isOpen)}
-        className="mt-1 flex w-full items-center justify-between rounded-xl border border-neutral-200 bg-neutral-50/70 px-3 py-2 text-left transition-colors hover:bg-neutral-100"
+        onClick={toggleOpen}
+        className="flex w-full items-center justify-between gap-2 rounded-xl border border-amber-300 bg-white px-3 py-2 text-left shadow-xs transition-colors hover:bg-amber-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
       >
         <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-bold uppercase tracking-wide text-amber-800">{label}</p>
+            <span className="hidden rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-xs font-semibold text-neutral-600 lg:inline-flex" aria-hidden="true">
+              {platformShortcut('Option K')}
+            </span>
+          </div>
           <div className="flex items-center gap-1.5">
-            <p className={`min-w-0 text-sm font-semibold text-neutral-900 ${activeCompany && hasDuplicateName(activeCompany) ? 'break-words' : 'truncate'}`}>
-              {activeLabel || 'Select Company'}
+            <p className={`min-w-0 text-[15px] font-bold text-neutral-950 ${activeCompany && hasDuplicateName(activeCompany) ? 'break-words' : 'truncate'}`}>
+              {activeLabel || 'Choose a client'}
             </p>
             {activeCompany?.demo && <DemoBadge />}
           </div>
           {activeCompany && isTestWorkspace(activeCompany) && (
             <p className="text-xs font-semibold text-amber-700">{activeCompany.practice_portal ? 'Practice copy · Client portal' : activeCompany.test_workspace_purpose_label || 'Test workspace'}{!activeCompany.practice_portal && !canWriteCompany(activeCompany) ? ' · Read-only' : ''}</p>
           )}
-          <p className="text-xs text-neutral-600">
+          <p className="text-[13px] text-neutral-700">
             {activeCompany?.active_employees || 0} employees
           </p>
         </div>
         <svg
-          className={`h-4 w-4 text-neutral-400 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
+          aria-hidden="true"
+          className={`h-4 w-4 shrink-0 text-neutral-600 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
           fill="none" stroke="currentColor" viewBox="0 0 24 24"
         >
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
@@ -127,7 +142,31 @@ export function CompanySwitcher() {
             setIsOpen(false);
             triggerRef.current?.focus();
           }
-        }} className="absolute left-2 right-2 z-50 mt-1 max-h-64 overflow-y-auto rounded-xl border border-neutral-200 bg-white shadow-lg">
+        }} className="absolute left-1 right-1 z-50 mt-1 overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-lg">
+          <div className="border-b border-neutral-100 p-2">
+            <label htmlFor={searchId} className="sr-only">Search clients</label>
+            <input
+              id={searchId}
+              type="search"
+              autoFocus
+              autoComplete="off"
+              value={query}
+              onChange={event => setQuery(event.target.value)}
+              onKeyDown={event => {
+                if (event.key !== 'Enter') return;
+                const firstMatch = [...productionCompanies, ...testWorkspaces].find(company => !(isTestWorkspace(company) && company.migration_rehearsal_status !== 'ready'));
+                if (!firstMatch) return;
+                event.preventDefault();
+                handleCompanySelect(firstMatch.id);
+              }}
+              placeholder="Search clients…"
+              className="min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-base text-neutral-950 placeholder:text-neutral-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 lg:text-[15px]"
+            />
+          </div>
+          <div className="max-h-64 overflow-y-auto">
+          {productionCompanies.length === 0 && testWorkspaces.length === 0 && (
+            <p className="px-4 py-4 text-sm text-neutral-700">No clients match “{query.trim()}”.</p>
+          )}
           {[
             { label: 'Production clients', items: productionCompanies },
             { label: 'Test workspaces', items: testWorkspaces },
@@ -174,6 +213,7 @@ export function CompanySwitcher() {
               })}
             </div>
           ))}
+          </div>
         </div>
       )}
     </div>

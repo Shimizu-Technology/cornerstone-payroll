@@ -21,6 +21,9 @@ let activeCompanyId: number;
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({ activeCompanyId, activeOrganizationId: 1 }),
 }));
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({ hasCapability: (capability: string) => capability === 'use_printer_profiles' }),
+}));
 vi.mock('@/components/checks/CheckRegister', () => ({ CheckRegister: () => null }));
 
 const json = (data: unknown) => new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } });
@@ -58,6 +61,8 @@ it('labels draft dates, hides acceptance when a firm date exists, and scopes the
     return checksResponse(url);
   });
   render(<MemoryRouter><ChecksPayments /></MemoryRouter>);
+  // Bookkeepers look for printer alignment on this page, so it links to their own printer settings.
+  expect(screen.getByRole('link', { name: 'My printer & checks' }).getAttribute('href')).toBe('/check-settings');
   const user = userEvent.setup();
   await user.click(await screen.findByText('Due-date estimates'));
   expect(screen.getByText('Draft rule — DRT confirmation pending')).toBeTruthy();

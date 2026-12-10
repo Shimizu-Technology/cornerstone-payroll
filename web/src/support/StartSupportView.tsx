@@ -76,7 +76,7 @@ function SupportForm({ companyId, companyName }: { companyId: number; companyNam
   const missingHint = !starting && missing ? `${missing[0].toUpperCase()}${missing.slice(1)}.` : '';
   return (
     <>
-      <Header title="Sign in as" description={companyName} />
+      <Header title="View as this client" description={companyName} />
       <form onSubmit={(event) => void submit(event)} className="max-w-xl space-y-5 p-4 sm:p-6">
         <p className="text-sm text-neutral-700">Open a view-only session for up to 30 minutes. The client can see this access in their support log.</p>
         <fieldset disabled={starting} className="space-y-4">

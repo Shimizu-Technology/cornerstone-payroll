@@ -146,7 +146,7 @@ function PackageLoader({ companyId }: { companyId: number }) {
     return () => controller.abort();
   }, [companyId, readsApi, attempt]);
 
-  const header = <Header title="Company package"
+  const header = <Header title="Client plan & features"
     description="The plan, add-ons, who pays, and whether the plan is enforced for this client. Prices are never shown here." />;
 
   if (!readsApi) {
