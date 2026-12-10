@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, CalendarClock, CheckCircle2, Info } from 'lucide-react';
+import { AlertTriangle, CalendarClock, Info } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
@@ -511,14 +511,7 @@ export function PayRunLoanScheduleCards({
   return (
     <section aria-label="Scheduled loan deductions" className="space-y-3">
       {actionError && <ActionFeedback retryKey={actionErrorAttempt} tone="error" message={actionError} />}
-      {actionSuccess && (
-        <Alert tone="success">
-          <div className="flex items-center gap-2 text-sm text-success-900">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-success-700" aria-hidden="true" />
-            <span>{actionSuccess}</span>
-          </div>
-        </Alert>
-      )}
+      {actionSuccess && <ActionFeedback tone="success" message={actionSuccess} />}
 
       {loanSchedule.correction_notice && (
         <Alert tone="warning">

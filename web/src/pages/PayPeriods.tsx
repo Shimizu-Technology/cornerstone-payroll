@@ -170,7 +170,7 @@ export function PayPeriods() {
   const [payPeriods, setPayPeriods] = useState<PayrollHistoryRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
-  const { dismiss: dismissFeedback } = useFeedback();
+  const { dismiss: dismissFeedback, notify } = useFeedback();
   const [deleteSuccess, setDeleteSuccess] = useState<string | null>(null);
   const [deletingPeriod, setDeletingPeriod] = useState<PayPeriod | null>(null);
   const [commitReview, setCommitReview] = useState<PayPeriod | null>(null);
@@ -437,6 +437,7 @@ export function PayPeriods() {
       setCurrentNextCheckNumber(null);
       setFormData({ start_date: '', end_date: '', pay_date: '', starting_check_number: '', notes: '', run_purpose: 'regular', includes_base_salary: true, includes_recurring_items: true });
       setCreatePayDateConfirmed(false);
+      notify({ tone: 'success', message: `Pay period created for ${formatDateRange(formData.start_date, formData.end_date)}.` });
       void loadPayPeriodsRef.current(true);
     } catch (err) {
       if (!isCurrentMutation()) return;
@@ -544,6 +545,7 @@ export function PayPeriods() {
       if (!isCurrentMutation()) return;
       setIsEditOpen(false);
       setEditingPayPeriod(null);
+      notify({ tone: 'success', message: 'Pay period updated.' });
       void loadPayPeriodsRef.current(true);
     } catch (err) {
       if (!isCurrentMutation()) return;
@@ -559,8 +561,11 @@ export function PayPeriods() {
     try {
       setActionInFlight(`approve-${id}`);
       setError(null);
-      await payPeriodsApi.approve(id);
+      const approved = await payPeriodsApi.approve(id);
       if (!isCurrentMutation()) return;
+      notify({ tone: 'success', message: approved?.pay_period?.client_payroll_approval_required && approved.pay_period.payroll_review?.published_at
+        ? 'Payroll approved. Sent to the client for approval.'
+        : 'Payroll approved.' });
       void loadPayPeriodsRef.current(true);
     } catch (err) {
       if (!isCurrentMutation()) return;
@@ -598,6 +603,7 @@ export function PayPeriods() {
       await payPeriodsApi.commit(id, snapshot);
       if (!isCurrentMutation()) return;
       setCommitReview(null);
+      notify({ tone: 'success', message: 'Payroll committed. This pay run is now final.' });
       void loadPayPeriodsRef.current(true);
     } catch (err) {
       if (!isCurrentMutation()) return;
