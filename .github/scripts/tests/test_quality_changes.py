@@ -265,6 +265,7 @@ class QualityChangesClassificationTest(unittest.TestCase):
             "web/src/components/ui/button.tsx",
             "web/e2e/kiosk-redesign-taps.spec.ts",
             "web/e2e/kiosk-redesign-fixtures.ts",
+            "web/e2e/helpers/google-fonts.ts",
             "web/e2e/fonts/fonts.css",
             "web/e2e/fonts/LDIoaomQNQcsA88c7O9yZ4KMCoOg4Ko20yygg_vb.woff2",
             "web/playwright.config.ts",

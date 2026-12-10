@@ -9,10 +9,8 @@
 //
 // Nothing reaches the internet: Google Fonts is answered from e2e/fonts, so the
 // text measures the same on every machine and no CDN change can move a label.
-import { readFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { serveFonts } from './helpers/google-fonts';
 import { pseudoize } from '../src/employee/kiosk/i18n';
 import { STRINGS, type StringKey } from '../src/employee/kiosk/strings.en';
 
@@ -441,27 +439,6 @@ async function loadFonts(page: Page): Promise<void> {
     await Promise.all(faces.map((face) => document.fonts.load(face, sample).catch(() => [])));
     await document.fonts.ready;
   });
-}
-
-const FONTS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'fonts');
-/**
- * The saved stylesheet with each font file inlined as a data: URL. WebKit refuses a font
- * file answered by route.fulfill (a "WebKitBlobResource error 1" console error), so the
- * files never go over the network at all.
- */
-const FONTS_CSS = readFileSync(join(FONTS_DIR, 'fonts.css'), 'utf8').replace(
-  /url\((https:\/\/fonts\.gstatic\.com\/[^)]+)\)/g,
-  (_, url: string) => `url(data:font/woff2;base64,${readFileSync(join(FONTS_DIR, basename(new URL(url).pathname))).toString('base64')})`,
-);
-
-/**
- * Google Fonts, offline: every stylesheet request gets the saved latin and latin-ext
- * faces with the files from e2e/fonts inlined. Anything still asked of fonts.gstatic.com
- * is a 404, which the console check reports, so a stylesheet change can't slip by.
- */
-async function serveFonts(context: BrowserContext): Promise<void> {
-  await context.route('https://fonts.googleapis.com/**', (route) => route.fulfill({ status: 200, contentType: 'text/css', body: FONTS_CSS }));
-  await context.route('https://fonts.gstatic.com/**', (route) => route.fulfill({ status: 404, body: '' }));
 }
 
 async function installKiosk(context: BrowserContext, holder: Holder, options: KioskOptions) {
