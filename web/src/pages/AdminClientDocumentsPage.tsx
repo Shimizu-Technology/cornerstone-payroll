@@ -314,7 +314,7 @@ export function AdminClientDocumentsPage() {
 
   return (
     <div ref={pageRef}>
-      <Header title="Client Documents" description="Review files uploaded through the client portal." />
+      <Header title="Documents" description="Review files uploaded through the client portal." />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         <InboxReturnLink />

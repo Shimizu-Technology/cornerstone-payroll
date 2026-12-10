@@ -118,7 +118,7 @@ describe('TimekeepingKiosks', () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText('Site Kiosks')).toBeTruthy();
+      expect(screen.getByText('Time-clock kiosks')).toBeTruthy();
     });
 
     // Create pairing code

@@ -98,6 +98,7 @@ KIOSK_EXACT_PATHS = frozenset({
     "web/src/lib/display-phone.ts",
     "web/src/lib/employee-hours-evidence.ts",
     "web/src/lib/employee-profile.ts",
+    "web/src/lib/error-recovery.ts",
     "web/src/lib/payrollBusinessDate.ts",
     "web/src/lib/report-period.ts",
     "web/src/lib/routes.ts",

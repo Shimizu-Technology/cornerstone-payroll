@@ -6,7 +6,7 @@ import { stagingCsv, stagingFilename } from '../lib/staging';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { CheckCircle2, Copy, Download, FileText, Search, Settings, Trash2 } from 'lucide-react';
+import { CheckCircle2, Copy, Download, FileText, Printer, Search, Trash2 } from 'lucide-react';
 import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
@@ -17,6 +17,7 @@ import { Select } from '@/components/ui/select';
 import { NumericInput } from '@/components/ui/numeric-input';
 import { CONTROL_HEIGHT, controlClassName, FIELD_LABEL } from '@/components/ui/field-styles';
 import { nonEmployeeChecksApi, companiesApi, payrollLiabilityCenterApi, type CompanyDetail } from '@/services/api';
+import { useOptionalAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import type { NonEmployeeCheck, NonEmployeeCheckType, OutgoingPaymentMethod, PaymentPeriodType, PayrollLiabilityCenter as PayrollLiabilityCenterData, PayrollLiabilityCenterObligation } from '@/types';
 import { NonEmployeeCheckEditModal } from '@/components/checks/NonEmployeeCheckEditModal';
@@ -178,6 +179,8 @@ function periodPayload(form: Pick<FormState, 'payment_period_type' | 'tax_year' 
 
 export function ChecksPayments() {
   const { activeCompanyId } = useCompany();
+  // The check preview harness renders this page without an auth provider; no provider, no printer link.
+  const canUsePrinterProfiles = useOptionalAuth()?.hasCapability('use_printer_profiles') === true;
   const [checks, setChecks] = useState<NonEmployeeCheck[]>([]);
   const [company, setCompany] = useState<CompanyDetail | null>(null);
   const [liabilityCenter, setLiabilityCenter] = useState<PayrollLiabilityCenterData | null>(null);
@@ -602,12 +605,22 @@ export function ChecksPayments() {
   return (
     <div className="min-h-full bg-neutral-50">
       <Header
-        title="Checks & Payments"
+        title="Checks & payments"
         description="Prepare checks and electronic payments, then reconcile payroll taxes and other obligations in one place."
         actions={
-          <Button onClick={toggleCreateForm}>
-            {showForm ? 'Cancel' : 'New Payment'}
-          </Button>
+          <>
+            {canUsePrinterProfiles && (
+              <Link
+                to="/check-settings"
+                className="inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-sm font-semibold text-neutral-800 shadow-sm hover:bg-neutral-50 sm:w-auto"
+              >
+                <Printer className="mr-1.5 h-4 w-4" aria-hidden="true" /> My printer &amp; checks
+              </Link>
+            )}
+            <Button onClick={toggleCreateForm}>
+              {showForm ? 'Cancel' : 'New Payment'}
+            </Button>
+          </>
         }
       />
 
@@ -777,11 +790,13 @@ export function ChecksPayments() {
               className="mt-4"
             />
             {form.payment_method === 'check' && <div className="mt-4 rounded-xl border border-primary-100 bg-primary-50 p-4 text-sm text-primary-900">
-              Checks & Payments uses the same stock type and X/Y alignment as payroll checks.
+              Checks &amp; payments uses the same stock type and X/Y alignment as payroll checks.
               Before printing on live check stock, test on plain paper or a photocopy of the real check first.
-              <Link to="/check-settings" className="ml-1 font-medium text-blue-700 underline underline-offset-2">
-                Open Check Settings
-              </Link>
+              {canUsePrinterProfiles && (
+                <Link to="/check-settings" className="ml-1 font-medium text-blue-700 underline underline-offset-2">
+                  Open My printer &amp; checks
+                </Link>
+              )}
             </div>}
             <div className="mt-4 grid grid-cols-1 gap-2 sm:flex">
               <Button onClick={handleCreate} disabled={creating}>{creating ? 'Creating...' : form.liability_entry_ids.length > 0 ? 'Prepare Payment' : 'Create Payment'}</Button>
@@ -831,12 +846,6 @@ export function ChecksPayments() {
                   {[1, 2, 3, 4].map(slot => <option key={slot} value={slot}>Slot {slot}</option>)}
                 </select>
               )}
-              <Link
-                to="/check-settings"
-                className="inline-flex min-h-11 items-center rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-sm font-medium text-neutral-700 shadow-sm hover:bg-neutral-50 sm:min-h-10 sm:pointer-coarse:min-h-11"
-              >
-                <Settings className="mr-1.5 h-4 w-4" /> Check Settings
-              </Link>
               <Button
                 type="button"
                 variant="outline"

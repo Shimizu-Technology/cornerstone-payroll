@@ -80,7 +80,7 @@ describe('Employee app rollout', () => {
     mocks.get.mockResolvedValue({ data: { ...rollout, can_manage_invites: false, can_print_codes: false } });
     render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
 
-    expect(await screen.findByRole('heading', { name: 'Employee app rollout' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Employee app' })).toBeTruthy();
     expect(screen.getByText('Ready to invite by email').nextElementSibling?.textContent).toBe('2');
     expect(screen.queryByRole('button', { name: 'Send email invites' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Branding and Help settings' })).toBeNull();

@@ -120,7 +120,7 @@ export function AdminEmployeeChangeRequestsPage() {
 
   return (
     <div>
-      <Header title="Change Requests" description="Review and approve payroll changes requested by client managers and employees." />
+      <Header title="Change requests" description="Review and approve payroll changes requested by client managers and employees." />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         <InboxReturnLink />

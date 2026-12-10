@@ -300,7 +300,7 @@ export default function TimekeepingAssignments() {
   return (
     <div className="space-y-6 p-6">
       <div>
-        <h1 className="text-2xl font-semibold">Schedules & work choices</h1>
+        <h1 className="text-2xl font-semibold">Work schedules</h1>
         <p className="mt-1 text-sm text-neutral-600">
           Assign representative schedules, sites, review groups, and work categories for demo timekeeping. Archived choices stay out of new work while preserving historical evidence.
         </p>

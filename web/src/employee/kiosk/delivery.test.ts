@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { kioskApi, KioskApiError, type KioskClockActionResponse } from '../kiosk-api';
+import { KIOSK_REQUEST_TIMEOUT_MS, kioskApi, KioskApiError, type KioskClockActionResponse } from '../kiosk-api';
 import { DeliveryQueue, FAIL_BANNER_MS, RETRY_STEPS_S, SAVED_BANNER_MS, type DeliveryEvent, type DeliveryInit } from './delivery';
 
 const okResult = { action: 'clock_in', action_key: 'kiosk-in-1' } as KioskClockActionResponse;
@@ -115,6 +115,41 @@ describe('DeliveryQueue (4.15, 8.10, 11.1)', () => {
     expect(report).toHaveBeenCalledTimes(3);
     await advance(FAIL_BANNER_MS);
     expect(queue.banners().fail).toBeNull();
+  });
+
+  it('gives up once per action: a failure report whose request times out is the same report resent, not a second one', async () => {
+    // The CI flake on the walk-away journey: the first /failed POST got no answer within the 10 s
+    // request timeout (a fake clock runs ahead of the mock's real-time reply), so it was sent again.
+    vi.spyOn(kioskApi, 'clockIn').mockRejectedValue(new TypeError('Network request failed'));
+    const posts: { path: string; body: Record<string, unknown> }[] = [];
+    const fetchMock = vi.fn((url: string, init: RequestInit) => {
+      posts.push({ path: new URL(url, 'http://kiosk.test').pathname.replace(/^.*\/kiosk\//, '/'), body: JSON.parse(String(init.body)) });
+      // The first try hangs until the client's timeout aborts it; the resend is answered.
+      if (posts.length > 1) return Promise.resolve(new Response('{}', { status: 202, headers: { 'Content-Type': 'application/json' } }));
+      return new Promise<Response>((_, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      // Tapped 2.1 s after sign-in, with the grant 20 minutes from sign-in.
+      queue.start(init({ grant: { token: 'grant-1', expiresAt: performance.now() + 1_197_900 } }));
+      queue.leave('kiosk-in-1');
+      await advance(1_197_900);
+      expect(events.filter((e) => e.type === 'gaveUp')).toHaveLength(1);
+      expect(posts).toEqual([{ path: '/actions/kiosk-in-1/failed', body: { kind: 'clock_in', queued_ms: 1_197_900 } }]);
+      // No answer in 10 s: the try is aborted and the same report goes again 2 s later, capped at 20 minutes.
+      await advance(KIOSK_REQUEST_TIMEOUT_MS + 2_000);
+      expect(posts).toEqual([
+        { path: '/actions/kiosk-in-1/failed', body: { kind: 'clock_in', queued_ms: 1_197_900 } },
+        { path: '/actions/kiosk-in-1/failed', body: { kind: 'clock_in', queued_ms: 1_200_000 } },
+      ]);
+      await advance(10 * 60_000);
+      expect(posts).toHaveLength(2);
+      expect(events.filter((e) => e.type === 'gaveUp')).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('a grant refusal stops the delivery and reports it; any other 4xx is final with no report', async () => {

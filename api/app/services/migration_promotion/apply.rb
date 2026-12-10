@@ -182,6 +182,7 @@ module MigrationPromotion
             # rehearsal was calculated. A nil committed value means paper
             # check, even when the employee is configured for direct deposit.
             payment_delivery_method: source_item.effective_payment_delivery_method,
+            custom_columns_data: promoted_custom_columns_data(source_item, maps),
             tax_rule_snapshot: promoted_tax_rule_snapshot(source_item, maps),
             calculation_context_snapshot: promoted_calculation_context_snapshot(
               source_item,
@@ -305,6 +306,22 @@ module MigrationPromotion
         )
         raise "Rehearsal promotion payroll-total verification failed" unless source_totals == target_totals
       end
+    end
+
+    # The floor-cut record names rehearsal loans; commit's loan guard reads it
+    # against the promoted ones. A loan no longer in the rehearsal has no due
+    # payment to explain, so its entry is dropped.
+    def promoted_custom_columns_data(source_item, maps)
+      data = source_item.custom_columns_data
+      return data unless data.is_a?(Hash) && data.key?(PayrollItem::FLOOR_CAPPED_LOANS_KEY)
+
+      loans = maps.fetch(:loans)
+      capped = source_item.floor_capped_loan_payments.filter_map do |loan_id, entry|
+        loan = loans[loan_id.to_i]
+        [ loan.id.to_s, entry ] if loan
+      end.to_h
+      data = data.except(PayrollItem::FLOOR_CAPPED_LOANS_KEY)
+      capped.any? ? data.merge(PayrollItem::FLOOR_CAPPED_LOANS_KEY => capped) : data
     end
 
     def copy_record!(source, overrides = {})

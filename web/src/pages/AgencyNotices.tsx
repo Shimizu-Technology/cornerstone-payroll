@@ -351,7 +351,7 @@ function AgencyNoticesView() {
       <Header
         contextLabel="Staff Operations"
         contextValue="Employer Payroll Notices"
-        title="Agency Notices"
+        title="Agency notices"
         description="Track employer payroll agency notices across authorized clients with ChST deadlines and retained internal proof."
         actions={
           <>

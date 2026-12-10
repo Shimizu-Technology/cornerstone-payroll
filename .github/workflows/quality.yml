@@ -430,8 +430,9 @@ jobs:
   # transition, the double/triple-tap matrix, the journeys and the layout and axe
   # checks, at five viewports and +40% text, with every kiosk API call mocked, a fake
   # clock and the fonts served from web/e2e/fonts (no internet). It runs beside
-  # frontend-e2e, so the frontend lane's wall time doesn't grow: kiosk-tablet, the
-  # largest project, in two shards, and the other two projects in one each. A matrix
+  # frontend-e2e, so the frontend lane's wall time doesn't grow: kiosk-phone, the
+  # largest project (Safari viewport sizes included), in three shards, kiosk-tablet and
+  # kiosk-ipad-webkit in two each. A matrix
   # job reports one result: success only if every shard passed. A pull_request whose
   # diff touches no kiosk path (the `kiosk` output of `changes`) skips it; merge_group
   # and every other event always run it.
@@ -447,8 +448,11 @@ jobs:
         include:
           - { project: kiosk-tablet, shard: 1/2 }
           - { project: kiosk-tablet, shard: 2/2 }
-          - { project: kiosk-phone, shard: 1/1 }
-          - { project: kiosk-ipad-webkit, shard: 1/1 }
+          - { project: kiosk-phone, shard: 1/3 }
+          - { project: kiosk-phone, shard: 2/3 }
+          - { project: kiosk-phone, shard: 3/3 }
+          - { project: kiosk-ipad-webkit, shard: 1/2 }
+          - { project: kiosk-ipad-webkit, shard: 2/2 }
     container:
       image: mcr.microsoft.com/playwright:v1.61.1-noble
       options: --ipc=host

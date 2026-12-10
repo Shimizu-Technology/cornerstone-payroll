@@ -52,7 +52,11 @@ class ClerkInvitationService
     organization_scope = DemoOutbound.scope_organization
     if (scope || organization_scope) &&
         !DemoOutbound.permit?(company: scope, organization: organization_scope, email: email, channel: "clerk_invitation")
-      return { success: false, error: Company::DEMO_RECIPIENT_REFUSED_MESSAGE, refused: :recipient_not_allowed }
+      return {
+        success: false,
+        error: DemoOutbound.refused_message(company: scope, organization: organization_scope),
+        refused: :recipient_not_allowed
+      }
     end
     StagingOutboundPolicy.clerk_target!(email: email)
     raise "CLERK_SECRET_KEY not configured" unless configured?

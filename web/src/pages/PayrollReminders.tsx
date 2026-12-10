@@ -197,7 +197,7 @@ export default function PayrollReminders() {
   return (
     <div className="min-h-screen bg-neutral-50/60">
       <Header
-        title="Payroll Reminders"
+        title="Payroll reminders"
         description="Configure automatic email reminders for upcoming and overdue payroll processing."
       />
 

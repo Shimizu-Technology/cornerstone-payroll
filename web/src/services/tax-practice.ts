@@ -662,6 +662,9 @@ export const taxPracticeApi = {
   documentDownloadUrl: (returnId: number, id: number, disposition: 'attachment' | 'inline' = 'attachment') =>
     api.post<{ url: string; disposition: string; expires_in: number; expires_at: string }>(
       `${returnPath(returnId)}/documents/${id}/download_url`, { disposition }),
+  /** Re-queues a document whose malware scan ended in error (never infected/clean, never marks clean). */
+  rescanDocument: (returnId: number, id: number) =>
+    api.post<{ document: TaxDocument }>(`${returnPath(returnId)}/documents/${id}/rescan`).then((response) => response.document),
   deleteDocument: (returnId: number, id: number) =>
     api.delete<{ document: TaxDocument & { deleted: true }; storage_purged: boolean }>(`${returnPath(returnId)}/documents/${id}`),
 

@@ -113,7 +113,7 @@ export function CompanyPolicies() {
   return (
     <div className="min-w-0 space-y-6">
       <Header
-        title="Policies & paper acknowledgments"
+        title="Company policies"
         description="Published company policies and paper acknowledgment tracking. Signed paper copies stay with the employer."
       />
 

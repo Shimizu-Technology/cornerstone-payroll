@@ -79,8 +79,13 @@ it('requires proof or a receipt reference before a proof-required step can be ma
   expect(within(drop).getByText('Attach proof or enter a receipt reference to mark this step done.')).toBeTruthy();
 
   fireEvent.change(within(drop).getByLabelText('Receipt reference'), { target: { value: 'Treasurer receipt 4410' } });
-  expect(markDone.disabled).toBe(false);
-  fireEvent.click(markDone);
+  // The card can re-render after typing; look the button up again rather than trusting the old node.
+  const enabledMarkDone = await waitFor(async () => {
+    const button = within(await card('drop_tax_checks')).getByRole('button', { name: /Mark done/ }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    return button;
+  });
+  fireEvent.click(enabledMarkDone);
 
   await waitFor(() => expect(mocks.update).toHaveBeenCalledWith(7, 41, expect.objectContaining({ id: 2, lock_version: 0 }),
     { status: 'done', proof_note: 'Treasurer receipt 4410' }));
@@ -230,7 +235,9 @@ it('refuses proof that failed its safety check and shows a pending check plainly
   expect(within(drop).getByText(/failed its safety check. Attach a replacement/)).toBeTruthy();
   expect(within(drop).queryByRole('button', { name: /Download proof/ })).toBeNull();
   fireEvent.change(within(drop).getByLabelText('Receipt reference'), { target: { value: 'Treasurer receipt 7781' } });
-  expect(markDone.disabled).toBe(false);
+  await waitFor(async () => {
+    expect((within(await card('drop_tax_checks')).getByRole('button', { name: /Mark done/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
 
   const deliver = await card('deliver_payroll_checks');
   expect(within(deliver).getByTestId('proof-scan-deliver_payroll_checks').textContent).toBe('Safety check in progress');

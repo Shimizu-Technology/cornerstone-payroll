@@ -56,7 +56,9 @@ module InvitationDeliveryOutcome
   def send_invite_email(user, invitation_url, clerk_invitation_id)
     # Checked before enqueue; the job and the transport check again.
     demo_company = DemoOutbound.demo_company_for(user)
-    if demo_company && !DemoOutbound.permit?(company: demo_company, email: user.email, channel: "user_invite_email", user: user)
+    demo_organization = DemoOutbound.demo_organization_for(user)
+    if (demo_company || demo_organization) &&
+        !DemoOutbound.permit?(company: demo_company, organization: demo_organization, email: user.email, channel: "user_invite_email", user: user)
       UserInviteEmailService.record_email_status(user, :refused)
       return "failed"
     end

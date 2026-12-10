@@ -104,7 +104,7 @@ export function CompanyCredentials() {
   return (
     <div className="min-w-0 space-y-6">
       <Header
-        title="Credentials & health certificates"
+        title="Licenses & certificates"
         description="Track printed issue and expiration dates, renewal history, and reminder schedules. Credentials never block payroll."
       />
 

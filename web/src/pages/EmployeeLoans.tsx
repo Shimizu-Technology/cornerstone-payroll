@@ -427,7 +427,7 @@ export default function EmployeeLoans() {
   return (
     <>
       <Header
-        title="Loans & Recurring Deductions"
+        title="Loans & deductions"
         description="Track installment balances and open-ended payroll deductions"
         actions={
           <Button onClick={() => {

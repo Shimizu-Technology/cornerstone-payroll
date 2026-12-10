@@ -96,7 +96,7 @@ export function BlockedLifecycleActivation({ profile, companyId, disabled, inbox
           <Button ref={revertTrigger} type="button" className="min-h-11!" variant="outline" disabled={disabled || busy || !scheduledDate}
             onClick={() => setReverting(true)}>Revert to Cornerstone approval</Button>
         </>}
-        {inboxReturn && <Link className="inline-flex min-h-11 items-center underline" to={safeInternalReturnPath(inboxReturn, '/app/client-inbox')}>Back to Client Inbox</Link>}
+        {inboxReturn && <Link className="inline-flex min-h-11 items-center underline" to={safeInternalReturnPath(inboxReturn, '/app/client-inbox')}>Back to Inbox</Link>}
       </div>
     </Alert>
     {reverting && <Dialog open returnFocusRef={revertTrigger} onOpenChange={open => { if (!open && !busy) setReverting(false); }}>

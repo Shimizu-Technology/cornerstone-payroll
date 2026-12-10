@@ -146,7 +146,10 @@ Rails.application.routes.draw do
           resources :income_sources, controller: "tax_return_income_sources", only: %i[index create update destroy]
           # Private Tax Documents Vault (#973).
           resources :documents, controller: "tax_return_documents", only: %i[index show create update destroy] do
-            member { post :download_url }
+            member do
+              post :download_url
+              post :rescan
+            end
           end
           # §7216-safe Invoice Center link and one-click payment sync (#976).
           resource :invoice_link, controller: "tax_return_invoice_links", only: %i[show create destroy] do
@@ -625,6 +628,9 @@ Rails.application.routes.draw do
           end
           member do
             post "admin_users", to: "organizations#create_admin_user"
+            patch "admin_users/:user_id", to: "organizations#update_admin_user"
+            post "admin_users/:user_id/resend_invitation", to: "organizations#resend_admin_invitation"
+            delete "admin_users/:user_id", to: "organizations#destroy_admin_user"
           end
           resource :entitlements, only: [ :show, :update ], controller: "organizations/entitlements"
           resource :config_defaults, only: [ :show, :update ], controller: "organizations/config_defaults"

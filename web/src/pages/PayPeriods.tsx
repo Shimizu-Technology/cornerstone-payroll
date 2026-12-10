@@ -942,7 +942,7 @@ export function PayPeriods() {
   return (
     <div>
       <Header
-        title="Pay Periods"
+        title="Pay periods"
         description="Choose a pay period to review its employees, totals and next step. Imported prior-provider history is read-only."
         actions={
           readOnlyWorkspace || trainingReplayWorkspace || recordedHistoryCount !== null ? undefined : (
