@@ -779,13 +779,25 @@ class PayrollItem < ApplicationRecord
   # each calculation; PayrollLoanConfigurationGuard reads it at commit so a
   # floor cut is not mistaken for a due payment the direct amount replaced.
   def floor_capped_loan_payments
-    custom_columns_data.to_h.fetch(FLOOR_CAPPED_LOANS_KEY, {}).to_h
+    payments = custom_columns_data.to_h[FLOOR_CAPPED_LOANS_KEY]
+    payments.is_a?(Hash) ? payments : {}
   end
 
   def floor_capped_loan_payments=(payments)
     data = custom_columns_data.to_h.except(FLOOR_CAPPED_LOANS_KEY)
     data[FLOOR_CAPPED_LOANS_KEY] = payments if payments.present?
     self.custom_columns_data = data unless data == custom_columns_data.to_h
+  end
+
+  # A floor cut only explains a missing loan row on a check the floor emptied.
+  # Anything else (a stale or copied entry, a check with net pay) fails closed.
+  def floor_capped_loan?(loan_id)
+    entry = floor_capped_loan_payments[loan_id.to_s]
+    return false unless entry.is_a?(Hash) && entry["reason"] == NET_PAY_FLOOR_REASON && net_pay.to_d.zero?
+
+    BigDecimal(entry["requested"].to_s).positive?
+  rescue ArgumentError
+    false
   end
 
   def deduction_review_warnings
@@ -799,9 +811,10 @@ class PayrollItem < ApplicationRecord
     end
     capped = floor_capped_loan_payments
     if capped.any?
-      employee.employee_loans.where(id: capped.keys).order(:name).each do |loan|
-        warnings << format("%s: $%.2f was not deducted because pay was too low. The loan balance is unchanged.",
-          loan.name, capped.dig(loan.id.to_s, "requested").to_d)
+      employee.employee_loans.select { |loan| capped.key?(loan.id.to_s) }.sort_by(&:name).each do |loan|
+        balance_note = loan.balance_tracked? ? " The loan balance is unchanged." : ""
+        warnings << format("%s: $%.2f was not deducted because pay was too low.%s",
+          loan.name, capped.dig(loan.id.to_s, "requested").to_d, balance_note)
       end
     end
     warnings

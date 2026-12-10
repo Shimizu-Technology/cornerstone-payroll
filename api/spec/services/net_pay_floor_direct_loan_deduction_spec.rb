@@ -128,4 +128,98 @@ RSpec.describe "Net-pay floor cuts a named loan to $0 next to a direct loan amou
       .to raise_error(ArgumentError, /named deduction for Truck loan is missing/)
     expect(loan.reload.current_balance).to eq(500)
   end
+
+  it "refuses a stale floor-cut entry on a check that has net pay" do
+    recurring_deduction!
+    item.update!(loan_deduction: 150)
+    item.calculate!
+    item.update_columns(net_pay: 10)
+
+    expect(item.reload.floor_capped_loan?(loan.id)).to be(false)
+    expect { PayrollCalculator.for(employee, item).apply_loan_payments! }
+      .to raise_error(ArgumentError, /named deduction for Truck loan is missing/)
+  end
+
+  it "refuses an entry without the floor reason or a positive requested amount" do
+    item.update_columns(net_pay: 0)
+    [
+      { "requested" => "50.0", "reason" => "manual" },
+      { "requested" => "0", "reason" => PayrollItem::NET_PAY_FLOOR_REASON },
+      { "requested" => "abc", "reason" => PayrollItem::NET_PAY_FLOOR_REASON },
+      "50.0"
+    ].each do |entry|
+      item.custom_columns_data = { PayrollItem::FLOOR_CAPPED_LOANS_KEY => { loan.id.to_s => entry } }
+      expect(item.floor_capped_loan?(loan.id)).to be(false)
+    end
+  end
+
+  it "writes no floor-cut record when the floor cuts a loan only partway" do
+    recurring_deduction!
+    item.update!(loan_deduction: 80)
+    item.calculate!
+    item.reload
+
+    expect(loan_rows(item).sole.amount).to be_between(1, 49)
+    expect(item.floor_capped_loan_payments).to be_empty
+    commit!(period)
+    expect(loan.reload.current_balance).to eq(500 - loan_rows(item).sole.amount)
+  end
+
+  it "commits a worksheet override to $0 through the explicit skip, with no floor-cut record or warning" do
+    recurring_deduction!
+    NamedPayrollLoanInput.apply!(payroll_item: item, inputs: { loan.id.to_s => { "mode" => "override", "amount" => 0 } })
+    item.loan_deduction = 150
+    item.save!
+    item.calculate!
+    item.reload
+
+    expect(loan_rows(item)).to be_empty
+    expect(item.floor_capped_loan_payments).to be_empty
+    expect(item.deduction_review_warnings.grep(/Truck loan/)).to be_empty
+    expect { commit!(period) }.not_to raise_error
+    expect(loan.reload.current_balance).to eq(500)
+  end
+
+  it "leaves out the balance note for a recurring deduction with no balance" do
+    no_balance = EmployeeLoan.create!(employee: employee, company: company, name: "Truck loan", tracking_mode: "recurring_no_balance",
+      payment_amount: 50, first_deduction_date: period.pay_date, status: "active", deduction_type: loan_type)
+    employee.employee_deductions.create!(deduction_type: loan_type, amount: 50, active: true)
+    item.update!(loan_deduction: 150)
+    item.calculate!
+
+    expect(item.reload.floor_capped_loan_payments.keys).to eq([ no_balance.id.to_s ])
+    expect(item.deduction_review_warnings).to include("Truck loan: $50.00 was not deducted because pay was too low.")
+    expect { commit!(period) }.not_to raise_error
+    expect(no_balance.loan_transactions).to be_empty
+  end
+
+  context "on a contractor paycheck with a linked loan payroll field" do
+    let(:employee) { create(:employee, :contractor, company: company, first_name: "Reed", last_name: "Sample") }
+    let(:item) do
+      create(:payroll_item, employee: employee, company: company, pay_period: period, employment_type: "contractor",
+        salary_override: 120)
+    end
+
+    it "records the floor cut, commits, and clears it once pay covers the loan" do
+      linked_field!
+      item.update!(loan_deduction: 150)
+      item.calculate!
+      item.reload
+
+      expect(item.net_pay.to_d).to eq(0)
+      expect(loan_rows(item)).to be_empty
+      expect(item.floor_capped_loan_payments.keys).to eq([ loan.id.to_s ])
+
+      item.update!(salary_override: 500)
+      item.calculate!
+      item.reload
+      expect(item.floor_capped_loan_payments).to be_empty
+      expect(loan_rows(item).map(&:amount)).to eq([ 50 ])
+
+      item.update!(salary_override: 120)
+      item.calculate!
+      expect { commit!(period) }.not_to raise_error
+      expect(loan.reload.current_balance).to eq(500)
+    end
+  end
 end

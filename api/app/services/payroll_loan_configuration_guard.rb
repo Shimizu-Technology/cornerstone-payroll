@@ -42,7 +42,7 @@ class PayrollLoanConfigurationGuard
       end
       available.delete_at(match_index) if match_index
       # The net-pay floor cut this loan to $0, so it has no row (issue #1119).
-      match_index.present? || payroll_item.floor_capped_loan_payments.key?(loan.id.to_s)
+      match_index.present? || payroll_item.floor_capped_loan?(loan.id)
     end
     return if missing.empty?
 
