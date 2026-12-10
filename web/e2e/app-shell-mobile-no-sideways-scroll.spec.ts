@@ -7,8 +7,8 @@ import { mockPhoneLayoutApi } from './helpers/phone-layout-fixtures';
 // and every visible box instead. Every API call is mocked.
 //
 // iOS Safari draws date inputs natively, wider than a phone column; WebKit emulation
-// can't draw that control, so index.css's iOS rule is checked by its result on a
-// real device. These checks catch every other overflow.
+// can't draw that control, so the iOS rule in src/ios-date-inputs.css is checked by its
+// result on a real device. These checks catch every other overflow.
 
 const VIEWPORTS = [{ width: 390, height: 844 }, { width: 320, height: 700 }];
 
@@ -29,13 +29,17 @@ async function expectNoSidewaysScroll(page: Page, where: string): Promise<void> 
   await settle(page);
   const problems = await page.evaluate(() => {
     const width = window.innerWidth;
-    const describe = (el: Element) => `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''} "${(el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 40)}"`;
-    const sideways = (el: Element) => el.hasAttribute('data-scroll-row') || ['auto', 'scroll'].includes(getComputedStyle(el).overflowX);
-    const inSidewaysRow = (el: Element) => {
+    const describe = (el: Element): string => `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''} "${(el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 40)}"`;
+    // Only rows built to scroll sideways may hold wider content: a [data-scroll-row], or a
+    // wrapper that scrolls a table. (overflow-y: auto also computes overflow-x to auto, so
+    // the computed value alone can't tell a sideways row from a box that scrolls down.)
+    const sideways = (el: Element): boolean => el.hasAttribute('data-scroll-row')
+      || (['auto', 'scroll'].includes(getComputedStyle(el).overflowX) && el.querySelector(':scope > table') !== null);
+    const inSidewaysRow = (el: Element): boolean => {
       for (let parent = el.parentElement; parent; parent = parent.parentElement) if (sideways(parent)) return true;
       return false;
     };
-    const visible = (el: Element) => {
+    const visible = (el: Element): boolean => {
       const box = el.getBoundingClientRect();
       return box.width > 1 && box.height > 1 && getComputedStyle(el).visibility !== 'hidden' && !el.closest('[inert], [aria-hidden="true"]');
     };
@@ -43,6 +47,14 @@ async function expectNoSidewaysScroll(page: Page, where: string): Promise<void> 
     if (document.documentElement.scrollWidth > width) problems.push(`page is ${document.documentElement.scrollWidth}px wide in a ${width}px window`);
     const main = document.querySelector('main');
     if (main && main.scrollWidth > main.clientWidth) problems.push(`<main> holds ${main.scrollWidth}px of content in ${main.clientWidth}px`);
+
+    // A box that scrolls up and down must not also hide content off to the side.
+    for (const box of document.body.querySelectorAll<HTMLElement>('*')) {
+      if (box.closest('[role="dialog"]') || sideways(box) || inSidewaysRow(box) || !visible(box)) continue;
+      if (['auto', 'scroll'].includes(getComputedStyle(box).overflowY) && box.scrollWidth > box.clientWidth) {
+        problems.push(`${describe(box)} scrolls down but holds ${box.scrollWidth}px of content in ${box.clientWidth}px`);
+      }
+    }
 
     const outside = [...document.body.querySelectorAll('*')]
       .filter((el) => visible(el) && !inSidewaysRow(el))

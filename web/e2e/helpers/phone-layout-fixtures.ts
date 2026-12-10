@@ -1,10 +1,14 @@
 import type { Page } from '@playwright/test';
+import type { DailyTask } from '../../src/services/tax-practice-work';
+import type { ShiftReviewStatus, TimekeepingShiftReviewItem } from '../../src/services/timekeeping-reviews';
+import type { WorkforceHoursRow, WorkforceHoursTotals } from '../../src/services/timekeeping-workforce-exports';
+import type { Employee } from '../../src/types';
 
 // A mocked staff API with a few populated rows on each page, so the phone layout
 // checks lay out real cards, badges and tables. Every person and company is made up.
 
-const employee = (id: number, first: string, last: string, extra: Record<string, unknown> = {}) => ({
-  id, company_id: 1, first_name: first, last_name: last, full_name: `${first} ${last}`,
+const employee = (id: number, first: string, last: string, extra: Partial<Employee> = {}): Employee => ({
+  id, company_id: 1, first_name: first, last_name: last, created_at: '2026-01-05T00:00:00Z', updated_at: '2026-01-05T00:00:00Z',
   employment_type: 'hourly', pay_rate: 15, status: 'active', pay_frequency: 'biweekly', filing_status: 'single',
   allowances: 0, additional_withholding: 0, w4_dependent_credit: 0, w4_form_version: 2025, w4_step2_multiple_jobs: false,
   w4_step4a_other_income: 0, w4_step4b_deductions: 0, hire_date: '2026-01-05', retirement_rate: 0, roth_retirement_rate: 0,
@@ -26,12 +30,12 @@ const draftPeriod = {
   capabilities: { view: true, edit: true, delete: true, enter_hours: true, run: false, approve: false, commit: false },
 };
 
-const times = (inAt: string, outAt: string) => ({
+const times = (inAt: string, outAt: string): TimekeepingShiftReviewItem['original'] => ({
   clocked_in_at: inAt, clocked_out_at: outAt, clock_in_work_date: '2026-12-05', clock_out_work_date: '2026-12-05',
   workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam', worked_seconds: 36000, paid_break_seconds: 600, unpaid_break_seconds: 1800,
 });
 
-const shift = (id: string, name: string, reviewStatus: string) => ({
+const shift = (id: string, name: string, reviewStatus: ShiftReviewStatus): TimekeepingShiftReviewItem => ({
   id, clock_subject_id: `5${id}`, employee: { id: Number(id), full_name: name, status: 'active' },
   review_group: { id: 3, name: 'North Operations', code: 'NORTH', status: 'active' },
   status: 'completed', entry_source: 'phone', self_review_blocked: false, current_review_status: reviewStatus, has_exceptions: true,
@@ -67,14 +71,14 @@ const shift = (id: string, name: string, reviewStatus: string) => ({
 
 const shifts = [shift('101', 'Ana Cruz', 'pending'), shift('102', 'Alexandrina Featherstonehaugh-Montgomery', 'approved')];
 
-const hourTotals = (worked: string, overtime = '0.00') => ({
+const hourTotals = (worked: string, overtime = '0.00'): WorkforceHoursTotals => ({
   shift_count: 6, denied_shift_count: 1, worked_seconds: 0, regular_seconds: 0, overtime_seconds: 0, paid_break_seconds: 0,
   unpaid_break_seconds: 0, approved_seconds: 0, pending_seconds: 0, needs_correction_seconds: 0, denied_seconds: 0,
   worked_hours: worked, regular_hours: worked, overtime_hours: overtime, paid_break_hours: '0.17', unpaid_break_hours: '2.50',
   approved_hours: worked, pending_hours: '4.33', needs_correction_hours: '4.25', denied_hours: '3.00',
 });
 
-const exportRow = (shiftId: number, name: string) => ({
+const exportRow = (shiftId: number, name: string): WorkforceHoursRow => ({
   shift_id: shiftId, clock_subject_id: 20 + shiftId, employee_id: shiftId, worker_name: name, review_group: { id: 3, name: 'North Group' },
   work_category: 'Front of house', site: 'Main Kitchen', work_date: '2026-12-08', clocked_in_at: '2026-12-08T08:00:00+10:00',
   clocked_out_at: '2026-12-08T17:30:00+10:00', corrected: false, review_status: 'approved', counted: true, worked_seconds: 32400,
@@ -100,7 +104,7 @@ const hoursPreview = {
   generated_at: '2026-12-19T18:00:00+10:00',
 };
 
-const dailyTask = (id: number, title: string, extra: Record<string, unknown> = {}) => ({
+const dailyTask = (id: number, title: string, extra: Partial<DailyTask> = {}): DailyTask => ({
   id, task_date: '2026-12-09', title, description: null, priority: 'normal', status: 'not_started', done: false, position: id * 10,
   due_on: null, assigned_to_id: 3, created_by_id: 3, completed_at: null, completed_by_id: null, tax_client_id: null, tax_client_name: null,
   practice_service_type_id: null, tax_return_id: null, copied_from_id: null, created_at: '2026-12-09T00:00:00Z', updated_at: '2026-12-09T00:00:00Z',
