@@ -32,7 +32,7 @@ class PayrollInvitation
   # the locked row. The lock is held across that check, closing the previous
   # invitation and creating and saving the new one, so a concurrent role
   # change waits for this instead of landing between the check and Clerk.
-  def send_invite(user, redirect_url:, actor: nil, ignore_existing: false, metadata: {}, attributes: {}, &commit)
+  def send_invite(user, redirect_url:, actor: nil, ignore_existing: false, metadata: {}, attributes: {}, require_active: false, &commit)
     return { success: false, error: "Clerk API not configured", previous_invitation: :kept } unless @clerk.configured?
 
     invitation_id = email = nil
@@ -40,6 +40,9 @@ class PayrollInvitation
     # Drops unsaved changes, which with_lock refuses, as the caller's copy may hold.
     user.reload.with_lock(LOGIN_LOCK) do
       return invitation_changed.merge(previous_invitation: :kept) unless user.awaiting_clerk_binding?
+      if require_active && !user.active?
+        return { success: false, error: "Activate this account before sending an invitation.", previous_invitation: :kept }
+      end
 
       snapshot = user.attributes.slice(*INVITATION_FIELDS)
       unless StaffRolePolicy.privileged_role_write_allowed?(actor, snapshot.fetch("role"))

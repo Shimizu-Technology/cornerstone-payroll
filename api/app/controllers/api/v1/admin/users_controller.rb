@@ -1096,9 +1096,10 @@ module Api
 
         def authorize_demo_organization_access!(user, source: nil)
           organization = user.organization
-          # Only firm staff roles get organization-wide demo approvals; client
-          # and time supervisor logins stay scoped strictly to their demo companies.
-          return unless organization&.demo? && user.staff_member? && user.email.to_s.match?(URI::MailTo::EMAIL_REGEXP)
+          # Only firm staff and standalone tax_only roles get organization-wide
+          # demo approvals; client and time supervisor logins stay scoped
+          # strictly to their demo companies.
+          return unless organization&.demo? && (user.staff_member? || user.tax_only?) && user.email.to_s.match?(URI::MailTo::EMAIL_REGEXP)
 
           resolved_source = source || (user.tax_only? ? "tax_staff_invite" : (user.organization_admin? ? "org_admin_invite" : "staff_invite"))
           DemoAccess.authorize_organization_invite!(
@@ -1107,6 +1108,9 @@ module Api
             actor: current_user,
             source: resolved_source
           )
+          if user.company&.demo? && DemoAccess.approver?(current_user, user.company)
+            DemoAccess.authorize_invite!(company: user.company, email: user.email, actor: current_user, source: "admin_added")
+          end
         rescue DemoAccess::NotApproved
           user.errors.add(:email, DemoAccess::NOT_APPROVED_MESSAGE)
           raise ActiveRecord::RecordInvalid, user
@@ -1116,7 +1120,7 @@ module Api
         end
 
         def authorize_demo_resend!(user)
-          if user.organization&.demo? && user.staff_member? && DemoAccess.organization_approver?(current_user, user.organization)
+          if user.organization&.demo? && (user.staff_member? || user.tax_only?) && DemoAccess.organization_approver?(current_user, user.organization)
             authorize_demo_organization_access!(user)
           end
           return unless (user.client? || user.time_supervisor?) && user.company&.demo?

@@ -106,7 +106,7 @@ module Api
             )
             if admin_attrs.present?
               admin_user = build_org_admin!(organization, primary_company, admin_attrs)
-              authorize_demo_org_admin_email!(organization, admin_user.email)
+              authorize_demo_org_admin_email!(organization, admin_user.email, company: primary_company)
             end
           end
 
@@ -196,7 +196,7 @@ module Api
               will_be_role: "org_admin"
             )
             admin_user = build_org_admin!(locked_org, primary_company, admin_user_params)
-            authorize_demo_org_admin_email!(locked_org, admin_user.email)
+            authorize_demo_org_admin_email!(locked_org, admin_user.email, company: primary_company)
             record_org_admin_audit!(
               "admin_user_created",
               locked_org,
@@ -321,7 +321,7 @@ module Api
             @admin_user.assign_attributes(update_attrs)
             raise ActiveRecord::RecordInvalid, @admin_user unless @admin_user.valid?
 
-            authorize_demo_org_admin_email!(locked_org, @admin_user.email) if email_changing
+            authorize_demo_org_admin_email!(locked_org, @admin_user.email, company: @admin_user.company) if email_changing
 
             if email_changing && @admin_user.clerk_invitation_id.present?
               # Defer saving email/name to PayrollInvitation#send_invite so the
@@ -354,13 +354,18 @@ module Api
           end
 
           if clerk_replacement_attrs
-            clerk_result = safe_invite_user(@admin_user, ignore_existing: true, attributes: clerk_replacement_attrs)
+            actual_previous_email = previous_email
+            clerk_result = safe_invite_user(
+              @admin_user,
+              ignore_existing: true,
+              attributes: clerk_replacement_attrs,
+              require_active: true
+            ) do |locked_user|
+              actual_previous_email = locked_user.email
+              locked_user.active? && locked_user.awaiting_clerk_binding?
+            end
             unless clerk_result[:success]
-              DemoAccess.revoke_organization_email_if_unused!(
-                organization: @organization,
-                email: clerk_replacement_attrs[:email],
-                actor: current_user
-              )
+              record_invitation_failure(@admin_user, clerk_result)
               code = clerk_result[:previous_invitation] == :accepted ? "invitation_already_accepted" : "invitation_update_failed"
               return render json: { error: clerk_result[:error].presence || "Could not update pending invitation.", code: code },
                 status: :unprocessable_entity
@@ -369,7 +374,7 @@ module Api
             @admin_user.reload
             DemoAccess.revoke_organization_email_if_unused!(
               organization: @organization,
-              email: previous_email,
+              email: actual_previous_email,
               actor: current_user
             )
             invitation_delivery = invitation_delivery_response(@admin_user, clerk_result)
@@ -419,11 +424,11 @@ module Api
                 status: :unprocessable_entity
             end
 
-            authorize_demo_org_admin_email!(locked_org, @admin_user.email)
+            authorize_demo_org_admin_email!(locked_org, @admin_user.email, company: @admin_user.company)
             before_values = Users::AuditSnapshot.call(@admin_user)
           end
 
-          clerk_result = safe_invite_user(@admin_user, ignore_existing: true) do |locked_user|
+          clerk_result = safe_invite_user(@admin_user, ignore_existing: true, require_active: true) do |locked_user|
             locked_user.active? && locked_user.invitation_pending?
           end
           if clerk_result[:success] && clerk_result[:url].present?
@@ -502,7 +507,9 @@ module Api
                 after_values: {}
               )
               if pending_invitation_id.present?
-                ActiveRecord.after_all_transactions_commit { revoke_clerk_invitation_best_effort(pending_invitation_id) }
+                ActiveRecord.after_all_transactions_commit do
+                  revoke_clerk_invitation_best_effort(pending_invitation_id, email: removed_email)
+                end
               end
             rescue ActiveRecord::RecordNotDestroyed, ActiveRecord::InvalidForeignKey
               closed_at = ApplicationRecord.database_now
@@ -613,7 +620,7 @@ module Api
           )
         end
 
-        def authorize_demo_org_admin_email!(organization, email)
+        def authorize_demo_org_admin_email!(organization, email, company: nil)
           return unless organization&.demo? && email.to_s.match?(URI::MailTo::EMAIL_REGEXP)
 
           DemoAccess.authorize_organization_invite!(
@@ -622,6 +629,9 @@ module Api
             actor: current_user,
             source: "org_admin_invite"
           )
+          if company&.demo? && DemoAccess.approver?(current_user, company)
+            DemoAccess.authorize_invite!(company: company, email: email, actor: current_user, source: "admin_added")
+          end
         end
 
         def record_org_admin_audit!(verb, organization, target, before_values:, after_values:, extra_metadata: {})
@@ -671,15 +681,22 @@ module Api
 
         def revoke_admin_sessions_now!(user, closed_at, pending_invitation_id: nil)
           # User's after_update_commit already runs RevocationDispatcher on active->false.
-          RevokeEmployeeSessionsJob.perform_later(user.id, closed_at.iso8601(6))
-          revoke_clerk_invitation_best_effort(pending_invitation_id) if pending_invitation_id.present?
-        rescue StandardError => e
-          Rails.logger.error("[OrganizationsController] Could not revoke sessions for user=#{user.id}: #{e.class}")
+          begin
+            RevokeEmployeeSessionsJob.perform_later(user.id, closed_at.iso8601(6))
+          rescue StandardError => e
+            Rails.logger.error("[OrganizationsController] Could not enqueue session revocation for user=#{user.id}: #{e.class}")
+          end
+          revoke_clerk_invitation_best_effort(pending_invitation_id, email: user.email) if pending_invitation_id.present?
         end
 
-        def revoke_clerk_invitation_best_effort(invitation_id)
+        def revoke_clerk_invitation_best_effort(invitation_id, email: nil)
           service = ClerkInvitationService.new
-          service.revoke_invitation(invitation_id) if service.configured?
+          return unless service.configured?
+
+          result = email.present? ? service.revoke_invitation(invitation_id, email: email) : service.revoke_invitation(invitation_id)
+          unless result.is_a?(Hash) && result[:success]
+            Rails.logger.warn("[OrganizationsController] Clerk invitation revocation did not succeed for #{invitation_id}")
+          end
         rescue StandardError => e
           Rails.logger.warn("[OrganizationsController] Could not revoke Clerk invitation #{invitation_id}: #{e.class}")
         end
@@ -921,7 +938,7 @@ module Api
             organization: organization,
             company: company,
             email: email,
-            name: attrs[:name].presence || email.split("@").first.titleize,
+            name: attrs[:name].presence || email.split("@").first.to_s.titleize.presence,
             role: "org_admin",
             active: true,
             clerk_id: "pending_#{SecureRandom.uuid}",
@@ -933,19 +950,20 @@ module Api
           user
         end
 
-        def invite_user(user, ignore_existing: false, attributes: {}, &commit)
+        def invite_user(user, ignore_existing: false, attributes: {}, require_active: false, &commit)
           PayrollInvitation.new.send_invite(
             user,
             redirect_url: invitation_redirect_url,
             actor: current_user,
             ignore_existing: ignore_existing,
             attributes: attributes,
+            require_active: require_active,
             &commit
           )
         end
 
-        def safe_invite_user(user, ignore_existing: false, attributes: {}, &commit)
-          invite_user(user, ignore_existing: ignore_existing, attributes: attributes, &commit)
+        def safe_invite_user(user, ignore_existing: false, attributes: {}, require_active: false, &commit)
+          invite_user(user, ignore_existing: ignore_existing, attributes: attributes, require_active: require_active, &commit)
         rescue ActiveRecord::RecordInvalid => e
           { success: false, error: "Invitation could not be saved locally: #{e.record.errors.full_messages.join(', ')}" }
         end

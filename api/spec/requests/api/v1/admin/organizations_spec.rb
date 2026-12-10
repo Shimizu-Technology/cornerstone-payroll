@@ -780,7 +780,7 @@ RSpec.describe "Api::V1::Admin::Organizations", type: :request do
       first_admin.update!(clerk_invitation_id: "inv_pending_revoke")
       clerk_double = instance_double(ClerkInvitationService, configured?: true)
       allow(ClerkInvitationService).to receive(:new).and_return(clerk_double)
-      expect(clerk_double).to receive(:revoke_invitation).with("inv_pending_revoke").and_return({ success: true })
+      expect(clerk_double).to receive(:revoke_invitation).with("inv_pending_revoke", email: first_admin.email).and_return({ success: true })
       expect(PayrollAccess::RevocationDispatcher).to receive(:call).with(first_admin)
       expect(RevokeEmployeeSessionsJob).to receive(:perform_later).with(first_admin.id, kind_of(String))
 
@@ -883,6 +883,12 @@ RSpec.describe "Api::V1::Admin::Organizations", type: :request do
       expect(response).to have_http_status(:ok), response.body
       expect(DemoOutbound.organization_listed?(demo_org, "new-demo-admin@example.com")).to be(false)
       expect(DemoOutbound.organization_listed?(demo_org, "keep-demo-admin@example.com")).to be(true)
+    end
+
+    it "returns 422 cleanly when admin email is an empty mailto link" do
+      post "/api/v1/admin/organizations/#{managed_org.id}/admin_users",
+        params: { user: { email: "mailto:" } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
     end
   end
 end

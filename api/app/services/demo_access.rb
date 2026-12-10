@@ -5,12 +5,14 @@
 #
 # An address is listed for a demo when it's in DEMO_EMAIL_ALLOWLIST (set on
 # the server, every demo) or on that demo's own list. A staff admin who can
-# manage users automatically approves any address they type into an invite
-# (org admin on org create, Add Admin, edit pending org admin email, resend
-# invite, client portal invite, time supervisor invite, staff/tax_only invite).
-# Nothing else approves: automatic outbound to untyped addresses (employee-record
-# addresses, reminders, background notifications, or non-admin/client-portal
-# invites) stays blocked unless the address is already listed.
+# manage users automatically approves any address they type into an invite:
+# staff invites (org admin on org create, Add Admin, edit pending org admin
+# email, resend invite, staff/tax_only invite) approve at the demo organization
+# level, while client portal and time supervisor invites approve strictly for
+# each selected demo company. Nothing else approves: automatic outbound to
+# untyped addresses (employee-record addresses, reminders, background
+# notifications) and non-admin or client-portal-initiated invites stay blocked
+# unless the address is already listed.
 #
 # Each demo company keeps its list by company_id, so it moves with the company
 # when OrganizationCompanyTransfer moves it to another organization. Each demo
@@ -78,6 +80,12 @@ module DemoAccess
         approval = DemoEmailApproval.create!(company: company, email: email, source: source, created_by: actor)
         audit!(company, actor, "demo_access#email_approved", approval, email: approval.email, source: source)
         :approved
+      rescue ActiveRecord::RecordNotUnique
+        :listed
+      rescue ActiveRecord::RecordInvalid => error
+        raise unless error.record.errors.of_kind?(:email, :taken)
+
+        :listed
       end
     end
   end
@@ -109,23 +117,10 @@ module DemoAccess
         :approved
       rescue ActiveRecord::RecordNotUnique
         :listed
-      end
-    end
-  end
+      rescue ActiveRecord::RecordInvalid => error
+        raise unless error.record.errors.of_kind?(:email, :taken)
 
-  # Removes a demo organization's approved email entry by id, auditing the removal.
-  def remove_organization_email!(organization:, approval_id:, actor:)
-    raise Error, "This option is for demo organizations only." unless organization&.demo?
-    raise Error, "Only an admin who manages users can change demo access." unless organization_approver?(actor, organization)
-
-    in_organization_scope(organization) do
-      ApplicationRecord.transaction(requires_new: true) do
-        OrganizationLock.acquire!(organization.id, mode: "FOR KEY SHARE")
-        approval = DemoOrganizationEmailApproval.find_by!(organization_id: organization.id, id: approval_id)
-        approval.destroy!
-        audit_organization!(organization, actor, "demo_access#organization_email_removed", approval,
-          email: approval.email, source: approval.source)
-        approval
+        :listed
       end
     end
   end
@@ -136,11 +131,12 @@ module DemoAccess
   def revoke_organization_email_if_unused!(organization:, email:, actor:)
     normalized = DemoOutbound.normalize(EmailInput.clean(email))
     return nil unless organization&.demo? && normalized.present?
-    return nil if User.where(organization_id: organization.id).where("LOWER(email) = ?", normalized).exists?
 
     in_organization_scope(organization) do
       ApplicationRecord.transaction(requires_new: true) do
         OrganizationLock.acquire!(organization.id, mode: "FOR KEY SHARE")
+        next nil if User.where(organization_id: organization.id).where("LOWER(email) = ?", normalized).exists?
+
         approval = DemoOrganizationEmailApproval.find_by(organization_id: organization.id, email: normalized)
         next nil unless approval
 

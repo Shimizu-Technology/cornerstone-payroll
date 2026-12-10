@@ -1,7 +1,7 @@
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { invitationNotSent, invitationOutcomeMessage } from '@/lib/invitationOutcome';
 import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
-import { Fragment, useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import {
   AlertCircle,
@@ -174,6 +174,7 @@ export function Organizations() {
   const [isSavingAdminEdit, setIsSavingAdminEdit] = useState(false);
 
   const [adminActionId, setAdminActionId] = useState<number | null>(null);
+  const standaloneAdminFormRef = useRef<HTMLDivElement | null>(null);
 
   const fetchOrganizations = useCallback(async (nextPage = page) => {
     setIsLoading(true);
@@ -484,7 +485,7 @@ export function Organizations() {
         outcome ? `Organization admin updated. ${outcome}` : 'Organization admin updated.',
         response.invitation_delivery_status && invitationNotSent(response) ? 'warning' : 'success'
       );
-      setEditingAdminTarget(null);
+      setEditingAdminTarget((current) => (current?.admin.id === admin.id ? null : current));
       await fetchOrganizations();
     } catch (err) {
       setEditAdminError(stepUpThrownMessage(err, 'Failed to update organization admin'));
@@ -771,7 +772,7 @@ export function Organizations() {
                     size="sm"
                     variant="outline"
                     className="min-h-11 sm:min-h-8"
-                    disabled={busy || isProtected}
+                    disabled={busy || isProtected || isSavingAdminEdit}
                     aria-label={`Edit ${admin.name}`}
                     onClick={() => handleStartEditAdmin(organization, admin)}
                   >
@@ -827,6 +828,12 @@ export function Organizations() {
   const standaloneEditAdminOrg = editingAdminTarget && editingAdminTarget.organizationId !== editingId
     ? organizations.find((org) => org.id === editingAdminTarget.organizationId) ?? null
     : null;
+
+  useEffect(() => {
+    if (standaloneAddAdminOrg || standaloneEditAdminOrg) {
+      standaloneAdminFormRef.current?.scrollIntoView?.({ behavior: 'auto', block: 'nearest' });
+    }
+  }, [standaloneAddAdminOrg, standaloneEditAdminOrg]);
 
   return (
     <div>
@@ -1174,7 +1181,7 @@ export function Organizations() {
                                         variant="ghost"
                                         className="h-11 w-11 p-0"
                                         onClick={() => handleStartEditAdmin(organization, admin)}
-                                        disabled={busy || isProtected}
+                                        disabled={busy || isProtected || isSavingAdminEdit}
                                         aria-label={`Edit ${admin.name}`}
                                       >
                                         <Pencil className="h-4 w-4" />
@@ -1330,7 +1337,7 @@ export function Organizations() {
                                       variant="ghost"
                                       className="h-8 w-8 p-0"
                                       onClick={() => handleStartEditAdmin(organization, admin)}
-                                      disabled={busy || isProtected}
+                                      disabled={busy || isProtected || isSavingAdminEdit}
                                       title="Edit admin"
                                       aria-label={`Edit ${admin.name}`}
                                     >
@@ -1441,17 +1448,21 @@ export function Organizations() {
         )}
 
         {standaloneEditAdminOrg && (
-          <Card className="mt-6 p-5">
-            <p className="text-xs font-medium uppercase tracking-wide text-neutral-500">{standaloneEditAdminOrg.name}</p>
-            {renderAdminInlineEditForm(standaloneEditAdminOrg)}
-          </Card>
+          <div ref={standaloneAdminFormRef}>
+            <Card className="mt-6 p-5">
+              <p className="text-xs font-medium uppercase tracking-wide text-neutral-500">{standaloneEditAdminOrg.name}</p>
+              {renderAdminInlineEditForm(standaloneEditAdminOrg)}
+            </Card>
+          </div>
         )}
 
         {standaloneAddAdminOrg && (
-          <Card className="mt-6 p-5">
-            <p className="text-xs font-medium uppercase tracking-wide text-neutral-500">{standaloneAddAdminOrg.name}</p>
-            {renderAddAdminInlineForm(standaloneAddAdminOrg)}
-          </Card>
+          <div ref={standaloneAdminFormRef}>
+            <Card className="mt-6 p-5">
+              <p className="text-xs font-medium uppercase tracking-wide text-neutral-500">{standaloneAddAdminOrg.name}</p>
+              {renderAddAdminInlineForm(standaloneAddAdminOrg)}
+            </Card>
+          </div>
         )}
       </div>
     </div>
