@@ -15,9 +15,12 @@ describe('tilesPerPage (4.7)', () => {
     expect(tilesPerPage({ ...base, compact: 'short' })).toBe(2);
   });
 
-  it('gives a row to "I\'m going home now" sideways, never fewer than one tile', () => {
+  it('gives a row to "I\'m going home now" sideways, never less than one full row', () => {
     expect(tilesPerPage({ ...base, compact: true, leaving: true })).toBe(2);
-    expect(tilesPerPage({ ...base, compact: 'short', leaving: true })).toBe(1);
+    // Two columns sideways: one row of two, never a lone tile beside an empty slot.
+    expect(tilesPerPage({ ...base, compact: 'short', leaving: true })).toBe(2);
+    expect(tilesPerPage({ ...base, leaving: true })).toBe(4);
+    expect(tilesPerPage({ ...base, phone: true, shortPhone: true, leaving: true, notice: true })).toBe(1);
     // The notice sits in the other column sideways, so it takes no tiles.
     expect(tilesPerPage({ ...base, compact: true, notice: true })).toBe(4);
   });

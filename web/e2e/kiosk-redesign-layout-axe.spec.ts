@@ -1,6 +1,8 @@
 // The layout assertions of kiosk spec 11.4 (acceptance #15), on every screen the
 // time clock shows, at every size it must fit (phones upright and sideways, tablets
-// both ways) and at normal and +40% text:
+// both ways) at normal and +40% text, and at what Safari really shows with its
+// toolbars up (375×555, 390×664, 768×920, 667×325, 812×325, 844×340, and 900×540) at
+// normal text:
 //
 // 1. no page scroll either way (`scrollingElement` no bigger than the window);
 // 2. main never overflows. The one exception is +40% text on the smallest phone
@@ -9,11 +11,14 @@
 //    around it (same exception); on idle that includes all 12 keys and Continue, and
 //    every screen's primary action is checked by name;
 // 4. no text or control is cut off by a box around it (the clock under the header);
-// 5. every button meets the minimum height for its size (smallest control, keypad key, job tile);
+// 5. every button meets the minimum height for its size (smallest control, keypad key, job tile),
+//    and on a sideways phone no break button is taller than Clock out above it;
 // 6. every visible text node is 16 px or larger;
 // 7. no button or heading text overflows its box (measured on the text itself, so the
 //    hit-area ::after is left out);
-// 8. an @axe-core/playwright scan (color-contrast, button-name, label, target-size,
+// 8. opening a <details> row (For managers, the "before you leave it" rows) never moves its
+//    summary: it opens below or in place (UI-07);
+// 9. an @axe-core/playwright scan (color-contrast, button-name, label, target-size,
 //    nested-interactive) with no violations.
 //
 // Each screen is measured once the 1 s lock and its ready ring are over, so a dimmed
@@ -23,18 +28,27 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import {
   FIT_VIEWPORTS,
+  SAFARI_VIEWPORTS,
   TEXT_SIZES,
+  advance,
   boxOf,
   centerOf,
   collectErrors,
   openKiosk,
   screenIs,
   settle,
+  signIn,
+  step,
+  tap,
   tapAt,
   useKioskContext,
   viewportTag,
   type FitViewport,
+  type KioskOptions,
+  type MockState,
+  type SafariViewport,
   type TextSize,
+  type WorkerName,
 } from './kiosk-redesign-fixtures';
 import { TRANSITIONS, reachTrigger } from './kiosk-redesign-transitions';
 
@@ -44,7 +58,7 @@ import { TRANSITIONS, reachTrigger } from './kiosk-redesign-transitions';
  * control keeps the 44 px tap target.
  */
 const SIDEWAYS = { control: 44, key: 44, tile: 44 };
-const MINIMUMS: Record<FitViewport['name'], { control: number; key: number; tile: number }> = {
+const MINIMUMS: Record<FitViewport['name'] | SafariViewport['name'], { control: number; key: number; tile: number }> = {
   '1180x820': { control: 64, key: 88, tile: 88 },
   '1366x1024': { control: 64, key: 88, tile: 88 },
   '1024x768': { control: 64, key: 88, tile: 88 },
@@ -56,20 +70,38 @@ const MINIMUMS: Record<FitViewport['name'], { control: number; key: number; tile
   '430x932': { control: 56, key: 64, tile: 72 },
   '390x844': { control: 56, key: 64, tile: 72 },
   '375x667': { control: 56, key: 58, tile: 64 },
+  // Safari with its toolbars: everything scales down with the height, never under 44 px.
+  '390x664': { control: 55, key: 57, tile: 63 },
+  '375x555': { control: 44, key: 44, tile: 48 },
+  '768x920': { control: 52, key: 66, tile: 66 },
+  // A landscape window 600 px tall or less takes the sideways phone layout.
+  '900x540': SIDEWAYS,
+  '667x325': SIDEWAYS,
+  '812x325': SIDEWAYS,
+  '844x340': SIDEWAYS,
   '932x430': SIDEWAYS,
   '844x390': SIDEWAYS,
   '667x375': SIDEWAYS,
 };
 
 /** The one case allowed to scroll inside main: +40% text on the smallest phone, either way up. */
-const mayScroll = (vp: FitViewport, text: TextSize) => text.pseudo && (vp.name === '375x667' || vp.name === '667x375');
+const mayScroll = (vp: { name: string }, text: TextSize) => text.pseudo && (vp.name === '375x667' || vp.name === '667x375');
 
 /**
- * Every screen, reached through the landing map: the screen a transition starts on, or the one it
- * opens, and the control that screen exists for, which must be wholly on screen.
+ * Every screen, reached through the landing map (the screen a transition starts on, or the one it
+ * opens) or by its own steps, and the control that screen exists for, which must be wholly on screen.
  */
 const IDLE_KEYS = '[data-kiosk-keypad] [data-key], [data-kiosk-continue]';
-const STATES: { name: string; transition: string; at: 'from' | 'to'; primary: string }[] = [
+type State = { name: string; primary: string } & (
+  | { transition: string; at: 'from' | 'to' }
+  | { worker: WorkerName; options?: Omit<KioskOptions, 'worker' | 'pseudo'>; reach: (page: Page, state: MockState) => Promise<void> }
+);
+const STILL_HERE = '[data-kiosk-still-here] button';
+const stillHereOn = async (page: Page) => {
+  await advance(page, 46_000);
+  await page.locator('[data-kiosk-still-here]').waitFor();
+};
+const STATES: State[] = [
   { name: 'setup', transition: 'connect→setupReady', at: 'from', primary: '.k-connect' },
   { name: 'time clock ready', transition: 'connect→setupReady', at: 'to', primary: '.k-ready-start' },
   { name: 'offline stop', transition: 'tryAgain(offline)→idle', at: 'from', primary: '.k-stop .k-btn-ink' },
@@ -89,7 +121,48 @@ const STATES: { name: string; transition: string; at: 'from' | 'to'; primary: st
   { name: 'success', transition: 'clockOut→success', at: 'to', primary: '[data-kiosk-done], [data-kiosk-undo]' },
   { name: "couldn't save yet", transition: 'clockOut→saveFailed', at: 'to', primary: '[data-kiosk-action="retry"], [data-kiosk-exit]' },
   { name: "we don't know", transition: 'unconfirmedExit→idle', at: 'from', primary: '[data-kiosk-exit]' },
-  { name: 'Still here', transition: 'stillHereExit→idle', at: 'from', primary: '[data-kiosk-still-here] button' },
+  { name: 'Still here', transition: 'stillHereExit→idle', at: 'from', primary: STILL_HERE },
+  // Still here's longer words: over the meal question, and over "couldn't save yet".
+  {
+    name: 'Still here (meal)', worker: 'meal', primary: STILL_HERE,
+    reach: async (page) => { await signIn(page); await step(page, '[data-kiosk-action="endBreakOut"]', 'mealQuestion'); await stillHereOn(page); },
+  },
+  {
+    name: 'Still here (failed)', worker: 'working', options: { netDown: true }, primary: STILL_HERE,
+    reach: async (page) => { await signIn(page); await step(page, '[data-kiosk-action="clockOut"]', 'saveFailed'); await stillHereOn(page); },
+  },
+  // The manager's renewal banner within 2 days of the pairing ending (4.2, [J]).
+  {
+    name: 'idle with the urgent renewal banner', worker: 'out', options: { expiresAt: '2026-12-08T08:00:00+10:00' }, primary: IDLE_KEYS,
+    reach: async (page) => { await screenIs(page, 'idle'); await settle(page); await page.locator('[data-kiosk-renew="urgent"]').waitFor(); },
+  },
+  {
+    name: 'Switch time clock', worker: 'out', primary: '[data-kiosk-switch-dialog] button',
+    reach: async (page) => {
+      await screenIs(page, 'idle');
+      await settle(page);
+      await tap(page, '[data-kiosk-device-switch]');
+      await page.locator('[data-kiosk-switch-dialog]').waitFor();
+      await settle(page);
+    },
+  },
+  {
+    name: 'setup with an error', worker: 'out', options: { unpaired: true, pairError: 'pairing_code_invalid' }, primary: '.k-connect',
+    reach: async (page) => {
+      await screenIs(page, 'setup');
+      await page.locator('#k-pair-input').fill('ABCDE23456');
+      await settle(page);
+      await tap(page, '.k-connect');
+      await page.locator('[data-setup-error]').waitFor();
+      await settle(page);
+    },
+  },
+  // Paused by a manager until 11:00, with the server's clock showing (4.16).
+  {
+    name: 'paused stop', worker: 'out', primary: 'main h1',
+    options: { lock: { state: 'paused', scope: 'device', paused_until: '2026-12-07T11:00:00+10:00', retry_after_seconds: null, requires_manager: false } },
+    reach: async (page) => { await screenIs(page, 'stop'); await settle(page); await page.locator('[data-kiosk-clock]').filter({ hasText: /\d/ }).waitFor({ state: 'attached' }); },
+  },
 ];
 
 /**
@@ -117,9 +190,32 @@ async function axeScan(page: Page) {
   return r;
 }
 
+/** Check 8: opening each <details> leaves its summary where it was, then closes it again. */
+async function detailsFindings(page: Page): Promise<string[]> {
+  const out: string[] = [];
+  const summaries = page.locator('.kiosk details > summary');
+  for (let i = 0; i < await summaries.count(); i++) {
+    const summary = summaries.nth(i);
+    if (!(await summary.isVisible())) continue;
+    // Where a screen scrolls (+40% on the smallest phone), bring the row into view first, so the
+    // click's own scroll isn't read as the row moving.
+    await summary.scrollIntoViewIfNeeded();
+    const before = await summary.boundingBox();
+    await summary.click();
+    await advance(page, 50);
+    const after = await summary.boundingBox();
+    if (before && after && (Math.abs(after.y - before.y) > 1 || Math.abs(after.x - before.x) > 1)) {
+      out.push(`details moved on open | "${(await summary.textContent())?.trim()}" ${Math.round(before.y)} → ${Math.round(after.y)}`);
+    }
+    await summary.click();
+    await advance(page, 50);
+  }
+  return out;
+}
+
 /** Checks 1–7 in the page; each finding is one line, `check | detail`. */
-async function layoutFindings(page: Page, opts: { mayScroll: boolean; primary: string; min: { control: number; key: number; tile: number } }): Promise<string[]> {
-  return page.evaluate(({ mayScroll, primary, min }) => {
+async function layoutFindings(page: Page, opts: { mayScroll: boolean; sideways: boolean; primary: string; min: { control: number; key: number; tile: number } }): Promise<string[]> {
+  return page.evaluate(({ mayScroll, sideways, primary, min }) => {
     const out: string[] = [];
     const label = (el: Element) => (el.getAttribute('aria-label') || el.textContent || el.tagName).trim().replace(/\s+/g, ' ').slice(0, 40);
     const visible = (el: Element) => {
@@ -130,17 +226,32 @@ async function layoutFindings(page: Page, opts: { mayScroll: boolean; primary: s
     // Text inside a closed <details> isn't shown, whatever its box says.
     const shown = (el: Element) => visible(el) && !el.closest('.k-sr') && !el.closest('details:not([open]) > :not(summary)');
     const onScreen = (r: DOMRect) => r.left >= -1 && r.top >= -1 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1;
-    /** How the nearest box that cuts off overflow treats `el`: null when it's wholly inside. */
+    /**
+     * Whether any box around `el` cuts it off, checking every one up to the body on each axis
+     * whose overflow isn't visible: 'clip' if a box hides part of it, 'scroll' if the only
+     * boxes it's outside scroll (then the scroller's own box is what has to fit further out),
+     * null when it's wholly inside them all.
+     */
     const cutBy = (el: Element): 'scroll' | 'clip' | null => {
-      const r = el.getBoundingClientRect();
+      let r = el.getBoundingClientRect();
+      let cut: 'scroll' | null = null;
       for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
         const cs = getComputedStyle(p);
-        if (cs.overflowX === 'visible' && cs.overflowY === 'visible') continue;
         const pr = p.getBoundingClientRect();
-        if (r.top >= pr.top - 1 && r.bottom <= pr.bottom + 1 && r.left >= pr.left - 1 && r.right <= pr.right + 1) return null;
-        return /(auto|scroll)/.test(cs.overflowY) ? 'scroll' : 'clip';
+        const outY = r.top < pr.top - 1 || r.bottom > pr.bottom + 1;
+        const outX = r.left < pr.left - 1 || r.right > pr.right + 1;
+        let scrolled = false;
+        for (const [overflow, out] of [[cs.overflowY, outY], [cs.overflowX, outX]] as const) {
+          if (overflow === 'visible' || !out) continue;
+          if (!/(auto|scroll)/.test(overflow)) return 'clip';
+          scrolled = true;
+        }
+        if (scrolled) {
+          cut = 'scroll';
+          r = pr;
+        }
       }
-      return null;
+      return cut;
     };
 
     // 1. No page scroll, either way.
@@ -175,6 +286,14 @@ async function layoutFindings(page: Page, opts: { mayScroll: boolean; primary: s
     for (const el of primaries) {
       if (!onScreen(el.getBoundingClientRect()) || cutBy(el) !== null) {
         if (!(mayScroll && cutBy(el) === 'scroll')) out.push(`primary action not in view | "${label(el)}"`);
+      }
+    }
+
+    // 5. On a sideways phone no break button is taller than Clock out, the primary above it.
+    const clockOut = document.querySelector<HTMLElement>('[data-kiosk-action="clockOut"]');
+    if (sideways && clockOut && visible(clockOut)) {
+      for (const brk of Array.from(document.querySelectorAll<HTMLElement>('[data-kiosk-break-type]')).filter(visible)) {
+        if (brk.getBoundingClientRect().height > clockOut.getBoundingClientRect().height + 1) out.push(`break taller than Clock out | "${label(brk)}"`);
       }
     }
 
@@ -224,8 +343,13 @@ async function layoutFindings(page: Page, opts: { mayScroll: boolean; primary: s
   }, opts);
 }
 
-for (const vp of FIT_VIEWPORTS) {
-  for (const text of TEXT_SIZES) {
+const CONFIGS = [
+  ...FIT_VIEWPORTS.flatMap((vp) => TEXT_SIZES.map((text) => ({ vp, text }))),
+  ...SAFARI_VIEWPORTS.map((vp) => ({ vp, text: TEXT_SIZES[0] })),
+];
+
+for (const { vp, text } of CONFIGS) {
+  {
     const config = `${vp.name} ${text.name}`;
     test.describe(`kiosk layout and axe ${config} ${viewportTag(vp)}`, () => {
       useKioskContext(vp);
@@ -233,18 +357,24 @@ for (const vp of FIT_VIEWPORTS) {
       for (const s of STATES) {
         test(s.name, async ({ page }) => {
           const errors = collectErrors(page);
-          const t = TRANSITIONS.find((x) => x.id === s.transition);
-          if (!t) throw new Error(`no transition ${s.transition}`);
-          const state = await openKiosk(page, { worker: t.worker, pseudo: text.pseudo, ...t.options });
-          await reachTrigger(page, state, t);
-          if (s.at === 'to') {
-            await tapAt(page, centerOf(await boxOf(page, t.trigger)));
-            await screenIs(page, t.to);
-            await settle(page);
+          if ('transition' in s) {
+            const t = TRANSITIONS.find((x) => x.id === s.transition);
+            if (!t) throw new Error(`no transition ${s.transition}`);
+            const state = await openKiosk(page, { worker: t.worker, pseudo: text.pseudo, ...t.options });
+            await reachTrigger(page, state, t);
+            if (s.at === 'to') {
+              await tapAt(page, centerOf(await boxOf(page, t.trigger)));
+              await screenIs(page, t.to);
+              await settle(page);
+            }
+          } else {
+            const state = await openKiosk(page, { worker: s.worker, pseudo: text.pseudo, ...s.options });
+            await s.reach(page, state);
           }
 
           const findings = (await layoutFindings(page, {
             mayScroll: mayScroll(vp, text),
+            sideways: !vp.tablet && vp.width > vp.height,
             primary: s.primary,
             min: MINIMUMS[vp.name],
           })).map((f) => `${s.name} | ${f}`);
@@ -253,6 +383,7 @@ for (const vp of FIT_VIEWPORTS) {
           for (const v of axe.violations) {
             for (const node of v.nodes) findings.push(`${s.name} | axe ${v.id} | ${node.target.join(' ')}`);
           }
+          findings.push(...(await detailsFindings(page)).map((f) => `${s.name} | ${f}`));
 
           const known = (KNOWN_FINDINGS[config] ?? []).filter((k) => k.startsWith(`${s.name} | `));
           const unexpected = findings.filter((f) => !known.some((k) => f.startsWith(k)));

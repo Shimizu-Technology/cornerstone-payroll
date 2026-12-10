@@ -16,6 +16,7 @@ function isoMs(iso: string | null | undefined): number | null {
 /**
  * Tiles per page (4.7): 6 / 3 / 2, and on a phone turned sideways 4 (two rows of two) or, under
  * Safari's address bar, 2; one row fewer with "I'm going home now", and on phones one fewer with a notice.
+ * Always whole rows of the tile grid (one column on phones, two elsewhere), and at least one row.
  */
 export function tilesPerPage(params: {
   phone: boolean;
@@ -28,9 +29,10 @@ export function tilesPerPage(params: {
   let size: number = params.phone
     ? (params.shortPhone ? PAGE_TILES.shortPhone : PAGE_TILES.phone)
     : params.compact ? sideways : PAGE_TILES.tablet;
-  if (params.leaving) size -= params.phone ? 1 : 2;
+  const columns = params.phone ? 1 : 2;
+  if (params.leaving) size -= columns;
   if (params.notice && params.phone) size -= 1;
-  return Math.max(1, size);
+  return Math.max(columns, Math.floor(size / columns) * columns);
 }
 
 /**

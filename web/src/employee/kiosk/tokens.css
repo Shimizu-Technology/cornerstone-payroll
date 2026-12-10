@@ -19,22 +19,27 @@
   --k-display: "Plus Jakarta Sans", "Source Sans 3", system-ui, -apple-system, "Segoe UI", sans-serif;
   --k-body: "Source Sans 3", system-ui, -apple-system, "Segoe UI", sans-serif;
 
-  /* Phone defaults (< 600 px wide). Everything that stacks down the screen scales with the
-     visible height (dvh, so Safari's toolbars count): the section 5 phone size at 844 px tall,
-     the short-phone size at 667 px, and on down to a 44 px tap target below that. */
-  --k-pad: 16px; --k-header-h: 56px;
-  --k-key-h: clamp(44px, calc(35.4px + 3.4dvh), 64px); --k-key-gap: clamp(8px, calc(2.5px + 1.13dvh), 12px);
-  --k-btn-h: clamp(52px, calc(33.9px + 4.52dvh), 72px); --k-btn2-h: clamp(48px, calc(41px + 2.26dvh), 60px);
-  --k-min-h: 56px; --k-pri-gap: 16px;
-  --k-fs-clock: clamp(28px, calc(5.9px + 4.52dvh), 44px); --k-fs-title: clamp(22px, calc(16.5px + 1.13dvh), 26px);
+  /* The height the time clock can use: the visible height (dvh, so Safari's toolbars count) less
+     the notch and the home indicator. */
+  --k-vh: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  /* Phone defaults (< 600 px wide). Everything that stacks down the screen scales with that height:
+     the section 5 phone size at 844 px tall, the short-phone size at 667 px, and below that a
+     steeper line (the second term of each min()) down to a 44 px tap target at about 555 px. */
+  --k-pad: 16px; --k-header-h: 56px; --k-col-gap: 40px;
+  --k-key-h: clamp(44px, min(calc(35.4px + .034 * var(--k-vh)), calc(.125 * var(--k-vh) - 25.3px)), 64px);
+  --k-key-gap: clamp(8px, calc(2.5px + .0113 * var(--k-vh)), 12px);
+  --k-btn-h: clamp(48px, min(calc(33.9px + .0452 * var(--k-vh)), calc(.107 * var(--k-vh) - 7.3px)), 72px);
+  --k-btn2-h: clamp(44px, calc(41px + .0226 * var(--k-vh)), 60px);
+  --k-min-h: clamp(44px, calc(.1072 * var(--k-vh) - 15.4px), 56px); --k-pri-gap: 16px;
+  --k-fs-clock: clamp(28px, calc(5.9px + .0452 * var(--k-vh)), 44px); --k-fs-title: clamp(22px, calc(16.5px + .0113 * var(--k-vh)), 26px);
   --k-fs-btn: 20px; --k-fs-digit: 28px;
   --k-fs-body: 18px; --k-fs-meta: 16px;
   --k-radius: 14px;
-  --k-tile-h: clamp(52px, calc(33.9px + 4.52dvh), 72px); --k-tile-gap: 12px;
-  --k-fs-time: clamp(32px, calc(25px + 2.26dvh), 44px); --k-fs-count: clamp(44px, calc(25.9px + 4.52dvh), 64px);
+  --k-tile-h: clamp(48px, min(calc(33.9px + .0452 * var(--k-vh)), calc(.107 * var(--k-vh) - 7.3px)), 72px); --k-tile-gap: 12px;
+  --k-fs-time: clamp(32px, calc(25px + .0226 * var(--k-vh)), 44px); --k-fs-count: clamp(44px, calc(25.9px + .0452 * var(--k-vh)), 64px);
   /* The landing map's band offsets (4.22): A's floor, Q's floor and lift, A's lift above B on phones. */
-  --k-a-top: clamp(120px, calc(38.4dvh - 82.2px), 242px); --k-q-top: clamp(140px, calc(59.3dvh - 195.6px), 305px);
-  --k-q-lift: clamp(56px, calc(28.8px + 6.78dvh), 86px); --k-a-lift: clamp(56px, calc(25.3px + 7.9dvh), 92px);
+  --k-a-top: clamp(120px, calc(.384 * var(--k-vh) - 82.2px), 242px); --k-q-top: clamp(140px, calc(.593 * var(--k-vh) - 195.6px), 305px);
+  --k-q-lift: clamp(56px, calc(28.8px + .0678 * var(--k-vh)), 86px); --k-a-lift: clamp(56px, calc(25.3px + .079 * var(--k-vh)), 92px);
 
   height: 100vh;
   height: 100dvh;
@@ -69,27 +74,39 @@
   .kiosk { --k-q-lift: 72px; }
 }
 /* Portrait tablets: keys, buttons and tiles keep the section 5 size at 1180 px tall and close up
-   on shorter ones (768×1024), so the clock above the keypad is never cut off. */
+   on shorter ones (80 px at 1024, then faster: 68 px in Safari's 768×920), so the clock above the
+   keypad always fits. */
 @media (min-width: 600px) and (orientation: portrait) {
   .kiosk {
-    --k-key-h: clamp(72px, calc(27.5px + 5.13dvh), 88px); --k-btn-h: clamp(72px, calc(27.5px + 5.13dvh), 88px);
-    --k-tile-h: clamp(72px, calc(27.5px + 5.13dvh), 88px); --k-fs-clock: clamp(56px, calc(11.5px + 5.13dvh), 72px);
+    --k-key-h: clamp(60px, min(calc(27.5px + .0513 * var(--k-vh)), calc(.115 * var(--k-vh) - 37.7px)), 88px);
+    --k-btn-h: var(--k-key-h); --k-tile-h: var(--k-key-h);
+    --k-min-h: clamp(52px, calc(.115 * var(--k-vh) - 53.7px), 64px);
+    --k-fs-clock: clamp(48px, min(calc(11.5px + .0513 * var(--k-vh)), calc(.115 * var(--k-vh) - 53.7px)), 72px);
   }
 }
-/* Short landscape (1024×672): the tablet floors */
+/* Short landscape (1024×672): the tablet floors, and below about 670 px tall the keys, Continue and
+   tiles share what's under the header, so keypad row 1 never slides under it. */
 @media (min-width: 600px) and (max-height: 760px) {
-  .kiosk { --k-key-h: 72px; --k-key-gap: 12px; --k-btn-h: 72px; --k-btn2-h: 64px; --k-fs-clock: 56px; --k-pad: 24px; --k-tile-h: 72px; --k-fs-time: 52px; --k-fs-count: 72px; }
+  .kiosk {
+    --k-key-h: clamp(52px, calc((var(--k-vh) - 212px) / 5), 72px); --k-key-gap: 12px;
+    --k-btn-h: var(--k-key-h); --k-btn2-h: 64px; --k-fs-clock: 56px; --k-pad: 24px;
+    --k-tile-h: var(--k-key-h); --k-fs-time: 52px; --k-fs-count: 72px;
+  }
 }
 @media (min-width: 600px) and (orientation: landscape) and (max-height: 760px) {
   .kiosk { --k-q-lift: 28px; }
 }
 /* Phones turned sideways (667×375 to 932×430, and Safari with its toolbars): two columns, with
    every height taken from what's left of the visible height. The keypad column holds 4 key rows,
-   Continue (one key high) and the help line, so a key is a fifth of the rest, never under 44 px. */
-@media (orientation: landscape) and (max-height: 500px) {
+   Continue (one key high) and the help line, so a key is a fifth of what's left after the header,
+   the padding (the notch and home indicator where they're bigger), the gaps and the help line,
+   never under 44 px. The same density suits any landscape screen up to 600 px tall (a 900×540
+   window). Under 600 px wide a sideways phone keeps the one-column phone layout. */
+@media (min-width: 600px) and (orientation: landscape) and (max-height: 600px) {
   .kiosk {
-    --k-pad: 12px; --k-header-h: 44px;
-    --k-key-gap: 8px; --k-key-h: clamp(44px, calc((100dvh - 132px) / 5), 64px);
+    --k-pad: 12px; --k-header-h: 44px; --k-col-gap: 24px;
+    --k-key-gap: 8px;
+    --k-key-h: clamp(44px, calc((100dvh - max(4px, env(safe-area-inset-top)) - max(12px, env(safe-area-inset-bottom)) - 112px) / 5), 64px);
     --k-btn-h: var(--k-key-h); --k-btn2-h: 44px; --k-min-h: 44px; --k-pri-gap: 8px;
     --k-fs-clock: clamp(28px, 9dvh, 40px); --k-fs-title: 22px; --k-fs-btn: 18px; --k-fs-digit: 24px;
     --k-fs-body: 16px; --k-fs-meta: 16px;
@@ -97,6 +114,12 @@
     --k-tile-h: 48px; --k-tile-gap: 8px; --k-fs-time: 32px; --k-fs-count: 44px;
     --k-q-lift: 8px;
   }
+}
+
+/* Very short phones (Safari's toolbars on a 375×667 leave 555): the header, padding and type close
+   up too, so every screen still fits without scrolling. */
+@media (max-width: 599px) and (max-height: 600px) {
+  .kiosk { --k-pad: 12px; --k-header-h: 48px; --k-fs-body: 16px; --k-fs-btn: 18px; --k-pri-gap: 10px; --k-tile-gap: 8px; }
 }
 
 /* The time clock owns the whole visible screen: the page under it never scrolls or rubber-bands. */
@@ -203,13 +226,16 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
    The keypad, Continue and the help line sit at the bottom of their column on every layout.
    Messages (wrong PIN, wait, exit, offline sign-in, renewal) live only in the information
    column, so feedback after a tap never moves or resizes a key or Continue (UI-07, CU2-S4). */
-.k-idle { justify-content: flex-end; }
+/* The information column takes the room above the keypad and sits at its foot, and nothing in it
+   is ever cut off: sizes scale with the height so it fits, and if it still can't (much longer
+   words on the smallest phones) the screen scrolls from the clock down instead. */
+.k-body.k-idle { overflow-y: auto; }
 .k-info { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.k-idle > .k-info { flex: 0 1 auto; overflow: hidden; justify-content: flex-end; }
+.k-idle > .k-info { flex: 1 0 auto; justify-content: flex-end; }
 .k-act-idle { flex: none; display: flex; flex-direction: column; justify-content: flex-end; gap: var(--k-key-gap); min-width: 0; }
 @media (min-width: 600px) and (orientation: landscape) {
-  .k-idle { display: grid; grid-template-columns: 44fr 56fr; grid-template-rows: minmax(0, 1fr); gap: 40px; align-items: stretch; }
-  .k-idle > .k-info { justify-content: center; overflow: hidden; }
+  .k-idle { display: grid; grid-template-columns: 44fr 56fr; grid-template-rows: minmax(min-content, 1fr); gap: var(--k-col-gap); align-items: stretch; }
+  .k-idle > .k-info { justify-content: center; }
   .k-act-idle { max-width: 560px; width: 100%; justify-self: end; height: 100%; }
 }
 .k-idle-top { display: flex; flex-direction: column; }
@@ -273,8 +299,9 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-idle-top > * { flex: 0 0 100%; }
   .k-idle-top > .k-clock, .k-idle-top > .k-date { flex: 0 0 auto; }
   .k-idle-top > .k-device-switch { flex: none; }
-  /* A worker message here is body size, so it never pushes the prompt and dots off the top. */
-  .k-has-msg .k-panel.k-p-big { font-size: var(--k-fs-body); }
+  /* A worker message here is compact, so with it the column still fits above the keypad (which never moves, UI-07). */
+  .k-has-msg .k-msg .k-panel { font-size: var(--k-fs-meta); padding: 8px 12px; }
+  .k-has-msg .k-msg { margin-top: 6px; }
   .k-date { margin-top: 2px; line-height: 1.25; }
   .k-prompt { margin-top: 8px; }
   .k-dots { margin-top: 6px; min-height: 28px; }
@@ -297,8 +324,10 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 .k-key:disabled { opacity: .45; cursor: default; }
 
 /* ===== Stop screens (4.16) ===== */
-.k-stop { display: grid; gap: 24px; align-content: center; flex: 1; min-height: min-content; }
-@media (min-width: 600px) and (orientation: landscape) { .k-stop { grid-template-columns: 40fr 60fr; align-items: center; gap: 40px; } }
+.k-stop { display: grid; gap: 24px; align-content: start; flex: 1; min-height: min-content; }
+/* The card's words and its actions are one column except on a sideways phone (below). */
+.k-stop-words, .k-stop-act { display: contents; }
+@media (min-width: 600px) and (orientation: landscape) { .k-stop { grid-template-columns: 40fr 60fr; align-items: start; gap: var(--k-col-gap); } }
 .k-stop-clock { text-align: center; }
 /* Offline before the first status there's no clock: the card takes the whole width. */
 .k-stop:has(.k-clock:empty) { grid-template-columns: 1fr; }
@@ -329,7 +358,9 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 .k-mgr-info, .k-mgr-act { flex: none; display: flex; flex-direction: column; min-width: 0; }
 .k-mgr-act { gap: 12px; }
 @media (min-width: 600px) and (orientation: landscape) {
-  .k-mgr { display: grid; grid-template-columns: 44fr 56fr; gap: 40px; align-items: center; }
+  .k-mgr { display: grid; grid-template-columns: 44fr 56fr; gap: var(--k-col-gap); align-items: center; }
+  /* Time clock ready's rows open downward: the list is top-anchored, so nothing above a row moves (UI-07). */
+  .k-mgr:has(> .k-mgr-act > details) { align-items: start; }
   .k-mgr-act { width: 100%; max-width: 640px; justify-self: end; }
 }
 /* One column: Setup sits at the bottom on an auto margin, which collapses to 0 (never clips) once the
@@ -408,7 +439,7 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 @media (min-width: 600px) and (orientation: landscape) {
   .k-break-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--k-tile-gap); align-items: stretch; }
 }
-@media (min-width: 600px) and (orientation: landscape) and (max-height: 760px) {
+@media (min-width: 600px) and (orientation: landscape) and (min-height: 601px) and (max-height: 760px) {
   .k-btn.k-btn-brk { min-height: 64px; padding: 8px 14px; }
   .k-btn.k-btn-brk .k-sub { font-size: 16px; line-height: 1.2; }
 }
@@ -455,7 +486,7 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 /* Phones only: the gap that lifts band A above band B for working and on-break workers (4.22). */
 .k-a-lift { display: none; }
 @media (min-width: 600px) and (orientation: landscape) {
-  .k-wk { display: grid; grid-template-columns: 44fr 56fr; grid-template-rows: minmax(0, 1fr); gap: 40px; align-items: stretch; }
+  .k-wk { display: grid; grid-template-columns: 44fr 56fr; grid-template-rows: minmax(0, 1fr); gap: var(--k-col-gap); align-items: stretch; }
   .k-wk > .k-info { justify-content: center; min-height: 0; overflow: hidden; }
   .k-wk-actions > .k-info { justify-content: flex-start; }
 }
@@ -497,9 +528,9 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-wk-busy .k-band-a .k-btn { min-height: 60px; padding: 10px 16px; }
   .k-wk-busy .k-row-b { padding-top: 10px; margin-top: 8px; }
 }
-/* Short phones with a notice (a clock-in that didn't save, an undone punch): the information
-   column closes up the way the busy screens' does, so Exit stays on screen. */
-@media (max-width: 599px) and (max-height: 740px) {
+/* Phones with a notice (a clock-in that didn't save, an undone punch): the information column
+   closes up the way the busy screens' does, so Exit stays on screen even with long words. */
+@media (max-width: 599px) {
   .k-wk-actions:not(.k-wk-busy):has(.k-notice) { gap: 4px; }
   .k-wk-actions:not(.k-wk-busy):has(.k-notice) .k-hi { font-size: 22px; line-height: 1.1; }
   .k-wk-actions:not(.k-wk-busy):has(.k-notice) .k-status { margin-top: 4px; padding: 4px 12px; }
@@ -507,6 +538,11 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-wk-actions:not(.k-wk-busy):has(.k-notice) .k-notice .k-panel { padding: 4px 10px; font-size: var(--k-fs-meta); }
   .k-wk-actions:not(.k-wk-busy):has(.k-notice) .k-row-b { padding-top: 8px; }
   .k-wk-actions:not(.k-wk-busy):has(.k-notice) .k-pager-wrap { gap: 0; }
+}
+@media (max-width: 599px) and (max-height: 740px) {
+  /* A notice says what to do next ("Going home now? Tap "I'm going home now". Starting work now?
+     Tap your job."), so the jobs heading and the going-home button's second line give way to it. */
+  .k-wk:has(.k-notice) .k-section-h, .k-wk:has(.k-notice) [data-kiosk-action="leaving"] .k-sub { display: none; }
   /* Time clock ready: the five rows and Start close up. */
   .k-mgr { gap: 12px; }
   .k-mgr-act { gap: 6px; }
@@ -603,7 +639,7 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 .k-cd-note { width: 100%; max-width: 560px; margin-top: 14px; }
 .k-cd-detail-zone { display: none; }
 @media (min-width: 600px) and (orientation: landscape) {
-  .k-cd { display: grid; grid-template-columns: 44fr 56fr; gap: 40px; align-items: center; }
+  .k-cd { display: grid; grid-template-columns: 44fr 56fr; gap: var(--k-col-gap); align-items: center; }
   .k-cd-safe { justify-content: center; }
 }
 /* Phones: Cancel on top and "now" under it, 24 px apart, so a gloved edge tap can't cross (CU3-S2). */
@@ -664,7 +700,11 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 /* ===== Still here (4.13): a dialog in the information column on landscape tablets (clear of the
    right-column PIN keypad), a bottom sheet on portrait tablets and phones (4.22). The backdrop is opaque and above everything on the screen so
    no status pill or worker text ever shows through or overlaps the dialog heading (audit SF-2). ===== */
-.k-scrim { position: fixed; inset: 0; background: #0f172a; display: grid; place-items: center; padding: var(--k-pad); z-index: 1000; overflow-y: auto; animation: k-fade .15s; }
+.k-scrim {
+  position: fixed; inset: 0; background: #0f172a; display: grid; place-items: center; z-index: 1000; overflow-y: auto; animation: k-fade .15s;
+  padding: max(var(--k-pad), env(safe-area-inset-top)) max(var(--k-pad), env(safe-area-inset-right))
+    max(var(--k-pad), env(safe-area-inset-bottom)) max(var(--k-pad), env(safe-area-inset-left));
+}
 .k-dialog { background: var(--k-surface); border-radius: 22px; padding: clamp(20px, 4vw, 36px); width: 100%; max-width: 600px; text-align: center; box-shadow: 0 20px 60px rgba(0, 0, 0, .3); display: flex; flex-direction: column; }
 .k-dialog .k-btn + .k-btn { margin-top: var(--k-pri-gap); }
 .k-dialog .k-dialog-exit { min-height: 72px; }
@@ -672,13 +712,78 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 .k-count-unit { margin: 2px 0 12px; font-weight: 700; color: var(--k-ink-2); }
 .k-warn-line { font-weight: 700; color: var(--k-brk-ink); }
 @media (min-width: 600px) and (orientation: landscape) {
-  .k-scrim { place-items: center start; padding-left: var(--k-pad); }
-  .k-dialog { width: calc((100vw - 2 * var(--k-pad) - 40px) * .44); max-width: none; }
+  /* The information column's width: the screen less both side paddings (the notch where it's
+     wider) and the column gap, times 44%. */
+  .k-scrim { place-items: center start; }
+  .k-dialog {
+    width: calc((100vw - max(var(--k-pad), env(safe-area-inset-left)) - max(var(--k-pad), env(safe-area-inset-right)) - var(--k-col-gap)) * .44);
+    max-width: none;
+  }
 }
 @media (max-width: 599px), (orientation: portrait) {
-  .k-scrim { align-items: end; padding-bottom: max(var(--k-pad), env(safe-area-inset-bottom)); }
+  .k-scrim { align-items: end; }
   .k-dialog { border-radius: 22px 22px 18px 18px; }
   .k-dialog .k-count { margin-top: 4px; }
+}
+
+/* Portrait tablets under 1100 px tall (Safari on a 768×1024 leaves 920): a worker message or the
+   renewal banner takes the date's and the sub-prompt's lines, as on phones (4.2). */
+@media (min-width: 600px) and (orientation: portrait) and (max-height: 1100px) {
+  .k-has-msg .k-date, .k-has-renew .k-date, .k-has-msg .k-prompt-sub, .k-has-renew .k-prompt-sub { display: none; }
+}
+
+/* ===== Short phones (740 px tall or less) and very short ones (600 or less): what gives way =====
+   Only what's repeated or secondary steps aside; the clock, the prompt, the keys and every
+   action stay. */
+@media (max-width: 599px) {
+  /* The manager's urgent renewal banner is compact and takes the date's line (4.2). */
+  .k-has-renew .k-date { display: none; }
+  .k-has-renew .k-msg .k-panel { padding: 6px 10px; font-size: var(--k-fs-meta); }
+  /* Setup with a red banner: the banner says what to do, so the steps the manager already
+     followed and the note for workers give way. */
+  .k-mgr:has(.k-setup-banner) .k-steps, .k-mgr:has(.k-setup-banner) .k-setup-workers { display: none; }
+  /* Stop screens close up. */
+  .k-stop { gap: 12px; }
+  .k-stop .k-card { padding: 14px 16px; gap: 8px; }
+  .k-stop .k-big-icon { width: 44px; height: 44px; }
+  .k-stop .k-reason { font-size: var(--k-fs-meta); }
+}
+@media (max-width: 599px) and (max-height: 740px) {
+  /* On a short phone the banner steps the clock down too, as a worker message does. */
+  .k-has-renew .k-clock { font-size: 32px; }
+  .k-has-renew .k-prompt { margin-top: 4px; }
+  .k-has-renew .k-dots { margin-top: 4px; }
+  .k-has-renew .k-msg { margin-top: 6px; }
+}
+@media (max-width: 599px) and (max-height: 600px) {
+  .k-hdr { padding-top: max(4px, env(safe-area-inset-top)); padding-bottom: 4px; }
+  .k-mark { width: 36px; height: 36px; }
+  .k-body { gap: 8px; }
+  .k-wk:not(.k-wk-busy) { gap: 8px; }
+  /* The stop card says the time itself ("Remember this time: 9:00 AM"), so the big clock gives way. */
+  .k-stop-clock { display: none; }
+  .k-card { padding: 12px 14px; gap: 6px; }
+  .k-mgr { gap: 8px; }
+  .k-steps { margin-top: 8px; gap: 6px; }
+  .k-steps li { font-size: var(--k-fs-meta); }
+  .k-steps li::before { width: 28px; height: 28px; font-size: 16px; }
+  .k-ready-site { margin-top: 4px; }
+  .kiosk summary { padding: 4px 12px; }
+  .k-dialog { padding: 16px; }
+  .k-dialog .k-dialog-exit { min-height: var(--k-btn-h); }
+  .k-count-unit { margin-bottom: 8px; }
+  .k-has-renew .k-clock { font-size: 28px; }
+  /* Worker screens: the greeting, status and hours close up as on the busy screens, a busy band A
+     is 48 px a button, and "Page 1 of 4" sits beside the pager. */
+  .k-wk .k-hi { font-size: 22px; line-height: 1.1; }
+  .k-wk .k-status { margin-top: 4px; padding: 4px 12px; }
+  .k-wk .k-metrics { margin-top: 4px; }
+  .k-wk .k-metric { padding: 4px 10px; }
+  .k-wk-busy .k-band-a .k-btn { min-height: 48px; }
+  .k-pager-wrap { flex-direction: row; align-items: center; gap: 12px; }
+  .k-pager-wrap > .k-pager { flex: 1; }
+  /* With a notice the hours summary gives way too. */
+  .k-wk:has(.k-notice) .k-metrics { display: none; }
 }
 
 /* ===== Booting ===== */
@@ -686,10 +791,24 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 .k-center .k-spin { font-size: 40px; }
 .k-center h1 { margin: 0; font: 800 var(--k-fs-title)/1.15 var(--k-display); }
 
-/* ===== Phones turned sideways (landscape, 500 px tall or less) =====
+/* Landscape screens up to 800 px tall. Stop screens: the clock on one line above the card; in the
+   card what to do on the left and why, Try again and For managers on the right, each a fixed
+   column, so For managers opens downward. */
+@media (min-width: 600px) and (orientation: landscape) and (max-height: 800px) {
+  .k-stop { grid-template-columns: 1fr; gap: 12px; }
+  .k-stop-clock { display: flex; align-items: baseline; gap: 14px; }
+  .k-stop-clock .k-clock { font-size: var(--k-fs-clock); }
+  .k-stop-clock .k-date { margin-top: 0; }
+  .k-stop .k-card { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--k-col-gap); align-items: start; max-width: none; }
+  .k-stop-words, .k-stop-act { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  /* Setup with a red banner: the banner says what to do, so the steps and the note for workers give way. */
+  .k-mgr:has(.k-setup-banner) .k-steps, .k-mgr:has(.k-setup-banner) .k-setup-workers { display: none; }
+}
+
+/* ===== Phones turned sideways, and any landscape screen 600 px tall or less (900×540) =====
    Two short columns: the words on the left, the keys and buttons on the right. Everything is
    tightened so each screen fits the visible height with no scrolling; taps stay 44 px or more. */
-@media (orientation: landscape) and (max-height: 500px) {
+@media (min-width: 600px) and (orientation: landscape) and (max-height: 600px) {
   .k-hdr { gap: 10px; padding-top: max(4px, env(safe-area-inset-top)); padding-bottom: 4px; }
   .k-mark { width: 36px; height: 36px; border-radius: 9px; }
   .k-mark svg.k-i { width: 20px; height: 20px; }
@@ -698,7 +817,6 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-panel { padding: 6px 12px; gap: 10px; }
 
   /* Idle: the key rows share what Continue and the help line leave, never under 44 px. */
-  .k-idle { column-gap: 24px; }
   .k-act-idle { min-height: 0; }
   .k-act-idle .k-keypad { flex: 1 1 0; min-height: 0; grid-template-rows: repeat(4, minmax(44px, 1fr)); }
   .k-act-idle .k-key { height: auto; min-height: 44px; }
@@ -715,16 +833,22 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-has-msg .k-prompt-sub, .k-has-renew .k-prompt-sub, .k-has-msg .k-date { display: none; }
 
   /* Worker screens. Normal text fits; much longer words (+40%) scroll the screen rather than cut it off. */
-  .k-wk { column-gap: 24px; }
   .k-body.k-wk { overflow-y: auto; }
   .k-wk > .k-info { overflow: visible; }
   .k-status { margin-top: 8px; padding: 6px 14px; }
   .k-detail { margin-top: 6px; }
   .k-metrics { gap: 8px; margin-top: 8px; }
-  .k-metric { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 6px; padding: 4px 10px; }
-  .k-metric-val { font-size: var(--k-fs-body); }
+  /* The label over the value, so a narrow column never splits "4 h 0 min" across lines. */
+  .k-metric { gap: 0; padding: 4px 10px; }
+  .k-metric-val { font-size: var(--k-fs-body); white-space: nowrap; }
   .k-notice { margin-top: 8px; }
-  .k-break-row { display: flex; flex-direction: column; }
+  /* Break buttons stack under Clock out, the pay words beside the name where they fit, and every
+     button in band A is one height (the tallest's), so Clock out is never the smaller (UI-02). */
+  .k-wk-busy { grid-template-columns: 36fr 64fr; }
+  .k-wk-busy .k-band-a { display: grid; grid-auto-rows: 1fr; }
+  .k-wk-busy .k-break-row, .k-wk-busy .k-break-single { display: contents; }
+  .k-btn.k-btn-brk { min-height: 44px; }
+  .k-btn-brk .k-btn-col { flex-direction: row; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
   .k-sub { line-height: 1.2; }
   .k-row-b { gap: 8px; padding-top: 8px; }
   .k-section-h { margin: 0; }
@@ -755,34 +879,28 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-worker-do { line-height: 1.25; }
 
   /* Manager screens */
-  .k-mgr { column-gap: 24px; }
   .k-mgr-act { gap: 6px; }
   .k-steps { margin-top: 8px; gap: 6px; }
   .k-steps li { font-size: var(--k-fs-meta); }
-  .k-steps li::before { width: 28px; height: 28px; font-size: 15px; }
+  .k-steps li::before { width: 28px; height: 28px; font-size: 16px; }
   .k-setup-workers { margin-top: 8px; }
   .k-mgr-act .k-hint { margin: -4px 0 0; }
+  .k-setup-banner { margin-bottom: 8px; }
   .k-cell { height: 44px; font-size: 20px; }
   .k-codebox { gap: 4px; }
   .k-dash { width: 8px; }
   .kiosk summary { padding: 4px 12px; }
   .k-d-body { padding: 0 12px 8px; }
   /* The five "before you leave it" rows sit two to a line, in a wider column. */
-  .k-mgr:has(> .k-mgr-act > details) { grid-template-columns: 34fr 66fr; }
+  .k-mgr:has(> .k-mgr-act > details) { grid-template-columns: 34fr 66fr; align-items: start; }
   .k-mgr-act > details summary svg.k-i { display: none; }
-  .k-mgr-act:has(> details) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: center; }
+  /* Top-anchored, so opening a row grows it downward and nothing above moves (UI-07). */
+  .k-mgr-act:has(> details) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; }
   .k-mgr-act:has(> details) > :not(details) { grid-column: 1 / -1; }
   .k-mgr-act > details { align-self: start; }
   .k-ready-start { margin-top: 2px; }
   .k-ready-site { margin-top: 4px; }
   .k-ready-expires { margin-top: 6px; }
-  /* Stop screens: the clock on one line above the card, the card's words in two columns. */
-  .k-stop { grid-template-columns: 1fr; gap: 6px; }
-  .k-stop-clock { display: flex; align-items: baseline; gap: 14px; }
-  .k-stop-clock .k-clock { font-size: var(--k-fs-clock); }
-  .k-stop-clock .k-date { margin-top: 0; }
-  .k-stop .k-card { display: block; columns: 2; column-gap: 24px; max-width: none; }
-  .k-stop .k-card > * { break-inside: avoid; margin-bottom: 8px; }
 
   /* Still here: a compact dialog in the information column. */
   .k-dialog { padding: 14px 18px; }
@@ -793,11 +911,25 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 /* Safari's address bar on a sideways phone leaves about 340 px: the help line gives its row to the
    keys (a manager can still be asked), the job tiles show one row at a time (WorkerScreen), and
    "Page 1 of 4" sits beside the pager. */
-@media (orientation: landscape) and (max-height: 360px) {
-  .kiosk { --k-key-h: clamp(44px, calc((100dvh - 106px) / 5), 64px); }
+@media (min-width: 600px) and (orientation: landscape) and (max-height: 360px) {
+  .kiosk { --k-key-h: clamp(44px, calc((100dvh - max(4px, env(safe-area-inset-top)) - max(12px, env(safe-area-inset-bottom)) - 86px) / 5), 64px); }
   .k-idle .k-help { display: none; }
   .k-pager-wrap { flex-direction: row; align-items: center; gap: 12px; }
   .k-pager-wrap > .k-pager { flex: 1; }
+  /* With a notice (it says what to do next) the jobs heading, the hours summary and the going-home
+     button's second line give way. */
+  .k-wk:has(.k-notice) .k-section-h, .k-wk:has(.k-notice) .k-metrics,
+  .k-wk:has(.k-notice) [data-kiosk-action="leaving"] .k-sub { display: none; }
+  /* The stop card says the time itself ("Remember this time: 9:00 AM"), so the big clock gives way. */
+  .k-stop-clock { display: none; }
+  /* Time clock ready: a wider column for the two-up rows, so their names wrap less. */
+  .k-mgr:has(> .k-mgr-act > details) { grid-template-columns: 30fr 70fr; }
+  .k-mgr-act > .k-section-h { margin: 0; }
+  /* Still here: "19 seconds" on one line, Exit's words beside it. */
+  .k-dialog { flex-flow: row wrap; justify-content: center; align-items: baseline; column-gap: 8px; }
+  .k-dialog > * { flex: 0 0 100%; }
+  .k-dialog > .k-count, .k-dialog > .k-count-unit { flex: 0 0 auto; margin: 4px 0 8px; }
+  .k-dialog .k-dialog-exit .k-btn-col { flex-direction: row; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
 }
 
 /* Reduced motion: every change is an instant swap and nothing shakes (5, "Motion"; UI-06). */

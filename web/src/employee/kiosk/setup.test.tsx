@@ -171,10 +171,26 @@ describe('SetupScreen (4.17, 11.2 #13)', () => {
       viewport.dispatchEvent(new Event('resize'));
       expect(scrollIntoView).toHaveBeenCalledTimes(2);
       expect(scrollIntoView.mock.contexts[1]).toBe(connect());
+
+      // iOS pans the visual viewport when the keyboard opens, without always resizing it.
+      viewport.dispatchEvent(new Event('scroll'));
+      expect(scrollIntoView).toHaveBeenCalledTimes(3);
     } finally {
       // @ts-expect-error jsdom has no scrollIntoView of its own
       delete Element.prototype.scrollIntoView;
       Object.defineProperty(window, 'visualViewport', { value: undefined, configurable: true });
+    }
+  });
+
+  it('puts the page back at the top when the keyboard closes', () => {
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      render(<SetupScreen {...setupProps()} />);
+      act(() => { input().focus(); });
+      act(() => { input().blur(); });
+      expect(scrollTo).toHaveBeenCalledWith(0, 0);
+    } finally {
+      scrollTo.mockRestore();
     }
   });
 
@@ -262,7 +278,8 @@ describe('SetupScreen and UI-07: feedback never moves or resizes Connect', () =>
     expect(rule).toMatch(/flex:\s*none/);
     // 88 px tablet, 72 px phone primaries.
     expect(CSS).toMatch(/@media \(min-width: 600px\) \{\s*\.kiosk \{[^}]*--k-btn-h: 88px/);
-    expect(CSS).toMatch(/--k-btn-h: 72px/);
+    // Phones: the primary scales with the visible height and tops out at 72 px.
+    expect(CSS).toMatch(/--k-btn-h: clamp\(48px, [^;]*, 72px\);/);
   });
 
   it('puts the steps on an auto margin and sticks the banner in one column so it stays visible on short phones', () => {

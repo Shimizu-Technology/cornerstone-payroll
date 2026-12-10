@@ -10,9 +10,9 @@ import { breakTiles, sinceLine, tilesPerPage, useHeadingFocus, workerHoursTotals
 const PHONE = '(max-width: 599px)';
 const SHORT_PHONE = '(max-width: 599px) and (max-height: 740px)';
 const LANDSCAPE = '(min-width: 600px) and (orientation: landscape)';
-/** A phone turned sideways (tokens.css): two short columns. */
-const COMPACT_LANDSCAPE = '(orientation: landscape) and (max-height: 500px)';
-const SHORT_LANDSCAPE = '(orientation: landscape) and (max-height: 360px)';
+/** A phone turned sideways, or any landscape screen 600 px tall or less (tokens.css): two short columns. */
+const COMPACT_LANDSCAPE = '(min-width: 600px) and (orientation: landscape) and (max-height: 600px)';
+const SHORT_LANDSCAPE = '(min-width: 600px) and (orientation: landscape) and (max-height: 360px)';
 
 
 
