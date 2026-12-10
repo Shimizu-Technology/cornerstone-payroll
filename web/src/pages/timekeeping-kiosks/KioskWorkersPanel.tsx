@@ -24,9 +24,11 @@ import {
   pinsMayHaveChanged,
   pinOnlyLimit,
   pinOnlyWarningAt,
+  staffPinProblemText,
   suggestWorkerCode,
   type KioskNotify,
 } from './kiosk-admin';
+import { useStaffPinCheck } from './useStaffPinCheck';
 
 interface KioskWorkersPanelProps {
   workspace: TimekeepingKiosksWorkspace;
@@ -79,6 +81,9 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
   const [editorError, setEditorError] = useState('');
 
   const digits = pinLength(workspace);
+  const pinCheck = useStaffPinCheck(resetTarget && pinMode === 'custom' ? resetTarget.employee_id : null, customPin, digits);
+  const customPinBlocked = pinMode === 'custom'
+    && (customPin.length !== digits || pinCheck.check.state === 'checking' || pinCheck.check.state === 'problem');
   const active = activeCredentialCount(workspace);
   const limit = pinOnlyLimit(workspace);
   const nearLimit = active >= pinOnlyWarningAt(workspace);
@@ -111,10 +116,19 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
         credential_id: res.credential?.id,
         pin: res.pin,
       }]);
+      notify('success', mode === 'worker_self_set'
+        ? `${worker.full_name} can now set their PIN in the employee app.`
+        : mode === 'generate' ? `PIN saved for ${worker.full_name}. Hand them the slip.` : `PIN saved for ${worker.full_name}.`);
       setCustomPin('');
       setResetTarget(null);
       await reload();
     } catch (err) {
+      // A typed PIN the server refused stays in the dialog with the reason, and Save stays off until it changes.
+      const pinProblem = mode === 'custom' ? staffPinProblemText(apiErrorCode(err)) : null;
+      if (pinProblem) {
+        pinCheck.refuse(pinProblem);
+        return;
+      }
       setCustomPin('');
       setResetTarget(null);
       if (apiErrorCode(err) === 'pin_only_size_limit') {
@@ -128,8 +142,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
         setRowProblem(worker.employee_id, { employeeId: worker.employee_id, kind: 'error', text: 'Couldn’t confirm the result. This PIN may already have changed. Check the list before trying again.' });
         void reload();
       } else {
-        const code = apiErrorCode(err);
-        const text = code === 'pin_unavailable' ? "That PIN can't be used — try another." : code === 'employee_portal_required' ? 'This worker needs an active employee portal account before they can set their own PIN. Generate or type a PIN instead.' : errorText(err, 'Unable to give this worker a PIN.');
+        const text = apiErrorCode(err) === 'employee_portal_required' ? 'This worker needs an active employee portal account before they can set their own PIN. Generate or type a PIN instead.' : errorText(err, 'Unable to give this worker a PIN.');
         setRowProblem(worker.employee_id, { employeeId: worker.employee_id, kind: 'error', text });
         if (isConflict(err)) void reload();
       }
@@ -204,8 +217,10 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
     try {
       const res = await timekeepingKiosksApi.assignAllWorkerPins({ rotate_valid: true, confirm: rotateInput });
       setRotateOpen(false);
-      if (res.pins.length > 0) showSlips(res.pins);
-      else notify('info', 'No worker had a PIN to change.');
+      if (res.pins.length > 0) {
+        showSlips(res.pins);
+        notify('success', `Changed ${res.pins.length} ${res.pins.length === 1 ? 'PIN' : 'PINs'}. Hand out the new slips.`);
+      } else notify('info', 'No worker had a PIN to change.');
       await reload();
     } catch (err) {
       const serverCount = apiErrorNumber(err, 'valid_pin_count');
@@ -509,13 +524,37 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
               </label>
             ))}
           </fieldset>
-          {pinMode === 'custom' && <div><label htmlFor="worker-custom-pin" className="text-sm font-medium">{digits}-digit PIN</label><input id="worker-custom-pin" inputMode="numeric" maxLength={digits} value={customPin} onChange={(event) => setCustomPin(event.target.value.replace(/\D/g, '').slice(0, digits))} className="mt-1 w-full rounded-md border px-3 py-2 font-mono" /></div>}
+          {pinMode === 'custom' && (
+            <div>
+              <label htmlFor="worker-custom-pin" className="text-sm font-medium">{digits}-digit PIN</label>
+              <input
+                id="worker-custom-pin"
+                inputMode="numeric"
+                maxLength={digits}
+                value={customPin}
+                onChange={(event) => setCustomPin(event.target.value.replace(/\D/g, '').slice(0, digits))}
+                aria-describedby="worker-custom-pin-status"
+                aria-invalid={pinCheck.check.state === 'problem' || undefined}
+                className="mt-1 w-full rounded-md border px-3 py-2 font-mono"
+              />
+              {/* Reserved so the reason never moves the buttons (UI-07). */}
+              <p
+                id="worker-custom-pin-status"
+                role="status"
+                aria-live="polite"
+                data-testid="worker-custom-pin-status"
+                className={`mt-1 min-h-5 text-xs ${pinCheck.check.state === 'problem' ? 'text-red-700' : 'text-neutral-600'}`}
+              >
+                {pinCheck.check.state === 'problem' ? pinCheck.check.message : pinCheck.check.state === 'checking' ? 'Checking that PIN…' : ''}
+              </p>
+            </div>
+          )}
           <DialogFooter className="gap-2">
             <Button type="button" variant="outline" disabled={busy !== null} onClick={() => setResetTarget(null)}>Cancel</Button>
             <Button
               type="button"
               loading={busy?.action === 'pin'}
-              disabled={busy !== null || (pinMode === 'custom' && customPin.length !== digits)}
+              disabled={busy !== null || customPinBlocked}
               onClick={() => {
                 const target = resetTarget;
                 if (target) void assignPin(target, pinMode, pinMode === 'custom' ? customPin : undefined);

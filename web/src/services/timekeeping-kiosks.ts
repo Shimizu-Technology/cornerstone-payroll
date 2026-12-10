@@ -130,6 +130,10 @@ export interface AssignWorkerPinResponse {
   credential: AdminKioskCredential & { pin_self_set_pending?: boolean };
 }
 
+export type CheckWorkerPinResponse =
+  | { available: true }
+  | { available: false; code: string; error: string };
+
 export interface AssignAllPinsResponse {
   pins: KioskPinSlip[];
   assigned_count: number;
@@ -187,6 +191,10 @@ export const timekeepingKiosksApi = {
 
   assignWorkerPin: (employeeId: string, payload: { mode?: KioskPinMode; pin?: string; worker_code?: string } = {}) =>
     api.post<AssignWorkerPinResponse>(`/admin/timekeeping_kiosks/workers/${employeeId}/pin`, payload),
+
+  // Whether a typed PIN can go to this worker (PIN only). The save checks again.
+  checkWorkerPin: (employeeId: string, pin: string) =>
+    api.post<CheckWorkerPinResponse>(`/admin/timekeeping_kiosks/workers/${employeeId}/pin/check`, { pin }),
 
   // By default only workers with a missing or duplicate PIN get one; rotating
   // every valid PIN needs confirm "ROTATE <n>".

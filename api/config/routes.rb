@@ -957,6 +957,7 @@ Rails.application.routes.draw do
         put "timekeeping_kiosks/settings", to: "timekeeping_kiosks#update_settings"
         post "timekeeping_kiosks/workers/pins/assign_all", to: "timekeeping_kiosks#assign_all_worker_pins"
         post "timekeeping_kiosks/workers/:employee_id/pin", to: "timekeeping_kiosks#assign_worker_pin"
+        post "timekeeping_kiosks/workers/:employee_id/pin/check", to: "timekeeping_kiosks#check_worker_pin"
         put "timekeeping_kiosks/workers/:employee_id/credential", to: "timekeeping_kiosks#configure_worker_credential"
         post "timekeeping_kiosks/workers/:employee_id/credential/disable", to: "timekeeping_kiosks#disable_worker_credential"
         post "timekeeping_kiosks/workers/:employee_id/credential/unlock", to: "timekeeping_kiosks#unlock_worker_credential"

@@ -6,6 +6,10 @@ import './SitePinMap.css';
 const GUAM_CENTER: [number, number] = [13.4443, 144.7937];
 const TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const TILE_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>';
+// The staff site sends Referrer-Policy: no-referrer, and OSM's volunteer tile
+// servers refuse (403) a tile request without a Referer. Tiles send only our
+// origin, never the page path.
+const TILE_REFERRER_POLICY = 'strict-origin-when-cross-origin';
 
 function validPosition(latitude: string, longitude: string): [number, number] | null {
   if (!latitude.trim() || !longitude.trim()) return null;
@@ -51,7 +55,7 @@ export function SitePinMap({ latitude, longitude, radiusMeters, disabled = false
     const map = L.map(containerRef.current, { zoomControl: false, scrollWheelZoom: true })
       .setView(initial ?? GUAM_CENTER, initial ? 16 : 12);
     mapRef.current = map;
-    L.tileLayer(TILE_URL, { attribution: TILE_ATTRIBUTION, maxZoom: 19 }).addTo(map);
+    L.tileLayer(TILE_URL, { attribution: TILE_ATTRIBUTION, maxZoom: 19, referrerPolicy: TILE_REFERRER_POLICY }).addTo(map);
     L.control.zoom({ position: 'topright' }).addTo(map);
 
     map.on('click', (event: L.LeafletMouseEvent) => {

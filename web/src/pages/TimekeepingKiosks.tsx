@@ -161,6 +161,7 @@ export default function TimekeepingKiosks() {
       }
       const result = await timekeepingKiosksApi.createDevice({ site_id: siteId, name });
       setIssuedPairing(result);
+      notify('success', `New pairing code ready for "${name}".`);
       await reloadWorkspace();
     } catch (err) {
       if (revoked) {
@@ -208,8 +209,10 @@ export default function TimekeepingKiosks() {
   const givePins = useCallback(async (): Promise<boolean> => {
     try {
       const res = await timekeepingKiosksApi.assignAllWorkerPins();
-      if (res.pins.length > 0) showSlips(res.pins);
-      else notify('info', 'Every worker with a time clock sign-in already has a PIN.');
+      if (res.pins.length > 0) {
+        showSlips(res.pins);
+        notify('success', `Gave new PINs to ${res.pins.length} ${res.pins.length === 1 ? 'worker' : 'workers'}. Hand out the slips.`);
+      } else notify('info', 'Every worker with a time clock sign-in already has a PIN.');
       await reloadWorkspace();
       return true;
     } catch (err) {

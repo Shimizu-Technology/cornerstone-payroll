@@ -23,7 +23,7 @@ function spacedPin(pin: string): string {
 function failureMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError && error.data && typeof error.data === 'object') {
     const code = (error.data as Record<string, unknown>).code;
-    if (code === 'pin_unavailable') return "That PIN can't be used — try another.";
+    if (code === 'pin_unavailable') return "That PIN can't be used. Pick a different one.";
     if (code === 'employee_portal_required') return 'This worker needs an active employee portal account before they can set their own PIN. Generate or type a PIN instead.';
   }
   if (error instanceof ApiError && error.status === 404) return 'This worker is no longer in your list. Refresh to see the current list.';

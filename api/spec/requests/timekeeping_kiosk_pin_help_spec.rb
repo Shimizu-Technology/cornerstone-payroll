@@ -246,15 +246,11 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       expect(credential_for(employee_a).pin_verifier).to eq(before_verifier)
     end
 
-    it "refuses a malformed, weak, mismatched or worker-number PIN without saving or echoing it" do
+    it "refuses a malformed, mismatched or worker-number PIN without saving or echoing it, and allows a simple one" do
       before_verifier = credential_for(employee_a).pin_verifier
       {
         [ "12a4", "12a4" ] => "invalid_pin",
         [ "123", "123" ] => "invalid_pin",
-        [ "1234", "1234" ] => "weak_pin",
-        [ "0000", "0000" ] => "weak_pin",
-        [ "987654", "987654" ] => "weak_pin",
-        [ "2580", "2580" ] => "weak_pin",
         [ "5821", "5822" ] => "pin_confirmation_mismatch",
         [ "1101", "1101" ] => "pin_matches_worker_number"
       }.each do |(pin, confirmation), code|
@@ -265,6 +261,9 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       end
       expect(credential_for(employee_a).pin_verifier).to eq(before_verifier)
       expect(audits(Timekeeping::KioskPinHelp::SELF_CHANGE_ACTION)).to be_empty
+
+      # Simple PINs are the worker's choice; the kiosk's wrong-PIN lockout limits guessing.
+      expect(change_pin(worker_a, link_a, "1234")).to have_http_status(:ok)
     end
 
     it "allows five changes a day, then waits until the oldest is a day old" do
@@ -399,7 +398,7 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       expect(response.headers["Cache-Control"]).to include("no-store")
       pin = response.parsed_body.fetch("pin")
       expect(pin).to match(/\A\d{6}\z/)
-      expect(Timekeeping::KioskPinPolicy.weak?(pin)).to be(false)
+      expect(Timekeeping::KioskPinPolicy.simple?(pin)).to be(false)
       expect(response.parsed_body.dig("worker", "locked_until")).to be_nil
 
       get "/api/v1/admin/timekeeping_kiosk_pins", headers: staff_headers
@@ -697,17 +696,16 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.fetch("code")).to eq("invalid_pin")
 
-      # Weak PIN and coworker's PIN return the exact same neutral error (no enumeration).
+      # A simple PIN is allowed.
       change_pin(worker_a, link_a, "123456")
-      expect(response).to have_http_status(:unprocessable_entity)
-      weak_body = response.parsed_body
-      expect(weak_body).to eq("code" => "pin_unavailable", "error" => "That PIN can't be used — try another.")
+      expect(response).to have_http_status(:ok), response.body
 
+      # A coworker's PIN gets a neutral error that never says it is taken (no enumeration).
       change_pin(worker_a, link_a, other_pin)
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body).to eq(weak_body)
+      expect(response.parsed_body).to eq("code" => "pin_unavailable", "error" => "That PIN can't be used. Pick a different one.")
 
-      # Choosing a strong unused 6-digit PIN succeeds and updates the lookup digest.
+      # Choosing another unused 6-digit PIN succeeds and updates the lookup digest.
       before_digest = credential_for(employee_a).pin_lookup_digest
       chosen_pin = %w[482917 593826 739184].find { |candidate| candidate != other_pin }
       change_pin(worker_a, link_a, chosen_pin)
@@ -723,8 +721,8 @@ RSpec.describe "Kiosk PIN changes and help", type: :request do
       expect(generated).to match(/\A\d{6}\z/)
       expect(Timekeeping::KioskPinVerifier.verify_pin(generated, credential_for(employee_a).pin_verifier)).to be(true)
 
-      # Rejected attempts count toward the 5-per-24h cap (2 rejected + 1 chosen + 1 generated = 4 so far).
-      change_pin(worker_a, link_a, "111111")
+      # Rejected attempts count toward the 5-per-24h cap (2 chosen + 1 rejected + 1 generated = 4 so far).
+      change_pin(worker_a, link_a, other_pin)
       expect(response).to have_http_status(:unprocessable_entity)
 
       # 6th attempt in 24h is rate-limited.

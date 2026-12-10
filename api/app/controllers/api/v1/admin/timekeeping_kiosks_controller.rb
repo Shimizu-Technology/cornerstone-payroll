@@ -4,6 +4,10 @@ module Api
   module V1
     module Admin
       class TimekeepingKiosksController < BaseController
+        # Checks of a typed PIN per administrator and company per minute. The
+        # dialog checks once per complete PIN, so this only stops scripted probing.
+        PIN_CHECKS_PER_MINUTE = 30
+
         rescue_from ModuleSwitch::Off, with: :render_module_switched_off
         rescue_from Timekeeping::Kiosk::Error, with: :render_kiosk_error
         # A missing lookup key (kiosk spec 6.2) is an outage, not a server error.
@@ -13,7 +17,9 @@ module Api
         before_action :set_no_store_headers!
         # Listing, revocation and unlocks stay available while the switch is paused.
         before_action :require_module_enabled!,
-          only: %i[create renew configure_worker_credential update_settings assign_worker_pin assign_all_worker_pins]
+          only: %i[create renew configure_worker_credential update_settings assign_worker_pin check_worker_pin
+                   assign_all_worker_pins]
+        before_action :limit_pin_checks!, only: :check_worker_pin
         before_action :require_switch_history!,
           only: %i[index revoke disable_worker_credential unlock unlock_all unlock_worker_credential unsaved_actions
                    handle_unsaved_action]
@@ -99,6 +105,18 @@ module Api
           )
         end
 
+        # Whether a typed PIN can be given to this worker, so the dialog can
+        # say why before Save. The PIN stays in the body, out of URLs and logs.
+        def check_worker_pin
+          skip_default_audit_log!
+          render json: service.check_custom_worker_pin(
+            company: current_company,
+            employee_id: params[:employee_id],
+            pin: request.request_parameters["pin"],
+            authorize: write_authorizer
+          )
+        end
+
         def assign_all_worker_pins
           skip_default_audit_log!
           input = request.request_parameters
@@ -177,6 +195,17 @@ module Api
           return if Timekeeping::Kiosk.manageable_while_paused?(current_company)
 
           render_module_switched_off
+        end
+
+        def limit_pin_checks!
+          # Authentication has already resolved the trusted user here, which
+          # Rack::Attack's middleware cannot key on.
+          key = "kiosk-pin-checks/user/#{current_user.id}/company/#{current_company.id}"
+          return if Rack::Attack.cache.count(key, 1.minute) <= PIN_CHECKS_PER_MINUTE
+
+          response.set_header("Retry-After", "60")
+          render json: { code: "pin_check_rate_limited", error: "Too many PIN checks. Wait a minute, then try again." },
+            status: :too_many_requests
         end
 
         def write_authorizer

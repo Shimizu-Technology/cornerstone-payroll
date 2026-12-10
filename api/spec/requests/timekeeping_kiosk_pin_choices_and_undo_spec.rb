@@ -164,7 +164,7 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
   end
 
   describe "Admin 3-way PIN assignment (generate, custom, worker_self_set)" do
-    it "supports custom PINs with neutral rejection for weak/duplicates, and worker_self_set until worker chooses" do
+    it "supports simple custom PINs, says why a taken PIN can't be used, and worker_self_set until worker chooses" do
       device_token = pair_device!
 
       # 1. Admin types a custom 6-digit PIN for employee_b.
@@ -175,18 +175,20 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
       expect(response.parsed_body).to include("pin" => nil, "mode" => "custom")
       expect(response.parsed_body.fetch("credential")).to include("pin_assigned" => true, "pin_self_set_pending" => false)
 
-      # Weak and duplicate custom PINs return the identical neutral error.
+      # Simple PINs are allowed; the kiosk's wrong-PIN lockout limits guessing.
       post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/pin",
         params: { mode: "custom", pin: "123456" }.to_json,
         headers: admin_headers
-      expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body).to eq("code" => "pin_unavailable", "error" => "That PIN can't be used — try another.")
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("credential")).to include("pin_assigned" => true)
 
+      # A PIN another worker uses is refused, and staff are told why.
       post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/pin",
         params: { mode: "custom", pin: "482917" }.to_json,
         headers: admin_headers
       expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body).to eq("code" => "pin_unavailable", "error" => "That PIN can't be used — try another.")
+      expect(response.parsed_body).to eq("code" => "pin_in_use",
+        "error" => "Another worker at this company already uses that PIN. Pick a different one.")
 
       # Custom PIN matching the worker's 6-digit worker_code is rejected too.
       TenantScope.with_company(company.id) do
@@ -196,7 +198,8 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
         params: { mode: "custom", pin: "619384" }.to_json,
         headers: admin_headers
       expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body).to eq("code" => "pin_unavailable", "error" => "That PIN can't be used — try another.")
+      expect(response.parsed_body).to eq("code" => "pin_matches_worker_number",
+        "error" => "That PIN matches this worker's time clock number. Pick a different one.")
 
       # Unlinked worker (employee_b has no active employee portal link) cannot be put in worker_self_set,
       # and their existing working PIN remains intact.
@@ -294,7 +297,7 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.fetch("pin")).to match(/\A\d{6}\z/)
 
-      # KioskPinLookup.generate! skips KioskPinPolicy weak PINs (like 121212) and the worker's own code.
+      # KioskPinLookup.generate! skips KioskPinPolicy simple PINs (like 121212) and the worker's own code.
       fake_random = Class.new do
         def initialize(seq)
           @seq = seq.dup

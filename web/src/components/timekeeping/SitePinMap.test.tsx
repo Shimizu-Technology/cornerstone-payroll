@@ -69,6 +69,15 @@ describe('SitePinMap', () => {
     expect(leaflet.markerFactory).not.toHaveBeenCalled();
   });
 
+  it('sends the site origin as the tile Referer, which OSM requires under our no-referrer page policy', () => {
+    render(<SitePinMap latitude="" longitude="" radiusMeters={150} onPositionChange={vi.fn()} />);
+
+    expect(leaflet.tileLayer).toHaveBeenCalledWith(
+      'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      expect.objectContaining({ referrerPolicy: 'strict-origin-when-cross-origin' }),
+    );
+  });
+
   it('draws the configured radius and rounds clicked or dragged pins to six decimals', () => {
     const onPositionChange = vi.fn();
     const { rerender } = render(<SitePinMap latitude="13.4757" longitude="144.7489" radiusMeters={150} onPositionChange={onPositionChange} />);

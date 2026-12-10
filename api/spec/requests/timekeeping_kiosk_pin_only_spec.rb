@@ -422,6 +422,68 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
     end
   end
 
+  describe "POST workers/:employee_id/pin/check" do
+    def check_pin(employee, pin, user: admin)
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee.id}/pin/check", params: { pin: pin }.to_json,
+        headers: admin_headers(user)
+      response
+    end
+
+    it "says why a typed PIN can't be used, allows simple PINs and the worker's own PIN, and changes nothing" do
+      taken = assign_pin!(employee_a)
+      own = assign_pin!(employee_b)
+      audit_count = AuditLog.count
+
+      expect(check_pin(employee_a, "123456")).to have_http_status(:ok)
+      expect(response.parsed_body).to eq("available" => true)
+      expect(response.headers["Cache-Control"]).to include("no-store")
+      expect(request.filtered_parameters["pin"]).to eq("[FILTERED]")
+
+      check_pin(employee_b, taken)
+      expect(response.parsed_body).to eq("available" => false, "code" => "pin_in_use",
+        "error" => "Another worker at this company already uses that PIN. Pick a different one.")
+      check_pin(employee_b, own)
+      expect(response.parsed_body).to eq("available" => true)
+
+      TenantScope.with_company(company.id) { credential_for(employee_b).update!(worker_code: "619384") }
+      check_pin(employee_b, "619384")
+      expect(response.parsed_body).to include("available" => false, "code" => "pin_matches_worker_number")
+      # A worker without a credential is checked against the number they would get.
+      check_pin(employee_other_site, "001002")
+      expect(response.parsed_body).to eq("available" => true)
+
+      expect(AuditLog.count).to eq(audit_count)
+      expect(credential_for(employee_b).worker_code).to eq("619384")
+    end
+
+    it "needs 6 digits, PIN only, kiosk rights and a worker in this company" do
+      expect(check_pin(employee_a, "12345")).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("code")).to eq("invalid_pin")
+
+      expect(check_pin(employee_a, "123456", user: viewer_user)).to have_http_status(:forbidden)
+
+      other_company = create(:company, organization: organization)
+      outsider = create(:employee, company: other_company, department: nil)
+      expect(check_pin(outsider, "123456")).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("employee_not_found")
+
+      update_settings!(identification_mode: "worker_code_and_pin")
+      expect(check_pin(employee_a, "123456")).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("code")).to eq("pin_only_required")
+    end
+
+    it "limits checks per administrator and company" do
+      key = "kiosk-pin-checks/user/#{admin.id}/company/#{company.id}"
+      allow(Rack::Attack.cache).to receive(:count).with(key, 60).and_return(30)
+      expect(check_pin(employee_a, "123456")).to have_http_status(:ok)
+
+      allow(Rack::Attack.cache).to receive(:count).with(key, 60).and_return(31)
+      expect(check_pin(employee_a, "123456")).to have_http_status(:too_many_requests)
+      expect(response.headers["Retry-After"]).to eq("60")
+      expect(response.parsed_body.fetch("code")).to eq("pin_check_rate_limited")
+    end
+  end
+
   describe "PUT workers/:employee_id/credential" do
     it "refuses a manager-chosen PIN in PIN only" do
       put "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/credential",

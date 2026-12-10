@@ -3,7 +3,8 @@
 //   PATCH /employee/kiosk_pin  { pin, pin_confirmation } (behind step-up) -> the same shape
 // null means staff haven't given this worker a time clock number. The PIN is
 // never sent back. The checks below mirror Timekeeping::KioskPinPolicy, so the
-// server's refusals are rare and never the first a worker sees.
+// server's refusals are rare and never the first a worker sees. Simple PINs
+// like 1234 are allowed; the time clock locks after repeated wrong PINs.
 import type { EmployeeApi } from './api';
 
 export interface KioskPinStatus {
@@ -64,17 +65,6 @@ export async function generateKioskPin(api: EmployeeApi, linkId: string): Promis
 }
 
 const PIN_FORMAT = /^\d{4,8}$/;
-const COMMON_PINS = new Set(['1212', '1122', '1313', '2000', '2580', '0852', '1004', '6969', '5683', '121212', '112233']);
-
-/** One digit repeated, a straight run up or down (wrapping 9 to 0), or a very common PIN. */
-export function isWeakPin(pin: string): boolean {
-  const digits = [...pin].map(Number);
-  const pairs = digits.slice(1).map((digit, index) => [digits[index], digit] as const);
-  if (pairs.every(([a, b]) => a === b)) return true;
-  if (pairs.every(([a, b]) => b === (a + 1) % 10)) return true;
-  if (pairs.every(([a, b]) => b === (a + 9) % 10)) return true;
-  return COMMON_PINS.has(pin);
-}
 
 export interface KioskPinProblems {
   pin?: string;
@@ -83,7 +73,6 @@ export interface KioskPinProblems {
 
 export function kioskPinProblems(pin: string, confirmation: string, workerCode: string, pinOnly = false): KioskPinProblems {
   if (!(pinOnly ? /^\d{6}$/.test(pin) : PIN_FORMAT.test(pin))) return { pin: pinOnly ? 'Enter 6 digits.' : 'Enter 4 to 8 digits.' };
-  if (isWeakPin(pin)) return { pin: "Choose a PIN that's harder to guess. Avoid repeated digits and counting up or down." };
   if (!pinOnly && pin === workerCode) return { pin: "Your PIN can't be the same as your worker number." };
   if (pin !== confirmation) return { confirmation: "The two PINs don't match." };
   return {};

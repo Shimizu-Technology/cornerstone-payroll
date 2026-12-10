@@ -154,6 +154,7 @@ describe('TimekeepingKiosks', () => {
     fireEvent.click(within(row).getByRole('button', { name: 'New code' }));
     await waitFor(() => expect(revoke).toHaveBeenCalledWith('10', 'Pairing code replaced', { pendingOnly: true }));
     expect(await screen.findByText('N3W-C0DE')).toBeTruthy();
+    expect(within(screen.getByTestId('kiosk-toast-region')).getByText(`New pairing code ready for "${pending.name}".`)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Copy link' })).toBeTruthy();
     expect(screen.getByText(/https:\/\/harbor\.example\.test\/kiosk/)).toBeTruthy();
     expect(screen.getByText(/Step 1:/)).toBeTruthy();

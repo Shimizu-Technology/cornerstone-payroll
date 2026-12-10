@@ -27,6 +27,20 @@ export const PIN_ONLY_WARNING = pinOnlyWarning();
 export const LETTER_CODE_WARNING =
   "This code has letters, so it can't be typed on the kiosk keypad. Assign a number code.";
 
+// Staff see why a PIN they typed can't be used. A worker only ever sees the
+// generic text: naming the reason could reveal a coworker's PIN.
+export const PIN_UNAVAILABLE_TEXT = "That PIN can't be used. Pick a different one.";
+const STAFF_PIN_PROBLEMS: Record<string, string> = {
+  pin_in_use: 'Another worker at this company already uses that PIN. Pick a different one.',
+  pin_matches_worker_number: "That PIN matches this worker's time clock number. Pick a different one.",
+  pin_unavailable: PIN_UNAVAILABLE_TEXT,
+};
+
+/** The reason for a refused staff-typed PIN, or null when the code isn't one. */
+export function staffPinProblemText(code: string | null): string | null {
+  return code ? STAFF_PIN_PROBLEMS[code] ?? null : null;
+}
+
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }

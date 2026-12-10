@@ -29,7 +29,11 @@ module Timekeeping
     # networks on the tap still succeed, while triggers cap reopen/undo at 30s.
     UNDO_WINDOW_SECONDS = 15
     PIN_ASSIGN_MODES = %w[generate custom worker_self_set].freeze
-    PIN_UNAVAILABLE_MESSAGE = "That PIN can't be used — try another."
+    # A worker only ever sees this: naming the reason could reveal a
+    # coworker's PIN (spec 6.2). Staff who type a PIN see the reasons below.
+    PIN_UNAVAILABLE_MESSAGE = "That PIN can't be used. Pick a different one."
+    PIN_IN_USE_MESSAGE = "Another worker at this company already uses that PIN. Pick a different one."
+    PIN_MATCHES_WORKER_NUMBER_MESSAGE = "That PIN matches this worker's time clock number. Pick a different one."
 
     class Error < StandardError
       attr_reader :code, :status, :details, :retry_after
@@ -562,7 +566,8 @@ module Timekeeping
 
     # Assigns or resets one worker's PIN (spec 6.2 + 3-way admin choice):
     # - mode: "generate" (default): system generates a collision-free 6-digit PIN (PIN-only mode).
-    # - mode: "custom": admin types a strong, unique 6-digit PIN (PIN-only mode).
+    # - mode: "custom": admin types a unique 6-digit PIN (PIN-only mode). Simple
+    #   PINs like 123456 are allowed; a PIN another worker uses is pin_in_use.
     # - mode: "worker_self_set": enables the worker's kiosk credential in pending
     #   state so they choose their own PIN in the employee app (works in either mode).
     # Only activating a credential (creating one or re-enabling a disabled
@@ -625,11 +630,9 @@ module Timekeeping
           returned_pin = KioskPinLookup.generate!(company_id: locked_company.id, worker_code: target_worker_code)
           system_pin_attributes(locked_company, returned_pin, actor: actor, now: now)
         when "custom"
-          if KioskPinPolicy.weak?(pin) || KioskPinLookup.weak?(pin) ||
-              (target_worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, target_worker_code.to_s)) ||
-              KioskPinLookup.matching(pin, company_id: locked_company.id).where.not(id: credential&.id).exists?
-            raise ValidationError.new("pin_unavailable", PIN_UNAVAILABLE_MESSAGE)
-          end
+          problem = staff_custom_pin_problem(locked_company, pin, worker_code: target_worker_code, credential_id: credential&.id)
+          raise problem if problem
+
           system_pin_attributes(locked_company, pin, actor: actor, now: now)
         when "worker_self_set"
           assert_worker_self_set_eligible!(locked_company, employee)
@@ -685,13 +688,35 @@ module Timekeeping
       end
     rescue ActiveRecord::RecordNotUnique => error
       if error.message.to_s.include?("idx_tk_kiosk_creds_pin_lookup")
-        raise ValidationError.new("pin_unavailable", PIN_UNAVAILABLE_MESSAGE)
+        raise ValidationError.new("pin_in_use", PIN_IN_USE_MESSAGE)
       end
       if error.message.to_s.include?("idx_tk_kiosk_creds_company_code")
         raise ConflictError.new("worker_code_taken", "That worker code is already assigned to another worker in this company.")
       end
 
       raise
+    end
+
+    # Lets the admin dialog say why a typed PIN can't be used before Save
+    # (PIN-only mode). Same gate as assign_worker_pin!; it changes nothing, and
+    # assign_worker_pin! checks again on save.
+    def check_custom_worker_pin(company:, employee_id:, pin:, authorize:)
+      parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Invalid worker ID.")
+      raise ValidationError.new("invalid_pin", "PIN must be 6 digits.") unless KioskPinLookup.valid_format?(pin)
+
+      with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, _actor|
+        unless KioskSettings.for(locked_company).pin_only?
+          raise ValidationError.new("pin_only_required",
+            "System PINs are for PIN-only time clocks. In worker number + PIN mode, set the worker's number and PIN.")
+        end
+        employee = Employee.find_by(company_id: locked_company.id, id: parsed_employee_id)
+        raise NotFoundError.new("employee_not_found", "Worker not found.") unless employee
+
+        credential = TimekeepingKioskWorkerCredential.find_by(company_id: locked_company.id, employee_id: employee.id)
+        worker_code = credential ? credential.worker_code : next_worker_code(locked_company)
+        problem = staff_custom_pin_problem(locked_company, pin, worker_code: worker_code, credential_id: credential&.id)
+        problem ? { available: false, code: problem.code, error: problem.message } : { available: true }
+      end
     end
 
     # Give PINs to workers who need one (spec 6.2, 8.8): by default only
@@ -4156,6 +4181,16 @@ module Timekeeping
       raise ValidationError.new("pin_only_size_limit",
         "PIN only allows at most #{KioskSettings::PIN_ONLY_LIMIT} workers. Switch to worker number + PIN to add more.",
         details: { "active_count" => active_count, "limit" => KioskSettings::PIN_ONLY_LIMIT })
+    end
+
+    # Why staff can't give a worker a PIN they typed, or nil. Staff may learn
+    # that a PIN is taken; the worker's own path stays generic (spec 6.2).
+    def staff_custom_pin_problem(locked_company, pin, worker_code:, credential_id:)
+      if worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, worker_code.to_s)
+        ValidationError.new("pin_matches_worker_number", PIN_MATCHES_WORKER_NUMBER_MESSAGE)
+      elsif KioskPinLookup.matching(pin, company_id: locked_company.id).where.not(id: credential_id).exists?
+        ValidationError.new("pin_in_use", PIN_IN_USE_MESSAGE)
+      end
     end
 
     # configured_at moves with every new PIN (spec 8.8), so a commit grant

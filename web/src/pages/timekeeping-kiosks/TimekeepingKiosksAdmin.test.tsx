@@ -371,6 +371,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       await waitFor(() => expect(assign).toHaveBeenCalledWith('21', { mode: 'worker_self_set' }));
       expect(await screen.findByText('Waiting for worker to set PIN')).toBeTruthy();
       expect(get).toHaveBeenCalledTimes(2);
+      expect(within(screen.getByTestId('kiosk-toast-region')).getByText('Ana Cruz can now set their PIN in the employee app.')).toBeTruthy();
     });
 
     it('assigns a PIN and shows it once on a slip that is never stored', async () => {
@@ -444,6 +445,67 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
 
       await waitFor(() => expect(assign).toHaveBeenCalledWith('21', { mode: 'generate' }));
       expect(await screen.findByText('135 792')).toBeTruthy();
+      expect(within(screen.getByTestId('kiosk-toast-region')).getByText('PIN saved for Ana Cruz. Hand them the slip.')).toBeTruthy();
+    });
+
+    it('says why a typed PIN can’t be used before Save, and allows a simple one', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      const check = vi.spyOn(timekeepingKiosksApi, 'checkWorkerPin').mockImplementation(async (_id, pin) => (pin === '482917'
+        ? { available: false, code: 'pin_in_use', error: 'Another worker at this company already uses that PIN. Pick a different one.' }
+        : { available: true }));
+      const assign = vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin').mockResolvedValue({ pin: null, mode: 'custom', credential: credential() });
+
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('radio', { name: "I'll type one" }));
+      const input = within(dialog).getByLabelText('6-digit PIN');
+      const save = within(dialog).getByRole('button', { name: 'Save PIN' }) as HTMLButtonElement;
+
+      fireEvent.change(input, { target: { value: '48291' } });
+      expect(check).not.toHaveBeenCalled();
+      fireEvent.change(input, { target: { value: '482917' } });
+      expect(save.disabled).toBe(true);
+      expect(await within(dialog).findByText('Another worker at this company already uses that PIN. Pick a different one.')).toBeTruthy();
+      expect(check).toHaveBeenCalledWith('21', '482917');
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      expect(save.disabled).toBe(true);
+
+      fireEvent.change(input, { target: { value: '123456' } });
+      await waitFor(() => expect(save.disabled).toBe(false));
+      expect(within(dialog).getByTestId('worker-custom-pin-status').textContent).toBe('');
+      fireEvent.click(save);
+
+      await waitFor(() => expect(assign).toHaveBeenCalledWith('21', { mode: 'custom', pin: '123456' }));
+      expect(await within(screen.getByTestId('kiosk-toast-region')).findByText('PIN saved for Ana Cruz.')).toBeTruthy();
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    });
+
+    it('keeps a PIN the server refuses on save in the dialog, with the reason', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      vi.spyOn(timekeepingKiosksApi, 'checkWorkerPin').mockResolvedValue({ available: true });
+      const assign = vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin').mockRejectedValue(apiError(422, {
+        code: 'pin_in_use', error: 'Another worker at this company already uses that PIN. Pick a different one.',
+      }));
+
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('radio', { name: "I'll type one" }));
+      fireEvent.change(within(dialog).getByLabelText('6-digit PIN'), { target: { value: '739184' } });
+      const save = within(dialog).getByRole('button', { name: 'Save PIN' }) as HTMLButtonElement;
+      await waitFor(() => expect(save.disabled).toBe(false));
+      fireEvent.click(save);
+
+      await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+      expect(await within(dialog).findByText('Another worker at this company already uses that PIN. Pick a different one.')).toBeTruthy();
+      expect(screen.getByRole('dialog')).toBe(dialog);
+      expect((within(dialog).getByLabelText('6-digit PIN') as HTMLInputElement).value).toBe('739184');
+      await waitFor(() => expect(save.disabled).toBe(true));
+      expect(screen.getByTestId('worker-status-21').textContent).toBe('');
+      expect(within(screen.getByTestId('kiosk-toast-region')).queryByText(/PIN saved/)).toBeNull();
     });
 
     it('refuses a 101st worker and offers Switch to worker number + PIN', async () => {
@@ -493,6 +555,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       await waitFor(() => expect(assignAll).toHaveBeenCalledWith());
       const dialog = await screen.findByRole('dialog');
       expect(within(dialog).getByText('482 913')).toBeTruthy();
+      expect(within(screen.getByTestId('kiosk-toast-region')).getByText('Gave new PINs to 1 worker. Hand out the slips.')).toBeTruthy();
       expect(within(dialog).queryByText('Ben Santos')).toBeNull();
       expect(within(dialog).queryByText(/worker number 1001/i)).toBeNull();
     });
@@ -546,6 +609,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       await waitFor(() => expect(assignAll).toHaveBeenLastCalledWith({ rotate_valid: true, confirm: 'ROTATE 3' }));
       expect(await screen.findByText('2 PIN slips')).toBeTruthy();
       expect(screen.getByText('333 444')).toBeTruthy();
+      expect(within(screen.getByTestId('kiosk-toast-region')).getByText('Changed 2 PINs. Hand out the new slips.')).toBeTruthy();
     });
 
     it('flags letter codes and suggests a 4-digit number code', async () => {
