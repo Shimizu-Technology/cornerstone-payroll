@@ -24,6 +24,7 @@ describe('isPublicPath', () => {
     expect(isPublicPath('/login/invite/')).toBe(false);
     expect(isPublicPath('/login/invite/42/extra')).toBe(false);
     expect(isPublicPath('/login/other')).toBe(false);
+    expect(['0', '042', 'abc', '-1', '1.5'].some((id) => isPublicPath(`/login/invite/${id}`))).toBe(false);
   });
 
   it('keeps the existing public pages and nothing else', () => {

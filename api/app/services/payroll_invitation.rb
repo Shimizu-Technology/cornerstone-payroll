@@ -15,6 +15,15 @@ class PayrollInvitation
   PRIVILEGED_INVITATION_MESSAGE = "Only a super admin can invite, re-address or resend an Organization Admin or Super Admin."
   ACCEPTED_MESSAGE = "Clerk already accepted this invitation. Ask the recipient to sign in. If they still cannot sign in, an organization or platform admin can verify and bind their Clerk user ID."
 
+  # Where a Payroll invitation lands: sign-in, naming the invited login in the
+  # path (Clerk appends the ticket as a query), so the page can tell the
+  # invitee's own session from a different account's. Only a hint for the
+  # page: binding still checks the invitation's own metadata.
+  def self.landing_url(user)
+    frontend = ENV.fetch("FRONTEND_URL") { ENV.fetch("ALLOWED_ORIGINS", "http://localhost:5173").split(",").first.strip }
+    "#{frontend.chomp('/')}/login/invite/#{user.id}"
+  end
+
   def initialize(clerk: ClerkInvitationService.new)
     @clerk = clerk
   end

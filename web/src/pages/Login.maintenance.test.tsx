@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const clerk = vi.hoisted(() => ({ isSignedIn: true }));
+const clerk = vi.hoisted(() => ({ isSignedIn: true, publicMetadata: {} as Record<string, unknown> }));
 vi.mock('@clerk/react', () => ({
   SignIn: ({ forceRedirectUrl }: { forceRedirectUrl?: string }) => (
     <div data-testid="clerk-sign-in" data-redirect={forceRedirectUrl} />
@@ -14,7 +14,7 @@ vi.mock('@clerk/react', () => ({
     return <div data-testid="clerk-sign-up" data-redirect={forceRedirectUrl} data-search={search} />;
   },
   Show: ({ children, fallback }: { children: ReactNode; fallback?: ReactNode }) => clerk.isSignedIn ? fallback : children,
-  useUser: () => ({ user: { primaryEmailAddress: { emailAddress: 'other-account@example.test' } } }),
+  useUser: () => ({ user: { primaryEmailAddress: { emailAddress: 'other-account@example.test' }, publicMetadata: clerk.publicMetadata } }),
   useClerk: () => ({ openUserProfile: () => undefined }),
 }));
 
@@ -31,12 +31,18 @@ vi.mock('@/lib/useVerifySecondFactor', () => ({
   useVerifySecondFactor: () => () => Promise.resolve('cancelled'),
 }));
 vi.mock('@/components/auth/AccountAccessNotice', () => ({
-  AccountAccessNotice: () => <div role="status">maintenance notice</div>,
+  AccountAccessNotice: ({ onSignOut }: { onSignOut?: () => void }) => (
+    <div role="status">
+      maintenance notice
+      {onSignOut && <button type="button" onClick={onSignOut}>Sign in with a different account</button>}
+    </div>
+  ),
 }));
 
 beforeEach(() => {
   window.sessionStorage.clear();
   clerk.isSignedIn = false;
+  clerk.publicMetadata = {};
   auth.user = null;
   auth.isAuthenticated = false;
   auth.authProblem = null;
@@ -49,7 +55,7 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function renderLogin(search = '', path = '/login') {
+async function renderLogin(search = '', path = '/login'): Promise<void> {
   vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
   const { Login } = await import('./Login');
   render(
@@ -106,7 +112,7 @@ it('opens the workspace when the invitation has already produced an authenticate
 
 const signUpTicket = '?__clerk_status=sign_up&__clerk_ticket=fake-ticket';
 
-function signInAs(userId: number) {
+function signInAs(userId: number): void {
   clerk.isSignedIn = true;
   auth.isAuthenticated = true;
   auth.user = { id: userId };
@@ -150,14 +156,96 @@ it('shows progress while the invitee\'s new session is still being connected', a
   expect(screen.queryByTestId('clerk-sign-up')).toBeNull();
 });
 
-it('keeps the second-step prompt for the invitee without asking to switch accounts', async () => {
+function expectNoSignOutPrompt() {
+  expect(screen.queryByText(/sign out to accept|invitation is for a different account/i)).toBeNull();
+  expect(screen.queryByRole('button', { name: /^(Sign out|Switch account)$/ })).toBeNull();
+}
+
+it.each([
+  ['mfa_required', 'One more step to keep payroll secure.'],
+  ['mfa_enrollment_required', 'Add your phone to keep payroll secure.'],
+])('keeps the %s step for the invitee without asking to sign out or switch accounts', async (code, heading) => {
+  clerk.isSignedIn = true;
+  auth.authProblem = { status: 403, code, message: 'Multi-factor authentication is required.' };
+  await renderLogin(signUpTicket, '/login/invite/42');
+
+  expect(screen.getByRole('heading', { name: heading })).toBeTruthy();
+  expectNoSignOutPrompt();
+  expect(screen.queryByText('Finishing your invitation…')).toBeNull();
+});
+
+// A different account that needs its second step names no Payroll login yet.
+it('offers a different account during the second step, back to the same invitation link', async () => {
   clerk.isSignedIn = true;
   auth.authProblem = { status: 403, code: 'mfa_required', message: 'Multi-factor authentication is required.' };
+  auth.signOut.mockRejectedValueOnce(new Error('Synthetic sign-out failure'));
   await renderLogin(signUpTicket, '/login/invite/42');
 
   expect(screen.getByRole('heading', { name: 'One more step to keep payroll secure.' })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Switch account' })).toBeNull();
-  expect(screen.queryByText('Finishing your invitation…')).toBeNull();
+  expect(screen.getByText(/Signed in as other-account@example.test\. Not the account this invitation was sent to\?/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Use a different account' }));
+  expect(await screen.findByText('Could not sign out. Try again.')).toBeTruthy();
+  expect(auth.signOut).toHaveBeenCalledWith({ redirectUrl: `/login/invite/42${signUpTicket}` });
+  expect(screen.queryByRole('heading', { name: 'Payroll workspace' })).toBeNull();
+});
+
+it('keeps only the second step for the invited login\'s own new account', async () => {
+  clerk.isSignedIn = true;
+  clerk.publicMetadata = { payroll_user_id: 42 };
+  auth.authProblem = { status: 403, code: 'mfa_enrollment_required', message: 'Set up a second step.' };
+  await renderLogin(signUpTicket, '/login/invite/42');
+
+  expect(screen.getByRole('heading', { name: 'Add your phone to keep payroll secure.' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Use a different account' })).toBeNull();
+});
+
+it('starts over from the second step on the same invitation link', async () => {
+  clerk.isSignedIn = true;
+  auth.authProblem = { status: 403, code: 'mfa_required', message: 'Multi-factor authentication is required.' };
+  auth.signOut.mockRejectedValueOnce(new Error('Synthetic sign-out failure'));
+  await renderLogin(signUpTicket, '/login/invite/42');
+
+  const startOver = screen.getByRole('button', { name: 'Having trouble? Sign out and start over' });
+  await waitFor(() => expect(startOver.hasAttribute('disabled')).toBe(false));
+  fireEvent.click(startOver);
+  expect(await screen.findByText('Could not sign out. Try again.')).toBeTruthy();
+  expect(auth.signOut).toHaveBeenCalledWith({ redirectUrl: `/login/invite/42${signUpTicket}` });
+});
+
+it('signs out from the second step as before when there is no invitation', async () => {
+  clerk.isSignedIn = true;
+  auth.authProblem = { status: 403, code: 'mfa_required', message: 'Multi-factor authentication is required.' };
+  await renderLogin();
+
+  const startOver = screen.getByRole('button', { name: 'Having trouble? Sign out and start over' });
+  await waitFor(() => expect(startOver.hasAttribute('disabled')).toBe(false));
+  fireEvent.click(startOver);
+  expect(auth.signOut).toHaveBeenCalledWith();
+});
+
+it.each(['0', '042', 'abc', '9007199254740993'])(
+  'treats /login/invite/%s as a link that names no login and takes the signed-in account in',
+  async (id) => {
+    signInAs(7);
+    await renderLogin(signUpTicket, `/login/invite/${id}`);
+
+    expect(screen.getByRole('heading', { name: 'Payroll workspace' })).toBeTruthy();
+    expectNoSignOutPrompt();
+  },
+);
+
+it('treats a blank invitation ticket as an ordinary sign-in', async () => {
+  signInAs(7);
+  await renderLogin('?__clerk_status=sign_up&__clerk_ticket=%20%20', '/login/invite/42');
+  expect(screen.getByRole('heading', { name: 'Payroll workspace' })).toBeTruthy();
+
+  cleanup();
+  clerk.isSignedIn = false;
+  auth.isAuthenticated = false;
+  auth.user = null;
+  await renderLogin('?__clerk_status=sign_up&__clerk_ticket=%20%20', '/login/invite/42');
+  expect(screen.getByTestId('clerk-sign-in')).toBeTruthy();
+  expect(screen.queryByText(/Invitation links work once and expire/)).toBeNull();
 });
 
 it('offers a one-click switch back to the invitation when another Payroll login is signed in', async () => {
@@ -185,8 +273,11 @@ it('keeps the access notice for a signed-in invitee without a sign-out prompt', 
   await renderLogin(signUpTicket, '/login/invite/42');
 
   expect(screen.getByRole('status').textContent).toContain('maintenance notice');
-  expect(screen.queryByRole('button', { name: 'Switch account' })).toBeNull();
+  expectNoSignOutPrompt();
   expect(screen.queryByText('Finishing your invitation…')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in with a different account' }));
+  expect(auth.signOut).toHaveBeenCalledWith({ redirectUrl: `/login/invite/42${signUpTicket}` });
 });
 
 it('links to the privacy policy and terms from the sign-in card', async () => {

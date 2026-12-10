@@ -12,12 +12,8 @@ module InvitationDeliveryOutcome
 
   private
 
-  # Names the invited login in the path (Clerk appends the ticket as a query),
-  # so sign-in can tell the invitee's own session from a different account's.
-  # Only a hint for the page: binding still checks the invitation's metadata.
   def invitation_redirect_url(user)
-    frontend = ENV.fetch("FRONTEND_URL") { ENV.fetch("ALLOWED_ORIGINS", "http://localhost:5173").split(",").first.strip }
-    "#{frontend}/login/invite/#{user.id}"
+    PayrollInvitation.landing_url(user)
   end
 
   def invitation_delivery_response(user, clerk_result)

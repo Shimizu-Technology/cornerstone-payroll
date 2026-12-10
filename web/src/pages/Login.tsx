@@ -1,5 +1,5 @@
 import { Show, SignIn, SignUp, useClerk, useUser } from '@clerk/react';
-import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactElement } from 'react';
 import { Link, Navigate, useLocation, useParams } from 'react-router';
 import { ShieldCheck, Clock3, Landmark } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
@@ -84,6 +84,31 @@ const highlights = [
   },
 ];
 
+/** Whether the address carries a Clerk invitation ticket. */
+function hasInvitationTicket(search: string): boolean {
+  return Boolean(new URLSearchParams(search).get('__clerk_ticket')?.trim());
+}
+
+/**
+ * Signs out from the sign-in page. On an invitation link it comes back to the
+ * same link, so the ticket isn't lost; a failure there is reported here,
+ * since AuthContext reports only the plain sign-out's.
+ */
+function useSignOutHere(): { signOutHere: () => void; signOutFailed: boolean } {
+  const { signOut } = useAuth();
+  const { pathname, search } = useLocation();
+  const [signOutFailed, setSignOutFailed] = useState(false);
+  const signOutHere = useCallback(() => {
+    setSignOutFailed(false);
+    if (!hasInvitationTicket(search)) {
+      void signOut().catch(() => undefined);
+      return;
+    }
+    signOut({ redirectUrl: `${pathname}${search}` }).catch(() => setSignOutFailed(true));
+  }, [pathname, search, signOut]);
+  return { signOutHere, signOutFailed };
+}
+
 /**
  * The recovery screen for an MFA denial, by its code: mfa_enrollment_required
  * means this login has no second step yet, so it shows how to add one, then
@@ -109,7 +134,8 @@ const verifyNoticeText: Record<Exclude<VerifyNotice, null>, string> = {
  * single Verify now button to reopen it.
  */
 function MfaVerifyStep({ requireEnrollment = false }: { requireEnrollment?: boolean }) {
-  const { authProblem, refreshUser, signOut } = useAuth();
+  const { authProblem, refreshUser } = useAuth();
+  const { signOutHere, signOutFailed } = useSignOutHere();
   const onVerified = useCallback(() => refreshUser({ skipTokenCache: true }), [refreshUser]);
   const verify = useVerifySecondFactor(onVerified, { requireEnrollment });
   const [verifying, setVerifying] = useState(false);
@@ -144,7 +170,7 @@ function MfaVerifyStep({ requireEnrollment = false }: { requireEnrollment?: bool
         {notice ? verifyNoticeText[notice] : requireEnrollment ? 'Last step: enter the second code we text you.' : 'Tap Verify now to finish signing in.'}
       </p>
 
-      {authProblem?.signOutFailed && (
+      {(authProblem?.signOutFailed || signOutFailed) && (
         <p role="alert" className="rounded-xl border border-danger-200 bg-danger-50 px-3.5 py-2.5 text-base text-danger-900">
           Could not sign out. Try again.
         </p>
@@ -161,7 +187,7 @@ function MfaVerifyStep({ requireEnrollment = false }: { requireEnrollment?: bool
         Verify now
       </Button>
 
-      <TroubleLinks onSignOut={() => { void signOut().catch(() => undefined); }} disabled={verifying} />
+      <TroubleLinks onSignOut={signOutHere} disabled={verifying} />
     </div>
   );
 }
@@ -200,7 +226,8 @@ function useClerkModalOpen(): boolean {
 function MfaEnrollmentPrompt() {
   const clerk = useClerk();
   const { user } = useUser();
-  const { authProblem, signOut } = useAuth();
+  const { authProblem } = useAuth();
+  const { signOutHere, signOutFailed } = useSignOutHere();
   const modalOpen = useClerkModalOpen();
   const [setUp, setSetUp] = useState(false);
 
@@ -225,7 +252,7 @@ function MfaEnrollmentPrompt() {
         <li>Tap Finish and close the window. Enter the second code we text you to finish signing in.</li>
       </ol>
 
-      {authProblem?.signOutFailed && (
+      {(authProblem?.signOutFailed || signOutFailed) && (
         <p role="alert" className="rounded-xl border border-danger-200 bg-danger-50 px-3.5 py-2.5 text-base text-danger-900">
           Could not sign out. Try again.
         </p>
@@ -241,7 +268,7 @@ function MfaEnrollmentPrompt() {
         Set up now
       </Button>
 
-      <TroubleLinks onSignOut={() => { void signOut().catch(() => undefined); }} />
+      <TroubleLinks onSignOut={signOutHere} />
     </div>
   );
 }
@@ -250,14 +277,14 @@ function MfaEnrollmentPrompt() {
  * The invitation was sent to a different Payroll login than the one signed in.
  * One click signs out and comes straight back to this invitation.
  */
-function SwitchAccountForInvitation({ returnTo }: { returnTo: string }) {
+function SwitchAccountForInvitation({ returnTo }: { returnTo: string }): ReactElement {
   const { user } = useUser();
   const { signOut } = useAuth();
   const [signingOut, setSigningOut] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
   const email = user?.primaryEmailAddress?.emailAddress;
 
-  async function switchAccount() {
+  async function switchAccount(): Promise<void> {
     setSigningOut(true);
     setSignOutFailed(false);
     try {
@@ -286,8 +313,35 @@ function SwitchAccountForInvitation({ returnTo }: { returnTo: string }) {
   );
 }
 
+/**
+ * A second step is due on an invitation link, and the API names no login
+ * until it's done, so the session may be someone else's. Unless Clerk's own
+ * invitation metadata shows it's the invited login, offer to use a different
+ * account, coming back to this link. It only signs out: the invitee still
+ * finishes the second step before anything opens.
+ */
+function InvitationAccountChoice({ invitedUserId }: { invitedUserId: number | null }): ReactElement | null {
+  const { user } = useUser();
+  const { signOutHere, signOutFailed } = useSignOutHere();
+  const email = user?.primaryEmailAddress?.emailAddress;
+  if (invitedUserId !== null && user?.publicMetadata?.payroll_user_id === invitedUserId) return null;
+
+  return (
+    <div className="space-y-2 rounded-2xl border border-neutral-200 bg-neutral-50 p-4 text-sm text-neutral-700">
+      <p className="break-words">
+        {email ? <>Signed in as {email}. </> : null}
+        Not the account this invitation was sent to?
+      </p>
+      <Button type="button" variant="outline" onClick={signOutHere} className="min-h-11">
+        Use a different account
+      </Button>
+      {signOutFailed && <p role="alert" className="text-sm text-danger-900">Could not sign out. Try again.</p>}
+    </div>
+  );
+}
+
 /** The invitee's own session, made or resumed from the invitation: /auth/me is binding it. */
-function FinishingInvitation() {
+function FinishingInvitation(): ReactElement {
   return (
     <p role="status" className="rounded-2xl border border-neutral-200 bg-neutral-50 p-4 text-base text-neutral-800">
       Finishing your invitation&hellip;
@@ -302,11 +356,12 @@ function invitedUserIdFrom(value: string | undefined): number | null {
 }
 
 export function Login() {
-  const { user, isAuthenticated, isLoading, authProblem, refreshUser, signOut } = useAuth();
+  const { user, isAuthenticated, isLoading, authProblem, refreshUser } = useAuth();
+  const { signOutHere } = useSignOutHere();
   const { pathname, search } = useLocation();
   const { inviteUserId } = useParams();
   const params = new URLSearchParams(search);
-  const hasTicket = Boolean(params.get('__clerk_ticket'));
+  const hasTicket = hasInvitationTicket(search);
   const queryReturnTo = hasTicket ? null : sanitizeAuthReturnPath(params.get('return_to'));
 
   useEffect(() => {
@@ -369,7 +424,7 @@ export function Login() {
       className="mb-6"
       problem={authProblem}
       onRetry={authProblem.status !== 401 || authProblem.signOutFailed ? () => { void refreshUser().catch(() => undefined); } : undefined}
-      onSignOut={authProblem.status === 401 ? undefined : () => { void signOut(); }}
+      onSignOut={authProblem.status === 401 ? undefined : signOutHere}
     />
   );
 
@@ -417,7 +472,9 @@ export function Login() {
             when="signed-out"
             fallback={hasTicket && (invitationForAnotherAccount
               ? <SwitchAccountForInvitation returnTo={`${pathname}${search}`} />
-              : !authProblem && <FinishingInvitation />)}
+              : mfaRequired
+                ? <InvitationAccountChoice invitedUserId={invitedUserId} />
+                : !authProblem && <FinishingInvitation />)}
           >
             {needsInviteSignUp ? <SignUp {...clerkFormProps} signInUrl="/login" /> : <SignIn {...clerkFormProps} />}
             {hasTicket && (
