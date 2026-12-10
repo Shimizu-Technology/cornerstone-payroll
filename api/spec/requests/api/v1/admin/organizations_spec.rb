@@ -704,6 +704,22 @@ RSpec.describe "Api::V1::Admin::Organizations", type: :request do
       expect(audit).to have_attributes(organization_id: managed_org.id, event_category: "security")
     end
 
+    it "lands a resent org admin invitation on that admin's own invite page" do
+      redirect_urls = []
+      allow_any_instance_of(PayrollInvitation).to receive(:send_invite) do |_invitation, user, redirect_url:, **|
+        redirect_urls << [ user.id, redirect_url ]
+        { success: true, invitation_id: "inv_resent_2", url: "https://clerk.example/accept/resent" }
+      end
+      allow(UserInviteEmailService).to receive(:configured?).and_return(true)
+      allow(SendUserInviteEmailJob).to receive(:perform_later).and_return(true)
+
+      post "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}/resend_invitation", as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(redirect_urls.map(&:first)).to eq([ first_admin.id ])
+      expect(redirect_urls.first.last).to end_with("/login/invite/#{first_admin.id}")
+    end
+
     it "requires a fresh second factor for update, resend, and remove" do
       allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(false)
       allow(MfaPolicy).to receive(:second_factor_enrolled?).and_return(true)

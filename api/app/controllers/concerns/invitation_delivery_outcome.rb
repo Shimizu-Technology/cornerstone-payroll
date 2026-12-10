@@ -12,9 +12,8 @@ module InvitationDeliveryOutcome
 
   private
 
-  def invitation_redirect_url
-    frontend = ENV.fetch("FRONTEND_URL") { ENV.fetch("ALLOWED_ORIGINS", "http://localhost:5173").split(",").first.strip }
-    "#{frontend}/login"
+  def invitation_redirect_url(user)
+    PayrollInvitation.landing_url(user)
   end
 
   def invitation_delivery_response(user, clerk_result)

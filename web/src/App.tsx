@@ -418,6 +418,7 @@ function AppRoutes() {
       {/* Public routes */}
       <Route path="/" element={<PublicHome />} />
       <Route path="/login" element={<Login />} />
+      <Route path="/login/invite/:inviteUserId" element={<Login />} />
       <Route path="/invite" element={<Invite />} />
       <Route path="/w9" element={<PublicW9SignPage />} />
       <Route path="/assisted-w4" element={<AssistedW4SignPage />} />

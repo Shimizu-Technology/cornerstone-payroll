@@ -99,7 +99,7 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
       captured_metadata = nil
       expect(clerk_provider).to receive(:create_invitation) do |email:, redirect_url:, public_metadata:, ignore_existing:|
         expect(email).to eq("new-tax-staff@example.test")
-        expect(redirect_url).to end_with("/login")
+        expect(redirect_url).to end_with("/login/invite/#{public_metadata.fetch(:payroll_user_id)}")
         expect(ignore_existing).to be(false)
         expect(public_metadata[:role]).to eq("tax_only")
         expect(public_metadata[:organization_id]).to eq(organization.id)
