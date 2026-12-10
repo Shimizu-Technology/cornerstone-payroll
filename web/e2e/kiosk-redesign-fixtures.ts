@@ -39,6 +39,22 @@ export const VIEWPORTS = [
 ] as const;
 export type Viewport = (typeof VIEWPORTS)[number];
 
+/**
+ * Every size the time clock must fit with no page scroll (the layout spec): the five above, phones
+ * upright and turned sideways, and tablets both ways. `tablet` picks the project as above.
+ */
+export const FIT_VIEWPORTS = [
+  ...VIEWPORTS,
+  { name: '430x932', width: 430, height: 932, tablet: false },
+  { name: '667x375', width: 667, height: 375, tablet: false },
+  { name: '844x390', width: 844, height: 390, tablet: false },
+  { name: '932x430', width: 932, height: 430, tablet: false },
+  { name: '768x1024', width: 768, height: 1024, tablet: true },
+  { name: '1024x768', width: 1024, height: 768, tablet: true },
+  { name: '1366x1024', width: 1366, height: 1024, tablet: true },
+] as const;
+export type FitViewport = (typeof FIT_VIEWPORTS)[number];
+
 /** Normal text, and +40% text through the dev-only pseudo-locale (`?kioskPseudo=1`, kiosk spec 9). */
 export const TEXT_SIZES = [
   { name: 'normal', pseudo: false },
@@ -47,7 +63,7 @@ export const TEXT_SIZES = [
 export type TextSize = (typeof TEXT_SIZES)[number];
 
 /** Tags the projects grep on: kiosk-tablet, kiosk-phone, and kiosk-ipad-webkit (1180×820 only). */
-export function viewportTag(vp: Viewport): string {
+export function viewportTag(vp: { name: string; tablet: boolean }): string {
   return vp.tablet ? (vp.name === '1180x820' ? '@kiosk-tablet @kiosk-ipad' : '@kiosk-tablet') : '@kiosk-phone';
 }
 
@@ -595,6 +611,6 @@ export async function expectNoSecretsInStorage(page: Page, pin = PIN): Promise<v
 }
 
 /** Every kiosk spec runs on the fake clock with reduced motion and the site's time zone. */
-export function useKioskContext(vp: Viewport) {
+export function useKioskContext(vp: { width: number; height: number }) {
   test.use({ viewport: { width: vp.width, height: vp.height }, contextOptions: { reducedMotion: 'reduce' }, timezoneId: TZ });
 }

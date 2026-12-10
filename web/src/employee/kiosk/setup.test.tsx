@@ -266,7 +266,7 @@ describe('SetupScreen and UI-07: feedback never moves or resizes Connect', () =>
   });
 
   it('puts the steps on an auto margin and sticks the banner in one column so it stays visible on short phones', () => {
-    expect(CSS).toMatch(/@media \(max-width: 899px\), \(orientation: portrait\) \{\s*\.k-mgr-end > \.k-mgr-info \{ margin-top: auto; \}\s*\.k-setup-banner \{ position: sticky; top: 0; z-index: 2; \}/);
+    expect(CSS).toMatch(/@media \(max-width: 599px\), \(orientation: portrait\) \{\s*\.k-mgr-end > \.k-mgr-info \{ margin-top: auto; \}\s*\.k-setup-banner \{ position: sticky; top: 0; z-index: 2; \}/);
     render(<SetupScreen {...setupProps()} />);
     expect(screen.getByRole('main').classList.contains('k-mgr-end')).toBe(true);
   });

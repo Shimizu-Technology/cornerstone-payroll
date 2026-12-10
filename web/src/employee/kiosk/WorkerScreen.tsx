@@ -9,7 +9,10 @@ import { breakTiles, sinceLine, tilesPerPage, useHeadingFocus, workerHoursTotals
 
 const PHONE = '(max-width: 599px)';
 const SHORT_PHONE = '(max-width: 599px) and (max-height: 740px)';
-const LANDSCAPE_TABLET = '(min-width: 900px) and (orientation: landscape)';
+const LANDSCAPE = '(min-width: 600px) and (orientation: landscape)';
+/** A phone turned sideways (tokens.css): two short columns. */
+const COMPACT_LANDSCAPE = '(orientation: landscape) and (max-height: 500px)';
+const SHORT_LANDSCAPE = '(orientation: landscape) and (max-height: 360px)';
 
 
 
@@ -166,7 +169,9 @@ export function WorkerScreen({
   const headingRef = useHeadingFocus(focusSeq);
   const phone = useMediaQuery(PHONE);
   const shortPhone = useMediaQuery(SHORT_PHONE);
-  const landscape = useMediaQuery(LANDSCAPE_TABLET);
+  const landscape = useMediaQuery(LANDSCAPE);
+  const compact = useMediaQuery(COMPACT_LANDSCAPE);
+  const shortLandscape = useMediaQuery(SHORT_LANDSCAPE);
   const worker = state.session.data.worker;
   const notice = state.notice ? <NoticePanel notice={state.notice} /> : null;
   const busy = worker.status !== 'clocked_out';
@@ -187,7 +192,13 @@ export function WorkerScreen({
       </button>
     ) : null;
     if (cats.length >= 2) {
-      const size = tilesPerPage({ phone, shortPhone, leaving, notice: notice !== null });
+      const size = tilesPerPage({
+        phone,
+        shortPhone,
+        compact: shortLandscape ? 'short' : compact,
+        leaving,
+        notice: notice !== null,
+      });
       actions = <>{leave}<JobTiles categories={cats} page={state.page} size={size} onClockIn={onClockIn} onPage={onPage} /></>;
     } else {
       const only = cats[0] ?? null;
@@ -272,7 +283,7 @@ export function WorkerScreen({
       <section className="k-info" data-kiosk-zone="info">
         <h1 ref={headingRef} tabIndex={-1} className="k-hi">{t('worker.hi', { name: worker.display_name })}</h1>
         <StatusBlock worker={worker} serverNow={serverNow} timeZone={timeZone} />
-        {!(phone && !busy && leaving) ? <HoursSummaryBlock worker={worker} serverNow={serverNow} /> : null}
+        {!((!landscape || compact) && !busy && leaving) ? <HoursSummaryBlock worker={worker} serverNow={serverNow} /> : null}
         {notice && noticeAbove ? <div className="k-notice" data-kiosk-notice="">{notice}</div> : null}
       </section>
       <section className="k-act" aria-label={t('region.actions')} data-kiosk-zone="action">
