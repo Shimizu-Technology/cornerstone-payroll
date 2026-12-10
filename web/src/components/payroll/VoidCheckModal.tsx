@@ -1,4 +1,4 @@
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 /**
  * CPR-66: VoidCheckModal
  * Confirms void with required written reason (10+ chars).
@@ -25,6 +25,7 @@ export function VoidCheckModal({ item, operation = 'void', readOnly = false, onC
   const [reason, setReason] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
 
   const valid = reason.trim().length >= 10;
 
@@ -34,6 +35,7 @@ export function VoidCheckModal({ item, operation = 'void', readOnly = false, onC
     setError(null);
     try {
       await (reversing ? checksApi.reversePaycheck(item.id, reason.trim()) : checksApi.void(item.id, reason.trim()));
+      notify({ tone: 'success', message: reversing ? 'Paycheck reversed.' : 'Check voided.' });
       await onComplete();
     } catch (err) {
       setError(err instanceof Error ? err.message : reversing ? 'Failed to reverse paycheck' : 'Failed to void check');

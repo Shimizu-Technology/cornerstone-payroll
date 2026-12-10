@@ -1,4 +1,5 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
@@ -60,7 +61,7 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
   const [method, setMethod] = useState('');
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const { notify } = useFeedback();
   // A draft run's method lines are from its last calculation, before any
   // method change, so they show only once it's calculated again.
   const lines = payPeriod.status === 'draft' ? [] : (payPeriod.payroll_items ?? []).filter((item) => item.supplemental_withholding?.lines.length);
@@ -98,15 +99,15 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
     if (!payPeriod.company_id || saving || !reason.trim()) return;
 
     setSaving(true);
-    setError('');
     try {
       const response = await payPeriodsApi.setSupplementalWithholdingMethod(payPeriod.id, payPeriod.company_id,
         (method || null) as SupplementalWithholdingMethod | null, reason.trim());
       setEditing(false);
       setReason('');
+      notify({ tone: 'success', message: 'Supplemental withholding method changed.' });
       await reload(response.pay_period);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not change the withholding method.');
+      notify({ tone: 'error', message: err instanceof Error ? err.message : 'Could not change the withholding method.' });
     } finally {
       setSaving(false);
     }
@@ -148,10 +149,9 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
             <Label htmlFor={reasonId}>Reason</Label>
             <Textarea id={reasonId} value={reason} onChange={(event) => setReason(event.target.value)} required maxLength={1000} disabled={saving} />
             {payPeriod.status === 'calculated' && <p className="text-neutral-600">Changing the method returns this run to draft. Calculate it again afterwards.</p>}
-            {error && <p role="alert" className="font-medium text-danger-800">{error}</p>}
             <div className="flex flex-wrap gap-2">
               <Button type="submit" variant="outline" loading={saving} disabled={!reason.trim()}>Save method</Button>
-              <Button type="button" variant="ghost" disabled={saving} onClick={() => { setEditing(false); setError(''); }}>Cancel</Button>
+              <Button type="button" variant="ghost" disabled={saving} onClick={() => { setEditing(false); }}>Cancel</Button>
             </div>
           </form>
         ) : (

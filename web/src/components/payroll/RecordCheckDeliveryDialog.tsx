@@ -1,4 +1,4 @@
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useState } from 'react';
 import { checksApi } from '@/services/api';
 import type { CheckItem } from '@/types';
@@ -23,6 +23,7 @@ export function RecordCheckDeliveryDialog({ item, readOnly = false, onClose, onC
   const [attested, setAttested] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
 
   const submit = async (): Promise<void> => {
     if (readOnly) return;
@@ -36,6 +37,7 @@ export function RecordCheckDeliveryDialog({ item, readOnly = false, onClose, onC
         evidence_reference: evidenceReference.trim() || undefined,
         note: note.trim() || undefined,
       });
+      notify({ tone: 'success', message: 'Check delivery recorded.' });
       await onComplete();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not record check delivery.');

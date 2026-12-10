@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within, type RenderOptions } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import { FulfillmentChecklist } from './FulfillmentChecklist';
 import { PayRunFulfillmentPanel } from './PayRunFulfillmentPanel';
 import { fulfillmentView, proofDocument, step } from './fulfillmentFixtures';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(), update: vi.fn(), initialize: vi.fn(), uploadProof: vi.fn(), linkProof: vi.fn(),
@@ -82,7 +84,7 @@ it('requires proof or a receipt reference before a proof-required step can be ma
 
   await waitFor(() => expect(mocks.update).toHaveBeenCalledWith(7, 41, expect.objectContaining({ id: 2, lock_version: 0 }),
     { status: 'done', proof_note: 'Treasurer receipt 4410' }));
-  await waitFor(() => expect(screen.getByTestId('fulfillment-feedback').textContent).toContain('marked done'));
+  expect((await screen.findByRole('status')).textContent).toContain('marked done');
   expect(onChanged).toHaveBeenCalled();
 });
 
@@ -121,7 +123,7 @@ it('reloads the latest steps when a change was made somewhere else', async () =>
   fireEvent.change(screen.getByLabelText('Why is this step blocked?'), { target: { value: 'Waiting on courier' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save blocker' }));
 
-  await waitFor(() => expect(screen.getByTestId('fulfillment-feedback').textContent).toContain('changed since you opened it'));
+  expect((await screen.findByRole('alert')).textContent).toContain('changed since you opened it');
   expect(mocks.get).toHaveBeenCalledTimes(2);
 });
 
@@ -166,11 +168,9 @@ it('keeps history and proof downloads readable when the switch is off, with no e
   await waitFor(() => expect(mocks.downloadProof).toHaveBeenCalledWith(7, proof));
 });
 
-it('reserves the feedback region so actions never move the controls (UI-07) and keeps touch targets at 44px', async () => {
+it('reports step results as toasts so actions never move the controls (UI-07) and keeps touch targets at 44px', async () => {
   renderChecklist();
-  const feedback = await screen.findByTestId('fulfillment-feedback');
-  expect(feedback.className).toContain('min-h-6');
-  expect(feedback.textContent).toBe('');
+  expect(screen.queryByTestId('fulfillment-feedback')).toBeNull();
   const buttons = within(await card('drop_tax_checks')).getAllByRole('button');
   buttons.forEach(button => expect(button.className).toMatch(/min-h-11/));
 });

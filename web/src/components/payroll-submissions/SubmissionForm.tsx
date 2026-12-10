@@ -73,7 +73,7 @@ const OTHER_FILE_EXTENSIONS = ['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.txt',
 const extensionOf = (name: string): string => (/\.[^.]+$/.exec(name)?.[0] || '').toLowerCase();
 const sameFile = (a: File, b: File): boolean => a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
 
-export function otherFileProblem(file: File): string | null {
+function otherFileProblem(file: File): string | null {
   if (!OTHER_FILE_EXTENSIONS.includes(extensionOf(file.name))) return `${file.name} can't be sent. Use a PDF, a photo, Word, Excel or a text file.`;
   if (!file.size) return `${file.name} is empty. Choose the file again.`;
   return null;
@@ -90,7 +90,7 @@ function slotFileProblem(file: File, slot: PayrollIntakeFileSlot): string | null
 }
 
 // The server reports "name: must be one of: pdf, png, …"; say it the way the form does.
-export function plainFileMessage(message: string): string {
+function plainFileMessage(message: string): string {
   const refused = /^(.+?): must be one of: .*$/.exec(message);
   return refused ? `${refused[1]} can't be sent. Use a PDF, a photo, Word, Excel or a text file.` : message;
 }
