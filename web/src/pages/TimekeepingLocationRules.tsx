@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Link } from 'react-router';
-import { Crosshair, MapPin, Search } from 'lucide-react';
+import { ChevronDown, Crosshair, MapPin, Maximize2, Search, X } from 'lucide-react';
 import { LocationRulesSummary, PinSummary } from '@/components/timekeeping/LocationRulesSummary';
 import { PageContainer } from '@/components/layout/PageContainer';
-import { SitePinMap } from '@/components/timekeeping/SitePinMap';
+import { SitePinMap, SitePinPreviewMap } from '@/components/timekeeping/SitePinMap';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { useCompany } from '@/contexts/CompanyContext';
 import { ApiError } from '@/services/api';
@@ -15,6 +16,7 @@ import {
   ENFORCEMENT_LABELS,
   FEET_PER_METER,
   mapLink,
+  radiusText,
   timekeepingLocationRulesApi,
   validatePinDraft,
   type LocationEnforcement,
@@ -98,7 +100,7 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
         </p>
       </CardHeader>
       <CardContent>
-        <form className="space-y-5" onSubmit={(event) => { void save(event); }}>
+        <form className="space-y-4" onSubmit={(event) => { void save(event); }}>
           <fieldset className="space-y-2" disabled={saving}>
             <legend className="mb-1 text-sm font-semibold text-neutral-900">Location check</legend>
             {(['off', 'flag', 'require'] as const).map((value) => (
@@ -154,9 +156,9 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
           )}
           {needsPin && <Alert tone="warning">Pin at least one active site below before turning location rules on.</Alert>}
 
-          <div className="flex flex-wrap items-center gap-3">
-            <Button type="submit" size="md" loading={saving} loadingLabel="Saving…" disabled={!changed || needsPin}>Save policy</Button>
-            <p role="status" className="min-h-5 text-sm text-success-700">{saved && !changed ? 'Policy saved.' : ''}</p>
+          <div className="flex max-w-full flex-nowrap items-center gap-3 overflow-x-auto">
+            <Button type="submit" size="md" loading={saving} loadingLabel="Saving…" disabled={!changed || needsPin} className="shrink-0">Save policy</Button>
+            <p role="status" className="min-h-5 shrink-0 text-sm text-success-700">{saved && !changed ? 'Policy saved.' : ''}</p>
           </div>
           {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
           {rules.policy.updated_by_name && rules.policy.updated_at && (
@@ -184,6 +186,139 @@ function draftFor(site: LocationRulesSite): PinDraft {
     : { latitude: '', longitude: '', radius: '150', unit: 'm', label: '' };
 }
 
+interface PinSearchPanelProps {
+  siteName: string;
+  placeSearchAvailable: boolean;
+  placeSearchProvider: LocationRules['place_search_provider'];
+  inputId: string;
+  query: string;
+  results: PlaceResult[] | null;
+  searching: boolean;
+  searchError: string | null;
+  locating: boolean;
+  saving: boolean;
+  compactResults?: boolean;
+  onQueryChange: (value: string) => void;
+  onSearch: (event: FormEvent) => Promise<void>;
+  onChoose: (place: PlaceResult) => void;
+  onUseMyLocation: () => void;
+}
+
+function PinSearchPanel({
+  siteName,
+  placeSearchAvailable,
+  placeSearchProvider,
+  inputId,
+  query,
+  results,
+  searching,
+  searchError,
+  locating,
+  saving,
+  compactResults = false,
+  onQueryChange,
+  onSearch,
+  onChoose,
+  onUseMyLocation,
+}: PinSearchPanelProps): ReactElement {
+  return (
+    <div className="min-w-0 space-y-3">
+      {placeSearchAvailable && (
+        <form
+          className="space-y-2"
+          onSubmit={(event) => { void onSearch(event); }}
+          role="search"
+          aria-label={`Search address or place for ${siteName}`}
+        >
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+            <div className="min-w-0 flex-1">
+              <Input
+                id={inputId}
+                label="Search address or place"
+                placeholder="Type a street address or business name…"
+                value={query}
+                maxLength={200}
+                disabled={saving}
+                onChange={(event) => onQueryChange(event.target.value)}
+              />
+            </div>
+            <Button
+              type="submit"
+              variant="secondary"
+              size="md"
+              loading={searching}
+              loadingLabel="Searching…"
+              disabled={saving}
+              className="shrink-0"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Search aria-hidden="true" className="size-4" />
+                Search
+              </span>
+            </Button>
+          </div>
+        </form>
+      )}
+      <div className="flex max-w-full flex-nowrap items-center gap-2 overflow-x-auto">
+        <Button
+          type="button"
+          variant="outline"
+          size="md"
+          loading={locating}
+          loadingLabel="Finding you…"
+          disabled={saving}
+          onClick={onUseMyLocation}
+          className="shrink-0"
+        >
+          <span className="inline-flex items-center gap-2">
+            <Crosshair aria-hidden="true" className="size-4" />
+            Use my current location
+          </span>
+        </Button>
+      </div>
+      {searchError && <p role="alert" className="text-sm text-danger-600">{searchError}</p>}
+      {results && (
+        results.length === 0 ? (
+          <p className="text-sm text-neutral-600">
+            No places matched. Try another street address, drag the pin on the map, or open Enter coordinates (advanced) below.
+          </p>
+        ) : (
+          <div className="space-y-2">
+            <ul
+              className={compactResults ? 'max-h-48 space-y-2 overflow-y-auto pr-1' : 'space-y-2'}
+              aria-label="Places found"
+            >
+              {results.map((place) => (
+                <li key={`${place.latitude},${place.longitude},${place.label}`}>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    className="flex min-h-11 w-full items-start gap-2 rounded-lg border border-neutral-200 bg-white p-3 text-left text-sm hover:border-primary-300 focus-visible:outline-2 focus-visible:outline-primary-500 disabled:cursor-not-allowed disabled:opacity-60"
+                    onClick={() => onChoose(place)}
+                  >
+                    <MapPin aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary-700" />
+                    <span className="min-w-0 break-words">{place.label}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {placeSearchProvider === 'google' ? (
+              <p className="whitespace-nowrap text-xs text-neutral-500" translate="no">Google Maps</p>
+            ) : (
+              <p className="text-xs text-neutral-500">
+                Place results ©{' '}
+                <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer noopener" className="underline underline-offset-2 hover:text-neutral-700">
+                  OpenStreetMap contributors
+                </a>.
+              </p>
+            )}
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
 function SitePinEditor({
   site,
   rules,
@@ -199,6 +334,8 @@ function SitePinEditor({
 }): ReactElement {
   const [draft, setDraft] = useState<PinDraft>(() => draftFor(site));
   const [touched, setTouched] = useState(false);
+  const [coordsOpen, setCoordsOpen] = useState<boolean>(() => !rules.place_search_available && !site.pin);
+  const [expanded, setExpanded] = useState(false);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<PlaceResult[] | null>(null);
   const [searching, setSearching] = useState(false);
@@ -206,9 +343,14 @@ function SitePinEditor({
   const [locating, setLocating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const expandButtonRef = useRef<HTMLButtonElement>(null);
+
   const validation = validatePinDraft(draft, rules.radius_bounds);
-  const valid = !validation.latitude && !validation.longitude && !validation.radius && validation.radiusMeters !== null;
+  const hasValidCoords = !validation.latitude && !validation.longitude;
+  const valid = hasValidCoords && !validation.radius && validation.radiusMeters !== null;
   const showErrors = touched || draft.latitude !== '' || draft.longitude !== '';
+  const hasCoordinateError = Boolean(showErrors && (validation.latitude || validation.longitude));
+  const showCoordinates = coordsOpen || hasCoordinateError;
   const prefix = `site-${site.id}`;
   // Bumped by every edit, a cancel and an unmount, so a slow place search or
   // location read can't land on top of what the admin has done since.
@@ -222,12 +364,33 @@ function SitePinEditor({
     locatingSeq.current += 1;
   }, []);
 
+  useEffect(() => {
+    if (hasCoordinateError) setCoordsOpen(true);
+  }, [hasCoordinateError]);
+
+  useEffect(() => {
+    if (!expanded || typeof document === 'undefined') return undefined;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [expanded]);
+
   const update = (patch: Partial<PinDraft>): void => {
     if (saving) return;
     editGeneration.current += 1;
     searchSeq.current += 1;
     setSearching(false);
     setDraft((current) => ({ ...current, ...patch }));
+  };
+
+  const handleQueryChange = (value: string): void => {
+    searchSeq.current += 1;
+    setQuery(value);
+    setResults(null);
+    setSearching(false);
+    setSearchError(null);
   };
 
   const search = async (event: FormEvent): Promise<void> => {
@@ -295,10 +458,20 @@ function SitePinEditor({
     );
   };
 
+  const switchUnit = (unit: 'm' | 'ft'): void => {
+    if (draft.unit === unit) return;
+    const value = Number(draft.radius);
+    const converted = Number.isFinite(value) && draft.radius.trim() !== ''
+      ? String(Math.round(unit === 'ft' ? value * FEET_PER_METER : value / FEET_PER_METER))
+      : draft.radius;
+    update({ unit, radius: converted });
+  };
+
   const save = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     if (saving) return;
     setTouched(true);
+    if (validation.latitude || validation.longitude) setCoordsOpen(true);
     if (!valid || validation.radiusMeters === null) return;
     editGeneration.current += 1;
     searchSeq.current += 1;
@@ -324,116 +497,93 @@ function SitePinEditor({
 
   const minFeet = Math.ceil(rules.radius_bounds.min_meters * FEET_PER_METER);
   const maxFeet = Math.floor(rules.radius_bounds.max_meters * FEET_PER_METER);
+  const sliderMin = draft.unit === 'ft' ? minFeet : rules.radius_bounds.min_meters;
+  const sliderMax = draft.unit === 'ft' ? maxFeet : rules.radius_bounds.max_meters;
+  const parsedRadius = Number(draft.radius);
+  const sliderValue = Number.isFinite(parsedRadius) && draft.radius.trim() !== ''
+    ? Math.min(sliderMax, Math.max(sliderMin, Math.round(parsedRadius)))
+    : sliderMin;
 
   return (
-    <div className="mt-3 space-y-4 rounded-xl border border-neutral-200 bg-neutral-50/60 p-4">
-      {rules.place_search_available && (
-        <form className="space-y-2" onSubmit={(event) => { void search(event); }} role="search" aria-label={`Find a place for ${site.name}`}>
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-            <div className="min-w-0 flex-1">
-              <Input
-                label="Find the place"
-                placeholder="Business name or street address"
-                value={query}
-                maxLength={200}
-                disabled={saving}
-                onChange={(event) => {
-                  searchSeq.current += 1;
-                  setQuery(event.target.value);
-                  setResults(null);
-                  setSearching(false);
-                  setSearchError(null);
-                }}
-              />
-            </div>
-            <Button type="submit" variant="secondary" size="md" loading={searching} loadingLabel="Searching…" disabled={saving}>
-              <span className="inline-flex items-center gap-2">
-                <Search aria-hidden="true" className="size-4" />
-                Search
-              </span>
-            </Button>
-          </div>
-        </form>
+    <div className="mt-4 space-y-4 rounded-xl border border-neutral-200 bg-neutral-50/60 p-4">
+      {!expanded && (
+        <PinSearchPanel
+          siteName={site.name}
+          placeSearchAvailable={rules.place_search_available}
+          placeSearchProvider={rules.place_search_provider}
+          inputId={`${prefix}-place-search`}
+          query={query}
+          results={results}
+          searching={searching}
+          searchError={searchError}
+          locating={locating}
+          saving={saving}
+          onQueryChange={handleQueryChange}
+          onSearch={search}
+          onChoose={choose}
+          onUseMyLocation={useMyLocation}
+        />
       )}
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" size="md" loading={locating} loadingLabel="Finding you…" disabled={saving} onClick={useMyLocation}>
-          <span className="inline-flex items-center gap-2">
-            <Crosshair aria-hidden="true" className="size-4" />
-            Use my current location
-          </span>
-        </Button>
-      </div>
-      <SitePinMap
-        latitude={draft.latitude}
-        longitude={draft.longitude}
-        radiusMeters={validation.radiusMeters}
-        disabled={saving}
-        onPositionChange={(nextLatitude, nextLongitude) => {
-          update({ latitude: nextLatitude, longitude: nextLongitude });
-          setTouched(true);
-        }}
-      />
-      {searchError && <p role="alert" className="text-sm text-danger-600">{searchError}</p>}
-      {results && (
-        results.length === 0 ? (
-          <p className="text-sm text-neutral-600">No places matched. Try another street address, drag the pin on the map, or enter latitude and longitude below.</p>
-        ) : (
-          <div className="space-y-2">
-            <ul className="space-y-2" aria-label="Places found">
-              {results.map((place) => (
-                <li key={`${place.latitude},${place.longitude},${place.label}`}>
-                  <button
-                    type="button"
-                    disabled={saving}
-                    className="flex min-h-11 w-full items-start gap-2 rounded-lg border border-neutral-200 bg-white p-3 text-left text-sm hover:border-primary-300 focus-visible:outline-2 focus-visible:outline-primary-500 disabled:cursor-not-allowed disabled:opacity-60"
-                    onClick={() => choose(place)}
-                  >
-                    <MapPin aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary-700" />
-                    <span className="min-w-0 break-words">{place.label}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {rules.place_search_provider === 'google' ? (
-              <p className="whitespace-nowrap text-xs text-neutral-500" translate="no">Google Maps</p>
-            ) : (
-              <p className="text-xs text-neutral-500">
-                Place results ©{' '}
-                <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer noopener" className="underline underline-offset-2 hover:text-neutral-700">
-                  OpenStreetMap contributors
-                </a>.
-              </p>
-            )}
-          </div>
-        )
+
+      {!expanded ? (
+        <SitePinMap
+          latitude={draft.latitude}
+          longitude={draft.longitude}
+          radiusMeters={validation.radiusMeters}
+          disabled={saving}
+          onExpand={() => setExpanded(true)}
+          expandButtonRef={expandButtonRef}
+          onPositionChange={(nextLatitude, nextLongitude) => {
+            update({ latitude: nextLatitude, longitude: nextLongitude });
+            setTouched(true);
+          }}
+        />
+      ) : (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-neutral-200 bg-white p-4">
+          <p className="text-sm text-neutral-600">Expanded map is open.</p>
+          <Button
+            ref={expandButtonRef}
+            type="button"
+            variant="outline"
+            size="md"
+            disabled={saving}
+            onClick={() => setExpanded(true)}
+            className="shrink-0"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Maximize2 aria-hidden="true" className="size-4" />
+              Expand map
+            </span>
+          </Button>
+        </div>
       )}
 
       <form className="space-y-4" onSubmit={(event) => { void save(event); }} noValidate>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Input
-            id={`${prefix}-latitude`}
-            label="Latitude"
-            inputMode="decimal"
-            placeholder="13.474500"
-            value={draft.latitude}
-            disabled={saving}
-            onChange={(event) => update({ latitude: event.target.value })}
-            onBlur={() => setTouched(true)}
-            error={showErrors ? validation.latitude : undefined}
-          />
-          <Input
-            id={`${prefix}-longitude`}
-            label="Longitude"
-            inputMode="decimal"
-            placeholder="144.750500"
-            value={draft.longitude}
-            disabled={saving}
-            onChange={(event) => update({ longitude: event.target.value })}
-            onBlur={() => setTouched(true)}
-            error={showErrors ? validation.longitude : undefined}
-          />
-        </div>
-        <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-start">
+        {hasValidCoords && (
+          <div className="rounded-lg border border-neutral-200 bg-white p-3 text-sm text-neutral-700">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0 space-y-0.5">
+                {draft.label.trim() && (
+                  <p className="break-words font-medium text-neutral-900">{draft.label.trim()}</p>
+                )}
+                <p className="tabular-nums text-neutral-600">
+                  {Number(draft.latitude).toFixed(6)}, {Number(draft.longitude).toFixed(6)}
+                  {validation.radiusMeters !== null ? ` · radius ${radiusText(validation.radiusMeters)}` : ''}
+                </p>
+              </div>
+              <a
+                href={mapLink({ latitude: Number(draft.latitude), longitude: Number(draft.longitude) })}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="inline-flex min-h-11 shrink-0 items-center font-semibold text-primary-700 underline underline-offset-4 sm:min-h-0"
+              >
+                Check it on a map
+              </a>
+            </div>
+          </div>
+        )}
+
+        <div className="grid gap-4 sm:grid-cols-[1fr_auto] sm:items-start">
           <Input
             id={`${prefix}-radius`}
             label="Allowed distance from the pin"
@@ -458,14 +608,7 @@ function SitePinEditor({
                     className="sr-only"
                     disabled={saving}
                     checked={draft.unit === unit}
-                    onChange={() => {
-                      if (draft.unit === unit) return;
-                      const value = Number(draft.radius);
-                      const converted = Number.isFinite(value) && draft.radius.trim() !== ''
-                        ? String(Math.round(unit === 'ft' ? value * FEET_PER_METER : value / FEET_PER_METER))
-                        : draft.radius;
-                      update({ unit, radius: converted });
-                    }}
+                    onChange={() => switchUnit(unit)}
                   />
                   {unit === 'm' ? 'Meters' : 'Feet'}
                 </label>
@@ -473,6 +616,7 @@ function SitePinEditor({
             </div>
           </fieldset>
         </div>
+
         <Input
           id={`${prefix}-label`}
           label="Place name (optional)"
@@ -482,27 +626,65 @@ function SitePinEditor({
           onChange={(event) => update({ label: event.target.value })}
           helperText="Shown to reviewers. Workers see the site name."
         />
-        {valid && (
+
+        <div className="rounded-lg border border-neutral-200 bg-white">
+          <button
+            type="button"
+            aria-expanded={showCoordinates}
+            aria-controls={`${prefix}-coordinates`}
+            onClick={() => setCoordsOpen((open) => (hasCoordinateError ? true : !open))}
+            className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-4 py-2.5 text-left text-sm font-semibold text-neutral-800 hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-primary-500"
+          >
+            <span>Enter coordinates (advanced)</span>
+            <ChevronDown
+              aria-hidden="true"
+              className={`size-4 shrink-0 text-neutral-500 transition-transform duration-150 ${showCoordinates ? 'rotate-180' : ''}`}
+            />
+          </button>
+          {showCoordinates && (
+            <div id={`${prefix}-coordinates`} className="border-t border-neutral-200 p-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Input
+                  id={`${prefix}-latitude`}
+                  label="Latitude"
+                  inputMode="decimal"
+                  placeholder="13.474500"
+                  value={draft.latitude}
+                  disabled={saving}
+                  onChange={(event) => update({ latitude: event.target.value })}
+                  onBlur={() => setTouched(true)}
+                  error={showErrors ? validation.latitude : undefined}
+                />
+                <Input
+                  id={`${prefix}-longitude`}
+                  label="Longitude"
+                  inputMode="decimal"
+                  placeholder="144.750500"
+                  value={draft.longitude}
+                  disabled={saving}
+                  onChange={(event) => update({ longitude: event.target.value })}
+                  onBlur={() => setTouched(true)}
+                  error={showErrors ? validation.longitude : undefined}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {valid && validation.radiusMeters !== null && (
           <p className="text-sm text-neutral-700">
-            Clock-ins within {validation.radiusMeters?.toLocaleString()} m of {Number(draft.latitude).toFixed(6)}, {Number(draft.longitude).toFixed(6)} count as at {site.name}.{' '}
-            <a
-              href={mapLink({ latitude: Number(draft.latitude), longitude: Number(draft.longitude) })}
-              target="_blank"
-              rel="noreferrer noopener"
-              className="font-semibold text-primary-700 underline underline-offset-4"
-            >
-              Check it on a map
-            </a>
+            Clock-ins within {radiusText(validation.radiusMeters)} of this pin count as at {site.name}.
           </p>
         )}
         {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
-        <div className="flex flex-wrap gap-2">
-          <Button type="submit" size="md" loading={saving} loadingLabel="Saving…" disabled={!valid}>Save pin</Button>
+        <div className="flex max-w-full flex-nowrap items-center gap-2 overflow-x-auto">
+          <Button type="submit" size="md" loading={saving} loadingLabel="Saving…" disabled={!valid} className="shrink-0">Save pin</Button>
           <Button
             type="button"
             variant="outline"
             size="md"
             disabled={saving}
+            className="shrink-0"
             onClick={() => {
               editGeneration.current += 1;
               searchSeq.current += 1;
@@ -513,6 +695,137 @@ function SitePinEditor({
           </Button>
         </div>
       </form>
+
+      <Dialog open={expanded} onOpenChange={setExpanded} returnFocusRef={expandButtonRef}>
+        <DialogContent className="dialog-wide dialog-center-mobile !mx-auto flex h-[calc(100dvh-2rem)] max-h-[calc(100dvh-2rem)] w-full max-w-6xl flex-col overflow-x-hidden overflow-y-auto !rounded-2xl !p-0 sm:h-[92dvh] sm:max-h-[92dvh]">
+          <div className="flex items-start justify-between gap-4 border-b border-neutral-200 p-4">
+            <div className="min-w-0 space-y-1">
+              <DialogTitle>Set pin for {site.name}</DialogTitle>
+              <DialogDescription>
+                Search an address, tap the map, or drag the pin to adjust the location and radius.
+              </DialogDescription>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              aria-label="Close expanded map"
+              onClick={() => setExpanded(false)}
+              className="min-h-11 min-w-11 shrink-0 p-2"
+            >
+              <X aria-hidden="true" className="size-5" />
+            </Button>
+          </div>
+
+          <div className="space-y-4 border-b border-neutral-200 bg-neutral-50/70 p-4">
+            <PinSearchPanel
+              siteName={site.name}
+              placeSearchAvailable={rules.place_search_available}
+              placeSearchProvider={rules.place_search_provider}
+              inputId={`${prefix}-modal-place-search`}
+              query={query}
+              results={results}
+              searching={searching}
+              searchError={searchError}
+              locating={locating}
+              saving={saving}
+              compactResults
+              onQueryChange={handleQueryChange}
+              onSearch={search}
+              onChoose={choose}
+              onUseMyLocation={useMyLocation}
+            />
+
+            <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-center">
+              <div className="min-w-0 space-y-1">
+                <div className="flex items-center justify-between gap-2 text-sm">
+                  <label htmlFor={`${prefix}-modal-radius-slider`} className="font-semibold text-neutral-800">
+                    Allowed distance
+                  </label>
+                  <span className="tabular-nums text-neutral-600">
+                    {validation.radiusMeters !== null ? radiusText(validation.radiusMeters) : `${draft.radius || '—'} ${draft.unit}`}
+                  </span>
+                </div>
+                <input
+                  id={`${prefix}-modal-radius-slider`}
+                  type="range"
+                  min={sliderMin}
+                  max={sliderMax}
+                  step={draft.unit === 'ft' ? 10 : 5}
+                  value={sliderValue}
+                  disabled={saving}
+                  aria-label="Allowed distance slider"
+                  onChange={(event) => update({ radius: event.target.value })}
+                  className="h-11 w-full min-w-0 cursor-pointer accent-primary-700"
+                />
+                {validation.radius && <p className="text-sm text-danger-600">{validation.radius}</p>}
+              </div>
+              <div className="flex max-w-full flex-nowrap items-center gap-2 overflow-x-auto">
+                <div className="w-24 shrink-0">
+                  <Input
+                    id={`${prefix}-modal-radius-input`}
+                    aria-label="Allowed distance in modal"
+                    inputMode="numeric"
+                    value={draft.radius}
+                    disabled={saving}
+                    onChange={(event) => update({ radius: event.target.value })}
+                  />
+                </div>
+                <div className="inline-flex shrink-0 rounded-lg border border-neutral-300 bg-white p-0.5" role="group" aria-label="Distance unit in modal">
+                  {(['m', 'ft'] as const).map((unit) => (
+                    <button
+                      key={unit}
+                      type="button"
+                      disabled={saving}
+                      aria-pressed={draft.unit === unit}
+                      onClick={() => switchUnit(unit)}
+                      className={`inline-flex min-h-11 min-w-12 cursor-pointer items-center justify-center rounded-md px-3 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-primary-500 disabled:cursor-not-allowed disabled:opacity-60 ${draft.unit === unit ? 'bg-primary-600 text-white' : 'text-neutral-700 hover:bg-neutral-50'}`}
+                    >
+                      {unit === 'm' ? 'Meters' : 'Feet'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex min-h-[280px] flex-1 flex-col p-4 sm:min-h-[380px]">
+            <SitePinMap
+              fillHeight
+              ariaLabel="Expanded OpenStreetMap pin picker"
+              latitude={draft.latitude}
+              longitude={draft.longitude}
+              radiusMeters={validation.radiusMeters}
+              disabled={saving}
+              onPositionChange={(nextLatitude, nextLongitude) => {
+                update({ latitude: nextLatitude, longitude: nextLongitude });
+                setTouched(true);
+              }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 border-t border-neutral-200 bg-white p-4">
+            <div className="min-w-0 flex-1 text-sm text-neutral-700">
+              {hasValidCoords ? (
+                <>
+                  <p className="truncate font-medium text-neutral-900">{draft.label.trim() || site.name}</p>
+                  <p className="truncate tabular-nums text-xs text-neutral-600">
+                    {Number(draft.latitude).toFixed(6)}, {Number(draft.longitude).toFixed(6)}
+                    {validation.radiusMeters !== null ? ` · ${radiusText(validation.radiusMeters)}` : ''}
+                  </p>
+                </>
+              ) : (
+                <p className="truncate text-neutral-600">Tap the map or search an address to drop a pin.</p>
+              )}
+            </div>
+            <div className="flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto">
+              <Button type="button" variant="primary" size="md" onClick={() => setExpanded(false)} className="shrink-0">
+                Done
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -580,7 +893,7 @@ function SitePinsCard({ rules, onApply }: { rules: LocationRules; onApply: Apply
         </p>
       </CardHeader>
       <CardContent>
-        {error && <Alert tone="error" className="mb-3">{error}</Alert>}
+        {error && <Alert tone="error" className="mb-4">{error}</Alert>}
         {activeSites.length === 0 ? (
           <p className="text-sm text-neutral-600">
             No active sites yet. Add sites on <Link to={`/companies/${rules.company_id}/timekeeping-assignments`} className="font-semibold underline underline-offset-4">Schedules &amp; work choices</Link> first.
@@ -595,17 +908,27 @@ function SitePinsCard({ rules, onApply }: { rules: LocationRules; onApply: Apply
               const sessionToken = isEditing ? editing.token : null;
               return (
                 <li key={site.id} className="py-4">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="font-semibold text-neutral-900">{site.name}</p>
-                        {site.code && <span className="text-sm text-neutral-500">{site.code}</span>}
-                        {site.pin ? <Badge variant="success">Pinned</Badge> : <Badge>No pin, not checked</Badge>}
+                  <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-start sm:gap-4">
+                      {site.pin && !isEditing && (
+                        <SitePinPreviewMap
+                          latitude={site.pin.latitude}
+                          longitude={site.pin.longitude}
+                          radiusMeters={site.pin.radius_meters}
+                          siteName={site.name}
+                        />
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-semibold text-neutral-900">{site.name}</p>
+                          {site.code && <span className="text-sm text-neutral-500">{site.code}</span>}
+                          {site.pin ? <Badge variant="success">Pinned</Badge> : <Badge>No pin, not checked</Badge>}
+                        </div>
+                        {site.pin && <PinSummary pin={site.pin} />}
                       </div>
-                      {site.pin && <PinSummary pin={site.pin} />}
                     </div>
                     {!isEditing && (
-                      <div className="flex flex-wrap gap-2">
+                      <div className="flex max-w-full flex-nowrap items-center gap-2 overflow-x-auto sm:shrink-0">
                         <Button
                           type="button"
                           variant="secondary"
@@ -613,6 +936,7 @@ function SitePinsCard({ rules, onApply }: { rules: LocationRules; onApply: Apply
                           loading={isSaving}
                           loadingLabel="Saving…"
                           disabled={isBusy}
+                          className="shrink-0"
                           onClick={() => startEditing(site.id)}
                         >
                           {site.pin ? 'Change pin' : 'Add pin'}
@@ -625,6 +949,7 @@ function SitePinsCard({ rules, onApply }: { rules: LocationRules; onApply: Apply
                             loading={isRemoving}
                             loadingLabel="Removing…"
                             disabled={isBusy}
+                            className="shrink-0"
                             onClick={() => { void remove(site); }}
                           >
                             Remove pin
@@ -652,7 +977,7 @@ function SitePinsCard({ rules, onApply }: { rules: LocationRules; onApply: Apply
           </ul>
         )}
         {archivedCount > 0 && (
-          <p className="mt-3 text-xs text-neutral-500">{archivedCount} archived {archivedCount === 1 ? 'site is' : 'sites are'} not shown. Archived sites take no new clock-ins.</p>
+          <p className="mt-4 text-xs text-neutral-500">{archivedCount} archived {archivedCount === 1 ? 'site is' : 'sites are'} not shown. Archived sites take no new clock-ins.</p>
         )}
       </CardContent>
     </Card>

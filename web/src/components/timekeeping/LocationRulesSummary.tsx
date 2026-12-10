@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import { MapPin } from 'lucide-react';
+import { SitePinPreviewMap } from '@/components/timekeeping/SitePinMap';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
@@ -29,13 +30,25 @@ export function PinSummary({ pin }: { pin: SitePin }): ReactElement {
 
 function SiteRow({ site }: { site: LocationRulesSite }): ReactElement {
   return (
-    <li className="space-y-1 py-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="font-semibold text-neutral-900">{site.name}</p>
-        {site.code && <span className="text-sm text-neutral-500">{site.code}</span>}
-        {site.pin ? <Badge variant="success">Pinned</Badge> : <Badge variant="default">No pin, not checked</Badge>}
+    <li className="py-4">
+      <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:gap-4">
+        {site.pin && (
+          <SitePinPreviewMap
+            latitude={site.pin.latitude}
+            longitude={site.pin.longitude}
+            radiusMeters={site.pin.radius_meters}
+            siteName={site.name}
+          />
+        )}
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="font-semibold text-neutral-900">{site.name}</p>
+            {site.code && <span className="text-sm text-neutral-500">{site.code}</span>}
+            {site.pin ? <Badge variant="success">Pinned</Badge> : <Badge variant="default">No pin, not checked</Badge>}
+          </div>
+          {site.pin && <PinSummary pin={site.pin} />}
+        </div>
       </div>
-      {site.pin && <PinSummary pin={site.pin} />}
     </li>
   );
 }
