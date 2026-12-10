@@ -6,6 +6,7 @@ import {
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ICON_CONTROL_SIZE } from '@/components/ui/field-styles';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -17,6 +18,7 @@ import { DailyBulkDialog, DailyCopyDialog, DailyImportDialog } from '@/component
 import { DailyTaskDialog } from '@/components/tax/daily/DailyTaskDialog';
 import { dailyProblem } from '@/components/tax/daily/dailyCopy';
 import { formatDate } from '@/lib/display-date';
+import { cn } from '@/lib/utils';
 import {
   addDays, boardDateLabel, DAILY_PRIORITY_LABELS, DAILY_STATUS_LABELS, dailyBoardReturnKey, featureUnavailable, guamToday,
   readTaxSession, TAX_DAILY_TASKS_PATH, taxClientPath, taxReturnPath, validDay, writeTaxSession,
@@ -28,6 +30,8 @@ const STATUSES = Object.keys(DAILY_STATUS_LABELS) as DailyTaskStatus[];
 const PRIORITY_VARIANT: Record<DailyTaskPriority, 'default' | 'info' | 'warning' | 'danger'> = { low: 'default', normal: 'info', high: 'warning', urgent: 'danger' };
 const FILTER_KEYS = ['scope', 'status', 'priority', 'client', 'return'];
 const iconButton = 'inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 disabled:pointer-events-none disabled:opacity-40 sm:h-10 sm:w-10 sm:pointer-coarse:h-11 sm:pointer-coarse:w-11';
+// The day arrows share the date field's height, corners and border, so the three read as one control.
+const stepButton = cn(ICON_CONTROL_SIZE, 'inline-flex shrink-0 items-center justify-center rounded-xl border border-neutral-300 bg-white text-neutral-700 shadow-sm transition-colors hover:border-primary-300 hover:bg-primary-50/60 hover:text-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300');
 const linkClass = 'inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-4 sm:min-h-0';
 
 function positiveId(value: string | null): number | undefined {
@@ -240,12 +244,15 @@ export function TaxDailyTasks(): ReactElement {
               {day === today && <Badge variant="info">Today</Badge>}
             </h2>
           </div>
-          <div className="flex items-end gap-2">
-            <Button type="button" variant="outline" aria-label="Previous day" onClick={() => goTo(addDays(day, -1))}><ChevronLeft aria-hidden="true" className="h-4 w-4" /></Button>
-            <div className="min-w-0 flex-1 sm:w-44 sm:flex-none">
-              <Input aria-label="Board date (Guam, ChST)" type="date" value={day} onChange={(event) => { if (validDay(event.target.value)) goTo(event.target.value); }} />
+          <div className="flex flex-wrap items-center gap-2">
+            {/* One row of equal-height controls; on the narrowest phones "Today" wraps below it. */}
+            <div className="flex min-w-60 flex-1 items-center gap-2 sm:flex-none">
+              <button type="button" className={stepButton} aria-label="Previous day" onClick={() => goTo(addDays(day, -1))}><ChevronLeft aria-hidden="true" className="h-4 w-4" /></button>
+              <div className="min-w-0 flex-1 sm:w-44 sm:flex-none">
+                <Input aria-label="Board date (Guam, ChST)" type="date" value={day} onChange={(event) => { if (validDay(event.target.value)) goTo(event.target.value); }} />
+              </div>
+              <button type="button" className={stepButton} aria-label="Next day" onClick={() => goTo(addDays(day, 1))}><ChevronRight aria-hidden="true" className="h-4 w-4" /></button>
             </div>
-            <Button type="button" variant="outline" aria-label="Next day" onClick={() => goTo(addDays(day, 1))}><ChevronRight aria-hidden="true" className="h-4 w-4" /></Button>
             {day !== today && <Button type="button" variant="ghost" onClick={() => goTo(today)}>Today</Button>}
           </div>
         </div>
