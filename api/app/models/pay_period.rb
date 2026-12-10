@@ -663,7 +663,7 @@ class PayPeriod < ApplicationRecord
     # Deduction review warnings only guide runs that can still be calculated.
     warnings = []
     if status.in?(%w[draft calculated])
-      payroll_items.includes(:employee).each do |item|
+      payroll_items.includes(employee: :employee_loans).each do |item|
         item.deduction_review_warnings.each { |message| warnings << "#{item.employee.full_name}: #{message}" }
       end
     end
