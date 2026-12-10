@@ -383,8 +383,11 @@ describe('pay schedule effective configuration access', () => {
   ])('keeps existing validation for $label', async ({ field, value, message }) => {
     await openPage();
     change(field, value);
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
-    expect(screen.getByText(message)).toBeTruthy();
+    // Save stays disabled until the effective-date baseline loads; clicking earlier does nothing.
+    const save = screen.getByRole('button', { name: 'Confirm & save schedule' });
+    await waitFor(() => expect(save.matches(':disabled')).toBe(false));
+    fireEvent.click(save);
+    expect(await screen.findByText(message)).toBeTruthy();
     expect(mocks.update).not.toHaveBeenCalled();
   });
 });
