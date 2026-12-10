@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActionFeedback } from '@/components/ui/action-feedback';
 import { Link, useParams } from 'react-router';
 import { ArrowLeft, Download, ImagePlus, Trash2 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
@@ -264,7 +265,7 @@ export function InvoiceStyleSettings() {
         </nav>
         {financeReadOnly && <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{financeWriteBlockedMessage} You can still preview styles.</p>}
         {error && <p role="alert" className="rounded-lg border border-danger-200 bg-danger-50 p-3 text-sm text-danger-800">{error}</p>}
-        {notice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{notice}</p>}
+        {notice && <ActionFeedback tone="success" message={notice} />}
 
         <div className="flex flex-wrap items-start gap-5">
           {/* Edits are locked while a save is in flight so none are lost when the saved style returns. */}

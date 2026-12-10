@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { KeyRound, LockKeyhole, PauseCircle } from 'lucide-react';
 import { Link } from 'react-router';
 import { Alert } from '@/components/ui/alert';
@@ -66,6 +67,7 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const { notify } = useFeedback();
   const [dialogue, setDialogue] = useState<Dialogue | null>(null);
   const [resetMode, setResetMode] = useState<'generate' | 'custom' | 'worker_self_set'>('generate');
   const [customPin, setCustomPin] = useState('');
@@ -108,6 +110,7 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
     try {
       const result = await helpApi.unlock(worker.employee_id);
       replaceWorker(result.worker);
+      notify({ tone: 'success', message: `${worker.full_name}'s number is unlocked.` });
     } catch (error) {
       setActionError(failureMessage(error, `Could not unlock ${worker.full_name}'s number.`));
       void load();
@@ -125,7 +128,10 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
       const result = await helpApi.reset(worker.employee_id, { mode: resetMode, ...(resetMode === 'custom' ? { pin: customPin } : {}) });
       replaceWorker(result.worker);
       if (result.pin) setDialogue({ step: 'issued', worker: result.worker, pin: result.pin });
-      else setDialogue(null);
+      else {
+        setDialogue(null);
+        notify({ tone: 'success', message: `${worker.full_name} has a new PIN.` });
+      }
       setCustomPin('');
     } catch (error) {
       const message = failureMessage(error, `Could not give ${worker.full_name} a new PIN.`);

@@ -1,6 +1,6 @@
 import { formatGuamDateTime } from '@/lib/utils';
 import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { roleLabel } from '@/lib/role-labels';
 import { invitationNotSent, invitationOutcomeMessage } from '@/lib/invitationOutcome';
 import { useState, useEffect, useCallback, useId, useRef, Fragment, type Dispatch, type SetStateAction } from 'react';
@@ -221,6 +221,7 @@ export function Users() {
     setErrorActions(actions);
   }, [setErrorMessage]);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const { notify } = useFeedback();
   // The account exists but the sign-in invitation did not go out. Kept apart from
   // success so it reads as unfinished work, with a retry beside it.
   const [inviteWarning, setInviteWarning] = useState<{ user: User; reason: string; confirmedFailure: boolean } | null>(null);
@@ -551,6 +552,7 @@ export function Users() {
       setEditOpenedTaxRole(null);
       setEditOpenedTaxUserId(null);
       setEditOpenedGrantUpdatedAt(null);
+      notify({ tone: 'success', message: 'User access saved.' });
       fetchUsers();
     } catch (err) {
       if (isReverificationCancelledError(err)) {
@@ -597,6 +599,7 @@ export function Users() {
       if (user.active === false) { await usersApi.activate(user.id); }
       else { await usersApi.deactivate(user.id); }
       setError(null);
+      notify({ tone: 'success', message: user.active === false ? `${user.name} can sign in again.` : `${user.name} is deactivated and can no longer sign in.` });
       fetchUsers();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to update user';

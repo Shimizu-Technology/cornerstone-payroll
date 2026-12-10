@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ActionFeedback } from '@/components/ui/action-feedback';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
@@ -51,7 +52,7 @@ export default function StandingChangesSettings() {
       <p className="text-sm text-neutral-600">Staff enter a new amount or hours on the pay run each period, or choose None this period. Saving these defaults does not change a sent revision.</p>
       {!canEdit && <p role="status" className="text-sm text-neutral-700">These defaults are read-only for your current client access.</p>}
       {error && <p role="alert" className="rounded-lg bg-danger-50 p-3 text-sm text-danger-700">{error}</p>}
-      {success && <p role="status" className="rounded-lg bg-success-50 p-3 text-sm text-success-800">{success}</p>}
+      {success && <ActionFeedback tone="success" message={success} />}
       {!data ? loading ? <p role="status">Loading defaults…</p> : <Button type="button" variant="outline" onClick={() => setLoadAttempt(attempt => attempt + 1)}>Try loading defaults again</Button> : <>
         <form className="space-y-3 rounded-lg border border-neutral-200 p-4" onSubmit={event => {
           event.preventDefault(); if (!canEdit || busy) return;

@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { ActionFeedback } from '@/components/ui/action-feedback';
 import { Link, useParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
 import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
@@ -117,7 +118,7 @@ export function CompanyPolicies() {
 
       <div className="mx-auto max-w-5xl space-y-4 px-4 pb-8 sm:px-6">
         {error && <Alert role="alert" tone="error">{error}</Alert>}
-        {saved && <Alert role="status" tone="success">{saved}</Alert>}
+        {saved && <ActionFeedback tone="success" message={saved} />}
 
         {data === undefined && !error && (
           <p role="status" className="text-sm text-neutral-600">Loading policies…</p>
