@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Link, useParams } from 'react-router';
 import { ArrowLeft, Download, ImagePlus, Trash2 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
@@ -70,7 +70,7 @@ export function InvoiceStyleSettings() {
   const [saving, setSaving] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const { notify } = useFeedback();
   const [previewBlob, setPreviewBlob] = useState<Blob | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -127,7 +127,6 @@ export function InvoiceStyleSettings() {
   }, [id, style, pendingLogo, removeLogo, hexValid]);
 
   const update = useCallback((patch: Partial<StyleSettings>) => {
-    setNotice(null);
     setStyle((current) => (current ? { ...current, ...patch } : current));
   }, []);
 
@@ -172,11 +171,10 @@ export function InvoiceStyleSettings() {
   const chooseLogo = (file: File | null) => {
     if (!file) return;
     if (!['image/png', 'image/jpeg'].includes(file.type) || file.size > MAX_LOGO_BYTES) {
-      setError('Choose a PNG or JPEG logo that is 1 MB or smaller.');
+      notify({ tone: 'error', message: 'Choose a PNG or JPEG logo that is 1 MB or smaller.' });
       return;
     }
     setError(null);
-    setNotice(null);
     setRemoveLogo(false);
     setPendingLogo(file);
   };
@@ -184,18 +182,16 @@ export function InvoiceStyleSettings() {
   // Discarding a chosen file keeps the saved logo; only "Remove logo"
   // marks the saved one for removal.
   const discardPendingLogo = () => {
-    setNotice(null);
     setPendingLogo(null);
   };
 
   const removeSavedLogo = () => {
-    setNotice(null);
     setRemoveLogo(true);
   };
 
   const save = async () => {
-    if (financeReadOnly) { setError(financeWriteBlockedMessage); return; }
-    if (!hexValid) { setError('Enter the brand color as a hex value like #1F4E79.'); return; }
+    if (financeReadOnly) { notify({ tone: 'error', message: financeWriteBlockedMessage }); return; }
+    if (!hexValid) { notify({ tone: 'error', message: 'Enter the brand color as a hex value like #1F4E79.' }); return; }
     setSaving(true);
     setError(null);
     try {
@@ -208,23 +204,23 @@ export function InvoiceStyleSettings() {
       setSavedStyle(next);
       setPendingLogo(null);
       setRemoveLogo(false);
-      setNotice('Style saved. New invoices and draft previews use it. Issued invoices keep the look they were issued with.');
+      notify({ tone: 'success', message: 'Style saved. New invoices and draft previews use it. Issued invoices keep the look they were issued with.' });
     } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : 'Unable to save the invoice style');
+      notify({ tone: 'error', message: saveError instanceof Error ? saveError.message : 'Unable to save the invoice style' });
     } finally {
       setSaving(false);
     }
   };
 
   const downloadSample = async () => {
-    if (!hexValid) { setError('Enter the brand color as a hex value like #1F4E79.'); return; }
+    if (!hexValid) { notify({ tone: 'error', message: 'Enter the brand color as a hex value like #1F4E79.' }); return; }
     setDownloading(true);
     setError(null);
     try {
       const result = await invoiceBillingProfilesApi.samplePdf(id, style, { logo: pendingLogo, removeLogo, download: true });
       saveBlob(result.blob, result.filename || `invoice-style-sample-${style.invoice_theme}.pdf`);
     } catch (downloadError) {
-      setError(downloadError instanceof Error ? downloadError.message : 'Unable to download the sample');
+      notify({ tone: 'error', message: downloadError instanceof Error ? downloadError.message : 'Unable to download the sample' });
     } finally {
       setDownloading(false);
     }
@@ -265,7 +261,6 @@ export function InvoiceStyleSettings() {
         </nav>
         {financeReadOnly && <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{financeWriteBlockedMessage} You can still preview styles.</p>}
         {error && <p role="alert" className="rounded-lg border border-danger-200 bg-danger-50 p-3 text-sm text-danger-800">{error}</p>}
-        {notice && <ActionFeedback tone="success" message={notice} />}
 
         <div className="flex flex-wrap items-start gap-5">
           {/* Edits are locked while a save is in flight so none are lost when the saved style returns. */}

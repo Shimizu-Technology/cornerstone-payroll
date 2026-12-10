@@ -933,7 +933,7 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
       notify({ tone: 'success', message: 'Agency notice logged.' });
       onCreated(response.data);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not save agency notice.');
+      notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not save agency notice.' });
     } finally {
       setSubmitting(false);
     }
@@ -1470,7 +1470,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       notify({ tone: 'success', message: 'Notice updated.' });
       onChanged();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not update notice.');
+      notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not update notice.' });
     } finally {
       setBusyAction(null);
     }
@@ -1488,7 +1488,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       notify({ tone: 'success', message: 'Note added.' });
       onChanged();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not add note.');
+      notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not add note.' });
     } finally {
       setBusyAction(null);
     }
@@ -1511,7 +1511,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       notify({ tone: 'success', message: 'Document uploaded to this notice.' });
       onChanged();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not upload document.');
+      notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not upload document.' });
     } finally {
       setBusyAction(null);
     }
@@ -1530,7 +1530,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       notify({ tone: 'success', message: 'Document linked to this notice.' });
       onChanged();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not link document.');
+      notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not link document.' });
     } finally {
       setBusyAction(null);
     }
@@ -1546,7 +1546,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       notify({ tone: 'success', message: 'Document unlinked.' });
       onChanged();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not unlink document.');
+      notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not unlink document.' });
     } finally {
       setBusyAction(null);
     }
@@ -1567,7 +1567,7 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       anchor.remove();
       URL.revokeObjectURL(url);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not download proof document.');
+      notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not download proof document.' });
     } finally {
       setBusyAction(null);
     }

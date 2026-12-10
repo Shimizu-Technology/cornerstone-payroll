@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CompanyListItem } from '@/services/api';
 import { Users } from './Users';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 const apiMocks = vi.hoisted(() => ({
   users: {
@@ -103,6 +105,7 @@ describe('Invite User field errors', () => {
     await waitFor(() => expect(apiMocks.users.create).toHaveBeenCalledExactlyOnceWith({
       email: 'portal@example.test', name: 'portal', role: 'client', client_access_level: 'manager', company_ids: [1],
     }));
+    expect((await screen.findByRole('status')).textContent).toMatch(/Account created\./);
   });
 
   it('puts server refusals that name a field under that field', async () => {

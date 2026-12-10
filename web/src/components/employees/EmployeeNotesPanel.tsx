@@ -157,6 +157,7 @@ export function EmployeeNotesPanel({
         ));
       }
       setDraftBody('');
+      notify({ tone: 'success', message: 'Note added.' });
       if (reloadList) void loadNotes();
     } catch (caught) {
       if (scopeRef.current !== requestScope) return;

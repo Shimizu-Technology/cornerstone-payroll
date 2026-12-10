@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ActionFeedback } from '@/components/ui/action-feedback';
+import { ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -59,8 +59,8 @@ export default function TimekeepingAssignments() {
   const [workspace, setWorkspace] = useState<TimekeepingAssignmentsWorkspace | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const { notify } = useFeedback();
   const [switchedOff, setSwitchedOff] = useState(false);
-  const [feedback, setFeedback] = useState('');
 
   // Catalog form state
   const [siteName, setSiteName] = useState('');
@@ -169,10 +169,9 @@ export default function TimekeepingAssignments() {
   async function runCatalogAction(action: () => Promise<void>, successMessage: string) {
     setSaving(true);
     setError('');
-    setFeedback('');
     try {
       await action();
-      setFeedback(successMessage);
+      notify({ tone: 'success', message: successMessage });
       await loadWorkspace();
       if (selectedEmployeeIdRef.current !== null) {
         await loadWorkerDetail(selectedEmployeeIdRef.current, evidencePageRef.current, { preserveDraft: true });
@@ -187,10 +186,9 @@ export default function TimekeepingAssignments() {
   async function runAssignmentSave(targetEmployeeId: number, action: () => Promise<void>, successMessage: string) {
     setSaving(true);
     setError('');
-    setFeedback('');
     try {
       await action();
-      setFeedback(successMessage);
+      notify({ tone: 'success', message: successMessage });
       await loadWorkspace();
       if (selectedEmployeeIdRef.current === targetEmployeeId) {
         await loadWorkerDetail(targetEmployeeId, evidencePageRef.current, { preserveDraft: false });
@@ -309,7 +307,6 @@ export default function TimekeepingAssignments() {
       </div>
 
       {error && <ActionFeedback tone="error" message={error} />}
-      {feedback && <ActionFeedback tone="success" message={feedback} />}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>

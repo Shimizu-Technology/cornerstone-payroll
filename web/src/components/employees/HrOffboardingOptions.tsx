@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -22,7 +22,7 @@ export default function HrOffboardingOptions({ companyId }: { companyId: number 
   const [loadError, setLoadError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<{ text: string; error: boolean }>();
+  const { notify } = useFeedback();
 
   const path = `/admin/companies/${companyId}/hr_offboarding_options`;
 
@@ -41,7 +41,6 @@ export default function HrOffboardingOptions({ companyId }: { companyId: number 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!form) return;
-    setMessage(undefined);
     setSaving(true);
     try {
       const options = await api.patch<Options>(path, {
@@ -49,9 +48,9 @@ export default function HrOffboardingOptions({ companyId }: { companyId: number 
         support_order_owner: form.owner,
       }, { companyId });
       setForm(optionsForm(options));
-      setMessage({ text: 'Offboarding settings saved.', error: false });
+      notify({ tone: 'success', message: 'Offboarding settings saved.' });
     } catch (error) {
-      setMessage({ text: error instanceof Error ? error.message : 'Settings could not be saved.', error: true });
+      notify({ tone: 'error', message: error instanceof Error ? error.message : 'Settings could not be saved.' });
     } finally {
       setSaving(false);
     }
@@ -83,7 +82,6 @@ export default function HrOffboardingOptions({ companyId }: { companyId: number 
               <option value="cornerstone">Cornerstone</option>
             </select>
           </label>
-          {message && <ActionFeedback tone={message.error ? 'error' : 'success'} message={message.text} />}
           <Button type="submit">{saving ? 'Saving…' : 'Save offboarding settings'}</Button>
         </fieldset>
       </form>

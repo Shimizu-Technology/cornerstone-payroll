@@ -66,7 +66,6 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
   const [hidden, setHidden] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
   const { notify } = useFeedback();
   const [dialogue, setDialogue] = useState<Dialogue | null>(null);
   const [resetMode, setResetMode] = useState<'generate' | 'custom' | 'worker_self_set'>('generate');
@@ -106,13 +105,12 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
   const unlock = async (worker: KioskPinHelpWorker): Promise<void> => {
     loadSeq.current += 1;
     setBusy(worker.employee_id);
-    setActionError(null);
     try {
       const result = await helpApi.unlock(worker.employee_id);
       replaceWorker(result.worker);
       notify({ tone: 'success', message: `${worker.full_name}'s number is unlocked.` });
     } catch (error) {
-      setActionError(failureMessage(error, `Could not unlock ${worker.full_name}'s number.`));
+      notify({ tone: 'error', message: failureMessage(error, `Could not unlock ${worker.full_name}'s number.`) });
       void load();
     } finally {
       setBusy(null);
@@ -122,7 +120,6 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
   const reset = async (worker: KioskPinHelpWorker): Promise<void> => {
     loadSeq.current += 1;
     setBusy(worker.employee_id);
-    setActionError(null);
     setResetError(null);
     try {
       const result = await helpApi.reset(worker.employee_id, { mode: resetMode, ...(resetMode === 'custom' ? { pin: customPin } : {}) });
@@ -137,7 +134,7 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
       const message = failureMessage(error, `Could not give ${worker.full_name} a new PIN.`);
       const code = error instanceof ApiError && error.data && typeof error.data === 'object' ? (error.data as Record<string, unknown>).code : null;
       if (code === 'employee_portal_required' || code === 'pin_unavailable') setResetError(message);
-      else { setDialogue(null); setActionError(message); }
+      else { setDialogue(null); notify({ tone: 'error', message }); }
       void load();
     } finally {
       setBusy(null);
@@ -180,7 +177,6 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
       )}
 
       {loadError && <Alert tone="error">{loadError}</Alert>}
-      {actionError && <Alert tone="error">{actionError}</Alert>}
       {!help && !loadError && <p role="status" className="text-sm text-neutral-600">Loading time clock PINs…</p>}
 
       {help && !help.review_groups_assigned && (

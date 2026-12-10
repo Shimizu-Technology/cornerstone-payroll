@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import StandingChangesSettings from './StandingChangesSettings';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), canEdit: true }));
 vi.mock('@/services/api', () => ({ default: { get: mocks.get, post: mocks.post, patch: mocks.patch } }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 6, activeCompany: { id: 6, name: 'Example Client' } }) }));
@@ -42,7 +44,7 @@ it('retains the employee and job draft after a refused save and displays the err
   await screen.findByLabelText('Employee');
   fireEvent.change(screen.getByLabelText('Employee'), { target: { value: '1' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save default' }));
-  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Saved job is inactive');
+  expect((await screen.findByRole('alert')).textContent).toContain('Saved job is inactive');
   expect((screen.getByLabelText('Employee') as HTMLSelectElement).value).toBe('1');
 });
 it('recovers a failed defaults request without an indefinite loading state', async () => {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within, type RenderOptions } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,8 @@ import {
 } from '@/lib/agency-notice-routing';
 import type { AgencyNoticeDetail, AgencyNoticeQueueResponse } from '@/services/agency-notices';
 import { AgencyNotices } from './AgencyNotices';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 const apiMocks = vi.hoisted(() => ({
   list: vi.fn(),
@@ -341,6 +343,7 @@ describe('AgencyNotices page', () => {
     fireEvent.click(saveBtn);
 
     await waitFor(() => expect(apiMocks.create).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('Agency notice logged.')).toBeTruthy();
   });
 
   it('displays retained proof history including unlinked documents and downloads proof when switch is off', async () => {

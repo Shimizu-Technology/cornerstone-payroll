@@ -764,7 +764,7 @@ export function EmployeeContactDetails({
                                   Edit
                                 </Button>
                                 {state.saved && (
-                                  <span role="status" className="inline-flex items-center gap-1 text-xs font-semibold text-success-700">
+                                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-success-700">
                                     <ContactSaveResult request={state.submittedRequest} />
                                   </span>
                                 )}
@@ -797,7 +797,7 @@ export function EmployeeContactDetails({
                     <div className="flex items-start justify-between gap-4">
                       <EmployeeNameBlock employee={employee} />
                       {state.saved && !open && (
-                        <span role="status" className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-success-700">
+                        <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-success-700">
                           <ContactSaveResult request={state.submittedRequest} />
                         </span>
                       )}

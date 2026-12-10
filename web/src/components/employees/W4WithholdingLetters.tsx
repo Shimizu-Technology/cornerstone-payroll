@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useFeedback, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -58,7 +58,6 @@ export function W4WithholdingLetters({ companyId, employeeId }: { companyId: num
   const [draft, setDraft] = useState<WithholdingLetterInput>();
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState(false);
-  const [saveError, setSaveError] = useState('');
   const [reload, setReload] = useState(0);
   const agencyInput = useRef<HTMLSelectElement>(null);
 
@@ -77,7 +76,6 @@ export function W4WithholdingLetters({ companyId, employeeId }: { companyId: num
   }, [editing, correcting]);
 
   const showDraft = (letter?: WithholdingLetter) => {
-    setSaveError('');
     setDraft(letter ? { ...letter, begin_on: letter.begin_on ?? '', adjustments: letter.adjustments ?? {}, corrects_letter_id: letter.id } : blankLetter);
   };
 
@@ -85,14 +83,13 @@ export function W4WithholdingLetters({ companyId, employeeId }: { companyId: num
     if (!draft || busy) return;
 
     setBusy(true);
-    setSaveError('');
     try {
       await withholdingLettersApi.create(companyId, employeeId, draft);
       notify({ tone: 'success', message: draft.corrects_letter_id ? 'Letter correction recorded.' : 'Withholding letter recorded.' });
       setDraft(undefined);
       setReload(value => value + 1);
     } catch (caught) {
-      setSaveError(caught instanceof Error ? caught.message : 'The letter could not be recorded.');
+      notify({ tone: 'error', message: caught instanceof Error ? caught.message : 'The letter could not be recorded.' });
     } finally {
       setBusy(false);
     }
@@ -172,7 +169,6 @@ export function W4WithholdingLetters({ companyId, employeeId }: { companyId: num
               </label>
             </>
           )}
-          {saveError && <ActionFeedback tone="error" message={saveError} />}
           <div className="flex flex-wrap gap-2">
             <Button type="button" onClick={() => void save()}>{busy ? 'Recording…' : 'Save letter'}</Button>
             <Button type="button" variant="outline" onClick={() => setDraft(undefined)}>Cancel</Button>

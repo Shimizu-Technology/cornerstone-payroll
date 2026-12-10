@@ -222,6 +222,8 @@ export function EmployeeContactCard({
         return;
       }
       const parsed = extractContactValidation(caught);
+      // Field problems stay beside their fields; the toast says the save did not go through.
+      notify({ tone: 'error', message: parsed.message || 'Contact details were not saved. Try again.' });
       setState((prev) => ({
         ...INITIAL_ROW_STATE,
         error: parsed.message,
@@ -331,7 +333,7 @@ export function EmployeeContactCard({
               </div>
             </dl>
             {state.saved && (
-              <p role="status" className="inline-flex items-center gap-1 text-sm font-semibold text-success-700">
+              <p className="inline-flex items-center gap-1 text-sm font-semibold text-success-700">
                 <ContactSaveResult request={state.submittedRequest} />
               </p>
             )}

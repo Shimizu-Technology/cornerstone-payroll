@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render as rtlRender, screen, waitFor, within, type RenderOptions } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { User } from '@/types';
 import { Users } from './Users';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 const apiMocks = vi.hoisted(() => ({
   users: {
@@ -208,7 +210,7 @@ it('recovers an eligible pending login after the operator reviews and confirms a
   const dialog = within(screen.getByRole('dialog', { name: 'Recover login for Ari Ledger' }));
   await user.type(dialog.getByRole('textbox', { name: 'Clerk user ID' }), 'user_recipient');
   await user.click(dialog.getByRole('button', { name: 'Look up account' }));
-  await dialog.findByText('Clerk user ID could not be verified');
+  await screen.findByText('Clerk user ID could not be verified');
   await user.click(dialog.getByRole('button', { name: 'Look up account' }));
   await dialog.findByText('Clerk Recipient');
   expect(apiMocks.users.lookupClerkId).toHaveBeenLastCalledWith(2, 'user_recipient');
@@ -216,7 +218,7 @@ it('recovers an eligible pending login after the operator reviews and confirms a
   expect(bindButton.disabled).toBe(true);
   await user.click(dialog.getByRole('radio', { name: 'verified@example.test' }));
   await user.click(bindButton);
-  await dialog.findByText('This Clerk user ID is already bound');
+  await screen.findByText('This Clerk user ID is already bound');
   await user.click(bindButton);
 
   expect(apiMocks.users.bindClerkId).toHaveBeenLastCalledWith(2, {

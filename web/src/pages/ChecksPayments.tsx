@@ -1,4 +1,5 @@
 import { PaymentReleaseReasonSelect } from '@/components/checks/PaymentReleaseReasonSelect';
+import { refreshWarning } from '@/components/ui/run-with-feedback';
 import type { PaymentReleaseReason } from '@/types';
 import { formatDate } from '@/lib/display-date';
 import { stagingCsv, stagingFilename } from '../lib/staging';
@@ -437,8 +438,10 @@ export function ChecksPayments() {
       const response = await nonEmployeeChecksApi.supersedeWithPayrollItem(linkingCheck.id, selectedPayrollItemId, linkReason.trim(), recipientVerified);
       handleSavedCheck(response.non_employee_check);
       setLinkingCheck(null);
-      await loadChecks();
+      const linked = 'Check linked to the payroll check it duplicated. It no longer counts as a separate payment.';
       setCheckRegisterRefreshVersion(value => value + 1);
+      // The link is saved; a list that fails to reload is a warning, not a failed link.
+      await loadChecks().then(() => notify({ tone: 'success', message: linked }), () => notify({ tone: 'warning', message: refreshWarning(linked) }));
     } catch (err) {
       setLinkError(err instanceof Error ? err.message : 'Could not link this check');
     } finally {

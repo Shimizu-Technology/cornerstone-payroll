@@ -1,4 +1,5 @@
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
+import { refreshWarning, useRunWithFeedback } from '@/components/ui/run-with-feedback';
 import { useState, useEffect, useCallback } from 'react';
 import { AlertCircle, ChevronDown, ChevronRight, CircleDollarSign, Link2, Plus, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -66,6 +67,7 @@ export default function EmployeeLoans() {
   const [loanActionId, setLoanActionId] = useState<number | null>(null);
   const [loanActionError, setLoanActionError, loanActionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const { notify } = useFeedback();
+  const run = useRunWithFeedback();
   const [stopReason, setStopReason] = useState('');
 
   const loadLoans = useCallback(async () => {
@@ -253,7 +255,9 @@ export default function EmployeeLoans() {
         ...(loanSchedulesEnabled && formData.schedule_key ? { deduction_schedule: formData.deduction_schedule } : {}),
         notes: formData.notes || undefined,
       });
-      notify({ tone: 'success', message: `${formData.name.trim() || 'Deduction'} added.` });
+      // Toasts here never repeat the loan's name: its row button carries that name,
+      // and the toast's Dismiss button is named after its message.
+      notify({ tone: 'success', message: formData.tracking_mode === 'recurring_no_balance' ? 'Deduction added.' : 'Loan added.' });
       setShowForm(false);
       resetForm();
       await loadLoans();
@@ -290,8 +294,14 @@ export default function EmployeeLoans() {
   };
 
   const handleWaiveCarry = async (loanId: number, amount: number, reason: string) => {
+    // Errors go back to the waiver form; a failed reload after the waiver is a warning.
     const res = await employeeLoansApi.waiveScheduledCarry(loanId, amount, reason);
-    await keepUpdatedLoanVisible(res.loan, res.loan_schedule);
+    try {
+      await keepUpdatedLoanVisible(res.loan, res.loan_schedule);
+      notify({ tone: 'success', message: `Waived ${formatCurrency(amount)} of the carried amount.` });
+    } catch {
+      notify({ tone: 'warning', message: refreshWarning(`Waived ${formatCurrency(amount)} of the carried amount.`) });
+    }
   };
 
   const handleRecordAddition = async (loanId: number) => {
@@ -328,7 +338,7 @@ export default function EmployeeLoans() {
     try {
       const res = await employeeLoansApi.markPaidOff(loan.id, undefined, 'Marked paid off from Employee Loans page');
       await keepUpdatedLoanVisible(res.loan);
-      notify({ tone: 'success', message: `${loan.name || 'Loan'} marked paid off.` });
+      notify({ tone: 'success', message: 'Loan marked paid off.' });
     } catch (err) {
       setLoanActionError(err instanceof Error ? err.message : 'Failed to mark loan paid off');
     } finally {
@@ -344,14 +354,12 @@ export default function EmployeeLoans() {
 
     setLoanActionId(loan.id);
     setLoanActionError(null);
-    try {
-      const res = await employeeLoansApi.suspend(loan.id, 'Paused from Employee Loans page');
-      await keepUpdatedLoanVisible(res.loan);
-    } catch (err) {
-      setLoanActionError(err instanceof Error ? err.message : 'Failed to pause deduction');
-    } finally {
-      setLoanActionId(null);
-    }
+    const outcome = await run(() => employeeLoansApi.suspend(loan.id, 'Paused from Employee Loans page'), {
+      success: "Deduction paused. It won't be taken from paychecks until you resume it.", error: 'Failed to pause deduction', silent: () => true,
+      refresh: res => keepUpdatedLoanVisible(res.loan),
+    });
+    if (!outcome.ok) setLoanActionError(outcome.message);
+    setLoanActionId(null);
   };
 
   const handleReactivate = async (loan: EmployeeLoan) => {
@@ -366,14 +374,12 @@ export default function EmployeeLoans() {
 
     setLoanActionId(loan.id);
     setLoanActionError(null);
-    try {
-      const res = await employeeLoansApi.reactivate(loan.id, 'Resumed from Employee Loans page');
-      await keepUpdatedLoanVisible(res.loan);
-    } catch (err) {
-      setLoanActionError(err instanceof Error ? err.message : 'Failed to resume deduction');
-    } finally {
-      setLoanActionId(null);
-    }
+    const outcome = await run(() => employeeLoansApi.reactivate(loan.id, 'Resumed from Employee Loans page'), {
+      success: "Deduction resumed. It applies after the next recalculation.", error: 'Failed to resume deduction', silent: () => true,
+      refresh: res => keepUpdatedLoanVisible(res.loan),
+    });
+    if (!outcome.ok) setLoanActionError(outcome.message);
+    setLoanActionId(null);
   };
 
   const handleStop = async (loan: EmployeeLoan) => {
@@ -385,15 +391,12 @@ export default function EmployeeLoans() {
 
     setLoanActionId(loan.id);
     setLoanActionError(null);
-    try {
-      const res = await employeeLoansApi.stop(loan.id, stopReason.trim());
-      await keepUpdatedLoanVisible(res.loan);
-      setStopReason('');
-    } catch (err) {
-      setLoanActionError(err instanceof Error ? err.message : 'Failed to stop deduction');
-    } finally {
-      setLoanActionId(null);
-    }
+    const outcome = await run(() => employeeLoansApi.stop(loan.id, stopReason.trim()), {
+      success: 'Deduction stopped permanently. Its history is kept.', error: 'Failed to stop deduction', silent: () => true,
+      refresh: async res => { setStopReason(''); await keepUpdatedLoanVisible(res.loan); },
+    });
+    if (!outcome.ok) setLoanActionError(outcome.message);
+    setLoanActionId(null);
   };
 
   const handleDeleteLoan = async (loan: EmployeeLoan) => {
@@ -407,7 +410,7 @@ export default function EmployeeLoans() {
     setLoanActionError(null);
     try {
       await employeeLoansApi.delete(loan.id);
-      notify({ tone: 'success', message: `${loan.name || (recordLabel === 'loan' ? 'Loan' : 'Deduction')} deleted.` });
+      notify({ tone: 'success', message: recordLabel === 'loan' ? 'Loan deleted.' : 'Deduction deleted.' });
       setExpandedLoanId(null);
       setExpandedLoan(null);
       await loadLoans();

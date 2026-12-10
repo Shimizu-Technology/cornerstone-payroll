@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Link, useParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
 import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
@@ -60,7 +60,8 @@ export function CompanyCredentials() {
 
   const [data, setData] = useState<CompanyCredentialsResponse | null>();
   const [error, setError] = useState('');
-  const [saved, setSaved] = useState('');
+  // Results go straight to the toast, so a repeated identical save confirms again.
+  const { notify } = useFeedback();
   const [attempt, setAttempt] = useState(0);
   const [creating, setCreating] = useState(false);
 
@@ -86,7 +87,7 @@ export function CompanyCredentials() {
 
   function reload(message?: string) {
     setError('');
-    if (message) setSaved(message);
+    if (message) notify({ tone: 'success', message });
     setCreating(false);
     setAttempt(value => value + 1);
   }
@@ -96,7 +97,7 @@ export function CompanyCredentials() {
       await credentialsApi.updateType(companyId, type.id, { status: 'archived' });
       reload(`Archived ${type.name}.`);
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : 'Credential type could not be archived.');
+      notify({ tone: 'error', message: problem instanceof Error ? problem.message : 'Credential type could not be archived.' });
     }
   }
 
@@ -109,7 +110,6 @@ export function CompanyCredentials() {
 
       <div className="mx-auto max-w-5xl space-y-4 px-4 pb-8 sm:px-6">
         {error && <Alert role="alert" tone="error">{error}</Alert>}
-        {saved && <ActionFeedback tone="success" message={saved} />}
 
         {data === undefined && !error && (
           <p role="status" className="text-sm text-neutral-600">Loading credentials…</p>

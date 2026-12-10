@@ -1,6 +1,6 @@
 import { formatGuamDate } from '@/lib/utils';
 import { useEffect, useState } from 'react';
-import { ActionFeedback } from '@/components/ui/action-feedback';
+import { ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -22,9 +22,9 @@ export function ContactChangeActivity({ staffCompanyId, companyName }: { staffCo
   const [kind, setKind] = useState<ContactActivityFilters['kind']>();
   const [search, setSearch] = useState('');
   const [error, setError] = useState('');
+  const { notify } = useFeedback();
   // The API answers feature_off while contact and address updates are off.
   const [featureOff, setFeatureOff] = useState(false);
-  const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [reload, setReload] = useState(0);
@@ -68,13 +68,12 @@ export function ContactChangeActivity({ staffCompanyId, companyName }: { staffCo
     if (!staffCompanyId) return;
     setSaving(true);
     setError('');
-    setNotice('');
     try {
       const result = 'id' in target
         ? await staffEmployeeContactChangesApi.confirm(staffCompanyId, target.id)
         : await staffEmployeeContactChangesApi.confirmAll(staffCompanyId, { kind, search: searchFilter }, target.throughId);
       const count = result.confirmed_count;
-      setNotice(count ? `${count} ${count === 1 ? 'change' : 'changes'} confirmed on payroll.` : 'Already confirmed on payroll.');
+      notify({ tone: 'success', message: count ? `${count} ${count === 1 ? 'change' : 'changes'} confirmed on payroll.` : 'Already confirmed on payroll.' });
       setReload((value) => value + 1);
       setConfirmAllOpen(false);
     } catch (err) {
@@ -86,7 +85,7 @@ export function ContactChangeActivity({ staffCompanyId, companyName }: { staffCo
         setMeta(undefined);
         setFeatureOff(true);
       } else {
-        setError(err instanceof Error ? err.message : 'Could not confirm these changes.');
+        notify({ tone: 'error', message: err instanceof Error ? err.message : 'Could not confirm these changes.' });
       }
     } finally {
       setSaving(false);
@@ -138,7 +137,6 @@ export function ContactChangeActivity({ staffCompanyId, companyName }: { staffCo
       )}
 
       {error && <ActionFeedback tone="error" message={error} />}
-      {notice && <ActionFeedback tone="success" message={notice} />}
       {loading && <p role="status" className="py-5 text-sm text-neutral-600">Loading contact changes…</p>}
       {!loading && !error && rows.length === 0 && (
         <p className="py-5 text-sm text-neutral-600">
