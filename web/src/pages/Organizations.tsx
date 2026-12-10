@@ -1,8 +1,26 @@
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { invitationNotSent, invitationOutcomeMessage } from '@/lib/invitationOutcome';
-import { useCallback, useEffect, useState } from 'react';
+import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router';
-import { AlertCircle, Building2, Check, Landmark, Mail, MailX, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, UserCheck, UserX, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Building2,
+  Check,
+  Landmark,
+  Mail,
+  MailX,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  Trash2,
+  UserCheck,
+  UserX,
+  X,
+} from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { readStepUpResponse, stepUpThrownMessage } from '@/components/tax-setup/stepUp';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
@@ -21,10 +39,44 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { ApiError, organizationsApi, usersApi, type OrganizationAdminSummary, type OrganizationCompanyTransferPreview, type OrganizationCreatePayload, type OrganizationCreateResponse, type OrganizationSummary } from '@/services/api';
+import {
+  ApiError,
+  organizationsApi,
+  type OrganizationAdminDeleteResponse,
+  type OrganizationAdminSummary,
+  type OrganizationAdminWriteResponse,
+  type OrganizationCompanyTransferPreview,
+  type OrganizationCreatePayload,
+  type OrganizationCreateResponse,
+  type OrganizationSummary,
+} from '@/services/api';
 import type { PaginationMeta } from '@/types';
 
-const TAX_SETUP_LINK_CLASS = 'inline-flex min-h-11 items-center justify-center whitespace-nowrap rounded-full border border-neutral-300 bg-white/80 px-3.5 text-xs font-semibold text-neutral-700 hover:border-primary-300 hover:bg-primary-50/60 hover:text-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-9';
+const TAX_SETUP_LINK_CLASS =
+  'inline-flex min-h-11 items-center justify-center whitespace-nowrap rounded-full border border-neutral-300 bg-white/80 px-3.5 text-xs font-semibold text-neutral-700 hover:border-primary-300 hover:bg-primary-50/60 hover:text-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-9';
+
+function isInviteFailed(admin: OrganizationAdminSummary): boolean {
+  return Boolean(admin.invitation_pending && (admin.invite_email_status === 'failed' || admin.invite_email_status === 'refused'));
+}
+
+function isLastActiveOrgAdmin(organization: OrganizationSummary, admin: OrganizationAdminSummary): boolean {
+  if (admin.active === false) return false;
+  const activeAdmins = organization.org_admins.filter((candidate) => candidate.active !== false);
+  return activeAdmins.length <= 1 && activeAdmins.some((candidate) => candidate.id === admin.id);
+}
+
+function AdminStatusBadge({ admin }: { admin: OrganizationAdminSummary }) {
+  if (admin.active === false) {
+    return <Badge variant="secondary">Inactive</Badge>;
+  }
+  if (isInviteFailed(admin)) {
+    return <Badge variant="warning">Invite failed</Badge>;
+  }
+  if (admin.invitation_pending) {
+    return <Badge variant="info">Pending invite</Badge>;
+  }
+  return null;
+}
 
 export function Organizations() {
   const [organizations, setOrganizations] = useState<OrganizationSummary[]>([]);
@@ -50,9 +102,43 @@ export function Organizations() {
   const [newAdminName, setNewAdminName] = useState('');
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newDemo, setNewDemo] = useState(false);
-  const createWithStepUp = useOptionalStepUpRequest(useCallback(
-    (token: string, payload: OrganizationCreatePayload) => organizationsApi.createWithToken(token, payload), []),
-  { notifyMfaRequired: false });
+  const createWithStepUp = useOptionalStepUpRequest(
+    useCallback((token: string, payload: OrganizationCreatePayload) => organizationsApi.createWithToken(token, payload), []),
+    { notifyMfaRequired: false }
+  );
+  const createAdminWithStepUp = useOptionalStepUpRequest(
+    useCallback(
+      (token: string, args: { organizationId: number; email: string; name?: string }) =>
+        organizationsApi.createAdminUserWithToken(token, args.organizationId, { email: args.email, name: args.name }),
+      []
+    ),
+    { notifyMfaRequired: false }
+  );
+  const updateAdminWithStepUp = useOptionalStepUpRequest(
+    useCallback(
+      (token: string, args: { organizationId: number; userId: number; data: { name?: string; email?: string; active?: boolean } }) =>
+        organizationsApi.updateAdminUserWithToken(token, args.organizationId, args.userId, args.data),
+      []
+    ),
+    { notifyMfaRequired: false }
+  );
+  const resendAdminWithStepUp = useOptionalStepUpRequest(
+    useCallback(
+      (token: string, args: { organizationId: number; userId: number }) =>
+        organizationsApi.resendAdminInvitationWithToken(token, args.organizationId, args.userId),
+      []
+    ),
+    { notifyMfaRequired: false }
+  );
+  const deleteAdminWithStepUp = useOptionalStepUpRequest(
+    useCallback(
+      (token: string, args: { organizationId: number; userId: number }) =>
+        organizationsApi.deleteAdminUserWithToken(token, args.organizationId, args.userId),
+      []
+    ),
+    { notifyMfaRequired: false }
+  );
+
   const [newError, setNewError, newErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [isTransferring, setIsTransferring] = useState(false);
   const [transferCompanyId, setTransferCompanyId] = useState('');
@@ -78,6 +164,13 @@ export function Organizations() {
   const [adminEmail, setAdminEmail] = useState('');
   const [adminError, setAdminError, adminErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [isSavingAdmin, setIsSavingAdmin] = useState(false);
+
+  const [editingAdminTarget, setEditingAdminTarget] = useState<{ organizationId: number; admin: OrganizationAdminSummary } | null>(null);
+  const [editAdminName, setEditAdminName] = useState('');
+  const [editAdminEmail, setEditAdminEmail] = useState('');
+  const [editAdminError, setEditAdminError, editAdminErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const [isSavingAdminEdit, setIsSavingAdminEdit] = useState(false);
+
   const [adminActionId, setAdminActionId] = useState<number | null>(null);
 
   const fetchOrganizations = useCallback(async (nextPage = page) => {
@@ -139,14 +232,15 @@ export function Organizations() {
     setIsSavingNew(true);
     setNewError(null);
     try {
+      const cleanedEmail = cleanEmailInput(newAdminEmail).trim();
       const payload: OrganizationCreatePayload = {
         name: newName.trim(),
         slug: newSlug.trim() || undefined,
         client_limit: newUnlimitedClients ? null : parseClientLimit(newClientLimit),
         unlimited_clients: newUnlimitedClients,
         primary_company_name: newPrimaryCompanyName.trim(),
-        admin: newAdminEmail.trim() ? {
-          email: newAdminEmail.trim(),
+        admin: cleanedEmail ? {
+          email: cleanedEmail,
           name: newAdminName.trim() || undefined,
         } : undefined,
       };
@@ -154,7 +248,9 @@ export function Organizations() {
       if (newDemo) {
         // A demo organization needs a fresh sign-in check (#970).
         const result = await readStepUpResponse<OrganizationCreateResponse>(
-          await createWithStepUp({ ...payload, demo: true }), 'Failed to create organization');
+          await createWithStepUp({ ...payload, demo: true }),
+          'Failed to create organization'
+        );
         if (!result.ok) {
           setNewError(result.failure.message);
           return;
@@ -234,6 +330,19 @@ export function Organizations() {
     setEditUnlimitedClients(organization.unlimited_clients);
     setEditClientLimit(String(organization.client_limit ?? 3));
     setEditError(null);
+    setEditingAdminTarget(null);
+    setEditAdminError(null);
+  };
+
+  const handleCloseEdit = () => {
+    setEditingId(null);
+    setEditError(null);
+    setEditingAdminTarget(null);
+    setEditAdminError(null);
+    if (adminOrgId === editingId) {
+      setAdminOrgId(null);
+      setAdminError(null);
+    }
   };
 
   const handleSaveEdit = async () => {
@@ -257,7 +366,7 @@ export function Organizations() {
         unlimited_clients: editUnlimitedClients,
       });
       setEditingId(null);
-      showSuccess('Organization updated');
+      showSuccess('Organization updated.');
       await fetchOrganizations();
     } catch (err) {
       setEditError(err instanceof ApiError ? err.message : 'Failed to update organization');
@@ -271,11 +380,14 @@ export function Organizations() {
     setAdminName('');
     setAdminEmail('');
     setAdminError(null);
+    setEditingAdminTarget(null);
+    setEditAdminError(null);
   };
 
   const handleCreateAdmin = async () => {
     if (!adminOrgId) return;
-    if (!adminEmail.trim()) {
+    const cleanedEmail = cleanEmailInput(adminEmail).trim();
+    if (!cleanedEmail) {
       setAdminError('Admin email is required');
       return;
     }
@@ -283,78 +395,433 @@ export function Organizations() {
     setIsSavingAdmin(true);
     setAdminError(null);
     try {
-      const response = await organizationsApi.createAdminUser(adminOrgId, {
-        email: adminEmail.trim(),
-        name: adminName.trim() || undefined,
-      });
-      showSuccess(`Organization admin created. ${invitationOutcomeMessage(response)}`.trim(), invitationNotSent(response) ? 'warning' : 'success');
+      const result = await readStepUpResponse<OrganizationAdminWriteResponse>(
+        await createAdminWithStepUp({
+          organizationId: adminOrgId,
+          email: cleanedEmail,
+          name: adminName.trim() || undefined,
+        }),
+        'Failed to create organization admin'
+      );
+      if (!result.ok) {
+        setAdminError(result.failure.message);
+        return;
+      }
+      const response = result.body;
+      showSuccess(
+        `Organization admin created. ${invitationOutcomeMessage(response)}`.trim(),
+        invitationNotSent(response) ? 'warning' : 'success'
+      );
       setAdminOrgId(null);
+      setAdminName('');
+      setAdminEmail('');
       await fetchOrganizations();
     } catch (err) {
-      setAdminError(err instanceof ApiError ? err.message : 'Failed to create organization admin');
+      setAdminError(stepUpThrownMessage(err, 'Failed to create organization admin'));
     } finally {
       setIsSavingAdmin(false);
     }
   };
 
-  const handleRenameAdmin = async (admin: OrganizationAdminSummary) => {
-    const nextName = window.prompt('Admin name', admin.name);
-    if (nextName === null) return;
-    const trimmed = nextName.trim();
-    if (!trimmed || trimmed === admin.name) return;
+  const handleStartEditAdmin = (organization: OrganizationSummary, admin: OrganizationAdminSummary) => {
+    setEditingAdminTarget({ organizationId: organization.id, admin });
+    setEditAdminName(admin.name);
+    setEditAdminEmail(admin.email);
+    setEditAdminError(null);
+    setAdminOrgId(null);
+    setAdminError(null);
+  };
 
+  const handleSaveEditAdmin = async () => {
+    if (!editingAdminTarget) return;
+    const { organizationId, admin } = editingAdminTarget;
+    const trimmedName = editAdminName.trim();
+    if (!trimmedName) {
+      setEditAdminError('Admin name is required.');
+      return;
+    }
+
+    const payload: { name?: string; email?: string } = {};
+    if (trimmedName !== admin.name) {
+      payload.name = trimmedName;
+    }
+    if (admin.invitation_pending) {
+      const cleanedEmail = cleanEmailInput(editAdminEmail).trim().toLowerCase();
+      if (!cleanedEmail) {
+        setEditAdminError('Admin email is required.');
+        return;
+      }
+      if (cleanedEmail !== admin.email.toLowerCase()) {
+        payload.email = cleanedEmail;
+      }
+    }
+
+    if (Object.keys(payload).length === 0) {
+      setEditingAdminTarget(null);
+      setEditAdminError(null);
+      return;
+    }
+
+    setIsSavingAdminEdit(true);
+    setEditAdminError(null);
+    try {
+      const result = await readStepUpResponse<OrganizationAdminWriteResponse>(
+        await updateAdminWithStepUp({ organizationId, userId: admin.id, data: payload }),
+        'Failed to update organization admin'
+      );
+      if (!result.ok) {
+        setEditAdminError(result.failure.message);
+        return;
+      }
+      const response = result.body;
+      const outcome = response.invitation_delivery_status ? invitationOutcomeMessage(response) : '';
+      showSuccess(
+        outcome ? `Organization admin updated. ${outcome}` : 'Organization admin updated.',
+        response.invitation_delivery_status && invitationNotSent(response) ? 'warning' : 'success'
+      );
+      setEditingAdminTarget(null);
+      await fetchOrganizations();
+    } catch (err) {
+      setEditAdminError(stepUpThrownMessage(err, 'Failed to update organization admin'));
+    } finally {
+      setIsSavingAdminEdit(false);
+    }
+  };
+
+  const handleResendAdminInvitation = async (organization: OrganizationSummary, admin: OrganizationAdminSummary) => {
     setAdminActionId(admin.id);
     setError(null);
     try {
-      await usersApi.update(admin.id, { name: trimmed });
-      showSuccess('Organization admin updated');
+      const result = await readStepUpResponse<OrganizationAdminWriteResponse>(
+        await resendAdminWithStepUp({ organizationId: organization.id, userId: admin.id }),
+        'Failed to resend invitation'
+      );
+      if (!result.ok) {
+        setError(result.failure.message);
+        return;
+      }
+      const response = result.body;
+      showSuccess(
+        `Invitation resent to ${admin.email}. ${invitationOutcomeMessage(response)}`.trim(),
+        invitationNotSent(response) ? 'warning' : 'success'
+      );
       await fetchOrganizations();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to update organization admin');
+      setError(stepUpThrownMessage(err, 'Failed to resend invitation'));
     } finally {
       setAdminActionId(null);
     }
   };
 
-  const handleToggleAdminActive = async (admin: OrganizationAdminSummary) => {
+  const handleToggleAdminActive = async (organization: OrganizationSummary, admin: OrganizationAdminSummary) => {
+    const nextActive = admin.active === false;
+    if (!nextActive && isLastActiveOrgAdmin(organization, admin)) {
+      setError('Cannot deactivate the last active organization admin.');
+      return;
+    }
+
     setAdminActionId(admin.id);
     setError(null);
     try {
-      if (admin.active === false) {
-        await usersApi.activate(admin.id);
-        showSuccess('Organization admin activated');
+      const result = await readStepUpResponse<OrganizationAdminWriteResponse>(
+        await updateAdminWithStepUp({ organizationId: organization.id, userId: admin.id, data: { active: nextActive } }),
+        'Failed to update organization admin'
+      );
+      if (!result.ok) {
+        setError(result.failure.message);
+        return;
+      }
+      showSuccess(nextActive ? 'Organization admin activated.' : 'Organization admin deactivated.');
+      await fetchOrganizations();
+    } catch (err) {
+      setError(stepUpThrownMessage(err, 'Failed to update organization admin'));
+    } finally {
+      setAdminActionId(null);
+    }
+  };
+
+  const handleRemoveAdmin = async (organization: OrganizationSummary, admin: OrganizationAdminSummary) => {
+    if (isLastActiveOrgAdmin(organization, admin)) {
+      setError('Cannot remove the last active organization admin.');
+      return;
+    }
+    if (!window.confirm(`Remove ${admin.name} (${admin.email}) as an organization admin?`)) return;
+
+    setAdminActionId(admin.id);
+    setError(null);
+    try {
+      const result = await readStepUpResponse<OrganizationAdminDeleteResponse>(
+        await deleteAdminWithStepUp({ organizationId: organization.id, userId: admin.id }),
+        'Failed to remove organization admin'
+      );
+      if (!result.ok) {
+        setError(result.failure.message);
+        return;
+      }
+      if (editingAdminTarget?.admin.id === admin.id) {
+        setEditingAdminTarget(null);
+      }
+      if (result.body.removed_mode === 'deactivated') {
+        showSuccess(result.body.message);
       } else {
-        await usersApi.deactivate(admin.id);
-        showSuccess('Organization admin deactivated');
+        showSuccess(`Removed ${admin.email}.`);
       }
       await fetchOrganizations();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to update organization admin');
+      setError(stepUpThrownMessage(err, 'Failed to remove organization admin'));
     } finally {
       setAdminActionId(null);
     }
   };
 
-  const handleDeleteAdmin = async (admin: OrganizationAdminSummary) => {
-    if (!window.confirm(`Delete ${admin.email}?`)) return;
-
-    setAdminActionId(admin.id);
-    setError(null);
-    try {
-      await usersApi.delete(admin.id);
-      showSuccess('Organization admin deleted');
-      await fetchOrganizations();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to delete organization admin');
-    } finally {
-      setAdminActionId(null);
-    }
+  const renderAdminInlineEditForm = (organization: OrganizationSummary) => {
+    if (!editingAdminTarget || editingAdminTarget.organizationId !== organization.id) return null;
+    const { admin } = editingAdminTarget;
+    const canEditEmail = Boolean(admin.invitation_pending);
+    return (
+      <div className="mt-3 space-y-3 rounded-xl border border-primary-200 bg-primary-50/40 p-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h5 className="text-sm font-semibold text-neutral-900">Edit Organization Admin</h5>
+            <p className="mt-0.5 text-xs text-neutral-600">
+              {canEditEmail
+                ? 'Changing a pending admin’s email sends a new invitation to the updated address. You’ll be asked to confirm it’s you.'
+                : 'Email can’t be changed after the invitation is accepted. You’ll be asked to confirm it’s you.'}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="min-h-11 min-w-11 p-0 sm:min-h-8 sm:min-w-8"
+            aria-label="Close edit admin form"
+            disabled={isSavingAdminEdit}
+            onClick={() => { setEditingAdminTarget(null); setEditAdminError(null); }}
+          >
+            <X className="h-4 w-4" />
+          </Button>
+        </div>
+        {editAdminError && (
+          <ActionFeedback retryKey={editAdminErrorFeedbackAttempt} tone="error" message={editAdminError} />
+        )}
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <Input
+            label="Admin name *"
+            value={editAdminName}
+            disabled={isSavingAdminEdit}
+            onChange={(event) => setEditAdminName(event.target.value)}
+          />
+          <Input
+            label="Admin email *"
+            type="email"
+            value={editAdminEmail}
+            disabled={!canEditEmail || isSavingAdminEdit}
+            onPaste={(event) => pasteCleanEmail(event, (value) => setEditAdminEmail(value))}
+            onBlur={() => setEditAdminEmail((value) => cleanEmailInput(value))}
+            onChange={(event) => setEditAdminEmail(event.target.value)}
+          />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" className="min-h-11 sm:min-h-9" onClick={handleSaveEditAdmin} disabled={isSavingAdminEdit}>
+            {isSavingAdminEdit ? 'Saving...' : 'Save Admin'}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="min-h-11 sm:min-h-9"
+            disabled={isSavingAdminEdit}
+            onClick={() => { setEditingAdminTarget(null); setEditAdminError(null); }}
+          >
+            Cancel
+          </Button>
+        </div>
+      </div>
+    );
   };
+
+  const renderAddAdminInlineForm = (organization: OrganizationSummary) => {
+    if (adminOrgId !== organization.id) return null;
+    return (
+      <div className="mt-3 space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h5 className="text-sm font-semibold text-neutral-900">Add Organization Admin</h5>
+            <p className="mt-0.5 text-xs text-neutral-600">
+              {organization.demo
+                ? 'The new admin is created under the primary company and their email is automatically approved for this demo. You’ll be asked to confirm it’s you.'
+                : 'The new admin is created under the organization’s primary company. You’ll be asked to confirm it’s you.'}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="min-h-11 min-w-11 p-0 sm:min-h-8 sm:min-w-8"
+            aria-label="Close add admin form"
+            disabled={isSavingAdmin}
+            onClick={() => { setAdminOrgId(null); setAdminError(null); }}
+          >
+            <X className="h-4 w-4" />
+          </Button>
+        </div>
+        {adminError && (
+          <ActionFeedback retryKey={adminErrorFeedbackAttempt} tone="error" message={adminError} />
+        )}
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <Input
+            placeholder="Admin email *"
+            label="Admin email *"
+            type="email"
+            value={adminEmail}
+            disabled={isSavingAdmin}
+            onPaste={(event) => pasteCleanEmail(event, (value) => setAdminEmail(value))}
+            onBlur={() => setAdminEmail((value) => cleanEmailInput(value))}
+            onChange={(event) => setAdminEmail(event.target.value)}
+          />
+          <Input
+            placeholder="Admin name (optional)"
+            label="Admin name (optional)"
+            value={adminName}
+            disabled={isSavingAdmin}
+            onChange={(event) => setAdminName(event.target.value)}
+          />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" className="min-h-11 sm:min-h-9" onClick={handleCreateAdmin} disabled={isSavingAdmin}>
+            {isSavingAdmin ? 'Creating...' : 'Create Admin'}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="min-h-11 sm:min-h-9"
+            disabled={isSavingAdmin}
+            onClick={() => { setAdminOrgId(null); setAdminError(null); }}
+          >
+            Cancel
+          </Button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderAdminManagementSection = (organization: OrganizationSummary) => (
+    <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 className="text-sm font-semibold text-neutral-900">Organization Admins</h4>
+          <p className="mt-0.5 text-xs text-neutral-600">
+            Edit admin names or pending emails, resend failed or pending invitations, add more admins, or remove admins. At least one active admin is required.
+          </p>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-11 sm:min-h-9"
+          onClick={() => handleStartAdmin(organization)}
+        >
+          <Plus className="mr-1.5 h-4 w-4" />Add Admin
+        </Button>
+      </div>
+
+      {organization.org_admins.length === 0 ? (
+        <p className="mt-3 text-sm text-danger-600">No organization admins yet. Use Add Admin above to invite one.</p>
+      ) : (
+        <div className="mt-3 divide-y divide-neutral-200 rounded-lg border border-neutral-200 bg-white">
+          {organization.org_admins.map((admin) => {
+            const lastActive = isLastActiveOrgAdmin(organization, admin);
+            const isProtected = Boolean(admin.platform_owner);
+            const busy = adminActionId === admin.id;
+            const canResend = Boolean(admin.invitation_pending && admin.active !== false);
+            return (
+              <div key={admin.id} className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="break-words text-sm font-medium text-neutral-900">{admin.name}</p>
+                    <AdminStatusBadge admin={admin} />
+                  </div>
+                  <p className="break-all text-xs text-neutral-500">{admin.email}</p>
+                  {lastActive && (
+                    <p className="mt-1 text-xs text-neutral-500">Last active admin — add another active admin before removing or deactivating.</p>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {canResend && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={isInviteFailed(admin) ? 'primary' : 'outline'}
+                      className="min-h-11 sm:min-h-8"
+                      disabled={busy}
+                      onClick={() => handleResendAdminInvitation(organization, admin)}
+                    >
+                      <Send className="mr-1.5 h-3.5 w-3.5" />
+                      {busy ? 'Sending...' : 'Resend invite'}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 sm:min-h-8"
+                    disabled={busy || isProtected}
+                    aria-label={`Edit ${admin.name}`}
+                    onClick={() => handleStartEditAdmin(organization, admin)}
+                  >
+                    <Pencil className="mr-1.5 h-3.5 w-3.5" />Edit
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 sm:min-h-8"
+                    disabled={busy || isProtected || (admin.active !== false && lastActive)}
+                    title={admin.active !== false && lastActive ? 'Add another active admin before deactivating the last one.' : undefined}
+                    aria-label={`${admin.active === false ? 'Activate' : 'Deactivate'} ${admin.name}`}
+                    onClick={() => handleToggleAdminActive(organization, admin)}
+                  >
+                    {admin.active === false ? (
+                      <><UserCheck className="mr-1.5 h-3.5 w-3.5" />Activate</>
+                    ) : (
+                      <><UserX className="mr-1.5 h-3.5 w-3.5" />Deactivate</>
+                    )}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 text-danger-600 hover:text-danger-700 sm:min-h-8"
+                    disabled={busy || isProtected || lastActive}
+                    title={lastActive ? 'Add another active admin before removing the last one.' : undefined}
+                    aria-label={`Remove ${admin.name}`}
+                    onClick={() => handleRemoveAdmin(organization, admin)}
+                  >
+                    <Trash2 className="mr-1.5 h-3.5 w-3.5" />Remove
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {renderAdminInlineEditForm(organization)}
+      {renderAddAdminInlineForm(organization)}
+    </div>
+  );
 
   const activeCount = organizations.filter((org) => org.status === 'active').length;
   const totalCompanies = organizations.reduce((sum, org) => sum + org.companies_count, 0);
   const totalUsers = organizations.reduce((sum, org) => sum + org.users_count, 0);
   const totalOrganizations = meta?.total_count ?? organizations.length;
+  const standaloneAddAdminOrg = adminOrgId && adminOrgId !== editingId
+    ? organizations.find((org) => org.id === adminOrgId) ?? null
+    : null;
+  const standaloneEditAdminOrg = editingAdminTarget && editingAdminTarget.organizationId !== editingId
+    ? organizations.find((org) => org.id === editingAdminTarget.organizationId) ?? null
+    : null;
 
   return (
     <div>
@@ -362,10 +829,16 @@ export function Organizations() {
         title="Organizations"
         organizationWide
         description="Manage accounting firm workspaces and their administrators"
-        actions={<div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => setIsTransferring(true)} disabled={isTransferring}>Move existing client</Button>
-          <Button onClick={() => setIsAdding(true)} disabled={isAdding}><Plus className="mr-2 h-4 w-4" />New Organization</Button>
-        </div>}
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => setIsTransferring(true)} disabled={isTransferring}>
+              Move existing client
+            </Button>
+            <Button onClick={() => setIsAdding(true)} disabled={isAdding}>
+              <Plus className="mr-2 h-4 w-4" />New Organization
+            </Button>
+          </div>
+        }
       />
 
       <div className="p-4 sm:p-6 lg:p-8">
@@ -407,16 +880,22 @@ export function Organizations() {
         </div>
 
         {error && (
-          <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error}><AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-danger-600" />
-            <p className="text-danger-700">{error}</p></ActionFeedback>
+          <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error}>
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-danger-600" />
+            <p className="text-danger-700">{error}</p>
+          </ActionFeedback>
         )}
 
         {successMessage && (successTone === 'warning' ? (
-          <ActionFeedback tone="warning" message={successMessage}><MailX className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />
-            <p className="text-amber-900">{successMessage}</p></ActionFeedback>
+          <ActionFeedback tone="warning" message={successMessage}>
+            <MailX className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />
+            <p className="text-amber-900">{successMessage}</p>
+          </ActionFeedback>
         ) : (
-          <ActionFeedback tone="success" message={successMessage}><Mail className="mt-0.5 h-5 w-5 shrink-0 text-green-600" />
-            <p className="text-green-700">{successMessage}</p></ActionFeedback>
+          <ActionFeedback tone="success" message={successMessage}>
+            <Mail className="mt-0.5 h-5 w-5 shrink-0 text-green-600" />
+            <p className="text-green-700">{successMessage}</p>
+          </ActionFeedback>
         ))}
 
         {isTransferring && (
@@ -424,37 +903,85 @@ export function Organizations() {
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h3 className="text-base font-semibold text-neutral-900">Move an existing client into its own organization</h3>
-                <p className="mt-1 text-sm text-neutral-600">The company keeps its payroll history and ID. The selected invoice sender and its invoices move with it. Review the affected records before continuing.</p>
+                <p className="mt-1 text-sm text-neutral-600">
+                  The company keeps its payroll history and ID. The selected invoice sender and its invoices move with it. Review the affected records before continuing.
+                </p>
               </div>
-              <Button variant="ghost" size="sm" aria-label="Close transfer form" disabled={transferBusy} onClick={() => setIsTransferring(false)}><X className="h-4 w-4" /></Button>
+              <Button variant="ghost" size="sm" aria-label="Close transfer form" disabled={transferBusy} onClick={() => setIsTransferring(false)}>
+                <X className="h-4 w-4" />
+              </Button>
             </div>
             <div className="grid gap-3 md:grid-cols-3">
-              <label className="space-y-1 text-sm font-medium text-neutral-700">Existing company ID
+              <label className="space-y-1 text-sm font-medium text-neutral-700">
+                Existing company ID
                 <Input type="number" min={1} value={transferCompanyId} onChange={(event) => { setTransferCompanyId(event.target.value); setTransferPreview(null); }} />
               </label>
-              <label className="space-y-1 text-sm font-medium text-neutral-700">Invoice sender to move
+              <label className="space-y-1 text-sm font-medium text-neutral-700">
+                Invoice sender to move
                 <Select value={transferProfileId} onChange={(event) => { setTransferProfileId(event.target.value); setTransferPreview(null); }}>
                   <option value="">No invoice sender</option>
-                  {transferPreview?.billing_profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name} · {profile.invoice_count} invoices</option>)}
+                  {transferPreview?.billing_profiles.map((profile) => (
+                    <option key={profile.id} value={profile.id}>{profile.name} · {profile.invoice_count} invoices</option>
+                  ))}
                 </Select>
               </label>
-              <div className="flex items-end"><Button variant="outline" onClick={reviewTransfer} disabled={transferBusy}>{transferBusy ? 'Checking...' : 'Review transfer'}</Button></div>
-            </div>
-            {transferPreview && <div className="space-y-3 rounded-xl border border-neutral-200 bg-neutral-50 p-4 text-sm">
-              <p className="font-semibold text-neutral-900">{transferPreview.company.name} from {transferPreview.source_organization.name}</p>
-              <p className="text-neutral-700">{transferPreview.employee_count} employees · {transferPreview.payroll_periods} pay periods · {transferPreview.selected_invoice_count} selected invoices · {transferPreview.home_users_to_move} client users move · {transferPreview.staff_home_users_to_rehome} staff users return to the source company · {transferPreview.assignments_to_remove} staff assignments removed</p>
-              {transferPreview.billing_profiles.length > 0 && !transferProfileId && <p className="text-amber-800">No sender selected. Invoices under an organization sender will remain in the source workspace.</p>}
-              {transferPreview.selected_invoice_numbers.length > 0 && <p className="text-neutral-600">Invoices: {transferPreview.selected_invoice_numbers.join(', ')}</p>}
-              {transferPreview.source_invoice_numbers_to_unlink.length > 0 && <p className="text-neutral-600">Invoices staying with {transferPreview.source_organization.name}: {transferPreview.source_invoice_numbers_to_unlink.join(', ')}. Their old payroll client link will be removed.</p>}
-              {(transferPreview.assistant_sessions_to_move > 0 || transferPreview.assistant_sessions_to_unlink > 0) && <p className="text-neutral-600">Invoice assistant sessions: {transferPreview.assistant_sessions_to_move} move with selected invoices; {transferPreview.assistant_sessions_to_unlink} stay with {transferPreview.source_organization.name} and lose the old payroll client link.</p>}
-              {transferPreview.blockers.map((blocker) => <p key={blocker} className="text-danger-700">{blocker}</p>)}
-              <div className="grid gap-3 md:grid-cols-2">
-                <label className="space-y-1 font-medium text-neutral-700">New organization name<Input value={transferName} onChange={(event) => setTransferName(event.target.value)} /></label>
-                <label className="space-y-1 font-medium text-neutral-700">New organization slug<Input value={transferSlug} onChange={(event) => setTransferSlug(event.target.value)} /></label>
-                {transferProfileId && <label className="space-y-1 font-medium text-neutral-700">Legal invoice issuer<Input value={transferIssuer} onChange={(event) => setTransferIssuer(event.target.value)} /></label>}
+              <div className="flex items-end">
+                <Button variant="outline" onClick={reviewTransfer} disabled={transferBusy}>
+                  {transferBusy ? 'Checking...' : 'Review transfer'}
+                </Button>
               </div>
-              <Button onClick={executeTransfer} disabled={transferBusy || transferPreview.blockers.length > 0 || !transferName.trim() || !transferSlug.trim() || (transferProfileId !== '' && !transferIssuer.trim())}>{transferBusy ? 'Moving...' : 'Move company and selected invoices'}</Button>
-            </div>}
+            </div>
+            {transferPreview && (
+              <div className="space-y-3 rounded-xl border border-neutral-200 bg-neutral-50 p-4 text-sm">
+                <p className="font-semibold text-neutral-900">
+                  {transferPreview.company.name} from {transferPreview.source_organization.name}
+                </p>
+                <p className="text-neutral-700">
+                  {transferPreview.employee_count} employees · {transferPreview.payroll_periods} pay periods · {transferPreview.selected_invoice_count} selected invoices · {transferPreview.home_users_to_move} client users move · {transferPreview.staff_home_users_to_rehome} staff users return to the source company · {transferPreview.assignments_to_remove} staff assignments removed
+                </p>
+                {transferPreview.billing_profiles.length > 0 && !transferProfileId && (
+                  <p className="text-amber-800">No sender selected. Invoices under an organization sender will remain in the source workspace.</p>
+                )}
+                {transferPreview.selected_invoice_numbers.length > 0 && (
+                  <p className="text-neutral-600">Invoices: {transferPreview.selected_invoice_numbers.join(', ')}</p>
+                )}
+                {transferPreview.source_invoice_numbers_to_unlink.length > 0 && (
+                  <p className="text-neutral-600">
+                    Invoices staying with {transferPreview.source_organization.name}: {transferPreview.source_invoice_numbers_to_unlink.join(', ')}. Their old payroll client link will be removed.
+                  </p>
+                )}
+                {(transferPreview.assistant_sessions_to_move > 0 || transferPreview.assistant_sessions_to_unlink > 0) && (
+                  <p className="text-neutral-600">
+                    Invoice assistant sessions: {transferPreview.assistant_sessions_to_move} move with selected invoices; {transferPreview.assistant_sessions_to_unlink} stay with {transferPreview.source_organization.name} and lose the old payroll client link.
+                  </p>
+                )}
+                {transferPreview.blockers.map((blocker) => (
+                  <p key={blocker} className="text-danger-700">{blocker}</p>
+                ))}
+                <div className="grid gap-3 md:grid-cols-2">
+                  <label className="space-y-1 font-medium text-neutral-700">
+                    New organization name
+                    <Input value={transferName} onChange={(event) => setTransferName(event.target.value)} />
+                  </label>
+                  <label className="space-y-1 font-medium text-neutral-700">
+                    New organization slug
+                    <Input value={transferSlug} onChange={(event) => setTransferSlug(event.target.value)} />
+                  </label>
+                  {transferProfileId && (
+                    <label className="space-y-1 font-medium text-neutral-700">
+                      Legal invoice issuer
+                      <Input value={transferIssuer} onChange={(event) => setTransferIssuer(event.target.value)} />
+                    </label>
+                  )}
+                </div>
+                <Button
+                  onClick={executeTransfer}
+                  disabled={transferBusy || transferPreview.blockers.length > 0 || !transferName.trim() || !transferSlug.trim() || (transferProfileId !== '' && !transferIssuer.trim())}
+                >
+                  {transferBusy ? 'Moving...' : 'Move company and selected invoices'}
+                </Button>
+              </div>
+            )}
             {transferError && <ActionFeedback retryKey={transferErrorFeedbackAttempt} tone="error" message={transferError} />}
           </Card>
         )}
@@ -498,9 +1025,18 @@ export function Organizations() {
                   Unlimited
                 </label>
               </div>
-              <Input placeholder="First admin email (optional)" type="email" value={newAdminEmail} onChange={(event) => setNewAdminEmail(event.target.value)} />
+              <Input
+                placeholder="First admin email (optional)"
+                type="email"
+                value={newAdminEmail}
+                onPaste={(event) => pasteCleanEmail(event, (value) => setNewAdminEmail(value))}
+                onBlur={() => setNewAdminEmail((value) => cleanEmailInput(value))}
+                onChange={(event) => setNewAdminEmail(event.target.value)}
+              />
               <Input placeholder="First admin name (optional)" value={newAdminName} onChange={(event) => setNewAdminName(event.target.value)} disabled={!newAdminEmail.trim()} />
-              <p className="text-xs leading-5 text-neutral-600">A first admin is optional. The platform owner can manage invoices for this organization by selecting its primary company, then opening Invoice Center.</p>
+              <p className="text-xs leading-5 text-neutral-600">
+                A first admin is optional. The platform owner can manage invoices for this organization by selecting its primary company, then opening Invoice Center.
+              </p>
             </div>
             <label className="mt-4 flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border border-neutral-200 p-3 text-sm text-neutral-800">
               <input
@@ -511,7 +1047,9 @@ export function Organizations() {
               />
               <span>
                 <span className="font-semibold">Demo organization</span>
-                <span className="mt-0.5 block text-xs leading-5 text-neutral-600">For practice and training with made-up people. Tax Practice can be tried here without counsel clearance, and real client records can’t be moved in.</span>
+                <span className="mt-0.5 block text-xs leading-5 text-neutral-600">
+                  For practice and training with made-up people. Tax Practice can be tried here without counsel clearance, and real client records can’t be moved in.
+                </span>
               </span>
             </label>
             {newDemo && (
@@ -541,25 +1079,37 @@ export function Organizations() {
               {organizations.map((organization) => (
                 <MobileRecordCard key={organization.id}>
                   {editingId === organization.id ? (
-                    <div className="space-y-3">
-                      <Input value={editName} onChange={(event) => setEditName(event.target.value)} />
-                      <Input value={editSlug} onChange={(event) => setEditSlug(event.target.value)} />
-                      <Select value={editStatus} onChange={(event) => setEditStatus(event.target.value as 'active' | 'inactive')}>
-                        <option value="active">Active</option>
-                        <option value="inactive">Inactive</option>
-                      </Select>
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                        <Input type="number" min={1} value={editClientLimit} onChange={(event) => setEditClientLimit(event.target.value)} disabled={editUnlimitedClients} />
-                        <label className="flex shrink-0 items-center gap-2 text-sm text-neutral-700">
-                          <input type="checkbox" className="h-4 w-4 rounded border-neutral-300 text-primary-600 focus:ring-primary-500" checked={editUnlimitedClients} onChange={(event) => setEditUnlimitedClients(event.target.checked)} />
-                          Unlimited
-                        </label>
+                    <div className="space-y-4">
+                      <div className="space-y-3">
+                        <Input label="Organization name" value={editName} onChange={(event) => setEditName(event.target.value)} />
+                        <Input label="Slug" value={editSlug} onChange={(event) => setEditSlug(event.target.value)} />
+                        <Select label="Status" value={editStatus} onChange={(event) => setEditStatus(event.target.value as 'active' | 'inactive')}>
+                          <option value="active">Active</option>
+                          <option value="inactive">Inactive</option>
+                        </Select>
+                        <div className="flex flex-col gap-3">
+                          <Input label="Client limit" type="number" min={1} value={editClientLimit} onChange={(event) => setEditClientLimit(event.target.value)} disabled={editUnlimitedClients} />
+                          <label className="flex min-h-11 shrink-0 items-center gap-2 text-sm text-neutral-700">
+                            <input
+                              type="checkbox"
+                              className="h-4 w-4 rounded border-neutral-300 text-primary-600 focus:ring-primary-500"
+                              checked={editUnlimitedClients}
+                              onChange={(event) => setEditUnlimitedClients(event.target.checked)}
+                            />
+                            Unlimited clients
+                          </label>
+                        </div>
+                        {editError && <ActionFeedback retryKey={editErrorFeedbackAttempt} tone="error" message={editError} />}
+                        <MobileCardActions className="mt-0 grid grid-cols-2">
+                          <Button size="sm" className="min-h-11" onClick={handleSaveEdit} disabled={isSavingEdit}>
+                            {isSavingEdit ? 'Saving...' : 'Save'}
+                          </Button>
+                          <Button size="sm" variant="outline" className="min-h-11" onClick={handleCloseEdit} disabled={isSavingEdit}>
+                            Cancel
+                          </Button>
+                        </MobileCardActions>
                       </div>
-                      {editError && <ActionFeedback retryKey={editErrorFeedbackAttempt} tone="error" message={editError} />}
-                      <MobileCardActions className="mt-0 grid grid-cols-2">
-                        <Button size="sm" onClick={handleSaveEdit} disabled={isSavingEdit}>{isSavingEdit ? 'Saving...' : 'Save'}</Button>
-                        <Button size="sm" variant="outline" onClick={() => setEditingId(null)} disabled={isSavingEdit}>Cancel</Button>
-                      </MobileCardActions>
+                      {renderAdminManagementSection(organization)}
                     </div>
                   ) : (
                     <>
@@ -570,7 +1120,9 @@ export function Organizations() {
                         <div className="min-w-0 flex-1">
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0">
-                              <p className="flex flex-wrap items-center gap-2 break-words font-semibold text-neutral-950">{organization.name}{organization.demo && <DemoBadge />}</p>
+                              <p className="flex flex-wrap items-center gap-2 break-words font-semibold text-neutral-950">
+                                {organization.name}{organization.demo && <DemoBadge />}
+                              </p>
                               <p className="break-all text-sm text-neutral-500">{organization.slug}</p>
                             </div>
                             <span className={organization.status === 'active' ? 'text-sm font-medium text-green-700' : 'text-sm text-neutral-500'}>
@@ -585,25 +1137,75 @@ export function Organizations() {
                           </div>
                           {organization.org_admins.length > 0 && (
                             <div className="mt-3 space-y-2 rounded-xl border border-neutral-200 bg-neutral-50 p-3">
-                              {organization.org_admins.map((admin) => (
-                                <div key={admin.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                                  <div className="min-w-0">
-                                    <p className="break-words font-medium text-neutral-800">{admin.name}</p>
-                                    <p className="break-all text-xs text-neutral-500">{admin.email}</p>
+                              {organization.org_admins.map((admin) => {
+                                const lastActive = isLastActiveOrgAdmin(organization, admin);
+                                const isProtected = Boolean(admin.platform_owner);
+                                const busy = adminActionId === admin.id;
+                                const canResend = Boolean(admin.invitation_pending && admin.active !== false);
+                                return (
+                                  <div key={admin.id} className="space-y-2 border-b border-neutral-200 pb-2 last:border-b-0 last:pb-0 text-sm">
+                                    <div className="min-w-0">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <p className="break-words font-medium text-neutral-800">{admin.name}</p>
+                                        <AdminStatusBadge admin={admin} />
+                                      </div>
+                                      <p className="break-all text-xs text-neutral-500">{admin.email}</p>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {canResend && (
+                                        <Button
+                                          size="sm"
+                                          variant={isInviteFailed(admin) ? 'primary' : 'outline'}
+                                          className="min-h-11"
+                                          onClick={() => handleResendAdminInvitation(organization, admin)}
+                                          disabled={busy}
+                                        >
+                                          <Send className="mr-1.5 h-3.5 w-3.5" />
+                                          {busy ? 'Sending...' : 'Resend invite'}
+                                        </Button>
+                                      )}
+                                      <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        className="h-11 w-11 p-0"
+                                        onClick={() => handleStartEditAdmin(organization, admin)}
+                                        disabled={busy || isProtected}
+                                        aria-label={`Edit ${admin.name}`}
+                                      >
+                                        <Pencil className="h-4 w-4" />
+                                      </Button>
+                                      <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        className="h-11 w-11 p-0"
+                                        onClick={() => handleToggleAdminActive(organization, admin)}
+                                        disabled={busy || isProtected || (admin.active !== false && lastActive)}
+                                        aria-label={`${admin.active === false ? 'Activate' : 'Deactivate'} ${admin.name}`}
+                                      >
+                                        {admin.active === false ? <UserCheck className="h-4 w-4" /> : <UserX className="h-4 w-4" />}
+                                      </Button>
+                                      <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        className="h-11 w-11 p-0 text-danger-600 hover:text-danger-700"
+                                        onClick={() => handleRemoveAdmin(organization, admin)}
+                                        disabled={busy || isProtected || lastActive}
+                                        aria-label={`Remove ${admin.name}`}
+                                      >
+                                        <Trash2 className="h-4 w-4" />
+                                      </Button>
+                                    </div>
                                   </div>
-                                  <div className="flex shrink-0 items-center gap-1">
-                                    <Button size="sm" variant="ghost" className="h-11 w-11 p-0" onClick={() => handleRenameAdmin(admin)} disabled={adminActionId === admin.id} aria-label={`Rename ${admin.name}`}><Pencil className="h-4 w-4" /></Button>
-                                    <Button size="sm" variant="ghost" className="h-11 w-11 p-0" onClick={() => handleToggleAdminActive(admin)} disabled={adminActionId === admin.id} aria-label={`${admin.active === false ? 'Activate' : 'Deactivate'} ${admin.name}`}>{admin.active === false ? <UserCheck className="h-4 w-4" /> : <UserX className="h-4 w-4" />}</Button>
-                                    <Button size="sm" variant="ghost" className="h-11 w-11 p-0 text-danger-600 hover:text-danger-700" onClick={() => handleDeleteAdmin(admin)} disabled={adminActionId === admin.id} aria-label={`Delete ${admin.name}`}><Trash2 className="h-4 w-4" /></Button>
-                                  </div>
-                                </div>
-                              ))}
+                                );
+                              })}
                             </div>
                           )}
                           <MobileCardActions>
-                            <Button size="sm" variant="outline" onClick={() => handleStartEdit(organization)}>Edit</Button>
-                            <Button size="sm" variant="outline" onClick={() => handleStartAdmin(organization)}>Add Admin</Button>
-                            <Link to={taxSetupPath(organization.id)} className={TAX_SETUP_LINK_CLASS}><Landmark aria-hidden="true" className="mr-1.5 h-4 w-4" />Tax setup</Link>
+                            <Button size="sm" variant="outline" className="min-h-11" onClick={() => handleStartEdit(organization)}>Edit</Button>
+                            <Button size="sm" variant="outline" className="min-h-11" onClick={() => handleStartAdmin(organization)}>Add Admin</Button>
+                            <Link to={taxSetupPath(organization.id)} className={TAX_SETUP_LINK_CLASS}>
+                              <Landmark aria-hidden="true" className="mr-1.5 h-4 w-4" />Tax setup
+                            </Link>
                           </MobileCardActions>
                         </div>
                       </div>
@@ -614,211 +1216,236 @@ export function Organizations() {
             </div>
             <Card className="hidden overflow-hidden sm:block">
               <Table className="min-w-[1280px]" containerClassName="overflow-x-auto">
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="w-[300px]">Organization</TableHead>
-                  <TableHead className="w-[170px]">Status</TableHead>
-                  <TableHead className="w-[220px]">Clients</TableHead>
-                  <TableHead className="w-[110px]">Users</TableHead>
-                  <TableHead className="w-[360px]">Org Admins</TableHead>
-                  <TableHead className="w-[260px] text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {organizations.map((organization) => (
-                  <TableRow key={organization.id}>
-                    <TableCell>
-                      {editingId === organization.id ? (
-                        <div className="space-y-2">
-                          <Input className="w-64" value={editName} onChange={(event) => setEditName(event.target.value)} />
-                          <Input className="w-64" value={editSlug} onChange={(event) => setEditSlug(event.target.value)} />
-                          {editError && <ActionFeedback retryKey={editErrorFeedbackAttempt} tone="error" message={editError} />}
-                        </div>
-                      ) : (
-                        <div>
-                          <p className="flex items-center gap-2 font-medium text-neutral-900">{organization.name}{organization.demo && <DemoBadge />}</p>
-                          <p className="text-xs text-neutral-500">{organization.slug}</p>
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      {editingId === organization.id ? (
-                        <Select value={editStatus} onChange={(event) => setEditStatus(event.target.value as 'active' | 'inactive')}>
-                          <option value="active">Active</option>
-                          <option value="inactive">Inactive</option>
-                        </Select>
-                      ) : (
-                        <span className={organization.status === 'active' ? 'text-sm text-green-700' : 'text-sm text-neutral-500'}>
-                          {organization.status === 'active' ? 'Active' : 'Inactive'}
-                        </span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      {editingId === organization.id ? (
-                        <div className="space-y-2">
-                          <Input
-                            className="w-28"
-                            type="number"
-                            min={1}
-                            value={editClientLimit}
-                            onChange={(event) => setEditClientLimit(event.target.value)}
-                            disabled={editUnlimitedClients}
-                          />
-                          <label className="flex items-center gap-2 text-xs text-neutral-700">
-                            <input
-                              type="checkbox"
-                              className="h-4 w-4 rounded border-neutral-300 text-primary-600 focus:ring-primary-500"
-                              checked={editUnlimitedClients}
-                              onChange={(event) => setEditUnlimitedClients(event.target.checked)}
-                            />
-                            Unlimited clients
-                          </label>
-                        </div>
-                      ) : (
-                        <div>
-                          <p>{organization.active_companies_count} active, {organization.companies_count} total</p>
-                          <p className="text-xs text-neutral-500">
-                            Limit: {organization.unlimited_clients ? 'Unlimited' : organization.client_limit}
-                          </p>
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell>{organization.users_count}</TableCell>
-                    <TableCell>
-                      <div className="space-y-2">
-                        {organization.org_admins.length > 0 ? organization.org_admins.map((admin) => (
-                          <div key={admin.id} className="flex items-center justify-between gap-2 text-sm">
-                            <div className="min-w-0">
-                              <p className="truncate font-medium text-neutral-800">
-                                {admin.name}
-                                {admin.active === false && <span className="ml-2 text-xs font-normal text-neutral-500">Inactive</span>}
-                              </p>
-                              <p className="truncate text-xs text-neutral-500">{admin.email}</p>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1">
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-8 w-8 p-0"
-                                onClick={() => handleRenameAdmin(admin)}
-                                disabled={adminActionId === admin.id}
-                                title="Rename admin"
-                              >
-                                <Pencil className="h-4 w-4" />
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-8 w-8 p-0"
-                                onClick={() => handleToggleAdminActive(admin)}
-                                disabled={adminActionId === admin.id}
-                                title={admin.active === false ? 'Activate admin' : 'Deactivate admin'}
-                              >
-                                {admin.active === false ? <UserCheck className="h-4 w-4" /> : <UserX className="h-4 w-4" />}
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-8 w-8 p-0 text-danger-600 hover:text-danger-700"
-                                onClick={() => handleDeleteAdmin(admin)}
-                                disabled={adminActionId === admin.id}
-                                title="Delete admin"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </Button>
-                            </div>
-                          </div>
-                        )) : (
-                          <span className="text-sm text-danger-600">No org admins</span>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {editingId === organization.id ? (
-                        <div className="flex justify-end gap-2">
-                          <Button size="sm" onClick={handleSaveEdit} disabled={isSavingEdit}>
-                            {isSavingEdit ? 'Saving...' : 'Save'}
-                          </Button>
-                          <Button size="sm" variant="ghost" onClick={() => setEditingId(null)} disabled={isSavingEdit}>
-                            Cancel
-                          </Button>
-                        </div>
-                      ) : (
-                        <div className="flex justify-end gap-2">
-                          <Button size="sm" variant="outline" onClick={() => handleStartEdit(organization)}>Edit</Button>
-                          <Button size="sm" variant="outline" onClick={() => handleStartAdmin(organization)}>Add Admin</Button>
-                          <Link to={taxSetupPath(organization.id)} className={TAX_SETUP_LINK_CLASS}><Landmark aria-hidden="true" className="mr-1.5 h-4 w-4" />Tax setup</Link>
-                        </div>
-                      )}
-                    </TableCell>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-[300px]">Organization</TableHead>
+                    <TableHead className="w-[150px]">Status</TableHead>
+                    <TableHead className="w-[210px]">Clients</TableHead>
+                    <TableHead className="w-[90px]">Users</TableHead>
+                    <TableHead className="w-[410px]">Org Admins</TableHead>
+                    <TableHead className="w-[260px] text-right">Actions</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-            {meta && meta.total_pages > 1 && (
-              <div className="flex items-center justify-between border-t border-neutral-200 px-6 py-4">
-                <p className="text-sm text-neutral-500">
-                  Showing page {meta.current_page} of {meta.total_pages}
-                </p>
-                <div className="flex items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={meta.current_page <= 1 || isLoading}
-                    onClick={() => setPage((current) => Math.max(1, current - 1))}
-                  >
-                    Previous
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={meta.current_page >= meta.total_pages || isLoading}
-                    onClick={() => setPage((current) => current + 1)}
-                  >
-                    Next
-                  </Button>
+                </TableHeader>
+                <TableBody>
+                  {organizations.map((organization) => (
+                    <Fragment key={organization.id}>
+                      <TableRow>
+                        <TableCell>
+                          {editingId === organization.id ? (
+                            <div className="space-y-2">
+                              <Input className="w-64" aria-label="Organization name" value={editName} onChange={(event) => setEditName(event.target.value)} />
+                              <Input className="w-64" aria-label="Organization slug" value={editSlug} onChange={(event) => setEditSlug(event.target.value)} />
+                              {editError && <ActionFeedback retryKey={editErrorFeedbackAttempt} tone="error" message={editError} />}
+                            </div>
+                          ) : (
+                            <div>
+                              <p className="flex items-center gap-2 font-medium text-neutral-900">
+                                {organization.name}{organization.demo && <DemoBadge />}
+                              </p>
+                              <p className="text-xs text-neutral-500">{organization.slug}</p>
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {editingId === organization.id ? (
+                            <Select aria-label="Organization status" value={editStatus} onChange={(event) => setEditStatus(event.target.value as 'active' | 'inactive')}>
+                              <option value="active">Active</option>
+                              <option value="inactive">Inactive</option>
+                            </Select>
+                          ) : (
+                            <span className={organization.status === 'active' ? 'text-sm text-green-700' : 'text-sm text-neutral-500'}>
+                              {organization.status === 'active' ? 'Active' : 'Inactive'}
+                            </span>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {editingId === organization.id ? (
+                            <div className="space-y-2">
+                              <Input
+                                className="w-28"
+                                aria-label="Client limit"
+                                type="number"
+                                min={1}
+                                value={editClientLimit}
+                                onChange={(event) => setEditClientLimit(event.target.value)}
+                                disabled={editUnlimitedClients}
+                              />
+                              <label className="flex items-center gap-2 text-xs text-neutral-700">
+                                <input
+                                  type="checkbox"
+                                  className="h-4 w-4 rounded border-neutral-300 text-primary-600 focus:ring-primary-500"
+                                  checked={editUnlimitedClients}
+                                  onChange={(event) => setEditUnlimitedClients(event.target.checked)}
+                                />
+                                Unlimited clients
+                              </label>
+                            </div>
+                          ) : (
+                            <div>
+                              <p>{organization.active_companies_count} active, {organization.companies_count} total</p>
+                              <p className="text-xs text-neutral-500">
+                                Limit: {organization.unlimited_clients ? 'Unlimited' : organization.client_limit}
+                              </p>
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell>{organization.users_count}</TableCell>
+                        <TableCell>
+                          <div className="space-y-2">
+                            {organization.org_admins.length > 0 ? organization.org_admins.map((admin) => {
+                              const lastActive = isLastActiveOrgAdmin(organization, admin);
+                              const isProtected = Boolean(admin.platform_owner);
+                              const busy = adminActionId === admin.id;
+                              const canResend = Boolean(admin.invitation_pending && admin.active !== false);
+                              return (
+                                <div key={admin.id} className="flex items-center justify-between gap-2 text-sm">
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <p className="truncate font-medium text-neutral-800">{admin.name}</p>
+                                      <AdminStatusBadge admin={admin} />
+                                    </div>
+                                    <p className="truncate text-xs text-neutral-500">{admin.email}</p>
+                                  </div>
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    {canResend && (
+                                      <Button
+                                        size="sm"
+                                        variant={isInviteFailed(admin) ? 'primary' : 'outline'}
+                                        className="h-8 px-2.5 text-xs"
+                                        onClick={() => handleResendAdminInvitation(organization, admin)}
+                                        disabled={busy}
+                                        title="Resend invitation"
+                                      >
+                                        <Send className="mr-1 h-3.5 w-3.5" />
+                                        {busy ? 'Sending...' : 'Resend invite'}
+                                      </Button>
+                                    )}
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-8 w-8 p-0"
+                                      onClick={() => handleStartEditAdmin(organization, admin)}
+                                      disabled={busy || isProtected}
+                                      title="Edit admin"
+                                      aria-label={`Edit ${admin.name}`}
+                                    >
+                                      <Pencil className="h-4 w-4" />
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-8 w-8 p-0"
+                                      onClick={() => handleToggleAdminActive(organization, admin)}
+                                      disabled={busy || isProtected || (admin.active !== false && lastActive)}
+                                      title={admin.active !== false && lastActive ? 'Add another active admin before deactivating the last one.' : (admin.active === false ? 'Activate admin' : 'Deactivate admin')}
+                                      aria-label={`${admin.active === false ? 'Activate' : 'Deactivate'} ${admin.name}`}
+                                    >
+                                      {admin.active === false ? <UserCheck className="h-4 w-4" /> : <UserX className="h-4 w-4" />}
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-8 w-8 p-0 text-danger-600 hover:text-danger-700"
+                                      onClick={() => handleRemoveAdmin(organization, admin)}
+                                      disabled={busy || isProtected || lastActive}
+                                      title={lastActive ? 'Add another active admin before removing the last one.' : 'Remove admin'}
+                                      aria-label={`Remove ${admin.name}`}
+                                    >
+                                      <Trash2 className="h-4 w-4" />
+                                    </Button>
+                                  </div>
+                                </div>
+                              );
+                            }) : (
+                              <span className="text-sm text-danger-600">No org admins</span>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          {editingId === organization.id ? (
+                            <div className="flex justify-end gap-2">
+                              <Button size="sm" onClick={handleSaveEdit} disabled={isSavingEdit}>
+                                {isSavingEdit ? 'Saving...' : 'Save'}
+                              </Button>
+                              <Button size="sm" variant="ghost" onClick={handleCloseEdit} disabled={isSavingEdit}>
+                                Cancel
+                              </Button>
+                            </div>
+                          ) : (
+                            <div className="flex justify-end gap-2">
+                              <Button size="sm" variant="outline" onClick={() => handleStartEdit(organization)}>Edit</Button>
+                              <Button size="sm" variant="outline" onClick={() => handleStartAdmin(organization)}>Add Admin</Button>
+                              <Link to={taxSetupPath(organization.id)} className={TAX_SETUP_LINK_CLASS}>
+                                <Landmark aria-hidden="true" className="mr-1.5 h-4 w-4" />Tax setup
+                              </Link>
+                            </div>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                      {editingId === organization.id && (
+                        <TableRow>
+                          <TableCell colSpan={6} className="bg-neutral-50/70 p-4">
+                            {renderAdminManagementSection(organization)}
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </Fragment>
+                  ))}
+                </TableBody>
+              </Table>
+              {meta && meta.total_pages > 1 && (
+                <div className="flex items-center justify-between border-t border-neutral-200 px-6 py-4">
+                  <p className="text-sm text-neutral-500">
+                    Showing page {meta.current_page} of {meta.total_pages}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={meta.current_page <= 1 || isLoading}
+                      onClick={() => setPage((current) => Math.max(1, current - 1))}
+                    >
+                      Previous
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={meta.current_page >= meta.total_pages || isLoading}
+                      onClick={() => setPage((current) => current + 1)}
+                    >
+                      Next
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
             </Card>
             {meta && meta.total_pages > 1 && (
               <div className="mt-4 flex items-center justify-between sm:hidden">
                 <p className="text-sm text-neutral-500">Page {meta.current_page} of {meta.total_pages}</p>
                 <div className="flex items-center gap-2">
-                  <Button size="sm" variant="outline" disabled={meta.current_page <= 1 || isLoading} onClick={() => setPage((current) => Math.max(1, current - 1))}>Previous</Button>
-                  <Button size="sm" variant="outline" disabled={meta.current_page >= meta.total_pages || isLoading} onClick={() => setPage((current) => current + 1)}>Next</Button>
+                  <Button size="sm" variant="outline" disabled={meta.current_page <= 1 || isLoading} onClick={() => setPage((current) => Math.max(1, current - 1))}>
+                    Previous
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={meta.current_page >= meta.total_pages || isLoading} onClick={() => setPage((current) => current + 1)}>
+                    Next
+                  </Button>
                 </div>
               </div>
             )}
           </>
         )}
 
-        {adminOrgId && (
+        {standaloneEditAdminOrg && (
           <Card className="mt-6 p-5">
-            <div className="mb-4 flex items-start justify-between gap-4">
-              <div>
-                <h3 className="text-sm font-semibold text-neutral-900">Add Organization Admin</h3>
-                <p className="mt-1 text-xs text-neutral-500">
-                  The new admin will be created under the organization&apos;s primary company.
-                </p>
-              </div>
-              <Button variant="ghost" size="sm" onClick={() => setAdminOrgId(null)} disabled={isSavingAdmin}>
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-            {adminError && (
-              <ActionFeedback retryKey={adminErrorFeedbackAttempt} tone="error" message={adminError} />
-            )}
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <Input placeholder="Admin email *" type="email" value={adminEmail} onChange={(event) => setAdminEmail(event.target.value)} />
-              <Input placeholder="Admin name (optional)" value={adminName} onChange={(event) => setAdminName(event.target.value)} />
-            </div>
-            <div className="mt-4 flex gap-2">
-              <Button onClick={handleCreateAdmin} disabled={isSavingAdmin}>
-                {isSavingAdmin ? 'Creating...' : 'Create Admin'}
-              </Button>
-              <Button variant="ghost" onClick={() => setAdminOrgId(null)} disabled={isSavingAdmin}>Cancel</Button>
-            </div>
+            <p className="text-xs font-medium uppercase tracking-wide text-neutral-500">{standaloneEditAdminOrg.name}</p>
+            {renderAdminInlineEditForm(standaloneEditAdminOrg)}
+          </Card>
+        )}
+
+        {standaloneAddAdminOrg && (
+          <Card className="mt-6 p-5">
+            <p className="text-xs font-medium uppercase tracking-wide text-neutral-500">{standaloneAddAdminOrg.name}</p>
+            {renderAddAdminInlineForm(standaloneAddAdminOrg)}
           </Card>
         )}
       </div>

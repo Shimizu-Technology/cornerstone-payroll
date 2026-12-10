@@ -36,7 +36,7 @@ export function DemoAccess() {
   const [email, setEmail] = useState('');
   const [emailError, setEmailError] = useState<string | undefined>();
   const [status, setStatus] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
-  const [busy, setBusy] = useState<'switch' | 'add' | number | null>(null);
+  const [busy, setBusy] = useState<'add' | number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -62,7 +62,7 @@ export function DemoAccess() {
     return () => { active = false; };
   }, [companyId, loadAttempt]);
 
-  const run = useCallback(async (key: 'switch' | 'add' | number, action: () => Promise<{ data: DemoAccessSummary }>, done: string) => {
+  const run = useCallback(async (key: 'add' | number, action: () => Promise<{ data: DemoAccessSummary }>, done: string) => {
     const company = selectedCompanyId.current;
     setBusy(key);
     setStatus(null);
@@ -82,13 +82,6 @@ export function DemoAccess() {
       setBusy(null);
     }
   }, []);
-
-  const toggleOnlyListed = () => {
-    if (!summary || busy !== null) return;
-    const next = !summary.only_listed_addresses;
-    void run('switch', () => demoAccessApi.setOnlyListed(summary.company.id, next),
-      next ? 'Invites now accept only emails on the list.' : 'Inviting someone now adds their email to the list.');
-  };
 
   const addEmail = async (event: FormEvent) => {
     event.preventDefault();
@@ -114,8 +107,6 @@ export function DemoAccess() {
     if (!window.confirm(warning)) return;
     void run(entry.id, () => demoAccessApi.removeEmail(summary.company.id, entry.id), `${entry.email} was removed.`);
   };
-
-  const onlyListed = summary?.only_listed_addresses ?? false;
 
   return (
     <>
@@ -160,27 +151,11 @@ export function DemoAccess() {
               {status?.text}
             </p>
 
-            <section className="flex items-start justify-between gap-4 rounded-lg border border-neutral-200 bg-white p-4">
-              <div className="min-w-0">
-                <h3 id="demo-only-listed-label" className="font-semibold text-neutral-900">Only allow listed addresses</h3>
-                <p className="mt-1 text-sm text-neutral-600">
-                  {onlyListed
-                    ? 'On. Invites to this demo accept only emails already on the list below.'
-                    : 'Off. An admin’s invite adds the email to the list: a client or time supervisor invite in User Management or on a company’s Roles & access page, or adding this demo to an existing login.'}
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={onlyListed}
-                aria-labelledby="demo-only-listed-label"
-                disabled={busy !== null}
-                onClick={toggleOnlyListed}
-                className="relative inline-flex h-11 w-14 shrink-0 cursor-pointer items-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <span aria-hidden="true" className={`absolute inset-x-1 h-7 rounded-full transition-colors duration-150 motion-reduce:transition-none ${onlyListed ? 'bg-primary-600' : 'bg-neutral-300'}`} />
-                <span aria-hidden="true" className={`pointer-events-none relative ml-2 inline-block h-5 w-5 rounded-full bg-white shadow transition-transform duration-150 motion-reduce:transition-none ${onlyListed ? 'translate-x-5' : 'translate-x-0'}`} />
-              </button>
+            <section aria-labelledby="demo-auto-approve-heading" className="rounded-lg border border-neutral-200 bg-white p-4">
+              <h3 id="demo-auto-approve-heading" className="font-semibold text-neutral-900">Staff invites are approved automatically</h3>
+              <p className="mt-1 text-sm text-neutral-600">
+                Any email a staff admin types into an invite (organization admin, client portal, time supervisor, or staff invite) is added to this demo’s approved list automatically. Automatic emails and employee-record invites stay blocked unless the address is listed below.
+              </p>
             </section>
 
             <form onSubmit={addEmail} noValidate className="space-y-3 rounded-lg border border-neutral-200 bg-white p-4">
@@ -203,7 +178,7 @@ export function DemoAccess() {
               <h3 id="demo-approved-heading" className="font-semibold text-neutral-900">Approved emails</h3>
               {summary.app_entries.length === 0 ? (
                 <p className="rounded-lg border border-dashed border-neutral-300 p-4 text-sm text-neutral-600">
-                  No emails added here yet. {onlyListed ? 'Add one above before inviting someone.' : 'Inviting someone adds them.'}
+                  No emails added here yet. Inviting someone adds them automatically, or add an email above for employee-record invites.
                 </p>
               ) : (
                 <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200 bg-white">

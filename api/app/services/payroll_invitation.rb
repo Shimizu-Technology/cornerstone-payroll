@@ -52,7 +52,11 @@ class PayrollInvitation
       demo_organization = DemoOutbound.demo_organization_for(user)
       if (demo_company || demo_organization) && !DemoOutbound.permit?(company: demo_company, organization: demo_organization,
           email: email, channel: "payroll_invitation", user: user)
-        return { success: false, error: Company::DEMO_RECIPIENT_REFUSED_MESSAGE, refused: :recipient_not_allowed }
+        return {
+          success: false,
+          error: DemoOutbound.refused_message(company: demo_company, organization: demo_organization),
+          refused: :recipient_not_allowed
+        }
       end
       if user.clerk_invitation_id.present?
         failure = close_previous_invitation(user.clerk_invitation_id)
@@ -233,7 +237,7 @@ class PayrollInvitation
     allowed = emails.all? do |email|
       email.present? && DemoOutbound.permit?(company: company, organization: organization, email: email, channel: channel, user: user)
     end
-    raise BindingRefused, Company::DEMO_RECIPIENT_REFUSED_MESSAGE unless allowed
+    raise BindingRefused, DemoOutbound.refused_message(company: company, organization: organization) unless allowed
   end
 
   def verified_primary_email(identity)

@@ -56,13 +56,31 @@ module DemoOutbound
     address.present? && allowlist.include?(address)
   end
 
-  # On the server's list or this demo's own list. False for a live company:
+  # On the server's list or this demo's own list (including a demo
+  # organization's list). False for a live company in a live organization:
   # callers decide on demo containment first.
   def listed?(company, email)
     return false if normalize(email).nil?
     return true if allowed?(email)
 
-    company&.demo? == true && DemoEmailApproval.approved?(company_id: company.id, email: email)
+    (company&.demo? == true && DemoEmailApproval.approved?(company_id: company.id, email: email)) ||
+      organization_listed?(company&.organization, email)
+  end
+
+  # On the server's list or this demo organization's own approved list.
+  def organization_listed?(organization, email)
+    return false if normalize(email).nil?
+    return true if allowed?(email)
+
+    demo_organization?(organization) && DemoOrganizationEmailApproval.approved?(organization_id: organization.id, email: email)
+  end
+
+  # Scoped refusal copy: organization-scoped refusals name the organization,
+  # while company-scoped refusals name the client.
+  def refused_message(company: nil, organization: nil)
+    return Organization::DEMO_RECIPIENT_REFUSED_MESSAGE if company.nil? && demo_organization?(organization)
+
+    Company::DEMO_RECIPIENT_REFUSED_MESSAGE
   end
 
   # A demo contact may hold a listed address or a reserved, non-delivering
@@ -88,11 +106,12 @@ module DemoOutbound
   end
 
   # True when the recipient may be contacted on this organization's behalf:
-  # always for a live organization, only an allow-listed address for a demo.
-  # A refusal is logged and audited, and the caller must not send.
+  # always for a live organization, only an allow-listed or demo-org-approved
+  # address for a demo organization. A refusal is logged and audited, and the
+  # caller must not send.
   def organization_permit?(organization:, email:, channel:, user: nil)
     return true unless demo_organization?(organization)
-    return true if allowed?(email)
+    return true if organization_listed?(organization, email)
 
     refuse!(company: nil, organization: organization, email: email, channel: channel, user: user)
     false
@@ -213,7 +232,9 @@ module DemoOutbound
       filtered[key] = kept if kept.any?
     end
     # A demo never puts an unlisted address in Reply-To.
-    reply_to = [ filtered.delete(:reply_to), filtered.delete("reply_to") ].flatten.compact.select { |email| listed?(company, email) }.uniq
+    reply_to = [ filtered.delete(:reply_to), filtered.delete("reply_to") ].flatten.compact.select do |email|
+      (company.nil? || listed?(company, email)) && (organization.nil? || organization_listed?(organization, email))
+    end.uniq
     filtered[:reply_to] = reply_to if reply_to.any?
     return nil unless Array(filtered[:to]).any?
 

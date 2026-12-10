@@ -542,9 +542,23 @@ RSpec.describe "Api::V1::Admin::Organizations", type: :request do
       allow_any_instance_of(Api::V1::Admin::OrganizationsController)
         .to receive(:invite_user)
         .and_return({ success: false, error: "Clerk API not configured" })
+      allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(true)
     end
 
-    it "creates an additional org admin in the target organization's primary company" do
+    it "requires a fresh second factor before adding an org admin" do
+      allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(false)
+      allow(MfaPolicy).to receive(:second_factor_enrolled?).and_return(true)
+      platform_org.update!(primary_company: platform_company)
+
+      post "/api/v1/admin/organizations/#{platform_org.id}/admin_users",
+        params: { user: { email: "needs-mfa@example.com", name: "Needs MFA" } }, as: :json
+
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.dig("clerk_error", "metadata", "reverification", "level")).to eq("second_factor")
+      expect(User.where(email: "needs-mfa@example.com")).to be_empty
+    end
+
+    it "creates an additional org admin in the target organization's primary company and audits it" do
       secondary_company = create(:company, organization: platform_org, name: "Secondary Client")
       platform_org.update!(primary_company: secondary_company)
 
@@ -565,6 +579,10 @@ RSpec.describe "Api::V1::Admin::Organizations", type: :request do
         company_id: secondary_company.id,
         role: "org_admin"
       )
+      audit = TenantScope.as_system(reason: "Read org admin audit") do
+        AuditLog.find_by!(action: "organizations#admin_user_created", record_id: created.id)
+      end
+      expect(audit).to have_attributes(organization_id: platform_org.id, event_category: "security")
     end
 
     it "returns created when the post-commit invitation metadata save fails" do
@@ -590,6 +608,115 @@ RSpec.describe "Api::V1::Admin::Organizations", type: :request do
         "invitation_sent" => false,
         "invitation_error" => include("Clerk invitation id could not be saved")
       )
+    end
+  end
+
+  describe "Organization admin management (update, resend, remove)" do
+    let!(:managed_org) { create(:organization, name: "Managed Firm") }
+    let!(:managed_company) { create(:company, organization: managed_org, name: "Managed HQ") }
+    let!(:first_admin) do
+      create(
+        :user,
+        organization: managed_org,
+        company: managed_company,
+        role: "org_admin",
+        email: "first-managed@example.com",
+        name: "First Managed",
+        clerk_id: "pending_#{SecureRandom.uuid}",
+        invitation_status: "pending",
+        invite_email_status: "failed"
+      )
+    end
+
+    before do
+      managed_org.update!(primary_company: managed_company)
+      allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(true)
+    end
+
+    it "edits an org admin name and pending email, re-invites, and refuses email edits after acceptance" do
+      allow_any_instance_of(Api::V1::Admin::OrganizationsController)
+        .to receive(:invite_user)
+        .and_return({ success: true, invitation_id: "inv_new_1", url: "https://clerk.example/accept/new" })
+      allow(UserInviteEmailService).to receive(:configured?).and_return(true)
+      allow(SendUserInviteEmailJob).to receive(:perform_later).and_return(true)
+
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}",
+        params: { user: { name: "Updated Managed", email: "updated-managed@example.com" } }, as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(first_admin.reload).to have_attributes(name: "Updated Managed", email: "updated-managed@example.com")
+      expect(response.parsed_body["invitation_delivery_status"]).to eq("queued")
+
+      first_admin.update!(clerk_id: "user_accepted_123", invitation_status: "accepted")
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}",
+        params: { user: { email: "too-late@example.com" } }, as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("email_locked_after_acceptance")
+      expect(first_admin.reload.email).to eq("updated-managed@example.com")
+    end
+
+    it "blocks removing or deactivating the last active organization admin, and allows removing when another active admin exists" do
+      delete "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}", as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("last_active_admin")
+
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}",
+        params: { user: { active: false } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("last_active_admin")
+
+      second_admin = create(
+        :user,
+        organization: managed_org,
+        company: managed_company,
+        role: "org_admin",
+        email: "second-managed@example.com",
+        name: "Second Managed"
+      )
+
+      delete "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}", as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("removed_mode" => "deleted", "deleted_user_id" => first_admin.id)
+      expect(User.exists?(first_admin.id)).to be(false)
+      expect(User.exists?(second_admin.id)).to be(true)
+
+      audit = TenantScope.as_system(reason: "Read org admin delete audit") do
+        AuditLog.find_by!(action: "organizations#admin_user_deleted", record_id: first_admin.id)
+      end
+      expect(audit).to have_attributes(organization_id: managed_org.id, event_category: "security")
+    end
+
+    it "resends a pending org admin invitation and records a security audit" do
+      allow_any_instance_of(Api::V1::Admin::OrganizationsController)
+        .to receive(:invite_user)
+        .and_return({ success: true, invitation_id: "inv_resent_1", url: "https://clerk.example/accept/resent" })
+      allow(UserInviteEmailService).to receive(:configured?).and_return(true)
+      allow(SendUserInviteEmailJob).to receive(:perform_later).and_return(true)
+
+      post "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}/resend_invitation", as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["invitation_delivery_status"]).to eq("queued")
+      audit = TenantScope.as_system(reason: "Read resend audit") do
+        AuditLog.find_by!(action: "organizations#admin_user_invitation_resent", record_id: first_admin.id)
+      end
+      expect(audit).to have_attributes(organization_id: managed_org.id, event_category: "security")
+    end
+
+    it "requires a fresh second factor for update, resend, and remove" do
+      allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(false)
+      allow(MfaPolicy).to receive(:second_factor_enrolled?).and_return(true)
+
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}",
+        params: { user: { name: "Blocked" } }, as: :json
+      expect(response).to have_http_status(:forbidden)
+
+      post "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}/resend_invitation", as: :json
+      expect(response).to have_http_status(:forbidden)
+
+      delete "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}", as: :json
+      expect(response).to have_http_status(:forbidden)
     end
   end
 end

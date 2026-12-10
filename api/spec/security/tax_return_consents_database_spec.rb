@@ -74,7 +74,7 @@ RSpec.describe "Tax return consents database guards", :rls do
   it "registers the table and its guards as isolated Tax objects, outside every Payroll set" do
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include("tax_return_consents")
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(22)
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(250)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(251)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES).to be_empty
     expect(RlsTables::PROTECTED_TABLES).not_to include("tax_return_consents")
     expect(RlsTables::RLS_ORG_PROTECTED_TABLES).not_to include("tax_return_consents")
