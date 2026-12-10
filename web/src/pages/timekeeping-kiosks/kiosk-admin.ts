@@ -31,7 +31,7 @@ export const LETTER_CODE_WARNING =
 // generic text: naming the reason could reveal a coworker's PIN.
 export const PIN_UNAVAILABLE_TEXT = "That PIN can't be used. Pick a different one.";
 const STAFF_PIN_PROBLEMS: Record<string, string> = {
-  pin_in_use: 'Another worker at this company already uses that PIN. Pick a different one.',
+  pin_in_use: 'That PIN is already in use at this company. Pick a different one.',
   pin_matches_worker_number: "That PIN matches this worker's time clock number. Pick a different one.",
   pin_unavailable: PIN_UNAVAILABLE_TEXT,
 };

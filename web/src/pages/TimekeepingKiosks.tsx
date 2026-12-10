@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router';
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
 import { Button } from '@/components/ui/button';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import {
   timekeepingKiosksApi,
@@ -29,18 +29,10 @@ function readTab(value: string | null): KioskTab {
   return TABS.includes(value as KioskTab) ? value as KioskTab : 'devices';
 }
 
-const toastStyles: Record<KioskToastTone, { icon: typeof Info; style: string }> = {
-  success: { icon: CheckCircle2, style: 'border-emerald-300 text-emerald-950' },
-  error: { icon: AlertCircle, style: 'border-red-300 text-red-950' },
-  info: { icon: Info, style: 'border-blue-300 text-blue-950' },
-};
-
 export default function TimekeepingKiosks() {
   const [workspace, setWorkspace] = useState<TimekeepingKiosksWorkspace | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ tone: KioskToastTone; message: string; id: number } | null>(null);
-  const toastSeq = useRef(0);
 
   // Tab and filter live in the URL so they survive back and reload (UX-05).
   const [searchParams, setSearchParams] = useSearchParams();
@@ -82,15 +74,12 @@ export default function TimekeepingKiosks() {
     });
   }, [workspace?.settings?.identification_mode]);
 
+  // The app's shared toasts sit above dialogs (the PIN slips open in one) and
+  // pause while hovered or focused.
+  const feedback = useFeedback();
   const notify = useCallback((tone: KioskToastTone, message: string) => {
-    setToast({ tone, message, id: ++toastSeq.current });
-  }, []);
-
-  useEffect(() => {
-    if (!toast || toast.tone === 'error') return;
-    const timer = window.setTimeout(() => setToast((current) => (current?.id === toast.id ? null : current)), 8000);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
+    feedback.notify({ tone, message });
+  }, [feedback]);
 
   // Only the latest load may update the page, so an older response cannot
   // replace data refreshed after a revoke or save.
@@ -319,7 +308,6 @@ export default function TimekeepingKiosks() {
     settings: { label: 'Settings' },
     unsaved: { label: 'Didn’t save', count: openCount || undefined, tone: 'danger' },
   };
-  const ToastIcon = toast ? toastStyles[toast.tone].icon : null;
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
@@ -530,33 +518,6 @@ export default function TimekeepingKiosks() {
       <KioskPinHelpPanel helpApi={staffKioskPinHelpApi} audience="staff" refreshKey={pinHelpRefresh} />
 
       <PinSlipsDialog slips={slips} onClose={() => setSlips(null)} />
-
-      {/* Fixed toast at the top, so it never covers the action buttons at the bottom of a phone screen
-          and nothing moves (UI-07). The live region stays mounted so screen readers announce each message. */}
-      <div
-        role="status"
-        aria-live="polite"
-        className="pointer-events-none fixed inset-x-4 top-4 z-50 flex justify-end sm:left-auto sm:right-6"
-        data-testid="kiosk-toast-region"
-      >
-        {toast && ToastIcon && (
-          <div
-            key={toast.id}
-            className={`pointer-events-auto flex w-full max-w-md items-start gap-3 rounded-xl border bg-white p-3 text-sm shadow-lg ${toastStyles[toast.tone].style}`}
-          >
-            <ToastIcon aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0" />
-            <p className="min-w-0 flex-1">{toast.message}</p>
-            <button
-              type="button"
-              aria-label="Dismiss"
-              onClick={() => setToast(null)}
-              className="-m-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100"
-            >
-              <X aria-hidden="true" className="h-4 w-4" />
-            </button>
-          </div>
-        )}
-      </div>
     </div>
   );
 }

@@ -654,7 +654,7 @@ function KioskPinForm({ status, onSaved, onClose }: { status: KioskPinStatus; on
     <form className="emp-form" onSubmit={(event) => { void submit(event); }} noValidate aria-label="New time clock PIN">
       <Field
         label="New PIN"
-        hint={status.identificationMode === 'pin_only' ? 'Choose 6 digits. Avoid repeated digits and counting up or down.' : '4 to 8 digits. Avoid repeated digits and counting up or down.'}
+        hint={status.identificationMode === 'pin_only' ? 'Choose 6 digits.' : '4 to 8 digits.'}
         type="password"
         inputMode="numeric"
         autoComplete="new-password"

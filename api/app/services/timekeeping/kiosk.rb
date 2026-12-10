@@ -32,7 +32,7 @@ module Timekeeping
     # A worker only ever sees this: naming the reason could reveal a
     # coworker's PIN (spec 6.2). Staff who type a PIN see the reasons below.
     PIN_UNAVAILABLE_MESSAGE = "That PIN can't be used. Pick a different one."
-    PIN_IN_USE_MESSAGE = "Another worker at this company already uses that PIN. Pick a different one."
+    PIN_IN_USE_MESSAGE = "That PIN is already in use at this company. Pick a different one."
     PIN_MATCHES_WORKER_NUMBER_MESSAGE = "That PIN matches this worker's time clock number. Pick a different one."
 
     class Error < StandardError
@@ -567,7 +567,8 @@ module Timekeeping
     # Assigns or resets one worker's PIN (spec 6.2 + 3-way admin choice):
     # - mode: "generate" (default): system generates a collision-free 6-digit PIN (PIN-only mode).
     # - mode: "custom": admin types a unique 6-digit PIN (PIN-only mode). Simple
-    #   PINs like 123456 are allowed; a PIN another worker uses is pin_in_use.
+    #   PINs like 123456 are allowed; a PIN any active worker uses (this one
+    #   included) is pin_in_use.
     # - mode: "worker_self_set": enables the worker's kiosk credential in pending
     #   state so they choose their own PIN in the employee app (works in either mode).
     # Only activating a credential (creating one or re-enabling a disabled
@@ -630,7 +631,7 @@ module Timekeeping
           returned_pin = KioskPinLookup.generate!(company_id: locked_company.id, worker_code: target_worker_code)
           system_pin_attributes(locked_company, returned_pin, actor: actor, now: now)
         when "custom"
-          problem = staff_custom_pin_problem(locked_company, pin, worker_code: target_worker_code, credential_id: credential&.id)
+          problem = staff_custom_pin_problem(locked_company, pin, worker_code: target_worker_code)
           raise problem if problem
 
           system_pin_attributes(locked_company, pin, actor: actor, now: now)
@@ -714,7 +715,7 @@ module Timekeeping
 
         credential = TimekeepingKioskWorkerCredential.find_by(company_id: locked_company.id, employee_id: employee.id)
         worker_code = credential ? credential.worker_code : next_worker_code(locked_company)
-        problem = staff_custom_pin_problem(locked_company, pin, worker_code: worker_code, credential_id: credential&.id)
+        problem = staff_custom_pin_problem(locked_company, pin, worker_code: worker_code)
         problem ? { available: false, code: problem.code, error: problem.message } : { available: true }
       end
     end
@@ -4184,11 +4185,13 @@ module Timekeeping
     end
 
     # Why staff can't give a worker a PIN they typed, or nil. Staff may learn
-    # that a PIN is taken; the worker's own path stays generic (spec 6.2).
-    def staff_custom_pin_problem(locked_company, pin, worker_code:, credential_id:)
+    # that a PIN is taken; the worker's own path stays generic (spec 6.2). The
+    # worker's own current PIN counts as taken too, so checking one PIN against
+    # each worker can't tell staff whose it is.
+    def staff_custom_pin_problem(locked_company, pin, worker_code:)
       if worker_code.present? && ActiveSupport::SecurityUtils.secure_compare(pin, worker_code.to_s)
         ValidationError.new("pin_matches_worker_number", PIN_MATCHES_WORKER_NUMBER_MESSAGE)
-      elsif KioskPinLookup.matching(pin, company_id: locked_company.id).where.not(id: credential_id).exists?
+      elsif KioskPinLookup.matching(pin, company_id: locked_company.id).exists?
         ValidationError.new("pin_in_use", PIN_IN_USE_MESSAGE)
       end
     end

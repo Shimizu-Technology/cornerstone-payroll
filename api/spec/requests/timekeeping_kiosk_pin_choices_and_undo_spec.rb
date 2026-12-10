@@ -188,7 +188,7 @@ RSpec.describe "Timekeeping kiosk PIN choices, hours summary, and durable worker
         headers: admin_headers
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body).to eq("code" => "pin_in_use",
-        "error" => "Another worker at this company already uses that PIN. Pick a different one.")
+        "error" => "That PIN is already in use at this company. Pick a different one.")
 
       # Custom PIN matching the worker's 6-digit worker_code is rejected too.
       TenantScope.with_company(company.id) do

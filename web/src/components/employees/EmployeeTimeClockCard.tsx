@@ -122,7 +122,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
       const code = apiErrorCode(failure);
       // A typed PIN the server refused shows its reason under the PIN, and Save stays off until it changes.
       const pinProblem = pinOnly && pinChoice === 'custom' ? staffPinProblemText(code) : null;
-      if (pinProblem) pinCheck.refuse(pinProblem);
+      if (pinProblem) pinCheck.refuse(String(employee.id), pin, pinProblem);
       else setSaveError(
         code === 'employee_portal_required'
           ? 'This worker needs an active employee portal account before they can set their own PIN. Generate or type a PIN instead.'
@@ -312,6 +312,8 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
                       maxLength={pinOnly ? 6 : 8}
                       value={pin}
                       onChange={(event) => { setPin(event.target.value.replace(/\D/g, '').slice(0, pinOnly ? 6 : 8)); setSaveError(null); }}
+                      readOnly={saving}
+                      autoComplete="off"
                       aria-describedby={pinOnly ? `employee-pin-status-${employee.id}` : undefined}
                       aria-invalid={pinCheck.check.state === 'problem' || undefined}
                       className="mt-1 w-full rounded-md border px-4 py-2 font-mono"
@@ -321,7 +323,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
                         id={`employee-pin-status-${employee.id}`}
                         role="status"
                         aria-live="polite"
-                        className={`mt-1 min-h-5 text-xs ${pinCheck.check.state === 'problem' ? 'text-red-700' : 'text-neutral-600'}`}
+                        className={`mt-1 min-h-10 text-xs ${pinCheck.check.state === 'problem' ? 'text-red-700' : 'text-neutral-600'}`}
                       >
                         {pinCheck.check.state === 'problem' ? pinCheck.check.message : pinCheck.check.state === 'checking' ? 'Checking that PIN…' : ''}
                       </p>

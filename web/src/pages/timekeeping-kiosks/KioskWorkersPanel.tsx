@@ -126,7 +126,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
       // A typed PIN the server refused stays in the dialog with the reason, and Save stays off until it changes.
       const pinProblem = mode === 'custom' ? staffPinProblemText(apiErrorCode(err)) : null;
       if (pinProblem) {
-        pinCheck.refuse(pinProblem);
+        if (pin) pinCheck.refuse(worker.employee_id, pin, pinProblem);
         return;
       }
       setCustomPin('');
@@ -533,24 +533,26 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                 maxLength={digits}
                 value={customPin}
                 onChange={(event) => setCustomPin(event.target.value.replace(/\D/g, '').slice(0, digits))}
+                readOnly={busy !== null}
+                autoComplete="off"
                 aria-describedby="worker-custom-pin-status"
                 aria-invalid={pinCheck.check.state === 'problem' || undefined}
                 className="mt-1 w-full rounded-md border px-3 py-2 font-mono"
               />
-              {/* Reserved so the reason never moves the buttons (UI-07). */}
+              {/* Two lines reserved: the longest reason wraps to two at 390px, so it never moves the buttons (UI-07). */}
               <p
                 id="worker-custom-pin-status"
                 role="status"
                 aria-live="polite"
                 data-testid="worker-custom-pin-status"
-                className={`mt-1 min-h-5 text-xs ${pinCheck.check.state === 'problem' ? 'text-red-700' : 'text-neutral-600'}`}
+                className={`mt-1 min-h-10 text-xs ${pinCheck.check.state === 'problem' ? 'text-red-700' : 'text-neutral-600'}`}
               >
                 {pinCheck.check.state === 'problem' ? pinCheck.check.message : pinCheck.check.state === 'checking' ? 'Checking that PIN…' : ''}
               </p>
             </div>
           )}
           <DialogFooter className="gap-2">
-            <Button type="button" variant="outline" disabled={busy !== null} onClick={() => setResetTarget(null)}>Cancel</Button>
+            <Button type="button" variant="outline" disabled={busy !== null} onClick={() => { setResetTarget(null); setCustomPin(''); }}>Cancel</Button>
             <Button
               type="button"
               loading={busy?.action === 'pin'}

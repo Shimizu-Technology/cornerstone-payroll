@@ -41,7 +41,7 @@ function pinOnlyWorkspace(): void {
   });
 }
 
-const IN_USE = 'Another worker at this company already uses that PIN. Pick a different one.';
+const IN_USE = 'That PIN is already in use at this company. Pick a different one.';
 
 describe('EmployeeTimeClockCard', () => {
   it('does not request timekeeping APIs when the module is unavailable', () => {
@@ -111,6 +111,25 @@ describe('EmployeeTimeClockCard', () => {
     expect(await screen.findByText(IN_USE)).toBeTruthy();
     expect(save.disabled).toBe(true);
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('locks the typed PIN while saving', async () => {
+    pinOnlyWorkspace();
+    vi.mocked(timekeepingKiosksApi.checkWorkerPin).mockResolvedValue({ available: true });
+    let finish!: (value: Awaited<ReturnType<typeof timekeepingKiosksApi.assignWorkerPin>>) => void;
+    vi.mocked(timekeepingKiosksApi.assignWorkerPin).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    renderCard();
+    await userEvent.click(await screen.findByLabelText("I'll type one"));
+    const input = screen.getByLabelText('6-digit PIN') as HTMLInputElement;
+    expect(input.getAttribute('autocomplete')).toBe('off');
+    await userEvent.type(input, '739184');
+    const save = screen.getByRole('button', { name: 'Save PIN' }) as HTMLButtonElement;
+    await waitFor(() => expect(save.disabled).toBe(false));
+    await userEvent.click(save);
+    await waitFor(() => expect(input.readOnly).toBe(true));
+    finish({ pin: null, mode: 'custom', credential });
+    expect(await screen.findByText('PIN saved for Ana Cruz.')).toBeTruthy();
+    expect(input.readOnly).toBe(false);
   });
 
   it('confirms when the worker can set their own PIN', async () => {

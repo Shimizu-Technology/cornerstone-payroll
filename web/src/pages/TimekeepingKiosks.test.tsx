@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { ApiError } from '@/services/api';
 import {
   timekeepingKiosksApi,
@@ -51,7 +52,12 @@ const baseWorkspace: TimekeepingKiosksWorkspace = {
 };
 
 function renderPage(path = '/timekeeping-kiosks') {
-  return render(<MemoryRouter initialEntries={[path]}><TimekeepingKiosks /></MemoryRouter>);
+  return render(<FeedbackProvider><MemoryRouter initialEntries={[path]}><TimekeepingKiosks /></MemoryRouter></FeedbackProvider>);
+}
+
+// The app's shared toasts (portaled to the body, above dialogs).
+function toastRegion(): HTMLElement {
+  return screen.getByRole('region', { name: 'Notifications' });
 }
 
 function openTab(name: RegExp) {
@@ -155,7 +161,7 @@ describe('TimekeepingKiosks', () => {
     fireEvent.click(within(row).getByRole('button', { name: 'New code' }));
     await waitFor(() => expect(revoke).toHaveBeenCalledWith('10', 'Pairing code replaced', { pendingOnly: true }));
     expect(await screen.findByText('N3W-C0DE')).toBeTruthy();
-    expect(within(screen.getByTestId('kiosk-toast-region')).getByText(`New pairing code ready for "${pending.name}".`)).toBeTruthy();
+    expect(within(toastRegion()).getByText(`New pairing code ready for "${pending.name}".`)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Copy link' })).toBeTruthy();
     expect(screen.getByText(/https:\/\/harbor\.example\.test\/kiosk/)).toBeTruthy();
     expect(screen.getByText(/Step 1:/)).toBeTruthy();
@@ -313,7 +319,9 @@ describe('TimekeepingKiosks', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
       expect(await screen.findByText('Could not copy automatically. Copy the link shown in Step 1.')).toBeTruthy();
-      expect(screen.queryByText('Time clock link copied.')).toBeNull();
+      // The shared toasts stack, newest first, so the refusal sits above the earlier success.
+      const messages = within(toastRegion()).getAllByText(/Could not copy automatically|Time clock link copied/).map((node) => node.textContent);
+      expect(messages[0]).toBe('Could not copy automatically. Copy the link shown in Step 1.');
     });
   });
 

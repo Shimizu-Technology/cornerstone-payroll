@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError } from '@/services/api';
 import { timekeepingKiosksApi } from '@/services/timekeeping-kiosks';
 import { staffPinProblemText } from './kiosk-admin';
 
@@ -11,18 +12,31 @@ export type StaffPinCheck =
 const IDLE: StaffPinCheck = { state: 'idle' };
 const CHECKING: StaffPinCheck = { state: 'checking' };
 
+function pinKey(employeeId: string | null, pin: string, digits: number): string | null {
+  return employeeId && pin.length === digits ? `${employeeId}:${pin}` : null;
+}
+
 /**
  * Checks a staff-typed PIN once it has every digit, so the dialog can say why
  * it can't be used before Save. Pass a null employeeId to turn it off. A check
- * that fails to load allows Save: the server checks again on save, and
- * `refuse` shows its reason.
+ * that fails to load allows Save, except a rate limit: the server checks again
+ * on save, and `refuse` shows its reason.
  */
 export function useStaffPinCheck(employeeId: string | null, pin: string, digits: number): {
   check: StaffPinCheck;
-  refuse: (message: string) => void;
+  refuse: (refusedEmployeeId: string, refusedPin: string, message: string) => void;
 } {
-  const key = employeeId && pin.length === digits ? `${employeeId}:${pin}` : null;
+  const key = pinKey(employeeId, pin, digits);
   const [result, setResult] = useState<{ key: string; check: StaffPinCheck } | null>(null);
+  // Any change of input drops the old answer, so retyping the same PIN (after a
+  // backspace, a choice change or reopening the dialog) waits for a fresh one.
+  const [resultFor, setResultFor] = useState<string | null>(key);
+  if (resultFor !== key) {
+    setResultFor(key);
+    setResult(null);
+  }
+  const currentKey = useRef(key);
+  useEffect(() => { currentKey.current = key; }, [key]);
 
   useEffect(() => {
     if (!key || !employeeId) return undefined;
@@ -33,17 +47,20 @@ export function useStaffPinCheck(employeeId: string | null, pin: string, digits:
         key,
         check: response.available ? { state: 'ok' } : { state: 'problem', message: staffPinProblemText(response.code) ?? response.error },
       });
-    }).catch(() => {
-      if (live) setResult({ key, check: { state: 'ok' } });
+    }).catch((error: unknown) => {
+      if (!live) return;
+      setResult({ key, check: error instanceof ApiError && error.status === 429 ? { state: 'problem', message: error.message } : { state: 'ok' } });
     });
     return () => { live = false; };
     // The key already holds the employee and PIN.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
-  const refuse = useCallback((message: string) => {
-    if (key) setResult({ key, check: { state: 'problem', message } });
-  }, [key]);
+  // A refusal only counts for the PIN still in the box; one for an earlier PIN is dropped.
+  const refuse = useCallback((refusedEmployeeId: string, refusedPin: string, message: string) => {
+    const refusedKey = pinKey(refusedEmployeeId, refusedPin, digits);
+    if (refusedKey && refusedKey === currentKey.current) setResult({ key: refusedKey, check: { state: 'problem', message } });
+  }, [digits]);
 
   const check = !key ? IDLE : result?.key === key ? result.check : CHECKING;
   return { check, refuse };

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { ApiError } from '@/services/api';
 import {
   timekeepingKiosksApi,
@@ -86,7 +87,12 @@ function deferred<T>() {
 }
 
 function renderPage(path = '/timekeeping-kiosks') {
-  return render(<MemoryRouter initialEntries={[path]}><TimekeepingKiosks /></MemoryRouter>);
+  return render(<FeedbackProvider><MemoryRouter initialEntries={[path]}><TimekeepingKiosks /></MemoryRouter></FeedbackProvider>);
+}
+
+// The app's shared toasts (portaled to the body, above dialogs).
+function toastRegion(): HTMLElement {
+  return screen.getByRole('region', { name: 'Notifications' });
 }
 
 async function chooseGeneratePin(): Promise<void> {
@@ -371,7 +377,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       await waitFor(() => expect(assign).toHaveBeenCalledWith('21', { mode: 'worker_self_set' }));
       expect(await screen.findByText('Waiting for worker to set PIN')).toBeTruthy();
       expect(get).toHaveBeenCalledTimes(2);
-      expect(within(screen.getByTestId('kiosk-toast-region')).getByText('Ana Cruz can now set their PIN in the employee app.')).toBeTruthy();
+      expect(within(toastRegion()).getByText('Ana Cruz can now set their PIN in the employee app.')).toBeTruthy();
     });
 
     it('assigns a PIN and shows it once on a slip that is never stored', async () => {
@@ -445,13 +451,13 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
 
       await waitFor(() => expect(assign).toHaveBeenCalledWith('21', { mode: 'generate' }));
       expect(await screen.findByText('135 792')).toBeTruthy();
-      expect(within(screen.getByTestId('kiosk-toast-region')).getByText('PIN saved for Ana Cruz. Hand them the slip.')).toBeTruthy();
+      expect(within(toastRegion()).getByText('PIN saved for Ana Cruz. Hand them the slip.')).toBeTruthy();
     });
 
     it('says why a typed PIN can’t be used before Save, and allows a simple one', async () => {
       vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
       const check = vi.spyOn(timekeepingKiosksApi, 'checkWorkerPin').mockImplementation(async (_id, pin) => (pin === '482917'
-        ? { available: false, code: 'pin_in_use', error: 'Another worker at this company already uses that PIN. Pick a different one.' }
+        ? { available: false, code: 'pin_in_use', error: 'That PIN is already in use at this company. Pick a different one.' }
         : { available: true }));
       const assign = vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin').mockResolvedValue({ pin: null, mode: 'custom', credential: credential() });
 
@@ -467,7 +473,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(check).not.toHaveBeenCalled();
       fireEvent.change(input, { target: { value: '482917' } });
       expect(save.disabled).toBe(true);
-      expect(await within(dialog).findByText('Another worker at this company already uses that PIN. Pick a different one.')).toBeTruthy();
+      expect(await within(dialog).findByText('That PIN is already in use at this company. Pick a different one.')).toBeTruthy();
       expect(check).toHaveBeenCalledWith('21', '482917');
       expect(input.getAttribute('aria-invalid')).toBe('true');
       expect(save.disabled).toBe(true);
@@ -478,15 +484,44 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       fireEvent.click(save);
 
       await waitFor(() => expect(assign).toHaveBeenCalledWith('21', { mode: 'custom', pin: '123456' }));
-      expect(await within(screen.getByTestId('kiosk-toast-region')).findByText('PIN saved for Ana Cruz.')).toBeTruthy();
+      expect(await within(toastRegion()).findByText('PIN saved for Ana Cruz.')).toBeTruthy();
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    });
+
+    it('locks the typed PIN while saving and clears it on Cancel', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      vi.spyOn(timekeepingKiosksApi, 'checkWorkerPin').mockResolvedValue({ available: true });
+      const pending = deferred<{ pin: null; mode: 'custom'; credential: AdminKioskCredential }>();
+      vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin').mockReturnValue(pending.promise);
+
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      let dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('radio', { name: "I'll type one" }));
+      fireEvent.change(within(dialog).getByLabelText('6-digit PIN'), { target: { value: '246810' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('radio', { name: "I'll type one" }));
+      const input = within(dialog).getByLabelText('6-digit PIN') as HTMLInputElement;
+      expect(input.value).toBe('');
+      expect(input.getAttribute('autocomplete')).toBe('off');
+      fireEvent.change(input, { target: { value: '739184' } });
+      const save = within(dialog).getByRole('button', { name: 'Save PIN' }) as HTMLButtonElement;
+      await waitFor(() => expect(save.disabled).toBe(false));
+      fireEvent.click(save);
+      await waitFor(() => expect(input.readOnly).toBe(true));
+      await act(async () => { pending.resolve({ pin: null, mode: 'custom', credential: credential() }); });
     });
 
     it('keeps a PIN the server refuses on save in the dialog, with the reason', async () => {
       vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
       vi.spyOn(timekeepingKiosksApi, 'checkWorkerPin').mockResolvedValue({ available: true });
       const assign = vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin').mockRejectedValue(apiError(422, {
-        code: 'pin_in_use', error: 'Another worker at this company already uses that PIN. Pick a different one.',
+        code: 'pin_in_use', error: 'That PIN is already in use at this company. Pick a different one.',
       }));
 
       renderPage('/timekeeping-kiosks?tab=workers');
@@ -500,12 +535,12 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       fireEvent.click(save);
 
       await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
-      expect(await within(dialog).findByText('Another worker at this company already uses that PIN. Pick a different one.')).toBeTruthy();
+      expect(await within(dialog).findByText('That PIN is already in use at this company. Pick a different one.')).toBeTruthy();
       expect(screen.getByRole('dialog')).toBe(dialog);
       expect((within(dialog).getByLabelText('6-digit PIN') as HTMLInputElement).value).toBe('739184');
       await waitFor(() => expect(save.disabled).toBe(true));
       expect(screen.getByTestId('worker-status-21').textContent).toBe('');
-      expect(within(screen.getByTestId('kiosk-toast-region')).queryByText(/PIN saved/)).toBeNull();
+      expect(within(toastRegion()).queryByText(/PIN saved/)).toBeNull();
     });
 
     it('refuses a 101st worker and offers Switch to worker number + PIN', async () => {
@@ -555,7 +590,10 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       await waitFor(() => expect(assignAll).toHaveBeenCalledWith());
       const dialog = await screen.findByRole('dialog');
       expect(within(dialog).getByText('482 913')).toBeTruthy();
-      expect(within(screen.getByTestId('kiosk-toast-region')).getByText('Gave new PINs to 1 worker. Hand out the slips.')).toBeTruthy();
+      expect(within(toastRegion()).getByText('Gave new PINs to 1 worker. Hand out the slips.')).toBeTruthy();
+      // The slips dialog makes the page inert; the toast stays outside it, above the backdrop.
+      expect(toastRegion().closest('[inert]')).toBeNull();
+      expect(toastRegion().className).toContain('z-[10000]');
       expect(within(dialog).queryByText('Ben Santos')).toBeNull();
       expect(within(dialog).queryByText(/worker number 1001/i)).toBeNull();
     });
@@ -609,7 +647,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       await waitFor(() => expect(assignAll).toHaveBeenLastCalledWith({ rotate_valid: true, confirm: 'ROTATE 3' }));
       expect(await screen.findByText('2 PIN slips')).toBeTruthy();
       expect(screen.getByText('333 444')).toBeTruthy();
-      expect(within(screen.getByTestId('kiosk-toast-region')).getByText('Changed 2 PINs. Hand out the new slips.')).toBeTruthy();
+      expect(within(toastRegion()).getByText('Changed 2 PINs. Hand out the new slips.')).toBeTruthy();
     });
 
     it('flags letter codes and suggests a 4-digit number code', async () => {
@@ -973,7 +1011,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       const disableBefore = { index: docIndex(disable), className: disable.className };
       fireEvent.click(disable);
       const toast = await screen.findByText('Disabled worker kiosk credential.');
-      const region = screen.getByTestId('kiosk-toast-region');
+      const region = toastRegion();
       expect(region.contains(toast)).toBe(true);
       expect(region.className).toContain('fixed');
       // The toast sits after every control in the page, so nothing above them grew.
@@ -1390,11 +1428,13 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
       renderPage();
       await screen.findByTestId('device-row-10');
-      const region = screen.getByTestId('kiosk-toast-region');
-      expect(region.getAttribute('role')).toBe('status');
-      expect(region.getAttribute('aria-live')).toBe('polite');
-      expect(region.className).toContain('top-4');
-      expect(region.className).not.toContain('bottom-4');
+      const region = toastRegion();
+      // The shared feedback region: portaled to the body, so dialogs never cover it.
+      expect(region.hasAttribute('data-feedback-portal')).toBe(true);
+      expect(region.parentElement).toBe(document.body);
+      expect(region.className).toContain('fixed');
+      expect(region.className).toContain('top-[');
+      expect(region.className).not.toContain('bottom-');
       expect(region.textContent).toBe('');
     });
 

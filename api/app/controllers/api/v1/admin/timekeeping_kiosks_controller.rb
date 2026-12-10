@@ -4,9 +4,12 @@ module Api
   module V1
     module Admin
       class TimekeepingKiosksController < BaseController
-        # Checks of a typed PIN per administrator and company per minute. The
-        # dialog checks once per complete PIN, so this only stops scripted probing.
-        PIN_CHECKS_PER_MINUTE = 30
+        # Typed-PIN checks and typed-PIN saves share these per-minute buckets,
+        # so a save can't probe past the check limit. The dialog checks once per
+        # complete PIN, so only scripted probing reaches them.
+        TYPED_PINS_PER_USER_PER_MINUTE = 30
+        TYPED_PINS_PER_COMPANY_PER_MINUTE = 60
+        TYPED_PIN_LIMITED_ACTION = "timekeeping_kiosk#typed_pin_rate_limited"
 
         rescue_from ModuleSwitch::Off, with: :render_module_switched_off
         rescue_from Timekeeping::Kiosk::Error, with: :render_kiosk_error
@@ -19,7 +22,7 @@ module Api
         before_action :require_module_enabled!,
           only: %i[create renew configure_worker_credential update_settings assign_worker_pin check_worker_pin
                    assign_all_worker_pins]
-        before_action :limit_pin_checks!, only: :check_worker_pin
+        before_action :limit_typed_pins!, only: %i[check_worker_pin assign_worker_pin]
         before_action :require_switch_history!,
           only: %i[index revoke disable_worker_credential unlock unlock_all unlock_worker_credential unsaved_actions
                    handle_unsaved_action]
@@ -197,12 +200,26 @@ module Api
           render_module_switched_off
         end
 
-        def limit_pin_checks!
+        def limit_typed_pins!
+          return if action_name == "assign_worker_pin" && request.request_parameters["mode"].to_s.strip != "custom"
+
           # Authentication has already resolved the trusted user here, which
           # Rack::Attack's middleware cannot key on.
-          key = "kiosk-pin-checks/user/#{current_user.id}/company/#{current_company.id}"
-          return if Rack::Attack.cache.count(key, 1.minute) <= PIN_CHECKS_PER_MINUTE
+          counts = {
+            "user" => Rack::Attack.cache.count("kiosk-typed-pins/user/#{current_user.id}/company/#{current_company.id}", 1.minute),
+            "company" => Rack::Attack.cache.count("kiosk-typed-pins/company/#{current_company.id}", 1.minute)
+          }
+          limits = { "user" => TYPED_PINS_PER_USER_PER_MINUTE, "company" => TYPED_PINS_PER_COMPANY_PER_MINUTE }
+          scope = limits.keys.find { |key| counts[key] > limits[key] }
+          return unless scope
 
+          # Only the first refusal in each minute is recorded, so a script can't flood the log.
+          if counts[scope] == limits[scope] + 1
+            AuditLog.record!(user: current_user, company_id: current_company.id, action: TYPED_PIN_LIMITED_ACTION,
+              record_type: "Company", record_id: current_company.id, event_category: "security",
+              metadata: { limit_scope: scope, limit_per_minute: limits[scope], endpoint: action_name,
+                employee_id: params[:employee_id].to_s })
+          end
           response.set_header("Retry-After", "60")
           render json: { code: "pin_check_rate_limited", error: "Too many PIN checks. Wait a minute, then try again." },
             status: :too_many_requests
