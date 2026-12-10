@@ -885,7 +885,7 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
       TenantScope.with_company(company.id) do
         intent = TimekeepingKioskActionIntent.find_by!(company_id: company.id, action_key: "dl-be-1")
         expect(intent).to have_attributes(created_by: "notice", outcome: "committed")
-        expect(TimekeepingShift.find(shift_id).status).not_to eq("working")
+        expect(TimekeepingShift.find(shift_id).status).to eq("completed")
       end
     end
   end

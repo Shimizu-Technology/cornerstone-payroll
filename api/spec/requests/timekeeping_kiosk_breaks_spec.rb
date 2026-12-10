@@ -345,8 +345,10 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
       end
 
       counts = in_company { [ TimekeepingClockAction.count, TimekeepingPunch.count ] }
+      allow(Rails.logger).to receive(:warn).and_call_original
       end_break_at("2026-12-08 12:10", action_key: "go-home-retried", clock_out: true)
       expect(response).to have_http_status(:ok), response.body
+      expect(Rails.logger).to have_received(:warn).with(/\[kiosk\] retrying after deadlock action=end_break/).once
       expect(response.headers["X-Idempotent-Replay"]).to be_nil
       expect(kiosk).to have_received(:finalize_delivery!).twice
       in_company do

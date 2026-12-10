@@ -283,9 +283,13 @@ module Api
           retried = false
           begin
             yield
-          rescue ActiveRecord::Deadlocked
+          rescue ActiveRecord::Deadlocked => error
             raise if retried || ApplicationRecord.with_connection { |connection| connection.current_transaction.joinable? }
 
+            # Logged so a new lock-order problem shows up before it fails twice.
+            Rails.logger.warn("[kiosk] retrying after deadlock action=#{action_name} request_id=#{request.request_id} " \
+              "error=#{error.message.lines.first&.strip}")
+            ApplicationRecord.with_connection(&:clear_query_cache)
             retried = true
             retry
           end
