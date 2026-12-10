@@ -138,7 +138,7 @@ export function ContactChangeActivity({ staffCompanyId, companyName }: { staffCo
       )}
 
       {error && <ActionFeedback tone="error" message={error} />}
-      {notice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{notice}</p>}
+      {notice && <ActionFeedback tone="success" message={notice} />}
       {loading && <p role="status" className="py-5 text-sm text-neutral-600">Loading contact changes…</p>}
       {!loading && !error && rows.length === 0 && (
         <p className="py-5 text-sm text-neutral-600">

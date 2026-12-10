@@ -1,4 +1,5 @@
 import { useCompany } from '@/contexts/CompanyContext';
+import { ActionFeedback } from '@/components/ui/action-feedback';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -125,7 +126,7 @@ export function EmployeeTippedOccupations({ employeeId, companyId, readOnly }: {
           </form>
         )}
         {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
-        {message && <p role="status" className="text-sm">{message}</p>}
+        {message && <ActionFeedback tone="success" message={message} />}
       </CardContent>
     </Card>
   );

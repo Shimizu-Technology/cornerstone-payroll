@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useFeedback, ActionFeedback } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -100,6 +101,7 @@ function PolicyRow({ policy, audience, companyId, employeeId, guamToday, onSaved
   onSaved: () => void;
 }) {
   const [recording, setRecording] = useState(false);
+  const { notify } = useFeedback();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const ownerLabel = policy.owner_party === 'cornerstone'
@@ -120,6 +122,7 @@ function PolicyRow({ policy, audience, companyId, employeeId, guamToday, onSaved
         note: String(form.get('note') ?? '').trim() || undefined,
       });
       setRecording(false);
+      notify({ tone: 'success', message: 'Policy acknowledgment recorded.' });
       onSaved();
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'The acknowledgment could not be saved.');
@@ -224,7 +227,7 @@ function PolicyRow({ policy, audience, companyId, employeeId, guamToday, onSaved
                 className="mt-1 block w-full rounded-md border border-neutral-300 bg-white p-2 text-base"
               />
             </label>
-            {error && <Alert role="alert" tone="error">{error}</Alert>}
+            {error && <ActionFeedback tone="error" message={error} />}
             <div className="flex flex-wrap gap-2">
               <Button type="submit" className="min-h-11">
                 {saving ? 'Saving…' : 'Save paper acknowledgment'}

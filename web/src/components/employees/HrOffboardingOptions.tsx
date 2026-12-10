@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { ActionFeedback } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -82,7 +83,7 @@ export default function HrOffboardingOptions({ companyId }: { companyId: number 
               <option value="cornerstone">Cornerstone</option>
             </select>
           </label>
-          {message && <Alert tone={message.error ? 'error' : 'success'} role={message.error ? 'alert' : 'status'}>{message.text}</Alert>}
+          {message && <ActionFeedback tone={message.error ? 'error' : 'success'} message={message.text} />}
           <Button type="submit">{saving ? 'Saving…' : 'Save offboarding settings'}</Button>
         </fieldset>
       </form>

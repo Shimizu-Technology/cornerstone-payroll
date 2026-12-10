@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useFeedback, ActionFeedback } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -53,11 +54,11 @@ export function W4ComparisonGrid({ grid, candidate }: { grid: WithholdingGrid; c
 
 export function W4WithholdingLetters({ companyId, employeeId }: { companyId: number; employeeId: number }) {
   const [history, setHistory] = useState<{ locked: boolean; letters: WithholdingLetter[] }>();
+  const { notify } = useFeedback();
   const [draft, setDraft] = useState<WithholdingLetterInput>();
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [saveError, setSaveError] = useState('');
-  const [status, setStatus] = useState('');
   const [reload, setReload] = useState(0);
   const agencyInput = useRef<HTMLSelectElement>(null);
 
@@ -87,7 +88,7 @@ export function W4WithholdingLetters({ companyId, employeeId }: { companyId: num
     setSaveError('');
     try {
       await withholdingLettersApi.create(companyId, employeeId, draft);
-      setStatus(draft.corrects_letter_id ? 'Letter correction recorded.' : 'Withholding letter recorded.');
+      notify({ tone: 'success', message: draft.corrects_letter_id ? 'Letter correction recorded.' : 'Withholding letter recorded.' });
       setDraft(undefined);
       setReload(value => value + 1);
     } catch (caught) {
@@ -112,7 +113,6 @@ export function W4WithholdingLetters({ companyId, employeeId }: { companyId: num
       </div>
       {loadError && <Alert tone="error">Withholding letters could not be loaded. <Button type="button" variant="outline" onClick={() => { setLoadError(false); setReload(value => value + 1); }}>Retry</Button></Alert>}
       {!history && !loadError && <p role="status" className="text-sm">Loading withholding letters…</p>}
-      <div role="status" className="text-sm">{status}</div>
       {draft && (
         <fieldset disabled={busy} className="min-w-0 space-y-3 border-t pt-3"
           onKeyDown={event => {
@@ -172,7 +172,7 @@ export function W4WithholdingLetters({ companyId, employeeId }: { companyId: num
               </label>
             </>
           )}
-          {saveError && <Alert tone="error" role="alert">{saveError}</Alert>}
+          {saveError && <ActionFeedback tone="error" message={saveError} />}
           <div className="flex flex-wrap gap-2">
             <Button type="button" onClick={() => void save()}>{busy ? 'Recording…' : 'Save letter'}</Button>
             <Button type="button" variant="outline" onClick={() => setDraft(undefined)}>Cancel</Button>

@@ -1,4 +1,5 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Link } from 'react-router';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -54,6 +55,7 @@ export function BlockedLifecycleActivation({ profile, companyId, disabled, inbox
   const [error, setError] = useState('');
   const reasonId = useId();
   const revertTrigger = useRef<HTMLButtonElement>(null);
+  const { notify } = useFeedback();
   if (checks?.lifecycle_mode_activation_status !== 'blocked') return null;
 
   const scheduledDate = checks.scheduled_effective_on;
@@ -70,6 +72,7 @@ export function BlockedLifecycleActivation({ profile, companyId, disabled, inbox
       setReverting(false);
       setReason('');
       onUpdated(updated);
+      notify({ tone: 'success', message: action === 'retry' ? 'Activation tried again.' : 'Scheduled switch cancelled. The current setting stays.' });
       window.dispatchEvent(new Event('portal-work-changed'));
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'Could not update the scheduled switch.');

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { AlertTriangle, Pencil } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -62,6 +63,7 @@ export function EmployeeContactCard({
   employee, companyId, audience, canEdit, viewOnly = false, editRequest = 0, onRecordChange,
 }: EmployeeContactCardProps): ReactElement {
   const [record, setRecord] = useState<ContactEmployee>(() => toContactRecord(employee));
+  const { notify } = useFeedback();
   const [editing, setEditing] = useState(false);
   const [drafts, setDrafts] = useState<RowFieldDrafts | undefined>(undefined);
   const [state, setState] = useState<RowSaveState>(INITIAL_ROW_STATE);
@@ -203,6 +205,7 @@ export function EmployeeContactCard({
       });
       closeEditor();
       shareRecord(updated, changedKeys);
+      notify({ tone: 'success', message: changeRequest ? 'Address change sent for review.' : 'Contact details saved.' });
     } catch (caught) {
       const conflict = extractConflictPayload(caught);
       if (conflict) {
