@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
-import { useFeedback } from '@/components/ui/action-feedback';
+import { useRunWithFeedback } from '@/components/ui/run-with-feedback';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
@@ -61,7 +61,7 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
   const [method, setMethod] = useState('');
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
-  const { notify } = useFeedback();
+  const run = useRunWithFeedback();
   // A draft run's method lines are from its last calculation, before any
   // method change, so they show only once it's calculated again.
   const lines = payPeriod.status === 'draft' ? [] : (payPeriod.payroll_items ?? []).filter((item) => item.supplemental_withholding?.lines.length);
@@ -99,18 +99,18 @@ export function PayRunSupplementalWithholding({ payPeriod, canEdit, onChanged }:
     if (!payPeriod.company_id || saving || !reason.trim()) return;
 
     setSaving(true);
-    try {
-      const response = await payPeriodsApi.setSupplementalWithholdingMethod(payPeriod.id, payPeriod.company_id,
-        (method || null) as SupplementalWithholdingMethod | null, reason.trim());
-      setEditing(false);
-      setReason('');
-      notify({ tone: 'success', message: 'Supplemental withholding method changed.' });
-      await reload(response.pay_period);
-    } catch (err) {
-      notify({ tone: 'error', message: err instanceof Error ? err.message : 'Could not change the withholding method.' });
-    } finally {
-      setSaving(false);
-    }
+    const companyId = payPeriod.company_id;
+    await run(() => payPeriodsApi.setSupplementalWithholdingMethod(payPeriod.id, companyId,
+      (method || null) as SupplementalWithholdingMethod | null, reason.trim()), {
+      success: 'Supplemental withholding method changed.',
+      error: 'Could not change the withholding method.',
+      refresh: async (response) => {
+        setEditing(false);
+        setReason('');
+        await reload(response.pay_period);
+      },
+    });
+    setSaving(false);
   }
 
   return (

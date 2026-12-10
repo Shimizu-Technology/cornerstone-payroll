@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useFeedback } from '@/components/ui/action-feedback';
+import { useRunWithFeedback } from '@/components/ui/run-with-feedback';
 import api from '@/services/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -21,7 +21,7 @@ export function ExpectedEntriesPanel({ payPeriod, disabled, onSaved, onEnterPay,
   const [pending, setPending] = useState<{ key: string; message: string } | null>(null);
   const busy = pending !== null;
   const [error, setError] = useState('');
-  const { notify } = useFeedback();
+  const run = useRunWithFeedback();
   const data = payPeriod.expected_entries;
   const approved = payPeriod.status === 'approved';
   // Saved add-backs come from the server and survive a refresh; the one just
@@ -34,8 +34,8 @@ export function ExpectedEntriesPanel({ payPeriod, disabled, onSaved, onEnterPay,
   const act = async (key: string, message: string, action: () => Promise<unknown>, reload = true, success?: string) => {
     setPending({ key, message }); setError('');
     // Validation stays beside the field; the outcome of the save is a toast.
-    try { await action(); if (success) notify({ tone: 'success', message: success }); if (reload) await onSaved(); } catch (err) { notify({ tone: 'error', message: err instanceof Error ? err.message : 'Could not save entry' }); }
-    finally { setPending(null); }
+    await run(action, { success: success ?? null, error: 'Could not save entry', refresh: reload ? () => onSaved() : undefined });
+    setPending(null);
   };
   const restore = (employeeId: number) => void act('restore:' + employeeId, 'Adding employee back to this run…', () => onRestore(employeeId), false);
   const resolve = (employee_id: number, payroll_standing_change_id?: number, undo = false) => {

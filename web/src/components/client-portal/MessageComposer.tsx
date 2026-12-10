@@ -3,6 +3,7 @@ import { FolderOpen, Paperclip, Send, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useFeedback } from '@/components/ui/action-feedback';
+import { refreshWarning } from '@/components/ui/run-with-feedback';
 import { LabeledTextarea } from '@/components/payroll-submissions/LabeledTextarea';
 import type { ClientDocument } from '@/services/api';
 import { FilePickerDialog } from './FilePickerDialog';
@@ -13,6 +14,8 @@ export const MAX_MESSAGE_FILES = 10;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 
 export type ComposerSend = { subject: string; body: string; document_ids: number[]; idempotency_key: string };
+/** What a send reports back: the message went, but the view could not reload. */
+export type ComposerSent = { refreshFailed?: boolean } | void;
 
 type Props = {
   draftKey: string;
@@ -29,7 +32,7 @@ type Props = {
   actions?: ReactNode;
   /** The toast after a successful send. */
   sentMessage?: string;
-  onSend: (payload: ComposerSend) => Promise<void>;
+  onSend: (payload: ComposerSend) => Promise<ComposerSent>;
 };
 
 function uploadMessage(error: unknown): string {
@@ -147,7 +150,7 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
       const sendKey = ready.sendKey?.identity === identity ? ready.sendKey : { identity, key: crypto.randomUUID() };
       mutate(key, latest => ({ ...latest, sendKey }));
       setStatus('Sending…');
-      await onSend({ subject, body: ready.body.trim(), document_ids: ids, idempotency_key: sendKey.key });
+      const sent = await onSend({ subject, body: ready.body.trim(), document_ids: ids, idempotency_key: sendKey.key });
       // Keep anything typed or attached while the message was sending.
       mutate(key, latest => {
         const sentIds = new Set(ids);
@@ -156,7 +159,9 @@ export function MessageComposer({ draftKey, documentsApi, label, placeholder, wi
         return unchanged && !remaining.length ? EMPTY_DRAFT : { subject: unchanged ? '' : latest.subject, body: unchanged ? '' : latest.body, attachments: remaining };
       });
       setStatus('');
-      notify({ tone: 'success', message: sentMessage });
+      // Sent is sent: a view that failed to reload is one warning, never an error.
+      if (sent?.refreshFailed) notify({ tone: 'warning', message: refreshWarning(sentMessage || 'Message sent.') });
+      else notify({ tone: 'success', message: sentMessage });
     } catch (err) {
       setStatus('');
       notify({ tone: 'error', message: `${err instanceof Error && err.message ? err.message : 'Your message was not sent.'} Your text and files are kept, so you can try again.` });

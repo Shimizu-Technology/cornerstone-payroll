@@ -7,18 +7,32 @@ export type FeedbackOutcome<T> = { ok: true; value: T } | { ok: false; error: un
 
 export interface RunWithFeedbackOptions<T> {
   /** What happened, in plain words. Return null to stay quiet (the result shows its own notice). */
-  success: string | ((value: T) => string | null | undefined);
+  success: string | null | ((value: T) => string | null | undefined);
   /** Shown when the failure carries no message of its own. */
   error: string;
-  /** Failures that need no toast, such as a cancelled re-verification. */
+  /** Failures that need no toast: a cancelled re-verification, or one the caller shows itself. */
   silent?: (error: unknown) => boolean;
+  /**
+   * Reloads what the change affected. The change is already saved, so a
+   * failure here is one warning ("Saved. … reload"), never an error.
+   */
+  refresh?: (value: T) => unknown;
+}
+
+export function refreshWarning(saved: string | null | undefined): string {
+  return `${saved || 'Saved.'} The page couldn't refresh; reload to see the latest.`;
 }
 
 export function feedbackErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message.trim() ? error.message : fallback;
 }
 
-/** Runs a save, approval or other change and reports the outcome through the shared toast. */
+/**
+ * Runs a save, approval or other change and reports the outcome through the
+ * shared toast. Toasts belong to the component that called the hook: its
+ * errors close when it unmounts, its successes stay, and a later toast from
+ * the same component replaces its earlier error, so a repeated failure shows again.
+ */
 export async function runWithFeedback<T>(notify: Notify, action: () => Promise<T>, options: RunWithFeedbackOptions<T>): Promise<FeedbackOutcome<T>> {
   let value: T;
   try {
@@ -29,6 +43,14 @@ export async function runWithFeedback<T>(notify: Notify, action: () => Promise<T
     return { ok: false, error, message };
   }
   const message = typeof options.success === 'function' ? options.success(value) : options.success;
+  if (options.refresh) {
+    try {
+      await options.refresh(value);
+    } catch {
+      notify({ tone: 'warning', message: refreshWarning(message) });
+      return { ok: true, value };
+    }
+  }
   if (message) notify({ tone: 'success', message });
   return { ok: true, value };
 }
