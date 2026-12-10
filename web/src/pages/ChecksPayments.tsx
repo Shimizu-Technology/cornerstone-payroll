@@ -1,8 +1,9 @@
 import { PaymentReleaseReasonSelect } from '@/components/checks/PaymentReleaseReasonSelect';
+import { refreshWarning } from '@/components/ui/run-with-feedback';
 import type { PaymentReleaseReason } from '@/types';
 import { formatDate } from '@/lib/display-date';
 import { stagingCsv, stagingFilename } from '../lib/staging';
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { CheckCircle2, Copy, Download, FileText, Printer, Search, Trash2 } from 'lucide-react';
@@ -187,6 +188,7 @@ export function ChecksPayments() {
   const [liabilityError, setLiabilityError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
   const [showForm, setShowForm] = useState(false);
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState<FormState>(() => initialFormState());
@@ -219,7 +221,9 @@ export function ChecksPayments() {
   const [paymentConfirmation, setPaymentConfirmation] = useState('');
   const [paymentDate, setPaymentDate] = useState(guamBusinessDate());
 
-  const loadChecks = useCallback(async () => {
+  // After a save, the caller reports a failed reload itself (one "saved, reload" warning),
+  // so the list clears an older load error but doesn't add a second, contradictory one.
+  const loadChecks = useCallback(async ({ afterSave = false }: { afterSave?: boolean } = {}) => {
     setLoading(true);
     setError(null);
     try {
@@ -229,6 +233,7 @@ export function ChecksPayments() {
       });
       setChecks(response.non_employee_checks);
     } catch (err) {
+      if (afterSave) throw err;
       setError(err instanceof Error ? err.message : 'Failed to load checks');
     } finally {
       setLoading(false);
@@ -327,6 +332,7 @@ export function ChecksPayments() {
     setCreating(true);
     try {
       await nonEmployeeChecksApi.create(payload);
+      notify({ tone: 'success', message: `Check to ${payload.payable_to} created.` });
       setShowForm(false);
       setForm(initialFormState());
       await Promise.all([loadChecks(), loadLiabilities()]);
@@ -381,6 +387,7 @@ export function ChecksPayments() {
     try {
       const response = await nonEmployeeChecksApi.markPrinted(check.id);
       handleSavedCheck(response.non_employee_check);
+      notify({ tone: 'success', message: 'Check marked printed.' });
       await loadLiabilities();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to mark printed');
@@ -399,6 +406,7 @@ export function ChecksPayments() {
         confirmation_number: paymentConfirmation.trim() || undefined,
       });
       handleSavedCheck(response.non_employee_check);
+      notify({ tone: 'success', message: 'Payment marked paid.' });
       setPayingCheck(null);
       setPaymentConfirmation('');
       await loadLiabilities();
@@ -436,8 +444,10 @@ export function ChecksPayments() {
       const response = await nonEmployeeChecksApi.supersedeWithPayrollItem(linkingCheck.id, selectedPayrollItemId, linkReason.trim(), recipientVerified);
       handleSavedCheck(response.non_employee_check);
       setLinkingCheck(null);
-      await loadChecks();
+      const linked = 'Check linked to the payroll check it duplicated. It no longer counts as a separate payment.';
       setCheckRegisterRefreshVersion(value => value + 1);
+      // The link is saved; a list that fails to reload is a warning, not a failed link.
+      await loadChecks({ afterSave: true }).then(() => notify({ tone: 'success', message: linked }), () => notify({ tone: 'warning', message: refreshWarning(linked) }));
     } catch (err) {
       setLinkError(err instanceof Error ? err.message : 'Could not link this check');
     } finally {
@@ -456,6 +466,7 @@ export function ChecksPayments() {
       } else {
         await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim());
       }
+      notify({ tone: 'success', message: 'Check voided.' });
       await Promise.all([loadChecks(), loadLiabilities()]);
       setVoidingId(null);
       setVoidReason('');
@@ -471,6 +482,7 @@ export function ChecksPayments() {
     setBusyId(check.id);
     try {
       await nonEmployeeChecksApi.delete(check.id);
+      notify({ tone: 'success', message: 'Check deleted.' });
       setChecks(prev => prev.filter(c => c.id !== check.id));
       await loadLiabilities();
     } catch (err) {

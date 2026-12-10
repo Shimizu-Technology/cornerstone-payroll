@@ -760,3 +760,19 @@ it('on a blocked send, says so in a toast and moves to the first missing field',
   expect((await screen.findAllByText(/Your files were not sent\. Attach the Revel payroll PDF\./)).length).toBe(1);
   await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Revel hours report (PDF)')));
 });
+
+it('on a blocked send, focuses the file input for a chosen file, or the notes for a notes problem', async () => {
+  mocks.submit.mockRejectedValueOnce({ message: 'Invalid', data: { details: { notes: ['Keep notes under 5,000 characters'] } } });
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  uploadPdf();
+  fireEvent.click(screen.getByLabelText('No changes this period'));
+  fireEvent.click(screen.getByLabelText('No tips or loans this period'));
+  fireEvent.change(screen.getByLabelText('Other files'), { target: { files: [new File(['# notes'], 'AGENTS.md')] } });
+  send();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Other files')));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Remove AGENTS.md' }));
+  send();
+  expect(await screen.findByText('Keep notes under 5,000 characters')).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Notes for Cornerstone (optional)')));
+});

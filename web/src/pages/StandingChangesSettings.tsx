@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
@@ -25,7 +26,9 @@ export default function StandingChangesSettings() {
   const [data, setData] = useState<Settings | null>(null);
   const [draft, setDraft] = useState<DefaultRow>(blank);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  // Save results and problems are toasts; only a failed load stays on the page, with Try again.
+  const { notify } = useFeedback();
+  const fail = (message: string): void => notify({ tone: 'error', message });
   const [rule, setRule] = useState({ lookback: 4, threshold: 3 });
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -36,12 +39,12 @@ export default function StandingChangesSettings() {
   }, [loadAttempt]);
   const save = async (row: DefaultRow) => {
     if (!canEdit || busy) return;
-    if (!Number.isInteger(row.position)) { setError('Order must be a whole number.'); return; }
-    setBusy(true); setError(null); setSuccess(null);
+    if (!Number.isInteger(row.position)) { fail('Order must be a whole number.'); return; }
+    setBusy(true);
     try {
       const result = row.id ? await api.patch<Settings>(`${root}/${row.id}`, { standing_change: row }) : await api.post<Settings>(root, { standing_change: row });
-      setData(result); setDraft(blank()); setSuccess('Every-period changes saved. Staff enter amounts in Expected entries on the pay run.');
-    } catch (err) { setError(err instanceof Error ? err.message : 'Could not save default'); }
+      setData(result); setDraft(blank()); notify({ tone: 'success', message: 'Every-period changes saved. Staff enter amounts in Expected entries on the pay run.' });
+    } catch (err) { fail(err instanceof Error ? err.message : 'Could not save default'); }
     finally { setBusy(false); }
   };
   return <>
@@ -51,16 +54,16 @@ export default function StandingChangesSettings() {
       <p className="text-sm text-neutral-600">Staff enter a new amount or hours on the pay run each period, or choose None this period. Saving these defaults does not change a sent revision.</p>
       {!canEdit && <p role="status" className="text-sm text-neutral-700">These defaults are read-only for your current client access.</p>}
       {error && <p role="alert" className="rounded-lg bg-danger-50 p-3 text-sm text-danger-700">{error}</p>}
-      {success && <p role="status" className="rounded-lg bg-success-50 p-3 text-sm text-success-800">{success}</p>}
       {!data ? loading ? <p role="status">Loading defaults…</p> : <Button type="button" variant="outline" onClick={() => setLoadAttempt(attempt => attempt + 1)}>Try loading defaults again</Button> : <>
         <form className="space-y-3 rounded-lg border border-neutral-200 p-4" onSubmit={event => {
           event.preventDefault(); if (!canEdit || busy) return;
           if (!Number.isInteger(rule.lookback) || !Number.isInteger(rule.threshold) || rule.lookback < 1 || rule.lookback > 24 || rule.threshold < 1 || rule.threshold > rule.lookback) {
-            setError('Use whole numbers: last regular runs from 1 to 24, and paid in at least from 1 up to that number.'); return;
+            fail('Use whole numbers: last regular runs from 1 to 24, and paid in at least from 1 up to that number.'); return;
           }
-          setBusy(true); setError(null);
+          setBusy(true);
           void api.patch<Settings>(root + '/rule', { regular_pay_lookback: rule.lookback, regular_pay_threshold: rule.threshold })
-            .then(setData).catch(err => setError(err instanceof Error ? err.message : 'Could not save rule')).finally(() => setBusy(false));
+            .then(value => { setData(value); notify({ tone: 'success', message: 'Missing-regulars rule saved.' }); })
+            .catch(err => fail(err instanceof Error ? err.message : 'Could not save rule')).finally(() => setBusy(false));
         }}>
           <h3 className="font-semibold">Missing regulars</h3>
           <p className="text-sm">Check active employees paid in at least this many recent committed regular runs.</p>

@@ -225,4 +225,28 @@ describe('SupervisorWorkspace', () => {
     expect(await screen.findByRole('button', { name: 'Give Kai Reyes a new PIN' })).toBeTruthy();
     expect(screen.queryByText('Kai Reyes is locked out of the time clock.')).toBeNull();
   });
+
+  it('keeps a PIN success across pages of one company and clears it when switching company', async () => {
+    vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
+      user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
+      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true }, { id: 15, name: 'Second Kitchen', demo: true }],
+      employee_app_url: null,
+    });
+    vi.mocked(supervisorKioskPinHelpApi.getHelp).mockResolvedValue({
+      scope: 'review_groups', review_groups_assigned: true, module_open: true, can_reset: true, identification_mode: 'worker_code_and_pin', kiosk_pauses: { company_paused: false, paused_device_count: 0, requires_manager: false }, locked_count: 1,
+      workers: [{ employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: '2026-12-07T23:15:00Z' }],
+    });
+    vi.mocked(supervisorKioskPinHelpApi.unlock).mockResolvedValue({ worker: { employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: null } });
+    renderAt('/supervisor/kiosk-pins');
+    fireEvent.click(await screen.findByRole('button', { name: "Unlock Kai Reyes's number" }));
+    const toast = (): string | null | undefined => document.querySelector('[data-feedback-portal] [role="status"]')?.textContent;
+    await waitFor(() => expect(toast()).toContain("Kai Reyes's number is unlocked."));
+
+    fireEvent.click(screen.getByRole('link', { name: 'Activity' }));
+    expect(await screen.findByText('Activity page for supervisor via supervisor API')).toBeTruthy();
+    expect(toast()).toContain("Kai Reyes's number is unlocked.");
+
+    fireEvent.change(screen.getByLabelText('Company'), { target: { value: '15' } });
+    await waitFor(() => expect(toast()).toBeUndefined());
+  });
 });

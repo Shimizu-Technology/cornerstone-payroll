@@ -1,4 +1,5 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Link } from 'react-router';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -51,9 +52,9 @@ export function BlockedLifecycleActivation({ profile, companyId, disabled, inbox
   const [reverting, setReverting] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
   const reasonId = useId();
   const revertTrigger = useRef<HTMLButtonElement>(null);
+  const { notify } = useFeedback();
   if (checks?.lifecycle_mode_activation_status !== 'blocked') return null;
 
   const scheduledDate = checks.scheduled_effective_on;
@@ -63,16 +64,21 @@ export function BlockedLifecycleActivation({ profile, companyId, disabled, inbox
   async function act(action: 'retry' | 'revert') {
     if (!canChange || busy || disabled || (action === 'revert' && (!scheduledDate || !reason.trim()))) return;
     setBusy(true);
-    setError('');
     try {
       const updated = action === 'retry' ? await staffEmployeeLifecycleApi.retryActivation(companyId)
         : await staffEmployeeLifecycleApi.revertActivation(companyId, { effective_on: scheduledDate!, lock_version: profile.lock_version, reason: reason.trim() });
       setReverting(false);
       setReason('');
       onUpdated(updated);
+      const status = updated.employee_lifecycle_preflight?.lifecycle_mode_activation_status;
+      // Say what the retry did, not just that it ran.
+      notify(action === 'revert' ? { tone: 'success', message: 'Scheduled switch cancelled. Cornerstone still approves employee changes first.' }
+        : status === 'active' ? { tone: 'success', message: 'Scheduled switch activated. Client-managed employee changes are on.' }
+          : status === 'blocked' ? { tone: 'warning', message: 'The switch is still blocked. Resolve the items listed, then retry.' }
+            : { tone: 'success', message: 'Activation retried. The switch stays scheduled.' });
       window.dispatchEvent(new Event('portal-work-changed'));
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : 'Could not update the scheduled switch.');
+      notify({ tone: 'error', message: problem instanceof Error ? problem.message : 'Could not update the scheduled switch.' });
     } finally {
       setBusy(false);
     }
@@ -83,13 +89,12 @@ export function BlockedLifecycleActivation({ profile, companyId, disabled, inbox
       <h2 className="font-semibold">Scheduled employee lifecycle switch blocked</h2>
       <p>{scheduledDate ? `The switch scheduled for ${formatDate(scheduledDate)} could not activate. ` : ''}Cornerstone still approves employee changes first.</p>
       <LifecyclePreflightChecks checks={blockers} companyId={companyId} />
-      {!reverting && error && <p role="alert" className="font-medium text-danger-800">{error}</p>}
       <div className="mt-3 flex flex-wrap gap-2">
         {canChange && <>
           <Button type="button" className="min-h-11!" disabled={disabled || busy}
             onClick={() => void act('retry')}>{busy && !reverting ? 'Retrying…' : 'Retry activation'}</Button>
           <Button ref={revertTrigger} type="button" className="min-h-11!" variant="outline" disabled={disabled || busy || !scheduledDate}
-            onClick={() => { setError(''); setReverting(true); }}>Revert to Cornerstone approval</Button>
+            onClick={() => setReverting(true)}>Revert to Cornerstone approval</Button>
         </>}
         {inboxReturn && <Link className="inline-flex min-h-11 items-center underline" to={safeInternalReturnPath(inboxReturn, '/app/client-inbox')}>Back to Inbox</Link>}
       </div>
@@ -105,9 +110,8 @@ export function BlockedLifecycleActivation({ profile, companyId, disabled, inbox
             <label className="text-sm font-medium" htmlFor={reasonId}>Reason for reverting</label>
             <Textarea id={reasonId} className="text-base!" autoFocus required value={reason} disabled={busy} onChange={event => setReason(event.target.value)} />
           </div>
-          {error && <Alert tone="error">{error}</Alert>}
           <DialogFooter>
-            <Button type="button" className="min-h-11!" variant="outline" disabled={busy} onClick={() => { setReverting(false); setError(''); }}>Cancel</Button>
+            <Button type="button" className="min-h-11!" variant="outline" disabled={busy} onClick={() => setReverting(false)}>Cancel</Button>
             <Button type="submit" className="min-h-11!" disabled={busy || !reason.trim()}>{busy ? 'Saving…' : 'Revert mode'}</Button>
           </DialogFooter>
         </form>

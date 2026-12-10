@@ -41,10 +41,8 @@ export function VoidCheckModal({ item, operation = 'void', readOnly = false, onC
       silent: () => true,
       refresh: () => onComplete(),
     });
-    if (!outcome.ok) {
-      setError(outcome.message);
-      setLoading(false);
-    }
+    if (!outcome.ok) setError(outcome.message);
+    setLoading(false);
   };
 
   return (

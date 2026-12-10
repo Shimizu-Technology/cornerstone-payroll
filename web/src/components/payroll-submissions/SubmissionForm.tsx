@@ -108,7 +108,7 @@ function plainFileMessage(message: string): string {
 }
 
 function ChosenFile({ file, problems, onRemove, disabled }: { file: File; problems: string[]; onRemove: () => void; disabled?: boolean }): ReactElement {
-  return <li className="min-w-0 space-y-1">
+  return <li data-chosen-file className="min-w-0 space-y-1">
     <div className={`inline-flex min-w-0 max-w-full items-center gap-2 rounded-xl py-1 pl-3 pr-1 text-sm ${problems.length ? 'bg-danger-50 text-danger-900' : 'bg-neutral-100 text-neutral-800'}`}>
       <Paperclip className="h-4 w-4 shrink-0" aria-hidden />
       <span className="min-w-0 break-words [overflow-wrap:anywhere]">{file.name}<span className="text-neutral-600"> · {formatFileSize(file.size) || '0 B'}</span></span>
@@ -193,9 +193,21 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
       Array.from(form.querySelectorAll<HTMLInputElement>('input[type="file"]')).find(input => input.getAttribute('aria-label') === focusRequest.label)?.focus();
     } else {
       const problem = form.querySelector<HTMLElement>('[data-field-error]');
-      const field = problem?.closest('fieldset, li')?.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), textarea:not(:disabled)');
-      problem?.scrollIntoView?.({ block: 'center' });
-      field?.focus({ preventScroll: true });
+      if (problem) {
+        const focusable = 'input:not(:disabled), select:not(:disabled), textarea:not(:disabled)';
+        // A chosen file's problem goes back to its file input; otherwise the field in
+        // the same group, or the field just before the message (notes, changes).
+        const field = (problem.closest('[data-chosen-file]') ? problem.closest('fieldset')?.querySelector<HTMLElement>('input[type="file"]') : null)
+          ?? problem.closest('fieldset')?.querySelector<HTMLElement>(focusable)
+          ?? problem.previousElementSibling?.querySelector<HTMLElement>(focusable)
+          ?? (problem.previousElementSibling?.matches(focusable) ? problem.previousElementSibling as HTMLElement : null);
+        problem.scrollIntoView?.({ block: 'center' });
+        if (field) field.focus({ preventScroll: true });
+        else {
+          problem.tabIndex = -1;
+          problem.focus({ preventScroll: true });
+        }
+      }
     }
     setFocusRequest(null);
   }, [focusRequest]);

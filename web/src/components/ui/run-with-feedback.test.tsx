@@ -69,6 +69,17 @@ describe('useRunWithFeedback', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
+  it('names the Dismiss button without the message, so it never matches a record named in the toast', async () => {
+    function Save() {
+      const run = useRunWithFeedback();
+      return <><button>Truck loan</button><button onClick={() => void run(async () => undefined, { success: 'Truck loan added.', error: 'Not added.' })}>Save</button></>;
+    }
+    render(<FeedbackProvider><Save /></FeedbackProvider>);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
+    expect(screen.getAllByRole('button', { name: /Truck loan/ })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Dismiss notification', description: 'Truck loan added.' })).toBeTruthy();
+  });
+
   it('shows an error toast that stays until dismissed', async () => {
     vi.useFakeTimers();
     render(<FeedbackProvider><Approve fail /></FeedbackProvider>);

@@ -1,5 +1,6 @@
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
-import { useState, useEffect, useCallback } from 'react';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
+import { refreshWarning, useRunWithFeedback } from '@/components/ui/run-with-feedback';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { AlertCircle, ChevronDown, ChevronRight, CircleDollarSign, Link2, Plus, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -65,15 +66,19 @@ export default function EmployeeLoans() {
   const [expandingId, setExpandingId] = useState<number | null>(null);
   const [loanActionId, setLoanActionId] = useState<number | null>(null);
   const [loanActionError, setLoanActionError, loanActionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
+  const run = useRunWithFeedback();
   const [stopReason, setStopReason] = useState('');
 
-  const loadLoans = useCallback(async () => {
+  // After a save, a failed reload rejects so the caller shows one "saved, reload"
+  // warning; the first page load keeps its own error and Try again.
+  const loadLoans = useCallback(async ({ afterSave = false, status = filterStatus }: { afterSave?: boolean; status?: string } = {}) => {
     setLoading(true);
     setLoadError(null);
     try {
       const params: Record<string, string | number> = {};
       if (filterEmployee) params.employee_id = parseInt(filterEmployee);
-      if (filterStatus) params.status = filterStatus;
+      if (status) params.status = status;
       const res = await employeeLoansApi.list(params);
       setLoans(res.loans);
       setLoanSchedules(res.loan_schedules || []);
@@ -81,6 +86,7 @@ export default function EmployeeLoans() {
       setLoanSchedulesEnabled(Boolean(res.loan_schedules_enabled));
       setCanManageExceptions(Boolean(res.can_manage_loan_schedule_exceptions));
     } catch (error) {
+      if (afterSave) throw error;
       setLoadError(error instanceof Error ? error.message : 'Could not load employee loans');
     } finally {
       setLoading(false);
@@ -96,7 +102,15 @@ export default function EmployeeLoans() {
     }
   }, []);
 
-  useEffect(() => { loadLoans(); }, [loadLoans]);
+  // A save that moves the loan to another status filter loads that list itself.
+  const statusLoadedAfterSave = useRef<string | null>(null);
+  useEffect(() => {
+    if (statusLoadedAfterSave.current === filterStatus) {
+      statusLoadedAfterSave.current = null;
+      return;
+    }
+    loadLoans();
+  }, [filterStatus, loadLoans]);
   useEffect(() => { loadEmployees(); }, [loadEmployees]);
 
   const resetForm = () => setFormData({
@@ -117,7 +131,7 @@ export default function EmployeeLoans() {
     notes: '',
   });
 
-  const loadLoanScheduleDetail = async (loan: EmployeeLoan, switchOnHint = loanSchedulesEnabled) => {
+  const loadLoanScheduleDetail = async (loan: EmployeeLoan, switchOnHint = loanSchedulesEnabled, afterSave = false) => {
     const shouldLoad = switchOnHint || loan.deduction_schedule === 'second_payday_of_month' || Number(loan.carried_amount ?? 0) > 0;
     if (!shouldLoad || typeof employeeLoansApi.getLoanSchedule !== 'function') {
       setExpandedLoanSchedule(null);
@@ -128,8 +142,9 @@ export default function EmployeeLoans() {
       setExpandedLoanSchedule(scheduleRes.loan_schedule);
       if (scheduleRes.loan_schedule.switch_on !== undefined) setLoanSchedulesEnabled(Boolean(scheduleRes.loan_schedule.switch_on));
       if (scheduleRes.loan_schedule.can_manage !== undefined) setCanManageExceptions(Boolean(scheduleRes.loan_schedule.can_manage));
-    } catch {
+    } catch (error) {
       setExpandedLoanSchedule(null);
+      if (afterSave) throw error;
     }
   };
 
@@ -140,13 +155,15 @@ export default function EmployeeLoans() {
     if (scheduleDetail !== undefined) {
       setExpandedLoanSchedule(scheduleDetail);
     } else {
-      await loadLoanScheduleDetail(loan);
+      await loadLoanScheduleDetail(loan, loanSchedulesEnabled, true);
     }
     if (filterStatus && filterStatus !== loan.status) {
+      statusLoadedAfterSave.current = loan.status;
       setFilterStatus(loan.status);
+      await loadLoans({ afterSave: true, status: loan.status });
       return;
     }
-    await loadLoans();
+    await loadLoans({ afterSave: true });
   };
 
   const beginGapSetup = (gap: LoanSchedule) => {
@@ -252,6 +269,7 @@ export default function EmployeeLoans() {
         ...(loanSchedulesEnabled && formData.schedule_key ? { deduction_schedule: formData.deduction_schedule } : {}),
         notes: formData.notes || undefined,
       });
+      notify({ tone: 'success', message: `${formData.name.trim() || (formData.tracking_mode === 'recurring_no_balance' ? 'Deduction' : 'Loan')} added.` });
       setShowForm(false);
       resetForm();
       await loadLoans();
@@ -277,8 +295,11 @@ export default function EmployeeLoans() {
         undefined,
         offerCarry ? applyPaymentToCarried : undefined,
       );
-      await keepUpdatedLoanVisible(res.loan);
       setPaymentAmount('');
+      await keepUpdatedLoanVisible(res.loan).then(
+        () => notify({ tone: 'success', message: 'Payment recorded.' }),
+        () => notify({ tone: 'warning', message: refreshWarning('Payment recorded.') }),
+      );
     } catch (error) {
       setLoanActionError(error instanceof Error ? error.message : 'Could not record the payment');
     } finally {
@@ -287,8 +308,14 @@ export default function EmployeeLoans() {
   };
 
   const handleWaiveCarry = async (loanId: number, amount: number, reason: string) => {
+    // Errors go back to the waiver form; a failed reload after the waiver is a warning.
     const res = await employeeLoansApi.waiveScheduledCarry(loanId, amount, reason);
-    await keepUpdatedLoanVisible(res.loan, res.loan_schedule);
+    try {
+      await keepUpdatedLoanVisible(res.loan, res.loan_schedule);
+      notify({ tone: 'success', message: `Waived ${formatCurrency(amount)} of the carried amount.` });
+    } catch {
+      notify({ tone: 'warning', message: refreshWarning(`Waived ${formatCurrency(amount)} of the carried amount.`) });
+    }
   };
 
   const handleRecordAddition = async (loanId: number) => {
@@ -300,6 +327,7 @@ export default function EmployeeLoans() {
       setExpandedLoan(res.loan);
       setAdditionAmount('');
       setAdditionNotes('');
+      notify({ tone: 'success', message: 'Added to the loan balance.' });
       loadLoans();
     } catch (error) {
       setLoanActionError(error instanceof Error ? error.message : 'Could not add to the loan balance');
@@ -323,7 +351,11 @@ export default function EmployeeLoans() {
     setLoanActionError(null);
     try {
       const res = await employeeLoansApi.markPaidOff(loan.id, undefined, 'Marked paid off from Employee Loans page');
-      await keepUpdatedLoanVisible(res.loan);
+      const paidOff = `${loan.name || 'Loan'} marked paid off.`;
+      await keepUpdatedLoanVisible(res.loan).then(
+        () => notify({ tone: 'success', message: paidOff }),
+        () => notify({ tone: 'warning', message: refreshWarning(paidOff) }),
+      );
     } catch (err) {
       setLoanActionError(err instanceof Error ? err.message : 'Failed to mark loan paid off');
     } finally {
@@ -339,14 +371,12 @@ export default function EmployeeLoans() {
 
     setLoanActionId(loan.id);
     setLoanActionError(null);
-    try {
-      const res = await employeeLoansApi.suspend(loan.id, 'Paused from Employee Loans page');
-      await keepUpdatedLoanVisible(res.loan);
-    } catch (err) {
-      setLoanActionError(err instanceof Error ? err.message : 'Failed to pause deduction');
-    } finally {
-      setLoanActionId(null);
-    }
+    const outcome = await run(() => employeeLoansApi.suspend(loan.id, 'Paused from Employee Loans page'), {
+      success: `${loan.name} paused. It won't be taken from paychecks until you resume it.`, error: 'Failed to pause deduction', silent: () => true,
+      refresh: res => keepUpdatedLoanVisible(res.loan),
+    });
+    if (!outcome.ok) setLoanActionError(outcome.message);
+    setLoanActionId(null);
   };
 
   const handleReactivate = async (loan: EmployeeLoan) => {
@@ -361,14 +391,12 @@ export default function EmployeeLoans() {
 
     setLoanActionId(loan.id);
     setLoanActionError(null);
-    try {
-      const res = await employeeLoansApi.reactivate(loan.id, 'Resumed from Employee Loans page');
-      await keepUpdatedLoanVisible(res.loan);
-    } catch (err) {
-      setLoanActionError(err instanceof Error ? err.message : 'Failed to resume deduction');
-    } finally {
-      setLoanActionId(null);
-    }
+    const outcome = await run(() => employeeLoansApi.reactivate(loan.id, 'Resumed from Employee Loans page'), {
+      success: `${loan.name} resumed. It applies after the next recalculation.`, error: 'Failed to resume deduction', silent: () => true,
+      refresh: res => keepUpdatedLoanVisible(res.loan),
+    });
+    if (!outcome.ok) setLoanActionError(outcome.message);
+    setLoanActionId(null);
   };
 
   const handleStop = async (loan: EmployeeLoan) => {
@@ -380,15 +408,12 @@ export default function EmployeeLoans() {
 
     setLoanActionId(loan.id);
     setLoanActionError(null);
-    try {
-      const res = await employeeLoansApi.stop(loan.id, stopReason.trim());
-      await keepUpdatedLoanVisible(res.loan);
-      setStopReason('');
-    } catch (err) {
-      setLoanActionError(err instanceof Error ? err.message : 'Failed to stop deduction');
-    } finally {
-      setLoanActionId(null);
-    }
+    const outcome = await run(() => employeeLoansApi.stop(loan.id, stopReason.trim()), {
+      success: `${loan.name} stopped permanently. Its history is kept.`, error: 'Failed to stop deduction', silent: () => true,
+      refresh: async res => { setStopReason(''); await keepUpdatedLoanVisible(res.loan); },
+    });
+    if (!outcome.ok) setLoanActionError(outcome.message);
+    setLoanActionId(null);
   };
 
   const handleDeleteLoan = async (loan: EmployeeLoan) => {
@@ -402,6 +427,7 @@ export default function EmployeeLoans() {
     setLoanActionError(null);
     try {
       await employeeLoansApi.delete(loan.id);
+      notify({ tone: 'success', message: `${loan.name || (recordLabel === 'loan' ? 'Loan' : 'Deduction')} deleted.` });
       setExpandedLoanId(null);
       setExpandedLoan(null);
       await loadLoans();
@@ -721,6 +747,7 @@ export default function EmployeeLoans() {
                           });
                           setExpandedLoan(result.loan);
                           setEditDeductionSchedule(result.loan.deduction_schedule || 'every_payday');
+                          notify({ tone: 'success', message: 'Repayment schedule saved.' });
                           await loadLoanScheduleDetail(result.loan);
                           await loadLoans();
                         } catch (error) {

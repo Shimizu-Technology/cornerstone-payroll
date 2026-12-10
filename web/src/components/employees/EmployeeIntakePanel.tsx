@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { ActionFeedback } from '@/components/ui/action-feedback';
+import { ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { employeeIntakeApi } from '@/services/employee-intake-api';
 import { intakeFieldLabels } from '@/lib/employee-intake';
 import { formatDate, formatGuamDateTime } from '@/lib/utils';
@@ -15,6 +15,7 @@ export function EmployeeIntakePanel({ companyId, employee, onUpdated }: { compan
   const { activeCompany } = useCompany();
   const canReview = employee.company_id === companyId && canWriteCompany(activeCompany, 'manage_client_configuration') && hasConfigurationAccess;
   const [dueOn, setDueOn] = useState(employee.intake_readiness?.exception?.follow_up_due_on || '');
+  const { notify } = useFeedback();
   const [eligibleFrom, setEligibleFrom] = useState(employee.intake_readiness?.exception?.payroll_eligible_from || employee.hire_date || '');
   const [reason, setReason] = useState('');
   const [acknowledged, setAcknowledged] = useState(false);
@@ -40,7 +41,10 @@ export function EmployeeIntakePanel({ companyId, employee, onUpdated }: { compan
         follow_up_due_on: dueOn,
         ...(confirm ? { confirm_payroll_setup: true, payroll_eligible_from: eligibleFrom, reason: reason.trim(), acknowledge_default_withholding: acknowledged } : {}),
       });
-      if (scopeRef.current === scope) onUpdated(response.data);
+      if (scopeRef.current === scope) {
+        onUpdated(response.data);
+        notify({ tone: 'success', message: confirm ? 'Payroll setup confirmed.' : 'Follow-up date saved.' });
+      }
     } catch (caught) {
       if (scopeRef.current === scope) setError(caught instanceof Error ? caught.message : 'Could not save intake review.');
     } finally {

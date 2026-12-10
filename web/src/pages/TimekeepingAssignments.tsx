@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useRunWithFeedback } from '@/components/ui/run-with-feedback';
+import { ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -58,8 +60,9 @@ export default function TimekeepingAssignments() {
   const [workspace, setWorkspace] = useState<TimekeepingAssignmentsWorkspace | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const { notify } = useFeedback();
+  const run = useRunWithFeedback();
   const [switchedOff, setSwitchedOff] = useState(false);
-  const [feedback, setFeedback] = useState('');
 
   // Catalog form state
   const [siteName, setSiteName] = useState('');
@@ -85,7 +88,9 @@ export default function TimekeepingAssignments() {
   const detailRequestSeqRef = useRef(0);
   selectedEmployeeIdRef.current = selectedEmployeeId;
 
-  const loadWorkspace = useCallback(async () => {
+  // After a save, a failed reload rejects so the caller shows one "saved, reload"
+  // warning instead of a separate page error.
+  const loadWorkspace = useCallback(async ({ afterSave = false }: { afterSave?: boolean } = {}) => {
     setLoading(true);
     setError('');
     setSwitchedOff(false);
@@ -95,6 +100,8 @@ export default function TimekeepingAssignments() {
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setSwitchedOff(true);
+      } else if (afterSave) {
+        throw err;
       } else {
         setError(err instanceof Error ? err.message : 'Failed to load schedules and work choices.');
       }
@@ -106,7 +113,7 @@ export default function TimekeepingAssignments() {
   const loadWorkerDetail = useCallback(async (
     employeeId: number,
     page = 1,
-    options?: { preserveDraft?: boolean },
+    options?: { preserveDraft?: boolean; afterSave?: boolean },
   ) => {
     const requestSeq = ++detailRequestSeqRef.current;
     evidencePageRef.current = page;
@@ -132,6 +139,7 @@ export default function TimekeepingAssignments() {
       if (detailRequestSeqRef.current !== requestSeq || selectedEmployeeIdRef.current !== employeeId) {
         return;
       }
+      if (options?.afterSave) throw err;
       setError(err instanceof Error ? err.message : 'Failed to load worker assignment detail.');
     } finally {
       if (detailRequestSeqRef.current === requestSeq && selectedEmployeeIdRef.current === employeeId) {
@@ -167,38 +175,34 @@ export default function TimekeepingAssignments() {
 
   async function runCatalogAction(action: () => Promise<void>, successMessage: string) {
     setSaving(true);
-    setError('');
-    setFeedback('');
-    try {
-      await action();
-      setFeedback(successMessage);
-      await loadWorkspace();
-      if (selectedEmployeeIdRef.current !== null) {
-        await loadWorkerDetail(selectedEmployeeIdRef.current, evidencePageRef.current, { preserveDraft: true });
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Action failed.');
-    } finally {
-      setSaving(false);
-    }
+    // Results go straight to the toast, so a repeated identical failure shows again;
+    // a reload that fails after the save is one warning.
+    await run(action, {
+      success: successMessage,
+      error: 'Action failed.',
+      refresh: async () => {
+        await loadWorkspace({ afterSave: true });
+        if (selectedEmployeeIdRef.current !== null) {
+          await loadWorkerDetail(selectedEmployeeIdRef.current, evidencePageRef.current, { preserveDraft: true, afterSave: true });
+        }
+      },
+    });
+    setSaving(false);
   }
 
   async function runAssignmentSave(targetEmployeeId: number, action: () => Promise<void>, successMessage: string) {
     setSaving(true);
-    setError('');
-    setFeedback('');
-    try {
-      await action();
-      setFeedback(successMessage);
-      await loadWorkspace();
-      if (selectedEmployeeIdRef.current === targetEmployeeId) {
-        await loadWorkerDetail(targetEmployeeId, evidencePageRef.current, { preserveDraft: false });
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Action failed.');
-    } finally {
-      setSaving(false);
-    }
+    await run(action, {
+      success: successMessage,
+      error: 'Action failed.',
+      refresh: async () => {
+        await loadWorkspace({ afterSave: true });
+        if (selectedEmployeeIdRef.current === targetEmployeeId) {
+          await loadWorkerDetail(targetEmployeeId, evidencePageRef.current, { preserveDraft: false, afterSave: true });
+        }
+      },
+    });
+    setSaving(false);
   }
 
   function toggleDay(day: number) {
@@ -307,8 +311,7 @@ export default function TimekeepingAssignments() {
         </p>
       </div>
 
-      {error && <Alert tone="error">{error}</Alert>}
-      {feedback && <Alert tone="success">{feedback}</Alert>}
+      {error && <ActionFeedback tone="error" message={error} />}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
@@ -536,7 +539,7 @@ export default function TimekeepingAssignments() {
                 e.preventDefault();
                 if (!scheduleName.trim() || scheduleDays.length === 0) return;
                 if (parsedStartMinutes === null || parsedEndMinutes === null || !scheduleWindowValid) {
-                  setError('Enter valid start and end times (HH:MM) for the schedule window.');
+                  notify({ tone: 'error', message: 'Enter valid start and end times (HH:MM) for the schedule window.' });
                   return;
                 }
                 void runCatalogAction(async () => {

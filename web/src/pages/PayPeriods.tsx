@@ -659,7 +659,10 @@ export function PayPeriods() {
       await payPeriodsApi.delete(id);
       if (!isCurrentMutation()) return;
       setPayPeriods((prev) => prev.filter((period) => period.key !== `native:${id}`));
-      setDeleteSuccess(`Deleted ${deletedRunName}.`);
+      // Raised through the same hook that clears it when the next delete opens.
+      const deletedMessage = `Deleted ${deletedRunName}.`;
+      setDeleteSuccess(deletedMessage);
+      notify({ tone: 'success', message: deletedMessage });
       setDeletingPeriod(null);
       setDeleteAcknowledged(false);
       void loadPayPeriodsRef.current(true);
@@ -983,7 +986,6 @@ export function PayPeriods() {
           </div>
         )}
         {/* Error display */}
-        {deleteSuccess && <ActionFeedback tone="success" message={deleteSuccess} />}
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
         {calculationResult && <ActionFeedback tone={calculationResult.failed ? 'error' : 'success'} message={calculationResult.summary}>
           <p>{calculationResult.summary}</p>
