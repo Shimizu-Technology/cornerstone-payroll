@@ -937,6 +937,22 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
     });
   });
   describe('review fixes', () => {
+    it('sends one assignment when Generate PIN is clicked twice', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      const pending = deferred<{ pin: string; credential: AdminKioskCredential }>();
+      const assign = vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin').mockReturnValue(pending.promise);
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      const submit = await screen.findByRole('button', { name: 'Generate PIN' });
+      fireEvent.click(submit);
+      fireEvent.click(submit);
+      await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+      pending.resolve({ pin: '246810', credential: credential() });
+      expect(await screen.findByText('246 810')).toBeTruthy();
+      expect(assign).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps a PIN request owned when the admin switches tabs mid-assign', async () => {
       vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
       const pending = deferred<{ pin: string; credential: AdminKioskCredential }>();
