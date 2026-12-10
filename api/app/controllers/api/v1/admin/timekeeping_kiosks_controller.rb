@@ -205,16 +205,21 @@ module Api
 
           # Authentication has already resolved the trusted user here, which
           # Rack::Attack's middleware cannot key on.
-          counts = {
-            "user" => Rack::Attack.cache.count("kiosk-typed-pins/user/#{current_user.id}/company/#{current_company.id}", 1.minute),
-            "company" => Rack::Attack.cache.count("kiosk-typed-pins/company/#{current_company.id}", 1.minute)
-          }
           limits = { "user" => TYPED_PINS_PER_USER_PER_MINUTE, "company" => TYPED_PINS_PER_COMPANY_PER_MINUTE }
-          scope = limits.keys.find { |key| counts[key] > limits[key] }
+          # The company bucket counts only requests the user bucket let through,
+          # so one throttled admin can't use up the company's share.
+          scope = nil
+          count = Rack::Attack.cache.count("kiosk-typed-pins/user/#{current_user.id}/company/#{current_company.id}", 1.minute)
+          if count > limits["user"]
+            scope = "user"
+          else
+            count = Rack::Attack.cache.count("kiosk-typed-pins/company/#{current_company.id}", 1.minute)
+            scope = "company" if count > limits["company"]
+          end
           return unless scope
 
           # Only the first refusal in each minute is recorded, so a script can't flood the log.
-          if counts[scope] == limits[scope] + 1
+          if count == limits[scope] + 1
             AuditLog.record!(user: current_user, company_id: current_company.id, action: TYPED_PIN_LIMITED_ACTION,
               record_type: "Company", record_id: current_company.id, event_category: "security",
               metadata: { limit_scope: scope, limit_per_minute: limits[scope], endpoint: action_name,

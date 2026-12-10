@@ -516,6 +516,12 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
       expect(check_pin(employee_a, "123456")).to have_http_status(:too_many_requests)
     end
 
+    it "doesn't count an administrator's throttled requests against the company" do
+      stub_buckets(user: 31)
+      expect(check_pin(employee_a, "123456")).to have_http_status(:too_many_requests)
+      expect(Rack::Attack.cache).not_to have_received(:count).with(company_bucket, 60)
+    end
+
     it "never limits generated PINs or letting a worker set their own" do
       stub_buckets(user: 99, company: 99)
       expect(assign_pin!(employee_a)).to match(/\A\d{6}\z/)
