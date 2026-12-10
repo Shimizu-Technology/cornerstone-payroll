@@ -146,7 +146,8 @@ describe('PayRunLoanScheduleCards', () => {
     ));
     expect(onChanged).toHaveBeenCalled();
 
-    // Yes/No fallback still works
+    // Yes/No fallback still works once the draft save has finished.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Yes' })).toHaveProperty('disabled', false));
     fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
     fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: 'Client confirmed Dec 15 is the only 2027 December payday' } });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Yes (scheduled payday)' }));
