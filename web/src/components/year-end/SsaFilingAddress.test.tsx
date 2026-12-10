@@ -76,7 +76,7 @@ it('saves an Address for SSA filing from a too-long address issue without touchi
   expect(screen.getByText('15 of 22 characters')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Save address for SSA filing' }));
 
-  await waitFor(() => expect(employeesApi.update).toHaveBeenCalledWith(9, { ssa_address_line1: '777 PSV Rd #305', ssa_address_line2: '' }, 42));
+  await waitFor(() => expect(employeesApi.update).toHaveBeenCalledWith(9, { ssa_address_line1: '777 PSV Rd #305', mask_tax_ids: true }, 42));
   expect(onSaved).toHaveBeenCalledWith("Saved Ana Cruz's address for SSA filing.");
   expect(screen.queryByLabelText('Street address for SSA filing')).toBeNull();
 });
@@ -107,7 +107,7 @@ it('opens the employer Address for SSA filing form when the employer address sti
   fireEvent.change(screen.getByLabelText('Address line 2 for SSA filing'), { target: { value: 'Attn Payroll Ste 201' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save address for SSA filing' }));
 
-  await waitFor(() => expect(companiesApi.update).toHaveBeenCalledWith(42, { ssa_address_line1: '', ssa_address_line2: 'Attn Payroll Ste 201' }, 42));
+  await waitFor(() => expect(companiesApi.update).toHaveBeenCalledWith(42, { ssa_address_line2: 'Attn Payroll Ste 201' }, 42));
   expect(onSaved).toHaveBeenCalledWith('Saved the employer address for SSA filing.');
   expect(screen.getByRole('button', { name: 'Add address for SSA filing' })).toBeTruthy();
 });

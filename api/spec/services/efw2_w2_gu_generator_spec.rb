@@ -233,6 +233,12 @@ RSpec.describe Efw2W2GuGenerator do
       company.ssa_address_line2 = "   "
       company.valid?
       expect(company.ssa_address_line2).to be_nil
+      company.ssa_address_line2 = "\u0001"
+      expect(company).not_to be_valid
+      expect(company.errors[:ssa_address_line2]).to include("has no characters that can be written in the e-file")
+      company.ssa_address_line2 = "Ste 2"
+      company.valid?
+      expect(company.errors[:ssa_address_line2]).to be_empty
     end
 
     it "round-trips a full file with abbreviated, overridden and unchanged addresses through the self-check" do

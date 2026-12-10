@@ -112,6 +112,16 @@ RSpec.describe Efw2AddressAbbreviation do
     expect(abbreviate("39.2 Road Apartment 7 Upper Unit")).to eq("39.2 ROAD APT 7 UPPER UNIT")
   end
 
+  it "knows MALL and BYPASS as suffixes (Appendix C1), so the street name stays whole" do
+    expect(abbreviate("12345 North Mall Apartment 1")).to eq("12345 NORTH MALL APT 1")
+    expect(abbreviate("12345 Long Meadow Bypass")).to eq("12345 LONG MEADOW BYP")
+  end
+
+  it "keeps a leading decimal point in an address number" do
+    expect(abbreviate(".5 Main Street Apartment 12")).to eq(".5 MAIN ST APT 12")
+    expect(abbreviate("12 St.John Street Apartment 12")).to eq("12 ST JOHN ST APT 12")
+  end
+
   it "returns a line that fits byte for byte, without normalizing spaces" do
     expect(described_class.abbreviate("123  MAIN ST", width: 22)).to eq("123  MAIN ST")
     expect(described_class.abbreviate("P.O. BOX 1", width: 22)).to eq("P.O. BOX 1")

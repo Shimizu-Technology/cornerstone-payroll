@@ -23,6 +23,8 @@ module SsaFilingAddress
       text = Efw2Formatting.transliterated(value)
       if text.include?("?") || text.match?(/[^\x00-\x7F]/)
         errors.add(field, "contains letters that cannot be written in the e-file")
+      elsif Efw2Formatting.clean(value).blank?
+        errors.add(field, "has no characters that can be written in the e-file")
       elsif Efw2Formatting.clean(value).length > Efw2Formatting::ADDRESS_LINE_WIDTH
         errors.add(field, "must be #{Efw2Formatting::ADDRESS_LINE_WIDTH} characters or fewer for the SSA e-file")
       elsif W9Digital.full_tin?(value)

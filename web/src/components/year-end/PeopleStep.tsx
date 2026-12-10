@@ -137,7 +137,7 @@ function EmployeeSsaAddressForm({ employeeId, name, initial, companyId, onSaved,
       initial={initial}
       onCancel={onCancel}
       onSave={async (values) => {
-        await employeesApi.update(employeeId, values, companyId);
+        await employeesApi.update(employeeId, { ...values, mask_tax_ids: true }, companyId);
         if (!stillMounted()) return;
         onCancel();
         await onSaved(`Saved ${name}'s address for SSA filing.`);

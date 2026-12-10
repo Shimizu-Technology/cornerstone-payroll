@@ -47,7 +47,8 @@ export function AddressChangeList({ changes }: { changes: YearEndAddressChange[]
 export function SsaAddressForm({ name, initial, onSave, onCancel }: {
   name: string;
   initial: YearEndSsaAddress;
-  onSave: (values: { ssa_address_line1: string; ssa_address_line2: string }) => Promise<void>;
+  /** Only the lines staff changed, so two open forms for one person don't undo each other. Blank clears a line. */
+  onSave: (values: Partial<Record<keyof YearEndSsaAddress, string>>) => Promise<void>;
   onCancel?: () => void;
 }): ReactElement {
   const [values, setValues] = useState({
@@ -78,7 +79,10 @@ export function SsaAddressForm({ name, initial, onSave, onCancel }: {
         setSaving(true);
         setError(null);
         try {
-          await onSave({ ssa_address_line1: squish(values.ssa_address_line1), ssa_address_line2: squish(values.ssa_address_line2) });
+          const changed = (Object.keys(values) as (keyof typeof values)[])
+            .filter((key) => squish(values[key]) !== squish(initial[key] ?? ''))
+            .map((key) => [key, squish(values[key])]);
+          await onSave(Object.fromEntries(changed));
         } catch (err) {
           if (stillMounted()) setError(err instanceof Error ? err.message : 'Could not save the address for SSA filing.');
         } finally {

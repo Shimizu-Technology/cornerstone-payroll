@@ -6,7 +6,7 @@
 # is abbreviated; the stored address and every printed form keep it as entered.
 #
 # The input is an already cleaned (uppercase ASCII) line. Rules, in order:
-#   1. Pub 28 standard forms: drop periods (except inside a number) and commas,
+#   1. Pub 28 standard forms: drop periods (except in a number: 39.2, .5) and commas,
 #      PO BOX format (281), secondary unit designators followed by a unit
 #      number (Appendix C2), directionals before or after the street name
 #      (233), and the street suffix only (234; Appendix C1). Words inside the
@@ -22,7 +22,7 @@ module Efw2AddressAbbreviation
   # Names whose standard form is the name itself (LOOP, PARK, WAY...) are omitted.
   STREET_SUFFIXES = {
     "ALLEY" => "ALY", "AVENUE" => "AVE", "BEACH" => "BCH", "BLUFF" => "BLF", "BOULEVARD" => "BLVD",
-    "BRIDGE" => "BRG", "CANYON" => "CYN", "CAUSEWAY" => "CSWY", "CENTER" => "CTR", "CIRCLE" => "CIR",
+    "BRIDGE" => "BRG", "BYPASS" => "BYP", "CANYON" => "CYN", "CAUSEWAY" => "CSWY", "CENTER" => "CTR", "CIRCLE" => "CIR",
     "CLIFF" => "CLF", "CLUB" => "CLB", "COMMON" => "CMN", "CORNER" => "COR", "COURT" => "CT",
     "COURTS" => "CTS", "COVE" => "CV", "CREEK" => "CRK", "CRESCENT" => "CRES", "CROSSING" => "XING",
     "DRIVE" => "DR", "ESTATES" => "ESTS", "EXPRESSWAY" => "EXPY", "FIELD" => "FLD", "FIELDS" => "FLDS",
@@ -59,7 +59,7 @@ module Efw2AddressAbbreviation
   # Already-standard forms count as the same word, so a second pass changes nothing.
   DIRECTIONAL_WORDS = (DIRECTIONALS.keys + DIRECTIONALS.values).to_set.freeze
   # C1 suffixes whose standard abbreviation is the name itself.
-  SUFFIXES_KEPT_AS_IS = %w[LOOP PARK PASS PATH PIKE RUN WALK WAY].freeze
+  SUFFIXES_KEPT_AS_IS = %w[LOOP MALL PARK PASS PATH PIKE RUN WALK WAY].freeze
   SUFFIX_WORDS = (STREET_SUFFIXES.keys + STREET_SUFFIXES.values + SUFFIXES_KEPT_AS_IS).to_set.freeze
   ROUTE_WORDS = (NUMBERED_ROUTES.keys + NUMBERED_ROUTES.values).to_set.freeze
   ORDINAL = /\A\d+(?:ST|ND|RD|TH)\z/
@@ -81,7 +81,7 @@ module Efw2AddressAbbreviation
   def standard_form(text)
     # N.W., S. E. and the like are one directional (NW), not two.
     text = text.gsub(/(?<![A-Z0-9])([NS])\. ?([EW])\.?(?=[ ,]|\z)/, '\\1\\2')
-    tokens = text.gsub(/(?<!\d)\.|\.(?!\d)/, " ").tr(",", " ").split
+    tokens = text.gsub(/\.(?!\d)|(?<=[^\d ,])\./, " ").tr(",", " ").split
     tokens = po_box(tokens)
     unit_start = tokens.each_index.find { |i| unit_designator?(tokens, i) } || tokens.length
     street = abbreviate_street(tokens[0...unit_start])
