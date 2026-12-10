@@ -31,8 +31,10 @@ vi.mock('@/lib/useVerifySecondFactor', () => ({
   useVerifySecondFactor: () => () => Promise.resolve('cancelled'),
 }));
 vi.mock('@/components/auth/AccountAccessNotice', () => ({
-  AccountAccessNotice: ({ onSignOut }: { onSignOut?: () => void }) => (
-    <div role="status">
+  // role="status" here (the real notice is an alert) keeps the page's own sign-out alert findable by role.
+  // The button ignores signingOut, so a double click reaches the page's own sign-out lock.
+  AccountAccessNotice: ({ onSignOut, signingOut }: { onSignOut?: () => void; signingOut?: boolean }) => (
+    <div role="status" data-signing-out={signingOut ? 'true' : undefined}>
       maintenance notice
       {onSignOut && <button type="button" onClick={onSignOut}>Sign in with a different account</button>}
     </div>
@@ -55,10 +57,10 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function renderLogin(search = '', path = '/login'): Promise<void> {
+async function renderLogin(search = '', path = '/login'): Promise<() => void> {
   vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
   const { Login } = await import('./Login');
-  render(
+  const tree = () => (
     <MemoryRouter initialEntries={[`${path}${search}`]}>
       <Routes>
         <Route path="/login" element={<Login />} />
@@ -66,8 +68,10 @@ async function renderLogin(search = '', path = '/login'): Promise<void> {
         <Route path="/app" element={<h1>Payroll workspace</h1>} />
         <Route path="/companies/:companyId/pay-runs/:id/:tab" element={<h1>Payroll review target</h1>} />
       </Routes>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+  const { rerender } = render(tree());
+  return () => rerender(tree());
 }
 
 it('keeps the maintenance notice without mounting SignIn while Clerk is still signed in', async () => {
@@ -201,15 +205,20 @@ it('disables "Use a different account" while its sign-out runs, then allows a re
   const useDifferent = screen.getByRole('button', { name: 'Use a different account' });
   fireEvent.click(useDifferent);
   await waitFor(() => expect(useDifferent.hasAttribute('disabled')).toBe(true));
+  expect(useDifferent.getAttribute('aria-busy')).toBe('true');
   fireEvent.click(useDifferent);
+  // The MFA prompt's own sign-out link on the same screen can't start a second one either.
+  fireEvent.click(screen.getByRole('button', { name: /Sign out and start over/ }));
   expect(auth.signOut).toHaveBeenCalledTimes(1);
 
   failSignOut(new Error('Synthetic sign-out failure'));
   expect(await screen.findByText('Could not sign out. Try again.')).toBeTruthy();
   expect(useDifferent.hasAttribute('disabled')).toBe(false);
+  expect(useDifferent.hasAttribute('aria-busy')).toBe(false);
   fireEvent.click(useDifferent);
   await waitFor(() => expect(screen.queryByText('Could not sign out. Try again.')).toBeNull());
-  expect(auth.signOut).toHaveBeenCalledTimes(2);
+  const backToInvitation = { redirectUrl: `/login/invite/42${signUpTicket}` };
+  expect(auth.signOut.mock.calls).toEqual([[backToInvitation], [backToInvitation]]);
 });
 
 it('keeps only the second step for the invited login\'s own new account', async () => {
@@ -316,6 +325,38 @@ it('reports a failed account switch from the access notice and lets the invitee 
   await waitFor(() => expect(screen.queryByText('Could not sign out. Try again.')).toBeNull());
   const backToInvitation = { redirectUrl: `/login/invite/42${signUpTicket}` };
   expect(auth.signOut.mock.calls).toEqual([[backToInvitation], [backToInvitation]]);
+});
+
+it('starts one sign-out from the access notice however often it is clicked', async () => {
+  clerk.isSignedIn = true;
+  auth.authProblem = { status: 503, code: 'write_maintenance', message: 'Payroll is in a short maintenance window.' };
+  let finishSignOut: () => void = () => undefined;
+  auth.signOut.mockReturnValueOnce(new Promise<void>((resolve) => { finishSignOut = resolve; }));
+  await renderLogin(signUpTicket, '/login/invite/42');
+
+  const signOutButton = screen.getByRole('button', { name: 'Sign in with a different account' });
+  fireEvent.click(signOutButton);
+  fireEvent.click(signOutButton);
+  await waitFor(() => expect(screen.getByRole('status').getAttribute('data-signing-out')).toBe('true'));
+  expect(auth.signOut).toHaveBeenCalledTimes(1);
+
+  finishSignOut();
+  await waitFor(() => expect(screen.getByRole('status').hasAttribute('data-signing-out')).toBe(false));
+});
+
+it('drops a failed sign-out message once the notice changes to one without a sign-out button', async () => {
+  clerk.isSignedIn = true;
+  auth.authProblem = { status: 503, code: 'write_maintenance', message: 'Payroll is in a short maintenance window.' };
+  auth.signOut.mockRejectedValueOnce(new Error('Synthetic sign-out failure'));
+  const rerender = await renderLogin(signUpTicket, '/login/invite/42');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in with a different account' }));
+  expect(await screen.findByText('Could not sign out. Try again.')).toBeTruthy();
+
+  auth.authProblem = { status: 401, code: 'payroll_account_unbound', message: 'This sign-in is not linked to a Payroll account.' };
+  rerender();
+  await waitFor(() => expect(screen.queryByText('Could not sign out. Try again.')).toBeNull());
+  expect(screen.queryByRole('button', { name: 'Sign in with a different account' })).toBeNull();
 });
 
 it('links to the privacy policy and terms from the sign-in card', async () => {
