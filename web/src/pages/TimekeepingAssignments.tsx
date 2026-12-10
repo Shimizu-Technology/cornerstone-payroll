@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { ActionFeedback } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -307,8 +308,8 @@ export default function TimekeepingAssignments() {
         </p>
       </div>
 
-      {error && <Alert tone="error">{error}</Alert>}
-      {feedback && <Alert tone="success">{feedback}</Alert>}
+      {error && <ActionFeedback tone="error" message={error} />}
+      {feedback && <ActionFeedback tone="success" message={feedback} />}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
