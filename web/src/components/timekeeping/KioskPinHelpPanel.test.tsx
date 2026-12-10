@@ -96,6 +96,40 @@ describe('KioskPinHelpPanel', () => {
     await waitFor(() => expect(screen.queryByText('902 451')).toBeNull());
   });
 
+  it('clears an earlier failure when a reset issues a PIN, and never toasts the PIN', async () => {
+    const api = fakeApi(help());
+    vi.mocked(api.unlock).mockRejectedValueOnce(new ApiError('The server is busy. Try again.', 503));
+    vi.mocked(api.reset).mockResolvedValue({
+      pin: '902451',
+      worker: { employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: null },
+    });
+    render(<FeedbackProvider><KioskPinHelpPanel helpApi={api} audience="supervisor" /></FeedbackProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: "Unlock Kai Reyes's number" }));
+    await waitFor(() => expect(document.querySelector('[data-feedback-portal] [role="alert"]')?.textContent).toContain('The server is busy. Try again.'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Give Kai Reyes a new PIN' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate PIN' }));
+    expect(await screen.findByText('902 451')).toBeTruthy();
+    await waitFor(() => expect(document.querySelector('[data-feedback-portal] [role="alert"]')).toBeNull());
+    expect(document.querySelector('[data-feedback-portal]')?.textContent).not.toContain('902');
+  });
+
+  it('says a worker can now set their own PIN when the reset asks them to', async () => {
+    const api = fakeApi(help());
+    vi.mocked(api.reset).mockResolvedValue({
+      pin: null,
+      mode: 'worker_self_set',
+      worker: { employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: null, pin_self_set_pending: true },
+    });
+    render(<FeedbackProvider><KioskPinHelpPanel helpApi={api} audience="staff" /></FeedbackProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Give Kai Reyes a new PIN' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Let them set it in the app' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ask worker to set PIN' }));
+    await waitFor(() => expect(document.querySelector('[data-feedback-portal] [role="status"]')?.textContent).toContain('Kai Reyes can now set their PIN in the employee app.'));
+    expect(screen.queryByText('New time clock PIN for Kai Reyes')).toBeNull();
+    expect(document.querySelector('[data-feedback-portal]')?.textContent).not.toContain('has a new PIN');
+  });
+
   it('keeps the one-time PIN open on Escape and backdrop click until Done', async () => {
     const api = fakeApi(help());
     vi.mocked(api.reset).mockResolvedValue({

@@ -432,4 +432,24 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     expect(screen.queryByText('Failed to resume deduction')).toBeNull();
     confirmSpy.mockRestore();
   });
+
+  it('warns once when a pause is saved but the loan list does not reload', async () => {
+    const activeLoan = { id: 6, employee_id: 10, employee_name: 'Alex Rivera', name: 'Truck loan', tracking_mode: 'balance_tracked', status: 'active',
+      opening_balance: 1000, current_balance: 900, payment_amount: 100, scheduled: false, carried_amount: '0', transactions: [] } as unknown as EmployeeLoan;
+    apiMocks.listLoans.mockResolvedValue({ loans: [activeLoan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: false, can_manage_loan_schedule_exceptions: true });
+    apiMocks.getLoan.mockResolvedValue({ loan: activeLoan });
+    apiMocks.suspend.mockResolvedValue({ loan: { ...activeLoan, status: 'suspended' } });
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    render(<EmployeeLoans />);
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Rivera/ }));
+    await screen.findByRole('button', { name: 'Pause' });
+    apiMocks.listLoans.mockRejectedValueOnce(new Error('Could not load employee loans'));
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+
+    expect(await screen.findByText("Truck loan paused. It won't be taken from paychecks until you resume it. The page couldn't refresh; reload to see the latest.")).toBeTruthy();
+    expect(screen.queryByText('Could not load employee loans')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    confirmSpy.mockRestore();
+  });
 });

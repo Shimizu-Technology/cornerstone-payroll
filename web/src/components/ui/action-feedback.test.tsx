@@ -207,6 +207,19 @@ describe('shared action feedback', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
+  it('restarts the lifetime of a repeated success without showing a second toast', () => {
+    vi.useFakeTimers();
+    render(<FeedbackProvider><NotifyButton tone="success" /></FeedbackProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Notify' }));
+    act(() => vi.advanceTimersByTime(9_000));
+    fireEvent.click(screen.getByRole('button', { name: 'Notify' }));
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(9_999));
+    expect(screen.getByRole('status').textContent).toContain('Saved action result');
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
   it('retains a declarative success when its source unmounts', () => {
     const view = (visible: boolean) => <FeedbackProvider>{visible && <ActionFeedback tone="success" message="Settings saved." />}</FeedbackProvider>;
     const { rerender } = render(view(true));

@@ -10,7 +10,7 @@ export const ACTION_OVERLAY_LAYERS = { legacyDialog: 'z-[9999]', feedback: 'z-[1
 
 export type FeedbackTone = 'error' | 'success' | 'warning' | 'info';
 type FeedbackInput = { tone: FeedbackTone; message: string; children?: ReactNode };
-type FeedbackEntry = FeedbackInput & { id: string; scope: string; owners: string[]; content?: () => ReactNode; writeMaintenance?: boolean };
+type FeedbackEntry = FeedbackInput & { id: string; revision: number; scope: string; owners: string[]; content?: () => ReactNode; writeMaintenance?: boolean };
 interface FeedbackContextValue {
   notify: (input: FeedbackInput, owner?: string) => void;
   publish: (input: FeedbackInput, owner: string, content: () => ReactNode) => void;
@@ -46,10 +46,11 @@ export function FeedbackProvider({ children, scopeKey = 'default' }: { children:
       const rich = Boolean(input.children || content?.());
       const existing = scoped.find((entry) => entry.tone === input.tone && entry.message === input.message &&
         ((!rich && !entry.children && !entry.content?.()) || (owner && entry.owners.includes(owner))));
+      // A repeat keeps one toast but restarts its lifetime, so a second save stays readable.
       if (existing) return scoped.map((entry) => entry.id === existing.id
-        ? { ...entry, ...input, content: content || entry.content, writeMaintenance: input.writeMaintenance || entry.writeMaintenance, owners: owner ? [...new Set([...entry.owners, owner])] : entry.owners }
+        ? { ...entry, ...input, revision: entry.revision + 1, content: content || entry.content, writeMaintenance: input.writeMaintenance || entry.writeMaintenance, owners: owner ? [...new Set([...entry.owners, owner])] : entry.owners }
         : entry);
-      return [{ ...input, scope: scopeKey, id: `feedback-${++sequence.current}`, owners: owner ? [owner] : [], content }, ...scoped];
+      return [{ ...input, scope: scopeKey, id: `feedback-${++sequence.current}`, revision: 0, owners: owner ? [owner] : [], content }, ...scoped];
     });
   }, [scopeKey]);
   const notify = useCallback((input: FeedbackInput, owner?: string) => enqueue(input, owner, undefined, true), [enqueue]);
@@ -104,12 +105,13 @@ function FeedbackToast({ entry, dismiss }: { entry: FeedbackEntry; dismiss: (id:
   const remaining = useRef(10_000);
   const messageId = useId();
   const paused = hovered || focused;
+  useEffect(() => { remaining.current = 10_000; }, [entry.revision]);
   useEffect(() => {
     if (paused || (entry.tone !== 'success' && entry.tone !== 'info')) return;
     const started = Date.now();
     const timer = window.setTimeout(() => dismiss(entry.id), remaining.current);
     return () => { window.clearTimeout(timer); remaining.current = Math.max(0, remaining.current - (Date.now() - started)); };
-  }, [dismiss, entry.id, entry.tone, paused]);
+  }, [dismiss, entry.id, entry.revision, entry.tone, paused]);
   const { label, icon: Icon, style, accent } = tones[entry.tone];
   const recovery = entry.tone === 'error' ? errorRecovery(entry.message) : null;
   // Confirmations wait for the screen reader to finish; only errors interrupt.

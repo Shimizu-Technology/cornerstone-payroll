@@ -1266,7 +1266,9 @@ interface AgencyNoticeDetailDialogProps {
 
 function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNoticeDetailDialogProps) {
   const [notice, setNotice] = useState<AgencyNoticeDetail | null>(null);
-  const { notify } = useFeedback();
+  const { notify, dismiss } = useFeedback();
+  // A download sends no success toast, so a retry withdraws its earlier failure.
+  const downloadFailure = useRef<string | null>(null);
   const [assignees, setAssignees] = useState<AgencyNoticeAssigneeOption[]>([]);
   const [assigneesLoaded, setAssigneesLoaded] = useState(false);
   const [assigneesError, setAssigneesError] = useState<string | null>(null);
@@ -1555,6 +1557,8 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
   const handleDownload = async (clientDocumentId: number, fallbackFilename: string) => {
     if (!notice) return;
     setError(null);
+    if (downloadFailure.current) dismiss({ tone: 'error', message: downloadFailure.current });
+    downloadFailure.current = null;
     setBusyAction(`download:${clientDocumentId}`);
     try {
       const { blob, filename } = await agencyNoticesApi.downloadDocument(notice.id, clientDocumentId);
@@ -1567,7 +1571,8 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       anchor.remove();
       URL.revokeObjectURL(url);
     } catch (failure) {
-      notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not download proof document.' });
+      downloadFailure.current = failure instanceof Error ? failure.message : 'Could not download proof document.';
+      notify({ tone: 'error', message: downloadFailure.current });
     } finally {
       setBusyAction(null);
     }

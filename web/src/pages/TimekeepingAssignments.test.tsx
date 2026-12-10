@@ -328,6 +328,46 @@ describe('TimekeepingAssignments', () => {
     ]));
   });
 
+  it('reports a saved site whose page reload fails as one warning', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace')
+      .mockResolvedValueOnce(workspaceFixture)
+      .mockRejectedValueOnce(new Error('Schedules did not load.'));
+    vi.spyOn(timekeepingAssignmentsApi, 'createSite').mockResolvedValue({
+      site: { id: 12, name: 'East Pier', code: null, timezone: 'Pacific/Guam', status: 'active', archived_at: null },
+    } as Awaited<ReturnType<typeof timekeepingAssignmentsApi.createSite>>);
+
+    render(<TimekeepingAssignments />);
+    await user.type(await screen.findByRole('textbox', { name: 'Site name' }), 'East Pier');
+    await user.click(screen.getByRole('button', { name: 'Add site' }));
+
+    expect(await screen.findByText("Site added. The page couldn't refresh; reload to see the latest.")).toBeTruthy();
+    expect(screen.queryByText('Schedules did not load.')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('reports a saved catalog change whose worker detail reload fails as one warning', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace').mockResolvedValue(workspaceFixture);
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkerDetail')
+      .mockResolvedValueOnce(workerADetail)
+      .mockRejectedValueOnce(new Error('Worker detail did not load.'));
+    vi.spyOn(timekeepingAssignmentsApi, 'createSite').mockResolvedValue({
+      site: { id: 12, name: 'East Pier', code: null, timezone: 'Pacific/Guam', status: 'active', archived_at: null },
+    } as Awaited<ReturnType<typeof timekeepingAssignmentsApi.createSite>>);
+
+    render(<TimekeepingAssignments />);
+    await screen.findByText('Alex Rivera');
+    await user.click(screen.getAllByRole('button', { name: 'Manage' })[0]);
+    await screen.findByText('Assign Alex Rivera');
+    await user.type(screen.getByRole('textbox', { name: 'Site name' }), 'East Pier');
+    await user.click(screen.getByRole('button', { name: 'Add site' }));
+
+    expect(await screen.findByText("Site added. The page couldn't refresh; reload to see the latest.")).toBeTruthy();
+    expect(screen.queryByText('Worker detail did not load.')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('shows switched-off alert when Phone clock is off', async () => {
     vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace').mockRejectedValue(
       new ApiError('Phone clock is switched off', 404),

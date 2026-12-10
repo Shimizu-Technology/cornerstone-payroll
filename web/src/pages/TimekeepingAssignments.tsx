@@ -88,7 +88,9 @@ export default function TimekeepingAssignments() {
   const detailRequestSeqRef = useRef(0);
   selectedEmployeeIdRef.current = selectedEmployeeId;
 
-  const loadWorkspace = useCallback(async () => {
+  // After a save, a failed reload rejects so the caller shows one "saved, reload"
+  // warning instead of a separate page error.
+  const loadWorkspace = useCallback(async ({ afterSave = false }: { afterSave?: boolean } = {}) => {
     setLoading(true);
     setError('');
     setSwitchedOff(false);
@@ -98,6 +100,8 @@ export default function TimekeepingAssignments() {
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setSwitchedOff(true);
+      } else if (afterSave) {
+        throw err;
       } else {
         setError(err instanceof Error ? err.message : 'Failed to load schedules and work choices.');
       }
@@ -109,7 +113,7 @@ export default function TimekeepingAssignments() {
   const loadWorkerDetail = useCallback(async (
     employeeId: number,
     page = 1,
-    options?: { preserveDraft?: boolean },
+    options?: { preserveDraft?: boolean; afterSave?: boolean },
   ) => {
     const requestSeq = ++detailRequestSeqRef.current;
     evidencePageRef.current = page;
@@ -135,6 +139,7 @@ export default function TimekeepingAssignments() {
       if (detailRequestSeqRef.current !== requestSeq || selectedEmployeeIdRef.current !== employeeId) {
         return;
       }
+      if (options?.afterSave) throw err;
       setError(err instanceof Error ? err.message : 'Failed to load worker assignment detail.');
     } finally {
       if (detailRequestSeqRef.current === requestSeq && selectedEmployeeIdRef.current === employeeId) {
@@ -176,9 +181,9 @@ export default function TimekeepingAssignments() {
       success: successMessage,
       error: 'Action failed.',
       refresh: async () => {
-        await loadWorkspace();
+        await loadWorkspace({ afterSave: true });
         if (selectedEmployeeIdRef.current !== null) {
-          await loadWorkerDetail(selectedEmployeeIdRef.current, evidencePageRef.current, { preserveDraft: true });
+          await loadWorkerDetail(selectedEmployeeIdRef.current, evidencePageRef.current, { preserveDraft: true, afterSave: true });
         }
       },
     });
@@ -191,9 +196,9 @@ export default function TimekeepingAssignments() {
       success: successMessage,
       error: 'Action failed.',
       refresh: async () => {
-        await loadWorkspace();
+        await loadWorkspace({ afterSave: true });
         if (selectedEmployeeIdRef.current === targetEmployeeId) {
-          await loadWorkerDetail(targetEmployeeId, evidencePageRef.current, { preserveDraft: false });
+          await loadWorkerDetail(targetEmployeeId, evidencePageRef.current, { preserveDraft: false, afterSave: true });
         }
       },
     });

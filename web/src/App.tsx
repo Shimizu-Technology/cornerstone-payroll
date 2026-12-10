@@ -630,16 +630,13 @@ function StaffWorkspace(): ReactElement {
   // A company-scoped time supervisor (#874) gets its own workspace and never
   // mounts the staff or client shell.
   if (isAuthenticated && user?.role === 'time_supervisor') {
-    // It mounts no CompanyProvider, so its toasts are scoped to the login and its one company.
-    const supervisorScope = `${user.id}:supervisor:${user.company_id ?? 'none'}`;
+    // It mounts no CompanyProvider; SupervisorWorkspace scopes its toasts to the company it selects.
     return isPublicPath(pathname) ? content : (
-      <FeedbackProvider key={supervisorScope} scopeKey={supervisorScope}>
-        <RouteErrorBoundary>
-          <Suspense fallback={<PageLoader />}>
-            <SupervisorWorkspace />
-          </Suspense>
-        </RouteErrorBoundary>
-      </FeedbackProvider>
+      <RouteErrorBoundary>
+        <Suspense fallback={<PageLoader />}>
+          <SupervisorWorkspace />
+        </Suspense>
+      </RouteErrorBoundary>
     );
   }
 

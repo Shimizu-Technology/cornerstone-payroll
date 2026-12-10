@@ -26,6 +26,7 @@ import {
 } from '@/lib/invoiceStyle';
 
 const MAX_LOGO_BYTES = 1_048_576;
+const LOGO_FILE_MESSAGE = 'Choose a PNG or JPEG logo that is 1 MB or smaller.';
 const PREVIEW_DELAY_MS = 450;
 export const UNSAVED_STYLE_MESSAGE = 'You have unsaved invoice style changes. Leave without saving?';
 const fieldClass = 'min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-base text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300';
@@ -70,7 +71,7 @@ export function InvoiceStyleSettings() {
   const [saving, setSaving] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { notify } = useFeedback();
+  const { notify, dismiss } = useFeedback();
   const [previewBlob, setPreviewBlob] = useState<Blob | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -171,10 +172,11 @@ export function InvoiceStyleSettings() {
   const chooseLogo = (file: File | null) => {
     if (!file) return;
     if (!['image/png', 'image/jpeg'].includes(file.type) || file.size > MAX_LOGO_BYTES) {
-      notify({ tone: 'error', message: 'Choose a PNG or JPEG logo that is 1 MB or smaller.' });
+      notify({ tone: 'error', message: LOGO_FILE_MESSAGE });
       return;
     }
     setError(null);
+    dismiss({ tone: 'error', message: LOGO_FILE_MESSAGE });
     setRemoveLogo(false);
     setPendingLogo(file);
   };

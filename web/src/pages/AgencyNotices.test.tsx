@@ -378,6 +378,30 @@ describe('AgencyNotices page', () => {
     await waitFor(() => expect(apiMocks.downloadDocument).toHaveBeenCalledWith(102, 900));
   });
 
+  it('withdraws a failed proof download when the retry succeeds', async () => {
+    apiMocks.show.mockResolvedValue({ data: switchOffDetail });
+    apiMocks.downloadDocument
+      .mockRejectedValueOnce(new Error('Proof download failed.'))
+      .mockResolvedValueOnce({ blob: new Blob(['proof bytes'], { type: 'application/pdf' }), filename: 'initial-scan.pdf' });
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:proof');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Guam W-1 income tax withheld inquiry' }));
+    const download = await screen.findByRole('button', { name: 'Download proof initial-scan.pdf' });
+    fireEvent.click(download);
+    expect(await screen.findByText('Proof download failed.')).toBeTruthy();
+
+    fireEvent.click(download);
+    await waitFor(() => expect(apiMocks.downloadDocument).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText('Proof download failed.')).toBeNull());
+  });
+
   it('paginates the queue, resets to page 1 on filter changes, and gives each row a unique accessible button name', async () => {
     const pagedQueue: AgencyNoticeQueueResponse = {
       ...sampleQueue,

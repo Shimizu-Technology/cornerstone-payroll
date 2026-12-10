@@ -222,10 +222,10 @@ export function ChecksPayments() {
   const [paymentDate, setPaymentDate] = useState(guamBusinessDate());
 
   // After a save, the caller reports a failed reload itself (one "saved, reload" warning),
-  // so the list doesn't add a second, contradictory error.
+  // so the list clears an older load error but doesn't add a second, contradictory one.
   const loadChecks = useCallback(async ({ afterSave = false }: { afterSave?: boolean } = {}) => {
     setLoading(true);
-    if (!afterSave) setError(null);
+    setError(null);
     try {
       const response = await nonEmployeeChecksApi.list({
         ...(statusFilter === 'active' ? { active: 'true' } : {}),

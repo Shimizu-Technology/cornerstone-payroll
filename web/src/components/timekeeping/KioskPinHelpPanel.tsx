@@ -66,7 +66,13 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
   const [hidden, setHidden] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const { notify } = useFeedback();
+  const { notify, dismiss } = useFeedback();
+  // The issued-PIN dialog sends no toast, so it withdraws this panel's last error itself.
+  const shownError = useRef<string | null>(null);
+  const notifyError = (message: string): void => {
+    shownError.current = message;
+    notify({ tone: 'error', message });
+  };
   const [dialogue, setDialogue] = useState<Dialogue | null>(null);
   const [resetMode, setResetMode] = useState<'generate' | 'custom' | 'worker_self_set'>('generate');
   const [customPin, setCustomPin] = useState('');
@@ -110,7 +116,7 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
       replaceWorker(result.worker);
       notify({ tone: 'success', message: `${worker.full_name}'s number is unlocked.` });
     } catch (error) {
-      notify({ tone: 'error', message: failureMessage(error, `Could not unlock ${worker.full_name}'s number.`) });
+      notifyError(failureMessage(error, `Could not unlock ${worker.full_name}'s number.`));
       void load();
     } finally {
       setBusy(null);
@@ -124,17 +130,21 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
     try {
       const result = await helpApi.reset(worker.employee_id, { mode: resetMode, ...(resetMode === 'custom' ? { pin: customPin } : {}) });
       replaceWorker(result.worker);
-      if (result.pin) setDialogue({ step: 'issued', worker: result.worker, pin: result.pin });
-      else {
+      if (result.pin) {
+        if (shownError.current) dismiss({ tone: 'error', message: shownError.current });
+        shownError.current = null;
+        setDialogue({ step: 'issued', worker: result.worker, pin: result.pin });
+      } else {
         setDialogue(null);
-        notify({ tone: 'success', message: `${worker.full_name} has a new PIN.` });
+        const selfSet = result.mode === 'worker_self_set' || result.worker.pin_self_set_pending;
+        notify({ tone: 'success', message: selfSet ? `${worker.full_name} can now set their PIN in the employee app.` : `${worker.full_name} has a new PIN.` });
       }
       setCustomPin('');
     } catch (error) {
       const message = failureMessage(error, `Could not give ${worker.full_name} a new PIN.`);
       const code = error instanceof ApiError && error.data && typeof error.data === 'object' ? (error.data as Record<string, unknown>).code : null;
       if (code === 'employee_portal_required' || code === 'pin_unavailable') setResetError(message);
-      else { setDialogue(null); notify({ tone: 'error', message }); }
+      else { setDialogue(null); notifyError(message); }
       void load();
     } finally {
       setBusy(null);
