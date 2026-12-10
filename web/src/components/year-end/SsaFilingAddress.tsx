@@ -55,6 +55,8 @@ export function SsaAddressForm({ name, initial, onSave, onCancel }: {
     ssa_address_line1: initial.ssa_address_line1 ?? '',
     ssa_address_line2: initial.ssa_address_line2 ?? '',
   });
+  // What the form opened with: a refresh after another form saves must not make this form's untouched line look changed.
+  const [opened] = useState(initial);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const stillMounted = useStillMounted();
@@ -80,7 +82,7 @@ export function SsaAddressForm({ name, initial, onSave, onCancel }: {
         setError(null);
         try {
           const changed = (Object.keys(values) as (keyof typeof values)[])
-            .filter((key) => squish(values[key]) !== squish(initial[key] ?? ''))
+            .filter((key) => squish(values[key]) !== squish(opened[key] ?? ''))
             .map((key) => [key, squish(values[key])]);
           await onSave(Object.fromEntries(changed));
         } catch (err) {

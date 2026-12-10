@@ -6,6 +6,7 @@ import { companiesApi, employeesApi } from '@/services/api';
 import type { ActiveYearEndStep, YearEndChecklist } from '@/lib/year-end';
 import { EmployerStep } from './EmployerStep';
 import { PeopleStep } from './PeopleStep';
+import { SsaAddressForm } from './SsaFilingAddress';
 
 vi.mock('@/services/api', () => ({
   companiesApi: { get: vi.fn(), update: vi.fn() },
@@ -135,4 +136,21 @@ it('gives each too-long line of one employee its own button name', () => {
   render(<MemoryRouter><PeopleStep checklist={checklist} step={peopleStep({ efile_address_changes: [tooLong] }, [issue('address_line1'), issue('address_line2')])} onSaved={vi.fn()} onRefresh={vi.fn()} /></MemoryRouter>);
   expect(screen.getByRole('button', { name: 'Add address for SSA filing (street address) for Ana Cruz' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Add address for SSA filing (address line 2) for Ana Cruz' })).toBeTruthy();
+});
+
+it('saves only the lines changed since the form opened, even after a refresh brings in another form\'s save', async () => {
+  const onSave = vi.fn().mockResolvedValue(undefined);
+  const { rerender } = render(<SsaAddressForm name="Ana Cruz" initial={{ ssa_address_line1: null, ssa_address_line2: null }} onSave={onSave} />);
+  fireEvent.change(screen.getByLabelText('Street address for SSA filing'), { target: { value: '777 PSV Rd #305' } });
+  rerender(<SsaAddressForm name="Ana Cruz" initial={{ ssa_address_line1: null, ssa_address_line2: 'Unit 9' }} onSave={onSave} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Save address for SSA filing' }));
+  await waitFor(() => expect(onSave).toHaveBeenCalledWith({ ssa_address_line1: '777 PSV Rd #305' }));
+});
+
+it('still sends a line staff blanked on purpose, so it clears', async () => {
+  const onSave = vi.fn().mockResolvedValue(undefined);
+  render(<SsaAddressForm name="Ana Cruz" initial={{ ssa_address_line1: '777 PSV Rd #305', ssa_address_line2: 'Unit 9' }} onSave={onSave} />);
+  fireEvent.change(screen.getByLabelText('Address line 2 for SSA filing'), { target: { value: '  ' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save address for SSA filing' }));
+  await waitFor(() => expect(onSave).toHaveBeenCalledWith({ ssa_address_line2: '' }));
 });
