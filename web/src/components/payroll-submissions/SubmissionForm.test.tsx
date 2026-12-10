@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import { DEFAULT_CORNERSTONE_WORKBOOK_DESCRIPTOR, DEFAULT_MOSA_DESCRIPTOR } from '@/lib/importSources';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { SubmissionForm } from './SubmissionForm';
 import type { PeriodDetail, SubmissionRevision } from '@/services/payrollSubmissions';
 import type { ClientDocument } from '@/services/api';
@@ -13,6 +15,7 @@ vi.mock('@/services/payrollSubmissions', async original => ({
   ...await original<typeof import('@/services/payrollSubmissions')>(),
   clientPayrollSubmissionsApi: mocks,
 }));
+const render = (ui: ReactElement) => rtlRender(ui, { wrapper: FeedbackProvider });
 const period = { ref: '9', submissions: [] } as unknown as PeriodDetail;
 const pdf = () => new File(['%PDF'], 'revel.pdf', { type: 'application/pdf' });
 const workbook = () => new File(['workbook'], 'tips.XLSX');
@@ -48,12 +51,12 @@ it('asks about Excel in Other files and moves it into the visible workbook slot'
   uploadPdf();
   const otherFiles = screen.getByLabelText('Other files') as HTMLInputElement;
   await userEvent.upload(otherFiles, workbook());
-  expect(otherFiles.value).toContain('tips.XLSX');
+  expect(within(screen.getByRole('list', { name: 'Other files to send' })).getByText('tips.XLSX')).toBeTruthy();
   expect(screen.getByText(/Is this the tips & loans workbook/)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Yes, move to workbook slot' }));
   expect(screen.getByLabelText('Attach the workbook')).toHaveProperty('checked', true);
-  expect(screen.getByText('Selected: tips.XLSX')).toBeTruthy();
-  expect(otherFiles.value).toBe('');
+  expect(within(screen.getByRole('list', { name: 'Tips & loans workbook (Excel): chosen file' })).getByRole('button', { name: 'Remove tips.XLSX' })).toBeTruthy();
+  expect(screen.queryByRole('list', { name: 'Other files to send' })).toBeNull();
   fireEvent.click(screen.getByLabelText('No changes this period'));
   send(); await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
   const form = mocks.submit.mock.calls[0][1] as FormData;
@@ -167,7 +170,7 @@ it('lists each workbook problem under the file, says the files were not sent, an
   fireEvent.click(screen.getByLabelText('No changes this period'));
   fireEvent.click(screen.getByRole('button', { name: /Send/ }));
 
-  expect(await screen.findByText('Your files were not sent. Fix the items listed above, then send again.')).toBeTruthy();
+  expect(await screen.findByText('Your files were not sent. Fix the items marked in the form, then send again.')).toBeTruthy();
   const list = screen.getByText(problems[0]).closest('[role="alert"]') as HTMLElement;
   expect(Array.from(list.querySelectorAll('li'), item => item.textContent)).toEqual(problems.slice(1));
 
@@ -635,4 +638,59 @@ it('uses neutral payroll-files wording when intake_descriptor is missing and kee
   expect(screen.getByText(/Only list what is different from the Revel report\./)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Add change' }));
   expect(screen.getByText('Hours not in the Revel report')).toBeTruthy();
+});
+
+it('removes a chosen file and clears its problems without a page refresh', async () => {
+  mocks.submit.mockRejectedValueOnce({ message: 'Revel hours report (PDF): revel.pdf: must be a PDF', data: { details: { revel_payroll: ['revel.pdf: must be a PDF'] } } });
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  uploadPdf();
+  fireEvent.click(screen.getByLabelText('No changes this period'));
+  fireEvent.click(screen.getByLabelText('No tips or loans this period'));
+  send();
+  expect(await screen.findByText('revel.pdf: must be a PDF')).toBeTruthy();
+  // One summary toast; the file's own problem shows once, under the file.
+  expect(screen.getAllByText('revel.pdf: must be a PDF')).toHaveLength(1);
+  expect(screen.getByText('Your files were not sent. Fix the items marked in the form, then send again.')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Remove revel.pdf' }));
+  expect(screen.queryByText('revel.pdf: must be a PDF')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Remove revel.pdf' })).toBeNull();
+  expect((screen.getByLabelText('Revel hours report (PDF)') as HTMLInputElement).value).toBe('');
+  uploadPdf();
+  expect(screen.getByRole('button', { name: 'Remove revel.pdf' })).toBeTruthy();
+});
+
+it('says plainly which other file cannot be sent, once, and lets it be removed before sending', async () => {
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  uploadPdf();
+  fireEvent.click(screen.getByLabelText('No changes this period'));
+  fireEvent.click(screen.getByLabelText('No tips or loans this period'));
+  fireEvent.change(screen.getByLabelText('Other files'), { target: { files: [new File(['# notes'], 'AGENTS.md'), new File(['%PDF'], 'w4.pdf', { type: 'application/pdf' })] } });
+  const problem = "AGENTS.md can't be sent. Use a PDF, a photo, Word, Excel or a text file.";
+  expect(screen.getAllByText(problem)).toHaveLength(1);
+  send();
+  expect(mocks.submit).not.toHaveBeenCalled();
+  expect(await screen.findByText(`${problem} Remove it or choose another file, then send again.`)).toBeTruthy();
+  expect(screen.queryByText(/; attachment:/i)).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Remove AGENTS.md' }));
+  expect(screen.queryByText(problem)).toBeNull();
+  send();
+  await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce());
+  expect((mocks.submit.mock.calls[0][1] as FormData).getAll('attachments[]').map(file => (file as File).name)).toEqual(['w4.pdf']);
+});
+
+it('rewrites the server refusal of an attachment as one plain line under that file', async () => {
+  const refused = 'notes.txt: must be one of: pdf, png, jpg, jpeg, webp, txt, csv, doc, xls, docx, xlsx. Macro-enabled files and programs are not supported.';
+  mocks.submit.mockRejectedValueOnce({ message: `${refused}; Attachment: ${refused}`, data: { details: { attachment: [refused] } } });
+  render(<SubmissionForm period={period} onSent={vi.fn()} />);
+  uploadPdf();
+  fireEvent.click(screen.getByLabelText('No changes this period'));
+  fireEvent.click(screen.getByLabelText('No tips or loans this period'));
+  fireEvent.change(screen.getByLabelText('Other files'), { target: { files: [new File(['text'], 'notes.txt', { type: 'text/plain' })] } });
+  send();
+  expect(await screen.findByText("notes.txt can't be sent. Use a PDF, a photo, Word, Excel or a text file.")).toBeTruthy();
+  expect(screen.queryByText(/must be one of/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Remove notes.txt' }));
+  expect(screen.queryByText(/notes\.txt can't be sent/)).toBeNull();
 });

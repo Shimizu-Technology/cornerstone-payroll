@@ -213,7 +213,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
 
         {audience === 'client' && canSubmit && (!current || editing) && <section className="rounded-xl border border-neutral-200 bg-white p-4">
           <SubmissionForm period={period} current={current} onCancel={current ? () => setEditing(false) : undefined}
-            onSent={(detail, outcome, notices) => { setEditing(false); setNotice(outcome === 'duplicate' ? 'Nothing changed, so no new revision was made.' : submissionReceipt(detail, notices)); accept(detail); }} />
+            onSent={(detail, outcome, notices) => { setEditing(false); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, notices)); accept(detail); }} />
         </section>}
         {audience === 'client' && canSendFiles && !canSubmit && !current && (
           <p className="rounded-xl border border-neutral-200 bg-white p-4 text-sm text-neutral-700">

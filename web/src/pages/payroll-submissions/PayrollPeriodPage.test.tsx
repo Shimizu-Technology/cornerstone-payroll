@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { PayrollPeriodPage } from './PayrollPeriodPage';
 import type { PeriodDetail, SubmissionRevision } from '@/services/payrollSubmissions';
 import type { ClientDocument } from '@/services/api';
@@ -40,7 +41,7 @@ const renderAt = (audience: 'client' | 'staff', path = audience === 'client' ? '
   <MemoryRouter initialEntries={[path]}><Routes>
     <Route path="/payroll-files/:ref" element={<PayrollPeriodPage audience="client" />} />
     <Route path="/companies/:companyId/payroll-submissions/:ref" element={<PayrollPeriodPage audience="staff" />} />
-  </Routes></MemoryRouter>);
+  </Routes></MemoryRouter>, { wrapper: FeedbackProvider });
 
 beforeEach(() => {
   vi.clearAllMocks();

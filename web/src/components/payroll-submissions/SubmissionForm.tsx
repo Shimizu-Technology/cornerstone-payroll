@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
-import { Download, Plus, Trash2 } from 'lucide-react';
+import { Download, Paperclip, Plus, Trash2, X } from 'lucide-react';
+import { useFeedback } from '@/components/ui/action-feedback';
+import { formatFileSize } from '@/components/client-portal/portalFiles';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -66,6 +68,47 @@ async function fileIdentity(file: File | null): Promise<unknown> {
   return [file.name, file.size, Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')];
 }
 
+// The portal's document upload accepts these; anything else is refused before sending.
+const OTHER_FILE_EXTENSIONS = ['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.txt', '.csv', '.doc', '.docx', '.xls', '.xlsx'];
+const extensionOf = (name: string): string => (/\.[^.]+$/.exec(name)?.[0] || '').toLowerCase();
+const sameFile = (a: File, b: File): boolean => a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
+
+export function otherFileProblem(file: File): string | null {
+  if (!OTHER_FILE_EXTENSIONS.includes(extensionOf(file.name))) return `${file.name} can't be sent. Use a PDF, a photo, Word, Excel or a text file.`;
+  if (!file.size) return `${file.name} is empty. Choose the file again.`;
+  return null;
+}
+
+function slotFileProblem(file: File, slot: PayrollIntakeFileSlot): string | null {
+  const accept = slot.accept.map(ext => ext.toLowerCase());
+  if (accept.length && !accept.includes(extensionOf(file.name))) {
+    const kinds = accept.map(ext => ext.slice(1).toUpperCase());
+    return `${file.name} can't be used here. Choose ${kinds.length > 1 ? `an ${kinds.slice(0, -1).join(', ')} or ${kinds[kinds.length - 1]}` : /^[AEIOUX]/.test(kinds[0]) ? `an ${kinds[0]}` : `a ${kinds[0]}`} file.`;
+  }
+  if (!file.size) return `${file.name} is empty. Choose the file again.`;
+  return null;
+}
+
+// The server reports "name: must be one of: pdf, png, …"; say it the way the form does.
+export function plainFileMessage(message: string): string {
+  const refused = /^(.+?): must be one of: .*$/.exec(message);
+  return refused ? `${refused[1]} can't be sent. Use a PDF, a photo, Word, Excel or a text file.` : message;
+}
+
+function ChosenFile({ file, problems, onRemove, disabled }: { file: File; problems: string[]; onRemove: () => void; disabled?: boolean }): ReactElement {
+  return <li className="min-w-0 space-y-1">
+    <div className={`inline-flex min-w-0 max-w-full items-center gap-2 rounded-xl py-1 pl-3 pr-1 text-sm ${problems.length ? 'bg-danger-50 text-danger-900' : 'bg-neutral-100 text-neutral-800'}`}>
+      <Paperclip className="h-4 w-4 shrink-0" aria-hidden />
+      <span className="min-w-0 break-words [overflow-wrap:anywhere]">{file.name}<span className="text-neutral-600"> · {formatFileSize(file.size) || '0 B'}</span></span>
+      <button type="button" onClick={onRemove} disabled={disabled} aria-label={`Remove ${file.name}`}
+        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg hover:bg-white/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:opacity-50">
+        <X className="h-4 w-4" aria-hidden />
+      </button>
+    </div>
+    <FieldError messages={problems} />
+  </li>;
+}
+
 function FieldError({ messages }: { messages?: string[] }): ReactElement | null {
   if (!messages?.length) return null;
   if (messages.length === 1) return <p role="alert" className="mt-1 text-sm text-danger-700">{messages[0]}</p>;
@@ -94,7 +137,6 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
   const [slotFiles, setSlotFiles] = useState<Record<string, File | null>>({});
   const [attachments, setAttachments] = useState<File[]>([]);
   const [excelSupporting, setExcelSupporting] = useState(false);
-  const attachmentInput = useRef<HTMLInputElement>(null);
   const carryable = current?.documents.filter(d => d.document && (d.role === 'attachment' || portalSlots.some(slot => slot.portal_role === d.role))) || [];
   const [keep, setKeep] = useState<number[]>(carryable.map(d => d.document!.id));
   const [noChanges, setNoChanges] = useState(current?.no_changes ?? false);
@@ -114,8 +156,10 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
   const [addKind, setAddKind] = useState<ChangeKind>('extra_hours');
   const [busy, setBusy] = useState(false);
   const [downloadingFormat, setDownloadingFormat] = useState<'xlsx' | 'csv' | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [details, setDetails] = useState<Record<string, string[]>>({});
+  // Remounts a file input so a removed file can be chosen again.
+  const [inputKeys, setInputKeys] = useState<Record<string, number>>({});
+  const { notify } = useFeedback();
   const retry = useRef<{ identity: string; key: string } | null>(null);
 
   const loadEmployees = useCallback(async (): Promise<void> => {
@@ -131,11 +175,34 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
 
   const setSlotFile = (portalRole: string, file: File | null): void => {
     setSlotFiles(currentFiles => ({ ...currentFiles, [portalRole]: file }));
+    // A new or removed file retires the last send's problems with that file.
+    setDetails(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== portalRole)));
+  };
+  const removeSlotFile = (portalRole: string): void => {
+    setSlotFile(portalRole, null);
+    setInputKeys(keys => ({ ...keys, [portalRole]: (keys[portalRole] || 0) + 1 }));
+  };
+  const addAttachments = (files: File[]): void => {
+    setAttachments(list => [...list, ...files.filter(file => !list.some(item => sameFile(item, file)))]);
+    setExcelSupporting(false);
+  };
+  const removeAttachment = (file: File): void => {
+    setAttachments(list => list.filter(item => item !== file));
+    setDetails(current => {
+      const remaining = (current.attachment || []).filter(message => !message.startsWith(`${file.name}:`));
+      // Count and size limits cover the whole set, so removing a file settles them.
+      const rest = Object.fromEntries(Object.entries(current).filter(([key]) => key !== 'attachment' && key !== 'files'));
+      return remaining.length ? { ...rest, attachment: remaining } : rest;
+    });
+  };
+  const attachmentProblems = (file: File): string[] => {
+    const local = otherFileProblem(file);
+    if (local) return [local];
+    return (details.attachment || []).filter(message => message.startsWith(`${file.name}:`)).map(plainFileMessage);
   };
   const downloadTemplate = async (format: 'xlsx' | 'csv'): Promise<void> => {
     try {
       setDownloadingFormat(format);
-      setError(null);
       const file = await clientPayrollSubmissionsApi.downloadTemplate(period.ref, format);
       const url = URL.createObjectURL(file.blob);
       const anchor = window.document.createElement('a');
@@ -146,7 +213,7 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
       anchor.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
-      setError(err instanceof Error ? err.message : `Could not download the ${format.toUpperCase()} template.`);
+      notify({ tone: 'error', message: err instanceof Error ? err.message : `Could not download the ${format.toUpperCase()} template.` });
     } finally {
       setDownloadingFormat(null);
     }
@@ -175,7 +242,18 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     if (busy) return;
-    setError(null); setDetails({});
+    const fileProblems = [
+      ...portalSlots.flatMap(slot => {
+        const file = slot.portal_role === linkableSlot?.portal_role && workbookChoice !== 'attach' ? null : slotFiles[slot.portal_role];
+        return file ? [slotFileProblem(file, slot)] : [];
+      }),
+      ...attachments.map(otherFileProblem),
+    ].filter(Boolean);
+    if (fileProblems.length) {
+      notify({ tone: 'error', message: fileProblems.length === 1 ? `${fileProblems[0]} Remove it or choose another file, then send again.` : 'Some files can\'t be sent. Remove them or choose other files, then send again.' });
+      return;
+    }
+    setDetails({});
     for (const slot of portalSlots) {
       if (slot.portal_role === linkableSlot?.portal_role) continue;
       if (isPortalSlotRequired(slot) && !slotFiles[slot.portal_role] && !keptDocumentFor(slot.portal_role)) {
@@ -280,13 +358,18 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
       form.append('idempotency_key', retry.current.key);
       const response = await clientPayrollSubmissionsApi.submit(period.ref, form);
       retry.current = null;
+      // Replaces this form's last error toast, if any.
+      notify(response.outcome === 'duplicate'
+        ? { tone: 'info', message: 'Nothing changed, so no new revision was made.' }
+        : { tone: 'success', message: current ? `Update sent. Revision ${response.data.current_revision} is with Cornerstone.` : 'Payroll files sent. Cornerstone will review them next.' });
       onSent(response.data, response.outcome, response.notices);
     } catch (err) {
       const data = (err as { data?: { details?: Record<string, string[]> } }).data;
-      setDetails(data?.details || {});
-      // The file's own problems already show under it; don't repeat them here.
-      const fileProblems = portalSlots.some(slot => slot.portal_role && (data?.details?.[slot.portal_role]?.length ?? 0) > 0);
-      setError(fileProblems ? 'Your files were not sent. Fix the items listed above, then send again.' : err instanceof Error ? err.message : 'Your files were not sent. Try again.');
+      const returned = data?.details || {};
+      setDetails(returned);
+      // Each problem already shows beside its field; the toast only summarizes.
+      const shownInline = Object.values(returned).some(messages => Array.isArray(messages) && messages.length > 0);
+      notify({ tone: 'error', message: shownInline ? 'Your files were not sent. Fix the items marked in the form, then send again.' : err instanceof Error ? err.message : 'Your files were not sent. Try again.' });
     } finally { setBusy(false); }
   };
 
@@ -336,9 +419,9 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
               <FieldError messages={details.workbook_choice} />
               {workbookChoice === 'attach' && <div className="space-y-2">
                 {kept && !chosen && <p className="text-sm text-neutral-700">Keeping {kept.file_name} from revision {current?.revision}. Choose a file to replace it.</p>}
-                {chosen && <p className="break-all text-sm text-neutral-700">Selected: {chosen.name}</p>}
-                <input aria-label={label} type="file" accept={acceptStringForSlot(slot)} onChange={e => setSlotFile(slot.portal_role, e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
-                <FieldError messages={details[slot.portal_role]} />
+                <input key={inputKeys[slot.portal_role] || 0} aria-label={label} type="file" accept={acceptStringForSlot(slot)} onChange={e => setSlotFile(slot.portal_role, e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
+                {chosen && <ul aria-label={`${label}: chosen file`}><ChosenFile file={chosen} disabled={busy} onRemove={() => removeSlotFile(slot.portal_role)} problems={[slotFileProblem(chosen, slot), ...(details[slot.portal_role] || [])].filter((message): message is string => Boolean(message)).map(plainFileMessage)} /></ul>}
+                {!chosen && <FieldError messages={details[slot.portal_role]} />}
               </div>}
               {workbookChoice === 'link' && <div>
                 <Input label="Workbook link (https://)" type="url" value={link} onChange={e => setLink(e.target.value)} />
@@ -358,9 +441,9 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
             {hint?.split('\n\n').map((paragraph, at) => <p key={at} className="text-sm text-neutral-600">{paragraph}</p>)}
             {templateButtons}
             {kept && !chosen && <p className="text-sm text-neutral-700">Keeping {kept.file_name} from revision {current?.revision}. Choose a file to replace it.</p>}
-            {chosen && <p className="break-all text-sm text-neutral-700">Selected: {chosen.name}</p>}
-            <input aria-label={label} type="file" accept={templateOnly ? '.xlsx' : acceptStringForSlot(slot, true)} onChange={e => setSlotFile(slot.portal_role, e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
-            <FieldError messages={details[slot.portal_role]} />
+            <input key={inputKeys[slot.portal_role] || 0} aria-label={label} type="file" accept={templateOnly ? '.xlsx' : acceptStringForSlot(slot, true)} onChange={e => setSlotFile(slot.portal_role, e.target.files?.[0] || null)} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
+            {chosen && <ul aria-label={`${label}: chosen file`}><ChosenFile file={chosen} disabled={busy} onRemove={() => removeSlotFile(slot.portal_role)} problems={[slotFileProblem(chosen, slot), ...(details[slot.portal_role] || [])].filter((message): message is string => Boolean(message)).map(plainFileMessage)} /></ul>}
+            {!chosen && <FieldError messages={details[slot.portal_role]} />}
           </fieldset>
         );
       })}
@@ -545,18 +628,17 @@ export function SubmissionForm({ period, current, onSent, onCancel }: {
         {carryable.filter(d => d.role === 'attachment').map(d => (
           <label key={d.document!.id} className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="h-5 w-5" checked={keep.includes(d.document!.id)} onChange={e => setKeep(list => e.target.checked ? [...list, d.document!.id] : list.filter(id => id !== d.document!.id))} /><span className="break-words [overflow-wrap:anywhere]">Keep {d.file_name}</span></label>
         ))}
-        <input ref={attachmentInput} aria-label="Other files" type="file" multiple onChange={e => { setAttachments(Array.from(e.target.files || [])); setExcelSupporting(false); }} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
+        <input aria-label="Other files" type="file" multiple accept={OTHER_FILE_EXTENSIONS.join(',')} onChange={e => { addAttachments(Array.from(e.target.files || [])); e.target.value = ''; }} className="block w-full text-sm file:mr-3 file:min-h-11 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:font-medium" />
         {linkableSlot && !hasNewWorkbook && attachments.filter(file => /\.xlsx?$/i.test(file.name)).map((file, index) => <div key={`${file.name}-${index}`} className="space-y-2 rounded-lg border border-warning-200 bg-warning-50 p-3">
           <p className="break-words text-sm font-semibold [overflow-wrap:anywhere]">{file.name}: Is this the tips &amp; loans workbook?</p>
-          <Button type="button" variant="outline" className="h-auto min-h-11 max-w-full text-left" onClick={() => { setSlotFile(linkableRole, file); setWorkbookChoice('attach'); setAttachments(list => list.filter(item => item !== file)); if (attachmentInput.current) attachmentInput.current.value = '';  }}><span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{keptWorkbook ? `Use this as the tips & loans workbook (replaces the one from revision ${current?.revision})` : 'Yes, move to workbook slot'}</span></Button>
+          <Button type="button" variant="outline" className="h-auto min-h-11 max-w-full text-left" onClick={() => { setSlotFile(linkableRole, file); setWorkbookChoice('attach'); removeAttachment(file); }}><span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{keptWorkbook ? `Use this as the tips & loans workbook (replaces the one from revision ${current?.revision})` : 'Yes, move to workbook slot'}</span></Button>
 
         </div>)}
         {linkableSlot && !hasNewWorkbook && attachments.some(file => /\.xlsx?$/i.test(file.name)) && <label className="flex min-h-11 items-start gap-2 text-sm"><input type="checkbox" className="mt-1 shrink-0" checked={excelSupporting} onChange={e => setExcelSupporting(e.target.checked)} /><span className="min-w-0">These Excel files are supporting material, not the tips &amp; loans workbook</span></label>}
-        {attachments.length > 0 && <ul className="text-sm text-neutral-700">{attachments.map((file, index) => <li className="break-all" key={`${file.name}-${index}`}>{file.name}</li>)}</ul>}
-        <FieldError messages={[...(details.attachment || []), ...(details.files || []), ...(details.keep_document_ids || [])]} />
+        {attachments.length > 0 && <ul className="space-y-2" aria-label="Other files to send">{attachments.map((file, index) => <ChosenFile key={`${file.name}-${index}`} file={file} disabled={busy} problems={attachmentProblems(file)} onRemove={() => removeAttachment(file)} />)}</ul>}
+        <FieldError messages={[...(details.attachment || []).filter(message => !attachments.some(file => message.startsWith(`${file.name}:`))).map(plainFileMessage), ...(details.files || []), ...(details.keep_document_ids || [])]} />
       </fieldset>
 
-      {error && <p role="alert" className="rounded-lg border border-danger-200 bg-danger-50 p-3 text-sm text-danger-800">{error}</p>}
       <div className="flex flex-col gap-2 sm:flex-row">
         <Button type="submit" disabled={busy}>{busy ? 'Sending…' : current ? 'Send update' : 'Send to Cornerstone'}</Button>
         {onCancel && <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>Cancel</Button>}
