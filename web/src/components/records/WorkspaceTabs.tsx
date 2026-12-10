@@ -30,7 +30,7 @@ export function WorkspaceTabs({ label, tabs }: WorkspaceTabsProps): ReactElement
   }, [location.pathname]);
 
   return (
-    <nav ref={navRef} aria-label={label} className="min-w-0 max-w-full overflow-x-auto border-b border-neutral-200 bg-white px-4 sm:px-6 lg:px-8">
+    <nav ref={navRef} aria-label={label} data-scroll-row className="min-w-0 max-w-full overflow-x-auto border-b border-neutral-200 bg-white px-4 sm:px-6 lg:px-8">
       <div className="flex min-w-max gap-2">
         {tabs.map(({ id, label: tabLabel, mobileLabel, href, icon: Icon, count, end }): ReactElement => (
           <NavLink

@@ -86,6 +86,7 @@ KIOSK_EXACT_PATHS = frozenset({
     "web/src/EmployeeApp.tsx",
     "web/src/employee-main.tsx",
     "web/src/theme.css",
+    "web/src/ios-date-inputs.css",
     "web/src/components/AppErrorFallback.tsx",
     "web/src/components/StagingContext.css",
     "web/src/components/StagingContext.tsx",
