@@ -12,6 +12,20 @@ import { mockPhoneLayoutApi } from './helpers/phone-layout-fixtures';
 
 const VIEWPORTS = [{ width: 390, height: 844 }, { width: 320, height: 700 }];
 
+/** Payroll, HR and time pages: the path, its heading and, for lists, a row that must show. */
+const PAGES: Array<[string, RegExp, string?]> = [
+  ['/app', /^Client overview$/],
+  ['/companies/1/employees', /^Employees$/, 'Alexandrina Featherstonehaugh-Montgomery'],
+  ['/companies/1/employees/new', /Employee|Contractor/],
+  ['/companies/1/employees/31/edit', /Demo Worker|Edit/],
+  ['/companies/1/pay-runs', /^Pay periods$/],
+  ['/companies/1/timekeeping-review', /^Review shifts$/, 'Ana Cruz'],
+  ['/companies/1/timekeeping-workforce-exports', /^Hours exports$/, 'Ana Cruz'],
+  ['/reports', /Reports/],
+  ['/settings/users', /^Users & access$/],
+  ['/app/notifications', /^Notifications$/],
+];
+
 /** Waits for web fonts and every finite animation (dialog open, toasts) to finish. */
 async function settle(page: Page): Promise<void> {
   await page.evaluate(() => document.fonts.ready);
@@ -145,26 +159,16 @@ for (const viewport of VIEWPORTS) {
       await mockPhoneLayoutApi(page);
     });
 
-    test('Payroll, HR and time pages', async ({ page }) => {
-      const pages: Array<[string, RegExp, string?]> = [
-        ['/app', /^Client overview$/],
-        ['/companies/1/employees', /^Employees$/, 'Alexandrina Featherstonehaugh-Montgomery'],
-        ['/companies/1/employees/new', /Employee|Contractor/],
-        ['/companies/1/employees/31/edit', /Demo Worker|Edit/],
-        ['/companies/1/pay-runs', /^Pay periods$/],
-        ['/companies/1/timekeeping-review', /^Review shifts$/, 'Ana Cruz'],
-        ['/companies/1/timekeeping-workforce-exports', /^Hours exports$/, 'Ana Cruz'],
-        ['/reports', /Reports/],
-        ['/settings/users', /^Users & access$/],
-        ['/app/notifications', /^Notifications$/],
-      ];
-      for (const [path, heading, row] of pages) {
+    // One test per page: each is a cold load from the dev server, and ten in one test
+    // ran past the 30s timeout on a slow CI runner.
+    for (const [path, heading, row] of PAGES) {
+      test(`page ${path}`, async ({ page }) => {
         await page.goto(path);
         await expect(page.getByRole('heading', { level: 1, name: heading }).first(), path).toBeVisible();
         if (row) await expect(page.getByText(row).filter({ visible: true }).first(), `${path} rows`).toBeVisible();
         await expectNoSidewaysScroll(page, path);
-      }
-    });
+      });
+    }
 
     test('custom report dates', async ({ page }) => {
       await page.goto('/reports?report=tax-withholding-summary');
