@@ -1,6 +1,6 @@
 /** @vitest-environment node */
 import { describe, expect, it } from 'vitest';
-import type { KioskClockActionResponse, KioskSessionResponse, KioskWorker } from '../kiosk-api';
+import type { KioskBreakEndResponse, KioskClockActionResponse, KioskSessionResponse, KioskWorker } from '../kiosk-api';
 import {
   firstView,
   initialModel,
@@ -429,6 +429,29 @@ describe('kioskReducer', () => {
       m = run(m, { type: 'SUCCESS_TAP', now: 60_000 }, { type: 'SUCCESS_TAP', now: 69_000 });
       expect(m.state).toMatchObject({ clearsAt: 70_000 });
       expect(run(m, { type: 'SUCCESS_TAP', now: 69_500 })).toBe(m);
+    });
+
+    it('an Undo after Back to work names what was taken back and says the worker is still on break', () => {
+      // The restored buttons match the screen before the tap, so the notice has to say the Undo worked.
+      const endBreak: PendingAction = { epoch: 1, kind: 'break_end', actionKey: 'kiosk-break-end-1', body: {}, countdownStartedAt: 3_000 };
+      const saving = run(signedIn('working'), { type: 'BEGIN_SAVE', pending: endBreak, now: 3_000 });
+      const result = { action: 'break_end' } as KioskBreakEndResponse;
+      const m = run(
+        saving,
+        { type: 'SAVE_OK', result, canUndo: true, undoUntil: 15_000, now: 3_500 },
+        { type: 'UNDO_START' },
+        {
+          type: 'UNDO_OK',
+          undoneAction: 'break_end',
+          worker: { status: 'on_break', active_break: { id: '9', break_type: 'paid_rest', started_at: '2026-12-07T07:00:00+10:00' } } as Partial<KioskWorker>,
+          serverNow: '2026-12-07T07:04:05+10:00',
+          now: 4_800,
+        },
+      );
+      expect(m.state).toMatchObject({
+        kind: 'worker',
+        notice: { tone: 'info', titleKey: 'notice.undone.t', titleParams: { action: 'break end' }, bodyKey: 'still.rest' },
+      });
     });
 
     it('Undo hides at its deadline however often taps keep the screen up, and a failed Undo never outlasts the 60 s cap', () => {

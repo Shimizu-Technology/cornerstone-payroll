@@ -127,8 +127,7 @@ export const STRINGS = {
 
   // Notices (4.5, 4.7, 4.10, 4.15)
   'notice.canceled.t': 'Canceled. Nothing was saved.',
-  'notice.undone.t': 'Undone.',
-  'notice.undone.b': 'That action was undone. Your previous status is back.',
+  'notice.undone.t': 'Undone. Your {action} was taken back.',
   'notice.statusChanged.b': "Your status just changed. Here's where you are now.",
   'notice.workListChanged.b': 'Your work list just changed. Please choose again.',
   'notice.generic.b': 'Something went wrong. Try again, or tell your manager.',
