@@ -38,5 +38,7 @@ export function errorRecovery(message: string): string | null {
   if (/^[A-Z][\w ()'-]{0,40} (is required|can't be blank|has already been taken|is invalid|is not valid)\b/.test(message)) return null;
   // Keep useful server-supplied instructions instead of adding generic clutter.
   if (/\b(try again|retry|recalculate|reload|refresh|verify|check|review|choose|add|attach|select|contact|sign in|ask)\b/i.test(message)) return null;
+  // A validation rule ("Start date must be after …") already says what to fix.
+  if (/\b(must|cannot|can['’]t|can only|is required|are required|needs? to|is not allowed|doesn['’]t match|does not match)\b/i.test(message)) return null;
   return 'Check the information for this action. If the message does not identify a field or the problem continues, contact support with the page, action, and this error message.';
 }

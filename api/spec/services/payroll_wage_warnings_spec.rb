@@ -81,7 +81,7 @@ RSpec.describe PayrollWageWarnings do
 
   it "asks staff to confirm the weekly hours or salary setup when the equivalent is unknown" do
     worker = create(:employee, :salary, company: period.company)
-    item = create(:payroll_item, :salary, pay_period: period, employee: worker, pay_rate: 41_600,
+    item = create(:payroll_item, :salary, pay_period: period, employee: worker, pay_rate: 26_000,
       timekeeping_context_snapshot: { overtime_status: "nonexempt" })
     expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked", message: /Confirm weekly hours/))
 
@@ -91,6 +91,65 @@ RSpec.describe PayrollWageWarnings do
 
     item.update!(timekeeping_context_snapshot: { overtime_status: "needs_review" })
     expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked"))
+  end
+
+  describe "a salary whose weekly hours or overtime status are unknown" do
+    # At $9.25/hr, 60 hours a week for 52 weeks is $28,860 a year.
+    let(:worker) { create(:employee, :salary, company: period.company) }
+
+    def salary_item(pay_rate, timekeeping = {}, employee: { salary_type: "annual", pay_frequency: "biweekly" })
+      create(:payroll_item, :salary, pay_period: period, employee: worker, pay_rate: pay_rate,
+        timekeeping_context_snapshot: timekeeping, calculation_context_snapshot: { employee: employee })
+    end
+
+    it "does not warn when the salary clears the floor at 60 hours a week" do
+      item = salary_item(48_000, { overtime_status: "nonexempt" })
+      expect(warnings).to be_empty
+
+      item.update!(pay_rate: 288_000, timekeeping_context_snapshot: {})
+      expect(warnings).to be_empty
+    end
+
+    it "does not warn for a per-period salary or override that clears the floor at 60 hours" do
+      item = salary_item(1_110, { overtime_status: "needs_review" }, employee: { salary_type: "per_period", pay_frequency: "biweekly" })
+      expect(warnings).to be_empty
+
+      item.update!(salary_override: 1_109.99)
+      expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked"))
+    end
+
+    it "warns for a low salary with no weekly hours" do
+      salary_item(26_000, { overtime_status: "nonexempt" })
+      expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked", message: /Confirm weekly hours/))
+    end
+
+    it "clears the floor at exactly 60 hours and warns a cent below" do
+      item = salary_item(28_860)
+      expect(warnings).to be_empty
+
+      item.update!(pay_rate: 28_859.99)
+      expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked"))
+    end
+
+    it "uses configured weekly hours above 60 when the overtime status is under review" do
+      item = salary_item(31_200, { overtime_status: "needs_review", salary_covers_weekly_hours: 65 })
+      expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked"))
+
+      item.update!(timekeeping_context_snapshot: { overtime_status: "needs_review", salary_covers_weekly_hours: 40 })
+      expect(warnings).to be_empty
+    end
+
+    it "uses a work profile's weekly hours when the run has no overtime snapshot" do
+      create(:employee_work_profile, employee: worker, company: period.company, effective_on: period.start_date,
+        overtime_status: "needs_review", exemption_category: nil, salary_covers_weekly_hours: 65)
+      salary_item(31_200)
+      expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked"))
+    end
+
+    it "still warns when the salary basis is missing" do
+      salary_item(288_000, { overtime_status: "nonexempt" }, employee: { pay_frequency: "biweekly" })
+      expect(warnings).to contain_exactly(include(code: "minimum_wage_unchecked"))
+    end
   end
 
   [ { parallel_run: true }, { correction_status: "voided" } ].each do |attributes|

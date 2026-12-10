@@ -10,3 +10,10 @@ it('adds no generic boilerplate when the message already names the field', () =>
   expect(errorRecovery('Email has already been taken')).toBeNull();
   expect(errorRecovery('The server rejected this file')).toMatch(/contact support/);
 });
+
+it('adds no generic boilerplate when the message states the rule that failed', () => {
+  expect(errorRecovery('Start date must be after the recorded prior-provider history ending 08/15/2026; Pay date must be after the recorded prior-provider history paid through 08/15/2026')).toBeNull();
+  expect(errorRecovery('Pay date cannot be before the period end')).toBeNull();
+  expect(errorRecovery('Something went wrong')).toMatch(/contact support/);
+  expect(errorRecovery('Request failed')).toMatch(/contact support/);
+});

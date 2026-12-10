@@ -220,26 +220,36 @@ export function normalizeCandidate(period: HistoryPeriod): HistoryPeriod {
   };
 }
 
-function firstOfNextMonth(iso: string): string {
-  const [year, month] = iso.split("-").map(Number);
-  const next = new Date(Date.UTC(year, month, 1));
-  return next.toISOString().slice(0, 10);
+/** "1 pay date", "2 pay dates". */
+export function countOf(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+function dayAfter(iso: string): string {
+  const [year, month, day] = iso.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
+}
+
+/** The last valid pay date in the history, or undefined. */
+export function lastPayDate(periods: Pick<HistoryPeriod, "pay_date">[]): string | undefined {
+  return periods.map((period) => period.pay_date).filter((iso) => ISO_DATE.test(iso ?? "")).sort().at(-1);
 }
 
 /**
- * Default takeover: the first of the month after the last paid date. History
- * and takeover must share one tax year, so a December pay date takes over on
- * December 31 (a December 31 pay date leaves no valid date; see takeoverProblem).
+ * Suggested takeover: the day after the last paid date, matching the server's
+ * import default and the live pay-period guard (start and pay date after the
+ * history). History and takeover must share one tax year, so a December 31
+ * pay date leaves no valid date (see takeoverProblem).
  */
 export function defaultTakeover(lastPay: string): string {
-  const next = firstOfNextMonth(lastPay);
+  const next = dayAfter(lastPay);
   return next.slice(0, 4) === lastPay.slice(0, 4) ? next : `${lastPay.slice(0, 4)}-12-31`;
 }
 
 /** Why the takeover date can't work with these pay dates, or null. */
 export function takeoverProblem(payload: Pick<HistoryPayload, "takeover_on" | "tax_year" | "periods">): string | null {
   const year = String(payload.tax_year);
-  const lastPay = payload.periods.map((period) => period.pay_date).filter((iso) => ISO_DATE.test(iso ?? "")).sort().at(-1);
+  const lastPay = lastPayDate(payload.periods);
   if (lastPay?.endsWith("-12-31") && lastPay.slice(0, 4) === year) {
     return `The last pay date is December 31, so this history covers all of ${year} and there’s no takeover date left in that year. Remove the December 31 pay date, or start ${Number(year) + 1} payroll in Cornerstone without recording ${year} history.`;
   }
@@ -248,7 +258,7 @@ export function takeoverProblem(payload: Pick<HistoryPayload, "takeover_on" | "t
   return null;
 }
 
-/** Prefill: every eligible run, takeover the month after the last paid date. */
+/** Prefill: every eligible run, takeover the day after the last paid date. */
 export function initialPayload(page: HistoryPage): HistoryPayload {
   if (page.draft?.payload) return page.draft.payload;
   const periods = page.candidates.map(normalizeCandidate);
@@ -319,8 +329,8 @@ export function remainingWork(payload: HistoryPayload, employees: HistoryEmploye
   const states = payload.periods.map(periodState);
   const problems = states.filter((state) => state === "problem" || state === "difference").length;
   const unchecked = states.filter((state) => state === "to_check").length;
-  if (problems) items.push({ step: 2, text: `Fix ${problems} pay ${problems === 1 ? "date" : "dates"} that don’t match` });
-  if (unchecked) items.push({ step: 2, text: `Check ${unchecked} of ${payload.periods.length} pay dates against the register` });
+  if (problems) items.push({ step: 2, text: `Fix ${countOf(problems, "pay date")} that ${problems === 1 ? "doesn’t" : "don’t"} match` });
+  if (unchecked) items.push({ step: 2, text: `Check ${unchecked} of ${countOf(payload.periods.length, "pay date")} against the register` });
   if (!filesAttached) items.push({ step: 3, text: "Attach the provider’s paid register files" });
   if (!payload.complete_history_confirmed || !payload.same_employer_confirmed) items.push({ step: 3, text: "Tick both statements before recording" });
   return items;
