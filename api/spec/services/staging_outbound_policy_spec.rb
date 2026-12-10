@@ -141,11 +141,27 @@ RSpec.describe StagingOutboundPolicy do
       end
     end
 
-    %w[CST_INGEST_URL OPENROUTER_API_KEY WORKOS_API_KEY].each do |setting|
+    %w[
+      CST_INGEST_URL OPENROUTER_API_KEY WORKOS_API_KEY
+      TAX_DOCUMENTS_BUCKET TAX_QUARANTINE_BUCKET TAX_STORAGE_ACCESS_KEY_ID TAX_STORAGE_SECRET_ACCESS_KEY TAX_STORAGE_ENDPOINT
+      TAX_BACKUP_S3_BUCKET TAX_BACKUP_S3_ACCESS_KEY_ID TAX_BACKUP_S3_SECRET_ACCESS_KEY TAX_BACKUP_S3_ENDPOINT
+      UPLOAD_SCAN_BUCKET UPLOAD_SCAN_ACCESS_KEY_ID UPLOAD_SCAN_SECRET_ACCESS_KEY UPLOAD_SCAN_ENDPOINT UPLOAD_SCAN_CLAMAV_HOST
+    ].each do |setting|
       it "refuses copied #{setting}" do
         safe[setting] = "private-copied-value"
         expect { described_class.validate!(env: safe) }.to raise_error(described_class::ConfigurationError, /#{setting}/)
       end
+    end
+
+    it "refuses non-noop UPLOAD_SCANNER in staging" do
+      safe["UPLOAD_SCANNER"] = "guardduty"
+      expect { described_class.validate!(env: safe) }.to raise_error(described_class::ConfigurationError, /UPLOAD_SCANNER/)
+
+      safe["UPLOAD_SCANNER"] = "clamav"
+      expect { described_class.validate!(env: safe) }.to raise_error(described_class::ConfigurationError, /UPLOAD_SCANNER/)
+
+      safe["UPLOAD_SCANNER"] = "noop"
+      expect(described_class.validate!(env: safe)).to be(true)
     end
 
     it "rejects copied signing and integration secrets" do

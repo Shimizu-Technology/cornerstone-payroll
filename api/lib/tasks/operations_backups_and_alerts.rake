@@ -55,6 +55,41 @@ namespace :operations do
     end
   end
 
+  namespace :tax_document_backup do
+    desc "Run one bounded Tax Documents Vault backup pass immediately (no-op until TAX_BACKUP_S3_* and TAX_DOCUMENTS_BUCKET are set)"
+    task run: :environment do
+      after_id = Integer(ENV.fetch("AFTER_ID", "0"), 10)
+      result = TaxDocumentBackupService.new.call(after_id: after_id)
+      puts JSON.generate(
+        event: "tax_document_backup_run",
+        status: result.status,
+        reason: result.reason,
+        copied_count: result.copied_count,
+        skipped_count: result.skipped_count,
+        failed_count: result.failed_count,
+        last_id: result.last_id,
+        truncated: result.truncated
+      )
+    end
+
+    desc "Print Tax storage, Tax backup, and Tax malware scanner configuration readiness (setting names only, no secrets)"
+    task readiness: :environment do
+      storage_failure = TaxDocumentStorage.configuration_failure
+      backup_failure = TaxDocumentBackupService.configuration_failure
+      scanner_failure = TaxDocumentScanner.configuration_failure
+      puts JSON.generate(
+        event: "tax_document_storage_readiness",
+        storage_ready: storage_failure.nil?,
+        storage_detail: storage_failure || "configured",
+        backup_ready: backup_failure.nil?,
+        backup_detail: backup_failure || "configured",
+        scanner_ready: scanner_failure.nil?,
+        scanner_engine: TaxDocumentScanner.configured_engine,
+        scanner_detail: scanner_failure || "configured"
+      )
+    end
+  end
+
   namespace :error_alert do
     desc "Send one synthetic non-PII error alert to verify ERROR_ALERT_RECIPIENTS delivery"
     task test: :environment do

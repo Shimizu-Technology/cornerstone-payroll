@@ -25,7 +25,8 @@ module Api
         EDITABLE = %w[category description client_visible].freeze
         BOOLEANS = { true => true, false => false, "true" => true, "false" => false }.freeze
 
-        before_action :set_tax_return
+        skip_around_action :with_tax_staff_scope, only: :rescan
+        before_action :set_tax_return, except: :rescan
         before_action :set_document, only: %i[show update destroy download_url]
 
         # GET /api/v1/tax_practice/returns/:tax_return_id/documents
@@ -161,6 +162,86 @@ module Api
           render json: { url: url, disposition: disposition, expires_in: ttl, expires_at: ttl.seconds.from_now.iso8601 }
         end
 
+        # POST /api/v1/tax_practice/returns/:tax_return_id/documents/:id/rescan
+        # Re-queues a document whose malware scan ended in error (never infected
+        # or clean, and never provides a "mark clean" override).
+        def rescan
+          ready_to_rescan = false
+          TenantScope.with_tax_staff(tax_organization.id) do
+            set_tax_return
+            break if performed?
+
+            set_document
+            break if performed?
+
+            if (failure = TaxDocumentScanner.readiness_failure || TaxDocumentStorage.configuration_failure)
+              render_tax_unavailable(code: "tax_document_uploads_unavailable", error: failure, category: "mutation", resource: @document)
+              break
+            end
+
+            unless @document.scan_status == "error" && @document.quarantine_key.present?
+              record_tax_audit!("mutation", outcome: "denied", http_status: 409, resource: @document,
+                reason: "Only an errored document still in quarantine can be rescanned",
+                metadata: { tax_return_id: @tax_return.id, scan_status: @document.scan_status, code: "tax_document_not_rescanable" })
+              render json: {
+                error: "Only a file whose malware scan failed can be rescanned.",
+                code: "tax_document_not_rescanable",
+                scan_status: @document.scan_status
+              }, status: :conflict
+              break
+            end
+
+            ready_to_rescan = true
+          end
+          return if performed? || !ready_to_rescan
+
+          now = Time.current
+          updated = begin
+            TenantScope.as_tax_system(
+              reason: "Reset an errored Tax document to pending for staff-requested rescan",
+              actor: current_user,
+              organization_id: tax_organization.id,
+              action: "tax_document_rescan",
+              metadata: { tax_return_id: @tax_return.id, tax_return_document_id: @document.id }
+            ) do
+              TaxReturnDocument.live
+                .where(id: @document.id, organization_id: tax_organization.id, scan_status: "error")
+                .where.not(quarantine_key: nil)
+                .update_all(scan_status: "pending", scanned_at: nil, updated_at: now) == 1
+            end
+          rescue ActiveRecord::ActiveRecordError => error
+            Rails.error.report(error, handled: true, severity: :error,
+              context: { event: "tax_document_rescan_failed", request_id: request.request_id })
+            raise TaxAuditable::AuditWriteFailed, "Tax rescan audit write failed"
+          end
+
+          reloaded = TenantScope.with_tax_staff(tax_organization.id) do
+            documents.includes(:uploaded_by).find_by(id: @document.id)
+          end
+          unless updated && reloaded
+            TenantScope.with_tax_staff(tax_organization.id) do
+              if reloaded.nil?
+                render_tax_denied(:not_found, reason: "Tax document not found on this return",
+                  metadata: { tax_return_id: @tax_return.id, deleted_concurrently: true })
+              else
+                record_tax_audit!("mutation", outcome: "denied", http_status: 409, resource: reloaded,
+                  reason: "Document scan status changed before rescan could be queued",
+                  metadata: { tax_return_id: @tax_return.id, scan_status: reloaded.scan_status, code: "tax_document_not_rescanable" })
+                render json: {
+                  error: "Only a file whose malware scan failed can be rescanned.",
+                  code: "tax_document_not_rescanable",
+                  scan_status: reloaded.scan_status
+                }, status: :conflict
+              end
+            end
+            return
+          end
+
+          ScanTaxReturnDocumentJob.clear_poll_lease!(reloaded.id)
+          enqueue_scan(reloaded, force_upload: true)
+          render json: { document: TaxReturnDocumentPayload.summary(reloaded) }
+        end
+
         # DELETE /api/v1/tax_practice/returns/:tax_return_id/documents/:id
         def destroy
           keys = []
@@ -262,8 +343,12 @@ module Api
 
         # The upload has committed; a failed enqueue leaves it pending (and
         # undownloadable) for a retry.
-        def enqueue_scan(document)
-          ScanTaxReturnDocumentJob.perform_later(document.id, document.organization_id)
+        def enqueue_scan(document, force_upload: false)
+          if force_upload
+            ScanTaxReturnDocumentJob.perform_later(document.id, document.organization_id, force_upload: true)
+          else
+            ScanTaxReturnDocumentJob.perform_later(document.id, document.organization_id)
+          end
         rescue StandardError => error
           PayrollTelemetry.log(:error, "tax_document_scan_enqueue_failed", tax_return_document_id: document.id,
             organization_id: document.organization_id, error_class: error.class.name)

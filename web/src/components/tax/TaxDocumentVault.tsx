@@ -176,6 +176,26 @@ function DocumentRow({ returnId, document, onChange, onDelete }: DocumentRowProp
     });
   }
 
+  function rescan(): void {
+    void run(async () => {
+      setProblem(undefined);
+      try {
+        onChange(await taxPracticeApi.rescanDocument(returnId, document.id));
+      } catch (error) {
+        const code = errorCode(error);
+        if (code === 'tax_document_uploads_unavailable') {
+          setProblem('Rescanning is paused because the virus scanner or document storage isn’t ready. Try again later.');
+        } else if (code === 'tax_document_not_rescanable') {
+          const status = (error as ApiError).data as { scan_status?: TaxDocument['scan_status'] } | undefined;
+          if (status?.scan_status) onChange({ ...document, scan_status: status.scan_status, downloadable: status.scan_status === 'clean' });
+          setProblem('Only a file whose malware scan failed can be rescanned.');
+        } else {
+          setProblem('The rescan couldn’t be queued. Check your connection and try again.');
+        }
+      }
+    });
+  }
+
   return (
     <li className="space-y-2 px-4 py-3">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
@@ -193,6 +213,11 @@ function DocumentRow({ returnId, document, onChange, onDelete }: DocumentRowProp
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          {document.scan_status === 'error' && (
+            <Button type="button" variant="outline" disabled={busy} onClick={rescan}>
+              <RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Rescan
+            </Button>
+          )}
           <Button type="button" variant="outline" disabled={!document.downloadable || busy} onClick={download} aria-describedby={document.downloadable ? undefined : `tax-document-scan-${document.id}`}>
             <Download aria-hidden="true" className="mr-2 h-4 w-4" />Download
           </Button>

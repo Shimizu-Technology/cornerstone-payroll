@@ -95,6 +95,12 @@ class ProductionReadiness
     rate_limit_probe: -> { Rack::Attack.cache.store.shared_round_trip },
     kiosk_lookup_key_versions: -> { Timekeeping::KioskLookupKey.required_versions },
     kiosk_lookup_credentials: Rails.application.credentials,
+    live_tax_practice_active: -> {
+      TenantScope.as_system(reason: "Check whether any live organization has Tax Practice active") do
+        OrganizationModuleSwitch.open.joins(:organization)
+          .where(key: OrganizationModuleSwitch::TAX_PRACTICE_KEYS, organizations: { demo: false }).exists?
+      end
+    },
     http_get: nil
   )
     @env = env
@@ -122,6 +128,7 @@ class ProductionReadiness
     @rate_limit_probe = rate_limit_probe
     @kiosk_lookup_key_versions = kiosk_lookup_key_versions
     @kiosk_lookup_credentials = kiosk_lookup_credentials
+    @live_tax_practice_active = live_tax_practice_active
     @http_get = http_get || method(:default_http_get)
   end
 
@@ -153,7 +160,7 @@ class ProductionReadiness
     :queue_record, :queue_process, :cable_record, :job_adapter, :cable_adapter,
     :storage_factory, :time_sources, :encryption_credentials, :encrypted_data_probe, :tax_configuration_valid, :http_get,
     :process_role, :route_paths, :cable_mount_path, :primary_pool_size, :rate_limit_store, :rate_limit_probe,
-    :kiosk_lookup_key_versions, :kiosk_lookup_credentials
+    :kiosk_lookup_key_versions, :kiosk_lookup_credentials, :live_tax_practice_active
 
   def configuration_checks
     checks = base_configuration_checks + employee_web_checks
@@ -163,7 +170,10 @@ class ProductionReadiness
         process_role.call == ProcessRole::PAYROLL_WEB && paths.sort == ProcessRole::PUBLIC_W9_ROUTES.sort
       end
     end
-    checks << resend_webhook_check unless employee_web?
+    unless employee_web?
+      checks << resend_webhook_check
+      checks.concat(tax_document_configuration_checks)
+    end
     checks << process_role_check if RlsConfiguration.mode(env) == "raise"
     checks
   end
@@ -191,6 +201,67 @@ class ProductionReadiness
       advisory: true,
       detail: configured ? "configured" : "Set RESEND_WEBHOOK_SECRET to the signing secret from the Resend webhook details (starts with whsec_)"
     )
+  end
+
+  # Advisory (WARN) while no live (non-demo) organization has Tax Practice
+  # active and the env vars are completely unset, so Payroll deploys and
+  # demo-only testing keep passing before AWS is provisioned. Becomes a hard
+  # FAIL if partially/invalidly configured or if a live Tax organization is active.
+  def tax_document_configuration_checks
+    live_active, live_check_error = live_tax_practice_state
+    [
+      tax_document_check(
+        name: "Tax document storage is configured",
+        failure: TaxDocumentStorage.configuration_failure(env: env, environment: environment),
+        configured_any: TaxDocumentStorage.configured_any?(env: env),
+        live_active: live_active,
+        live_check_error: live_check_error,
+        pass_detail: "configured"
+      ),
+      tax_document_check(
+        name: "Tax document backup storage is configured",
+        failure: TaxDocumentBackupService.configuration_failure(env: env),
+        configured_any: TaxDocumentBackupService.configured_any?(env: env),
+        live_active: live_active,
+        live_check_error: live_check_error,
+        pass_detail: "configured"
+      ),
+      tax_document_check(
+        name: "Tax document malware scanner is configured",
+        failure: TaxDocumentScanner.configuration_failure(env: env),
+        configured_any: TaxDocumentScanner.configured_any?(env: env),
+        live_active: live_active,
+        live_check_error: live_check_error,
+        pass_detail: "configured (#{TaxDocumentScanner.configured_engine(env: env)})"
+      )
+    ]
+  end
+
+  def tax_document_check(name:, failure:, configured_any:, live_active:, live_check_error:, pass_detail:)
+    return Check.new(name: name, passed: true, detail: pass_detail) if failure.nil?
+
+    if live_check_error
+      return Check.new(
+        name: name,
+        passed: false,
+        advisory: false,
+        detail: "#{failure} (#{live_check_error.class.name} while checking live Tax Practice switches)"
+      )
+    end
+
+    blocking = live_active || configured_any
+    Check.new(
+      name: name,
+      passed: false,
+      advisory: !blocking,
+      detail: blocking ? failure : "#{failure} (advisory while no live organization has Tax Practice active)"
+    )
+  end
+
+  def live_tax_practice_state
+    [ live_tax_practice_active.call == true, nil ]
+  rescue StandardError => error
+    [ true, error ]
   end
 
   def employee_web?
