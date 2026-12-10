@@ -56,15 +56,15 @@ module DemoOutbound
     address.present? && allowlist.include?(address)
   end
 
-  # On the server's list or this demo's own list (including a demo
-  # organization's list). False for a live company in a live organization:
-  # callers decide on demo containment first.
+  # On the server's list or this demo company's own list. Strictly per-company
+  # so removing an address from a demo company always cuts off its logins and
+  # email even inside a demo organization. False for a live company: callers
+  # decide on demo containment first.
   def listed?(company, email)
     return false if normalize(email).nil?
     return true if allowed?(email)
 
-    (company&.demo? == true && DemoEmailApproval.approved?(company_id: company.id, email: email)) ||
-      organization_listed?(company&.organization, email)
+    company&.demo? == true && DemoEmailApproval.approved?(company_id: company.id, email: email)
   end
 
   # On the server's list or this demo organization's own approved list.
@@ -89,7 +89,8 @@ module DemoOutbound
     return true unless company&.demo? || company&.organization&.demo?
 
     address = normalize(email)
-    address.nil? || listed?(company, address) || address.split("@", 2).last.to_s.match?(NON_DELIVERING_DOMAIN)
+    address.nil? || listed?(company, address) || organization_listed?(company&.organization, address) ||
+      address.split("@", 2).last.to_s.match?(NON_DELIVERING_DOMAIN)
   end
 
   def demo_organization?(organization)
@@ -106,12 +107,14 @@ module DemoOutbound
   end
 
   # True when the recipient may be contacted on this organization's behalf:
-  # always for a live organization, only an allow-listed or demo-org-approved
-  # address for a demo organization. A refusal is logged and audited, and the
-  # caller must not send.
-  def organization_permit?(organization:, email:, channel:, user: nil)
+  # always for a live organization, an allow-listed or demo-org-approved
+  # address for a demo organization, or a demo-company-listed address when
+  # targeting a demo company in that organization. A refusal is logged and
+  # audited, and the caller must not send.
+  def organization_permit?(organization:, email:, channel:, user: nil, company: nil)
     return true unless demo_organization?(organization)
     return true if organization_listed?(organization, email)
+    return true if company&.demo? && company.organization_id == organization.id && listed?(company, email)
 
     refuse!(company: nil, organization: organization, email: email, channel: channel, user: user)
     false
@@ -122,17 +125,17 @@ module DemoOutbound
   def permit?(company:, email:, channel:, user: nil, organization: nil)
     # A standalone tax_only login has no company, so its own organization counts.
     organization ||= company&.organization || user&.organization
-    return false unless organization_permit?(organization: organization, email: email, channel: channel, user: user)
+    demo = company&.demo? ? company : demo_company_for(user)
+    return false unless organization_permit?(organization: organization, email: email, channel: channel, user: user, company: demo)
     return true unless demo_target?(company, user)
 
-    demo = company&.demo? ? company : demo_company_for(user)
     if EMPLOYEE_CHANNELS.include?(channel.to_s) && !employee_app_open?(demo)
-      refuse!(company: company || demo_company_for(user), email: email, channel: channel, user: user, reason: "employee_app_off")
+      refuse!(company: company || demo, email: email, channel: channel, user: user, reason: "employee_app_off")
       return false
     end
     return true if listed?(demo, email)
 
-    refuse!(company: company || demo_company_for(user), email: email, channel: channel, user: user)
+    refuse!(company: company || demo, email: email, channel: channel, user: user)
     false
   end
 
@@ -233,7 +236,11 @@ module DemoOutbound
     end
     # A demo never puts an unlisted address in Reply-To.
     reply_to = [ filtered.delete(:reply_to), filtered.delete("reply_to") ].flatten.compact.select do |email|
-      (company.nil? || listed?(company, email)) && (organization.nil? || organization_listed?(organization, email))
+      if company
+        listed?(company, email)
+      else
+        organization_listed?(organization, email)
+      end
     end.uniq
     filtered[:reply_to] = reply_to if reply_to.any?
     return nil unless Array(filtered[:to]).any?

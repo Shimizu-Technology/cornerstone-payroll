@@ -10,13 +10,13 @@ function formatInvitationDetail(error?: string | null): string {
   return trimmed ? `: ${trimmed}` : '';
 }
 
-export function invitationOutcomeMessage(response: InvitationDeliveryResponse): string {
+export function invitationOutcomeMessage(response: InvitationDeliveryResponse, retryLocation = 'the user list'): string {
   switch (response.invitation_delivery_status) {
     case 'captured': return 'Captured in staging (not sent).';
     case 'queued': return 'Invitation queued for email delivery.';
     case 'submitted': return 'Invitation submitted to the email provider.';
-    case 'failed': return `Invitation email failed${formatInvitationDetail(response.invitation_error)}. You can retry from the user list.`;
-    case 'skipped': return `Invitation email not sent${formatInvitationDetail(response.invitation_error)}. Resend it from the user list once email is set up.`;
+    case 'failed': return `Invitation email failed${formatInvitationDetail(response.invitation_error)}. You can retry from ${retryLocation}.`;
+    case 'skipped': return `Invitation email not sent${formatInvitationDetail(response.invitation_error)}. Resend it from ${retryLocation} once email is set up.`;
     case 'not_requested': return '';
     default: return 'Invitation delivery status is unavailable. Check the user before retrying.';
   }

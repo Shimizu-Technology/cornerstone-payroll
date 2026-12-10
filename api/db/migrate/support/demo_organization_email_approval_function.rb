@@ -45,16 +45,28 @@ module DemoOrganizationEmailApprovalFunction
               AND o.demo = TRUE
               AND (
                 current_setting('app.rls_mode', true) = 'system'
-                OR current_setting('app.tax_rls_mode', true) = 'system'
+                OR (
+                  current_setting('app.rls_mode', true) = 'tax_system'
+                  AND current_setting('app.tax_scope', true) = 'system'
+                )
                 OR (
                   nullif(current_setting('app.current_company_id', true), '') IS NULL
-                  AND nullif(current_setting('app.tax_organization_id', true), '') IS NULL
+                  AND nullif(current_setting('app.current_organization_id', true), '') IS NULL
+                  AND nullif(current_setting('app.tax_scope', true), '') IS NULL
+                  AND nullif(current_setting('app.website_scope', true), '') IS NULL
+                  AND nullif(current_setting('app.rls_mode', true), '') IS NULL
                 )
-                OR o.id = (
-                  SELECT scoped.organization_id FROM #{target}.companies scoped
-                  WHERE scoped.id = nullif(current_setting('app.current_company_id', true), '')::bigint
+                OR (
+                  nullif(current_setting('app.current_company_id', true), '') IS NOT NULL
+                  AND o.id = (
+                    SELECT scoped.organization_id FROM #{target}.companies scoped
+                    WHERE scoped.id = nullif(current_setting('app.current_company_id', true), '')::bigint
+                  )
                 )
-                OR o.id = nullif(current_setting('app.tax_organization_id', true), '')::bigint
+                OR (
+                  nullif(current_setting('app.current_organization_id', true), '') IS NOT NULL
+                  AND o.id = nullif(current_setting('app.current_organization_id', true), '')::bigint
+                )
               )
           )
       $$;

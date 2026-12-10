@@ -61,8 +61,10 @@ function isInviteFailed(admin: OrganizationAdminSummary): boolean {
 
 function isLastActiveOrgAdmin(organization: OrganizationSummary, admin: OrganizationAdminSummary): boolean {
   if (admin.active === false) return false;
-  const activeAdmins = organization.org_admins.filter((candidate) => candidate.active !== false);
-  return activeAdmins.length <= 1 && activeAdmins.some((candidate) => candidate.id === admin.id);
+  const activePeers = organization.org_admins.filter((candidate) => candidate.active !== false && candidate.id !== admin.id);
+  if (activePeers.length === 0) return true;
+  if (admin.invitation_pending) return false;
+  return activePeers.every((candidate) => candidate.invitation_pending);
 }
 
 function AdminStatusBadge({ admin }: { admin: OrganizationAdminSummary }) {
@@ -260,7 +262,10 @@ export function Organizations() {
         response = await organizationsApi.create(payload);
       }
 
-      showSuccess(`Organization created. ${invitationOutcomeMessage(response)}`.trim(), invitationNotSent(response) ? 'warning' : 'success');
+      showSuccess(
+        `Organization created. ${invitationOutcomeMessage(response, 'this page')}`.trim(),
+        invitationNotSent(response) ? 'warning' : 'success'
+      );
       resetNewForm();
       setPage(1);
       await fetchOrganizations(1);
@@ -409,7 +414,7 @@ export function Organizations() {
       }
       const response = result.body;
       showSuccess(
-        `Organization admin created. ${invitationOutcomeMessage(response)}`.trim(),
+        `Organization admin created. ${invitationOutcomeMessage(response, 'this page')}`.trim(),
         invitationNotSent(response) ? 'warning' : 'success'
       );
       setAdminOrgId(null);
@@ -474,7 +479,7 @@ export function Organizations() {
         return;
       }
       const response = result.body;
-      const outcome = response.invitation_delivery_status ? invitationOutcomeMessage(response) : '';
+      const outcome = response.invitation_delivery_status ? invitationOutcomeMessage(response, 'this page') : '';
       showSuccess(
         outcome ? `Organization admin updated. ${outcome}` : 'Organization admin updated.',
         response.invitation_delivery_status && invitationNotSent(response) ? 'warning' : 'success'
@@ -502,7 +507,7 @@ export function Organizations() {
       }
       const response = result.body;
       showSuccess(
-        `Invitation resent to ${admin.email}. ${invitationOutcomeMessage(response)}`.trim(),
+        `Invitation resent to ${admin.email}. ${invitationOutcomeMessage(response, 'this page')}`.trim(),
         invitationNotSent(response) ? 'warning' : 'success'
       );
       await fetchOrganizations();

@@ -145,7 +145,7 @@ module Api
               )
             end
             authorize_demo_access!(user, demo_targets)
-            authorize_demo_organization_access!(user, source: "staff_invite")
+            authorize_demo_organization_access!(user)
             user.save!
             sync_company_assignments!(user, company_ids: company_ids, role: user.role, company_ids_provided: company_ids_provided)
             user.association(:company_assignments).reset
@@ -365,7 +365,7 @@ module Api
               require_effective_grant: !was_active_client || had_effective_grant
             )
             @user.save!
-            authorize_demo_organization_access!(@user, source: "staff_invite") if permitted.key?(:email)
+            authorize_demo_organization_access!(@user) if permitted.key?(:email)
             @user.association(:company_assignments).reset
             if tax_grant_update_requested
               TaxStaffAccess::GrantService.new(actor: current_user, session_claims: @clerk_token_payload).apply_locked_grant_update!(
@@ -1094,15 +1094,18 @@ module Api
           raise ActiveRecord::RecordInvalid, user
         end
 
-        def authorize_demo_organization_access!(user, source:)
+        def authorize_demo_organization_access!(user, source: nil)
           organization = user.organization
-          return unless organization&.demo? && user.email.to_s.match?(URI::MailTo::EMAIL_REGEXP)
+          # Only firm staff roles get organization-wide demo approvals; client
+          # and time supervisor logins stay scoped strictly to their demo companies.
+          return unless organization&.demo? && user.staff_member? && user.email.to_s.match?(URI::MailTo::EMAIL_REGEXP)
 
+          resolved_source = source || (user.tax_only? ? "tax_staff_invite" : (user.organization_admin? ? "org_admin_invite" : "staff_invite"))
           DemoAccess.authorize_organization_invite!(
             organization: organization,
             email: user.email,
             actor: current_user,
-            source: source
+            source: resolved_source
           )
         rescue DemoAccess::NotApproved
           user.errors.add(:email, DemoAccess::NOT_APPROVED_MESSAGE)
@@ -1113,9 +1116,8 @@ module Api
         end
 
         def authorize_demo_resend!(user)
-          if user.organization&.demo? && DemoAccess.organization_approver?(current_user, user.organization)
-            source = user.tax_only? ? "tax_staff_invite" : (user.organization_admin? ? "org_admin_invite" : "staff_invite")
-            authorize_demo_organization_access!(user, source: source)
+          if user.organization&.demo? && user.staff_member? && DemoAccess.organization_approver?(current_user, user.organization)
+            authorize_demo_organization_access!(user)
           end
           return unless (user.client? || user.time_supervisor?) && user.company&.demo?
 

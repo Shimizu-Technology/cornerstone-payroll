@@ -232,12 +232,18 @@ module Api
           return if performed?
 
           permitted = update_admin_user_params
+          if permitted.key?(:active)
+            unless [ true, false ].include?(permitted[:active])
+              return render json: { error: "Active must be true or false.", code: "invalid_active_value" }, status: :unprocessable_entity
+            end
+          end
           if permitted.key?(:email)
             permitted[:email] = EmailInput.clean(permitted[:email]).to_s.strip.downcase
           end
 
           seat_result = nil
           before_values = nil
+          previous_email = nil
           email_changed_without_clerk_invite = false
           clerk_replacement_attrs = nil
           deactivated_at = nil
@@ -256,12 +262,12 @@ module Api
             end
 
             was_active = @admin_user.active?
-            will_be_active = permitted.key?(:active) ? ActiveModel::Type::Boolean.new.cast(permitted[:active]) == true : was_active
+            will_be_active = permitted.key?(:active) ? permitted[:active] : was_active
             if @admin_user.id == current_user_id && !will_be_active
               return render json: { error: "Cannot deactivate your own account.", code: "self_deactivation" }, status: :unprocessable_entity
             end
 
-            if was_active && !will_be_active && active_peer_org_admins(locked_org, excluding: @admin_user).none?
+            if was_active && !will_be_active && last_active_org_admin?(locked_org, @admin_user)
               return render json: {
                 error: "Cannot deactivate the last active organization admin.",
                 code: "last_active_admin"
@@ -275,7 +281,7 @@ module Api
                 code: "email_locked_after_acceptance"
               }, status: :unprocessable_entity
             end
-            if email_changing && !will_be_active
+            if email_changing && (!will_be_active || (!was_active && will_be_active))
               return render json: {
                 error: "Activate this organization admin before changing their pending email.",
                 code: "admin_inactive"
@@ -297,6 +303,7 @@ module Api
             end
 
             before_values = Users::AuditSnapshot.call(@admin_user)
+            previous_email = @admin_user.email
             update_attrs = {}
             update_attrs[:name] = permitted[:name].to_s.strip if permitted.key?(:name)
             update_attrs[:email] = permitted[:email] if email_changing
@@ -324,6 +331,13 @@ module Api
             else
               @admin_user.invited_at = Time.current if email_changing
               @admin_user.save!
+              if email_changing
+                DemoAccess.revoke_organization_email_if_unused!(
+                  organization: locked_org,
+                  email: previous_email,
+                  actor: current_user
+                )
+              end
               record_org_admin_audit!(
                 "admin_user_updated",
                 locked_org,
@@ -342,12 +356,22 @@ module Api
           if clerk_replacement_attrs
             clerk_result = safe_invite_user(@admin_user, ignore_existing: true, attributes: clerk_replacement_attrs)
             unless clerk_result[:success]
+              DemoAccess.revoke_organization_email_if_unused!(
+                organization: @organization,
+                email: clerk_replacement_attrs[:email],
+                actor: current_user
+              )
               code = clerk_result[:previous_invitation] == :accepted ? "invitation_already_accepted" : "invitation_update_failed"
               return render json: { error: clerk_result[:error].presence || "Could not update pending invitation.", code: code },
                 status: :unprocessable_entity
             end
 
             @admin_user.reload
+            DemoAccess.revoke_organization_email_if_unused!(
+              organization: @organization,
+              email: previous_email,
+              actor: current_user
+            )
             invitation_delivery = invitation_delivery_response(@admin_user, clerk_result)
             record_org_admin_audit_after_external_effect(
               "admin_user_updated",
@@ -357,9 +381,6 @@ module Api
               after_values: Users::AuditSnapshot.call(@admin_user),
               extra_metadata: invitation_delivery
             )
-            if deactivated_at
-              revoke_admin_sessions_now!(@admin_user, deactivated_at)
-            end
             payload = { data: user_json(@admin_user.reload), **invitation_delivery }
             payload[:warnings] = seat_result.warnings if seat_result&.warnings&.any?
             return render json: payload
@@ -384,19 +405,27 @@ module Api
           require_org_admin_step_up!
           return if performed?
 
-          unless @admin_user.invitation_pending?
-            return render json: { error: "User has already accepted their invitation.", code: "invitation_already_accepted" },
-              status: :unprocessable_entity
-          end
-          unless @admin_user.active?
-            return render json: { error: "Activate this organization admin before resending their invitation.", code: "admin_inactive" },
-              status: :unprocessable_entity
+          before_values = nil
+          ActiveRecord::Base.transaction do
+            locked_org = OrganizationLock.acquire!(@organization.id, mode: "FOR KEY SHARE")
+            @admin_user = locked_org.users.where(role: organization_admin_roles).lock("FOR NO KEY UPDATE").find(@admin_user.id)
+
+            unless @admin_user.invitation_pending?
+              return render json: { error: "User has already accepted their invitation.", code: "invitation_already_accepted" },
+                status: :unprocessable_entity
+            end
+            unless @admin_user.active?
+              return render json: { error: "Activate this organization admin before resending their invitation.", code: "admin_inactive" },
+                status: :unprocessable_entity
+            end
+
+            authorize_demo_org_admin_email!(locked_org, @admin_user.email)
+            before_values = Users::AuditSnapshot.call(@admin_user)
           end
 
-          authorize_demo_org_admin_email!(@organization, @admin_user.email)
-
-          before_values = Users::AuditSnapshot.call(@admin_user)
-          clerk_result = safe_invite_user(@admin_user, ignore_existing: true)
+          clerk_result = safe_invite_user(@admin_user, ignore_existing: true) do |locked_user|
+            locked_user.active? && locked_user.invitation_pending?
+          end
           if clerk_result[:success] && clerk_result[:url].present?
             @admin_user.update!(invited_at: Time.current)
           end
@@ -442,7 +471,7 @@ module Api
             if @admin_user.id == current_user_id
               return render json: { error: "Cannot remove your own account.", code: "self_removal" }, status: :unprocessable_entity
             end
-            if @admin_user.active? && active_peer_org_admins(locked_org, excluding: @admin_user).none?
+            if @admin_user.active? && last_active_org_admin?(locked_org, @admin_user)
               return render json: {
                 error: "Cannot remove the last active organization admin.",
                 code: "last_active_admin"
@@ -452,6 +481,7 @@ module Api
             before_values = Users::AuditSnapshot.call(@admin_user)
             pending_invitation_id = @admin_user.invitation_pending? ? @admin_user.clerk_invitation_id : nil
             display_name = @admin_user.name.presence || @admin_user.email
+            removed_email = @admin_user.email
             deleted_id = @admin_user.id
 
             begin
@@ -459,6 +489,11 @@ module Api
                 @admin_user.destroy!
               end
               removed_mode = "deleted"
+              DemoAccess.revoke_organization_email_if_unused!(
+                organization: locked_org,
+                email: removed_email,
+                actor: current_user
+              )
               record_org_admin_audit!(
                 "admin_user_deleted",
                 locked_org,
@@ -560,6 +595,17 @@ module Api
           organization.users.active.where(role: organization_admin_roles).where.not(id: excluding.id)
         end
 
+        # Blocks removing/deactivating the last active org admin overall AND
+        # blocks removing/deactivating the last active *accepted* org admin when
+        # the only peers have never accepted their invitation.
+        def last_active_org_admin?(organization, admin)
+          peers = active_peer_org_admins(organization, excluding: admin)
+          return true if peers.none?
+          return false if admin.invitation_pending?
+
+          peers.to_a.all?(&:invitation_pending?)
+        end
+
         def require_org_admin_step_up!
           require_direct_second_factor_verification!(
             impersonation_error: "Exit Sign in as before managing organization admins.",
@@ -624,7 +670,7 @@ module Api
         end
 
         def revoke_admin_sessions_now!(user, closed_at, pending_invitation_id: nil)
-          PayrollAccess::RevocationDispatcher.call(user)
+          # User's after_update_commit already runs RevocationDispatcher on active->false.
           RevokeEmployeeSessionsJob.perform_later(user.id, closed_at.iso8601(6))
           revoke_clerk_invitation_best_effort(pending_invitation_id) if pending_invitation_id.present?
         rescue StandardError => e
@@ -887,18 +933,19 @@ module Api
           user
         end
 
-        def invite_user(user, ignore_existing: false, attributes: {})
+        def invite_user(user, ignore_existing: false, attributes: {}, &commit)
           PayrollInvitation.new.send_invite(
             user,
             redirect_url: invitation_redirect_url,
             actor: current_user,
             ignore_existing: ignore_existing,
-            attributes: attributes
+            attributes: attributes,
+            &commit
           )
         end
 
-        def safe_invite_user(user, ignore_existing: false, attributes: {})
-          invite_user(user, ignore_existing: ignore_existing, attributes: attributes)
+        def safe_invite_user(user, ignore_existing: false, attributes: {}, &commit)
+          invite_user(user, ignore_existing: ignore_existing, attributes: attributes, &commit)
         rescue ActiveRecord::RecordInvalid => e
           { success: false, error: "Invitation could not be saved locally: #{e.record.errors.full_messages.join(', ')}" }
         end

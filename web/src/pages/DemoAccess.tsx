@@ -154,7 +154,7 @@ export function DemoAccess() {
             <section aria-labelledby="demo-auto-approve-heading" className="rounded-lg border border-neutral-200 bg-white p-4">
               <h3 id="demo-auto-approve-heading" className="font-semibold text-neutral-900">Staff invites are approved automatically</h3>
               <p className="mt-1 text-sm text-neutral-600">
-                Any email a staff admin types into an invite (organization admin, client portal, time supervisor, or staff invite) is added to this demo’s approved list automatically. Automatic emails and employee-record invites stay blocked unless the address is listed below.
+                Any email a staff admin types into a client portal or time supervisor invite for this demo company is added to the approved list below automatically. Employee-record invites and automatic emails stay blocked unless the address is listed below.
               </p>
             </section>
 

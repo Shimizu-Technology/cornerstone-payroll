@@ -103,6 +103,13 @@ RSpec.describe "Demo access RLS isolation", :rls, type: :model do
       expect(DemoOrganizationEmailApproval.pluck(:email)).to eq([ "org-admin@example.org" ])
       expect(DemoOrganizationEmailApproval.approved?(organization_id: demo_org.id, email: "ORG-ADMIN@example.org")).to be(true)
     end
+    # Inside an isolated Tax Practice scope, the lookup answers only for that scope's own organization.
+    TenantScope.with_tax_staff(organization.id) do
+      expect(DemoOrganizationEmailApproval.approved?(organization_id: demo_org.id, email: "org-admin@example.org")).to be(false)
+    end
+    TenantScope.with_tax_staff(demo_org.id) do
+      expect(DemoOrganizationEmailApproval.approved?(organization_id: demo_org.id, email: "org-admin@example.org")).to be(true)
+    end
     expect(DemoOrganizationEmailApproval.approved?(organization_id: demo_org.id, email: "org-admin@example.org")).to be(true)
     expect { DemoOrganizationEmailApproval.limit(1).load }.to raise_error(TenantScope::MissingContextError, /demo_organization_email_approvals/)
   end

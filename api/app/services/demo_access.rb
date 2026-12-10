@@ -113,6 +113,45 @@ module DemoAccess
     end
   end
 
+  # Removes a demo organization's approved email entry by id, auditing the removal.
+  def remove_organization_email!(organization:, approval_id:, actor:)
+    raise Error, "This option is for demo organizations only." unless organization&.demo?
+    raise Error, "Only an admin who manages users can change demo access." unless organization_approver?(actor, organization)
+
+    in_organization_scope(organization) do
+      ApplicationRecord.transaction(requires_new: true) do
+        OrganizationLock.acquire!(organization.id, mode: "FOR KEY SHARE")
+        approval = DemoOrganizationEmailApproval.find_by!(organization_id: organization.id, id: approval_id)
+        approval.destroy!
+        audit_organization!(organization, actor, "demo_access#organization_email_removed", approval,
+          email: approval.email, source: approval.source)
+        approval
+      end
+    end
+  end
+
+  # Revokes a demo organization's approved email when an org admin's pending
+  # email is changed or an org admin is deleted, provided no other active or
+  # pending staff login in that demo organization still uses that address.
+  def revoke_organization_email_if_unused!(organization:, email:, actor:)
+    normalized = DemoOutbound.normalize(EmailInput.clean(email))
+    return nil unless organization&.demo? && normalized.present?
+    return nil if User.where(organization_id: organization.id).where("LOWER(email) = ?", normalized).exists?
+
+    in_organization_scope(organization) do
+      ApplicationRecord.transaction(requires_new: true) do
+        OrganizationLock.acquire!(organization.id, mode: "FOR KEY SHARE")
+        approval = DemoOrganizationEmailApproval.find_by(organization_id: organization.id, email: normalized)
+        next nil unless approval
+
+        approval.destroy!
+        audit_organization!(organization, actor, "demo_access#organization_email_removed", approval,
+          email: approval.email, source: approval.source, reason: "no_remaining_user")
+        approval
+      end
+    end
+  end
+
   def add!(company:, email:, actor:)
     require_approver!(actor, company)
     in_company_scope(company) do

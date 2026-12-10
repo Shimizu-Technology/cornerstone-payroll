@@ -230,5 +230,31 @@ RSpec.describe "Demo organizations", type: :request do
       expect(DemoOutbound.organization_listed?(demo_org, "tax-prep@external.example")).to be(true)
       expect(DemoOutbound.permit?(company: nil, organization: demo_org, user: result.user, email: "tax-prep@external.example", channel: "user_invite_email")).to be(true)
     end
+
+    it "keeps demo-company client/supervisor lists strictly per company inside a demo organization so removal cuts off access" do
+      demo_a = create_demo_company(organization: demo_org, name: "Demo Client A", fixture_key: "demo-org-client-a")
+      demo_b = create_demo_company(organization: demo_org, name: "Demo Client B", fixture_key: "demo-org-client-b")
+      demo_org.update!(primary_company: demo_org_company)
+      demo_admin = create(:user, organization: demo_org, company: demo_org_company, role: :org_admin, clerk_id: "user_demo_org_a")
+
+      post "/api/v1/admin/users",
+        params: { user: { email: "client-a@external.example", name: "Client A", role: "client", company_ids: [ demo_a.id ] } },
+        headers: sign_in(demo_admin), as: :json
+      expect(response).to have_http_status(:created), response.body
+
+      client_user = User.find_by!(email: "client-a@external.example")
+      # Company-only approval, NOT org-wide approval.
+      expect(DemoOutbound.organization_listed?(demo_org, "client-a@external.example")).to be(false)
+      expect(DemoOutbound.listed?(demo_a, "client-a@external.example")).to be(true)
+      expect(DemoOutbound.listed?(demo_b, "client-a@external.example")).to be(false)
+      expect(DemoOutbound.permit?(company: demo_a, email: "client-a@external.example", channel: "portal_notification")).to be(true)
+      expect(DemoOutbound.permit?(company: demo_b, email: "client-a@external.example", channel: "portal_notification")).to be(false)
+
+      # Removing from demo_a immediately cuts off login and outbound email.
+      approval = TenantScope.with_company(demo_a.id) { DemoEmailApproval.find_by!(company_id: demo_a.id, email: "client-a@external.example") }
+      DemoAccess.remove!(company: demo_a, approval_id: approval.id, actor: demo_admin)
+      expect(User.find(client_user.id).payroll_access_allowed?).to be(false)
+      expect(DemoOutbound.permit?(company: demo_a, email: "client-a@external.example", channel: "portal_notification", user: client_user)).to be(false)
+    end
   end
 end
