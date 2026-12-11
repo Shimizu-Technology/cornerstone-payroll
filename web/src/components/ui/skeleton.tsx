@@ -113,3 +113,37 @@ export function UpdatingIndicator({ active, label = 'Updating…', className }: 
     </span>
   );
 }
+
+/**
+ * A record workspace (an employee, a pay run) while it opens: the header with
+ * badges, the tab row, summary tiles and a card, laid out like the real page.
+ */
+export function WorkspaceSkeleton({ label }: { label: string }): ReactElement {
+  return (
+    <LoadingRegion label={label}>
+      <div className="border-b border-neutral-200/70 bg-white/85 px-4 py-4 sm:px-6 sm:py-6 lg:px-8">
+        <Skeleton className="h-8 w-64 max-w-full sm:h-9" />
+        <Skeleton className="mt-3 h-4 w-72 max-w-full" />
+        <div className="mt-4 flex gap-2"><Skeleton className="h-6 w-16 rounded-full" /><Skeleton className="h-6 w-24 rounded-full" /></div>
+      </div>
+      <div className="border-b border-neutral-200/70 bg-white px-4 py-3 sm:px-6 lg:px-8">
+        <div className="grid max-w-md grid-cols-4 gap-2">
+          {Array.from({ length: 4 }, (_, tab) => <Skeleton key={tab} className="h-8" />)}
+        </div>
+      </div>
+      <div className="space-y-6 p-4 sm:p-6 lg:p-8">
+        <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+          {Array.from({ length: 4 }, (_, tile) => (
+            <div key={tile} className="rounded-2xl border border-neutral-200/80 bg-white/90 p-4">
+              <Skeleton className="h-3 w-20" />
+              <Skeleton className="mt-3 h-7 w-24" />
+            </div>
+          ))}
+        </div>
+        <div className="rounded-2xl border border-neutral-200/80 bg-white/90 px-6 py-2">
+          <ListRowsSkeleton rows={4} />
+        </div>
+      </div>
+    </LoadingRegion>
+  );
+}

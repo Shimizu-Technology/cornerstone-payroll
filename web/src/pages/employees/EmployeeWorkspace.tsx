@@ -28,7 +28,7 @@ import {
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
 import { WorkspaceTabs } from '@/components/records/WorkspaceTabs';
-import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
+import { WorkspaceSkeleton } from '@/components/ui/skeleton';
 import { RecordActivityTimeline } from '@/components/records/RecordActivityTimeline';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -291,7 +291,7 @@ export function EmployeeWorkspace(): ReactElement {
   };
 
   if (loading || activeCompanyId !== companyId || resolvedRouteKey !== routeKey) {
-    return <WorkspaceLoader label="Loading employee workspace" />;
+    return <WorkspaceSkeleton label="Loading employee workspace" />;
   }
 
   if (!employee || error) {

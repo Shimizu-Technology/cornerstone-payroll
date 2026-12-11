@@ -9,6 +9,7 @@ import { PayPeriods } from './PayPeriods';
 import type { PayrollHistoryRecord } from '@/services/api';
 
 const apiMocks = vi.hoisted(() => ({
+  activeCompanyId: 11,
   activeCompany: {} as Record<string, unknown>,
   payrollHistoryList: vi.fn(),
   companyGet: vi.fn(),
@@ -27,7 +28,7 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ hasCapability: () =
 
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({
-    activeCompanyId: 11,
+    activeCompanyId: apiMocks.activeCompanyId,
     activeCompany: apiMocks.activeCompany,
     loading: false,
   }),
@@ -97,7 +98,7 @@ const historyResponse = (data: PayrollHistoryRecord[]) => ({
   },
 });
 
-afterEach(() => cleanup());
+afterEach(() => { cleanup(); apiMocks.activeCompanyId = 11; });
 
 describe('PayPeriods test workspaces', () => {
   beforeEach(() => {
@@ -185,6 +186,72 @@ describe('PayPeriods test workspaces', () => {
     expect(await screen.findByText('No pay periods found. Create your first pay period to get started.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'New Pay Period' })).toBeTruthy();
     expect(screen.queryByText(/recorded as previous-provider history/)).toBeNull();
+  });
+
+  it('keeps the rows on screen, marked as updating and locked, while a filter change loads', async () => {
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.payrollHistoryList.mockResolvedValueOnce(historyResponse([{ ...editablePeriod, parallel_run: false }]));
+    let finish!: (value: unknown) => void;
+    apiMocks.payrollHistoryList.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    render(<MemoryRouter><PayPeriods /></MemoryRouter>);
+    const table = await screen.findByRole('table');
+    const more = within(table).getByRole('button', { name: /More actions for/ });
+
+    fireEvent.change(screen.getByLabelText('Sort direction'), { target: { value: 'asc' } });
+    await waitFor(() => expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('table')).toBe(table);
+    expect(table.closest('[aria-busy="true"]')).not.toBeNull();
+    expect(table.closest('[inert]')).not.toBeNull();
+    expect(screen.getAllByText('Updating…').length).toBeGreaterThan(0);
+
+    // No row action can start from a row that is about to be replaced.
+    expect(more).toHaveProperty('disabled', true);
+    fireEvent.click(more);
+    expect(screen.queryByRole('dialog', { name: 'Pay period actions' })).toBeNull();
+    const phoneApprove = screen.getAllByRole('button', { name: 'Approve' });
+    expect(phoneApprove.length).toBeGreaterThan(0);
+    for (const button of phoneApprove) { expect(button).toHaveProperty('disabled', true); fireEvent.click(button); }
+    for (const name of ['View', 'Recalculate', 'Commit']) {
+      for (const button of screen.getAllByRole('button', { name })) expect(button).toHaveProperty('disabled', true);
+    }
+    expect(apiMocks.approve).not.toHaveBeenCalled();
+    expect(apiMocks.runPayroll).not.toHaveBeenCalled();
+
+    await act(async () => finish(historyResponse([{ ...editablePeriod, parallel_run: false }])));
+    await waitFor(() => expect(screen.getByRole('table').closest('[inert]')).toBeNull());
+    expect(within(screen.getByRole('table')).getByRole('button', { name: /More actions for/ })).toHaveProperty('disabled', false);
+  });
+
+  it("never shows the old client's rows when the client switches during a refresh", async () => {
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.payrollHistoryList.mockResolvedValueOnce(historyResponse([editablePeriod]));
+    let finishOld!: (value: unknown) => void;
+    apiMocks.payrollHistoryList.mockReturnValueOnce(new Promise((resolve) => { finishOld = resolve; }));
+    let finishNew!: (value: unknown) => void;
+    apiMocks.payrollHistoryList.mockReturnValueOnce(new Promise((resolve) => { finishNew = resolve; }));
+    const { rerender } = render(<MemoryRouter><PayPeriods /></MemoryRouter>);
+    await screen.findByRole('row', { name: /Aug 24 – Sep 6, 2026/ });
+
+    fireEvent.change(screen.getByLabelText('Sort direction'), { target: { value: 'asc' } });
+    await waitFor(() => expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(2));
+    expect(apiMocks.payrollHistoryList.mock.calls[1][1]).toBe(11);
+
+    apiMocks.activeCompanyId = 12;
+    apiMocks.activeCompany = { id: 12 };
+    rerender(<MemoryRouter><PayPeriods /></MemoryRouter>);
+    expect(screen.queryByRole('row', { name: /Aug 24 – Sep 6, 2026/ })).toBeNull();
+    await waitFor(() => expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(3));
+    expect(apiMocks.payrollHistoryList.mock.calls[2][1]).toBe(12);
+
+    // The old client's late answer is dropped.
+    await act(async () => finishOld(historyResponse([editablePeriod])));
+    expect(screen.queryByRole('row', { name: /Aug 24 – Sep 6, 2026/ })).toBeNull();
+    expect(screen.queryByRole('table')).toBeNull();
+
+    const otherClient = { ...editablePeriod, key: 'native:40', id: 40, company_id: 12, start_date: '2026-10-05', end_date: '2026-10-18', pay_date: '2026-10-23' };
+    await act(async () => finishNew(historyResponse([otherClient])));
+    expect(await screen.findByRole('row', { name: /Oct 5 – 18, 2026/ })).toBeTruthy();
+    expect(screen.queryByRole('row', { name: /Aug 24 – Sep 6, 2026/ })).toBeNull();
   });
 
   it('keeps desktop row actions behind a labeled control', async () => {
