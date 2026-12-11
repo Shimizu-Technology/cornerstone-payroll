@@ -377,10 +377,11 @@ for (const viewport of VIEWPORTS) {
       if (phone) expect(await smallTargets(page, 'main button:not([disabled]), main [role="radio"], main a[href]')).toEqual([]);
     });
 
-    test('J2: the Daily Task Board is labelled Guam (ChST); a task is added and copied to the next day', async ({ page }) => {
+    test('J2: the Daily Task Board notes Guam time plainly; a task is added and copied to the next day', async ({ page }) => {
       const state = await mockApi(page);
       await page.goto('/tax/daily-tasks?scope=firm');
-      await expect(page.getByText('Board date · Guam (ChST)')).toBeVisible();
+      await expect(page.getByText(/All dates and times are Guam time\./)).toBeVisible();
+      await expect(page.getByText('Board date', { exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: /open (navigation|menu|sidebar)/i })).toHaveCount(0);
       await page.getByRole('button', { name: 'Add a task' }).first().click();
       await expectFooterOnScreen(page, 'Add a task', 'Add task', viewport.height);
