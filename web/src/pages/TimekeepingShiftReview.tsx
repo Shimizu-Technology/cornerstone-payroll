@@ -903,7 +903,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
           </section>
 
           <Card>
-            <CardContent className="flex flex-nowrap items-center gap-2 overflow-x-auto pt-4">
+            <CardContent data-scroll-row className="flex flex-nowrap items-center gap-2 overflow-x-auto pt-4">
               <label className="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm">
                 <span>Review group</span>
                 <select
