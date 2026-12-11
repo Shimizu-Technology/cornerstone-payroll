@@ -230,7 +230,8 @@ describe('direct break buttons on clocked-in worker screen (Item 5)', () => {
     await flush();
     expect(undoSpy).toHaveBeenCalledTimes(1);
     expect(greeting()).toBeTruthy();
-    expect(screen.getByText('Undone.')).toBeTruthy();
+    expect(screen.getByText('Undone. Your break start was taken back.')).toBeTruthy();
+    expect(screen.getByText("You're still clocked in.")).toBeTruthy();
   });
 
   it('Exit on worker screen leaves with "Nothing was changed." and sends nothing', async () => {
@@ -393,7 +394,8 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     await flush();
     expect(greeting()).toBeTruthy();
-    expect(screen.getByText('Undone.')).toBeTruthy();
+    expect(screen.getByText('Undone. Your clock-out was taken back.')).toBeTruthy();
+    expect(screen.getByText("You're still on your meal break.")).toBeTruthy();
     await tap('Go home, End my break and clock out');
     expect(heading('Did you do any work on your break?')).toBeTruthy();
   });

@@ -4,16 +4,34 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { taxPracticeApi, type TaxClientSummary, type TaxPersonReference } from '@/services/tax-practice';
 
-/** "Nobody yet", "Me", or the person already chosen: the Tax staff list isn’t open to every role. */
-export function PersonSelect({ label, value, current, userId, onChange }: {
-  label: string; value: string; current?: TaxPersonReference | null; userId: number; onChange: (value: string) => void;
+/** "Nobody yet", "Me", the person already chosen, plus any known staff members from the workspace. */
+export function PersonSelect({ label, value, current, userId, onChange, people = [], disabled = false, ariaLabel }: {
+  label?: string;
+  value: string;
+  current?: TaxPersonReference | null;
+  userId: number;
+  onChange: (value: string) => void;
+  people?: TaxPersonReference[];
+  disabled?: boolean;
+  ariaLabel?: string;
 }): ReactElement {
-  const other = current?.id && current.id !== userId ? current : null;
+  const seen = new Map<number, string>();
+  people.forEach((person) => {
+    if (person.id && person.id !== userId && !seen.has(person.id)) seen.set(person.id, person.name);
+  });
+  if (current?.id && current.id !== userId && !seen.has(current.id)) {
+    seen.set(current.id, current.name);
+  }
+  const meRecord = (current?.id === userId ? current : null) ?? people.find((person) => person.id === userId) ?? null;
+  const others = Array.from(seen.entries())
+    .map(([id, name]) => ({ id, name }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
   return (
-    <Select label={label} value={value} onChange={(event) => onChange(event.target.value)}>
+    <Select label={label} aria-label={ariaLabel} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
       <option value="">Nobody yet</option>
-      <option value={userId}>Me</option>
-      {other && <option value={other.id ?? ''}>{other.name}</option>}
+      <option value={userId}>{meRecord ? `${meRecord.name} (Me)` : 'Me'}</option>
+      {others.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
     </Select>
   );
 }
@@ -51,7 +69,7 @@ export function ClientPicker({ value, name, onPick, error, label = 'Client', emp
   }
   return (
     <div className="space-y-2">
-      <Input label={label} type="search" placeholder="Search by name or email" value={query} error={error} onChange={(event) => setQuery(event.target.value)} />
+      <Input label={label} type="search" placeholder="Search by name, business, email or phone" value={query} error={error} onChange={(event) => setQuery(event.target.value)} />
       {failed ? (
         <p className="text-sm text-danger-700">Clients couldn’t be searched. Check your connection and type again.</p>
       ) : results && results.length === 0 ? (

@@ -18,7 +18,7 @@ module Timekeeping
     MAX_MINUTES = 1440
     MAX_TEXT = 500
     RECENT_ENTRY_LIMIT = 50
-    REFUSED_ROLES = %w[client tax_only].freeze
+    REFUSED_ROLES = %w[client tax_only tax_client].freeze
 
     class Error < StandardError
       attr_reader :code, :status, :details
@@ -91,6 +91,7 @@ module Timekeeping
           company.organization_id == user.organization_id &&
           ModuleSwitch.on?(company, SWITCH_KEY) &&
           EmployeeLinks.demo_boundary_allows?(user, company) &&
+          EmployeeLinks.demo_address_listed?(user, company) &&
           !payable_worker?(user, company)
       end
 
@@ -100,11 +101,14 @@ module Timekeeping
       end
 
       # A login the firm may authorize here: signed in at least once, in this
-      # organization and on the same side of the demo boundary, while this
-      # company's employee app is on. Payroll workers are refused separately.
+      # organization, on the same side of the demo boundary (and listed for a
+      # granting demo company), while this company's employee app is on.
+      # Payroll workers are refused separately.
       def grantable?(user, company)
         login_eligible?(user) && user.organization_id == company.organization_id &&
-          EmployeeLinks.demo_boundary_allows?(user, company) && EmployeeAccountLink.portal_enabled_for?(company)
+          EmployeeLinks.demo_boundary_allows?(user, company) &&
+          EmployeeLinks.demo_address_listed?(user, company) &&
+          EmployeeAccountLink.portal_enabled_for?(company)
       end
 
       def company_eligible?(company)
@@ -212,7 +216,9 @@ module Timekeeping
           grant.update!(status: "revoked", revoked_by_user: authorized, revoked_at: Time.current, revocation_reason: normalized_reason)
           audit!(user: authorized, company: locked_company, action: "timekeeping_time_only_revoked", grant: grant,
             metadata: { granted_user_id: grant.user_id, reason: normalized_reason })
-          serialize_grant_for_staff(grant, nil)
+          totals = TimekeepingTimeOnlyEntry.where(company_id: locked_company.id, grant_id: grant.id)
+            .pick(Arel.sql("COUNT(*)"), Arel.sql("COALESCE(SUM(minutes), 0)"))
+          serialize_grant_for_staff(grant, totals)
         end
       end
 
@@ -342,6 +348,8 @@ module Timekeeping
                 next Result.new(payload: { entry: serialize_entry(existing) }, status_code: :ok, replayed: true)
               end
 
+              validate_work_date_window!(date)
+
               entry = TimekeepingTimeOnlyEntry.create!(
                 company: locked_company, grant: locked_grant, user: fresh_user, work_date: date, minutes: duration,
                 description: text, action_key: key, request_fingerprint: fingerprint, submitted_at: Time.current
@@ -431,12 +439,17 @@ module Timekeeping
     end
 
     def parse_work_date!(raw)
-      date = raw.is_a?(String) && raw.match?(/\A\d{4}-\d{2}-\d{2}\z/) ? Date.iso8601(raw) : nil
-      today = PayrollBusinessClock.today
-      return date if date && date <= today && date >= today - MAX_PAST_DAYS
+      return Date.iso8601(raw) if raw.is_a?(String) && raw.match?(/\A\d{4}-\d{2}-\d{2}\z/)
 
       raise ValidationError.new("invalid_work_date", "Choose a work date from the last #{MAX_PAST_DAYS} days, up to today.")
     rescue Date::Error
+      raise ValidationError.new("invalid_work_date", "Choose a work date from the last #{MAX_PAST_DAYS} days, up to today.")
+    end
+
+    def validate_work_date_window!(date)
+      today = PayrollBusinessClock.today
+      return if date <= today && date >= today - MAX_PAST_DAYS
+
       raise ValidationError.new("invalid_work_date", "Choose a work date from the last #{MAX_PAST_DAYS} days, up to today.")
     end
 

@@ -163,8 +163,9 @@ function StaffLinesEditor({ lines, onChange, catalog, workDate, problems, retire
   );
 }
 
-function CorrectionForm({ item, catalog, rules, onDone, onConflict }: {
-  item: WorkDetailItem; catalog: WorkChoiceCatalog; rules: WorkRules; onDone: (message: string) => void; onConflict: () => void;
+function CorrectionForm({ item, catalog, rules, onDone, onConflict, conflictNotice, onClearConflict }: {
+  item: WorkDetailItem; catalog: WorkChoiceCatalog; rules: WorkRules; onDone: (message: string) => void; onConflict: (message: string) => void;
+  conflictNotice: string; onClearConflict: () => void;
 }) {
   // Choices Tax archived or merged since stay on the lines already holding them, so fixing one line doesn't mean rewriting another.
   const [lines, setLines] = useState<WorkLineDraft[]>(() => item.lines.flatMap((line) => {
@@ -182,6 +183,7 @@ function CorrectionForm({ item, catalog, rules, onDone, onConflict }: {
   const change = (next: WorkLineDraft[]) => {
     setActionKey(null);
     setError('');
+    onClearConflict();
     setLines(next);
   };
 
@@ -189,6 +191,7 @@ function CorrectionForm({ item, catalog, rules, onDone, onConflict }: {
     event.preventDefault();
     setTried(true);
     setError('');
+    onClearConflict();
     if (!check.ok || !reason.trim()) {
       setError(!reason.trim() ? 'Enter a reason for the correction.' : 'Fix the lines marked above. They must add up to the recorded time.');
       return;
@@ -203,10 +206,9 @@ function CorrectionForm({ item, catalog, rules, onDone, onConflict }: {
       onDone(`Corrected ${item.employee.name}'s time for ${dayLabel(item.work_date)}.`);
     } catch (err) {
       if (isConflict(err)) {
-        // The version is stale: reload so a second Save carries the current one.
+        // The version is stale: reload so the form remounts with the latest server lines while keeping the conflict notice in view.
         setActionKey(null);
-        setError(`${errorText(err, 'This work changed after you opened it.')} ${CONFLICT_HELP}`);
-        onConflict();
+        onConflict(`${errorText(err, 'This work changed after you opened it.')} ${CONFLICT_HELP}`);
       } else {
         setError(errorText(err, 'Could not save the correction.'));
       }
@@ -216,6 +218,7 @@ function CorrectionForm({ item, catalog, rules, onDone, onConflict }: {
   }
 
   const remaining = check.remainingMinutes ?? 0;
+  const visibleError = error || conflictNotice;
   return (
     <form className="mt-3 space-y-3" onSubmit={(event) => { void submit(event); }} noValidate aria-label={`Correct ${item.employee.name} on ${item.work_date}`}>
       <StaffLinesEditor lines={lines} onChange={change} catalog={catalog} workDate={item.work_date} problems={tried ? check.problems : {}} retired={retired} />
@@ -228,10 +231,10 @@ function CorrectionForm({ item, catalog, rules, onDone, onConflict }: {
         </p>
       </div>
       <label className="block text-sm font-medium text-neutral-800">Reason for the correction
-        <textarea className="mt-1 block w-full rounded-xl border p-3 text-base sm:text-sm" rows={2} maxLength={500} value={reason} onChange={(event) => setReason(event.target.value)} />
+        <textarea className="mt-1 block w-full rounded-xl border p-3 text-base sm:text-sm" rows={2} maxLength={500} value={reason} onChange={(event) => { onClearConflict(); setReason(event.target.value); }} />
       </label>
       <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save correction'}</Button>
-      <div className="min-h-12">{error && <Alert tone="error">{error}</Alert>}</div>
+      <div className="min-h-12">{visibleError && <Alert tone="error">{visibleError}</Alert>}</div>
     </form>
   );
 }
@@ -240,6 +243,7 @@ function ItemRow({ item, catalog, rules, onChanged, onConflict, approve }: {
   item: WorkDetailItem; catalog: WorkChoiceCatalog | null; rules: WorkRules; onChanged: (message: string) => void; onConflict: () => void; approve?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [conflictNotice, setConflictNotice] = useState('');
   const [approving, setApproving] = useState(false);
   const [approveError, setApproveError] = useState('');
   const missing = item.lines.some((line) => line.missing.length > 0);
@@ -247,6 +251,8 @@ function ItemRow({ item, catalog, rules, onChanged, onConflict, approve }: {
   // Why Approve is off, said in words (a tooltip alone never reaches touch or screen readers).
   const approveWhy = blocked ? "This is your own time, so someone else has to approve it." : missing ? 'Correct the missing details first, then approve.' : '';
   const whyId = `why-${item.key.replace(/[^a-z0-9]/gi, '-')}`;
+  const itemId = item.kind === 'shift' ? (item.shift_id ?? item.key) : (item.work_log_id ?? item.key);
+  const formKey = `${item.kind}:${itemId}:${item.version}`;
 
   async function approveLog() {
     if (!item.work_log_id) return;
@@ -286,7 +292,7 @@ function ItemRow({ item, catalog, rules, onChanged, onConflict, approve }: {
             </Button>
           )}
           {catalog && (
-            <Button type="button" size="sm" variant="outline" onClick={() => setOpen((value) => !value)} aria-expanded={open} disabled={blocked}>
+            <Button type="button" size="sm" variant="outline" onClick={() => { setConflictNotice(''); setOpen((value) => !value); }} aria-expanded={open} disabled={blocked}>
               <Pencil aria-hidden="true" className="mr-1 size-4" />
               {open ? 'Close' : 'Correct'}
             </Button>
@@ -302,7 +308,16 @@ function ItemRow({ item, catalog, rules, onChanged, onConflict, approve }: {
         </div>
       )}
       {open && catalog && !blocked && (
-        <CorrectionForm item={item} catalog={catalog} rules={rules} onConflict={onConflict} onDone={(message) => { setOpen(false); onChanged(message); }} />
+        <CorrectionForm
+          key={formKey}
+          item={item}
+          catalog={catalog}
+          rules={rules}
+          conflictNotice={conflictNotice}
+          onClearConflict={() => setConflictNotice('')}
+          onConflict={(message) => { setConflictNotice(message); onConflict(); }}
+          onDone={(message) => { setConflictNotice(''); setOpen(false); onChanged(message); }}
+        />
       )}
     </li>
   );

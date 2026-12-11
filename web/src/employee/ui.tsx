@@ -175,7 +175,7 @@ export function SkeletonRows({ rows = 3, label }: { rows?: number; label: string
     <div className="space-y-4" aria-busy="true">
       <span className="sr-only" role="status">{label}</span>
       {Array.from({ length: rows }, (_, row) => (
-        <div key={row} className="flex justify-between gap-4">
+        <div key={row} aria-hidden="true" className="flex justify-between gap-4">
           <div className="emp-skel h-4 w-1/2" />
           <div className="emp-skel h-4 w-[22%]" />
         </div>

@@ -22,6 +22,7 @@ import { ClockScreen } from './employee/clock';
 import { WorkLinesScreen } from './employee/work-lines';
 import { WorkSummaryScreen } from './employee/work-summary';
 import { KioskScreen } from './employee/kiosk';
+import { LegalDocumentScreen, TermsUpdateScreen } from './employee/legal';
 import { ScheduleScreen } from './employee/schedule';
 import { MyInfoTab } from './employee/myinfo';
 import { HomeTab, PayTab } from './employee/pay';
@@ -111,6 +112,11 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
   if (state.status === 'problem' && state.problem === 'mfa_setup') return <TwoStepScreen kind="setup" onRetry={retry} onSignOut={signOut} auto={twoStepAuto.current} />;
   if (state.status === 'problem' && state.problem === 'mfa_required') return <TwoStepScreen kind="verify" onRetry={retry} onSignOut={signOut} auto={twoStepAuto.current} />;
   if (state.status === 'choose') return <EmployerPicker links={state.links} onChoose={chooseLink} onSignOut={signOut} />;
+  // A new Terms or Privacy Notice version took effect since this employee last agreed.
+  // A former employee keeps read-only access under the terms they agreed to.
+  if (state.status === 'ready' && !viewAs && state.info.status !== 'former' && state.info.terms && !state.info.terms.accepted) {
+    return <TermsUpdateScreen terms={state.info.terms} onSignOut={signOut} />;
+  }
 
   if (state.status === 'problem') {
     const actions = { onRetry: retry, onSignOut: signOut };
@@ -159,6 +165,10 @@ function AppRoutes({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactElement 
   const path = location.pathname.replace(/\/+$/, '') || '/';
   if (supportToken) return isSignedIn ? <EmployeeSupportView token={supportToken} /> : <SupportSignIn />;
   if (path === '/kiosk' && !viewAs) return <KioskScreen />;
+  // A published Terms or Privacy Notice version, readable signed in or not.
+  if (/^\/legal\/(terms|privacy)\/[^/]+$/.test(path)) {
+    return <Routes><Route path="/legal/:kind/:version" element={<LegalDocumentScreen />} /></Routes>;
+  }
 
   // The invite links (EmployeeLinks::AppUrl) are /activate, /claim and
   // /reactivate, each with #token=…; Clerk's invitation lands on /sign-up.

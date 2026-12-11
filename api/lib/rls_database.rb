@@ -5,7 +5,9 @@ require_relative "../db/migrate/support/isolated_tax_rls_runtime_functions"
 require_relative "../db/migrate/support/tax_audit_log_guards"
 require_relative "../db/migrate/support/tax_practice_access_guards"
 require_relative "../db/migrate/support/tax_client_master_guards"
+require_relative "../db/migrate/support/tax_client_portal_guards"
 require_relative "../db/migrate/support/tax_return_workflow_guards"
+require_relative "../db/migrate/support/tax_compliance_template_guards"
 
 module RlsDatabase
   class InvalidRuntimeRoleError < RuntimeError; end
@@ -365,7 +367,10 @@ module RlsDatabase
     TaxAuditLogGuards::APPEND_SIGNATURE => "v",
     TaxPracticeAccessGuards::GRANT_LOOKUP_SIGNATURE => "s",
     TaxClientMasterGuards::EMAIL_MATCH_SIGNATURE => "s",
-    TaxClientMasterGuards::COMPANY_LINKS_SIGNATURE => "s"
+    TaxClientMasterGuards::COMPANY_LINKS_SIGNATURE => "s",
+    TaxComplianceTemplateGuards::REGION_POLICY_LOOKUP_SIGNATURE => "s",
+    TaxClientPortalGuards::LINKS_FOR_USER_SIGNATURE => "s",
+    TaxClientPortalGuards::INVITE_BY_DIGEST_SIGNATURE => "s"
   }.freeze
   # Append-only isolated table => [trigger function, { trigger => tgtype }].
   ISOLATED_APPEND_ONLY_TRIGGERS = {

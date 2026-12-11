@@ -39,6 +39,6 @@ export interface PracticeChoicesWorkspace {
 }
 
 export const timekeepingPracticeChoicesApi = {
-  getWorkspace: () => api.get<PracticeChoicesWorkspace>('/admin/timekeeping_practice_choices'),
-  refresh: () => api.post<PracticeChoicesWorkspace>('/admin/timekeeping_practice_choices/refresh', {}),
+  getWorkspace: (): Promise<PracticeChoicesWorkspace> => api.get<PracticeChoicesWorkspace>('/admin/timekeeping_practice_choices'),
+  refresh: (): Promise<PracticeChoicesWorkspace> => api.post<PracticeChoicesWorkspace>('/admin/timekeeping_practice_choices/refresh', {}),
 };

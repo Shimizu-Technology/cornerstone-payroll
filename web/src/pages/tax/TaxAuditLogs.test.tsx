@@ -43,7 +43,7 @@ beforeEach(() => {
   mocks.api.listAuditLogs.mockResolvedValue({
     entries: [
       entry({}),
-      entry({ id: 2, action: 'api/v1/tax_practice/returns#index', outcome: 'denied', http_status: 403, event_category: 'security', reason: 'Tax admin role required', tax_client_id: null, tax_client_name: null }),
+      entry({ id: 2, action: 'api/v1/tax_practice/tax_returns#index', outcome: 'denied', http_status: 403, event_category: 'security', reason: 'Tax admin role required', tax_client_id: null, tax_client_name: null }),
     ],
     nextCursor: 'c1', hasMore: true,
   });
@@ -62,12 +62,14 @@ describe('Tax audit log', () => {
   it('lists entries in Guam time, filters to refused attempts in the URL and loads more by cursor', async () => {
     renderPage('admin');
     const table = await screen.findByRole('table', { name: 'Audit entries' });
-    expect(within(table).getByRole('columnheader', { name: 'When (Guam, ChST)' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: 'When' })).toBeTruthy();
     expect(within(table).getAllByText('Dec 8, 2026, 10:15 AM')).toHaveLength(2);
-    expect(within(table).getByText('Returns · index')).toBeTruthy();
-    expect(within(table).getAllByText('Refused · 403').length).toBe(1);
+    expect(within(table).getByText('Viewed returns list')).toBeTruthy();
+    expect(within(table).getByText('Opened a client')).toBeTruthy();
+    expect(within(table).queryByText(/·/)).toBeNull();
+    expect(within(table).getAllByText('Refused').length).toBe(1);
 
-    await userEvent.click(screen.getByRole('radio', { name: 'Refused attempts' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Refused attempts' }));
     await waitFor(() => expect(mocks.api.listAuditLogs).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'denied' }), null, expect.anything()));
 
     mocks.api.listAuditLogs.mockResolvedValueOnce({ entries: [entry({ id: 3, action: 'api/v1/tax_practice/clients#index' })], nextCursor: null, hasMore: false });
@@ -89,7 +91,7 @@ describe('Tax audit log', () => {
     await waitFor(() => expect(mocks.api.listAuditLogs).toHaveBeenLastCalledWith(expect.anything(), 'c1', expect.any(AbortSignal)));
     const staleSignal = mocks.api.listAuditLogs.mock.lastCall?.[2] as AbortSignal;
 
-    await userEvent.click(screen.getByRole('radio', { name: 'Refused attempts' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Refused attempts' }));
     expect(staleSignal.aborted).toBe(true);
     expect(await screen.findByText('1 entry shown, newest first.')).toBeTruthy();
 
@@ -97,7 +99,7 @@ describe('Tax audit log', () => {
       finishMore({ entries: [entry({ id: 99, action: 'api/v1/tax_practice/stale_rows#index' })], nextCursor: 'stale', hasMore: true });
       await Promise.resolve();
     });
-    expect(screen.queryAllByText('Stale rows · index')).toHaveLength(0);
+    expect(screen.queryAllByText('Viewed stale rows')).toHaveLength(0);
     expect(screen.getByText('1 entry shown, newest first.')).toBeTruthy();
 
     mocks.api.listAuditLogs.mockResolvedValueOnce({ entries: [], nextCursor: null, hasMore: false });
@@ -109,9 +111,29 @@ describe('Tax audit log', () => {
     renderPage('admin');
     const table = await screen.findByRole('table', { name: 'Audit entries' });
     await userEvent.click(within(table).getAllByRole('button', { name: /Dec 8, 2026/ })[1]);
-    const dialog = screen.getByRole('dialog', { name: 'Returns · index' });
+    const dialog = screen.getByRole('dialog', { name: 'Viewed returns list' });
     expect(within(dialog).getByText(/This attempt was refused. Tax admin role required/)).toBeTruthy();
     expect(within(dialog).getByText(/"result_count": 1/)).toBeTruthy();
+  });
+
+  it('searches by person, action or client in plain words and keeps the rest behind More filters', async () => {
+    renderPage('admin');
+    const table = await screen.findByRole('table', { name: 'Audit entries' });
+    const search = screen.getByRole('searchbox', { name: 'Search the audit log' });
+    expect(search.getAttribute('placeholder')).toBe('Search by person, action, or client');
+    expect(screen.queryByPlaceholderText(/api\/v1/)).toBeNull();
+    await userEvent.type(search, 'trading');
+    expect(within(table).getByText('Opened a client')).toBeTruthy();
+    expect(within(table).queryByText('Viewed returns list')).toBeNull();
+
+    expect(screen.queryByLabelText('Kind')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /More filters/ }));
+    await userEvent.selectOptions(screen.getByLabelText('Part of Tax Practice'), 'Documents');
+    await waitFor(() => expect(mocks.api.listAuditLogs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ action_prefix: 'api/v1/tax_practice/tax_return_documents' }), null, expect.anything(),
+    ));
+    await userEvent.click(screen.getByRole('button', { name: /More filters/ }));
+    expect(screen.getByLabelText('1 active')).toBeTruthy();
   });
 
   it('downloads a CSV export as a file and says the export is on record', async () => {

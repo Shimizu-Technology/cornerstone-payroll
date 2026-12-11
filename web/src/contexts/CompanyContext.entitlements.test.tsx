@@ -8,10 +8,11 @@ const mocks = vi.hoisted(() => ({
   refreshEntitlements: vi.fn<() => Promise<boolean | undefined>>(async () => true),
   entitlements: undefined as unknown,
   entitlementsCompanyId: undefined as number | null | undefined,
+  userCompanyId: undefined as number | null | undefined,
   getActiveCompanyId: vi.fn<() => number | null>(() => 1),
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
-  isAuthenticated: true, isLoading: false, user: { id: 1, organization_id: 1, role: 'super_admin' },
+  isAuthenticated: true, isLoading: false, user: { id: 1, organization_id: 1, role: 'super_admin', company_id: mocks.userCompanyId },
   entitlements: mocks.entitlements, entitlementsCompanyId: mocks.entitlementsCompanyId,
   refreshEntitlements: mocks.refreshEntitlements,
 }) }));
@@ -53,6 +54,7 @@ beforeEach(() => {
   mocks.refreshEntitlements.mockResolvedValue(true);
   mocks.entitlements = staffSummary(1);
   mocks.entitlementsCompanyId = 1;
+  mocks.userCompanyId = undefined;
   mocks.getActiveCompanyId.mockReturnValue(1);
 });
 afterEach(cleanup);
@@ -60,6 +62,23 @@ afterEach(cleanup);
 it('keeps the first /auth/me answer when it already describes the selected client', async () => {
   await setup();
   expect(mocks.refreshEntitlements).not.toHaveBeenCalled();
+});
+
+it('keeps the first /auth/me answer for its client when it carries no summary (client portal)', async () => {
+  mocks.entitlements = null;
+  mocks.entitlementsCompanyId = null;
+  mocks.userCompanyId = 1;
+  await setup();
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+  expect(mocks.refreshEntitlements).not.toHaveBeenCalled();
+});
+
+it('re-reads /auth/me when the first answer described no client', async () => {
+  mocks.entitlements = null;
+  mocks.entitlementsCompanyId = null;
+  mocks.userCompanyId = null;
+  await setup();
+  await waitFor(() => expect(mocks.refreshEntitlements).toHaveBeenCalledExactlyOnceWith(1));
 });
 
 it('re-reads /auth/me entitlements for the newly selected client', async () => {

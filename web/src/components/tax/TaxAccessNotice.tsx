@@ -1,8 +1,9 @@
-import { useState, type ReactElement, type ReactNode } from 'react';
-import { Link, useNavigate } from 'react-router';
+import type { ReactElement, ReactNode } from 'react';
+import { Link } from 'react-router';
 import { ArrowLeft, LockKeyhole, RefreshCw, Settings2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSignOutToLogin } from '@/hooks/useSignOutToLogin';
 import { leaveSupportView } from '@/support/grant';
 import { taxSetupPath, type TaxAccessProblem } from '@/lib/tax-practice';
 
@@ -23,25 +24,11 @@ const SETUP_STATES = new Set(['grant_required', 'workspace_off']);
  * place of the workspace, never as a partial screen (AUTH-06, UX-01, UX-02).
  */
 export function TaxAccessNotice({ problem, onRetry, backAction, onCheckAgain, checking = false }: TaxAccessNoticeProps): ReactElement {
-  const { user, signOut } = useAuth();
-  const navigate = useNavigate();
-  const [leaving, setLeaving] = useState(false);
-  const [leaveFailed, setLeaveFailed] = useState(false);
+  const { user } = useAuth();
+  const leave = useSignOutToLogin();
   const taxOnly = user?.role === 'tax_only';
   const canOpenSetup = !taxOnly && (user?.role === 'org_admin' || user?.role === 'super_admin') && SETUP_STATES.has(problem.state);
   const legacyEntrance = taxOnly && problem.state === 'workspace_off' ? user?.tax_staff_entrance_url : null;
-
-  async function leave(): Promise<void> {
-    setLeaving(true);
-    setLeaveFailed(false);
-    try {
-      await signOut({ redirectUrl: '/login' });
-      navigate('/login', { replace: true });
-    } catch {
-      setLeaveFailed(true);
-      setLeaving(false);
-    }
-  }
 
   return (
     <section aria-labelledby="tax-access-title" className="mx-auto w-full max-w-xl rounded-2xl border border-neutral-200 bg-white p-5 shadow-sm sm:p-8">
@@ -78,14 +65,13 @@ export function TaxAccessNotice({ problem, onRetry, backAction, onCheckAgain, ch
           </Link>
         )}
         {backAction ?? (taxOnly || problem.state === 'support_view'
-          ? (problem.state !== 'support_view' && <Button type="button" variant="outline" loading={leaving} onClick={() => { void leave(); }}>Sign out</Button>)
+          ? (problem.state !== 'support_view' && <Button type="button" variant="outline" onClick={() => { void leave(); }}>Sign out</Button>)
           : (
             <Link to="/app" className="inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700 hover:border-primary-300 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2">
               <ArrowLeft aria-hidden="true" className="mr-2 h-4 w-4" />Back to Payroll
             </Link>
           ))}
       </div>
-      {leaveFailed && <p role="alert" className="mt-3 text-sm text-danger-700">Couldn’t sign you out. Try again.</p>}
     </section>
   );
 }

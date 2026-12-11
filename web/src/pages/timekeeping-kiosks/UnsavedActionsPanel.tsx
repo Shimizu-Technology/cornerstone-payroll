@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/services/api';
@@ -32,6 +32,8 @@ interface UnsavedActionsPanelProps {
   onHandled: (alreadyHandled: boolean) => void;
   // Called with the real count when the whole open list is loaded and it differs from the badge.
   onOpenCountChange?: (count: number) => void;
+  onBusyChange?: (busy: boolean) => void;
+  registerSilentRefresh?: (fn: ((signal: AbortSignal) => Promise<void>) | null) => void;
 }
 
 function loadErrorText(err: unknown): string {
@@ -42,7 +44,7 @@ function loadErrorText(err: unknown): string {
   return errorText(err, 'Unable to load the Didn’t save list.');
 }
 
-export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, notify, onHandled, onOpenCountChange }: UnsavedActionsPanelProps) {
+export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, notify, onHandled, onOpenCountChange, onBusyChange, registerSilentRefresh }: UnsavedActionsPanelProps) {
   const timeZoneBySite = new Map(sites.map((site) => [site.id, site.timezone]));
   const [entries, setEntries] = useState<KioskUnsavedAction[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -56,19 +58,39 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
   const [handling, setHandling] = useState(false);
   const [handleError, setHandleError] = useState('');
   const handlingRef = useRef(false);
+  const loadedMoreRef = useRef(false);
+  const filterRef = useRef(filter);
+  const targetRef = useRef(target);
+  const loadingRef = useRef(loading);
+  const loadingMoreRef = useRef(loadingMore);
   const openCountRef = useRef(openCount);
   const onOpenCountChangeRef = useRef(onOpenCountChange);
   const entriesRef = useRef(entries);
   useEffect(() => {
+    filterRef.current = filter;
+    targetRef.current = target;
+    loadingRef.current = loading;
+    loadingMoreRef.current = loadingMore;
     entriesRef.current = entries;
     openCountRef.current = openCount;
     onOpenCountChangeRef.current = onOpenCountChange;
   });
 
+  const isPanelBusy = target !== null || handling || loading || loadingMore;
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+  useLayoutEffect(() => {
+    onBusyChangeRef.current?.(isPanelBusy);
+  }, [isPanelBusy]);
+  useLayoutEffect(() => () => {
+    onBusyChangeRef.current?.(false);
+  }, []);
+
   // Only the latest load may fill the list, so switching filters quickly can't mix them.
   const loadSeqRef = useRef(0);
   const load = useCallback(async (state: KioskUnsavedState) => {
     const seq = ++loadSeqRef.current;
+    loadedMoreRef.current = false;
     setLoading(true);
     setLoadError(null);
     setMoreError('');
@@ -99,6 +121,39 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
     void load(filter);
   }, [filter, load]);
 
+  const silentRefresh = useCallback(async (signal: AbortSignal): Promise<void> => {
+    if (handlingRef.current || targetRef.current !== null || loadingRef.current || loadingMoreRef.current) {
+      return;
+    }
+    const state = filterRef.current;
+    const seq = loadSeqRef.current;
+    const page = await timekeepingKiosksApi.listUnsavedActions({ state });
+    if (signal.aborted || seq !== loadSeqRef.current || state !== filterRef.current) return;
+    if (handlingRef.current || targetRef.current !== null) return;
+    const loaded = page.unsaved_actions ?? [];
+    if (loadedMoreRef.current) {
+      setEntries((current) => {
+        const incomingIds = new Set(loaded.map((entry) => entry.id));
+        const older = current.filter((entry) => !incomingIds.has(entry.id));
+        return [...loaded, ...older];
+      });
+      return;
+    }
+    setEntries(loaded);
+    setNextCursor(page.next_cursor ?? null);
+    setLoadError(null);
+    if (state === 'open' && !page.next_cursor && openCountRef.current !== undefined && openCountRef.current !== loaded.length) {
+      onOpenCountChangeRef.current?.(loaded.length);
+    }
+  }, []);
+
+  useEffect(() => {
+    registerSilentRefresh?.(silentRefresh);
+    return () => {
+      registerSilentRefresh?.(null);
+    };
+  }, [registerSilentRefresh, silentRefresh]);
+
   async function loadMore() {
     if (!nextCursor || loadingMore) return;
     const seq = loadSeqRef.current;
@@ -110,6 +165,7 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
       const current = entriesRef.current;
       const seen = new Set(current.map((entry) => entry.id));
       const merged = [...current, ...(page.unsaved_actions ?? []).filter((entry) => !seen.has(entry.id))];
+      loadedMoreRef.current = true;
       setEntries(merged);
       setNextCursor(page.next_cursor ?? null);
       if (filter === 'open' && !page.next_cursor && openCountRef.current !== undefined && openCountRef.current !== merged.length) {

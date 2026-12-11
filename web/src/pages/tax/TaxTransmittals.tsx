@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { ChevronLeft, ChevronRight, FilePlus2, Search, X } from 'lucide-react';
+import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -13,11 +14,13 @@ import { transmittalProblem } from '@/components/tax/transmittals/transmittalCop
 import { returnLabel } from '@/components/tax/daily/dailyCopy';
 import { formatDate } from '@/lib/display-date';
 import { featureUnavailable, formatCents, taxClientPath, taxReturnPath, taxTransmittalPath, TRANSMITTAL_STATUS_LABELS } from '@/lib/tax-practice';
-import type { Paged } from '@/services/tax-practice';
+import { taxPracticeApi, type Paged } from '@/services/tax-practice';
 import { taxWorkApi, type TransmittalStatus, type TransmittalSummary } from '@/services/tax-practice-work';
 
 const PER_PAGE = 50;
 const STATUSES: TransmittalStatus[] = ['draft', 'sent', 'acknowledged'];
+/** The quick views: Open (draft and sent, the default) hides what the client already acknowledged. */
+type TransmittalView = 'open' | 'acknowledged' | 'all';
 
 function positiveId(value: string | null): number | undefined {
   const id = Number(value);
@@ -32,7 +35,12 @@ export function TaxTransmittals(): ReactElement {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const query = params.get('q') ?? '';
-  const status = STATUSES.includes(params.get('status') as TransmittalStatus) ? params.get('status') as TransmittalStatus : undefined;
+  const rawStatus = params.get('status');
+  const status = STATUSES.includes(rawStatus as TransmittalStatus) ? rawStatus as TransmittalStatus : undefined;
+  const view: TransmittalView = rawStatus === 'all' ? 'all' : status === 'acknowledged' ? 'acknowledged' : 'open';
+  // Draft only or Sent only narrows the Open view (from More filters).
+  const openStatus = status === 'draft' || status === 'sent' ? status : undefined;
+  const apiStatus: TransmittalStatus | 'open' | undefined = view === 'all' ? undefined : view === 'acknowledged' ? 'acknowledged' : openStatus ?? 'open';
   const clientId = positiveId(params.get('client'));
   const returnId = positiveId(params.get('return'));
   const page = positiveId(params.get('page')) ?? 1;
@@ -43,6 +51,7 @@ export function TaxTransmittals(): ReactElement {
   const [unavailable, setUnavailable] = useState(false);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
+  const [lookedUpClient, setLookedUpClient] = useState<{ id: number; name: string }>();
 
   const setParam = useCallback((updates: Record<string, string | null>, replace = true) => {
     setParams((current) => {
@@ -63,7 +72,7 @@ export function TaxTransmittals(): ReactElement {
     const controller = new AbortController();
     setLoading(true);
     setLoadError(undefined);
-    taxWorkApi.listTransmittals({ q: query || undefined, status, tax_client_id: clientId, tax_return_id: returnId, page, per_page: PER_PAGE }, controller.signal)
+    taxWorkApi.listTransmittals({ q: query || undefined, status: apiStatus, tax_client_id: clientId, tax_return_id: returnId, page, per_page: PER_PAGE }, controller.signal)
       .then((next) => { if (!controller.signal.aborted) setResult(next); })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
@@ -76,16 +85,31 @@ export function TaxTransmittals(): ReactElement {
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [query, status, clientId, returnId, page, attempt]);
+  }, [query, apiStatus, clientId, returnId, page, attempt]);
 
-  const filtered = Boolean(query || status || clientId || returnId);
+  const filtered = Boolean(query || openStatus || clientId || returnId);
   const pageCount = result ? Math.max(1, Math.ceil(result.total / PER_PAGE)) : 1;
-  const clientName = clientId ? result?.items.find((item) => item.tax_client_id === clientId)?.client_display_name : undefined;
+  const listedClientName = clientId ? result?.items.find((item) => item.tax_client_id === clientId)?.client_display_name : undefined;
+  const clientName = listedClientName ?? (lookedUpClient && lookedUpClient.id === clientId ? lookedUpClient.name : undefined);
+
+  // Opened from a client or return page ("Hand over documents"): the client may have no transmittals yet, so
+  // its name comes from the client record.
+  useEffect(() => {
+    if (!creating || !clientId || listedClientName || lookedUpClient?.id === clientId) return;
+    const controller = new AbortController();
+    taxPracticeApi.getClient(clientId, controller.signal)
+      .then((found) => { if (!controller.signal.aborted) setLookedUpClient({ id: clientId, name: found.display_name }); })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [creating, clientId, listedClientName, lookedUpClient?.id]);
   // Always the filtered client, even before its name is known (it has no
   // transmittals yet), so a new transmittal never picks up another client's
   // saved draft.
   const startClient = useMemo(() => (clientId ? { id: clientId, name: clientName ?? '' } : null), [clientId, clientName]);
-  const clearFilters = () => { setSearchText(''); setParams(new URLSearchParams(), { replace: true }); };
+  const clearFilters = () => {
+    setSearchText('');
+    setParams(view === 'open' ? new URLSearchParams() : new URLSearchParams({ status: rawStatus ?? '' }), { replace: true });
+  };
 
   if (unavailable) {
     return (
@@ -104,7 +128,7 @@ export function TaxTransmittals(): ReactElement {
         <div>
           <h1 className="font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950 sm:text-3xl">Transmittals</h1>
           <p className="mt-1.5 max-w-2xl text-sm leading-6 text-neutral-600">
-            A numbered record of documents handed to each client, with a PDF to print or send. Dates are Guam time (ChST).
+            A signed list of what you handed a client (documents, forms, checks), printed as a PDF. All dates and times are Guam time.
           </p>
         </div>
         <Button type="button" onClick={() => setParam({ new: '1' }, false)}><FilePlus2 aria-hidden="true" className="mr-2 h-4 w-4" />New transmittal</Button>
@@ -117,18 +141,33 @@ export function TaxTransmittals(): ReactElement {
         </Alert>
       )}
 
-      <div className="flex flex-col gap-3 rounded-2xl border border-neutral-200 bg-white p-3 sm:flex-row sm:items-end sm:p-4">
-        <div className="relative min-w-0 flex-1">
+      <div className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-4">
+        <div className="relative min-w-0">
           <Search aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
           <Input aria-label="Search transmittals" type="search" placeholder="Search by number or client" className="pl-10" value={searchText} onChange={(event) => setSearchText(event.target.value)} />
         </div>
-        <div className="sm:w-48">
-          <Select label="Status" value={status ?? ''} onChange={(event) => setParam({ status: event.target.value || null, page: null })}>
-            <option value="">Any status</option>
-            {STATUSES.map((value) => <option key={value} value={value}>{TRANSMITTAL_STATUS_LABELS[value]}</option>)}
-          </Select>
-        </div>
-        {filtered && <Button type="button" variant="ghost" onClick={clearFilters}><X aria-hidden="true" className="mr-1.5 h-4 w-4" />Clear filters</Button>}
+        <FilterChipRow
+          ariaLabel="Which transmittals"
+          activeMoreCount={openStatus ? 1 : 0}
+          moreFilters={view === 'open' ? (
+            <div className="sm:w-56">
+              <Select label="Only" value={openStatus ?? ''} onChange={(event) => setParam({ status: event.target.value || null, page: null })}>
+                <option value="">Drafts and sent</option>
+                <option value="draft">{TRANSMITTAL_STATUS_LABELS.draft} only</option>
+                <option value="sent">{TRANSMITTAL_STATUS_LABELS.sent} only</option>
+              </Select>
+            </div>
+          ) : undefined}
+        >
+          <FilterChip label="Open" active={view === 'open'} onClick={() => setParam({ status: null, page: null })} />
+          <FilterChip label="Acknowledged" active={view === 'acknowledged'} onClick={() => setParam({ status: 'acknowledged', page: null })} />
+          <FilterChip label="All" active={view === 'all'} onClick={() => setParam({ status: 'all', page: null })} />
+          {filtered && (
+            <button type="button" onClick={clearFilters} className="inline-flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 text-sm font-semibold text-neutral-700 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-10">
+              <X aria-hidden="true" className="h-4 w-4" />Clear filters
+            </button>
+          )}
+        </FilterChipRow>
       </div>
 
       {loadError ? (
@@ -142,8 +181,14 @@ export function TaxTransmittals(): ReactElement {
         </div>
       ) : result && result.items.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-neutral-300 bg-white px-5 py-10 text-center">
-          <h2 className="text-base font-bold text-neutral-950">{filtered ? 'No transmittals match' : 'No transmittals yet'}</h2>
-          <p className="mt-1 text-sm text-neutral-600">{filtered ? 'Try another search, or clear the filters.' : 'Create one when you hand documents to a client.'}</p>
+          <h2 className="text-base font-bold text-neutral-950">
+            {filtered ? 'No transmittals match' : view === 'open' ? 'Nothing open right now' : view === 'acknowledged' ? 'Nothing acknowledged yet' : 'No transmittals yet'}
+          </h2>
+          <p className="mt-1 text-sm text-neutral-600">
+            {filtered ? 'Try another search, or clear the filters.'
+              : view === 'open' ? 'Drafts and sent transmittals show here. Acknowledged ones are under Acknowledged.'
+                : 'Create one when you hand documents to a client.'}
+          </p>
         </div>
       ) : result ? (
         <div aria-busy={loading || undefined} className={loading ? 'opacity-60' : undefined}>
@@ -158,7 +203,7 @@ export function TaxTransmittals(): ReactElement {
                     </span>
                     <TransmittalStatusBadge status={item.status} />
                   </span>
-                  <span className="mt-2 block text-sm text-neutral-600">{formatDate(item.transmittal_date)} (ChST) · {item.item_count} item{item.item_count === 1 ? '' : 's'}</span>
+                  <span className="mt-2 block text-sm text-neutral-600">{formatDate(item.transmittal_date)} · {item.item_count} item{item.item_count === 1 ? '' : 's'}</span>
                 </Link>
               </li>
             ))}
@@ -170,7 +215,7 @@ export function TaxTransmittals(): ReactElement {
                   <TableHead stickyLeft className="z-30 min-w-44 bg-neutral-50">Number</TableHead>
                   <TableHead className="bg-neutral-50">Client</TableHead>
                   <TableHead className="bg-neutral-50">Return</TableHead>
-                  <TableHead className="whitespace-nowrap bg-neutral-50">Date (Guam, ChST)</TableHead>
+                  <TableHead className="whitespace-nowrap bg-neutral-50">Date</TableHead>
                   <TableHead className="bg-neutral-50 text-right">Items</TableHead>
                   <TableHead className="bg-neutral-50 text-right">Total</TableHead>
                   <TableHead className="bg-neutral-50">Status</TableHead>
@@ -207,6 +252,7 @@ export function TaxTransmittals(): ReactElement {
       <TransmittalFormDialog
         transmittal={creating ? 'new' : null}
         client={startClient}
+        returnId={returnId ?? null}
         onClose={() => setParam({ new: null })}
         onSaved={(saved) => navigate(taxTransmittalPath(saved.id), { replace: true, state: { created: true } })}
       />

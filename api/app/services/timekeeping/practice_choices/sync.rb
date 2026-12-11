@@ -21,11 +21,14 @@ module Timekeeping
 
       # authorize: called with the locked company once the chain is held, for an
       # operator-triggered refresh to re-check the operator's access under it.
-      def initialize(company:, actor: nil, client: TaxWorkHours::ChoicesClient.new, authorize: nil)
+      # after_write: called inside the reconciliation transaction with the sync
+      # result and locked ledger so an operator audit row commits atomically.
+      def initialize(company:, actor: nil, client: TaxWorkHours::ChoicesClient.new, authorize: nil, after_write: nil)
         @company = company
         @actor = actor
         @client = client
         @authorize = authorize
+        @after_write = after_write
       end
 
       # payload: a feed already fetched (the scheduled job fetches once for every
@@ -41,7 +44,7 @@ module Timekeeping
 
       private
 
-      attr_reader :company, :actor, :client, :authorize
+      attr_reader :company, :actor, :client, :authorize, :after_write
 
       def fetch_feed
         client.fetch
@@ -76,15 +79,17 @@ module Timekeeping
         with_company_locks do |locked_company|
           ledger = lock_ledger!(locked_company, now)
           existing = TimekeepingPracticeChoice.where(company_id: locked_company.id, source_instance: SOURCE).order(:id).lock.to_a
-          if ledger.status == "succeeded" && ledger.catalog_revision == revision && existing.any?
+          result = if ledger.status == "succeeded" && ledger.catalog_revision == revision && existing.any?
             ledger.update!(last_attempted_at: now, last_succeeded_at: now, last_error_code: nil, last_error_message: nil, requested_by_user: actor)
-            next Result.new(changed: false, catalog_revision: revision, counts: ledger.counts)
+            Result.new(changed: false, catalog_revision: revision, counts: ledger.counts)
+          else
+            counts = upsert_all!(locked_company, payload, existing, revision, now)
+            ledger.update!(status: "succeeded", catalog_revision: revision, last_attempted_at: now, last_succeeded_at: now,
+                           last_error_code: nil, last_error_message: nil, counts: counts, requested_by_user: actor)
+            Result.new(changed: true, catalog_revision: revision, counts: counts)
           end
-
-          counts = upsert_all!(locked_company, payload, existing, revision, now)
-          ledger.update!(status: "succeeded", catalog_revision: revision, last_attempted_at: now, last_succeeded_at: now,
-                         last_error_code: nil, last_error_message: nil, counts: counts, requested_by_user: actor)
-          Result.new(changed: true, catalog_revision: revision, counts: counts)
+          after_write&.call(result, ledger)
+          result
         end
       end
 

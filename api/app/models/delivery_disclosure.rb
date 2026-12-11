@@ -31,6 +31,9 @@ class DeliveryDisclosure < ApplicationRecord
   scope :approved, -> { where(status: "approved") }
   scope :draft, -> { where(status: "draft") }
   scope :latest_first, -> { order(published_at: :desc, id: :desc) }
+  # A row recorded ahead of its published_at (an effective date set when
+  # publishing) waits for that time; any other row is in effect as recorded.
+  scope :in_effect, ->(at = Time.current) { published.where(published_at: ..at).or(published.where("published_at <= created_at")) }
 
   def readonly?
     persisted?
@@ -40,11 +43,10 @@ class DeliveryDisclosure < ApplicationRecord
     Digest::SHA256.hexdigest(text.to_s)
   end
 
-  # Prefer the latest published approved disclosure for a kind; fall back to
-  # the latest published draft disclosure while legal review is pending.
-  def self.current_for(kind)
-    scope = for_kind(kind).published
-    scope.approved.latest_first.first || scope.draft.latest_first.first
+  # The latest disclosure in effect for a kind, approved or not. Publishing an
+  # EmployeeLegalText may set a future published_at (its effective date).
+  def self.current_for(kind, at: Time.current)
+    for_kind(kind).in_effect(at).latest_first.first
   end
 
   def approved?

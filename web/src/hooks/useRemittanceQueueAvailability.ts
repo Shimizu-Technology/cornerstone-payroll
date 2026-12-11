@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { createContext, useEffect, useState } from 'react';
 import { remittanceQueueApi } from '@/services/remittance-queue';
 
 /** Waits before retrying a failed check: a dropped request shouldn't hide the link for the whole session. */
@@ -16,6 +16,19 @@ function isTransientFailure(error: unknown): boolean {
   return status === 408 || status === 429 || status >= 500 || status === 0;
 }
 
+const AVAILABILITY_CHANGED = 'remittance-queue-availability-changed';
+
+/** Tells the signed-in layout to ask again, e.g. after a module switch changes which clients have the queue. */
+export function announceRemittanceQueueChange(): void {
+  globalThis.window?.dispatchEvent(new Event(AVAILABILITY_CHANGED));
+}
+
+/**
+ * The signed-in layout's answer, shared with page links (the Inbox's "Withheld
+ * money") so a page doesn't ask the same question again. Null outside the layout.
+ */
+export const RemittanceQueueAvailabilityContext = createContext<boolean | null>(null);
+
 /**
  * True when at least one eligible live payroll client has the withheld-money queue
  * turned on for this staff member, the same check the Inbox uses before showing its
@@ -27,6 +40,14 @@ export function useRemittanceQueueAvailability(scope: string, enabled: boolean):
   const [available, setAvailable] = useState<{ key: string; value: boolean } | null>(null);
   const [attempt, setAttempt] = useState({ key: scope, count: 0 });
   const attemptCount = attempt.key === scope ? attempt.count : 0;
+  const [changes, setChanges] = useState(0);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const changed = (): void => setChanges((count) => count + 1);
+    window.addEventListener(AVAILABILITY_CHANGED, changed);
+    return () => window.removeEventListener(AVAILABILITY_CHANGED, changed);
+  }, [enabled]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -55,7 +76,7 @@ export function useRemittanceQueueAvailability(scope: string, enabled: boolean):
       window.removeEventListener('focus', retry);
       window.removeEventListener('online', retry);
     };
-  }, [enabled, scope, attemptCount]);
+  }, [enabled, scope, attemptCount, changes]);
 
   return Boolean(enabled && available?.key === scope && available.value);
 }

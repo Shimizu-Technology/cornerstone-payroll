@@ -105,7 +105,7 @@ function IdentityFields({ draft, setDraft, problems, token }: { draft: IdentityD
   );
 }
 
-function TermsCheckbox({ terms, loadFailed, reload, checked, onChange, error }: { loadFailed: boolean; reload: () => void; terms: EmployeeTerms | null | undefined; checked: boolean; onChange: (checked: boolean) => void; error?: string | null }): ReactElement | null {
+export function TermsCheckbox({ terms, loadFailed, reload, checked, onChange, error }: { loadFailed: boolean; reload: () => void; terms: EmployeeTerms | null | undefined; checked: boolean; onChange: (checked: boolean) => void; error?: string | null }): ReactElement | null {
   if (loadFailed) return (
     <>
       <FormMessage tone="bad">Couldn’t load the Employee App Terms. Please try again.</FormMessage>

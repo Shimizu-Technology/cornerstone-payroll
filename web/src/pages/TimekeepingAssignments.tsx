@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRunWithFeedback } from '@/components/ui/run-with-feedback';
 import { ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
+import { ArchivedListSection } from '@/components/ui/ArchivedListSection';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { ApiError } from '@/services/api';
 import {
   parseTimeToMinutes,
   timekeepingAssignmentsApi,
   type TimekeepingAssignmentsWorkspace,
+  type TimekeepingSite,
   type TimekeepingWorkerDetail,
 } from '@/services/timekeeping-assignments';
 
@@ -67,6 +70,11 @@ export default function TimekeepingAssignments() {
   // Catalog form state
   const [siteName, setSiteName] = useState('');
   const [siteCode, setSiteCode] = useState('');
+  const [editingSite, setEditingSite] = useState<TimekeepingSite | null>(null);
+  const [editSiteName, setEditSiteName] = useState('');
+  const [editSiteCode, setEditSiteCode] = useState('');
+  const [editSiteError, setEditSiteError] = useState('');
+  const [savingSiteEdit, setSavingSiteEdit] = useState(false);
   const [groupName, setGroupName] = useState('');
   const [reviewerSelections, setReviewerSelections] = useState<Record<number, string>>({});
   const [categoryName, setCategoryName] = useState('');
@@ -190,6 +198,51 @@ export default function TimekeepingAssignments() {
     setSaving(false);
   }
 
+  function openRenameSite(site: TimekeepingSite) {
+    setEditingSite(site);
+    setEditSiteName(site.name);
+    setEditSiteCode(site.code ?? '');
+    setEditSiteError('');
+  }
+
+  function closeRenameSite() {
+    if (savingSiteEdit) return;
+    setEditingSite(null);
+    setEditSiteError('');
+  }
+
+  async function handleSaveSiteRename(event: FormEvent) {
+    event.preventDefault();
+    if (!editingSite || savingSiteEdit) return;
+    const trimmedName = editSiteName.trim();
+    if (!trimmedName) {
+      setEditSiteError('Enter a site name.');
+      return;
+    }
+    setSavingSiteEdit(true);
+    setEditSiteError('');
+    try {
+      await timekeepingAssignmentsApi.updateSite(editingSite.id, {
+        name: trimmedName,
+        code: editSiteCode.trim() || null,
+      });
+      setEditingSite(null);
+      notify({ tone: 'success', message: `Renamed site to "${trimmedName}".` });
+      try {
+        await loadWorkspace({ afterSave: true });
+        if (selectedEmployeeIdRef.current !== null) {
+          await loadWorkerDetail(selectedEmployeeIdRef.current, evidencePageRef.current, { preserveDraft: true, afterSave: true });
+        }
+      } catch {
+        notify({ tone: 'warning', message: 'Site saved, but the page could not refresh. Reload to see the latest list.' });
+      }
+    } catch (err) {
+      setEditSiteError(err instanceof Error && err.message ? err.message : 'Unable to rename site.');
+    } finally {
+      setSavingSiteEdit(false);
+    }
+  }
+
   async function runAssignmentSave(targetEmployeeId: number, action: () => Promise<void>, successMessage: string) {
     setSaving(true);
     await run(action, {
@@ -258,6 +311,7 @@ export default function TimekeepingAssignments() {
   }
 
   const activeSites = workspace.sites.filter((s) => s.status === 'active');
+  const archivedSites = workspace.sites.filter((s) => s.status === 'archived');
   const activeGroups = workspace.review_groups.filter((g) => g.status === 'active');
   const activeCategories = workspace.work_categories.filter((c) => c.status === 'active');
   const activeSchedules = workspace.schedules.filter((s) => s.status === 'active');
@@ -336,19 +390,35 @@ export default function TimekeepingAssignments() {
               <Input value={siteCode} onChange={(e) => setSiteCode(e.target.value)} placeholder="Code (optional)" aria-label="Site code" className="w-32" />
               <Button type="submit" disabled={saving || !siteName.trim()}>Add site</Button>
             </form>
-            <ul className="divide-y text-sm">
-              {workspace.sites.map((site) => (
-                <li key={site.id} className="flex items-center justify-between py-2">
-                  <span>
-                    {site.name}{site.code ? ` (${site.code})` : ''}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <Badge variant={site.status === 'active' ? 'success' : 'default'}>{site.status}</Badge>
-                    {site.status === 'active' && (
+            {activeSites.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-neutral-200 bg-neutral-50/60 px-3 py-3 text-sm text-neutral-600">
+                No active sites yet. Add a site above{archivedSites.length > 0 ? ' or restore an archived site below' : ''}.
+              </p>
+            ) : (
+              <ul className="divide-y text-sm" data-testid="active-sites-list">
+                {activeSites.map((site) => (
+                  <li key={site.id} data-testid={`site-row-${site.id}`} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <span className="min-w-0 break-words font-medium text-neutral-900">
+                      {site.name}{site.code ? ` (${site.code})` : ''}
+                    </span>
+                    <div className="flex flex-nowrap items-center gap-2 overflow-x-auto">
+                      <Badge variant="success">active</Badge>
                       <Button
+                        type="button"
                         size="sm"
                         variant="outline"
-                        disabled={saving}
+                        className="min-h-11 shrink-0 whitespace-nowrap"
+                        disabled={saving || savingSiteEdit}
+                        onClick={() => openRenameSite(site)}
+                      >
+                        Rename
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11 shrink-0 whitespace-nowrap"
+                        disabled={saving || savingSiteEdit}
                         onClick={() => {
                           void runCatalogAction(async () => {
                             await timekeepingAssignmentsApi.archiveSite(site.id);
@@ -357,11 +427,45 @@ export default function TimekeepingAssignments() {
                       >
                         Archive
                       </Button>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <ArchivedListSection
+              label="Archived"
+              count={archivedSites.length}
+              description="Kept for audit history"
+              data-testid="archived-sites-section"
+            >
+              <ul className="divide-y divide-neutral-200/80 rounded-lg border border-neutral-200 bg-white text-sm">
+                {archivedSites.map((site) => (
+                  <li key={site.id} data-testid={`site-row-${site.id}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
+                    <span className="min-w-0 break-words text-neutral-700">
+                      {site.name}{site.code ? ` (${site.code})` : ''}
+                    </span>
+                    <div className="flex flex-nowrap items-center gap-2 overflow-x-auto">
+                      <Badge variant="default">archived</Badge>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11 shrink-0 whitespace-nowrap"
+                        disabled={saving || savingSiteEdit}
+                        onClick={() => {
+                          void runCatalogAction(async () => {
+                            await timekeepingAssignmentsApi.unarchiveSite(site.id);
+                          }, `Restored site ${site.name}.`);
+                        }}
+                      >
+                        Restore
+                      </Button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </ArchivedListSection>
           </CardContent>
         </Card>
 
@@ -901,6 +1005,64 @@ export default function TimekeepingAssignments() {
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={editingSite !== null} onOpenChange={(next) => { if (!next) closeRenameSite(); }}>
+        <DialogContent className="w-full max-w-md overflow-x-hidden">
+          <DialogHeader>
+            <DialogTitle>Rename site</DialogTitle>
+            <DialogDescription>
+              Update the site name or optional short code. Past shifts keep their recorded site snapshot.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={(e) => { void handleSaveSiteRename(e); }} className="mt-4 space-y-4">
+            <div className="space-y-1.5">
+              <label htmlFor="rename-site-name" className="block text-sm font-medium text-neutral-800">
+                Site name
+              </label>
+              <Input
+                id="rename-site-name"
+                value={editSiteName}
+                onChange={(e) => {
+                  setEditSiteName(e.target.value);
+                  if (editSiteError) setEditSiteError('');
+                }}
+                maxLength={120}
+                disabled={savingSiteEdit}
+                placeholder="e.g. Tamuning Main Clinic"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="rename-site-code" className="block text-sm font-medium text-neutral-800">
+                Code (optional)
+              </label>
+              <Input
+                id="rename-site-code"
+                value={editSiteCode}
+                onChange={(e) => {
+                  setEditSiteCode(e.target.value);
+                  if (editSiteError) setEditSiteError('');
+                }}
+                maxLength={40}
+                disabled={savingSiteEdit}
+                placeholder="e.g. TAM"
+              />
+            </div>
+            {editSiteError && (
+              <p role="alert" className="text-sm text-red-700">
+                {editSiteError}
+              </p>
+            )}
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" className="min-h-11" disabled={savingSiteEdit} onClick={closeRenameSite}>
+                Cancel
+              </Button>
+              <Button type="submit" className="min-h-11" loading={savingSiteEdit} loadingLabel="Saving…">
+                Save changes
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

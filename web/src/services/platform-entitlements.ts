@@ -1,5 +1,6 @@
 import api, { ApiError, getActiveCompanyId, getApiBaseUrl } from '@/services/api';
 import { supportToken } from '@/support/grant';
+import { trackedFetch } from '@/lib/tracked-fetch';
 
 // Platform entitlements: what a company or organization is allowed to use.
 // Switches (module_switches, organization module switches, the Employee App
@@ -369,7 +370,7 @@ function selectedCompanyHeader(): Record<string, string> {
 function sendWrite(token: string, path: string, body: object, headers: Record<string, string>): Promise<Response> {
   // A support view is read only, and this raw request skips the app's request wrapper.
   if (supportToken) return Promise.reject(new ApiError('This support session is view only.', 403));
-  return fetch(`${getApiBaseUrl()}${path}`, {
+  return trackedFetch(`${getApiBaseUrl()}${path}`, {
     method: 'PATCH',
     cache: 'no-store',
     redirect: 'error',

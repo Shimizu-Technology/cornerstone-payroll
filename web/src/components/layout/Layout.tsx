@@ -15,7 +15,7 @@ import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
 import { useActivityHeartbeat } from '@/hooks/useActivityHeartbeat';
 import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
 import { useAccountingHandoffAvailability } from '@/hooks/useAccountingHandoffAvailability';
-import { useRemittanceQueueAvailability } from '@/hooks/useRemittanceQueueAvailability';
+import { RemittanceQueueAvailabilityContext, useRemittanceQueueAvailability } from '@/hooks/useRemittanceQueueAvailability';
 import { canViewReleaseNotes, useReleaseNotesUnread } from '@/hooks/useReleaseNotesUnread';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -338,7 +338,9 @@ export function Layout() {
             }`}
           >
             <div key={location.pathname === '/app/client-inbox' ? `client-inbox:${activeOrganizationId ?? 'no-organization'}` : financePage ? `finance:${activeOrganizationId ?? 'no-organization'}` : displayedCompanyId ?? 'no-company'} className="min-h-full">
-              {outlet ?? <Outlet />}
+              <RemittanceQueueAvailabilityContext.Provider value={remittanceQueueAvailable}>
+                {outlet ?? <Outlet />}
+              </RemittanceQueueAvailabilityContext.Provider>
             </div>
           </div>
 
