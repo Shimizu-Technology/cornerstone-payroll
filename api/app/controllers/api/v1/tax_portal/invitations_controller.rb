@@ -44,6 +44,10 @@ module Api
         def require_portal_link_scope?
           false
         end
+
+        def require_portal_origin_when_configured?
+          true
+        end
       end
     end
   end

@@ -96,6 +96,11 @@ module TaxClientPortalGuards
         FROM #{target}.#{TABLE} l
         JOIN #{target}.users u ON u.id = l.user_id AND u.active
         JOIN #{target}.organizations o ON o.id = l.organization_id AND o.status = 'active'
+        JOIN #{target}.tax_clients tc
+          ON tc.id = l.tax_client_id
+         AND tc.organization_id = l.organization_id
+         AND tc.archived_at IS NULL
+         AND tc.system_kind IS NULL
         WHERE p_user_id IS NOT NULL
           AND l.user_id = p_user_id
           AND l.status = 'active'
@@ -171,6 +176,11 @@ module TaxClientPortalGuards
           l.notification_preference::text AS notification_preference
         FROM #{target}.#{TABLE} l
         JOIN #{target}.organizations o ON o.id = l.organization_id AND o.status = 'active'
+        JOIN #{target}.tax_clients tc
+          ON tc.id = l.tax_client_id
+         AND tc.organization_id = l.organization_id
+         AND tc.archived_at IS NULL
+         AND tc.system_kind IS NULL
         WHERE p_token_digest IS NOT NULL
           AND p_token_digest ~ '^[0-9a-f]{64}$'
           AND l.invite_token_digest = p_token_digest
@@ -188,13 +198,23 @@ module TaxClientPortalGuards
   end
 
   def self.links_for_user_scope_predicate(target)
+    rls_mode = "coalesce(current_setting('app.rls_mode', true), '')"
     <<~SQL.squish
       (
-        #{target}.app_try_website_scope() IS NULL
+        #{target}.app_try_company_id() IS NULL
+        AND #{target}.app_try_website_scope() IS NULL
         AND #{target}.app_try_website_org_scope() IS NULL
         AND #{target}.app_try_website_company_scope() IS NULL
         AND #{target}.app_try_website_public_site_id() IS NULL
-        AND (#{target}.app_try_tax_scope() IS NULL OR #{target}.app_try_tax_scope() IN ('system', 'portal'))
+        AND (
+          (#{rls_mode} IN ('', 'system') AND #{target}.app_try_tax_scope() IS NULL)
+          OR (#{rls_mode} = 'tax_system' AND #{target}.app_try_tax_scope() = 'system')
+          OR (
+            #{target}.app_try_tax_scope() = 'portal'
+            AND l.organization_id = #{target}.app_try_organization_id()
+            AND l.tax_client_id = #{target}.app_try_tax_client_id()
+          )
+        )
       )
     SQL
   end

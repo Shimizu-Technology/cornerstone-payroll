@@ -91,9 +91,11 @@ module TaxPortal
           end
 
           organization = Organization.find_by(id: link.organization_id)
-          unless organization&.active? && client_portal_switch_active?(organization.id)
+          tax_client = link.tax_client
+          unless organization&.active? && client_portal_switch_active?(organization.id) &&
+              tax_client.present? && tax_client.archived_at.nil? && tax_client.system_kind.nil?
             outcome = not_found(
-              "Organization inactive or org.tax_practice.client_portal is off",
+              "Organization inactive, client archived, or org.tax_practice.client_portal is off",
               organization_id: link.organization_id,
               tax_client_id: link.tax_client_id
             )
@@ -176,13 +178,18 @@ module TaxPortal
 
       outcome
     rescue ActiveRecord::RecordNotUnique => error
-      conflict_code = error.message.include?("idx_tax_client_account_links_active_user_client") ? "portal_link_already_active" : "email_already_in_use"
+      conflict_code, conflict_message =
+        if error.message.include?("idx_tax_client_account_links_active_user_client")
+          [ "portal_link_already_active", "This account is already linked to this tax client profile." ]
+        elsif error.message.include?("index_users_on_clerk_id")
+          [ "account_already_bound", "This sign-in is already linked to an account. Please retry your invitation." ]
+        else
+          [ "email_already_in_use", "An account with this email already exists. Sign in with your existing account or contact your tax firm." ]
+        end
       refused(
         :conflict,
         code: conflict_code,
-        error: conflict_code == "portal_link_already_active" ?
-          "This account is already linked to this tax client profile." :
-          "An account with this email already exists. Sign in with your existing account or contact your tax firm.",
+        error: conflict_message,
         audit_reason: "Unique constraint refused portal invite redemption (#{conflict_code})",
         organization_id: invite.organization_id,
         tax_client_id: invite.tax_client_id
@@ -237,6 +244,9 @@ module TaxPortal
 
     def resolve_or_create_user!(link, organization)
       if @current_user
+        email_error = verify_invited_email_match(link, @current_user.email)
+        return [ nil, false, email_error ] if email_error
+
         demo_error = verify_demo_organization_email(organization, @current_user.email, link)
         return [ nil, false, demo_error ] if demo_error
 
@@ -259,6 +269,9 @@ module TaxPortal
           )
         ]
       end
+
+      email_error = verify_invited_email_match(link, email)
+      return [ nil, false, email_error ] if email_error
 
       demo_error = verify_demo_organization_email(organization, email, link)
       return [ nil, false, demo_error ] if demo_error
@@ -310,6 +323,23 @@ module TaxPortal
       fallback_email = @token_payload["email"].to_s.strip.downcase.presence || link.invited_email.to_s.strip.downcase.presence
       fallback_name = @token_payload["name"].to_s.strip.presence
       { email: fallback_email, name: fallback_name }
+    end
+
+    def verify_invited_email_match(link, email)
+      expected = link.invited_email.to_s.strip.downcase
+      return nil if expected.blank?
+
+      actual = email.to_s.strip.downcase
+      return nil if actual.present? && ActiveSupport::SecurityUtils.secure_compare(actual, expected)
+
+      refused(
+        :forbidden,
+        code: "invite_email_mismatch",
+        error: "This portal invitation was sent to a different email address. Sign in with the invited email address or ask your tax firm for a new invitation.",
+        audit_reason: "Signed-in email did not match portal invitation email",
+        organization_id: link.organization_id,
+        tax_client_id: link.tax_client_id
+      )
     end
 
     def verify_demo_organization_email(organization, email, link)

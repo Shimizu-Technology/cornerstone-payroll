@@ -276,7 +276,8 @@ RSpec.describe "Tax Client Portal auth, cross-org links, MFA-gated redemption, a
         client: client_b,
         relationship: "authorized_representative",
         authorization_basis: "sec_7216_disclosure_consent",
-        consent: consent
+        consent: consent,
+        invited_email: dual_payroll_user.email
       )
 
       post "/api/v1/tax_portal/invitations/redeem",
@@ -317,6 +318,78 @@ RSpec.describe "Tax Client Portal auth, cross-org links, MFA-gated redemption, a
       expect(response.parsed_body["code"]).to eq("email_already_in_use")
       expect(dual_payroll_user.reload.clerk_id).to eq("user_p302_dual_client")
       expect(TenantScope.with_tax_staff(org_b.id) { invite.reload.status }).to eq("invited")
+    end
+
+    it "refuses invite redemption for mismatched email, wrong portal host, Payroll-origin token, expired invite, and archived client" do
+      client_b = create_tax_client!(org_b, first_name: "GuardChecks")
+      invite, raw_token = create_invite!(org: org_b, client: client_b, invited_email: "expected.recipient@example.test")
+
+      # Mismatched signed-in email is refused without creating a user or consuming the invite.
+      expect {
+        post "/api/v1/tax_portal/invitations/redeem",
+          params: { token: raw_token },
+          headers: jwt_headers(
+            sub: "user_p302_wrong_email",
+            azp: org_b_portal_origin,
+            extra_claims: { email: "someone.else@example.test" }
+          )
+      }.not_to change(User, :count)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("invite_email_mismatch")
+      expect(TenantScope.with_tax_staff(org_b.id) { invite.reload.status }).to eq("invited")
+
+      # Org B invite redeemed on Org A portal host returns uniform 404.
+      post "/api/v1/tax_portal/invitations/redeem",
+        params: { token: raw_token },
+        headers: jwt_headers(
+          sub: "user_p302_wrong_host",
+          azp: org_a_portal_origin,
+          extra_claims: { email: "expected.recipient@example.test" }
+        )
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq({ "error" => "Not found" })
+
+      # Payroll-origin token is refused on redeem when TAX_PORTAL_BASE_DOMAIN is configured.
+      post "/api/v1/tax_portal/invitations/redeem",
+        params: { token: raw_token },
+        headers: jwt_headers(
+          sub: "user_p302_payroll_origin",
+          azp: payroll_origin,
+          extra_claims: { email: "expected.recipient@example.test" }
+        )
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("tax_portal_origin_required")
+
+      # Expired invite returns uniform 404.
+      _expired_invite, expired_token = create_invite!(
+        org: org_b,
+        client: client_b,
+        invited_email: "expired.recipient@example.test",
+        expires_at: 1.minute.ago
+      )
+      post "/api/v1/tax_portal/invitations/redeem",
+        params: { token: expired_token },
+        headers: jwt_headers(
+          sub: "user_p302_expired",
+          azp: org_b_portal_origin,
+          extra_claims: { email: "expired.recipient@example.test" }
+        )
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq({ "error" => "Not found" })
+
+      # Archived tax client invite returns uniform 404.
+      TenantScope.with_tax_staff(org_b.id) do
+        client_b.update!(archived_at: Time.current, archived_by: admin_b)
+      end
+      post "/api/v1/tax_portal/invitations/redeem",
+        params: { token: raw_token },
+        headers: jwt_headers(
+          sub: "user_p302_archived",
+          azp: org_b_portal_origin,
+          extra_claims: { email: "expected.recipient@example.test" }
+        )
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq({ "error" => "Not found" })
     end
   end
 
@@ -529,6 +602,12 @@ RSpec.describe "Tax Client Portal auth, cross-org links, MFA-gated redemption, a
         "relationship" => "self"
       )
       expect(body.to_json).not_to include("SwitcherTaxpayer")
+      # Portal-origin /auth/me never leaks Payroll workspace fields even for dual-role users.
+      expect(body.dig("user", "company_id")).to be_nil
+      expect(body.dig("user", "assigned_company_ids")).to eq([])
+      expect(body.dig("user", "capabilities")).to eq([])
+      expect(body["features"]).to be_nil
+      expect(body["entitlements"]).to be_nil
 
       # Still requires MFA on /api/v1/auth/me when presenting a portal origin token even if REQUIRE_MFA=false.
       get "/api/v1/auth/me",

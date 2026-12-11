@@ -25,14 +25,16 @@ module Api
       # 9. Unconditional MfaPolicy verification (surface: :tax_portal, independent
       #    of REQUIRE_MFA), active user check (skipping payroll_access_allowed?),
       #    SharedIdentity::SessionFence, and W4AssistedSigning facilitator fence.
-      # 10. Resolve active TaxClientAccountLink (via tax_portal_links_for_user),
-      #     verify link.organization.active? and org.tax_practice.client_portal
+      # 10. Resolve active TaxClientAccountLink (via tax_portal_links_for_user)
+      #     and re-verify link.organization.active? and org.tax_practice.client_portal
       #     via organization_module_runtime_state, returning uniform 404 when
       #     unlinked, revoked, or switched off.
       # 11. Enter TenantScope.with_tax_portal(link.organization_id,
       #     link.tax_client_id, link_id: link.id) for profile-scoped actions.
       class BaseController < ActionController::API
         include TaxAuditable
+
+        rescue_from TaxAuditLog::AppendFailed, with: :render_tax_audit_unavailable
 
         CACHE_CONTROL_HEADER = "private, no-store"
         LINK_ID_HEADER = "X-Tax-Portal-Link-Id"
@@ -105,6 +107,14 @@ module Api
                 actor_user_id: nil
               )
             end
+          elsif require_portal_origin_when_configured? && TaxPortalOriginRegistry.configured?
+            return render_tax_denied(
+              :forbidden,
+              reason: "Portal invite redemption requires a branded Tax Client Portal origin token",
+              code: "tax_portal_origin_required",
+              actor_type: "anonymous",
+              actor_user_id: nil
+            )
           end
 
           subject = @clerk_token_payload["sub"]
@@ -349,6 +359,10 @@ module Api
 
         def require_portal_link_scope?
           true
+        end
+
+        def require_portal_origin_when_configured?
+          false
         end
 
         def requested_portal_link_id

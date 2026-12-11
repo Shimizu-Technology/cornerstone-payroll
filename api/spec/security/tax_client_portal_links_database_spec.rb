@@ -148,7 +148,6 @@ RSpec.describe "Tax Client Portal links database guards", :rls do
       "policies" => %w[
         tax_isolation:*:restrictive
         tax_portal_select:r:permissive
-        tax_portal_update:w:permissive
         tax_staff:*:permissive
         tax_system:*:permissive
       ]
@@ -206,6 +205,19 @@ RSpec.describe "Tax Client Portal links database guards", :rls do
         accepted_at: Time.current
       )
     end
+    pending_sibling = TenantScope.with_tax_staff(org_a.id) do
+      _, digest = TaxClientAccountLink.generate_invite_token
+      TaxClientAccountLink.create!(
+        organization: org_a,
+        tax_client: client_a1,
+        relationship: "spouse",
+        authorization_basis: "joint_return_spouse",
+        status: "invited",
+        invited_email: "spouse.sibling@example.test",
+        invite_token_digest: digest,
+        invite_expires_at: 7.days.from_now
+      )
+    end
     TenantScope.with_tax_staff(org_b.id) do
       TaxClientAccountLink.create!(
         organization: org_b,
@@ -220,14 +232,16 @@ RSpec.describe "Tax Client Portal links database guards", :rls do
 
     # Tax staff sees only its own organization's links.
     TenantScope.with_tax_staff(org_a.id) do
-      expect(TaxClientAccountLink.pluck(:id)).to match_array([ link_a1.id, link_a2.id ])
+      expect(TaxClientAccountLink.pluck(:id)).to match_array([ link_a1.id, link_a2.id, pending_sibling.id ])
     end
 
-    # Portal scope sees ONLY the scoped tax_client_id, records link_id on Context,
-    # allows updating that client's link, and refuses INSERT/DELETE.
+    # Portal scope sees ONLY active links on the scoped tax_client_id (never pending
+    # invitations with invite_token_digest/invited_email), records link_id on Context,
+    # and refuses UPDATE/INSERT/DELETE in portal scope.
     TenantScope.with_tax_portal(org_a.id, client_a1.id, link_id: link_a1.id) do
       expect(TenantScope.current.link_id).to eq(link_a1.id)
       expect(TaxClientAccountLink.pluck(:id)).to eq([ link_a1.id ])
+      expect(TaxClientAccountLink.where(id: pending_sibling.id).count).to eq(0)
 
       # Identical nesting or inner call without link_id succeeds; conflicting link_id raises.
       TenantScope.with_tax_portal(org_a.id, client_a1.id) do
@@ -239,7 +253,10 @@ RSpec.describe "Tax Client Portal links database guards", :rls do
 
       expect(connection.exec_update(
         "UPDATE tax_client_account_links SET notification_preference = 'none' WHERE id = #{link_a1.id}"
-      )).to eq(1)
+      )).to eq(0)
+      expect(connection.exec_update(
+        "UPDATE tax_client_account_links SET user_id = #{dual_user.id}, status = 'active' WHERE id = #{pending_sibling.id}"
+      )).to eq(0)
       expect(connection.exec_update(
         "UPDATE tax_client_account_links SET notification_preference = 'none' WHERE id = #{link_a2.id}"
       )).to eq(0)
@@ -252,9 +269,10 @@ RSpec.describe "Tax Client Portal links database guards", :rls do
       expect(connection.exec_delete("DELETE FROM tax_client_account_links WHERE id = #{link_a1.id}")).to eq(0)
     end
 
-    # Payroll company and system scopes see zero rows and fail writes.
+    # Payroll company scope sees zero rows from both direct query and tax_portal_links_for_user.
     TenantScope.with_company(company_a.id) do
       expect(TaxClientAccountLink.count).to eq(0)
+      expect(TaxClientAccountLink.active_links_for_user(dual_user.id)).to eq([])
       refused(/row-level security/) do
         connection.execute(
           "INSERT INTO tax_client_account_links (organization_id, tax_client_id, relationship, status, created_at, updated_at) " \
@@ -390,13 +408,22 @@ RSpec.describe "Tax Client Portal links database guards", :rls do
       )
     end
 
-    # Cross-org lookup works before any scope AND inside Payroll with_company (for /auth/me).
+    # Cross-org lookup works before any scope and inside Payroll as_system (for /auth/me),
+    # returns zero rows inside Payroll with_company, and pins to the active client inside tax_portal.
     links = TaxClientAccountLink.active_links_for_user(dual_user.id)
     expect(links.map(&:id)).to eq([ link_a.id, link_b.id ])
     expect(links.map(&:portal_host_label)).to eq([ "harbor-tax", "coral-tax" ])
 
-    TenantScope.with_company(company_a.id) do
+    TenantScope.as_system(reason: "Verify /auth/me switcher lookup in system scope") do
       expect(TaxClientAccountLink.active_links_for_user(dual_user.id).map(&:id)).to eq([ link_a.id, link_b.id ])
+    end
+
+    TenantScope.with_company(company_a.id) do
+      expect(TaxClientAccountLink.active_links_for_user(dual_user.id)).to eq([])
+    end
+
+    TenantScope.with_tax_portal(org_a.id, client_a.id) do
+      expect(TaxClientAccountLink.active_links_for_user(dual_user.id).map(&:id)).to eq([ link_a.id ])
     end
 
     # Revoking the §7216 disclosure consent immediately removes the consent-gated link.

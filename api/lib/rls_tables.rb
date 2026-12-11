@@ -139,10 +139,11 @@ module RlsTables
   RLS_TAX_POLICY_OPTIONS = {
     # Staff read their own organization's entries; tax_audit_log_append writes.
     "tax_audit_logs" => { staff: :select }.freeze,
-    # A portal session reads and updates only links belonging to its own client
-    # (notification preference in p3.03 and self-revocation in p3.04; #983).
+    # A portal session reads only active links belonging to its own client
+    # (never pending invitations with invite_token_digest/invited_email, and
+    # read-only until p3.03/p3.04 adds an acting-link DB fence; #983).
     "tax_client_account_links" => {
-      portal: { client_column: "tax_client_id", commands: %i[select update] }.freeze
+      portal: { client_column: "tax_client_id", condition: "status = 'active'", commands: [ :select ] }.freeze
     }.freeze,
     # A portal session reads only its own client's documents that staff made
     # client_visible, that scanned clean and that aren't deleted (#973).

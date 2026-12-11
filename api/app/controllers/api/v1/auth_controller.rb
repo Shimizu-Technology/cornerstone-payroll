@@ -11,7 +11,8 @@ module Api
           return render json: { error: "Not authenticated" }, status: :unauthorized
         end
 
-        tax_portal_only_session = @tax_portal_only_auth_session == true
+        tax_portal_only_session = @tax_portal_only_auth_session == true ||
+          TaxPortalOriginRegistry.portal_origin?(@clerk_token_payload&.fetch("azp", nil))
         company_ids = if tax_portal_only_session
           []
         elsif Current.view_as_grant
@@ -160,7 +161,8 @@ module Api
       end
 
       def resolve_company_id
-        return nil if @tax_portal_only_auth_session
+        return nil if @tax_portal_only_auth_session ||
+          TaxPortalOriginRegistry.portal_origin?(@clerk_token_payload&.fetch("azp", nil))
 
         super
       end
