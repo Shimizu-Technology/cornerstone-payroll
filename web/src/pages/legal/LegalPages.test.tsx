@@ -36,6 +36,13 @@ describe('PrivacyPolicy', () => {
     ]);
   });
 
+  it('says the servers and database are in the United States, not Singapore', () => {
+    const { container } = renderPage(<PrivacyPolicy />);
+
+    expect(container.textContent).toContain('The application servers and database are in the United States (Oregon).');
+    expect(container.textContent).not.toMatch(/Singapore/);
+  });
+
   it('states the commitments a reviewer relies on', () => {
     renderPage(<PrivacyPolicy />);
 
