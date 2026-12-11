@@ -101,54 +101,56 @@ export function StaffEmployeeContactDetails(): ReactElement {
 
       <div className="relative z-0 space-y-8 p-4 sm:p-6 lg:p-8">
         {canViewSharedInboxReport && (
-          <div role="tablist" aria-label="Contact details sections" className="flex flex-wrap gap-2 border-b border-neutral-200 pb-4">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'grid'}
-              onClick={() => setTab('grid')}
-              className={cn(
-                'inline-flex min-h-10 items-center gap-2 rounded-full px-4 text-sm font-semibold transition',
-                activeTab === 'grid'
-                  ? 'bg-primary-700 text-white shadow-sm'
-                  : 'border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50',
-              )}
-            >
-              <Users className="h-4 w-4" aria-hidden="true" />
-              Contact details
-              {needsContactCount > 0 && (
-                <span className={cn(
-                  'rounded-full px-2 py-0.5 text-xs font-bold tabular-nums',
-                  activeTab === 'grid' ? 'bg-white/20 text-white' : 'bg-warning-100 text-warning-900',
-                )}>
-                  {needsContactCount} need details
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'shared-emails'}
-              onClick={() => setTab('shared-emails')}
-              className={cn(
-                'inline-flex min-h-10 items-center gap-2 rounded-full px-4 text-sm font-semibold transition',
-                activeTab === 'shared-emails'
-                  ? 'bg-primary-700 text-white shadow-sm'
-                  : 'border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50',
-              )}
-            >
-              <MailWarning className="h-4 w-4" aria-hidden="true" />
-              Shared & placeholder emails
-              {sharedReportSummary && sharedReportSummary.total_employee_records > 0 && (
-                <span className={cn(
-                  'rounded-full px-2 py-0.5 text-xs font-bold tabular-nums',
-                  activeTab === 'shared-emails' ? 'bg-white/20 text-white' : 'bg-danger-100 text-danger-800',
-                )}>
-                  {sharedReportSummary.total_employee_records}
-                </span>
-              )}
-            </button>
+          <div className="border-b border-neutral-200 pb-4">
+            <div role="tablist" aria-label="Contact details sections" data-scroll-row className="-m-2 flex flex-nowrap gap-2 overflow-x-auto p-2">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'grid'}
+                onClick={() => setTab('grid')}
+                className={cn(
+                  'inline-flex min-h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-full px-4 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2',
+                  activeTab === 'grid'
+                    ? 'bg-primary-700 text-white shadow-sm'
+                    : 'border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50',
+                )}
+              >
+                <Users className="h-4 w-4" aria-hidden="true" />
+                Contact details
+                {needsContactCount > 0 && (
+                  <span className={cn(
+                    'rounded-full px-2 py-0.5 text-xs font-bold tabular-nums',
+                    activeTab === 'grid' ? 'bg-white/20 text-white' : 'bg-warning-100 text-warning-900',
+                  )}>
+                    {needsContactCount} need details
+                  </span>
+                )}
+              </button>
+  
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'shared-emails'}
+                onClick={() => setTab('shared-emails')}
+                className={cn(
+                  'inline-flex min-h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-full px-4 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2',
+                  activeTab === 'shared-emails'
+                    ? 'bg-primary-700 text-white shadow-sm'
+                    : 'border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50',
+                )}
+              >
+                <MailWarning className="h-4 w-4" aria-hidden="true" />
+                Shared & placeholder emails
+                {sharedReportSummary && sharedReportSummary.total_employee_records > 0 && (
+                  <span className={cn(
+                    'rounded-full px-2 py-0.5 text-xs font-bold tabular-nums',
+                    activeTab === 'shared-emails' ? 'bg-white/20 text-white' : 'bg-danger-100 text-danger-800',
+                  )}>
+                    {sharedReportSummary.total_employee_records}
+                  </span>
+                )}
+              </button>
+            </div>
           </div>
         )}
 

@@ -292,6 +292,10 @@ describe('TimekeepingKiosks', () => {
       fireEvent.click(within(await screen.findByTestId('device-row-10')).getByRole('button', { name: 'New code' }));
       expect(await screen.findByText('Server busy. The previous pending code was revoked; create a new code above.')).toBeTruthy();
       expect(get).toHaveBeenCalledTimes(2);
+      const revokedToggle = await screen.findByTestId('revoked-kiosks-section-toggle');
+      expect(revokedToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByTestId('device-row-10')).toBeNull();
+      fireEvent.click(revokedToggle);
       await waitFor(() => expect(screen.getByTestId('device-status-10').textContent).toBe('Revoked'));
       expect(within(screen.getByTestId('device-row-10')).queryByRole('button', { name: 'New code' })).toBeNull();
 
@@ -477,6 +481,8 @@ describe('TimekeepingKiosks', () => {
 
     // The post-revoke load lands first; the older post-create load must not replace it.
     third.resolve({ ...baseWorkspace, devices: [revoked, newPairing.device] });
+    const revokedToggle = await screen.findByTestId('revoked-kiosks-section-toggle');
+    fireEvent.click(revokedToggle);
     await waitFor(() => {
       expect(screen.getByTestId('device-status-10').textContent).toBe('Revoked');
     });
@@ -549,5 +555,82 @@ describe('TimekeepingKiosks', () => {
     expect(await screen.findByRole('heading', { name: 'Time clock PINs' })).toBeTruthy();
     expect((await screen.findByRole('alert')).textContent).toContain('1 worker is locked out of the time clock');
     expect(screen.getByRole('button', { name: "Unlock Ana Cruz's number" })).toBeTruthy();
+  });
+
+  describe('revoked kiosks archived section', () => {
+    const revokedDevice: AdminKioskDevice = {
+      ...baseWorkspace.devices[0],
+      id: '99',
+      name: 'Audit Tablet 20261210',
+      status: 'revoked',
+      paired_at: '2026-12-01T08:00:00+10:00',
+      expires_at: null,
+      revoked_at: '2026-12-10T14:15:00+10:00',
+      revocation_reason: 'Revoked by site operator',
+    };
+
+    it('keeps revoked devices collapsed by default while showing active devices in the primary table', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue({
+        ...baseWorkspace,
+        devices: [baseWorkspace.devices[0], revokedDevice],
+      });
+
+      renderPage();
+
+      await screen.findByTestId('device-row-10');
+      expect(screen.queryByTestId('device-row-99')).toBeNull();
+      expect(screen.queryByText('Audit Tablet 20261210')).toBeNull();
+
+      const toggle = screen.getByTestId('revoked-kiosks-section-toggle');
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(toggle.textContent).toContain('Revoked');
+      expect(toggle.textContent).toContain('(1)');
+      expect(toggle.textContent).toContain('Kept for audit history');
+
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+      const revokedRow = screen.getByTestId('device-row-99');
+      expect(within(revokedRow).getByText('Audit Tablet 20261210')).toBeTruthy();
+      expect(within(revokedRow).getByText('Tamuning Clinic')).toBeTruthy();
+      expect(within(revokedRow).getByTestId('device-status-99').textContent).toBe('Revoked');
+      expect(within(revokedRow).getByText('Revoked by site operator')).toBeTruthy();
+      expect(within(revokedRow).getByText(/Revoked Dec 10, 2026/)).toBeTruthy();
+    });
+
+    it('shows the pairing empty state instead of a wall of revoked rows when 0 active kiosks exist', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue({
+        ...baseWorkspace,
+        devices: [
+          revokedDevice,
+          { ...revokedDevice, id: '100', name: 'Audit Tablet 20261210 B', revocation_reason: null },
+        ],
+      });
+
+      renderPage();
+
+      await screen.findByTestId('devices-empty-state');
+      expect(screen.getByText('No kiosks paired yet.')).toBeTruthy();
+      expect(screen.getByText(/Create a pairing code in Pair a new kiosk above/)).toBeTruthy();
+      expect(screen.queryByTestId('devices-table-scroll')).toBeNull();
+      expect(screen.queryByText('Audit Tablet 20261210')).toBeNull();
+
+      const toggle = screen.getByTestId('revoked-kiosks-section-toggle');
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(toggle.textContent).toContain('(2)');
+
+      fireEvent.click(toggle);
+      expect(screen.getByText('Audit Tablet 20261210')).toBeTruthy();
+      expect(screen.getByText('Audit Tablet 20261210 B')).toBeTruthy();
+    });
+
+    it('omits the revoked section when there are no revoked kiosks', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(baseWorkspace);
+
+      renderPage();
+
+      await screen.findByTestId('device-row-10');
+      expect(screen.queryByTestId('revoked-kiosks-section')).toBeNull();
+    });
   });
 });

@@ -173,7 +173,8 @@ for (const vp of VIEWPORTS) {
       expect(punches(state).map((p) => p.path)).toEqual(['/clock/out']);
       await tap(page, '[data-kiosk-undo]');
       await screenIs(page, 'worker');
-      await expect(page.locator('[data-kiosk-notice]')).toContainText('That action was undone. Your previous status is back.');
+      await expect(page.locator('[data-kiosk-notice]')).toContainText('Undone. Your clock-out was taken back.');
+      await expect(page.locator('[data-kiosk-notice]')).toContainText("You're still clocked in.");
       expect(state.calls.some((c) => /^\/actions\/[^/]+\/undo$/.test(c.path))).toBe(true);
       expect(errors).toEqual([]);
     });

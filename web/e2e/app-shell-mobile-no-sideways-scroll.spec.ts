@@ -170,6 +170,19 @@ for (const viewport of VIEWPORTS) {
       });
     }
 
+    test('pay period status filters stay on one row and scroll sideways', async ({ page }) => {
+      await page.goto('/companies/1/pay-runs');
+      const row = page.getByRole('group', { name: 'Filter pay periods by status' });
+      await expect(row).toBeVisible();
+      const tops = await row.getByRole('button').evaluateAll((buttons) => buttons.map((button) => Math.round(button.getBoundingClientRect().top)));
+      expect(new Set(tops).size, 'one row').toBe(1);
+      expect(await row.evaluate((el) => el.scrollWidth > el.clientWidth), 'row scrolls').toBe(true);
+      const last = row.getByRole('button').last();
+      await last.focus();
+      await expect(last).toBeInViewport();
+      await expectNoSidewaysScroll(page, 'pay period status filters');
+    });
+
     test('custom report dates', async ({ page }) => {
       await page.goto('/reports?report=tax-withholding-summary');
       await page.locator('#ts-period-mode').selectOption('custom');
