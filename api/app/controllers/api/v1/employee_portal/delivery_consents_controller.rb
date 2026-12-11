@@ -155,6 +155,9 @@ module Api
         # move the employee back to paper delivery. Permitted on both active links
         # and eligible former links (while former_access_until has not expired).
         # Repeating withdraw when no active consent exists is an idempotent 200.
+        # The employee gets one confirmation email per withdrawal; without a
+        # verified email the status payload says so and the app tells them to
+        # ask their employer for written confirmation.
         def withdraw
           kind = params[:kind].to_s
           unless DeliveryDisclosure::KINDS.include?(kind)
@@ -190,6 +193,8 @@ module Api
               consent: active_consent,
               actor: @current_user
             )
+            # The written confirmation (26 CFR 31.6051-1(j)(3)(v)(B)), sent after commit.
+            DeliveryConsents::WithdrawalConfirmation.schedule!(active_consent, employee: @employee)
             consent_record = active_consent
           end
 
@@ -200,7 +205,9 @@ module Api
               kind: consent_record.kind,
               disclosure_version: consent_record.disclosure_version,
               disclosure_digest: consent_record.disclosure_digest,
-              change_to_confirm_id: change_entry.id
+              change_to_confirm_id: change_entry.id,
+              withdrawal_confirmation: consent_record.withdrawal_confirmation_status,
+              withdrawal_confirmation_skip_reason: consent_record.withdrawal_confirmation_skip_reason
             })
           else
             skip_default_audit_log!

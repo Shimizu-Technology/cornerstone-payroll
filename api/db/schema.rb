@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_11_200000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_11_210000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1274,16 +1274,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_200000) do
     t.string "withdrawn_user_agent", limit: 512
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "withdrawal_confirmation_status", limit: 20
+    t.string "withdrawal_confirmation_skip_reason", limit: 40
+    t.string "withdrawal_confirmation_recipient_email"
+    t.integer "withdrawal_confirmation_attempts", default: 0, null: false
+    t.datetime "withdrawal_confirmation_sent_at"
     t.index ["company_id", "employee_id", "kind", "given_at", "id"], name: "idx_delivery_consents_employee_kind"
     t.index ["company_id", "employee_id", "kind"], name: "idx_delivery_consents_active_unique", unique: true, where: "(withdrawn_at IS NULL)"
     t.index ["delivery_disclosure_id"], name: "index_delivery_consents_on_delivery_disclosure_id"
     t.index ["employee_account_link_id"], name: "index_delivery_consents_on_employee_account_link_id"
     t.index ["user_id"], name: "index_delivery_consents_on_user_id"
     t.index ["withdrawn_by_user_id"], name: "index_delivery_consents_on_withdrawn_by_user_id"
+    t.index ["withdrawal_confirmation_status", "updated_at"], name: "idx_delivery_consents_withdrawal_confirmation_unsent", where: "((withdrawal_confirmation_status)::text = ANY ((ARRAY['pending'::character varying, 'failed'::character varying])::text[]))"
     t.check_constraint "disclosure_digest::text ~ '^[0-9a-f]{64}$'::text", name: "delivery_consents_digest_check"
     t.check_constraint "kind::text <> 'w2gu'::text OR access_proof_verified_at IS NOT NULL", name: "delivery_consents_w2gu_access_proof_check"
     t.check_constraint "kind::text = ANY (ARRAY['pay_statements'::character varying::text, 'w2gu'::character varying::text])", name: "delivery_consents_kind_check"
     t.check_constraint "method::text = ANY (ARRAY['employee_portal_checkbox'::character varying::text, 'employee_portal_pdf_verified'::character varying::text])", name: "delivery_consents_method_check"
+    t.check_constraint "withdrawal_confirmation_attempts >= 0", name: "delivery_consents_withdrawal_confirmation_attempts_check"
+    t.check_constraint "withdrawal_confirmation_status IS NULL OR (withdrawal_confirmation_status::text = ANY (ARRAY['pending'::character varying, 'sent'::character varying, 'skipped'::character varying, 'failed'::character varying]::text[]))", name: "delivery_consents_withdrawal_confirmation_status_check"
     t.check_constraint "withdrawn_at IS NULL OR withdrawn_at >= given_at", name: "delivery_consents_withdrawn_after_given_check"
   end
 

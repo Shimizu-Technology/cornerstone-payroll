@@ -12,6 +12,7 @@ import {
   type DeliveryConsentKind,
   type DeliveryConsentsState,
   type W2GuAccessProofChallenge,
+  type WithdrawalConfirmation,
 } from './contracts';
 import { useEmployeeAuth, useReadySession } from './contexts';
 import { longDate } from './format';
@@ -77,6 +78,29 @@ function statusChip(item: DeliveryConsentItem): ReactElement {
     return <Chip tone="neutral">Paper delivery (your choice)</Chip>;
   }
   return <Chip tone="neutral">Paper delivery</Chip>;
+}
+
+// The withdrawal's written confirmation goes by email; when it can't, the
+// employee asks their employer for it instead.
+function WithdrawalConfirmationNote({ confirmation }: { confirmation: WithdrawalConfirmation }): ReactElement {
+  if (confirmation.status === 'not_sent') {
+    const why = confirmation.reason === 'email_not_verified'
+      ? "We couldn't email you a confirmation because there's no verified email on file."
+      : "We couldn't email you a confirmation.";
+    return (
+      <div className="emp-notice-inline emp-notice-warn" role="note">
+        <p className="text-neutral-800">{why} Ask your employer for written confirmation of this change.</p>
+      </div>
+    );
+  }
+  return (
+    <p className="emp-inline-icon text-neutral-700">
+      <Mail aria-hidden="true" className="size-5 shrink-0" />
+      {confirmation.status === 'sent'
+        ? 'We emailed you a confirmation of this change.'
+        : "We're emailing you a confirmation of this change."}
+    </p>
+  );
 }
 
 function ConsentCard({
@@ -283,6 +307,9 @@ function ConsentCard({
           <p className="text-neutral-700">
             You withdrew electronic consent on <strong>{guamLongDate(item.lastWithdrawnAt)}</strong>. Paper copies will continue.
           </p>
+        )}
+        {item.status === 'withdrawn' && item.withdrawalConfirmation && (
+          <WithdrawalConfirmationNote confirmation={item.withdrawalConfirmation} />
         )}
 
         {disclosure ? (
