@@ -3,6 +3,7 @@ import { AppErrorFallback } from './components/AppErrorFallback';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { PostHogProvider } from './providers/PostHogProvider';
+import { isKioskPath, loadKioskScreen } from './employee/kioskLoader';
 import { captureInitialInviteToken } from './employee/signupState';
 import { initSentry, Sentry } from './lib/sentry';
 import { supportToken } from './support/grant';
@@ -16,15 +17,22 @@ initSentry();
 // No service worker here: nothing about an employee's pay is cached on the
 // device (M4-8). Analytics uses the shared privacy-scrubbed PostHog module,
 // gated by VITE_PUBLIC_POSTHOG_ENABLED, and stays off in staging and support sessions.
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <Sentry.ErrorBoundary fallback={({ error }) => <AppErrorFallback error={error} />}>
-      <StagingContext />
-      {supportToken ? <App /> : (
-        <PostHogProvider surface="employee">
-          <App />
-        </PostHogProvider>
-      )}
-    </Sentry.ErrorBoundary>
-  </StrictMode>
-);
+function render(): void {
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <Sentry.ErrorBoundary fallback={({ error }) => <AppErrorFallback error={error} />}>
+        <StagingContext />
+        {supportToken ? <App /> : (
+          <PostHogProvider surface="employee">
+            <App />
+          </PostHogProvider>
+        )}
+      </Sentry.ErrorBoundary>
+    </StrictMode>
+  );
+}
+
+// A kiosk loads the time clock first, then renders it ready to use. A failed
+// load renders anyway: the app loads it again and shows its error screen.
+if (!supportToken && isKioskPath(window.location.pathname)) void loadKioskScreen().then(render, render);
+else render();

@@ -17,9 +17,7 @@ import { SignOutProvider } from './employee/SignOut';
 import {
   AccessEndedScreen, BootScreen, ErrorState, LoadingState, NetworkErrorState, OfflineState, RateLimitedState, TemporarilyUnavailableState, TenantConnectionErrorScreen, TenantUnavailableScreen, TwoStepScreen, UnavailableScreen, UnlinkedAccountScreen, type TwoStepAuto,
 } from './employee/StateScreens';
-// The time clock stays in the first download: kiosks run with a frozen clock in
-// their browser tests, where a suspended screen would never be revealed.
-import { KioskScreen } from './employee/kiosk';
+import { loadedKioskScreen, loadKioskScreen } from './employee/kioskLoader';
 import { HomeTab, PayTab } from './employee/pay';
 import { PAPERLESS_PATH } from './employee/paperlessState';
 import { EmployerPicker } from './employee/picker';
@@ -33,7 +31,7 @@ import { supportToken } from './support/grant';
 import { useSupportView } from './support/useSupportView';
 import './employee/employee.css';
 
-// Only sign-in, the shell, Home (with Pay) and the kiosk are in the first download: on a
+// Only sign-in, the shell and Home (with Pay) are in the first download: on a
 // phone over 3G every screen in that bundle cost download and parse time
 // before Home could show. The other screens load when opened, and the tab
 // screens are fetched in the background once the employee's session is ready.
@@ -42,6 +40,7 @@ const loadClock = () => import('./employee/clock');
 const loadSchedule = () => import('./employee/schedule');
 const loadMyInfo = () => import('./employee/myinfo');
 const loadTaxes = () => import('./employee/taxes');
+const LazyKioskScreen = lazy(() => loadKioskScreen().then((Screen) => ({ default: Screen })));
 const HelpTab = lazy(() => loadHelp().then((m) => ({ default: m.HelpTab })));
 const ClockScreen = lazy(() => loadClock().then((m) => ({ default: m.ClockScreen })));
 const WorkLinesScreen = lazy(() => import('./employee/work-lines').then((m) => ({ default: m.WorkLinesScreen })));
@@ -195,6 +194,12 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
   );
 }
 
+// employee-main loads the kiosk before rendering /kiosk; reached any other way it loads on demand.
+function KioskEntry(): ReactElement {
+  const Screen = loadedKioskScreen();
+  return Screen ? <Screen /> : <LazyKioskScreen />;
+}
+
 const SIGN_UP_PATHS = new Set(['/activate', '/sign-up', '/sign-up/done', '/claim', '/add-access', '/reactivate']);
 
 function AppRoutes({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactElement {
@@ -203,7 +208,7 @@ function AppRoutes({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactElement 
 
   const path = location.pathname.replace(/\/+$/, '') || '/';
   if (supportToken) return isSignedIn ? <EmployeeSupportView token={supportToken} /> : <SupportSignIn />;
-  if (path === '/kiosk' && !viewAs) return <KioskScreen />;
+  if (path === '/kiosk' && !viewAs) return <KioskEntry />;
   // A published Terms or Privacy Notice version, readable signed in or not.
   if (/^\/legal\/(terms|privacy)\/[^/]+$/.test(path)) {
     return <Routes><Route path="/legal/:kind/:version" element={<LegalDocumentScreen />} /></Routes>;
