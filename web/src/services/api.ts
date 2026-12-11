@@ -211,8 +211,9 @@ async function readApiError(response: Response, options?: { readOnly?: boolean; 
   const retryAfterSeconds = [headerSeconds, payloadSeconds].find((value) => Number.isSafeInteger(value) && value > 0);
   const message = apiErrorMessage(data, response.status, { ...options, retryAfterSeconds });
   const error = new ApiError(message, response.status, payload.details as ApiError['details'], data);
-  if (response.status === 403 && isMfaRequiredCode(payload.code) && options?.notifyMfa !== false) {
-    globalThis.window?.dispatchEvent(new CustomEvent(MFA_REQUIRED_EVENT, { detail: { code: payload.code, message } }));
+  if (response.status === 403 && isMfaRequiredCode(payload.code)) {
+    // A silent read leaves the second-step prompt to the request that reports it.
+    if (options?.notifyMfa !== false) globalThis.window?.dispatchEvent(new CustomEvent(MFA_REQUIRED_EVENT, { detail: { code: payload.code, message } }));
   }
   if (error.isWriteMaintenance) {
     const seconds = Number(response.headers.get('Retry-After'));
