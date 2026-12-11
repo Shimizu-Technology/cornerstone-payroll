@@ -73,11 +73,11 @@ describe('application surface build', () => {
     expect(modules).not.toContainEqual(expect.stringMatching(/\/src\/employee\/DevPreviewAuth\.tsx$/));
 
     // The first download on a phone is sign-in, the shell and Home (with Pay):
-    // every other screen and the phone-number library load when opened.
+    // every other screen, the phone-number library and the kiosk load when opened.
     expect(entryModules).toContainEqual(expect.stringMatching(/\/src\/employee\/pay\.tsx$/));
     expect(entryModules).toContainEqual(expect.stringMatching(/\/src\/employee\/screens\.tsx$/));
     for (const deferred of [
-      /\/src\/employee\/(?:clock|schedule|work-lines|work-summary|myinfo|taxes|withholding|w4-form|signup|legal|help|security|time-only)\.tsx$/,
+      /\/src\/employee\/kiosk\//, /\/src\/employee\/kiosk\.tsx$/, /\/src\/employee\/(?:clock|schedule|work-lines|work-summary|myinfo|taxes|withholding|w4-form|signup|legal|help|security|time-only)\.tsx$/,
       /node_modules\/libphonenumber-js\//,
     ]) {
       expect(entryModules).not.toContainEqual(expect.stringMatching(deferred));
