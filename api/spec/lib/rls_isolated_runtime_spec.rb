@@ -90,16 +90,16 @@ RSpec.describe "Isolated Tax RLS runtime helpers" do
       end
     end
 
-    it "passes with the registered Tax tables on an owner-connected test database" do
+    it "passes with the registered Tax and Website tables on an owner-connected test database" do
       RlsDatabase.reset_isolated_runtime_cache!
       ActiveRecord::Base.connection_pool.with_connection do |connection|
         expect(RlsDatabase.isolated_runtime_failures(connection)).to eq([])
         status = RlsDatabase.isolated_table_status(connection)
-        expect(status.pluck("table")).to match_array(RlsTables::RLS_TAX_PROTECTED_TABLES)
-        expect(status.size).to eq(24)
-        expect(status.pluck("table")).to include(*PracticeOperationsGuards::TABLES)
+        expect(status.pluck("table")).to match_array(RlsTables::RLS_TAX_PROTECTED_TABLES + RlsTables::RLS_WEBSITE_PROTECTED_TABLES)
+        expect(status.size).to eq(30)
+        expect(status.pluck("table")).to include(*PracticeOperationsGuards::TABLES, *WebsiteModuleGuards::TABLES)
         expect(status).to all(include("installed" => true, "forced" => true, "policy" => true))
-        expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(8)
+        expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(10)
       end
     end
   end

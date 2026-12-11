@@ -1,0 +1,498 @@
+# frozen_string_literal: true
+
+module Api
+  module V1
+    module Admin
+      module Website
+        # Shared non-CompanyRlsScoped base for Organization and Company Website
+        # Admin APIs (#986). Never includes CompanyRlsScoped or Payroll Auditable:
+        # every request fails closed (503) if RlsDatabase.verify_isolated_runtime!
+        # fails, refuses View-As and impersonation tokens, refuses practice copies,
+        # enters TenantScope.with_website_org or TenantScope.with_website_company
+        # directly, and records mutations in isolated website_audit_logs.
+        class BaseController < ActionController::API
+          include ClerkAuthenticatable
+
+          ISOLATION_UNAVAILABLE = {
+            error: "Website administration is temporarily unavailable. Try again shortly.",
+            code: "website_isolation_unavailable"
+          }.freeze
+
+          prepend_before_action :require_website_isolation!
+          prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
+          around_action :reset_current_context, prepend: true
+          before_action :set_website_request_context
+          before_action :refuse_view_as!
+          before_action :forbid_write_maintenance!, unless: -> { request.get? || request.head? }
+
+          def show
+            site = scoped_site
+            pages = site ? site.pages.ordered.to_a : []
+            domains = if site
+              TenantDomain.expire_stale_claims!(site: site)
+              site.domains.order(:id).to_a
+            else
+              []
+            end
+
+            render json: {
+              scope: website_scope_kind,
+              organization_id: website_organization_id,
+              company_id: website_company_id,
+              entitled: website_runtime_state.fetch(:entitled),
+              permitted: website_runtime_state.fetch(:permitted),
+              publishing_on: website_runtime_state.fetch(:publishing_on),
+              custom_domain_limit: website_runtime_state.fetch(:custom_domain_limit),
+              site: site && serialize_site(site),
+              pages: pages.map { |page| serialize_page(page) },
+              domains: domains.map { |domain| serialize_domain(domain) },
+              releases_count: site ? site.releases.count : 0
+            }
+          end
+
+          def upsert
+            site = scoped_site
+            creating = site.nil?
+            attrs = permitted_site_params
+
+            if creating
+              site = TenantSite.new(
+                organization_id: website_organization_id,
+                company_id: website_company_id,
+                **attrs
+              )
+            else
+              site.assign_attributes(attrs)
+            end
+
+            ApplicationRecord.transaction do
+              site.save!
+              if creating && params[:seed_default_pages] != false
+                seed_default_pages!(site)
+              end
+              record_website_audit!(
+                event_category: "mutation",
+                action: creating ? "tenant_site#create" : "tenant_site#update",
+                record_type: "TenantSite",
+                record_id: site.id.to_s,
+                metadata: { template_key: site.template_key, site_host_label: site.site_host_label }
+              )
+            end
+
+            render json: {
+              site: serialize_site(site),
+              pages: site.pages.ordered.map { |page| serialize_page(page) }
+            }, status: creating ? :created : :ok
+          rescue ActiveRecord::RecordInvalid => error
+            render json: { error: "Validation failed", errors: error.record.errors.full_messages }, status: :unprocessable_content
+          rescue ActiveRecord::RecordNotUnique
+            render json: { error: "This site host label is already in use.", code: "site_host_label_taken" }, status: :conflict
+          rescue ActiveRecord::StatementInvalid => error
+            if error.message.include?("site_host_label is immutable")
+              render json: { error: "site_host_label cannot be changed after the site has been published", code: "site_host_label_locked" },
+                status: :unprocessable_content
+            else
+              raise
+            end
+          end
+
+          def pages_index
+            site = require_scoped_site!
+            return unless site
+
+            render json: { pages: site.pages.ordered.map { |page| serialize_page(page) } }
+          end
+
+          def upsert_page
+            site = require_scoped_site!
+            return unless site
+
+            page_key = params[:page_key].to_s.strip.downcase
+            unless TenantSitePage::PAGE_KEYS.include?(page_key)
+              return render json: { error: "Unknown page_key", code: "invalid_page_key" }, status: :unprocessable_content
+            end
+
+            page = site.pages.find_by(page_key: page_key)
+            creating = page.nil?
+            attrs = permitted_page_params
+
+            if creating
+              page = site.pages.build(
+                organization_id: site.organization_id,
+                company_id: site.company_id,
+                page_key: page_key,
+                **attrs
+              )
+            else
+              page.assign_attributes(attrs)
+            end
+
+            ApplicationRecord.transaction do
+              page.save!
+              record_website_audit!(
+                event_category: "mutation",
+                action: creating ? "tenant_site_page#create" : "tenant_site_page#update",
+                record_type: "TenantSitePage",
+                record_id: page.id.to_s,
+                metadata: { page_key: page.page_key, slug: page.slug }
+              )
+            end
+
+            render json: { page: serialize_page(page) }, status: creating ? :created : :ok
+          rescue ActiveRecord::RecordInvalid => error
+            render json: { error: "Validation failed", errors: error.record.errors.full_messages }, status: :unprocessable_content
+          rescue ActiveRecord::RecordNotUnique
+            render json: { error: "A page with that slug already exists on this site.", code: "page_slug_taken" }, status: :conflict
+          end
+
+          def domains_index
+            site = require_scoped_site!
+            return unless site
+
+            TenantDomain.expire_stale_claims!(site: site)
+            domains = site.domains.order(:id).to_a
+            render json: {
+              custom_domain_limit: website_runtime_state.fetch(:custom_domain_limit),
+              active_claims_count: site.domains.active_claims.count,
+              domains: domains.map { |domain| serialize_domain(domain) }
+            }
+          end
+
+          def create_domain
+            site = require_scoped_site!
+            return unless site
+
+            hostname = params[:hostname]
+            unless hostname.is_a?(String) && hostname.strip.present?
+              return render json: { error: "Supply a custom domain hostname" }, status: :unprocessable_content
+            end
+
+            domain = claim_scoped_domain!(site: site, hostname: hostname)
+            render json: { domain: serialize_domain(domain) }, status: :created
+          rescue WebsiteDomainService::DomainLimitExceeded => error
+            render json: {
+              error: error.message,
+              code: "custom_domain_limit_exceeded",
+              limit: error.limit,
+              current_count: error.current_count
+            }, status: :unprocessable_content
+          rescue WebsiteDomainService::DomainConflict => error
+            render json: { error: error.message, code: "domain_conflict" }, status: :conflict
+          rescue WebsiteDomainService::ModuleNotEntitled => error
+            render json: { error: error.message, code: PlatformEntitlements::ModuleNotEntitled::CODE }, status: :forbidden
+          rescue WebsiteDomainService::PracticeCopyProhibited => error
+            render json: { error: error.message, code: "practice_copy_website_prohibited" }, status: :forbidden
+          rescue ActiveRecord::RecordInvalid => error
+            render json: { error: "Validation failed", errors: error.record.errors.full_messages }, status: :unprocessable_content
+          end
+
+          def destroy_domain
+            site = require_scoped_site!
+            return unless site
+
+            domain = find_scoped_record!(site.domains, params[:id], label: "Domain")
+            return unless domain
+
+            updated = WebsiteDomainService.remove_domain!(
+              site: site,
+              domain: domain,
+              actor: current_user,
+              request_id: request.request_id
+            )
+            render json: { domain: serialize_domain(updated) }
+          end
+
+          def releases_index
+            site = require_scoped_site!
+            return unless site
+
+            releases = site.releases.newest_first.limit(50).to_a
+            render json: { releases: releases.map { |release| serialize_release(release) } }
+          end
+
+          def submissions_index
+            site = require_scoped_site!
+            return unless site
+
+            relation = site.form_submissions.newest_first
+            if params[:status].present?
+              unless WebsiteFormSubmission::STATUSES.include?(params[:status].to_s)
+                return render json: { error: "Invalid submission status filter" }, status: :unprocessable_content
+              end
+              relation = relation.where(status: params[:status].to_s)
+            end
+            if params[:form_kind].present?
+              unless WebsiteFormSubmission::FORM_KINDS.include?(params[:form_kind].to_s)
+                return render json: { error: "Invalid form_kind filter" }, status: :unprocessable_content
+              end
+              relation = relation.where(form_kind: params[:form_kind].to_s)
+            end
+
+            submissions = relation.limit(100).to_a
+            render json: { submissions: submissions.map { |submission| serialize_submission(submission) } }
+          end
+
+          def update_submission
+            site = require_scoped_site!
+            return unless site
+
+            submission = find_scoped_record!(site.form_submissions, params[:id], label: "Submission")
+            return unless submission
+
+            new_status = params[:status].to_s
+            unless WebsiteFormSubmission::STATUSES.include?(new_status)
+              return render json: { error: "Invalid submission status" }, status: :unprocessable_content
+            end
+
+            ApplicationRecord.transaction do
+              submission.update!(status: new_status)
+              record_website_audit!(
+                event_category: "submission",
+                action: "website_form_submission#update_status",
+                record_type: "WebsiteFormSubmission",
+                record_id: submission.id.to_s,
+                metadata: { status: submission.status }
+              )
+            end
+
+            render json: { submission: serialize_submission(submission) }
+          rescue ActiveRecord::RecordInvalid => error
+            render json: { error: "Validation failed", errors: error.record.errors.full_messages }, status: :unprocessable_content
+          end
+
+          def purge_submission
+            site = require_scoped_site!
+            return unless site
+
+            submission = find_scoped_record!(site.form_submissions, params[:id], label: "Submission")
+            return unless submission
+
+            ApplicationRecord.transaction do
+              submission.purge!
+              record_website_audit!(
+                event_category: "submission",
+                action: "website_form_submission#purge",
+                record_type: "WebsiteFormSubmission",
+                record_id: submission.id.to_s,
+                metadata: { reference_uuid: submission.reference_uuid }
+              )
+            end
+
+            render json: { submission: serialize_submission(submission) }
+          end
+
+          private
+
+          def auth_disabled?
+            false
+          end
+
+          def view_as_requested?
+            request.headers[ViewAsGrant::HEADER] != nil
+          end
+
+          def reset_current_context
+            yield
+          ensure
+            Current.reset
+          end
+
+          def require_website_isolation!
+            RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
+          rescue RlsDatabase::IsolatedRuntimeNotReadyError, ActiveRecord::ActiveRecordError => error
+            PayrollTelemetry.log(:error, "website_isolation_unavailable", error_class: error.class.name,
+              controller: controller_path, request_id: request.request_id)
+            render json: ISOLATION_UNAVAILABLE, status: :service_unavailable
+          end
+
+          def set_website_request_context
+            Current.user = current_user
+            Current.actor = AuditActor.for_user(current_user)
+            Current.request_id = request.request_id
+            Current.ip_address = request.remote_ip
+            Current.user_agent = request.user_agent
+          end
+
+          def refuse_view_as!
+            return unless view_as_requested? || @clerk_token_payload&.key?("act") == true
+
+            render json: {
+              error: "Website administration cannot be accessed while viewing as another user.",
+              code: "website_view_as_prohibited"
+            }, status: :forbidden
+          end
+
+          def forbid_write_maintenance!
+            return unless WriteMaintenance.enabled?
+
+            render_write_maintenance
+          end
+
+          def render_write_maintenance(message = nil)
+            response.headers["Retry-After"] = WriteMaintenance::RETRY_AFTER.to_s
+            render json: WriteMaintenance.payload(message), status: :service_unavailable
+          end
+
+          def positive_bigint_param(raw)
+            value = raw.to_s
+            value.to_i if value.match?(TenantScope::POSITIVE_ID) && value.to_i <= 2**63 - 1
+          end
+
+          def require_scoped_site!
+            site = scoped_site
+            return site if site
+
+            render json: { error: "Website has not been initialized yet.", code: "website_not_found" }, status: :not_found
+            nil
+          end
+
+          def find_scoped_record!(relation, raw_id, label:)
+            id = positive_bigint_param(raw_id)
+            record = id && relation.find_by(id: id)
+            return record if record
+
+            render json: { error: "#{label} not found" }, status: :not_found
+            nil
+          end
+
+          def permitted_site_params
+            source = params[:site].is_a?(ActionController::Parameters) ? params[:site] : params
+            attrs = {}
+            attrs[:template_key] = source[:template_key] if source.key?(:template_key)
+            attrs[:site_host_label] = source[:site_host_label] if source.key?(:site_host_label)
+            if source.key?(:branding)
+              raw = source[:branding]
+              attrs[:branding] = raw.is_a?(ActionController::Parameters) ? raw.to_unsafe_h : raw
+            end
+            if source.key?(:seo_metadata)
+              raw = source[:seo_metadata]
+              attrs[:seo_metadata] = raw.is_a?(ActionController::Parameters) ? raw.to_unsafe_h : raw
+            end
+            attrs
+          end
+
+          def permitted_page_params
+            source = params[:page].is_a?(ActionController::Parameters) ? params[:page] : params
+            attrs = {}
+            %i[title slug seo_title seo_description position visible].each do |key|
+              attrs[key] = source[key] if source.key?(key)
+            end
+            if source.key?(:sections)
+              raw = source[:sections]
+              attrs[:sections] = raw.is_a?(Array) ? raw.map { |entry| entry.is_a?(ActionController::Parameters) ? entry.to_unsafe_h : entry } : raw
+            end
+            attrs
+          end
+
+          def seed_default_pages!(site)
+            WebsitePageSchema.default_pages_for(site.template_key).each do |page_attrs|
+              site.pages.create!(
+                organization_id: site.organization_id,
+                company_id: site.company_id,
+                **page_attrs
+              )
+            end
+          end
+
+          def record_website_audit!(event_category:, action:, outcome: "success", reason: nil, record_type: nil, record_id: nil, metadata: {})
+            WebsiteAuditLog.append!(
+              organization_id: website_organization_id,
+              company_id: website_company_id,
+              actor_type: current_user.client? ? "client" : "staff",
+              actor_user_id: current_user.id,
+              event_category: event_category,
+              action: action,
+              outcome: outcome,
+              reason: reason,
+              record_type: record_type,
+              record_id: record_id,
+              request_id: request.request_id,
+              metadata: metadata
+            )
+          end
+
+          def serialize_site(site)
+            {
+              id: site.id,
+              organization_id: site.organization_id,
+              company_id: site.company_id,
+              site_host_label: site.site_host_label,
+              site_host_label_locked: site.site_host_label_locked?,
+              default_host: site.default_host,
+              template_key: site.template_key,
+              status: site.status,
+              branding: site.branding,
+              seo_metadata: site.seo_metadata,
+              published_release_id: site.published_release_id,
+              first_published_at: site.first_published_at&.iso8601,
+              created_at: site.created_at&.iso8601,
+              updated_at: site.updated_at&.iso8601
+            }
+          end
+
+          def serialize_page(page)
+            {
+              id: page.id,
+              page_key: page.page_key,
+              title: page.title,
+              slug: page.slug,
+              seo_title: page.seo_title,
+              seo_description: page.seo_description,
+              sections: page.sections,
+              position: page.position,
+              visible: page.visible,
+              updated_at: page.updated_at&.iso8601
+            }
+          end
+
+          def serialize_domain(domain)
+            {
+              id: domain.id,
+              hostname: domain.hostname,
+              dns_status: domain.dns_status,
+              ssl_status: domain.ssl_status,
+              verification_token: domain.verification_token,
+              claim_expires_at: domain.claim_expires_at&.iso8601,
+              verified_at: domain.verified_at&.iso8601,
+              dangling_dns_warning_at: domain.dangling_dns_warning_at&.iso8601,
+              is_primary: domain.is_primary,
+              created_at: domain.created_at&.iso8601,
+              updated_at: domain.updated_at&.iso8601
+            }
+          end
+
+          def serialize_release(release)
+            {
+              id: release.id,
+              version_number: release.version_number,
+              status: release.status,
+              published_by_id: release.published_by_id,
+              published_at: release.published_at&.iso8601,
+              deploy_id: release.deploy_id,
+              deploy_url: release.deploy_url,
+              notes: release.notes,
+              created_at: release.created_at&.iso8601
+            }
+          end
+
+          def serialize_submission(submission)
+            {
+              id: submission.id,
+              reference_uuid: submission.reference_uuid,
+              form_kind: submission.form_kind,
+              status: submission.status,
+              submitter_name: submission.submitter_name,
+              submitter_email: submission.submitter_email,
+              submitter_phone: submission.submitter_phone,
+              payload: submission.payload,
+              redacted_sensitive_patterns: submission.redacted_sensitive_patterns,
+              source_hostname: submission.source_hostname,
+              submitted_at: submission.submitted_at&.iso8601,
+              purged_at: submission.purged_at&.iso8601
+            }
+          end
+        end
+      end
+    end
+  end
+end

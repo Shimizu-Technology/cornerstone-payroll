@@ -137,9 +137,17 @@ module TaxClientMasterGuards
     SQL
   end
 
-  def self.company_links_sql(schema)
+  def self.company_links_sql(schema, include_website: true)
     target = PG::Connection.quote_ident(schema)
     signature = "#{target}.#{COMPANY_LINKS_SIGNATURE}"
+    website_clause = if include_website
+      <<~SQL.squish
+        OR EXISTS (
+          SELECT 1 FROM #{target}.tenant_sites s
+          WHERE s.company_id = co.id AND s.organization_id = co.organization_id
+        )
+      SQL
+    end
     <<~SQL
       CREATE OR REPLACE FUNCTION #{COMPANY_LINKS_NAME}(p_company_id bigint)
       RETURNS boolean
@@ -150,9 +158,12 @@ module TaxClientMasterGuards
       SET row_security = off
       AS $$
         SELECT coalesce((
-          SELECT EXISTS (
-            SELECT 1 FROM #{target}.tax_clients c
-            WHERE c.linked_company_id = co.id AND c.organization_id = co.organization_id
+          SELECT (
+            EXISTS (
+              SELECT 1 FROM #{target}.tax_clients c
+              WHERE c.linked_company_id = co.id AND c.organization_id = co.organization_id
+            )
+            #{website_clause}
           )
           FROM #{target}.companies co
           WHERE p_company_id IS NOT NULL AND co.id = p_company_id

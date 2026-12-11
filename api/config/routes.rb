@@ -621,6 +621,18 @@ Rails.application.routes.draw do
           resource :hr_offboarding_options, only: [ :show, :update ]
           resource :module_switches, only: [ :show, :update ], controller: :company_module_switches
           resource :entitlements, only: [ :show, :update ], controller: "companies/entitlements"
+          resource :website, only: %i[show], controller: "companies/website", format: false do
+            match "/", action: :upsert, via: %i[put patch]
+            get :pages, action: :pages_index
+            match "pages/:page_key", action: :upsert_page, via: %i[put patch]
+            get :domains, action: :domains_index
+            post :domains, action: :create_domain
+            delete "domains/:id", action: :destroy_domain
+            get :releases, action: :releases_index
+            get :submissions, action: :submissions_index
+            patch "submissions/:id", action: :update_submission
+            post "submissions/:id/purge", action: :purge_submission
+          end
           resource :checklist_items, only: [ :show, :update ], controller: "companies/checklist_items"
           resource :operating_profile, only: [ :show ], controller: :client_operating_profiles do
             patch :update, on: :member, path: ""
@@ -659,6 +671,18 @@ Rails.application.routes.draw do
           resource :config_defaults, only: [ :show, :update ], controller: "organizations/config_defaults"
           resource :checklist_defaults, only: [ :show, :update ], controller: "organizations/checklist_defaults"
           resource :portal_host, only: [ :show, :update ], controller: "organizations/portal_host"
+          resource :website, only: %i[show], controller: "organizations/website", format: false do
+            match "/", action: :upsert, via: %i[put patch]
+            get :pages, action: :pages_index
+            match "pages/:page_key", action: :upsert_page, via: %i[put patch]
+            get :domains, action: :domains_index
+            post :domains, action: :create_domain
+            delete "domains/:id", action: :destroy_domain
+            get :releases, action: :releases_index
+            get :submissions, action: :submissions_index
+            patch "submissions/:id", action: :update_submission
+            post "submissions/:id/purge", action: :purge_submission
+          end
           resources :module_switches, only: [ :index, :update ], param: :key,
             constraints: { key: /[^\/]+/ }, format: false, controller: "organizations/module_switches"
           resources :compliance_clearances, only: [ :index, :create ], controller: "organizations/compliance_clearances" do

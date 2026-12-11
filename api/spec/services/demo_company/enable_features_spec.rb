@@ -261,6 +261,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         payroll.register_import
         timekeeping.phone_clock
         payroll.loan_deduction_schedules
+        company.website.publishing
       ])
       expect(result.switches_left_off.fetch("timekeeping.phone_clock"))
         .to eq(described_class::RESERVED_SWITCH_REASONS.fetch("timekeeping.phone_clock"))

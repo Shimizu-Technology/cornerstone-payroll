@@ -8,7 +8,8 @@ module OrganizationModuleSwitchService
     OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY => "Tax staff shared login",
     OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY => "Tax Practice workspace",
     OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY => "Tax Client Portal",
-    OrganizationModuleSwitch::TAX_PRACTICE_PUBLIC_INTAKE_KEY => "Tax public intake"
+    OrganizationModuleSwitch::TAX_PRACTICE_PUBLIC_INTAKE_KEY => "Tax public intake",
+    OrganizationModuleSwitch::WEBSITE_PUBLISHING_KEY => "Website publishing"
   }.freeze
 
   # Turning these switches on requires the actor's own second factor verified
@@ -126,6 +127,9 @@ module OrganizationModuleSwitchService
       end
 
       checks.concat(tax_practice_readiness(organization, label, memo)) if OrganizationModuleSwitch::TAX_PRACTICE_KEYS.include?(key)
+      if key == OrganizationModuleSwitch::WEBSITE_PUBLISHING_KEY
+        checks.concat(website_publishing_readiness(label, memo))
+      end
       if key == OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY
         checks << readiness_check(
           "portal_host_label_configured",
@@ -514,6 +518,15 @@ module OrganizationModuleSwitchService
       TaxPracticeSetting.lookup_region_policy(organization)
     rescue ActiveRecord::StatementInvalid, RlsDatabase::IsolatedRuntimeNotReadyError
       TaxPracticeSetting.new(organization_id: organization.id)
+    end
+
+    def website_publishing_readiness(label, memo)
+      isolation_failure = memo.fetch(:isolated_runtime) { memo[:isolated_runtime] = isolated_runtime_failure }
+      [
+        readiness_check("website_isolation_ready", "Website data isolation is ready", isolation_failure.nil?,
+          passed: "Website data isolation is ready.",
+          failed: "Website data isolation isn't ready, so #{label} can't be turned on.")
+      ]
     end
 
     def isolated_runtime_failure

@@ -195,6 +195,10 @@ module Api
             return ModuleSwitch::CREDENTIALS_BLOCKER
           end
 
+          if key == ModuleSwitch::WEBSITE_PUBLISHING_KEY
+            return ModuleSwitch.website_publishing_activation_blocker(@module_company)
+          end
+
           ModuleSwitch.loan_schedules_activation_blocker(@module_company) if key == ModuleSwitch::LOAN_DEDUCTION_SCHEDULES_KEY
         end
 

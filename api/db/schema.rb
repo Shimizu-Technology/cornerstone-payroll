@@ -1042,7 +1042,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_235500) do
     t.index ["turned_off_by_id"], name: "index_company_module_switches_on_turned_off_by_id"
     t.index ["turned_on_by_id"], name: "index_company_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "company_module_switches_checks_array"
-    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying::text, 'hr.checklists.client_view'::character varying::text, 'hr.i9_dates'::character varying::text, 'hr.new_hire_report'::character varying::text, 'hr.policies'::character varying::text, 'hr.credentials'::character varying::text, 'hr.final_pay_proof'::character varying::text, 'hr.w4_summary'::character varying::text, 'hr.w4_digital'::character varying::text, 'hr.pto_handoff'::character varying::text, 'payroll.remittance_estimates'::character varying::text, 'payroll.remittance_recording'::character varying::text, 'payroll.remittance_tax_dates'::character varying::text, 'payroll.remittance_client_view'::character varying::text, 'payroll.remittance_queue'::character varying::text, 'hr.signed_form_uploads'::character varying::text, 'hr.w9_digital'::character varying::text, 'hr.w4_assisted_signing'::character varying::text, 'payroll.filing_corrections_and_notices'::character varying::text, 'timekeeping.phone_clock'::character varying::text, 'payroll.firm_ops'::character varying::text, 'payroll.loan_deduction_schedules'::character varying::text, 'payroll.register_import'::character varying::text])", name: "company_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying, 'hr.w9_digital'::character varying, 'hr.w4_assisted_signing'::character varying, 'payroll.filing_corrections_and_notices'::character varying, 'timekeeping.phone_clock'::character varying, 'payroll.firm_ops'::character varying, 'payroll.loan_deduction_schedules'::character varying, 'payroll.register_import'::character varying, 'company.website.publishing'::character varying]::text[])", name: "company_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND turned_off_by_id IS NOT NULL AND off_reason IS NOT NULL AND btrim(off_reason) <> ''::text", name: "company_module_switches_close_fields"
   end
 
@@ -4445,7 +4445,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_235500) do
     t.index ["turned_off_by_id"], name: "index_organization_module_switches_on_turned_off_by_id"
     t.index ["turned_on_by_id"], name: "index_organization_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'object'::text", name: "organization_module_switches_checks_object"
-    t.check_constraint "key::text = ANY (ARRAY['org.firm_ops.enabled'::character varying::text, 'org.tax_staff_shared_login'::character varying::text, 'org.tax_practice.workspace'::character varying::text, 'org.tax_practice.client_portal'::character varying::text, 'org.tax_practice.public_intake'::character varying::text])", name: "organization_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['org.firm_ops.enabled'::character varying, 'org.tax_staff_shared_login'::character varying, 'org.tax_practice.workspace'::character varying, 'org.tax_practice.client_portal'::character varying, 'org.tax_practice.public_intake'::character varying, 'org.website.publishing'::character varying]::text[])", name: "organization_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND off_reason IS NOT NULL AND char_length(btrim(off_reason)) >= 1 AND char_length(btrim(off_reason)) <= 500", name: "organization_module_switches_close_fields"
   end
 
@@ -7518,6 +7518,112 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_235500) do
     t.check_constraint "slug::text ~ '^[a-z][a-z0-9_]{0,59}$'::text", name: "tax_workflow_stages_slug_check"
   end
 
+  create_table "tenant_domains", force: :cascade do |t|
+    t.bigint "tenant_site_id", null: false
+    t.bigint "organization_id", null: false
+    t.bigint "company_id"
+    t.virtual "company_scope_id", type: :bigint, as: "COALESCE(company_id, (0)::bigint)", stored: true
+    t.string "hostname", null: false
+    t.string "dns_status", default: "pending", null: false
+    t.string "ssl_status", default: "pending", null: false
+    t.string "verification_token", null: false
+    t.timestamptz "claim_expires_at"
+    t.timestamptz "verified_at"
+    t.timestamptz "dangling_dns_warning_at"
+    t.boolean "is_primary", default: false, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "lower((hostname)::text)", name: "idx_tenant_domains_verified_hostname", unique: true, where: "((dns_status)::text = 'verified'::text)"
+    t.index "tenant_site_id, lower((hostname)::text)", name: "idx_tenant_domains_site_active_hostname", unique: true, where: "((dns_status)::text <> ALL ((ARRAY['removed'::character varying, 'expired'::character varying])::text[]))"
+    t.index ["dns_status", "claim_expires_at"], name: "idx_tenant_domains_pending_expiry", where: "((dns_status)::text = 'pending'::text)"
+    t.index ["organization_id", "company_scope_id", "tenant_site_id"], name: "idx_tenant_domains_scope"
+    t.check_constraint "char_length(verification_token::text) >= 16 AND char_length(verification_token::text) <= 128", name: "tenant_domains_verification_token_check"
+    t.check_constraint "dns_status::text <> 'pending'::text OR claim_expires_at IS NOT NULL", name: "tenant_domains_pending_claim_expires_at_check"
+    t.check_constraint "dns_status::text <> 'verified'::text OR verified_at IS NOT NULL", name: "tenant_domains_verified_at_check"
+    t.check_constraint "dns_status::text = ANY (ARRAY['pending'::character varying, 'verified'::character varying, 'failed'::character varying, 'expired'::character varying, 'removed'::character varying]::text[])", name: "tenant_domains_dns_status_check"
+    t.check_constraint "hostname::text = lower(hostname::text) AND hostname::text ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$'::text AND char_length(hostname::text) <= 253", name: "tenant_domains_hostname_check"
+    t.check_constraint "ssl_status::text = ANY (ARRAY['pending'::character varying, 'active'::character varying, 'failed'::character varying, 'removed'::character varying]::text[])", name: "tenant_domains_ssl_status_check"
+  end
+
+  create_table "tenant_site_pages", force: :cascade do |t|
+    t.bigint "tenant_site_id", null: false
+    t.bigint "organization_id", null: false
+    t.bigint "company_id"
+    t.virtual "company_scope_id", type: :bigint, as: "COALESCE(company_id, (0)::bigint)", stored: true
+    t.string "page_key", null: false
+    t.string "title", null: false
+    t.string "slug", null: false
+    t.string "seo_title"
+    t.string "seo_description"
+    t.jsonb "sections", default: [], null: false
+    t.integer "position", default: 0, null: false
+    t.boolean "visible", default: true, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["organization_id", "company_scope_id", "tenant_site_id"], name: "idx_tenant_site_pages_scope"
+    t.index ["tenant_site_id", "page_key"], name: "idx_tenant_site_pages_site_page_key", unique: true
+    t.index ["tenant_site_id", "slug"], name: "idx_tenant_site_pages_site_slug", unique: true
+    t.check_constraint "\"position\" >= 0", name: "tenant_site_pages_position_check"
+    t.check_constraint "char_length(btrim(title::text)) >= 1 AND char_length(btrim(title::text)) <= 200", name: "tenant_site_pages_title_check"
+    t.check_constraint "jsonb_typeof(sections) = 'array'::text AND jsonb_array_length(sections) <= 30 AND octet_length(sections::text) <= 200000", name: "tenant_site_pages_sections_array"
+    t.check_constraint "page_key::text = ANY (ARRAY['home'::character varying, 'about'::character varying, 'services'::character varying, 'resource'::character varying, 'contact'::character varying]::text[])", name: "tenant_site_pages_page_key_check"
+    t.check_constraint "seo_description IS NULL OR char_length(seo_description::text) <= 500", name: "tenant_site_pages_seo_description_length"
+    t.check_constraint "seo_title IS NULL OR char_length(seo_title::text) <= 200", name: "tenant_site_pages_seo_title_length"
+    t.check_constraint "slug::text ~ '^(/|[a-z0-9]+(?:-[a-z0-9]+)*)$'::text AND char_length(slug::text) <= 100", name: "tenant_site_pages_slug_check"
+  end
+
+  create_table "tenant_site_releases", force: :cascade do |t|
+    t.bigint "tenant_site_id", null: false
+    t.bigint "organization_id", null: false
+    t.bigint "company_id"
+    t.virtual "company_scope_id", type: :bigint, as: "COALESCE(company_id, (0)::bigint)", stored: true
+    t.integer "version_number", null: false
+    t.string "status", default: "building", null: false
+    t.jsonb "snapshot", default: {}, null: false
+    t.bigint "published_by_id"
+    t.timestamptz "published_at"
+    t.string "deploy_id"
+    t.string "deploy_url"
+    t.text "notes"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["id", "tenant_site_id", "organization_id", "company_scope_id"], name: "idx_tenant_site_releases_scope_key", unique: true
+    t.index ["organization_id", "company_scope_id", "tenant_site_id"], name: "idx_tenant_site_releases_scope"
+    t.index ["tenant_site_id", "version_number"], name: "idx_tenant_site_releases_site_version", unique: true
+    t.check_constraint "deploy_id IS NULL OR char_length(deploy_id::text) <= 200", name: "tenant_site_releases_deploy_id_length"
+    t.check_constraint "deploy_url IS NULL OR char_length(deploy_url::text) <= 500", name: "tenant_site_releases_deploy_url_length"
+    t.check_constraint "jsonb_typeof(snapshot) = 'object'::text AND octet_length(snapshot::text) <= 500000", name: "tenant_site_releases_snapshot_object"
+    t.check_constraint "notes IS NULL OR char_length(notes) <= 2000", name: "tenant_site_releases_notes_length"
+    t.check_constraint "status::text = ANY (ARRAY['building'::character varying, 'live'::character varying, 'failed'::character varying, 'rolled_back'::character varying, 'unpublished'::character varying]::text[])", name: "tenant_site_releases_status_check"
+    t.check_constraint "version_number > 0", name: "tenant_site_releases_version_number_check"
+  end
+
+  create_table "tenant_sites", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "company_id"
+    t.virtual "company_scope_id", type: :bigint, as: "COALESCE(company_id, (0)::bigint)", stored: true
+    t.string "site_host_label", null: false
+    t.string "template_key", null: false
+    t.string "status", default: "draft", null: false
+    t.jsonb "branding", default: {}, null: false
+    t.jsonb "seo_metadata", default: {}, null: false
+    t.bigint "published_release_id"
+    t.timestamptz "first_published_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "lower((site_host_label)::text)", name: "idx_tenant_sites_lower_site_host_label", unique: true
+    t.index ["company_id"], name: "idx_tenant_sites_one_company_site", unique: true, where: "(company_id IS NOT NULL)"
+    t.index ["id", "organization_id", "company_scope_id"], name: "idx_tenant_sites_scope_key", unique: true
+    t.index ["organization_id", "company_id"], name: "idx_tenant_sites_org_company"
+    t.index ["organization_id"], name: "idx_tenant_sites_one_org_site", unique: true, where: "(company_id IS NULL)"
+    t.check_constraint "jsonb_typeof(branding) = 'object'::text AND octet_length(branding::text) <= 32768", name: "tenant_sites_branding_object"
+    t.check_constraint "jsonb_typeof(seo_metadata) = 'object'::text AND octet_length(seo_metadata::text) <= 16384", name: "tenant_sites_seo_metadata_object"
+    t.check_constraint "site_host_label::text ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'::text AND \"left\"(site_host_label::text, 4) <> 'xn--'::text", name: "tenant_sites_site_host_label_check"
+    t.check_constraint "status::text <> 'published'::text OR first_published_at IS NOT NULL", name: "tenant_sites_published_requires_first_published_at"
+    t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'published'::character varying, 'unpublished'::character varying]::text[])", name: "tenant_sites_status_check"
+    t.check_constraint "template_key::text = ANY (ARRAY['accounting_tax_firm'::character varying, 'employer_business'::character varying]::text[])", name: "tenant_sites_template_key_check"
+  end
+
   create_table "time_tracking_category_mappings", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.datetime "created_at", null: false
@@ -9380,6 +9486,62 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_235500) do
     t.check_constraint "basis::text = ANY (ARRAY['signed_receipts'::character varying::text, 'client_confirmation'::character varying::text, 'bank_statement'::character varying::text, 'other'::character varying::text])", name: "wage_delivery_basis"
   end
 
+  create_table "website_audit_logs", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "company_id"
+    t.virtual "company_scope_id", type: :bigint, as: "COALESCE(company_id, (0)::bigint)", stored: true
+    t.string "actor_type", null: false
+    t.bigint "actor_user_id"
+    t.string "actor_label"
+    t.string "event_category", null: false
+    t.string "action", null: false
+    t.string "outcome", null: false
+    t.text "reason"
+    t.string "record_type"
+    t.string "record_id"
+    t.string "request_id"
+    t.jsonb "metadata", default: {}, null: false
+    t.timestamptz "created_at", default: -> { "CURRENT_TIMESTAMP" }, null: false
+    t.index ["actor_user_id", "created_at"], name: "idx_website_audit_logs_actor_created_at", order: { created_at: :desc }
+    t.index ["organization_id", "company_scope_id", "created_at"], name: "idx_website_audit_logs_scope_created_at", order: { created_at: :desc }
+    t.index ["organization_id", "event_category", "created_at"], name: "idx_website_audit_logs_org_category_created_at", order: { created_at: :desc }
+    t.check_constraint "actor_type::text = ANY (ARRAY['staff'::character varying, 'client'::character varying, 'system'::character varying, 'public'::character varying, 'anonymous'::character varying]::text[])", name: "website_audit_logs_actor_type_check"
+    t.check_constraint "char_length(btrim(action::text)) >= 1 AND char_length(btrim(action::text)) <= 200", name: "website_audit_logs_action_check"
+    t.check_constraint "event_category::text = ANY (ARRAY['read'::character varying, 'mutation'::character varying, 'publish'::character varying, 'teardown'::character varying, 'domain'::character varying, 'submission'::character varying, 'security'::character varying, 'system_scope'::character varying]::text[])", name: "website_audit_logs_event_category_check"
+    t.check_constraint "jsonb_typeof(metadata) = 'object'::text AND octet_length(metadata::text) <= 16384", name: "website_audit_logs_metadata_object"
+    t.check_constraint "outcome::text = ANY (ARRAY['success'::character varying, 'denied'::character varying, 'error'::character varying]::text[])", name: "website_audit_logs_outcome_check"
+  end
+
+  create_table "website_form_submissions", force: :cascade do |t|
+    t.bigint "tenant_site_id", null: false
+    t.bigint "organization_id", null: false
+    t.bigint "company_id"
+    t.virtual "company_scope_id", type: :bigint, as: "COALESCE(company_id, (0)::bigint)", stored: true
+    t.uuid "reference_uuid", null: false
+    t.string "form_kind", null: false
+    t.string "status", default: "new", null: false
+    t.string "submitter_name"
+    t.string "submitter_email"
+    t.string "submitter_phone"
+    t.jsonb "payload", default: {}, null: false
+    t.boolean "redacted_sensitive_patterns", default: false, null: false
+    t.string "source_hostname"
+    t.timestamptz "submitted_at", default: -> { "CURRENT_TIMESTAMP" }, null: false
+    t.timestamptz "purged_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["organization_id", "company_scope_id", "submitted_at"], name: "idx_website_form_submissions_scope_submitted", order: { submitted_at: :desc }
+    t.index ["reference_uuid"], name: "idx_website_form_submissions_reference_uuid", unique: true
+    t.index ["tenant_site_id", "status", "submitted_at"], name: "idx_website_form_submissions_site_status", order: { submitted_at: :desc }
+    t.check_constraint "form_kind::text = ANY (ARRAY['contact'::character varying, 'interest'::character varying, 'business_tax_inquiry'::character varying]::text[])", name: "website_form_submissions_form_kind_check"
+    t.check_constraint "jsonb_typeof(payload) = 'object'::text AND octet_length(payload::text) <= 65536", name: "website_form_submissions_payload_object"
+    t.check_constraint "source_hostname IS NULL OR char_length(source_hostname::text) <= 255", name: "website_form_submissions_source_hostname_length"
+    t.check_constraint "status::text = ANY (ARRAY['new'::character varying, 'in_progress'::character varying, 'resolved'::character varying, 'spam'::character varying]::text[])", name: "website_form_submissions_status_check"
+    t.check_constraint "submitter_email IS NULL OR char_length(submitter_email::text) <= 320", name: "website_form_submissions_submitter_email_length"
+    t.check_constraint "submitter_name IS NULL OR char_length(submitter_name::text) <= 200", name: "website_form_submissions_submitter_name_length"
+    t.check_constraint "submitter_phone IS NULL OR char_length(submitter_phone::text) <= 40", name: "website_form_submissions_submitter_phone_length"
+  end
+
   create_table "work_hour_client_links", force: :cascade do |t|
     t.boolean "active", default: true, null: false
     t.bigint "company_id"
@@ -10513,6 +10675,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_235500) do
   add_foreign_key "tax_transmittals", "tax_returns", column: ["tax_return_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_transmittals_tax_return_client", on_delete: :restrict
   add_foreign_key "tax_transmittals", "users", column: ["created_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_transmittals_created_by_tenant", on_delete: :restrict
   add_foreign_key "tax_workflow_stages", "organizations", on_delete: :restrict
+  add_foreign_key "tenant_domains", "organizations", on_delete: :restrict
+  add_foreign_key "tenant_domains", "tenant_sites", column: ["tenant_site_id", "organization_id", "company_scope_id"], primary_key: ["id", "organization_id", "company_scope_id"], name: "fk_tenant_domains_site_scope", on_delete: :restrict
+  add_foreign_key "tenant_site_pages", "organizations", on_delete: :restrict
+  add_foreign_key "tenant_site_pages", "tenant_sites", column: ["tenant_site_id", "organization_id", "company_scope_id"], primary_key: ["id", "organization_id", "company_scope_id"], name: "fk_tenant_site_pages_site_scope", on_delete: :restrict
+  add_foreign_key "tenant_site_releases", "organizations", on_delete: :restrict
+  add_foreign_key "tenant_site_releases", "tenant_sites", column: ["tenant_site_id", "organization_id", "company_scope_id"], primary_key: ["id", "organization_id", "company_scope_id"], name: "fk_tenant_site_releases_site_scope", on_delete: :restrict
+  add_foreign_key "tenant_site_releases", "users", column: "published_by_id", on_delete: :restrict
+  add_foreign_key "tenant_sites", "companies", column: ["company_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tenant_sites_company_org", on_delete: :restrict
+  add_foreign_key "tenant_sites", "organizations", on_delete: :restrict
+  add_foreign_key "tenant_sites", "tenant_site_releases", column: ["published_release_id", "id", "organization_id", "company_scope_id"], primary_key: ["id", "tenant_site_id", "organization_id", "company_scope_id"], name: "fk_tenant_sites_published_release", on_delete: :restrict
   add_foreign_key "time_tracking_category_mappings", "companies"
   add_foreign_key "time_tracking_category_mappings", "time_tracking_sources"
   add_foreign_key "time_tracking_category_mappings", "users", column: "reviewed_by_id"
@@ -10810,6 +10982,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_235500) do
   add_foreign_key "wage_delivery_attestations", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"]
   add_foreign_key "wage_delivery_attestations", "users", column: "attested_by_id", on_delete: :restrict
   add_foreign_key "wage_delivery_attestations", "wage_delivery_attestations", column: ["superseded_by_id", "company_id"], primary_key: ["id", "company_id"], deferrable: :deferred
+  add_foreign_key "website_audit_logs", "companies", column: ["company_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_website_audit_logs_company_org", on_delete: :restrict
+  add_foreign_key "website_audit_logs", "organizations", on_delete: :restrict
+  add_foreign_key "website_audit_logs", "users", column: "actor_user_id", on_delete: :restrict
+  add_foreign_key "website_form_submissions", "organizations", on_delete: :restrict
+  add_foreign_key "website_form_submissions", "tenant_sites", column: ["tenant_site_id", "organization_id", "company_scope_id"], primary_key: ["id", "organization_id", "company_scope_id"], name: "fk_website_form_submissions_site_scope", on_delete: :restrict
   add_foreign_key "work_hour_client_links", "companies", on_delete: :cascade
   add_foreign_key "work_hour_client_links", "invoice_recipients"
   add_foreign_key "work_hour_client_links", "organizations"

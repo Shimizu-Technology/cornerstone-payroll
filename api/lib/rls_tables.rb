@@ -131,7 +131,9 @@ module RlsTables
     tax_return_documents tax_return_income_sources tax_return_workflow_events tax_returns tax_transmittals
     tax_workflow_stages
   ].freeze
-  RLS_WEBSITE_PROTECTED_TABLES = [].freeze
+  RLS_WEBSITE_PROTECTED_TABLES = %w[
+    tenant_domains tenant_site_pages tenant_site_releases tenant_sites website_audit_logs website_form_submissions
+  ].freeze
 
   # RlsDatabase.install_tax_policy! options per Tax table (portal: and
   # intake: contexts); a table without an entry gets the staff and
@@ -153,10 +155,38 @@ module RlsTables
                 condition: "scan_status = 'clean' AND deleted_at IS NULL" }.freeze
     }.freeze
   }.freeze
+  # RlsDatabase.install_website_policy! options per Website table (#986).
+  # A table without an entry gets dual-scope org/company + website_system
+  # policies; website_form_submissions adds INSERT-only website_public_write,
+  # and website_audit_logs restricts org/company scopes to SELECT only.
+  RLS_WEBSITE_POLICY_OPTIONS = {
+    "website_audit_logs" => { scope_access: :select }.freeze,
+    "website_form_submissions" => { public_write: true }.freeze
+  }.freeze
   # Website table => expected "name:cmd:permissive|restrictive" policy
   # signatures, registered with the Website policies in p3.05. A Website table
   # without an entry fails verify_isolated_runtime!.
-  RLS_WEBSITE_POLICY_SIGNATURES = {}.freeze
+  RLS_WEBSITE_POLICY_SIGNATURES = {
+    "tenant_domains" => %w[
+      website_company:*:permissive website_isolation:*:restrictive website_org:*:permissive website_system:*:permissive
+    ].freeze,
+    "tenant_site_pages" => %w[
+      website_company:*:permissive website_isolation:*:restrictive website_org:*:permissive website_system:*:permissive
+    ].freeze,
+    "tenant_site_releases" => %w[
+      website_company:*:permissive website_isolation:*:restrictive website_org:*:permissive website_system:*:permissive
+    ].freeze,
+    "tenant_sites" => %w[
+      website_company:*:permissive website_isolation:*:restrictive website_org:*:permissive website_system:*:permissive
+    ].freeze,
+    "website_audit_logs" => %w[
+      website_company_select:r:permissive website_isolation:*:restrictive website_org_select:r:permissive website_system:*:permissive
+    ].freeze,
+    "website_form_submissions" => %w[
+      website_company:*:permissive website_isolation:*:restrictive website_org:*:permissive website_public_insert:a:permissive
+      website_system:*:permissive
+    ].freeze
+  }.freeze
 
   # The guard's separate union for unscoped-query reporting; never merged into
   # PROTECTED_TABLES.

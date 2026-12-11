@@ -75,11 +75,11 @@ RSpec.describe "Tax return consents database guards", :rls do
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include("tax_return_consents")
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(24)
     expect(RlsTables::PROTECTED_TABLES.size).to eq(260)
-    expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES).to be_empty
+    expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(6)
     expect(RlsTables::PROTECTED_TABLES).not_to include("tax_return_consents")
     expect(RlsTables::RLS_ORG_PROTECTED_TABLES).not_to include("tax_return_consents")
     expect(RlsDatabase.table_status(connection).pluck("table")).not_to include("tax_return_consents")
-    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(8)
+    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(10)
     status = RlsDatabase.isolated_table_status(connection).find { |row| row["table"] == "tax_return_consents" }
     expect(status).to include("installed" => true, "enabled" => true, "forced" => true, "policy" => true,
       "policies" => %w[tax_isolation:*:restrictive tax_staff:*:permissive tax_system:*:permissive])
