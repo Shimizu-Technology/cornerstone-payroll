@@ -108,6 +108,7 @@ KIOSK_EXACT_PATHS = frozenset({
     "web/src/lib/sentry.ts",
     "web/src/lib/staging.ts",
     "web/src/lib/tenant-subdomain.ts",
+    "web/src/lib/tracked-fetch.ts",
     "web/src/lib/utils.ts",
     "web/src/lib/year-end.ts",
     "web/src/services/api.ts",
