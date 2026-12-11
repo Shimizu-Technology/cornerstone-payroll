@@ -241,7 +241,7 @@ describe('TimekeepingKiosks', () => {
       expect(get).toHaveBeenCalledTimes(3);
     });
 
-    it('stops checking once the code is revoked', async () => {
+    it('stops the 15s pairing follow-up once the code is revoked and returns to 30s live refresh', async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       const get = vi.spyOn(timekeepingKiosksApi, 'getWorkspace')
         .mockResolvedValueOnce(baseWorkspace)
@@ -254,8 +254,14 @@ describe('TimekeepingKiosks', () => {
       fireEvent.click(within(await screen.findByTestId('device-row-11')).getByRole('button', { name: 'Revoke kiosk' }));
       await waitFor(() => expect(screen.queryByText('K7M9P-2Q4WX')).toBeNull());
       const callsAfterRevoke = get.mock.calls.length;
-      await tick(60_000);
+
+      // 15s pairing follow-up no longer fires.
+      await tick(20_000);
       expect(get).toHaveBeenCalledTimes(callsAfterRevoke);
+
+      // Standard 30s live refresh resumes cleanly.
+      await tick(10_000);
+      expect(get).toHaveBeenCalledTimes(callsAfterRevoke + 1);
     });
 
     it('sends no unconditional revoke for a device that paired after the page loaded', async () => {
@@ -742,6 +748,151 @@ describe('TimekeepingKiosks', () => {
       await waitFor(() => {
         expect(revokeSpy).toHaveBeenCalledWith('15', 'Revoked by site operator');
       });
+    });
+  });
+
+  describe('live background refresh (useLiveRefresh)', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('silently refreshes kiosk statuses every 30s without flashing loading or error toasts on failure', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const updatedWorkspace: TimekeepingKiosksWorkspace = {
+        ...baseWorkspace,
+        unsaved_open_count: 2,
+        devices: [
+          ...baseWorkspace.devices,
+          {
+            ...baseWorkspace.devices[0],
+            id: '12',
+            name: 'Kitchen Tablet',
+            status: 'paired',
+          },
+        ],
+      };
+      const getSpy = vi.spyOn(timekeepingKiosksApi, 'getWorkspace')
+        .mockResolvedValueOnce(baseWorkspace)
+        .mockResolvedValueOnce(updatedWorkspace)
+        .mockRejectedValueOnce(new Error('Background kiosk fetch failed'));
+
+      renderPage();
+      expect(await screen.findByTestId('device-row-10')).toBeTruthy();
+      expect(getSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(getSpy).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText('Loading site kiosks…')).toBeNull();
+      expect(await screen.findByTestId('device-row-12')).toBeTruthy();
+      expect(screen.getByTestId('kiosk-tab-count-unsaved').textContent).toBe('2');
+
+      // Background failure stays silent: existing kiosks stay visible and no error toast appears.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(getSpy).toHaveBeenCalledTimes(3);
+      expect(screen.getByTestId('device-row-12')).toBeTruthy();
+      expect(screen.queryByText('Background kiosk fetch failed')).toBeNull();
+    });
+
+    it('pauses live polling while the Change site modal is open or Settings has unsaved edits', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const twoSiteWorkspace: TimekeepingKiosksWorkspace = {
+        ...baseWorkspace,
+        sites: [
+          ...baseWorkspace.sites,
+          { id: '6', name: 'Hagatna Annex', code: 'HAG', timezone: 'Pacific/Guam', status: 'active' },
+        ],
+        settings: {
+          identification_mode: 'worker_code_and_pin',
+          break_types: ['paid_rest', 'unpaid_meal'],
+          pairing_duration_days: 30,
+        },
+      };
+      const getSpy = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(twoSiteWorkspace);
+
+      renderPage();
+      const row = await screen.findByTestId('device-row-10');
+      expect(getSpy).toHaveBeenCalledTimes(1);
+
+      // Open site-move modal -> pauses live refresh
+      fireEvent.click(within(row).getByRole('button', { name: 'Change site' }));
+      expect(await screen.findByRole('dialog')).toBeTruthy();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(90_000);
+      });
+      expect(getSpy).toHaveBeenCalledTimes(1);
+
+      // Close modal -> resumes on 30s cadence
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(getSpy).toHaveBeenCalledTimes(2);
+
+      // Dirty settings form -> pauses live refresh
+      openTab(/Settings/);
+      const mealCheckbox = await screen.findByRole('checkbox', { name: /Meal break/ });
+      fireEvent.click(mealCheckbox);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(90_000);
+      });
+      expect(getSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('updates Didn’t save rows silently every 30s and pauses while the Mark handled dialog is open', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const unsavedOne = {
+        id: 'u1',
+        worker: { employee_id: '21', display_name: 'Ana Cruz' },
+        action_kind: 'clock_in' as const,
+        at: '2026-12-10T08:05:00+10:00',
+        outcome: 'dropped' as const,
+        outcome_reason: 'Connection lost',
+        site: { id: '5', name: 'Tamuning Clinic' },
+        tablet: { id: '10', name: 'Lobby Tablet' },
+        worker_told_at: null,
+        leaving_reported_at: null,
+        handled: null,
+      };
+      const unsavedTwo = {
+        ...unsavedOne,
+        id: 'u2',
+        worker: { employee_id: '22', display_name: 'Marco Reyes' },
+      };
+
+      const getSpy = vi.spyOn(timekeepingKiosksApi, 'getWorkspace')
+        .mockResolvedValueOnce({ ...baseWorkspace, unsaved_open_count: 1 })
+        .mockResolvedValue({ ...baseWorkspace, unsaved_open_count: 2 });
+      const unsavedSpy = vi.spyOn(timekeepingKiosksApi, 'listUnsavedActions')
+        .mockResolvedValueOnce({ unsaved_actions: [unsavedOne], next_cursor: null })
+        .mockResolvedValue({ unsaved_actions: [unsavedTwo, unsavedOne], next_cursor: null });
+
+      renderPage('/timekeeping-kiosks?tab=unsaved');
+      expect(await screen.findByTestId('unsaved-row-u1')).toBeTruthy();
+      expect(getSpy).toHaveBeenCalledTimes(1);
+      expect(unsavedSpy).toHaveBeenCalledTimes(1);
+      await act(async () => {});
+
+      // 30s silent poll updates Didn't save items without flashing Loading…
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(getSpy).toHaveBeenCalledTimes(2);
+      expect(unsavedSpy).toHaveBeenCalledTimes(2);
+      expect(await screen.findByTestId('unsaved-row-u2')).toBeTruthy();
+
+      // Open Mark handled dialog -> pauses live refresh
+      fireEvent.click(within(screen.getByTestId('unsaved-row-u2')).getByRole('button', { name: 'Mark handled' }));
+      expect(await screen.findByRole('dialog')).toBeTruthy();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(90_000);
+      });
+      expect(getSpy).toHaveBeenCalledTimes(2);
+      expect(unsavedSpy).toHaveBeenCalledTimes(2);
     });
   });
 });

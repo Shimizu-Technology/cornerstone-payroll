@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import TimekeepingActivityHistory from '@/pages/TimekeepingActivityHistory';
@@ -166,5 +166,59 @@ describe('TimekeepingActivityHistory', () => {
     await waitFor(() => expect(api.list).toHaveBeenLastCalledWith(expect.objectContaining({ category: undefined })));
     await screen.findByRole('table');
     expect((screen.getByLabelText('What changed') as HTMLSelectElement).value).toBe('');
+  });
+
+  it('silently polls every 30s preserving active filters and loaded pagination without dimming or flashing errors', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = fakeApi();
+      let resolveSilentPoll!: (value: ActivityHistoryPage) => void;
+      vi.mocked(api.list)
+        .mockResolvedValueOnce(page([event('correction:1')], 'cursor-2'))
+        .mockResolvedValueOnce(page([event('correction:1', { detail: 'Filtered page 1' })], 'cursor-2'))
+        .mockResolvedValueOnce(page([event('decision:9', { action_label: 'Older event', actor: { id: 2, name: 'Marco North' } })], 'cursor-3'))
+        .mockImplementationOnce(() => new Promise<ActivityHistoryPage>((resolve) => { resolveSilentPoll = resolve; }))
+        .mockRejectedValueOnce(new Error('Background outage'));
+
+      render(<TimekeepingActivityHistory historyApi={api} />);
+      await screen.findByRole('table');
+
+      fireEvent.change(screen.getByLabelText('What changed'), { target: { value: 'review' } });
+      await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Load more activity' }));
+      expect(await screen.findByText('Marco North')).toBeTruthy();
+      expect(api.list).toHaveBeenCalledTimes(3);
+
+      // Advance 30s: triggers silent poll with active filter without setting aria-busy or showing loading text.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(api.list).toHaveBeenCalledTimes(4);
+      expect(api.list).toHaveBeenLastCalledWith(expect.objectContaining({ category: 'review' }));
+      expect(screen.queryByText('Loading activity…')).toBeNull();
+      expect(screen.getByRole('table').closest('[aria-busy="true"]')).toBeNull();
+
+      await act(async () => {
+        resolveSilentPoll(page([
+          event('decision:12', { action_label: 'Newest live event', actor: { id: 3, name: 'Lina Live' } }),
+          event('correction:1', { detail: 'Filtered page 1' }),
+        ], 'cursor-2'));
+      });
+      expect(await screen.findByText('Newest live event')).toBeTruthy();
+      // Previously paginated older row and next-page Load more button are preserved.
+      expect(screen.getByText('Marco North')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Load more activity' })).toBeTruthy();
+
+      // Background poll failure stays silent and preserves existing rows.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(api.list).toHaveBeenCalledTimes(5);
+      expect(screen.getByText('Newest live event')).toBeTruthy();
+      expect(screen.queryByText('Background outage')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

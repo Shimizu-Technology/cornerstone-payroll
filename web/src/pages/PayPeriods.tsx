@@ -42,6 +42,7 @@ import { formatCurrency, formatGuamDateTimeShort, payPeriodStatusConfig } from '
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
+import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { needsSourceCoverageAcknowledgement } from '@/lib/payroll-source-coverage';
 import { parsePayRunYear } from '@/lib/pay-run-filters';
@@ -50,6 +51,8 @@ import { ApiError, companiesApi, payrollHistoryApi, payPeriodsApi, payScheduleSe
 import type { PayPeriod, PayRunPurpose } from '@/types';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { describeNthWeekdayShort } from '@/lib/nthWeekdaySchedule';
+
+const PAY_PERIODS_POLL_MS = 60_000;
 
 const RUN_PURPOSE_LABELS: Record<PayRunPurpose, string> = {
   regular: 'Regular payroll',
@@ -225,7 +228,7 @@ export function PayPeriods() {
   const createDatesEditedRef = useRef(false);
   const checkSettingsRequestIdRef = useRef(0);
   const mutationGenerationRef = useRef(0);
-  const loadPayPeriodsRef = useRef<(silent?: boolean) => Promise<void>>(async (): Promise<void> => undefined);
+  const loadPayPeriodsRef = useRef<(silent?: boolean, options?: { background?: boolean; signal?: AbortSignal }) => Promise<void>>(async (): Promise<void> => undefined);
 
   const [createError, setCreateError, createErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [editError, setEditError, editErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
@@ -309,7 +312,11 @@ export function PayPeriods() {
   };
 
   // Load pay periods
-  const loadPayPeriods = useCallback(async (silent = false): Promise<void> => {
+  const loadPayPeriods = useCallback(async (
+    silent = false,
+    options?: { background?: boolean; signal?: AbortSignal },
+  ): Promise<void> => {
+    const background = Boolean(options?.background);
     const requestedCompanyId = activeCompanyId;
     const requestedViewKey = payPeriodViewKey;
     if (
@@ -333,8 +340,8 @@ export function PayPeriods() {
     }
 
     try {
-      if (!silent) setLoading(true);
-      setError(null);
+      if (!silent && !background) setLoading(true);
+      if (!background) setError(null);
       if (!requestedCompanyId) throw new Error('Select a company to view payroll.');
       const response = await payrollHistoryApi.list({
         page,
@@ -346,7 +353,7 @@ export function PayPeriods() {
         direction: sortDirection,
         source: sourceFilter,
       }, requestedCompanyId);
-      if (!isCurrentRequest()) return;
+      if (options?.signal?.aborted || !isCurrentRequest()) return;
       setPayPeriods(response.data);
       setStatusCounts(response.meta.statuses);
       setTotalPages(response.meta.total_pages);
@@ -358,7 +365,10 @@ export function PayPeriods() {
       payPeriodCompanyIdRef.current = requestedCompanyId;
       setPayPeriodCompanyId(requestedCompanyId);
     } catch (err) {
-      if (!isCurrentRequest()) return;
+      if (options?.signal?.aborted || !isCurrentRequest()) return;
+      if (background) {
+        throw err;
+      }
       if (!silent) {
         setPayPeriods([]);
         setStatusCounts({});
@@ -370,7 +380,7 @@ export function PayPeriods() {
       }
       setError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'Failed to load pay periods');
     } finally {
-      if (isCurrentRequest() && !silent) {
+      if (isCurrentRequest() && !silent && !background) {
         setLoading(false);
       }
     }
@@ -382,6 +392,23 @@ export function PayPeriods() {
   useEffect(() => {
     loadPayPeriods();
   }, [loadPayPeriods]);
+
+  useLiveRefresh({
+    intervalMs: PAY_PERIODS_POLL_MS,
+    enabled: Boolean(activeCompanyId) && payPeriodCompanyId === activeCompanyId,
+    paused:
+      loading
+      || isCreateOpen
+      || isEditOpen
+      || deletingPeriod !== null
+      || commitReview !== null
+      || actionPeriodKey !== null
+      || isSubmitting
+      || isEditSubmitting
+      || actionInFlight !== null,
+    resetKey: `${activeCompanyId ?? 'none'}:${payPeriodViewKey}`,
+    onRefresh: (signal) => loadPayPeriodsRef.current(true, { background: true, signal }),
+  });
 
   useEffect(() => {
     const state = location.state as { companySwitchNotice?: string } | null;
