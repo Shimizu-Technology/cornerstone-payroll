@@ -4,10 +4,13 @@ require "json"
 require "stringio"
 
 # Caps an anonymous Public Personal Tax Intake questionnaire (#987) before
-# Rails parses it: a declared Content-Length over MAX_BODY_BYTES is refused,
-# and a body without one (chunked) is read at most MAX_BODY_BYTES + 1 bytes,
-# refused if it passes the cap, and otherwise handed on as a rewound buffer.
-# Uploads are multipart and capped by MultipartUploadBodyLimit.
+# Rails parses it, whatever its Content-Type (multipart included): a declared
+# Content-Length over MAX_BODY_BYTES is refused, and a body without one
+# (chunked) is read at most MAX_BODY_BYTES + 1 bytes, refused if it passes the
+# cap, and otherwise handed on as a rewound buffer. It runs before
+# MultipartUploadBodyLimit, so a multipart questionnaire is never buffered up
+# to an upload's budget. Only the submissions path is capped here; document
+# uploads are capped by MultipartUploadBodyLimit.
 class PublicTaxIntakeBodyLimit
   PATH = %r{\A/api/v1/public/tax_intake/submissions/?\z}
   MAX_BODY_BYTES = 64 * 1024
@@ -20,7 +23,6 @@ class PublicTaxIntakeBodyLimit
 
   def call(env)
     return @app.call(env) unless env["REQUEST_METHOD"] == "POST" && guarded_path?(env)
-    return @app.call(env) if Rack::MediaType.type(env["CONTENT_TYPE"]).to_s.start_with?("multipart/")
 
     length = env["CONTENT_LENGTH"].presence
     return reject if length && (!length.match?(/\A[0-9]+\z/) || length.to_i > MAX_BODY_BYTES)

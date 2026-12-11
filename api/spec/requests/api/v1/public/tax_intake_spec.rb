@@ -163,6 +163,33 @@ RSpec.describe "Api::V1::Public::TaxIntake", type: :request do
       expect(parsed).to be(false)
       status, = PublicTaxIntakeBodyLimit.new(app).call(chunked.call(1_000))
       expect([ status, parsed ]).to eq([ 200, 1_000 ])
+      # A chunked multipart questionnaire gets the same 64 KB cap.
+      multipart = chunked.call(PublicTaxIntakeBodyLimit::MAX_BODY_BYTES + 1)
+        .merge("CONTENT_TYPE" => "multipart/form-data; boundary=spec")
+      parsed = false
+      status, = PublicTaxIntakeBodyLimit.new(app).call(multipart)
+      expect([ status, parsed ]).to eq([ 413, false ])
+    end
+
+    it "caps a multipart questionnaire at 64 KB too, ahead of the multipart upload budget, readable only by allowed origins" do
+      origin = intake_site!(organization, label: "alpha-intake")
+      stack = Rails.application.middleware.middlewares
+      expect(stack.index(PublicTaxIntakeBodyLimit)).to be < stack.index(MultipartUploadBodyLimit)
+
+      oversized = -> { intake_pdf(bytes: "%PDF-1.4\n".b + ("a" * 70.kilobytes).b, name: "padding.pdf") }
+      post submissions_path, params: { submission: { first_name: "Sample" }, padding: oversized.call },
+        headers: { "Origin" => origin }
+      expect(request.content_type).to start_with("multipart/form-data")
+      expect(response).to have_http_status(:content_too_large)
+      expect(response.parsed_body).to include("code" => "tax_intake_too_large")
+      expect(response.headers["Access-Control-Allow-Origin"]).to eq(origin)
+      expect(response.headers["Access-Control-Allow-Credentials"]).to be_nil
+
+      post submissions_path, params: { submission: { first_name: "Sample" }, padding: oversized.call },
+        headers: { "Origin" => "https://untrusted.example.test" }
+      expect(response).to have_http_status(:content_too_large)
+      expect(response.headers["Access-Control-Allow-Origin"]).to be_nil
+      expect(TenantScope.as_tax_system(reason: "Count spec submissions", actor: "spec") { TaxIntakeSubmission.count }).to eq(0)
     end
 
     it "masks every questionnaire value in request logs" do

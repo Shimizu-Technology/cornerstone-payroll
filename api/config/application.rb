@@ -81,10 +81,11 @@ module Api
 
     # Preserve CORS and the request ID. Gate before the logger can print signed paths.
     config.middleware.insert_after ActionDispatch::RequestId, WriteMaintenance
-    # After CORS, so a refused upload is still readable by the browser.
-    config.middleware.insert_after WriteMaintenance, MultipartUploadBodyLimit
-    # Anonymous public tax intake questionnaires are capped before parsing (#987).
-    config.middleware.insert_after MultipartUploadBodyLimit, PublicTaxIntakeBodyLimit
+    # After CORS, so a refused body is still readable by the browser.
+    # Anonymous public tax intake questionnaires are capped at 64 KB before
+    # parsing, ahead of MultipartUploadBodyLimit's larger upload budgets (#987).
+    config.middleware.insert_after WriteMaintenance, PublicTaxIntakeBodyLimit
+    config.middleware.insert_after PublicTaxIntakeBodyLimit, MultipartUploadBodyLimit
 
     trusted_proxy_cidrs = ENV.fetch("TRUSTED_PROXY_CIDRS", "")
                                .split(",")
