@@ -62,6 +62,7 @@ import {
   Repeat,
   Rocket,
   ScanLine,
+  ScrollText,
   Send,
   Settings2,
   ShieldAlert,
@@ -1138,6 +1139,17 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => ctx.isAdmin && ctx.hasCapability('manage_release_notes'),
     icon: Megaphone,
     keywords: ["what's new", 'whats new', 'release notes', 'changelog', 'drafts', 'approve', 'publish', 'updates'],
+  },
+  {
+    id: 'employee-legal-text',
+    label: 'Employee app legal text',
+    description: 'The terms, privacy notice and e-delivery consents employees agree to, with version history and review notes.',
+    group: 'firm',
+    scope: 'firm',
+    href: () => '/settings/employee-legal-text',
+    visible: (ctx) => !ctx.isClient && (ctx.user?.role === 'super_admin' || ctx.user?.role === 'org_admin'),
+    icon: ScrollText,
+    keywords: ['terms', 'terms of use', 'privacy', 'privacy notice', 'legal', 'consent', 'e-delivery', 'electronic delivery', 'w-2gu', 'pay statement', 'counsel', 'review notes'],
   },
 
   // ── Firm finances (all clients; folded) ──────────────────────────────

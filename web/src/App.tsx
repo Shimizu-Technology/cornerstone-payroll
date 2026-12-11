@@ -119,6 +119,7 @@ const AireHistoryApproval = lazyPage(() => import('@/pages/AireHistoryApproval')
 const AireAccountConnection = lazyPage(() => import('@/pages/AireAccountConnection').then((module) => ({ default: module.AireAccountConnection })));
 const NotificationSettings = lazyPage(() => import('@/pages/NotificationSettings').then((module) => ({ default: module.NotificationSettings })));
 const WhatsNew = lazyPage(() => import('@/pages/WhatsNew').then((module) => ({ default: module.WhatsNew })));
+const EmployeeLegalText = lazyPage(() => import('@/pages/EmployeeLegalText').then((module) => ({ default: module.EmployeeLegalText })));
 const ReleaseNotesAdmin = lazyPage(() => import('@/pages/ReleaseNotesAdmin').then((module) => ({ default: module.ReleaseNotesAdmin })));
 const AccountSecurity = lazyPage(() => import('@/pages/AccountSecurity').then((module) => ({ default: module.AccountSecurity })));
 const PayScheduleSettings = lazyPage(() => import('@/pages/PayScheduleSettings').then((module) => ({ default: module.PayScheduleSettings })));
@@ -495,6 +496,7 @@ function AppRoutes() {
         <Route path="settings/audit-logs" element={<AuditHistoryRoute><AuditLogs /></AuditHistoryRoute>} />
         <Route path="settings/activity" element={<AdminOnlyRoute><Activity /></AdminOnlyRoute>} />
         <Route path="settings/release-notes" element={<CapabilityRoute capability="manage_release_notes"><ReleaseNotesAdmin /></CapabilityRoute>} />
+        <Route path="settings/employee-legal-text" element={<OrganizationAdminRoute><EmployeeLegalText /></OrganizationAdminRoute>} />
         <Route path="settings/client-documents" element={<StaffOnlyRoute><AdminClientDocumentsPage /></StaffOnlyRoute>} />
         <Route path="settings/client-messages" element={<StaffOnlyRoute><AdminClientMessagesPage /></StaffOnlyRoute>} />
         <Route path="settings/payroll-submissions" element={<StaffOnlyRoute><PayrollPeriodsList audience="staff" /></StaffOnlyRoute>} />

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_11_234000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_11_235500) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1967,6 +1967,31 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_234000) do
     t.index ["id", "company_id"], name: "index_employee_i9_records_on_id_and_company_id", unique: true
     t.check_constraint "form_choice::text = ANY (ARRAY['new_form'::character varying::text, 'supplement_b'::character varying::text])", name: "employee_i9_records_form_choice"
     t.check_constraint "form_choice::text IS DISTINCT FROM 'supplement_b'::text OR prior_i9_record_id IS NOT NULL", name: "employee_i9_records_supplement_prior"
+  end
+
+  create_table "employee_legal_texts", force: :cascade do |t|
+    t.string "kind", limit: 30, null: false
+    t.integer "version_number"
+    t.string "status", limit: 20, default: "draft", null: false
+    t.string "title", limit: 200, null: false
+    t.text "body", null: false
+    t.string "review_status", limit: 20, default: "pending", null: false
+    t.text "review_notes"
+    t.datetime "effective_at"
+    t.datetime "published_at"
+    t.bigint "created_by_id"
+    t.bigint "updated_by_id"
+    t.bigint "published_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["kind", "status", "effective_at", "id"], name: "idx_employee_legal_texts_current"
+    t.index ["kind"], name: "idx_employee_legal_texts_one_draft", unique: true, where: "((status)::text = 'draft'::text)"
+    t.index ["kind", "version_number"], name: "idx_employee_legal_texts_kind_version", unique: true
+    t.check_constraint "kind::text = ANY (ARRAY['terms'::character varying::text, 'privacy'::character varying::text, 'pay_statements'::character varying::text, 'w2gu'::character varying::text])", name: "employee_legal_texts_kind_check"
+    t.check_constraint "review_status::text = ANY (ARRAY['pending'::character varying::text, 'approved'::character varying::text])", name: "employee_legal_texts_review_status_check"
+    t.check_constraint "status::text = 'draft'::text OR version_number IS NOT NULL AND effective_at IS NOT NULL AND published_at IS NOT NULL", name: "employee_legal_texts_published_dates"
+    t.check_constraint "status::text = ANY (ARRAY['draft'::character varying::text, 'published'::character varying::text])", name: "employee_legal_texts_status_check"
+    t.check_constraint "version_number > 0", name: "employee_legal_texts_version_positive"
   end
 
   create_table "employee_loan_schedule_entries", force: :cascade do |t|
@@ -9460,6 +9485,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_234000) do
   add_foreign_key "employee_i9_records", "employee_i9_records", column: ["prior_i9_record_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_i9_prior", on_delete: :restrict
   add_foreign_key "employee_i9_records", "employee_status_events", column: ["employment_event_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_i9_employment_event", on_delete: :restrict
   add_foreign_key "employee_i9_records", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_i9_employee", on_delete: :restrict
+  add_foreign_key "employee_legal_texts", "users", column: "created_by_id"
+  add_foreign_key "employee_legal_texts", "users", column: "published_by_id"
+  add_foreign_key "employee_legal_texts", "users", column: "updated_by_id"
   add_foreign_key "employee_loan_schedule_entries", "companies", on_delete: :restrict
   add_foreign_key "employee_loan_schedule_entries", "employee_loan_schedule_entries", column: ["reverses_entry_id", "employee_loan_id", "company_id"], primary_key: ["id", "employee_loan_id", "company_id"], name: "fk_loan_schedule_entries_reverses", on_delete: :restrict
   add_foreign_key "employee_loan_schedule_entries", "employee_loans", column: ["employee_loan_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_loan_schedule_entries_loan", on_delete: :restrict

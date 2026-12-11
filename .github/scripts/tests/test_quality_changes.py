@@ -262,6 +262,8 @@ class QualityChangesClassificationTest(unittest.TestCase):
             "web/src/employee-main.tsx",
             "web/src/services/api.ts",
             "web/src/lib/utils.ts",
+            "web/src/lib/legalText.tsx",
+            "web/src/lib/legalTextParse.ts",
             "web/src/components/ui/button.tsx",
             "web/e2e/kiosk-redesign-taps.spec.ts",
             "web/e2e/kiosk-redesign-fixtures.ts",
