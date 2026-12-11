@@ -35,6 +35,7 @@ require_relative "../db/migrate/support/tax_compliance_template_guards"
 require_relative "../db/migrate/support/tax_client_portal_guards"
 require_relative "../db/migrate/support/website_module_guards"
 require_relative "../db/migrate/support/tax_client_portal_core_guards"
+require_relative "../db/migrate/support/certified_payroll_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -69,7 +70,8 @@ module DatabaseIntegrity
     WebsiteModuleGuards::SITE_GUARD_FUNCTION_NAME => WebsiteModuleGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     WebsiteModuleGuards::APPEND_NAME => WebsiteModuleGuards::SECURITY_DEFINER_ATTRIBUTES,
     WebsiteModuleGuards::DOMAIN_RESOLVE_NAME => WebsiteModuleGuards::SECURITY_DEFINER_ATTRIBUTES,
-    TaxClientPortalCoreGuards::GUARD_FUNCTION_NAME => TaxClientPortalCoreGuards::TRIGGER_FUNCTION_ATTRIBUTES
+    TaxClientPortalCoreGuards::GUARD_FUNCTION_NAME => TaxClientPortalCoreGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    CertifiedPayrollGuards::TRIGGER_FUNCTION_NAME => CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES
   }.freeze
 
   def self.install!(connection = ActiveRecord::Base.connection)
@@ -169,7 +171,8 @@ module DatabaseIntegrity
       TaxComplianceTemplateGuards.schema_sql(schema) +
       TaxClientPortalGuards.schema_sql(schema) +
       WebsiteModuleGuards.schema_sql(schema) +
-      TaxClientPortalCoreGuards.schema_sql(schema)
+      TaxClientPortalCoreGuards.schema_sql(schema) +
+      CertifiedPayrollGuards.schema_sql(schema)
   end
 
   def self.normalize_trigger(definition, namespace)
