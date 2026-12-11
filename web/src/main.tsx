@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { supportToken } from './support/grant';
 import { isAssistedW4Path } from './lib/analytics';
+import { isPublicWebsitePath } from './lib/public-routes';
 import { initSentry, Sentry } from './lib/sentry';
 import { clientSubdomainHost } from './lib/tenant-subdomain';
 import { TenantComingSoon } from './pages/tenant/TenantComingSoon';
@@ -14,17 +15,19 @@ initSentry();
 
 const tenantHost = clientSubdomainHost(window.location, import.meta.env.DEV);
 const assistedW4Route = isAssistedW4Path(window.location.pathname);
+// A client's public website never installs the staff app's service worker.
+const publicWebsiteRoute = isPublicWebsitePath(window.location.pathname);
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Sentry.ErrorBoundary fallback={<AppErrorFallback />}>
+    <Sentry.ErrorBoundary fallback={({ error }) => <AppErrorFallback error={error} />}>
       <StagingContext />
       {tenantHost ? <TenantComingSoon host={tenantHost} /> : <App />}
     </Sentry.ErrorBoundary>
   </StrictMode>
 );
 
-if (!tenantHost && !supportToken && !assistedW4Route && 'serviceWorker' in navigator && !import.meta.env.DEV) {
+if (!tenantHost && !supportToken && !assistedW4Route && !publicWebsiteRoute && 'serviceWorker' in navigator && !import.meta.env.DEV) {
   window.addEventListener('load', () => {
     navigator.serviceWorker
       .register('/sw.js')

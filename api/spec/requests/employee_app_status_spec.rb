@@ -3,7 +3,7 @@
 require "rails_helper"
 require "csv"
 
-RSpec.describe "Employee app status report", type: :request do
+RSpec.describe "Employee app status report", type: :request, employee_terms_fixture: false do
   include EmployeeLinkHelpers
   include ActiveSupport::Testing::TimeHelpers
 

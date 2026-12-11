@@ -4,6 +4,7 @@
 // while a disclosure is in draft status. Paper delivery continues during the pilot (D5).
 import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import { CheckCircle2, FileText, Mail, Printer, ShieldCheck } from 'lucide-react';
+import { LegalText, type LegalTextClasses } from '@/lib/legalText';
 import { EmployeeApiError } from './api';
 import { consentErrorMessage, KIND_COPY } from './consentCopy';
 import {
@@ -12,11 +13,17 @@ import {
   type DeliveryConsentKind,
   type DeliveryConsentsState,
   type W2GuAccessProofChallenge,
+  type WithdrawalConfirmation,
 } from './contracts';
 import { useEmployeeAuth, useReadySession } from './contexts';
 import { longDate } from './format';
 import { Card, Chip, EmpButton, Field, FormMessage, LoadProblem, SkeletonRows } from './ui';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
+
+const DISCLOSURE_CLASSES: LegalTextClasses = {
+  root: 'emp-disclosure-box', section: 'emp-disclosure-section', heading: 'emp-disclosure-heading',
+  paragraph: 'emp-disclosure-text', list: 'emp-disclosure-list',
+};
 
 function openBase64Pdf(base64: string, filename: string): boolean {
   try {
@@ -41,24 +48,9 @@ function openBase64Pdf(base64: string, filename: string): boolean {
   }
 }
 
+// Admin-edited wording (Settings → Employee app legal text), rendered as text.
 export function DisclosureBody({ text }: { text: string }): ReactElement {
-  const blocks = text.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean);
-  return (
-    <div className="emp-disclosure-box">
-      {blocks.map((block, index) => {
-        const lines = block.split('\n').map((line) => line.trim()).filter(Boolean);
-        if (lines.length >= 2) {
-          return (
-            <div key={index} className="emp-disclosure-section">
-              <h3 className="emp-disclosure-heading">{lines[0]}</h3>
-              <p className="emp-disclosure-text">{lines.slice(1).join(' ')}</p>
-            </div>
-          );
-        }
-        return <p key={index} className="emp-disclosure-text">{block}</p>;
-      })}
-    </div>
-  );
+  return <LegalText text={text} classes={DISCLOSURE_CLASSES} />;
 }
 
 function guamLongDate(timestamp: string): string {
@@ -77,6 +69,29 @@ function statusChip(item: DeliveryConsentItem): ReactElement {
     return <Chip tone="neutral">Paper delivery (your choice)</Chip>;
   }
   return <Chip tone="neutral">Paper delivery</Chip>;
+}
+
+// The withdrawal's written confirmation goes by email; when it can't, the
+// employee asks their employer for it instead.
+function WithdrawalConfirmationNote({ confirmation }: { confirmation: WithdrawalConfirmation }): ReactElement {
+  if (confirmation.status === 'not_sent') {
+    const why = confirmation.reason === 'email_not_verified'
+      ? "We couldn't email you a confirmation because there's no verified email on file."
+      : "We couldn't email you a confirmation.";
+    return (
+      <div className="emp-notice-inline emp-notice-warn" role="note">
+        <p className="text-neutral-800">{why} Ask your employer for written confirmation of this change.</p>
+      </div>
+    );
+  }
+  return (
+    <p className="emp-inline-icon text-neutral-700">
+      <Mail aria-hidden="true" className="size-5 shrink-0" />
+      {confirmation.status === 'sent'
+        ? 'We emailed you a confirmation of this change.'
+        : "We're emailing you a confirmation of this change."}
+    </p>
+  );
 }
 
 function ConsentCard({
@@ -283,6 +298,9 @@ function ConsentCard({
           <p className="text-neutral-700">
             You withdrew electronic consent on <strong>{guamLongDate(item.lastWithdrawnAt)}</strong>. Paper copies will continue.
           </p>
+        )}
+        {item.status === 'withdrawn' && item.withdrawalConfirmation && (
+          <WithdrawalConfirmationNote confirmation={item.withdrawalConfirmation} />
         )}
 
         {disclosure ? (

@@ -209,7 +209,7 @@ function TemplateTaskDialog({ template, task, onClose, onSaved }: {
           <label htmlFor="operation-template-task-description" className={FIELD_LABEL}>Instructions (optional)</label>
           <Textarea id="operation-template-task-description" rows={2} maxLength={2000} value={form.description} onChange={(event) => update({ description: event.target.value })} />
         </div>
-        <FieldGroup title="Due date (Guam, ChST)">
+        <FieldGroup title="Due date">
           <div className="grid gap-3 sm:grid-cols-3">
             <Input label="Days (blank for none)" type="number" inputMode="numeric" min={-366} max={366} value={form.due_offset_value} onChange={(event) => update({ due_offset_value: event.target.value })} helperText="Negative means before." />
             <Select label="Counting" value={form.due_offset_unit} onChange={(event) => update({ due_offset_unit: event.target.value as DueOffsetUnit })}>
@@ -392,7 +392,7 @@ function TemplateDetail({ templateId, onBack }: { templateId: number | undefined
                       <div className="min-w-0 space-y-1">
                         <p className="break-words font-semibold text-neutral-950">{task.title}</p>
                         {task.description && <p className="text-sm text-neutral-600">{task.description}</p>}
-                        <p className="text-sm text-neutral-600">{dueOffsetLabel(task)}{task.due_offset_value !== null ? ' (Guam, ChST)' : ''}</p>
+                        <p className="text-sm text-neutral-600">{dueOffsetLabel(task)}</p>
                         {waits && <p className="text-sm text-neutral-600">Waits on: {waits}</p>}
                         <span className="flex flex-wrap gap-1.5">
                           {task.evidence_required && <Badge variant="outline">Needs proof</Badge>}

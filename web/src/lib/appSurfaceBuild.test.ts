@@ -33,6 +33,7 @@ describe('application surface build', () => {
     vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_live_Y2xlcmsuZXhhbXBsZS5jb20k');
 
     const modules: string[] = [];
+    const entryModules: string[] = [];
     const code: string[] = [];
     let html = '';
     let css = '';
@@ -46,7 +47,9 @@ describe('application surface build', () => {
           for (const entry of Object.values(bundle)) {
             if (entry.type === 'chunk') {
               // Count only modules that left code in the output, not ones tree-shaken to nothing.
-              modules.push(...Object.entries(entry.modules).filter(([, info]) => info.renderedLength > 0).map(([id]) => id));
+              const rendered = Object.entries(entry.modules).filter(([, info]) => info.renderedLength > 0).map(([id]) => id);
+              modules.push(...rendered);
+              if (entry.isEntry) entryModules.push(...rendered);
               code.push(entry.code);
             } else if (entry.fileName === 'index.html') {
               html = String(entry.source);
@@ -68,6 +71,18 @@ describe('application surface build', () => {
     ));
     expect(modules).toContainEqual(expect.stringMatching(/\/src\/lib\/analytics\.ts$/));
     expect(modules).not.toContainEqual(expect.stringMatching(/\/src\/employee\/DevPreviewAuth\.tsx$/));
+
+    // The first download on a phone is sign-in, the shell and Home (with Pay):
+    // every other screen, the phone-number library and the kiosk load when opened.
+    expect(entryModules).toContainEqual(expect.stringMatching(/\/src\/employee\/pay\.tsx$/));
+    expect(entryModules).toContainEqual(expect.stringMatching(/\/src\/employee\/screens\.tsx$/));
+    for (const deferred of [
+      /\/src\/employee\/kiosk\//, /\/src\/employee\/kiosk\.tsx$/, /\/src\/employee\/(?:clock|schedule|work-lines|work-summary|myinfo|taxes|withholding|w4-form|signup|legal|help|security|time-only)\.tsx$/,
+      /node_modules\/libphonenumber-js\//,
+    ]) {
+      expect(entryModules).not.toContainEqual(expect.stringMatching(deferred));
+      expect(modules).toContainEqual(expect.stringMatching(deferred));
+    }
 
     const bundled = code.join('\n');
     expect(bundled).not.toMatch(/serviceWorker/);

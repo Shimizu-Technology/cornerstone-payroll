@@ -31,8 +31,9 @@ RSpec.describe "APP_PROCESS_ROLE" do
     result = boot_role("employee_web", "/api/v1/admin/companies")
     expect(result).to include(up: 200, up_queries: [], forbidden: 404)
     expect(result[:cable_mount_path]).to be_nil
-    expect(result[:paths]).to all(match(%r{\A(?:(?:/up|/health/dependencies)\(|/api/v1/(?:employee/|kiosk/|auth/|public/employee_terms\z|public/tenant_branding(?:\z|/(?:logo|icons)/|/manifest(?:\z|/))))}))
-    expect(result[:paths]).to include("/api/v1/employee/context(.:format)", "/api/v1/public/employee_terms", "/api/v1/public/tenant_branding",
+    expect(result[:paths]).to all(match(%r{\A(?:(?:/up|/health/dependencies)\(|/api/v1/(?:employee/|kiosk/|auth/|public/employee_terms(?:/:kind/:version_number)?\z|public/tenant_branding(?:\z|/(?:logo|icons)/|/manifest(?:\z|/))))}))
+    expect(result[:paths]).to include("/api/v1/employee/context(.:format)", "/api/v1/public/employee_terms", "/api/v1/public/employee_terms/:kind/:version_number",
+      "/api/v1/public/tenant_branding",
       "/api/v1/public/tenant_branding/logo/:slug/:file", "/api/v1/public/tenant_branding/icons/:slug/:file",
       "/api/v1/public/tenant_branding/manifest", "/api/v1/public/tenant_branding/manifest/:file", "/health/dependencies(.:format)")
     expect(result[:paths]).to all(match(ProcessRole::EMPLOYEE_WEB_ROUTE_PATTERN))
@@ -41,8 +42,8 @@ RSpec.describe "APP_PROCESS_ROLE" do
   it "keeps the employee route allowlist closed to payroll paths" do
     %w[/cable /api/v1/admin/companies(.:format) /api/v1/client/employees(.:format) /api/v1/finance/overview(.:format)
        /api/v1/integrations/aire/x /api/v1/internal/tax_staff_access/verify /rails/active_storage/blobs /api/v1/employee /api/v1/employeex/y
-       /api/v1/public/tenant_branding/logo /api/v1/public/tenant_branding/other /api/v1/tax_practice/context
-       /api/v1/supervisor/context].each do |path|
+       /api/v1/public/tenant_branding/logo /api/v1/public/tenant_branding/other /api/v1/public/website_forms /api/v1/tax_practice/context
+       /api/v1/tax_portal/context /api/v1/supervisor/context].each do |path|
       expect(ProcessRole::EMPLOYEE_WEB_ROUTE_PATTERN).not_to match(path)
     end
   end
@@ -51,12 +52,13 @@ RSpec.describe "APP_PROCESS_ROLE" do
     result = boot_role("payroll_web", "/api/v1/employee/context")
     expect(result).to include(up: 200, up_queries: [], forbidden: 404)
     expect(result[:cable_mount_path]).to eq("/cable")
-    expect(result[:paths]).to all(match(%r{\A(?:/cable\z|(?:/up|/health/dependencies)\(|/api/v1/(?:(?:admin|client|supervisor|auth|form_500s|finance|integrations|internal|tax_practice)/|(?:companies|cable_ticket|notification_settings|activity/heartbeat)\(|release_notes(?:\z|/(?:unread_count|mark_read|:id/screenshots/:screenshot_id)\z)|assisted_w4/sessions/(?:redeem|ack|abort|step|sign|cancel)\z|public/(?:w9_invites(?:/(?:send_otp|verify_otp|step|preview|sign))?\z|tenant_branding(?:\z|/(?:logo|icons)/|/manifest(?:\z|/)))))}))
+    expect(result[:paths]).to all(match(%r{\A(?:/cable\z|(?:/up|/health/dependencies)\(|/api/v1/(?:(?:admin|client|supervisor|auth|form_500s|finance|integrations|internal|tax_practice|tax_portal)/|(?:companies|cable_ticket|notification_settings|activity/heartbeat)\(|release_notes(?:\z|/(?:unread_count|mark_read|:id/screenshots/:screenshot_id)\z)|assisted_w4/sessions/(?:redeem|ack|abort|step|sign|cancel)\z|public/(?:w9_invites(?:/(?:send_otp|verify_otp|step|preview|sign))?\z|website_forms\z|tenant_branding(?:\z|/(?:logo|icons)/|/manifest(?:\z|/)))))}))
     expect(result[:paths]).to include(*ProcessRole::PUBLIC_W9_ROUTES)
     expect(result[:paths]).to include(*ProcessRole::ASSISTED_W4_ROUTES)
-    expect(result[:paths]).to include("/cable", "/health/dependencies(.:format)", "/api/v1/public/tenant_branding",
+    expect(result[:paths]).to include("/cable", "/health/dependencies(.:format)", "/api/v1/public/tenant_branding", "/api/v1/public/website_forms",
       "/api/v1/admin/companies(.:format)", "/api/v1/auth/me(.:format)", "/api/v1/activity/heartbeat(.:format)",
       "/api/v1/internal/tax_staff_access/verify", "/api/v1/tax_practice/context", "/api/v1/tax_practice/admin_context",
+      "/api/v1/tax_portal/context", "/api/v1/tax_portal/profiles", "/api/v1/tax_portal/invitations/redeem",
       "/api/v1/release_notes", "/api/v1/release_notes/unread_count", "/api/v1/release_notes/mark_read",
       "/api/v1/release_notes/:id/screenshots/:screenshot_id", "/api/v1/admin/release_notes")
   end

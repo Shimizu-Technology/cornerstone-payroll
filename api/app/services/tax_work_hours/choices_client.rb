@@ -56,9 +56,20 @@ module TaxWorkHours
       value.nil? || (value.is_a?(Integer) && value.positive?)
     end
 
+    def optional_iso_time?(value)
+      return true if value.nil?
+      return false unless value.is_a?(String) && value.present?
+
+      Time.iso8601(value)
+      true
+    rescue ArgumentError
+      false
+    end
+
     def valid_client?(row)
       named?(row) && CLIENT_STATUSES.include?(row["status"]) &&
-        optional_id?(row["merged_into_client_id"]) && optional_id?(row["current_client_id"])
+        optional_id?(row["merged_into_client_id"]) && optional_id?(row["current_client_id"]) &&
+        optional_iso_time?(row["status_effective_at"])
     end
 
     def valid_category?(row)

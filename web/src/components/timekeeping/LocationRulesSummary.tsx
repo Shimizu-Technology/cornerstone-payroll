@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import { MapPin } from 'lucide-react';
+import { SitePinPreviewMap } from '@/components/timekeeping/SitePinMap';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
@@ -14,7 +15,7 @@ import {
 
 export function PinSummary({ pin }: { pin: SitePin }): ReactElement {
   return (
-    <div className="space-y-0.5 text-sm text-neutral-700">
+    <div className="space-y-1 text-sm text-neutral-700">
       {pin.label && <p className="break-words">{pin.label}</p>}
       <p className="tabular-nums text-neutral-600">
         {pin.latitude.toFixed(6)}, {pin.longitude.toFixed(6)} · radius {radiusText(pin.radius_meters)}
@@ -29,13 +30,25 @@ export function PinSummary({ pin }: { pin: SitePin }): ReactElement {
 
 function SiteRow({ site }: { site: LocationRulesSite }): ReactElement {
   return (
-    <li className="space-y-1 py-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="font-semibold text-neutral-900">{site.name}</p>
-        {site.code && <span className="text-sm text-neutral-500">{site.code}</span>}
-        {site.pin ? <Badge variant="success">Pinned</Badge> : <Badge variant="default">No pin, not checked</Badge>}
+    <li className="py-4">
+      <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-start">
+        {site.pin && (
+          <SitePinPreviewMap
+            latitude={site.pin.latitude}
+            longitude={site.pin.longitude}
+            radiusMeters={site.pin.radius_meters}
+            siteName={site.name}
+          />
+        )}
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="font-semibold text-neutral-900">{site.name}</p>
+            {site.code && <span className="text-sm text-neutral-500">{site.code}</span>}
+            {site.pin ? <Badge variant="success">Pinned</Badge> : <Badge variant="default">No pin, not checked</Badge>}
+          </div>
+          {site.pin && <PinSummary pin={site.pin} />}
+        </div>
       </div>
-      {site.pin && <PinSummary pin={site.pin} />}
     </li>
   );
 }

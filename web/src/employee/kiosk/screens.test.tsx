@@ -71,7 +71,7 @@ describe('StopScreen (11.2 #14)', () => {
     cleanup();
     render(<StopScreen {...stopProps({ reason: 'paused', requiresManager: true })} />);
     expect(screen.getByText('Too many wrong PINs were typed here today. It stays paused until a manager unlocks it.')).toBeTruthy();
-    expect(screen.getByText('In Payroll, open the company, then Site kiosks › Kitchen Main. Check the alert, then tap Unlock.')).toBeTruthy();
+    expect(screen.getByText('In Payroll, open the company, then Time-clock kiosks › Kitchen Main. Check the alert, then tap Unlock.')).toBeTruthy();
   });
 
   it('offers the phone line, covering clock out and breaks, only offline or paused and only when allowed', () => {
@@ -160,7 +160,7 @@ describe('IdleScreen exit messages (4.14, 11.2 #16)', () => {
     expect(screen.queryByText(/stops working/)).toBeNull();
     cleanup();
     render(<IdleScreen {...idleProps({ renewBy: '2026-12-11T07:00:00+10:00' })} />);
-    expect(screen.getByText("Manager: this time clock's setup ends December 11. Renew it in Payroll › Site kiosks.")).toBeTruthy();
+    expect(screen.getByText("Manager: this time clock's setup ends December 11. Renew it in Payroll › Time-clock kiosks.")).toBeTruthy();
   });
 });
 
@@ -218,7 +218,7 @@ describe('UI-07: feedback never moves or resizes the keypad or Continue', () => 
     // bottom; nothing is cut off, and only if it can't fit does the screen scroll from the top.
     expect(rule('.k-idle > .k-info')).toMatch(/flex: 1 0 auto;\s*justify-content: flex-end/);
     expect(rule('.k-body.k-idle')).toContain('overflow-y: auto');
-    expect(css).toContain('grid-template-rows: minmax(0, 1fr)');
+    expect(rule('.k-idle')).toContain('grid-template-rows: minmax(min-content, 1fr)');
     expect(rule('.k-act-idle')).toMatch(/flex: none;.*justify-content: flex-end/);
     expect(rule('.k-continue')).toMatch(/height: var\(--k-btn-h\);\s*min-height: var\(--k-btn-h\)/);
     expect(rule('.k-key')).toContain('height: var(--k-key-h)');

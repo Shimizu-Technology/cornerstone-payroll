@@ -20,7 +20,7 @@ module Api
         before_action :set_no_store_headers!
         # Listing, revocation and unlocks stay available while the switch is paused.
         before_action :require_module_enabled!,
-          only: %i[create renew configure_worker_credential update_settings assign_worker_pin check_worker_pin
+          only: %i[create renew change_site configure_worker_credential update_settings assign_worker_pin check_worker_pin
                    assign_all_worker_pins]
         before_action :limit_typed_pins!, only: %i[check_worker_pin assign_worker_pin]
         before_action :require_switch_history!,
@@ -34,11 +34,11 @@ module Api
         def create
           skip_default_audit_log!
           input = request.request_parameters
-          # Pairings always last DEFAULT_DEVICE_TTL_DAYS; a custom expiry is not supported.
+          # Pairings use the company's configured pairing_duration_days; a per-device custom expiry is not supported.
           if input.key?("expires_in_days")
             return render json: {
               code: "unsupported_device_ttl",
-              error: "Kiosk pairings last #{Timekeeping::Kiosk::DEFAULT_DEVICE_TTL_DAYS} days. A custom expiry is not supported."
+              error: "Time-clock setup length is configured in company kiosk settings. Per-device expiry is not supported."
             }, status: :unprocessable_entity
           end
 
@@ -66,7 +66,19 @@ module Api
 
         def renew
           skip_default_audit_log!
-          device = service.renew_device!(company: current_company, device_id: params[:id], authorize: write_authorizer)
+          result = service.renew_device!(company: current_company, device_id: params[:id], authorize: write_authorizer)
+          render json: result
+        end
+
+        def change_site
+          skip_default_audit_log!
+          input = request.request_parameters
+          device = service.change_device_site!(
+            company: current_company,
+            device_id: params[:id],
+            site_id: input["site_id"],
+            authorize: write_authorizer
+          )
           render json: { device: device }
         end
 
@@ -86,12 +98,14 @@ module Api
         def update_settings
           skip_default_audit_log!
           input = request.request_parameters
-          render json: service.update_settings!(
+          kwargs = {
             company: current_company,
             identification_mode: input["identification_mode"],
             break_types: input["break_types"],
             authorize: write_authorizer
-          )
+          }
+          kwargs[:pairing_duration_days] = input["pairing_duration_days"] if input.key?("pairing_duration_days")
+          render json: service.update_settings!(**kwargs)
         end
 
         # The PIN is shown once when generated; mode may be generate, custom, or worker_self_set.

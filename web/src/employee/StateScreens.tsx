@@ -11,7 +11,7 @@ import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledErro
 import { askManager } from './brand';
 import { useBrand, useEmployeeAuth } from './contexts';
 import { useDocumentTitle } from './hooks';
-import { SECURITY_PATH } from './security';
+import { SECURITY_PATH } from './routing';
 import { EmpButton, EmpButtonLink } from './ui';
 
 function StateIcon({ icon: Icon, tone = 'neutral' }: { icon: LucideIcon; tone?: 'neutral' | 'bad' }): ReactElement {

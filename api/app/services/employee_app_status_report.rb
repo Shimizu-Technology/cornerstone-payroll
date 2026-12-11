@@ -18,7 +18,8 @@
 #   mentions it separately.
 class EmployeeAppStatusReport
   FILTERS = %w[not_signed_up signed_up_no_opens invite_expired terms_not_accepted no_paperless_answer kept_paper].freeze
-  TERMS_ACTIONS = %w[employee_links#sign_up_started employee_links#claimed employee_links#reactivated].freeze
+  TERMS_ACTIONS = %w[employee_links#sign_up_started employee_links#claimed employee_links#reactivated
+    employee_links#terms_accepted].freeze
   APP_OPEN_ACTION = "employee_portal/context#show"
   # Employee app requests have been audited since #564 (employee link lifecycle).
   APP_OPENS_RECORDED_SINCE = Date.new(2026, 11, 25)

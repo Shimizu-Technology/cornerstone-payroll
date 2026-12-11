@@ -279,13 +279,6 @@ module Api
                 code: "active_tax_staff_grant_exists"
               }, status: :unprocessable_entity
             end
-            if role_changing && requested_role == "tax_only" &&
-                (@user.employee_account_links.portal_eligible.exists? || @user.employee_account_links.active.exists?)
-              return render json: {
-                error: "Revoke this user's active employee portal links before changing their role to tax_only.",
-                code: "active_employee_links_exist"
-              }, status: :unprocessable_entity
-            end
             if role_changing && requested_role == "tax_only" && active_tax_grant.blank?
               return render json: {
                 error: "Grant this user active Tax staff access before changing their role to tax_only.",
@@ -337,7 +330,11 @@ module Api
             had_effective_grant = was_active_client && @user.has_effective_client_grant?
 
             @user.assign_attributes(permitted)
-            @user.role = requested_role if role_changing
+            if role_changing
+              @user.role = requested_role
+              # Standalone tax_only logins hold no Payroll home company (#970 / p2.12).
+              @user.company = nil if requested_role == "tax_only"
+            end
             # Validate immutable identity/role rules (such as fixed demo logins)
             # before syncing assignments so callers receive the real identity
             # validation message rather than a secondary client_required error.
@@ -1160,9 +1157,10 @@ module Api
         end
 
         def manageable_users
-          return User.all if current_user&.super_admin?
+          scope = User.where.not(role: User.roles.fetch("tax_client"))
+          return scope if current_user&.super_admin?
 
-          User.where(organization_id: current_user&.organization_id).where.not(role: User.roles.fetch("super_admin"))
+          scope.where(organization_id: current_user&.organization_id).where.not(role: User.roles.fetch("super_admin"))
         end
 
         def active_peer_admins(user)

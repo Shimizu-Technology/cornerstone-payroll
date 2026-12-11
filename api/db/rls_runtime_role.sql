@@ -8,10 +8,14 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO payroll_a
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_logs FROM payroll_app;
 -- tax_audit_logs is read-only for the runtime role; tax_audit_log_append is its only writer (#969).
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.tax_audit_logs FROM payroll_app;
+-- website_audit_logs is read-only for the runtime role; website_audit_log_append is its only writer (#986).
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.website_audit_logs FROM payroll_app;
 -- tax_return_workflow_events is append-only for the runtime role: SELECT and INSERT only (#972).
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.tax_return_workflow_events FROM payroll_app;
 -- tax_return_consents are revoked, never deleted; payroll_app holds no DELETE (#974).
 REVOKE DELETE ON TABLE public.tax_return_consents FROM payroll_app;
+-- tax_client_account_links are revoked, never hard-deleted; payroll_app holds no DELETE (#983).
+REVOKE DELETE ON TABLE public.tax_client_account_links FROM payroll_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO payroll_app;
 -- The only cross-company read the runtime role gets: a decision, never rows.
 GRANT EXECUTE ON FUNCTION payroll_employee_login_link_decision(bigint, bigint, bigint[]) TO payroll_app;
@@ -36,8 +40,21 @@ GRANT EXECUTE ON FUNCTION tax_staff_grant_lookup(bigint, bigint) TO payroll_app;
 -- only the client id (#971).
 GRANT EXECUTE ON FUNCTION tax_intake_match_email_digest(bigint, text) TO payroll_app;
 -- OrganizationCompanyTransfer asks only whether a company has tax client or Website
--- links, never which (#971).
+-- links, never which (#971, #986).
 GRANT EXECUTE ON FUNCTION company_has_tax_or_website_links(bigint) TO payroll_app;
+-- OrganizationModuleSwitchService reads only the five non-PII hosting region policy
+-- columns of tax_practice_settings across the Payroll/Tax scope boundary (p4.01).
+GRANT EXECUTE ON FUNCTION tax_practice_region_policy_lookup(bigint) TO payroll_app;
+-- Tax Client Portal workspace switcher, origin checks, and portal bootstrap read
+-- cross-org active link metadata (zero taxpayer PII) through this lookup (#983).
+GRANT EXECUTE ON FUNCTION tax_portal_links_for_user(bigint) TO payroll_app;
+-- Tax Client Portal invite redemption looks up a single unexpired, unredeemed invite
+-- by SHA-256 token digest before binding (#983).
+GRANT EXECUTE ON FUNCTION tax_portal_invite_by_digest(text) TO payroll_app;
+-- Append-only Website audit writer; scoped to Website scopes or pre-scope denials (#986).
+GRANT EXECUTE ON FUNCTION website_audit_log_append(bigint, text, text, text, text, bigint, bigint, text, text, text, text, text, jsonb) TO payroll_app;
+-- Read-only Website hostname resolver for verified custom domains and published platform site hosts (#986).
+GRANT EXECUTE ON FUNCTION tenant_domain_resolve(text) TO payroll_app;
 -- companies_organization_move_guard refuses payroll_app's direct companies.organization_id
 -- changes, so this function is its only way to move a company (#950). No DELETE either, so a
 -- company can't be deleted and re-inserted under another organization; no runtime path deletes one.

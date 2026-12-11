@@ -260,6 +260,10 @@ RSpec.describe "Employee emails" do
         .to eq("https://cornerstone-payroll.onrender.com")
       expect(described_class.public_asset_origin_for(build_request.call("cornerstone-payroll-employee-api.onrender.com"), env: {}))
         .to eq("https://cornerstone-payroll-employee-api.onrender.com")
+      expect(described_class.public_asset_origin_for(build_request.call("cornerstone-payroll-usw.onrender.com"), env: {}))
+        .to eq("https://cornerstone-payroll-usw.onrender.com")
+      expect(described_class.public_asset_origin_for(build_request.call("cornerstone-payroll-usw-employee-api.onrender.com"), env: {}))
+        .to eq("https://cornerstone-payroll-usw-employee-api.onrender.com")
       expect(described_class.public_asset_origin_for(build_request.call("cornerstone-payroll-api.onrender.com"), env: {}))
         .to be_nil
       expect(described_class.public_asset_origin_for(build_request.call("evil.example.net"), env: {}))

@@ -23,6 +23,15 @@ RSpec.describe StagingOutboundPolicy do
     expect { described_class.integration!("https://aire.example.test/api", env: env) }.to raise_error(StagingOutboundPolicy::Blocked)
   end
 
+  it "denies every production Render API host, Singapore and Oregon, even when staging allowlists it" do
+    hosts = %w[cornerstone-payroll.onrender.com cornerstone-payroll-employee-api.onrender.com cornerstone-payroll-usw.onrender.com cornerstone-payroll-usw-employee-api.onrender.com]
+    env["STAGING_INTEGRATION_HOSTS"] = hosts.join(",")
+    env["PRODUCTION_INTEGRATION_HOSTS"] = ""
+    hosts.each do |host|
+      expect { described_class.integration!("https://#{host}/api/v1/integrations", env: env) }.to raise_error(StagingOutboundPolicy::Blocked)
+    end
+  end
+
   it "does not change non-staging environments" do
     %w[production test development].each do |environment|
       expect(described_class.integration!("http://production.invalid", env: { "DEPLOYMENT_ENV" => environment })).to be_truthy
@@ -150,6 +159,42 @@ RSpec.describe StagingOutboundPolicy do
       it "refuses copied #{setting}" do
         safe[setting] = "private-copied-value"
         expect { described_class.validate!(env: safe) }.to raise_error(described_class::ConfigurationError, /#{setting}/)
+      end
+    end
+
+    it "rejects the production Netlify site addresses as the staging frontend even without PRODUCTION_FRONTEND_HOSTS" do
+      safe.delete("PRODUCTION_FRONTEND_HOSTS")
+      %w[https://cornerstone-payroll.netlify.app https://cornerstone-payroll-employee.netlify.app].each do |origin|
+        bad = safe.merge("STAGING_FRONTEND_ORIGIN" => origin, "STAGING_PAYROLL_FRONTEND_ORIGIN" => origin, "FRONTEND_URL" => origin)
+        expect { described_class.validate!(env: bad) }.to raise_error(described_class::Blocked, /frontend origin/i)
+      end
+    end
+
+    it "keeps rate limiting process-local when staging sets no RACK_ATTACK_REDIS_URL" do
+      expect(safe).not_to have_key("RACK_ATTACK_REDIS_URL")
+      expect(described_class.validate!(env: safe)).to be(true)
+    end
+
+    it "accepts RACK_ATTACK_REDIS_URL only on an explicit staging Redis host" do
+      safe["RACK_ATTACK_REDIS_URL"] = "redis://staging-kv.example.test:6379"
+      expect { described_class.validate!(env: safe) }.to raise_error(described_class::ConfigurationError, /STAGING_REDIS_HOSTS/)
+
+      safe["STAGING_REDIS_HOSTS"] = "staging-kv.example.test"
+      expect(described_class.validate!(env: safe)).to be(true)
+    end
+
+    it "rejects a production Key Value in RACK_ATTACK_REDIS_URL without printing it" do
+      safe["RACK_ATTACK_REDIS_URL"] = "redis://production-kv.example.test:6379"
+      safe["PRODUCTION_REDIS_HOSTS"] = "production-kv.example.test"
+      safe["STAGING_REDIS_HOSTS"] = "production-kv.example.test"
+      expect { described_class.validate!(env: safe) }.to raise_error(described_class::ConfigurationError, /RACK_ATTACK_REDIS_URL/) { |error| expect(error.message).not_to include("production-kv") }
+    end
+
+    [ "https://staging-kv.example.test", "redis://", "not a url with spaces" ].each do |value|
+      it "rejects a malformed RACK_ATTACK_REDIS_URL (#{value.split(':').first})" do
+        safe["STAGING_REDIS_HOSTS"] = "staging-kv.example.test"
+        safe["RACK_ATTACK_REDIS_URL"] = value
+        expect { described_class.validate!(env: safe) }.to raise_error(described_class::ConfigurationError, /RACK_ATTACK_REDIS_URL/)
       end
     end
 

@@ -1,9 +1,9 @@
 # Provider Console and Secret Access Review (WISP Gap G-9)
 
-**Status:** **DRAFT for Dafne and counsel review** (not yet adopted).
+**Status:** **DRAFT for Cornerstone's CPA / Qualified Individual and counsel review** (not yet adopted).
 **Date:** December 6, 2026.
 **Covers:** Quarterly and offboarding access reviews for Cornerstone Payroll application roles and all 11 platform infrastructure/sub-processor consoles.
-**Related docs:** [WISP Platform Security Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_DRAFT_2026-12-06.md) (§3.2, §6.1, §6.5, §12 G-9) · [Key and Credential Procedure (G-3)](G3_KEY_AND_CREDENTIAL_PROCEDURE_DRAFT.md) · [Document Backups and Error Alerts](../runbooks/BACKUPS_AND_ALERTS.md) · [Technical Recovery Drill Runbook](../runbooks/RECOVERY_DRILL.md)
+**Related docs:** [WISP Platform Security Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) (§3.2, §6.1, §6.5, §12 G-9) · [Key and Credential Procedure (G-3)](G3_KEY_AND_CREDENTIAL_PROCEDURE_DRAFT.md) · [Document Backups and Error Alerts](../runbooks/BACKUPS_AND_ALERTS.md) · [Technical Recovery Drill Runbook](../runbooks/RECOVERY_DRILL.md)
 
 > **Public-repo privacy rule:** Never list real people's account emails, login IDs, console account numbers, or credentials in this repository. This document defines access by **role**. The private mapping of roles to specific account emails and console IDs lives only in the MFA-protected WISP evidence folder and recovery binder.
 
@@ -26,7 +26,7 @@ This is an operational security procedure, not legal advice.
 
 ## 2. Provider console and secret inventory
 
-Every sub-processor and infrastructure provider listed in [WISP Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_DRAFT_2026-12-06.md) §3.2 is reviewed every quarter:
+Every sub-processor and infrastructure provider listed in [WISP Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) §3.2 is reviewed every quarter:
 
 | Provider | Platform role & repo reference | Authorized console roles | What to verify each quarter |
 |---|---|---|---|

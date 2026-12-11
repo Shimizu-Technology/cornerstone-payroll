@@ -11,6 +11,8 @@ class CompanyModuleSwitch < ApplicationRecord
   after_create_commit :enqueue_hr_catch_up, if: -> { catch_up_from? && ([ HrTaskSources::KEY ] + HrComplianceTasks::KEYS).include?(key) }
   after_create_commit :enqueue_credential_termination_reconciliation, if: -> { key == EmployeeCredentials::Manager::KEY }
 
+  after_commit { WebsiteHostRegistry.invalidate_public_form_hosts! if key == ModuleSwitch::WEBSITE_PUBLISHING_KEY }
+
   scope :open, -> { where(turned_off_at: nil) }
 
   def open?

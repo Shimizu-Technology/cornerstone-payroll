@@ -329,6 +329,7 @@ async function kioskRequest<T>(
     body?: Record<string, unknown>;
     baseUrl?: string;
     timeoutMs?: number;
+    keepalive?: boolean;
   },
 ): Promise<T> {
   const base = (options.baseUrl ?? API_BASE_URL).replace(/\/+$/, '');
@@ -372,6 +373,7 @@ async function kioskRequest<T>(
         body: options.body ? JSON.stringify(options.body) : undefined,
         credentials: 'omit',
         cache: 'no-store',
+        ...(options.keepalive ? { keepalive: true } : {}),
         ...(controller ? { signal: controller.signal } : {}),
       });
     } catch (err) {
@@ -442,12 +444,17 @@ export const kioskApi = {
       baseUrl,
     }),
 
+  /**
+   * Fire and forget, so `keepalive`: a reload or page change right after a worker
+   * finishes must not cancel it and leave the session open until it expires.
+   */
   endSession: (deviceToken: string, sessionToken: string, baseUrl?: string) =>
     kioskRequest<{ ended: boolean }>('/sessions/end', {
       method: 'POST',
       deviceToken,
       sessionToken,
       baseUrl,
+      keepalive: true,
     }),
 
   /** 8.5, PR B4a. */

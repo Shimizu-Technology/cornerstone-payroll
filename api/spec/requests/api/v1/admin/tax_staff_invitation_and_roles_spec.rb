@@ -443,16 +443,21 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
         invite_nonce_digest: nil
       )
       expect(response.parsed_body["roles"]).to eq("staff" => false, "client" => false, "employee_links_count" => 0, "tax_staff" => true,
-        "tax_workspace_active" => false)
+        "tax_workspace_active" => false, "tax_client_links_count" => 0)
       expect(response.parsed_body.dig("user", "tax_staff_entrance_url")).to eq("#{tax_origin}/staff/sign-in")
       expect(response.parsed_body).to include("mfa_required" => true, "mfa_verified" => true)
 
-      # Still blocked from Payroll console, client portal, and employee portal routes
+      # Still blocked from Payroll console, client portal, and any unowned employee portal link/grant
       get "/api/v1/admin/employees", headers: { "Authorization" => "Bearer #{mfa_payroll_jwt}" }
       expect(response).to have_http_status(:forbidden)
       get "/api/v1/client/employees", headers: { "Authorization" => "Bearer #{mfa_payroll_jwt}" }
       expect(response).to have_http_status(:forbidden)
       get "/api/v1/employee/links", headers: { "Authorization" => "Bearer #{mfa_payroll_jwt}" }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to eq("links" => [])
+      get "/api/v1/employee/context", headers: { "Authorization" => "Bearer #{mfa_payroll_jwt}", "X-Employee-Link-Id" => "1" }
+      expect(response).to have_http_status(:not_found)
+      get "/api/v1/employee/time_only", headers: { "Authorization" => "Bearer #{mfa_payroll_jwt}", "X-Time-Only-Grant-Id" => "1" }
       expect(response).to have_http_status(:not_found)
 
       # 6. Tax verify now succeeds with exact tax_role and tax_user_id!

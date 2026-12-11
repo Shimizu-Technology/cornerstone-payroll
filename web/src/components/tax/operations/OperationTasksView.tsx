@@ -5,7 +5,7 @@ import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Segmented } from '@/components/tax/TaxFormParts';
+import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
 import { featureUnavailable, OPERATION_TASK_STATUS_LABELS, taxClientPath } from '@/lib/tax-practice';
 import {
   taxWorkApi, type OperationCycle, type OperationTask, type OperationTaskStatus, type OperationTaskFilters,
@@ -17,6 +17,9 @@ import { operationsProblem } from './operationsCopy';
 const PER_PAGE = 50;
 type Who = 'me' | 'firm' | 'unassigned';
 const WHO: Who[] = ['me', 'firm', 'unassigned'];
+const WHO_CHOICES: { value: Who; label: string }[] = [
+  { value: 'me', label: 'My tasks' }, { value: 'firm', label: 'Firm tasks' }, { value: 'unassigned', label: 'Unassigned' },
+];
 const STATUSES = ['open', 'not_started', 'in_progress', 'blocked', 'done', 'any'] as const;
 type StatusFilter = typeof STATUSES[number];
 const STATUS_FILTER_LABELS: Record<StatusFilter, string> = { open: 'Not done yet', any: 'Any status', ...OPERATION_TASK_STATUS_LABELS } as Record<StatusFilter, string>;
@@ -79,18 +82,22 @@ export function OperationTasksView({ onUnavailable, cyclePath }: OperationTasksV
   return (
     <section aria-labelledby="operation-tasks-title" className="space-y-4">
       <h2 id="operation-tasks-title" className="sr-only">Tasks</h2>
-      <div className="flex flex-col gap-3 rounded-2xl border border-neutral-200 bg-white p-3 sm:flex-row sm:items-end sm:justify-between sm:p-4">
-        <Segmented<Who>
-          label="Whose tasks"
-          value={who}
-          options={[{ value: 'me', label: 'My tasks' }, { value: 'firm', label: 'Firm tasks' }, { value: 'unassigned', label: 'Unassigned' }]}
-          onChange={(value) => setParam({ who: value === 'me' ? null : value, page: null })}
-        />
-        <div className="sm:w-56">
-          <Select label="Status" value={status} onChange={(event) => setParam({ status: event.target.value === 'open' ? null : event.target.value, page: null })}>
-            {STATUSES.map((value) => <option key={value} value={value}>{STATUS_FILTER_LABELS[value]}</option>)}
-          </Select>
-        </div>
+      <div className="rounded-2xl border border-neutral-200 bg-white p-3 sm:p-4">
+        <FilterChipRow
+          ariaLabel="Whose tasks"
+          activeMoreCount={status === 'open' ? 0 : 1}
+          moreFilters={(
+            <div className="sm:w-56">
+              <Select label="Status" value={status} onChange={(event) => setParam({ status: event.target.value === 'open' ? null : event.target.value, page: null })}>
+                {STATUSES.map((value) => <option key={value} value={value}>{STATUS_FILTER_LABELS[value]}</option>)}
+              </Select>
+            </div>
+          )}
+        >
+          {WHO_CHOICES.map((choice) => (
+            <FilterChip key={choice.value} label={choice.label} active={who === choice.value} onClick={() => setParam({ who: choice.value === 'me' ? null : choice.value, page: null })} />
+          ))}
+        </FilterChipRow>
       </div>
 
       {loadError ? (

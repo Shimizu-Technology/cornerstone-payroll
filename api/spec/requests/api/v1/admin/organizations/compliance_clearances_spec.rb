@@ -122,6 +122,7 @@ RSpec.describe "Api::V1::Admin::Organizations::ComplianceClearances", type: :req
     end
 
     it "refuses every Tax switch on a non-demo organization until counsel clearance exists, then turns each on" do
+      organization.update!(portal_host_label: "cc-spec-firm")
       headers = sign_in(org_admin)
       OrganizationModuleSwitch::TAX_PRACTICE_KEYS.each do |key|
         patch switch_path.call(key), params: { on: true, expected_id: nil }, headers: headers, as: :json
