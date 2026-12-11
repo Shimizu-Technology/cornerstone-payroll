@@ -194,6 +194,9 @@ Rails.application.routes.draw do
           end
         end
         resource :settings, controller: "practice_settings", only: %i[show update]
+        resources :compliance_templates, only: %i[index show create update destroy] do
+          member { post :publish }
+        end
         resources :notifications, controller: "practice_notifications", only: %i[index show create update] do
           member do
             post :mark_read

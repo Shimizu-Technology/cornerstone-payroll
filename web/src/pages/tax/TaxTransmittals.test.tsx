@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
     listTransmittals: vi.fn(), getTransmittal: vi.fn(), createTransmittal: vi.fn(), updateTransmittal: vi.fn(), deleteTransmittal: vi.fn(),
     transitionTransmittal: vi.fn(), downloadTransmittalPdf: vi.fn(), getSettings: vi.fn(), updateSettings: vi.fn(), listNotifications: vi.fn(),
     markNotificationRead: vi.fn(), dismissNotification: vi.fn(), createNotification: vi.fn(),
+    listComplianceTemplates: vi.fn(), createComplianceTemplate: vi.fn(), updateComplianceTemplate: vi.fn(),
+    publishComplianceTemplate: vi.fn(), deleteComplianceTemplate: vi.fn(),
   },
   practice: { listClients: vi.fn(), listClientReturns: vi.fn() },
   saveBlob: vi.fn(),
@@ -169,12 +171,41 @@ describe('Tax Practice settings', () => {
   const settings: Settings = {
     transmittal_prefix: 'TR', firm_name: null, firm_address: null, firm_phone: null, firm_email: null, pdf_footer_text: null,
     transmittal_instructions: null, default_tax_year: null, notify_on_transmittal_sent: false, notify_on_transmittal_acknowledged: false,
+    hosting_region_policy: 'us_only', expected_storage_region: 'us-west-2', expected_backup_region: 'us-west-2',
+    expected_scan_region: 'us-west-2', expected_database_region: 'aws-us-west-2', default_consent_expiry_days: 365,
+    return_retention_years: 7, archive_retention_years: 7, consent_retention_years: 7, audit_log_retention_years: 7,
+    intake_unconverted_retention_days: 90, intake_rejected_retention_days: 30, public_intake_abandon_hours: 48,
+    backup_object_lock_days: 30, infected_file_policy: 'delete_immediately', contractor_notice_version: null,
+    contractor_notice_acknowledged_at: null,
+    runtime_regions: {
+      policy: 'us_only', demo_exempt: true, status: 'exempt_demo', passed: true, mismatches: [],
+      components: {
+        storage: { env_var: 'TAX_STORAGE_REGION', actual: 'us-west-2', expected: 'us-west-2', classification: 'us', matches_expected: true },
+        backup: { env_var: 'TAX_BACKUP_S3_REGION', actual: 'us-west-2', expected: 'us-west-2', classification: 'us', matches_expected: true },
+        scan: { env_var: 'UPLOAD_SCAN_REGION', actual: 'us-west-2', expected: 'us-west-2', classification: 'us', matches_expected: true },
+        database: { env_var: 'TAX_DATABASE_REGION', actual: null, expected: 'aws-us-west-2', classification: 'unset', matches_expected: null },
+        compute: { env_var: 'RENDER_REGION', actual: null, expected: null, classification: 'unset', matches_expected: null },
+      },
+    },
     firm_display_name: 'Example Firm', saved: false, number_format: 'TR-YYYY-NNNN', updated_at: null,
+  };
+
+  const builtinTemplate = {
+    id: null, source: 'builtin_default' as const, template_key: 'payroll_entity_link' as const, consent_kind: 'use' as const,
+    version: '2026.12.1', status: 'active' as const, title: 'Consent to Use of Tax Return Information — Payroll & Tax Account Linking',
+    body_text: 'Federal law requires this consent form be provided to you.',
+    body_sha256: 'a'.repeat(64), default_expiry_days: 365, change_note: null, supersedes_id: null,
+    effective_at: null, superseded_at: null, created_by_id: null, published_by_id: null, created_at: null, updated_at: null,
   };
 
   beforeEach(() => {
     mocks.api.getSettings.mockResolvedValue(settings);
     mocks.api.listNotifications.mockResolvedValue({ items: [], page: 1, perPage: 50, total: 0 });
+    mocks.api.listComplianceTemplates.mockResolvedValue({
+      effective_templates: [builtinTemplate],
+      templates: [],
+      template_keys: ['payroll_entity_link'],
+    });
   });
 
   it('refuses a bad prefix before sending, then saves the firm’s numbering and PDF details', async () => {
@@ -193,5 +224,50 @@ describe('Tax Practice settings', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save settings' }));
     await waitFor(() => expect(mocks.api.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ transmittal_prefix: 'CT', notify_on_transmittal_sent: true })));
     expect(await screen.findByText('Settings saved.')).toBeTruthy();
+  });
+
+  it('saves compliance retention/region settings and creates/publishes a compliance template draft with linter feedback', async () => {
+    mocks.api.updateSettings.mockResolvedValue({ ...settings, return_retention_years: 8, saved: true });
+    const draft = { ...builtinTemplate, id: 55, source: 'organization' as const, version: '2026.12.2', status: 'draft' as const };
+    mocks.api.createComplianceTemplate.mockResolvedValue(draft);
+    mocks.api.listComplianceTemplates
+      .mockResolvedValueOnce({ effective_templates: [builtinTemplate], templates: [], template_keys: ['payroll_entity_link'] })
+      .mockResolvedValueOnce({ effective_templates: [builtinTemplate], templates: [draft], template_keys: ['payroll_entity_link'] })
+      .mockResolvedValueOnce({
+        effective_templates: [{ ...draft, status: 'active' as const, change_note: 'Counsel update' }],
+        templates: [{ ...draft, status: 'active' as const, change_note: 'Counsel update' }],
+        template_keys: ['payroll_entity_link'],
+      });
+    mocks.api.publishComplianceTemplate
+      .mockRejectedValueOnce(new ApiError('Validation failed', 422, undefined, {
+        code: 'tax_compliance_template_invalid',
+        errors: ['Body text must include the verbatim Rev. Proc. 2013-14 §5.04(1)(d) TIGTA notice'],
+      }))
+      .mockResolvedValueOnce({ ...draft, status: 'active' as const, change_note: 'Counsel update' });
+
+    renderAt('/tax/settings');
+    const retentionInput = await screen.findByLabelText('Return retention (years)');
+    await userEvent.clear(retentionInput);
+    await userEvent.type(retentionInput, '8');
+    await userEvent.click(screen.getByRole('button', { name: 'Save compliance settings' }));
+    await waitFor(() => expect(mocks.api.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ return_retention_years: 8 })));
+    expect(await screen.findByText('Compliance settings saved.')).toBeTruthy();
+
+    await userEvent.click(await screen.findByRole('button', { name: 'New draft version' }));
+    const createDialog = screen.getByRole('dialog', { name: 'Create compliance template draft' });
+    await userEvent.click(within(createDialog).getByRole('button', { name: 'Create draft' }));
+    await waitFor(() => expect(mocks.api.createComplianceTemplate).toHaveBeenCalledWith(expect.objectContaining({
+      template_key: 'payroll_entity_link',
+      version: '2026.12.2',
+    })));
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Publish' }));
+    const publishDialog = screen.getByRole('dialog', { name: 'Publish version 2026.12.2?' });
+    await userEvent.type(within(publishDialog).getByLabelText('Change note'), 'Counsel update');
+    await userEvent.click(within(publishDialog).getByRole('button', { name: 'Publish version' }));
+    expect(await within(publishDialog).findByText(/TIGTA notice/)).toBeTruthy();
+
+    await userEvent.click(within(publishDialog).getByRole('button', { name: 'Publish version' }));
+    expect(await screen.findByText('Version 2026.12.2 is now active.')).toBeTruthy();
   });
 });

@@ -7,11 +7,11 @@ RSpec.describe "AddTaxClientRoleAndOrganizationPortalHostLabel database constrai
   let(:org_a) { create(:organization, name: "Org Alpha") }
   let(:org_b) { create(:organization, name: "Org Beta") }
 
-  it "keeps RLS table counts and isolated function counts unchanged (EXPECT_RLS=253, Tax=22, Website=0, ISO_FUNCS=5)" do
+  it "keeps Payroll RLS counts intact alongside registered Tax isolated tables and functions (EXPECT_RLS=253, Tax=23, Website=0, ISO_FUNCS=6)" do
     expect(RlsTables::PROTECTED_TABLES.size).to eq(253)
-    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(22)
+    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(23)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(0)
-    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(5)
+    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(6)
   end
 
   it "enforces organizations.portal_host_label DNS check constraint and case-insensitive partial unique index" do
