@@ -319,7 +319,7 @@ describe('employee site deploy files', () => {
     }
   });
 
-    it('keeps the staff template when no external API origin is configured', () => {
+  it('keeps the staff template when no external API origin is configured', () => {
     const dist = tempDir();
     writeFileSync(path.join(dist, 'index.html'), 'app shell');
     main({ VITE_APP_SURFACE: 'staff', VITE_API_URL: '/api/v1' }, { distDir: dist });
