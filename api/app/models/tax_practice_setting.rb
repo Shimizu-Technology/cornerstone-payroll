@@ -14,9 +14,20 @@ class TaxPracticeSetting < ApplicationRecord
   DEFAULT_PREFIX = "TR"
   PREFIX_FORMAT = /\A[A-Z][A-Z0-9]{0,9}\z/
   EMAIL_FORMAT = /\A[^@\s]+@[^@\s]+\.[^@\s]+\z/
+  HOSTING_REGION_POLICIES = %w[us_only us_preferred_interim_apac custom].freeze
+  INFECTED_FILE_POLICIES = %w[delete_immediately quarantine_incident_hold].freeze
+  REGION_FORMAT = /\A[a-z0-9][a-z0-9-]{0,63}\z/
+  REGION_FIELDS = %i[
+    expected_storage_region expected_backup_region expected_scan_region expected_database_region
+  ].freeze
   EDITABLE = %i[
     transmittal_prefix firm_name firm_address firm_phone firm_email pdf_footer_text transmittal_instructions
     default_tax_year notify_on_transmittal_sent notify_on_transmittal_acknowledged
+    hosting_region_policy expected_storage_region expected_backup_region expected_scan_region expected_database_region
+    default_consent_expiry_days return_retention_years archive_retention_years consent_retention_years
+    audit_log_retention_years intake_unconverted_retention_days intake_rejected_retention_days
+    public_intake_abandon_hours backup_object_lock_days infected_file_policy
+    contractor_notice_version contractor_notice_acknowledged_at
   ].freeze
   MAX_SEQUENCE = 999_999
   MAX_FOOTER_LENGTH = 300
@@ -34,6 +45,19 @@ class TaxPracticeSetting < ApplicationRecord
   validates :default_tax_year, numericality: { only_integer: true, in: 1990..2100 }, allow_nil: true
   validates :transmittal_sequence_year, numericality: { only_integer: true, in: 1990..2100 }, allow_nil: true
   validates :transmittal_sequence_last, numericality: { only_integer: true, in: 0..MAX_SEQUENCE }
+  validates :hosting_region_policy, inclusion: { in: HOSTING_REGION_POLICIES }
+  validates :expected_storage_region, :expected_backup_region, :expected_scan_region, :expected_database_region,
+    presence: true, length: { maximum: 64 }, format: { with: REGION_FORMAT, message: "must be a lowercase region identifier (letters, digits, hyphens)" }
+  validates :default_consent_expiry_days, numericality: { only_integer: true, in: 1..1_095 }
+  validates :return_retention_years, :archive_retention_years, :consent_retention_years,
+    numericality: { only_integer: true, in: 3..15 }
+  validates :audit_log_retention_years, numericality: { only_integer: true, in: 6..15 }
+  validates :intake_unconverted_retention_days, :intake_rejected_retention_days,
+    numericality: { only_integer: true, in: 7..365 }
+  validates :public_intake_abandon_hours, numericality: { only_integer: true, in: 1..168 }
+  validates :backup_object_lock_days, numericality: { only_integer: true, in: 7..365 }
+  validates :infected_file_policy, inclusion: { in: INFECTED_FILE_POLICIES }
+  validates :contractor_notice_version, length: { maximum: 50 }, allow_nil: true
 
   # The organization's settings, or unsaved defaults when it has none; never
   # writes, so a read stays a read.
@@ -87,5 +111,9 @@ class TaxPracticeSetting < ApplicationRecord
     %i[firm_name firm_phone pdf_footer_text].each { |field| self[field] = self[field].to_s.squish.presence }
     %i[firm_address transmittal_instructions].each { |field| self[field] = self[field].to_s.strip.presence }
     self.firm_email = firm_email.to_s.strip.downcase.presence
+    self.hosting_region_policy = hosting_region_policy.to_s.strip.downcase.presence || "us_only"
+    self.infected_file_policy = infected_file_policy.to_s.strip.downcase.presence || "delete_immediately"
+    REGION_FIELDS.each { |field| self[field] = self[field].to_s.strip.downcase.presence }
+    self.contractor_notice_version = contractor_notice_version.to_s.strip.presence
   end
 end

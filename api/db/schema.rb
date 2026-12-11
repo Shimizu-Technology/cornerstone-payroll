@@ -6910,6 +6910,44 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_234000) do
     t.check_constraint "system_kind IS NULL OR system_kind::text = 'internal'::text", name: "tax_clients_system_kind_check"
   end
 
+  create_table "tax_compliance_templates", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "template_key", null: false
+    t.string "consent_kind"
+    t.string "version", limit: 50, null: false
+    t.string "status", default: "draft", null: false
+    t.string "title", limit: 200, null: false
+    t.text "body_text", null: false
+    t.string "body_sha256", limit: 64, null: false
+    t.integer "default_expiry_days"
+    t.string "change_note", limit: 500
+    t.bigint "supersedes_id"
+    t.timestamptz "effective_at"
+    t.timestamptz "superseded_at"
+    t.bigint "created_by_id"
+    t.bigint "published_by_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["created_by_id"], name: "idx_tax_compliance_templates_created_by", where: "(created_by_id IS NOT NULL)"
+    t.index ["id", "organization_id"], name: "idx_tax_compliance_templates_tenant_key", unique: true
+    t.index ["organization_id", "template_key", "status"], name: "idx_tax_compliance_templates_org_key_status"
+    t.index ["organization_id", "template_key", "version"], name: "idx_tax_compliance_templates_org_key_version", unique: true
+    t.index ["organization_id", "template_key"], name: "idx_tax_compliance_templates_active_key", unique: true, where: "((status)::text = 'active'::text)"
+    t.index ["published_by_id"], name: "idx_tax_compliance_templates_published_by", where: "(published_by_id IS NOT NULL)"
+    t.index ["supersedes_id", "organization_id"], name: "idx_tax_compliance_templates_supersedes", where: "(supersedes_id IS NOT NULL)"
+    t.check_constraint "(template_key::text = ANY (ARRAY['payroll_entity_link'::character varying, 'advisory_cross_service'::character varying]::text[])) AND consent_kind::text = 'use'::text OR (template_key::text = ANY (ARRAY['third_party_disclosure'::character varying, 'portal_third_party_access'::character varying]::text[])) AND consent_kind::text = 'disclosure'::text OR (template_key::text = ANY (ARRAY['public_intake_notice'::character varying, 'auxiliary_contractor_notice'::character varying]::text[])) AND consent_kind IS NULL", name: "tax_compliance_templates_consent_kind_check"
+    t.check_constraint "body_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "tax_compliance_templates_body_sha256_check"
+    t.check_constraint "change_note IS NULL OR char_length(change_note::text) <= 500", name: "tax_compliance_templates_change_note_length"
+    t.check_constraint "char_length(btrim(body_text)) >= 1 AND char_length(btrim(body_text)) <= 50000", name: "tax_compliance_templates_body_text_check"
+    t.check_constraint "char_length(btrim(title::text)) >= 1 AND char_length(btrim(title::text)) <= 200", name: "tax_compliance_templates_title_check"
+    t.check_constraint "char_length(btrim(version::text)) >= 1 AND char_length(btrim(version::text)) <= 50", name: "tax_compliance_templates_version_check"
+    t.check_constraint "consent_kind IS NOT NULL AND default_expiry_days >= 1 AND default_expiry_days <= 1095 OR consent_kind IS NULL AND default_expiry_days IS NULL", name: "tax_compliance_templates_default_expiry_days_check"
+    t.check_constraint "status::text = 'draft'::text AND effective_at IS NULL AND superseded_at IS NULL AND published_by_id IS NULL OR status::text = 'active'::text AND effective_at IS NOT NULL AND superseded_at IS NULL AND change_note IS NOT NULL AND char_length(btrim(change_note::text)) >= 1 AND char_length(btrim(change_note::text)) <= 500 OR status::text = 'superseded'::text AND effective_at IS NOT NULL AND superseded_at IS NOT NULL AND superseded_at >= effective_at AND change_note IS NOT NULL AND char_length(btrim(change_note::text)) >= 1 AND char_length(btrim(change_note::text)) <= 500", name: "tax_compliance_templates_status_coherence_check"
+    t.check_constraint "status::text = ANY (ARRAY['draft'::character varying, 'active'::character varying, 'superseded'::character varying]::text[])", name: "tax_compliance_templates_status_check"
+    t.check_constraint "supersedes_id IS NULL OR supersedes_id <> id", name: "tax_compliance_templates_supersedes_not_self"
+    t.check_constraint "template_key::text = ANY (ARRAY['payroll_entity_link'::character varying, 'advisory_cross_service'::character varying, 'third_party_disclosure'::character varying, 'portal_third_party_access'::character varying, 'public_intake_notice'::character varying, 'auxiliary_contractor_notice'::character varying]::text[])", name: "tax_compliance_templates_template_key_check"
+  end
+
   create_table "tax_config_audit_logs", force: :cascade do |t|
     t.string "action", null: false
     t.bigint "annual_tax_config_id", null: false
@@ -7000,13 +7038,46 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_234000) do
     t.boolean "notify_on_transmittal_acknowledged", default: false, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "hosting_region_policy", default: "us_only", null: false
+    t.string "expected_storage_region", limit: 64, default: "us-west-2", null: false
+    t.string "expected_backup_region", limit: 64, default: "us-west-2", null: false
+    t.string "expected_scan_region", limit: 64, default: "us-west-2", null: false
+    t.string "expected_database_region", limit: 64, default: "aws-us-west-2", null: false
+    t.integer "default_consent_expiry_days", default: 365, null: false
+    t.integer "return_retention_years", default: 7, null: false
+    t.integer "archive_retention_years", default: 7, null: false
+    t.integer "consent_retention_years", default: 7, null: false
+    t.integer "audit_log_retention_years", default: 7, null: false
+    t.integer "intake_unconverted_retention_days", default: 90, null: false
+    t.integer "intake_rejected_retention_days", default: 30, null: false
+    t.integer "public_intake_abandon_hours", default: 48, null: false
+    t.integer "backup_object_lock_days", default: 30, null: false
+    t.string "infected_file_policy", default: "delete_immediately", null: false
+    t.string "contractor_notice_version", limit: 50
+    t.timestamptz "contractor_notice_acknowledged_at"
     t.index ["organization_id"], name: "index_tax_practice_settings_on_organization_id", unique: true
+    t.check_constraint "archive_retention_years >= 3 AND archive_retention_years <= 15", name: "tax_practice_settings_archive_retention_years_check"
+    t.check_constraint "audit_log_retention_years >= 6 AND audit_log_retention_years <= 15", name: "tax_practice_settings_audit_log_retention_years_check"
+    t.check_constraint "backup_object_lock_days >= 7 AND backup_object_lock_days <= 365", name: "tax_practice_settings_backup_object_lock_days_check"
+    t.check_constraint "char_length(btrim(expected_backup_region::text)) >= 1 AND char_length(btrim(expected_backup_region::text)) <= 64", name: "tax_practice_settings_expected_backup_region_check"
+    t.check_constraint "char_length(btrim(expected_database_region::text)) >= 1 AND char_length(btrim(expected_database_region::text)) <= 64", name: "tax_practice_settings_expected_database_region_check"
+    t.check_constraint "char_length(btrim(expected_scan_region::text)) >= 1 AND char_length(btrim(expected_scan_region::text)) <= 64", name: "tax_practice_settings_expected_scan_region_check"
+    t.check_constraint "char_length(btrim(expected_storage_region::text)) >= 1 AND char_length(btrim(expected_storage_region::text)) <= 64", name: "tax_practice_settings_expected_storage_region_check"
+    t.check_constraint "consent_retention_years >= 3 AND consent_retention_years <= 15", name: "tax_practice_settings_consent_retention_years_check"
+    t.check_constraint "contractor_notice_version IS NULL OR char_length(btrim(contractor_notice_version::text)) >= 1 AND char_length(btrim(contractor_notice_version::text)) <= 50", name: "tax_practice_settings_contractor_notice_version_check"
+    t.check_constraint "default_consent_expiry_days >= 1 AND default_consent_expiry_days <= 1095", name: "tax_practice_settings_default_consent_expiry_days_check"
     t.check_constraint "default_tax_year IS NULL OR default_tax_year >= 1990 AND default_tax_year <= 2100", name: "tax_practice_settings_default_tax_year_check"
     t.check_constraint "firm_address IS NULL OR char_length(firm_address) <= 500", name: "tax_practice_settings_firm_address_length"
     t.check_constraint "firm_email IS NULL OR char_length(firm_email::text) <= 320", name: "tax_practice_settings_firm_email_length"
     t.check_constraint "firm_name IS NULL OR char_length(firm_name::text) <= 200", name: "tax_practice_settings_firm_name_length"
     t.check_constraint "firm_phone IS NULL OR char_length(firm_phone::text) <= 40", name: "tax_practice_settings_firm_phone_length"
+    t.check_constraint "hosting_region_policy::text = ANY (ARRAY['us_only'::character varying, 'us_preferred_interim_apac'::character varying, 'custom'::character varying]::text[])", name: "tax_practice_settings_hosting_region_policy_check"
+    t.check_constraint "infected_file_policy::text = ANY (ARRAY['delete_immediately'::character varying, 'quarantine_incident_hold'::character varying]::text[])", name: "tax_practice_settings_infected_file_policy_check"
+    t.check_constraint "intake_rejected_retention_days >= 7 AND intake_rejected_retention_days <= 365", name: "tax_practice_settings_intake_rejected_retention_days_check"
+    t.check_constraint "intake_unconverted_retention_days >= 7 AND intake_unconverted_retention_days <= 365", name: "tax_practice_settings_intake_unconverted_retention_days_check"
     t.check_constraint "pdf_footer_text IS NULL OR char_length(pdf_footer_text::text) <= 300", name: "tax_practice_settings_pdf_footer_text_length"
+    t.check_constraint "public_intake_abandon_hours >= 1 AND public_intake_abandon_hours <= 168", name: "tax_practice_settings_public_intake_abandon_hours_check"
+    t.check_constraint "return_retention_years >= 3 AND return_retention_years <= 15", name: "tax_practice_settings_return_retention_years_check"
     t.check_constraint "transmittal_instructions IS NULL OR char_length(transmittal_instructions) <= 2000", name: "tax_practice_settings_transmittal_instructions_length"
     t.check_constraint "transmittal_prefix::text ~ '^[A-Z][A-Z0-9]{0,9}$'::text", name: "tax_practice_settings_prefix_check"
     t.check_constraint "transmittal_sequence_last >= 0 AND transmittal_sequence_last <= 999999", name: "tax_practice_settings_sequence_last_check"
@@ -10131,6 +10202,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_234000) do
   add_foreign_key "tax_clients", "companies", column: ["linked_company_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_clients_linked_company_tenant", on_delete: :restrict
   add_foreign_key "tax_clients", "organizations", on_delete: :restrict
   add_foreign_key "tax_clients", "users", column: "archived_by_id", on_delete: :restrict
+  add_foreign_key "tax_compliance_templates", "organizations", on_delete: :restrict
+  add_foreign_key "tax_compliance_templates", "tax_compliance_templates", column: ["supersedes_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_compliance_templates_supersedes_tenant", on_delete: :restrict
+  add_foreign_key "tax_compliance_templates", "users", column: "created_by_id", name: "fk_tax_compliance_templates_created_by", on_delete: :restrict
+  add_foreign_key "tax_compliance_templates", "users", column: "published_by_id", name: "fk_tax_compliance_templates_published_by", on_delete: :restrict
   add_foreign_key "tax_config_audit_logs", "annual_tax_configs"
   add_foreign_key "tax_dependents", "organizations", on_delete: :restrict
   add_foreign_key "tax_dependents", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_dependents_tax_client_tenant", on_delete: :restrict

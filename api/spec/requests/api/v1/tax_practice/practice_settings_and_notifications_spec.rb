@@ -95,6 +95,49 @@ RSpec.describe "Api::V1::TaxPractice settings and notifications", type: :request
       expect(settings_count).to eq(0)
       expect(payroll_audit_actions.grep(/tax_practice/)).to be_empty
     end
+
+    it "surfaces runtime_regions parity and enforces editable compliance policy defaults and statutory floors" do
+      get settings_path, headers: tax_sign_in(admin)
+      expect(response).to have_http_status(:ok)
+      body = response.parsed_body.fetch("settings")
+      expect(body).to include(
+        "hosting_region_policy" => "us_only",
+        "expected_storage_region" => "us-west-2",
+        "expected_database_region" => "aws-us-west-2",
+        "default_consent_expiry_days" => 365,
+        "return_retention_years" => 7,
+        "audit_log_retention_years" => 7,
+        "backup_object_lock_days" => 30,
+        "infected_file_policy" => "delete_immediately"
+      )
+      expect(body.fetch("runtime_regions")).to include("policy" => "us_only", "demo_exempt" => false)
+
+      patch settings_path, headers: tax_sign_in(admin), as: :json, params: {
+        settings: {
+          hosting_region_policy: "us_preferred_interim_apac",
+          return_retention_years: 8,
+          audit_log_retention_years: 10,
+          backup_object_lock_days: 45,
+          contractor_notice_version: "2026.12.1",
+          contractor_notice_acknowledged_at: "2026-12-11T00:00:00Z"
+        }
+      }
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("settings")).to include(
+        "hosting_region_policy" => "us_preferred_interim_apac",
+        "return_retention_years" => 8,
+        "audit_log_retention_years" => 10,
+        "backup_object_lock_days" => 45,
+        "contractor_notice_version" => "2026.12.1"
+      )
+
+      # Statutory floors enforced with 422
+      [ { return_retention_years: 2 }, { audit_log_retention_years: 5 }, { hosting_region_policy: "offshore" } ].each do |bad|
+        patch settings_path, headers: tax_sign_in(admin), as: :json, params: { settings: bad }
+        expect(response).to have_http_status(:unprocessable_content), bad.inspect
+        expect(response.parsed_body.fetch("code")).to eq("tax_practice_settings_invalid")
+      end
+    end
   end
 
   describe "notifications" do

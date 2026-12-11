@@ -19,7 +19,7 @@ module Api
         # GET /api/v1/tax_practice/settings
         def show
           tax_audit("read", resource_type: "TaxPracticeSetting")
-          render json: { settings: TaxTransmittalPayload.settings(TaxPracticeSetting.current_for(tax_organization)) }
+          render json: { settings: TaxTransmittalPayload.settings(TaxPracticeSetting.current_for(tax_organization), organization: tax_organization) }
         end
 
         # PATCH /api/v1/tax_practice/settings
@@ -40,7 +40,7 @@ module Api
             setting = TaxPracticeSetting.current_for(tax_organization)
             tax_audit("read", resource_type: "TaxPracticeSetting", metadata: { unchanged: true })
           end
-          render json: { settings: TaxTransmittalPayload.settings(setting) }
+          render json: { settings: TaxTransmittalPayload.settings(setting, organization: tax_organization) }
         rescue ActiveRecord::RecordInvalid => error
           render_tax_refused(code: "tax_practice_settings_invalid", record: error.record)
         end

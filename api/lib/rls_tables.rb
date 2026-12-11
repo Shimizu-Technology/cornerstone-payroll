@@ -124,7 +124,7 @@ module RlsTables
   RLS_TAX_PROTECTED_TABLES = %w[
     practice_client_operation_assignments practice_daily_tasks practice_operation_cycles practice_operation_tasks
     practice_operation_template_tasks practice_operation_templates practice_service_tasks practice_service_types
-    tax_audit_logs tax_client_contacts tax_client_service_types tax_clients tax_dependents tax_practice_notifications
+    tax_audit_logs tax_client_contacts tax_client_service_types tax_clients tax_compliance_templates tax_dependents tax_practice_notifications
     tax_practice_settings tax_return_consents tax_return_documents tax_return_income_sources tax_return_workflow_events
     tax_returns tax_transmittals tax_workflow_stages
   ].freeze
