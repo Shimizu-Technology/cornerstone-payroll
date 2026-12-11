@@ -39,6 +39,21 @@ module PayrollCors
     Rails.application.executor.wrap { TenantSubdomainRegistry.allowed_origin?(origin) }
   end
 
+  # A published Website or verified custom domain posting a public form
+  # (#988). Never with credentials, and only on the form endpoint.
+  def self.website_form_origin_allowed?(origin, env)
+    return false unless WebsiteHostRegistry::PUBLIC_FORMS_PATH.match?(TenantSubdomainRegistry.cors_path(env.fetch("PATH_INFO")).to_s)
+
+    method = env["HTTP_ACCESS_CONTROL_REQUEST_METHOD"] if env["REQUEST_METHOD"] == "OPTIONS"
+    return false unless WebsiteHostRegistry::PUBLIC_FORMS_METHODS.include?(method || env["REQUEST_METHOD"])
+    return false if WebsiteHostRegistry.origin_host(origin).nil?
+
+    Rails.application.executor.wrap { WebsiteHostRegistry.public_form_origin?(origin) }
+  rescue ActiveRecord::ActiveRecordError, TenantScope::ConflictingContextError => error
+    PayrollTelemetry.log(:error, "website_form_cors_lookup_failed", error_class: error.class.name)
+    false
+  end
+
   def self.tax_portal_origin_allowed?(origin, env)
     pattern = TaxPortalOriginRegistry.origin_pattern
     return false unless pattern&.match?(origin)
@@ -80,6 +95,13 @@ Rails.application.config.middleware.insert_before 0, Rack::Cors do
       headers: :any, methods: TenantSubdomainRegistry::TERMS_METHODS.map(&:downcase), credentials: false, max_age: 0
     resource TenantSubdomainRegistry::PORTAL_PATH, headers: :any, methods: PayrollCors::METHODS,
       expose: PayrollCors::EXPOSED_HEADERS, credentials: true, max_age: 0
+  end
+
+  allow do
+    origins { |origin, env| PayrollCors.website_form_origin_allowed?(origin, env) }
+
+    resource WebsiteHostRegistry::PUBLIC_FORMS_PATH, headers: %w[Content-Type Accept],
+      methods: %i[post options], credentials: false, max_age: 600
   end
 
   allow do

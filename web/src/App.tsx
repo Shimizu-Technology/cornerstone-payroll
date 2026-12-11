@@ -19,7 +19,7 @@ import { isAssistedW4Path, registerAnalyticsContext, resetAnalytics, stopAnalyti
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { Layout } from '@/components/layout/Layout';
 import { CompanyScopedRoute } from '@/components/routing/CompanyScopedRoute';
-import { isPublicPath } from '@/lib/public-routes';
+import { isPublicPath, isPublicWebsitePath } from '@/lib/public-routes';
 import { readStoredAuthReturnPath } from '@/lib/auth-return-url';
 import { LegacyCompanyRedirect } from '@/components/routing/LegacyCompanyRedirect';
 import { EmployeeAppAccessNotice } from '@/components/auth/EmployeeAppAccessNotice';
@@ -149,6 +149,7 @@ const Login = lazyPage(() => import('@/pages/Login').then((module) => ({ default
 const Invite = lazyPage(() => import('@/pages/Invite').then((module) => ({ default: module.Invite })));
 const PublicW9SignPage = lazyPage(() => import('@/pages/PublicW9SignPage').then((module) => ({ default: module.PublicW9SignPage })));
 const AssistedW4SignPage = lazyPage(() => import('@/pages/AssistedW4SignPage').then((module) => ({ default: module.AssistedW4SignPage })));
+const PublicWebsitePreview = lazyPage(() => import('@/pages/website/PublicWebsitePreview').then((module) => ({ default: module.PublicWebsitePreview })));
 const PublicHome = lazyPage(() => import('@/pages/PublicHome').then((module) => ({ default: module.PublicHome })));
 const PrivacyPolicy = lazyPage(() => import('@/pages/legal/PrivacyPolicy').then((module) => ({ default: module.PrivacyPolicy })));
 const TermsOfService = lazyPage(() => import('@/pages/legal/TermsOfService').then((module) => ({ default: module.TermsOfService })));
@@ -613,6 +614,19 @@ function AppContents() {
         <Suspense fallback={<PageLoader />}>
           <AssistedW4SignPage />
         </Suspense>
+      </RouteErrorBoundary>
+    );
+  }
+
+  // The curated public Website templates (#988) render from static site data
+  // only: no Clerk, AuthProvider, CompanyProvider, PostHog, or API call on load.
+  if (isPublicWebsitePath(pathname)) {
+    return (
+      <RouteErrorBoundary>
+        <Routes>
+          <Route path="/website-preview/:templateKey/*" element={<PublicWebsitePreview />} />
+          <Route path="*" element={<Navigate to="/website-preview/accounting_tax_firm" replace />} />
+        </Routes>
       </RouteErrorBoundary>
     );
   }

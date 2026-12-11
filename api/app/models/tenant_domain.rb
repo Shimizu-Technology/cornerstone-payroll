@@ -11,6 +11,7 @@ class TenantDomain < ApplicationRecord
 
   before_validation :sync_scope_from_site, on: :create
   before_validation :normalize_fields
+  after_commit { WebsiteHostRegistry.invalidate_public_form_hosts! }
   before_validation :assign_claim_defaults, on: :create
 
   validates :hostname, presence: true, length: { maximum: WebsiteHostRegistry::MAX_HOSTNAME_LENGTH }

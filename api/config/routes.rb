@@ -30,6 +30,7 @@ Rails.application.routes.draw do
         get "tenant_branding/manifest", to: "tenant_branding#manifest", format: false
         get "tenant_branding/manifest/:file", to: "tenant_branding#manifest", format: false,
             constraints: { file: /[a-z0-9-]+\.webmanifest/ }
+        post :website_forms, to: "website_forms#create", format: false if payroll_routes
         scope "w9_invites", controller: :w9_invites, format: false do
           get "/", action: :show
           post :send_otp
