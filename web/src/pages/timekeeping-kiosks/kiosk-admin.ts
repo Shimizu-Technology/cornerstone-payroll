@@ -279,6 +279,7 @@ const REFUSAL_REASONS: Record<string, string> = {
   worker_ineligible: 'the worker can’t use the time clock now',
   meal_relief_required: 'the meal question wasn’t answered',
   commit_grant_used: 'another action already saved for that sign-in',
+  device_site_changed: 'the time clock was moved to another site',
 };
 
 export function unsavedOutcomeText(entry: Pick<KioskUnsavedAction, 'outcome' | 'outcome_reason'>): string {

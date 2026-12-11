@@ -703,5 +703,45 @@ describe('TimekeepingKiosks', () => {
       const updatedRow = await screen.findByTestId('device-row-15');
       expect(within(updatedRow).getByText('Hagatna Annex')).toBeTruthy();
     });
+
+    it('applies the moved device ID and site immediately even if the post-move workspace refresh fails', async () => {
+      const twoSiteWorkspace: TimekeepingKiosksWorkspace = {
+        ...baseWorkspace,
+        sites: [...baseWorkspace.sites, secondSite],
+      };
+      const movedDevice: AdminKioskDevice = {
+        ...baseWorkspace.devices[0],
+        id: '15',
+        site_id: '6',
+        site_name: 'Hagatna Annex',
+      };
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace')
+        .mockResolvedValueOnce(twoSiteWorkspace)
+        .mockRejectedValueOnce(new Error('Refresh failed'));
+      vi.spyOn(timekeepingKiosksApi, 'changeDeviceSite').mockResolvedValueOnce({ device: movedDevice });
+      const revokeSpy = vi.spyOn(timekeepingKiosksApi, 'revokeDevice').mockResolvedValueOnce({
+        device: { ...movedDevice, status: 'revoked' },
+      });
+
+      renderPage();
+
+      const row = await screen.findByTestId('device-row-10');
+      fireEvent.click(within(row).getByRole('button', { name: 'Change site' }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Move time clock' }));
+
+      // Even though reload failed, the live row shows the moved device (id 15) and new site,
+      // and the revoked predecessor (id 10) is collapsed into Revoked (1).
+      const movedRow = await screen.findByTestId('device-row-15');
+      expect(within(movedRow).getByText('Hagatna Annex')).toBeTruthy();
+      expect(screen.queryByTestId('device-row-10')).toBeNull();
+      expect(screen.getByTestId('revoked-kiosks-section-toggle').textContent).toContain('(1)');
+
+      // A follow-up Revoke targets the new device ID ('15'), not the already-revoked old ID ('10').
+      fireEvent.click(within(movedRow).getByRole('button', { name: 'Revoke kiosk' }));
+      await waitFor(() => {
+        expect(revokeSpy).toHaveBeenCalledWith('15', 'Revoked by site operator');
+      });
+    });
   });
 });

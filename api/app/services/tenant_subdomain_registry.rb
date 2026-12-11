@@ -5,7 +5,7 @@ class TenantSubdomainRegistry
   # (DEPLOYMENT_ENV=local, see LocalDeployment) serves tenants elsewhere.
   DEFAULT_ROOT_DOMAIN = "shimizu-technology.com"
   SLUG_PATTERN = /\A(?!xn--)[a-z0-9][a-z0-9-]{1,38}[a-z0-9]\z/
-  RESERVED_SLUGS = %w[payroll api employee-api clerk clkmail accounts www staging mail admin app my status docs support tax aire aire-api plane shimizu].freeze
+  RESERVED_SLUGS = %w[payroll api employee-api clerk clkmail accounts www staging mail admin app my status docs support tax aire aire-api plane shimizu portal sites].freeze
   BRANDING_PATH = %r{\A/api/v1/public/tenant_branding/?\z}
   TERMS_PATH = %r{\A/api/v1/public/employee_terms/?\z}
   TERMS_METHODS = %w[GET OPTIONS].freeze

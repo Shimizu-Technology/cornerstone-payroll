@@ -914,9 +914,9 @@ RSpec.describe "Shared site kiosk", type: :request do
         expect(intent).to have_attributes(
           outcome: "refused",
           outcome_reason: "device_site_changed",
-          outcome_attended: true
+          outcome_attended: false
         )
-        expect(intent.problem?).to eq(false)
+        expect(intent.problem?).to eq(true)
 
         # Historical shift & work choice keep original site A untouched.
         work_choice = TimekeepingWorkChoiceRecord.find_by!(company_id: company.id, shift_id: shift_id)
@@ -935,7 +935,24 @@ RSpec.describe "Shared site kiosk", type: :request do
         )
       end
 
-      # 5. Old session token and commit grant can NEVER punch across sites!
+      # 5. Closed open intent surfaces on the staff "Didn't save" list and badge count.
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["unsaved_open_count"]).to eq(1)
+
+      get "/api/v1/admin/timekeeping_kiosks/unsaved_actions", params: { state: "open" }, headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      unsaved_entries = response.parsed_body.fetch("unsaved_actions")
+      expect(unsaved_entries.size).to eq(1)
+      expect(unsaved_entries.first).to include(
+        "action_kind" => "clock_out",
+        "outcome" => "refused",
+        "outcome_reason" => "device_site_changed"
+      )
+      expect(unsaved_entries.first.dig("worker", "employee_id")).to eq(employee_a.id.to_s)
+      expect(unsaved_entries.first.dig("site", "id")).to eq(@site_a.id.to_s)
+
+      # 6. Old session token and commit grant can NEVER punch across sites!
       post "/api/v1/kiosk/clock/out",
         params: { action_key: "kiosk-move-open-intent", shift_id: shift_id }.to_json,
         headers: {
@@ -1053,6 +1070,67 @@ RSpec.describe "Shared site kiosk", type: :request do
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body["code"]).to eq("device_revoked")
       expect(response.parsed_body["error"]).to eq("Revoked kiosks can't be moved to another site.")
+    end
+
+    it "refuses moving a paused kiosk until unlocked and preserves PIN failure counters on non-paused moves" do
+      device_id, _device_token = pair_site_a_kiosk!
+      now = Time.current
+
+      # Create a manager-required device pause lock event on the kiosk.
+      TenantScope.with_company(company.id) do
+        TimekeepingKioskLockEvent.create!(
+          company_id: company.id,
+          kiosk_device_id: device_id,
+          kind: "device_pause",
+          scope: "device",
+          trigger: "daily_device",
+          requires_manager: true,
+          paused_until: nil,
+          occurred_at: now
+        )
+        TimekeepingKioskDevice.find(device_id).update!(pause_requires_manager: true)
+      end
+
+      # Paused kiosk cannot be moved.
+      patch "/api/v1/admin/timekeeping_kiosks/devices/#{device_id}/site",
+        params: { site_id: @site_b.id }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("device_paused")
+      expect(response.parsed_body["error"]).to eq("Unlock this paused time clock before moving it to another site.")
+
+      # Unlock the paused kiosk, then record non-paused PIN failure counters on the device.
+      post "/api/v1/admin/timekeeping_kiosks/#{device_id}/unlock", params: {}.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok)
+
+      window_started_at = (now - 3.minutes).change(usec: 0)
+      retry_not_before = (now + 10.seconds).change(usec: 0)
+      TenantScope.with_company(company.id) do
+        TimekeepingKioskDevice.find(device_id).update!(
+          failed_pin_attempts: 4,
+          failed_pin_window_started_at: window_started_at,
+          consecutive_pin_failures: 4,
+          pin_retry_not_before: retry_not_before
+        )
+      end
+
+      # Move now succeeds and preserves all non-paused PIN failure counters on the replacement row.
+      patch "/api/v1/admin/timekeeping_kiosks/devices/#{device_id}/site",
+        params: { site_id: @site_b.id }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      moved_id = response.parsed_body.dig("device", "id")
+
+      TenantScope.with_company(company.id) do
+        moved_row = TimekeepingKioskDevice.find(moved_id)
+        expect(moved_row).to have_attributes(
+          site_id: @site_b.id,
+          failed_pin_attempts: 4,
+          failed_pin_window_started_at: window_started_at,
+          consecutive_pin_failures: 4,
+          pin_retry_not_before: retry_not_before
+        )
+      end
     end
   end
 

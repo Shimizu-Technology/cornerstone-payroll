@@ -491,6 +491,28 @@ export default function TimekeepingKiosks() {
               onRevoke={(device) => { void handleRevokeDevice(device); }}
               onNewCode={(device) => { void createFreshPairing(device.site_id, device.name, device.id); }}
               onDeviceMoved={(previousDevice, movedDevice) => {
+                setWorkspace((current) => {
+                  if (!current) return current;
+                  const destinationName = movedDevice.site_name ?? 'another site';
+                  const revokedPredecessor: AdminKioskDevice = {
+                    ...previousDevice,
+                    status: 'revoked',
+                    revoked_at: new Date().toISOString(),
+                    revocation_reason: `Moved to ${destinationName}`,
+                    active_session_present: false,
+                    lock: null,
+                  };
+                  const movedAlreadyPresent = current.devices.some((device) => device.id === movedDevice.id);
+                  const nextDevices = current.devices.map((device) => (
+                    device.id === previousDevice.id
+                      ? (movedDevice.id === previousDevice.id ? movedDevice : revokedPredecessor)
+                      : device
+                  ));
+                  if (movedDevice.id !== previousDevice.id && !movedAlreadyPresent) {
+                    nextDevices.unshift(movedDevice);
+                  }
+                  return { ...current, devices: nextDevices };
+                });
                 setIssuedPairing((current) => (
                   current?.device.id === previousDevice.id
                     ? { ...current, device: movedDevice }
