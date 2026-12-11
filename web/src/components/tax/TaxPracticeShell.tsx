@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
-import { Link, Navigate, Outlet, useNavigate } from 'react-router';
+import { Link, Navigate, Outlet } from 'react-router';
 import {
   ArrowLeft, CalendarCheck, ClipboardList, FileSpreadsheet, FileStack, Landmark, ListOrdered, LogOut, ScrollText, Send, Settings2, SlidersHorizontal, Tags,
   Users,
@@ -8,6 +8,7 @@ import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { WorkspaceTabs, type WorkspaceTab } from '@/components/records/WorkspaceTabs';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSignOutToLogin } from '@/hooks/useSignOutToLogin';
 import { ApiError } from '@/services/api';
 import { supportToken } from '@/support/grant';
 import { taxPracticeApi, type TaxPracticeContext } from '@/services/tax-practice';
@@ -32,8 +33,8 @@ const topLinkClass = 'inline-flex min-h-11 items-center gap-2 rounded-full px-3 
  * refusal is explained with the next step instead of a partial screen.
  */
 export function TaxPracticeShell(): ReactElement {
-  const { user, signOut, refreshUser } = useAuth();
-  const navigate = useNavigate();
+  const { user, refreshUser } = useAuth();
+  const leave = useSignOutToLogin();
   const [context, setContext] = useState<TaxPracticeContext>();
   const [problem, setProblem] = useState<TaxAccessProblem>();
   const [attempt, setAttempt] = useState(0);
@@ -94,11 +95,6 @@ export function TaxPracticeShell(): ReactElement {
       { id: 'audit-log', label: 'Audit log', href: TAX_AUDIT_LOG_PATH, icon: ScrollText },
     ] : []),
   ];
-
-  async function leave(): Promise<void> {
-    await signOut({ redirectUrl: '/login' }).catch(() => undefined);
-    navigate('/login', { replace: true });
-  }
 
   return (
     <div className="min-h-dvh bg-neutral-50">

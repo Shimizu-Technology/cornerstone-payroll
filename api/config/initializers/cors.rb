@@ -14,7 +14,9 @@ module PayrollCors
   def self.static_origin?(origin)
     return false if ProcessRole.current == ProcessRole::EMPLOYEE_WEB
 
-    STATIC_ORIGINS.include?(origin) && !TenantSubdomainRegistry.client_origin?(origin)
+    STATIC_ORIGINS.include?(origin) &&
+      !TenantSubdomainRegistry.client_origin?(origin) &&
+      !TaxPortalOriginRegistry.portal_origin?(origin)
   end
 
   def self.tenant_origin_allowed?(origin, env)
@@ -36,6 +38,27 @@ module PayrollCors
     # Rack::Cors runs before the Rails executor, including for preflights.
     Rails.application.executor.wrap { TenantSubdomainRegistry.allowed_origin?(origin) }
   end
+
+  def self.tax_portal_origin_allowed?(origin, env)
+    pattern = TaxPortalOriginRegistry.origin_pattern
+    return false unless pattern&.match?(origin)
+
+    path = TenantSubdomainRegistry.cors_path(env.fetch("PATH_INFO"))
+    return false if path.nil?
+
+    restricted_methods = case path
+    when TaxPortalOriginRegistry::AUTH_ME_PATH then TaxPortalOriginRegistry::AUTH_ME_METHODS
+    when TaxPortalOriginRegistry::BRANDING_PATH then TaxPortalOriginRegistry::BRANDING_METHODS
+    end
+    if restricted_methods
+      method = env["HTTP_ACCESS_CONTROL_REQUEST_METHOD"] if env["REQUEST_METHOD"] == "OPTIONS"
+      return false unless restricted_methods.include?(method || env["REQUEST_METHOD"])
+    elsif !TaxPortalOriginRegistry::PORTAL_PATH.match?(path)
+      return false
+    end
+
+    Rails.application.executor.wrap { TaxPortalOriginRegistry.allowed_origin?(origin) }
+  end
 end
 
 Rails.application.config.middleware.insert_before 0, Rack::Cors do
@@ -56,6 +79,19 @@ Rails.application.config.middleware.insert_before 0, Rack::Cors do
     resource TenantSubdomainRegistry::TERMS_PATH,
       headers: :any, methods: TenantSubdomainRegistry::TERMS_METHODS.map(&:downcase), credentials: false, max_age: 0
     resource TenantSubdomainRegistry::PORTAL_PATH, headers: :any, methods: PayrollCors::METHODS,
+      expose: PayrollCors::EXPOSED_HEADERS, credentials: true, max_age: 0
+  end
+
+  allow do
+    origins { |origin, env| PayrollCors.tax_portal_origin_allowed?(origin, env) }
+
+    resource TaxPortalOriginRegistry::PORTAL_PATH, headers: :any, methods: PayrollCors::METHODS,
+      expose: PayrollCors::EXPOSED_HEADERS, credentials: true, max_age: 0
+    resource TaxPortalOriginRegistry::AUTH_ME_PATH, headers: :any,
+      methods: TaxPortalOriginRegistry::AUTH_ME_METHODS.map(&:downcase),
+      expose: PayrollCors::EXPOSED_HEADERS, credentials: true, max_age: 0
+    resource TaxPortalOriginRegistry::BRANDING_PATH, headers: :any,
+      methods: TaxPortalOriginRegistry::BRANDING_METHODS.map(&:downcase),
       expose: PayrollCors::EXPOSED_HEADERS, credentials: true, max_age: 0
   end
 end

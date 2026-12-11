@@ -1,16 +1,17 @@
-# Gate G8 phone acceptance script (Mark and Benjo)
+# Gate G8 phone acceptance script (Cornerstone preparer and checker)
 
 **Gate:** G8a — Independent Cornerstone real-phone acceptance before inviting any real client user (`MILESTONE_PLAN_FULL.md` § M4; [M4_GO_LIVE_RUNBOOK.md](M4_GO_LIVE_RUNBOOK.md)).
 **Companion desktop script:** [M4_G8_DESKTOP_SCRIPT.md](M4_G8_DESKTOP_SCRIPT.md) (handles staff setup, payroll run, printed-code creation, unlocks, approvals, and switch toggles).
 **Date updated:** December 6, 2026 (`origin/main` `3f963cc08`).
 
 **Rules before you begin:**
-- Run on a **real phone** in its normal browser — **one iPhone (Safari) and one Android (Chrome)** across Mark and Benjo. Resizing a desktop browser does **not** count as phone acceptance.
-- Mark and Benjo each fill out **their own copy** in private evidence storage (never commit completed sheets, persona emails, codes, tokens, or backup codes to this public repository).
+- Run on a **real phone** in its normal browser — **one iPhone (Safari) and one Android (Chrome)** across the Cornerstone preparer and checker. Resizing a desktop browser does **not** count as phone acceptance.
+- The Cornerstone preparer and checker each fill out **their own copy** in private evidence storage (never commit completed sheets, persona emails, codes, tokens, or backup codes to this public repository).
 - Use the **isolated demo companies only**:
   - **Harbor Finch Kitchen** (company ID **14**): `https://harborfinch.shimizu-technology.com`
   - **Harbor Finch Catering** (company ID **15**): `https://harborfinch-catering.shimizu-technology.com`
 - Every login requires **two-step sign-in** (live since December 5, 2026: SMS text-message code by default + backup codes, optional Face ID/Touch ID/fingerprint passkey after SMS is set up, optional authenticator app). Note: the printable one-page handout ([EMPLOYEE_APP_HOW_TO_SIGN_UP.md](EMPLOYEE_APP_HOW_TO_SIGN_UP.md)) should also be checked against these steps before Wave 1.
+- **Time screens on the demo:** Harbor Finch Kitchen (ID 14) also has the time clock switched on, because it doubles as the time-tracking demo. Ignore any time screens (time clock, timesheets, hours) during this run. The MoSa's pilot covers the client portal and the employee app only, without time tracking.
 - On any **Fail**, record what you saw and the Guam time (ChST) in **Notes** and raise an issue. Stop on any row marked **Stop on fail**.
 
 ---
@@ -19,11 +20,11 @@
 
 | Field | Value |
 |---|---|
-| Reviewer (`Mark` or `Benjo`) | |
+| Reviewer (Cornerstone preparer or checker) | |
 | Date & start/end time (ChST) | |
 | Phone model, OS version, & browser (`iPhone / Safari` or `Android / Chrome`) | |
 | Deployed SHAs (employee API / employee site) | |
-| RLS (`enforced`, 213/213) & MFA (`REQUIRE_MFA=true`) confirmed | ☐ Yes ☐ No |
+| RLS status (`enforced`; enforced tables match `rls:status` EXPECT_RLS at the deployed SHA, for example 251/251 Payroll + 22 isolated Tax = 273 as of December 11, 2026) & MFA (`REQUIRE_MFA=true`) confirmed | ☐ Yes ☐ No |
 
 ---
 
@@ -141,5 +142,5 @@ Uses the staff-issued printed sheets from Desktop D3.5.
 | Phone rows passed / failed / pending | |
 | Issues raised (IDs) | |
 | Reviewer verdict (`Accept` / `Accept with issues` / `Reject`) | |
-| Reviewer signature (`Mark` or `Benjo`) & date (ChST) | |
-| Dafne G8a internal review signature & date (ChST) | |
+| Reviewer signature (Cornerstone preparer or checker) & date (ChST) | |
+| Cornerstone CPA / Qualified Individual G8a internal review signature & date (ChST) | |

@@ -24,6 +24,7 @@ class OrganizationModuleSwitch < ApplicationRecord
   validate :history_unchanged, on: :update
 
   before_destroy :prevent_destroy
+  after_commit { TaxPortalOriginRegistry.invalidate! if key == TAX_PRACTICE_CLIENT_PORTAL_KEY }
 
   scope :open, -> { where(turned_off_at: nil) }
   scope :for_key, ->(key) { where(key: key) }
