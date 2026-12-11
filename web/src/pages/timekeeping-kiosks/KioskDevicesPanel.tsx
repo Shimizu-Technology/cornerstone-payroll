@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { CalendarClock, LockOpen, ShieldAlert } from 'lucide-react';
 import { ArchivedListSection } from '@/components/ui/ArchivedListSection';
 import { Badge } from '@/components/ui/badge';
@@ -17,6 +17,8 @@ import {
   formatDate,
   isCompanyPaused,
   isConflict,
+  pairingDurationDays,
+  pairingDurationLabel,
   pauseAlerted,
   pauseCountText,
   pauseDetail,
@@ -61,6 +63,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
   const revokedDevices = workspace.devices.filter((device) => device.status === 'revoked');
 
   const [busy, setBusy] = useState<{ deviceId: string; action: 'unlock' | 'renew' } | null>(null);
+  const busyRef = useRef(false);
   // One per row, so a tap on another row never shifts this one (UI-07).
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [unlockingAll, setUnlockingAll] = useState(false);
@@ -79,6 +82,8 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
   }
 
   async function unlockDevice(device: AdminKioskDevice) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy({ deviceId: device.id, action: 'unlock' });
     setRowError(device.id, null);
     try {
@@ -89,19 +94,35 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
       setRowError(device.id, errorText(err, 'Unable to unlock this time clock.'));
       if (isConflict(err)) void reload();
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
 
   async function renewDevice(device: AdminKioskDevice) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy({ deviceId: device.id, action: 'renew' });
     setRowError(device.id, null);
     try {
       const res = await timekeepingKiosksApi.renewDevice(device.id);
-      const expiresAt = res.device?.expires_at;
-      notify('success', expiresAt
-        ? `Renewed "${device.name}". Setup now ends ${formatDate(expiresAt, timeZoneBySite.get(device.site_id))}.`
-        : `Renewed "${device.name}".`);
+      const expiresAt = res.device?.expires_at ?? device.expires_at;
+      if (res.extended === false) {
+        const durationLabel = pairingDurationLabel(pairingDurationDays(workspace));
+        notify(
+          'info',
+          expiresAt
+            ? `${device.name} already runs through ${formatDate(expiresAt, timeZoneBySite.get(device.site_id))}, which is longer than the current ${durationLabel} setting.`
+            : `${device.name} already runs longer than the current ${durationLabel} setting.`,
+        );
+      } else {
+        notify(
+          'success',
+          expiresAt
+            ? `Renewed "${device.name}". Setup now ends ${formatDate(expiresAt, timeZoneBySite.get(device.site_id))}.`
+            : `Renewed "${device.name}".`,
+        );
+      }
       await reload();
     } catch (err) {
       setRowError(
@@ -111,6 +132,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
       // The tablet may have been revoked, expired or re-paired meanwhile, so show it as it is now.
       if (isConflict(err)) void reload();
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -270,13 +292,13 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                       {device.status === 'paired' && device.expires_at ? formatDate(device.expires_at, timeZone) : '—'}
                     </td>
                     <td className="border-b border-neutral-100 px-3 py-3">
-                      <div className="flex flex-nowrap items-start gap-2 overflow-x-auto">
+                      <div data-scroll-row className="flex flex-nowrap items-start gap-2 overflow-x-auto">
                         {(ownPause || delay) && (
                           <Button
                             type="button"
                             size="sm"
                             variant="danger"
-                            className="shrink-0 whitespace-nowrap"
+                            className="min-h-11 shrink-0 whitespace-nowrap"
                             disabled={busy !== null}
                             loading={rowBusy === 'unlock'}
                             loadingLabel="Unlocking…"
@@ -289,8 +311,8 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                           <Button
                             type="button"
                             size="sm"
-                            variant="outline"
-                            className="shrink-0 whitespace-nowrap"
+                            variant={endsIn !== null && renewReason === null ? 'primary' : 'outline'}
+                            className="min-h-11 shrink-0 whitespace-nowrap"
                             disabled={busy !== null || renewReason !== null}
                             loading={rowBusy === 'renew'}
                             loadingLabel="Renewing…"
@@ -319,7 +341,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                           type="button"
                           size="sm"
                           variant="outline"
-                          className="shrink-0 whitespace-nowrap border-red-300 text-red-700"
+                          className="min-h-11 shrink-0 whitespace-nowrap border-red-300 text-red-700"
                           disabled={revokingId !== null}
                           loading={revokingId === device.id}
                           loadingLabel="Revoking…"
@@ -328,7 +350,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                           {device.re_pair_required ? 'Remove old pairing' : 'Revoke kiosk'}
                         </Button>
                         {workspace.module_open && device.status === 'pending_pairing' && (
-                          <Button type="button" size="sm" variant="outline" className="shrink-0 whitespace-nowrap" disabled={revokingId !== null} onClick={() => onNewCode?.(device)}>New code</Button>
+                          <Button type="button" size="sm" variant="outline" className="min-h-11 shrink-0 whitespace-nowrap" disabled={revokingId !== null} onClick={() => onNewCode?.(device)}>New code</Button>
                         )}
                       </div>
                       {/* Reserved under the buttons so a refusal never moves them (UI-07). */}

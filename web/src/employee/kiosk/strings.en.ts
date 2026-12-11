@@ -313,7 +313,7 @@ export const STRINGS = {
   'stop.pausedHold.reason': 'Too many wrong PINs were typed here today. It stays paused until a manager unlocks it.',
   'stop.pausedHold.mgr': 'In Payroll, open the company, then Time-clock kiosks › {site}. Check the alert, then tap Unlock.',
   'stop.expired.reason': "This time clock's setup has ended.",
-  'stop.expired.mgr': 'Setups last 30 days. In Payroll, open Time-clock kiosks and tap Create pairing code, then set up this tablet again.',
+  'stop.expired.mgr': 'In Payroll, open Time-clock kiosks and tap Create pairing code to set it up again. Adjust length in Sign-in settings.',
   'stop.revoked.reason': 'This time clock was turned off in Payroll.',
   'stop.revoked.mgr': 'A manager removed this tablet in Payroll › Time-clock kiosks. To use it again, make a new pairing code and set it up.',
   'stop.switchedOff.reason': 'Time tracking is turned off for this company.',

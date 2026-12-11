@@ -1050,7 +1050,7 @@ RSpec.describe "Shared site kiosk", type: :request do
       expect(response).to have_http_status(:forbidden)
 
       # Reject expired paired kiosk (422).
-      travel_to(31.days.from_now) do
+      travel_to((Timekeeping::Kiosk::DEFAULT_DEVICE_TTL_DAYS + 1).days.from_now) do
         patch "/api/v1/admin/timekeeping_kiosks/devices/#{moved_pending_id}/site",
           params: { site_id: @site_a.id }.to_json,
           headers: admin_headers
