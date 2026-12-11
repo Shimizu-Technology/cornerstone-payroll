@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import { CalendarClock, LockOpen, ShieldAlert } from 'lucide-react';
 import { ArchivedListSection } from '@/components/ui/ArchivedListSection';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
   timekeepingKiosksApi,
   type AdminKioskDevice,
@@ -34,6 +35,7 @@ interface KioskDevicesPanelProps {
   revokingId: string | null;
   onRevoke: (device: AdminKioskDevice) => void;
   onNewCode?: (device: AdminKioskDevice) => void;
+  onDeviceMoved?: (previousDevice: AdminKioskDevice, movedDevice: AdminKioskDevice) => void;
 }
 
 const ALERT_NOTE = 'Kiosk admins were emailed about possible PIN guessing. Each unlock is recorded.';
@@ -49,9 +51,10 @@ function formatRevokedAt(iso: string, timeZone?: string): string {
   });
 }
 
-export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRevoke, onNewCode }: KioskDevicesPanelProps) {
+export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRevoke, onNewCode, onDeviceMoved }: KioskDevicesPanelProps) {
   const now = new Date();
   const timeZoneBySite = new Map(workspace.sites.map((site) => [site.id, site.timezone]));
+  const activeSites = workspace.sites.filter((site) => site.status === 'active');
   const companyLock = workspace.company_lock;
   const companyPaused = isCompanyPaused(companyLock) ? companyLock : null;
   const liveDevices = workspace.devices.filter((device) => device.status !== 'revoked');
@@ -61,6 +64,10 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
   // One per row, so a tap on another row never shifts this one (UI-07).
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [unlockingAll, setUnlockingAll] = useState(false);
+  const [moveTarget, setMoveTarget] = useState<AdminKioskDevice | null>(null);
+  const [moveSiteId, setMoveSiteId] = useState('');
+  const [moveError, setMoveError] = useState('');
+  const [moving, setMoving] = useState(false);
 
   function setRowError(deviceId: string, text: string | null) {
     setRowErrors((current) => {
@@ -118,6 +125,41 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
       notify('error', errorText(err, 'Unable to unlock the time clocks.'));
     } finally {
       setUnlockingAll(false);
+    }
+  }
+
+  function openMoveDialog(device: AdminKioskDevice) {
+    const defaultDestination = activeSites.find((site) => site.id !== device.site_id);
+    setMoveTarget(device);
+    setMoveSiteId(defaultDestination?.id ?? '');
+    setMoveError('');
+  }
+
+  function closeMoveDialog() {
+    if (moving) return;
+    setMoveTarget(null);
+    setMoveError('');
+  }
+
+  async function handleMoveSite(event: FormEvent) {
+    event.preventDefault();
+    if (!moveTarget || !moveSiteId || moveSiteId === moveTarget.site_id || moving) return;
+    setMoving(true);
+    setMoveError('');
+    const targetDevice = moveTarget;
+    const selectedSite = activeSites.find((site) => site.id === moveSiteId);
+    try {
+      const res = await timekeepingKiosksApi.changeDeviceSite(targetDevice.id, moveSiteId);
+      const destinationName = res.device.site_name ?? selectedSite?.name ?? 'the new site';
+      setMoveTarget(null);
+      notify('success', `Moved "${targetDevice.name}" to ${destinationName}.`);
+      onDeviceMoved?.(targetDevice, res.device);
+      await reload();
+    } catch (err) {
+      setMoveError(errorText(err, 'Unable to move this time clock.'));
+      if (isConflict(err)) void reload();
+    } finally {
+      setMoving(false);
     }
   }
 
@@ -228,12 +270,13 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                       {device.status === 'paired' && device.expires_at ? formatDate(device.expires_at, timeZone) : '—'}
                     </td>
                     <td className="border-b border-neutral-100 px-3 py-3">
-                      <div className="flex flex-nowrap items-start gap-2">
+                      <div className="flex flex-nowrap items-start gap-2 overflow-x-auto">
                         {(ownPause || delay) && (
                           <Button
                             type="button"
                             size="sm"
                             variant="danger"
+                            className="shrink-0 whitespace-nowrap"
                             disabled={busy !== null}
                             loading={rowBusy === 'unlock'}
                             loadingLabel="Unlocking…"
@@ -247,6 +290,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                             type="button"
                             size="sm"
                             variant="outline"
+                            className="shrink-0 whitespace-nowrap"
                             disabled={busy !== null || renewReason !== null}
                             loading={rowBusy === 'renew'}
                             loadingLabel="Renewing…"
@@ -255,11 +299,27 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                             Renew
                           </Button>
                         )}
+                        {workspace.module_open
+                          && !device.re_pair_required
+                          && !device.expired
+                          && !device.pairing_expired
+                          && activeSites.some((site) => site.id !== device.site_id) && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="min-h-11 shrink-0 whitespace-nowrap"
+                            disabled={busy !== null || revokingId !== null || moving}
+                            onClick={() => openMoveDialog(device)}
+                          >
+                            Change site
+                          </Button>
+                        )}
                         <Button
                           type="button"
                           size="sm"
                           variant="outline"
-                          className="border-red-300 text-red-700"
+                          className="shrink-0 whitespace-nowrap border-red-300 text-red-700"
                           disabled={revokingId !== null}
                           loading={revokingId === device.id}
                           loadingLabel="Revoking…"
@@ -268,7 +328,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                           {device.re_pair_required ? 'Remove old pairing' : 'Revoke kiosk'}
                         </Button>
                         {workspace.module_open && device.status === 'pending_pairing' && (
-                          <Button type="button" size="sm" variant="outline" disabled={revokingId !== null} onClick={() => onNewCode?.(device)}>New code</Button>
+                          <Button type="button" size="sm" variant="outline" className="shrink-0 whitespace-nowrap" disabled={revokingId !== null} onClick={() => onNewCode?.(device)}>New code</Button>
                         )}
                       </div>
                       {/* Reserved under the buttons so a refusal never moves them (UI-07). */}
@@ -342,6 +402,62 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
           })}
         </ul>
       </ArchivedListSection>
+
+      <Dialog open={moveTarget !== null} onOpenChange={(next) => { if (!next) closeMoveDialog(); }}>
+        <DialogContent className="w-full max-w-md overflow-x-hidden">
+          <DialogHeader>
+            <DialogTitle>Change site for {moveTarget?.name}</DialogTitle>
+            <DialogDescription>
+              Current site: {moveTarget?.site_name ?? 'Unknown'}.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={(e) => { void handleMoveSite(e); }} className="mt-4 space-y-4">
+            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">
+              Moving a time clock signs out anyone currently on its screen. Past shifts stay on the original site.
+            </p>
+            <div className="space-y-1.5">
+              <label htmlFor="kiosk-move-site-select" className="block text-sm font-medium text-neutral-800">
+                New site
+              </label>
+              <select
+                id="kiosk-move-site-select"
+                value={moveSiteId}
+                disabled={moving}
+                onChange={(e) => {
+                  setMoveSiteId(e.target.value);
+                  if (moveError) setMoveError('');
+                }}
+                className="min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm"
+              >
+                {activeSites.map((site) => (
+                  <option key={site.id} value={site.id} disabled={site.id === moveTarget?.site_id}>
+                    {site.name}{site.id === moveTarget?.site_id ? ' (current)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {moveError && (
+              <p role="alert" className="text-sm text-red-700">
+                {moveError}
+              </p>
+            )}
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" className="min-h-11" disabled={moving} onClick={closeMoveDialog}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                className="min-h-11"
+                disabled={moving || !moveSiteId || moveSiteId === moveTarget?.site_id}
+                loading={moving}
+                loadingLabel="Moving…"
+              >
+                Move time clock
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

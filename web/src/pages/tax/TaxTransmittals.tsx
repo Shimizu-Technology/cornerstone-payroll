@@ -104,7 +104,7 @@ export function TaxTransmittals(): ReactElement {
         <div>
           <h1 className="font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950 sm:text-3xl">Transmittals</h1>
           <p className="mt-1.5 max-w-2xl text-sm leading-6 text-neutral-600">
-            A numbered record of documents handed to each client, with a PDF to print or send. Dates are Guam time (ChST).
+            A signed list of what you handed a client (documents, forms, checks), printed as a PDF. All dates and times are Guam time.
           </p>
         </div>
         <Button type="button" onClick={() => setParam({ new: '1' }, false)}><FilePlus2 aria-hidden="true" className="mr-2 h-4 w-4" />New transmittal</Button>
@@ -158,7 +158,7 @@ export function TaxTransmittals(): ReactElement {
                     </span>
                     <TransmittalStatusBadge status={item.status} />
                   </span>
-                  <span className="mt-2 block text-sm text-neutral-600">{formatDate(item.transmittal_date)} (ChST) · {item.item_count} item{item.item_count === 1 ? '' : 's'}</span>
+                  <span className="mt-2 block text-sm text-neutral-600">{formatDate(item.transmittal_date)} · {item.item_count} item{item.item_count === 1 ? '' : 's'}</span>
                 </Link>
               </li>
             ))}
@@ -170,7 +170,7 @@ export function TaxTransmittals(): ReactElement {
                   <TableHead stickyLeft className="z-30 min-w-44 bg-neutral-50">Number</TableHead>
                   <TableHead className="bg-neutral-50">Client</TableHead>
                   <TableHead className="bg-neutral-50">Return</TableHead>
-                  <TableHead className="whitespace-nowrap bg-neutral-50">Date (Guam, ChST)</TableHead>
+                  <TableHead className="whitespace-nowrap bg-neutral-50">Date</TableHead>
                   <TableHead className="bg-neutral-50 text-right">Items</TableHead>
                   <TableHead className="bg-neutral-50 text-right">Total</TableHead>
                   <TableHead className="bg-neutral-50">Status</TableHead>

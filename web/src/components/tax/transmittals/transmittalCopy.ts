@@ -21,7 +21,7 @@ export function transmittalProblem(error: unknown, fallback = 'The change couldn
     case 'transmittal_pdf_unrenderable':
       return 'The PDF couldn’t be laid out. Shorten the longest items or notes and try again.';
     case 'tax_client_archived':
-      return 'That client is archived. Unarchive the client first, then create the transmittal.';
+      return 'That client is archived. Make the client active first, then create the transmittal.';
     case 'tax_practice_settings_invalid':
       return `${validationMessage(error, 'The Tax Practice settings need fixing.')} A Tax admin can fix them in Tax Practice settings.`;
     case 'demo_recipient_refused':
