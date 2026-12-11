@@ -11,8 +11,17 @@ module Api
           return render json: { error: "Not authenticated" }, status: :unauthorized
         end
 
-        company_ids = Current.view_as_grant ? [ current_company_id ] : current_user.accessible_company_ids
-        home_company_id = if Current.view_as_grant
+        tax_portal_only_session = @tax_portal_only_auth_session == true
+        company_ids = if tax_portal_only_session
+          []
+        elsif Current.view_as_grant
+          [ current_company_id ]
+        else
+          current_user.accessible_company_ids
+        end
+        home_company_id = if tax_portal_only_session
+          nil
+        elsif Current.view_as_grant
           current_company_id
         elsif current_user.client?
           company_ids.include?(current_user.company_id) ? current_user.company_id : nil
@@ -21,50 +30,60 @@ module Api
         else
           current_user.company_id
         end
-        links = (Current.view_as_grant || current_user.tax_only? || current_user.tax_client?) ? [] : openable_employee_links
+        links = if Current.view_as_grant || current_user.tax_only? || current_user.tax_client? || tax_portal_only_session
+          []
+        else
+          openable_employee_links
+        end
         # Tax Practice refuses View-As and Clerk-impersonated (act claim) sessions,
         # so /auth/me never advertises the workspace for either.
-        tax_staff = !Current.view_as_grant && !current_user.tax_client? && @clerk_token_payload&.key?("act") != true &&
-          current_user.active_tax_staff_access_grant?
+        tax_staff = !Current.view_as_grant && !current_user.tax_client? && !tax_portal_only_session &&
+          @clerk_token_payload&.key?("act") != true && current_user.active_tax_staff_access_grant?
+        portal_links = tax_portal_switcher_links
+        portal_workspaces = tax_portal_switcher_workspaces(portal_links)
         payload = {
           user: {
             id: current_user.id,
             email: current_user.email,
             name: current_user.name,
             role: current_user.role,
-            client_access_level: (current_user.client_access_level if current_user.client?),
+            client_access_level: (current_user.client_access_level if current_user.client? && !tax_portal_only_session),
             organization_id: current_user.organization_id,
             organization_name: current_user.organization&.name,
-            company_id: current_company_id,
-            company_name: current_company&.name,
+            company_id: (tax_portal_only_session ? nil : current_company_id),
+            company_name: (tax_portal_only_session ? nil : current_company&.name),
             home_company_id: home_company_id,
             assigned_company_ids: company_ids,
-            capabilities: StaffRolePolicy.capabilities_for(current_user),
+            capabilities: (tax_portal_only_session ? [] : StaffRolePolicy.capabilities_for(current_user)),
             company_capabilities: Company.where(id: company_ids).order(:id).to_h do |company|
               [ company.id.to_s, StaffRolePolicy.capabilities_for(current_user, company: company) ]
             end
           },
           roles: {
-            staff: StaffRolePolicy.allowed?(current_user, :staff_workspace),
-            client: current_user.client?,
+            staff: !tax_portal_only_session && StaffRolePolicy.allowed?(current_user, :staff_workspace),
+            client: !tax_portal_only_session && current_user.client?,
             employee_links_count: links.size,
             tax_staff: tax_staff,
             # Whether the Tax Practice workspace may open (#979): only asked
             # for granted staff, so the web never sends a doomed Tax request.
-            tax_workspace_active: tax_staff && tax_workspace_active?
+            tax_workspace_active: tax_staff && tax_workspace_active?,
+            tax_client_links_count: portal_links.size
           },
-          features: current_company ? CompanyFeatures.for(current_company).summary : nil,
-          entitlements: PlatformEntitlements::Presenter.auth_summary(user: current_user, company: current_company)
+          features: (!tax_portal_only_session && current_company) ? CompanyFeatures.for(current_company).summary : nil,
+          entitlements: (tax_portal_only_session ? nil : PlatformEntitlements::Presenter.auth_summary(user: current_user, company: current_company)),
+          tax_portal_links: portal_links,
+          tax_portal_workspaces: portal_workspaces
         }
-        payload[:roles][:time_supervisor] = true if current_user.time_supervisor? && !Current.view_as_grant
+        payload[:roles][:time_supervisor] = true if current_user.time_supervisor? && !Current.view_as_grant && !tax_portal_only_session
         payload[:roles][:tax_client] = true if current_user.tax_client? && !Current.view_as_grant
         # Menu switch for a login with more than one role (p2.01 / #874). Each
         # destination still checks its own permission on every request.
-        # Tax client logins stay strictly isolated to the Tax Client Portal.
-        if current_user.tax_only? && !Current.view_as_grant
+        # Tax client logins and portal-origin sessions stay strictly isolated
+        # to the Tax Client Portal.
+        if current_user.tax_only? && !Current.view_as_grant && !tax_portal_only_session
           url = TaxStaffAccess::EntranceUrl.resolve
           payload[:user][:tax_staff_entrance_url] = url if url
-        elsif !Current.view_as_grant && !current_user.tax_client?
+        elsif !Current.view_as_grant && !current_user.tax_client? && !tax_portal_only_session
           if current_user.portal_employee? || current_user.time_supervisor?
             url = employee_app_url
             payload[:user][:employee_app_url] = url if url
@@ -77,7 +96,7 @@ module Api
           time_entry_url = WorkspaceDestinations.time_entry_url(current_user)
           payload[:user][:time_entry_url] = time_entry_url if time_entry_url
         end
-        if @clerk_token_payload && MfaPolicy.required_for?(user: current_user)
+        if @clerk_token_payload && MfaPolicy.required_for?(user: current_user, surface: mfa_policy_surface)
           payload[:mfa_required] = true
           payload[:mfa_verified] = MfaPolicy.verified_second_factor?(@clerk_token_payload)
         end
@@ -134,6 +153,52 @@ module Api
 
       def allow_tax_client_route?
         action_name == "me"
+      end
+
+      def allow_tax_portal_only_auth_access?
+        action_name == "me"
+      end
+
+      def resolve_company_id
+        return nil if @tax_portal_only_auth_session
+
+        super
+      end
+
+      # Cross-org Tax Client Portal switcher data (#983): strictly suppressed
+      # during View-As and Clerk impersonated sessions, built via
+      # TaxPortalOriginRegistry with zero taxpayer PII.
+      def tax_portal_switcher_links
+        return [] if Current.view_as_grant || @clerk_token_payload&.key?("act") == true
+
+        TaxClientAccountLink.active_links_for_user(current_user.id).filter_map do |link|
+          next if link.portal_host_label.blank?
+
+          {
+            id: link.id,
+            organization_id: link.organization_id,
+            organization_name: link.organization_name,
+            portal_host_label: link.portal_host_label,
+            portal_url: link.portal_url,
+            relationship: link.relationship,
+            authorization_basis: link.authorization_basis
+          }
+        end
+      end
+
+      def tax_portal_switcher_workspaces(portal_links)
+        portal_links.group_by { |link| link[:organization_id] }.filter_map do |organization_id, org_links|
+          first = org_links.first
+          next if first[:portal_url].blank?
+
+          {
+            organization_id: organization_id,
+            organization_name: first[:organization_name],
+            portal_host_label: first[:portal_host_label],
+            portal_url: first[:portal_url],
+            links_count: org_links.size
+          }
+        end
       end
     end
   end

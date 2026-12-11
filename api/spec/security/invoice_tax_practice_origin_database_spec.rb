@@ -82,7 +82,7 @@ RSpec.describe "Invoice tax_practice_origin database guards", :rls do
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES).to be_empty
     expect(RlsTables::RLS_EXEMPT_TABLES).to include("invoices", "invoice_recipients")
     # company_has_tax_or_website_links shipped with the Tax Client Master (#971).
-    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(6)
+    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(8)
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS).to include(TaxClientMasterGuards::COMPANY_LINKS_SIGNATURE => "s")
     InvoiceTaxPracticeOriginGuards::FUNCTION_NAMES.each do |name|
       expect(connection.select_value("SELECT prosecdef FROM pg_proc WHERE proname = #{connection.quote(name)}")).to be(false)

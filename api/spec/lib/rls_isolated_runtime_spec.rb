@@ -99,7 +99,7 @@ RSpec.describe "Isolated Tax RLS runtime helpers" do
         expect(status.size).to eq(23)
         expect(status.pluck("table")).to include(*PracticeOperationsGuards::TABLES)
         expect(status).to all(include("installed" => true, "forced" => true, "policy" => true))
-        expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(6)
+        expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(8)
       end
     end
   end
