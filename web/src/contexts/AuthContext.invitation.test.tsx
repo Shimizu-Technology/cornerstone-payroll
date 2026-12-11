@@ -98,9 +98,11 @@ it('preserves the invitation URL and the account on a failed sign-out so it can 
   fireEvent.click(signOut);
   await waitFor(() => expect(clerk.signOut).toHaveBeenCalledExactlyOnceWith({ redirectUrl }));
   expect(screen.getByRole('button', { name: 'Sign out to accept invitation' })).toBe(signOut);
+  // Still signed in, so the token and selected company stay for the retry.
+  expect(logout).not.toHaveBeenCalled();
 
   fireEvent.click(signOut);
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Sign out to accept invitation' })).toBeNull());
-  expect(logout).toHaveBeenCalledTimes(2);
+  expect(logout).toHaveBeenCalledTimes(1);
   expect(clerk.signOut.mock.calls).toEqual([[{ redirectUrl }], [{ redirectUrl }]]);
 });

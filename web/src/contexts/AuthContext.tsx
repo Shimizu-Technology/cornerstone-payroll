@@ -5,6 +5,7 @@ import { ApiError, authApi, isMfaRequiredCode, MFA_REQUIRED_EVENT, setAuthToken,
 import { clearAllDrafts } from '@/components/client-portal/messageDrafts';
 import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
 import { resetAnalytics } from '@/lib/analytics';
+import { clearStoredAuthReturnPath } from '@/lib/auth-return-url';
 import { isStaffEntitlements, type AuthEntitlements } from '@/services/platform-entitlements';
 
 interface User {
@@ -30,6 +31,9 @@ interface User {
   /** Organization modules in the plan, for example org.tax_practice. */
   organization_modules?: string[];
 }
+
+/** A sign-out that takes over the screen until Clerk opens the next page (or fails). */
+export type SignOutStatus = 'idle' | 'signing_out' | 'failed';
 
 /** Why the backend refused to open an account, kept so the sign-in screen can explain it. */
 export interface AuthProblem {
@@ -58,7 +62,13 @@ interface AuthContextType {
   /** A read-only client login: the API refuses every write (CLIENT_VIEW_ONLY_MESSAGE). */
   isClientViewer: boolean;
   hasCapability: (capability: string) => boolean;
-  signOut: (options?: { redirectUrl?: string; deferAccountClear?: boolean; onSignedOut?: () => void }) => Promise<void>;
+  /**
+   * showSigningOut swaps the workspace for the "Signing out" screen until the
+   * page changes, and keeps that screen (with a retry) if Clerk refuses.
+   */
+  signOut: (options?: { redirectUrl?: string; deferAccountClear?: boolean; showSigningOut?: boolean; onSignedOut?: () => void }) => Promise<void>;
+  /** Set only by a showSigningOut sign-out; idle in dev mode, which has no Clerk session to end. */
+  signOutStatus?: SignOutStatus;
   refreshUser: (options?: { skipTokenCache?: boolean }) => Promise<void>;
   /**
    * Re-read /auth/me entitlements for a newly selected client. A failure keeps
@@ -228,7 +238,9 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
         isClient: user?.role === 'client',
         isClientViewer: user?.role === 'client' && user.client_access_level === 'viewer',
         hasCapability: (capability) => user?.capabilities.includes(capability) === true,
+        signOutStatus: 'idle',
         signOut: async (options) => {
+          clearStoredAuthReturnPath();
           clearAllDrafts();
           clearClientBrandLogoCache();
           authApi.logout();
@@ -269,6 +281,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
   const refreshEntitlements = useEntitlementRefresh(applyEntitlements, setEntitlementsRefreshing);
   const [authProblem, setAuthProblem] = useState<AuthProblem | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [signOutStatus, setSignOutStatus] = useState<SignOutStatus>('idle');
   const backendUnauthorized = useRef(false);
   const previousUserIdRef = useRef<number | null>(null);
 
@@ -427,6 +440,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
         isClient: user?.role === 'client',
         isClientViewer: user?.role === 'client' && user.client_access_level === 'viewer',
         hasCapability: (capability) => user?.capabilities.includes(capability) === true,
+        signOutStatus,
         signOut: async (options) => {
           const clearAccount = () => {
             updateUser(null);
@@ -436,21 +450,28 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
           // Keeping the user until Clerk confirms sign-out keeps the screen
           // mounted so it can report a failed attempt or complete an isolated handoff.
           if (!deferClear) clearAccount();
-          clearAllDrafts();
-          clearClientBrandLogoCache();
-          resetAnalytics();
-          authApi.logout();
+          if (options?.showSigningOut) setSignOutStatus('signing_out');
+          // The next login must not open on this one's page.
+          clearStoredAuthReturnPath();
           try {
             await clerkSignOut(options?.redirectUrl ? { redirectUrl: options.redirectUrl } : undefined);
-            options?.onSignedOut?.();
-            if (deferClear) clearAccount();
           } catch (error) {
+            // Clerk refused, so this person is still signed in: keep their
+            // drafts, selected company and token so the workspace still works.
+            if (options?.showSigningOut) setSignOutStatus('failed');
             if (!deferClear && authProblem?.status === 403 && isMfaRequiredCode(authProblem.code)) {
               updateUser(null);
               setAuthProblem({ ...authProblem, signOutFailed: true });
             }
             throw error;
           }
+          // Clerk has started its page change; this runs before the page unloads.
+          clearAllDrafts();
+          clearClientBrandLogoCache();
+          resetAnalytics();
+          authApi.logout();
+          options?.onSignedOut?.();
+          if (deferClear) clearAccount();
         },
         refreshUser,
         refreshEntitlements,

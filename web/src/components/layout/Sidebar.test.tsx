@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
@@ -88,6 +88,7 @@ afterEach(() => {
   localStorage.clear();
   clearClientBrandLogoCache();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 /** Opens every folded sidebar group (Client setup, Your firm…) and the account menu. */
 function openEverything(): void {
@@ -156,16 +157,30 @@ describe('Re-keying log navigation', () => {
 });
 
 describe('Account menu', () => {
-  it('signs out through a fresh /login page instead of routing to the lazy sign-in page in place', async () => {
+  it('hands Log out to Clerk and never routes to the lazy /login page in place', async () => {
+    vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
+    let finishSignOut!: () => void;
+    signOutMock.mockReturnValue(new Promise<void>((resolve) => { finishSignOut = resolve; }));
     function Path() { return <output data-testid="path">{useLocation().pathname}</output>; }
     render(<MemoryRouter initialEntries={['/app']}><Sidebar /><Path /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
     fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    expect(signOutMock).toHaveBeenCalledExactlyOnceWith({ redirectUrl: '/login', showSigningOut: true });
 
-    // After a deploy the old sign-in chunk is gone, so an in-app route to
-    // /login showed "Something went wrong" until Clerk reloaded the page.
-    await waitFor(() => expect(signOutMock).toHaveBeenCalledWith({ redirectUrl: '/login' }));
+    // Let the whole handler finish: after a deploy the old sign-in chunk is
+    // gone, so an in-app route to /login showed "Something went wrong".
+    await act(async () => { finishSignOut(); await Promise.resolve(); });
+    await act(async () => {});
     expect(screen.getByTestId('path').textContent).toBe('/app');
+  });
+
+  it('routes to /login itself in dev mode, where no Clerk page change follows', async () => {
+    vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', '');
+    function Path() { return <output data-testid="path">{useLocation().pathname}</output>; }
+    render(<MemoryRouter initialEntries={['/app']}><Sidebar /><Path /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    await waitFor(() => expect(screen.getByTestId('path').textContent).toBe('/login'));
   });
 
   it('links to account & security and personal notification settings for staff and clients', () => {

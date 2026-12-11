@@ -19,6 +19,7 @@ import { useRemittanceQueueAvailability } from '@/hooks/useRemittanceQueueAvaila
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
+import { useSignOutToLogin } from '@/hooks/useSignOutToLogin';
 import { CompanySwitcher } from './CompanySwitcher';
 import { OrganizationSwitcher } from './OrganizationSwitcher';
 import { roleLabel } from '@/lib/role-labels';
@@ -296,7 +297,7 @@ function NavGroup({
 
 export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette, w2cCorrectionsAvailable: w2cCorrectionsAvailableProp, accountingHandoffAvailable: accountingHandoffAvailableProp, remittanceQueueAvailable: remittanceQueueAvailableProp }: SidebarProps) {
   const counts = usePortalCounts();
-  const { user, isAccountant, hasCapability, signOut } = useAuth();
+  const { user, isAccountant, hasCapability } = useAuth();
   const { activeCompany, activeCompanyId, activeOrganizationId, canViewClientManagement, companies } = useCompany();
   const location = useLocation();
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
@@ -372,13 +373,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     return () => window.removeEventListener('pointerdown', handlePointerDown);
   }, [userMenuOpen]);
 
-  // Clerk opens /login as a fresh page. Clearing the account first routed to
-  // the lazy sign-in page inside this one, and after a deploy its old chunk is
-  // gone, so "Something went wrong" showed until Clerk's reload.
-  const handleSignOut = async () => {
-    setUserMenuOpen(false);
-    await signOut({ redirectUrl: '/login' }).catch(() => undefined);
-  };
+  const handleSignOut = useSignOutToLogin();
 
   const renderGroup = (group: VisibleNavigationGroup, headingStyle: 'section' | 'client'): React.ReactNode => {
     const items = toNavItems(group, navContext);
