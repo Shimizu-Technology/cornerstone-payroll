@@ -413,11 +413,15 @@ export async function openKiosk(page: Page, options: KioskOptions = {}): Promise
     // reload. A reload cancels a cross-origin fetch still in its CORS preflight, and WebKit
     // reports that cancel as "Fetch API cannot load … due to access control checks", which
     // reaches `collectErrors` as a page error. Punches the old mock holds on purpose never answer.
-    const held = existing.state.held.length;
-    await expect.poll(() => page.evaluate(() => (window as KioskE2EWindow).__e2eKioskInFlight ?? 0), {
+    // Read the held count on each poll: a held punch can be in flight before the mock records it.
+    const previous = existing.state;
+    await expect.poll(async () => {
+      const inFlight = await page.evaluate(() => (window as KioskE2EWindow).__e2eKioskInFlight ?? 0);
+      return inFlight - previous.held.length;
+    }, {
       message: 'the last run\'s kiosk calls finished before the reload',
       timeout: 5_000,
-    }).toBeLessThanOrEqual(held);
+    }).toBeLessThanOrEqual(0);
     existing.state = state;
   } else {
     const holder: Holder = { state, aborted: 0, statuses: new Map() };
