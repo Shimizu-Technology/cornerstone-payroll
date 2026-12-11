@@ -17,7 +17,10 @@ const mocks = vi.hoisted(() => ({
   support: null as string | null,
   leaveSupportView: vi.fn(),
   signOut: vi.fn(),
+  captureException: vi.fn(),
 }));
+
+vi.mock('@/lib/sentry', () => ({ Sentry: { captureException: mocks.captureException } }));
 
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: { context: mocks.context } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: mocks.user, signOut: mocks.signOut, refreshUser: mocks.refreshUser }) }));
@@ -200,9 +203,11 @@ describe('Tax Practice shell access', () => {
 
   it('keeps the header and tabs when a page fails to draw, and clears the problem on another tab', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    mocks.captureException.mockClear();
     try {
       renderShell('/tax/broken');
       expect(await screen.findByRole('heading', { name: 'This page ran into a problem. Nothing was lost.' })).toBeTruthy();
+      expect(mocks.captureException).toHaveBeenCalledWith(expect.any(Error));
       const nav = screen.getByRole('navigation', { name: 'Tax Practice' });
       expect(nav.textContent).toContain('Clients');
       expect(screen.getByRole('link', { name: /Payroll/ })).toBeTruthy();

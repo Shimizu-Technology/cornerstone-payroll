@@ -314,7 +314,7 @@ export function TaxReturns(): ReactElement {
   }
 
   // The prompt's text stays while the dialog fades out, so it never flashes empty.
-  const closeReviewPrompt = () => setReviewPrompt((current) => (current ? { ...current, open: false } : current));
+  const closeReviewPrompt = (): void => setReviewPrompt((current) => (current ? { ...current, open: false } : current));
 
   async function confirmReviewPrompt(): Promise<void> {
     if (!reviewPrompt?.open || savingRef.current) return;
@@ -663,7 +663,7 @@ export function TaxReturns(): ReactElement {
                       <span>Due {guamDueLabel(item.due_on)}</span>
                       {late && <Badge variant="danger">Late</Badge>}
                     </span>
-                    <span className="mt-2 flex flex-wrap gap-x-1.5 text-sm text-neutral-600" data-testid="return-card-people">
+                    <span className="mt-2 flex flex-wrap gap-x-2 text-sm text-neutral-600" data-testid="return-card-people">
                       <span className="min-w-0 wrap-anywhere">Preparer: <span className="font-medium text-neutral-800">{item.assigned_to?.name ?? 'Nobody yet'}</span></span>
                       {' '}<span aria-hidden="true">·</span>{' '}
                       <span className="min-w-0 wrap-anywhere">Reviewer: <span className="font-medium text-neutral-800">{item.reviewed_by?.name ?? 'Nobody yet'}</span></span>
