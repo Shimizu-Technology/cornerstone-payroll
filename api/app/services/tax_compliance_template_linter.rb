@@ -99,7 +99,7 @@ module TaxComplianceTemplateLinter
   end
 
   def normalize(body_text)
-    body_text.to_s.gsub(/\s+/, " ").strip
+    body_text.to_s.gsub(/[[:space:]]+/, " ").strip
   end
 
   def validate_use_consent(text)

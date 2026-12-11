@@ -17,15 +17,15 @@
 # - Live organizations with "us_preferred_interim_apac" or "custom" pass while
 #   still exposing per-component region classification and expected-region parity.
 class TaxComplianceRegionCheck
-  US_REGION_PATTERN = /\A(?:aws-)?us-[a-z]+-\d+\z/i
+  US_REGION_PATTERN = /\A(?:aws-)?us-(?:gov-)?[a-z]+-\d+\z/i
   US_NAMED_REGIONS = %w[oregon ohio virginia us-west us-east us-central].freeze
 
   COMPONENTS = [
-    { key: :storage, env_var: "TAX_STORAGE_REGION", expected_attr: :expected_storage_region },
-    { key: :backup, env_var: "TAX_BACKUP_S3_REGION", expected_attr: :expected_backup_region },
-    { key: :scan, env_var: "UPLOAD_SCAN_REGION", expected_attr: :expected_scan_region },
-    { key: :database, env_var: "TAX_DATABASE_REGION", expected_attr: :expected_database_region },
-    { key: :compute, env_var: "RENDER_REGION", expected_attr: nil }
+    { key: :storage, env_var: "TAX_STORAGE_REGION", expected_attr: :expected_storage_region, required_for_live_us_only: true },
+    { key: :backup, env_var: "TAX_BACKUP_S3_REGION", expected_attr: :expected_backup_region, required_for_live_us_only: true },
+    { key: :scan, env_var: "UPLOAD_SCAN_REGION", expected_attr: :expected_scan_region, required_for_live_us_only: true },
+    { key: :database, env_var: "TAX_DATABASE_REGION", expected_attr: :expected_database_region, required_for_live_us_only: true },
+    { key: :compute, env_var: "RENDER_REGION", expected_attr: nil, required_for_live_us_only: false }
   ].freeze
 
   Result = Data.define(:policy, :demo_exempt, :status, :passed, :mismatches, :components) do
@@ -71,7 +71,7 @@ class TaxComplianceRegionCheck
     value.to_s.strip.downcase.presence
   end
 
-  def self.evaluate(setting: TaxPracticeSetting.new, env: ENV, demo: false)
+  def self.evaluate(setting: TaxPracticeSetting.new, env: ENV, demo: false, require_configured: !Rails.env.local?)
     policy = setting.hosting_region_policy.presence || "us_only"
     mismatches = []
     components = {}
@@ -86,11 +86,15 @@ class TaxComplianceRegionCheck
         actual == expected
       end
 
-      if policy == "us_only" && actual.present?
-        if classification != "us"
-          mismatches << "#{spec[:env_var]} (#{actual}) is outside the United States under us_only policy"
-        elsif expected.present? && actual != expected
-          mismatches << "#{spec[:env_var]} (#{actual}) does not match expected region #{expected}"
+      if policy == "us_only"
+        if actual.present?
+          if classification != "us"
+            mismatches << "#{spec[:env_var]} (#{actual}) is outside the United States under us_only policy"
+          elsif expected.present? && actual != expected
+            mismatches << "#{spec[:env_var]} (#{actual}) does not match expected region #{expected}"
+          end
+        elsif require_configured && spec[:required_for_live_us_only]
+          mismatches << "#{spec[:env_var]} is not set (required under us_only policy for live organizations)"
         end
       end
 

@@ -112,31 +112,57 @@ RSpec.describe "Api::V1::TaxPractice settings and notifications", type: :request
       )
       expect(body.fetch("runtime_regions")).to include("policy" => "us_only", "demo_exempt" => false)
 
+      # Non-super_admin Tax admin cannot weaken hosting_region_policy
+      patch settings_path, headers: tax_sign_in(admin), as: :json, params: {
+        settings: { hosting_region_policy: "us_preferred_interim_apac" }
+      }
+      expect(response).to have_http_status(:forbidden), response.body
+      expect(response.parsed_body.fetch("code")).to eq("hosting_region_policy_super_admin_required")
+      expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 403)
+
+      # Non-super_admin Tax admin can still edit retention targets and acknowledge contractor notice (server-stamped)
       patch settings_path, headers: tax_sign_in(admin), as: :json, params: {
         settings: {
-          hosting_region_policy: "us_preferred_interim_apac",
           return_retention_years: 8,
           audit_log_retention_years: 10,
           backup_object_lock_days: 45,
           contractor_notice_version: "2026.12.1",
-          contractor_notice_acknowledged_at: "2026-12-11T00:00:00Z"
+          contractor_notice_acknowledged_at: "2020-01-01T00:00:00Z"
         }
       }
       expect(response).to have_http_status(:ok), response.body
-      expect(response.parsed_body.fetch("settings")).to include(
-        "hosting_region_policy" => "us_preferred_interim_apac",
+      updated = response.parsed_body.fetch("settings")
+      expect(updated).to include(
+        "hosting_region_policy" => "us_only",
         "return_retention_years" => 8,
         "audit_log_retention_years" => 10,
         "backup_object_lock_days" => 45,
         "contractor_notice_version" => "2026.12.1"
       )
+      expect(Time.iso8601(updated.fetch("contractor_notice_acknowledged_at"))).to be_within(10.seconds).of(Time.current)
+
+      # Platform super_admin with Tax admin grant CAN change hosting_region_policy and audits old -> new
+      super_admin = create(:user, organization: organization, company: payroll_company, role: :super_admin, clerk_id: "user_tps_super")
+      tax_grant!(super_admin, organization, tax_role: "admin")
+      patch settings_path, headers: tax_sign_in(super_admin), as: :json, params: {
+        settings: { hosting_region_policy: "us_preferred_interim_apac" }
+      }
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("settings", "hosting_region_policy")).to eq("us_preferred_interim_apac")
+      expect(tax_audit_entries.last.metadata).to include(
+        "previous_hosting_region_policy" => "us_only",
+        "hosting_region_policy" => "us_preferred_interim_apac"
+      )
 
       # Statutory floors enforced with 422
-      [ { return_retention_years: 2 }, { audit_log_retention_years: 5 }, { hosting_region_policy: "offshore" } ].each do |bad|
+      [ { return_retention_years: 2 }, { audit_log_retention_years: 5 } ].each do |bad|
         patch settings_path, headers: tax_sign_in(admin), as: :json, params: { settings: bad }
         expect(response).to have_http_status(:unprocessable_content), bad.inspect
         expect(response.parsed_body.fetch("code")).to eq("tax_practice_settings_invalid")
       end
+      patch settings_path, headers: tax_sign_in(super_admin), as: :json, params: { settings: { hosting_region_policy: "offshore" } }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("code")).to eq("tax_practice_settings_invalid")
     end
   end
 

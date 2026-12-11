@@ -1052,7 +1052,8 @@ RSpec.describe ProductionReadiness do
         "UPLOAD_SCAN_BUCKET" => "cornerstone-tax-upload-scan-prod",
         "UPLOAD_SCAN_REGION" => "us-west-2",
         "UPLOAD_SCAN_ACCESS_KEY_ID" => "tax-scan-key",
-        "UPLOAD_SCAN_SECRET_ACCESS_KEY" => "tax-scan-secret"
+        "UPLOAD_SCAN_SECRET_ACCESS_KEY" => "tax-scan-secret",
+        "TAX_DATABASE_REGION" => "aws-us-west-2"
       }
     end
 
@@ -1134,6 +1135,10 @@ RSpec.describe ProductionReadiness do
       blocking_report = run_tax_readiness(custom_env: env.merge(apac_env), live_tax_active: true)
       expect(blocking_report.passed?).to be(false)
       expect(blocking_report.failures.map(&:name)).to include("Tax hosting regions match compliance policy")
+
+      without_db_report = run_tax_readiness(custom_env: env.merge(tax_env.except("TAX_DATABASE_REGION")), live_tax_active: true)
+      expect(without_db_report.passed?).to be(false)
+      expect(without_db_report.failures.map(&:name)).to include("Tax hosting regions match compliance policy")
 
       interim_setting = TaxPracticeSetting.new(hosting_region_policy: "us_preferred_interim_apac")
       interim_report = run_tax_readiness(

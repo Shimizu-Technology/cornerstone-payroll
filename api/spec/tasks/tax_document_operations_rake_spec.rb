@@ -98,6 +98,26 @@ RSpec.describe "Tax document operational verification rake tasks" do
       doc = TenantScope.with_tax_staff(demo_org.id) { TaxReturnDocument.find(payload.fetch("tax_return_document_id")) }
       expect(doc.deleted_at).to be_present
     end
+
+    it "cleans up the smoke test document and quarantine object even when the scan fails or times out" do
+      failing_scanner = instance_double("FailingScanner", initial_status: "pending")
+      allow(failing_scanner).to receive(:scan).and_return("error")
+      allow(TaxDocumentScanner).to receive(:current_adapter).and_return(failing_scanner)
+      allow(TaxDocumentScanner).to receive(:readiness_failure).and_return(nil)
+      allow(TaxDocumentBackupService).to receive(:configuration_failure).and_return(nil)
+
+      buffer = StringIO.new
+      expect {
+        with_captured_stdout(buffer) do
+          Rake::Task["operations:tax_document_storage:demo_smoke_test"].invoke(demo_org.id.to_s)
+        end
+      }.to raise_error(SystemExit)
+
+      payload = JSON.parse(buffer.string)
+      expect(payload).to include("passed" => false, "cleaned_up" => true)
+      doc = TenantScope.with_tax_staff(demo_org.id) { TaxReturnDocument.find(payload.fetch("tax_return_document_id")) }
+      expect(doc.deleted_at).to be_present
+    end
   end
 
   def capture_stdout

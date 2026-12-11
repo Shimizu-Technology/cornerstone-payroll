@@ -270,7 +270,7 @@ class ProductionReadiness
     end
 
     unless live_active
-      result = TaxComplianceRegionCheck.evaluate(setting: TaxPracticeSetting.new, env: env, demo: false)
+      result = TaxComplianceRegionCheck.evaluate(setting: TaxPracticeSetting.new, env: env, demo: false, require_configured: true)
       return Check.new(name: name, passed: true, detail: result.summary) if result.passed?
 
       return Check.new(
@@ -293,7 +293,7 @@ class ProductionReadiness
       )
     end
 
-    results = settings.map { |setting| TaxComplianceRegionCheck.evaluate(setting: setting, env: env, demo: false) }
+    results = settings.map { |setting| TaxComplianceRegionCheck.evaluate(setting: setting, env: env, demo: false, require_configured: true) }
     failing = results.reject(&:passed?)
     if failing.empty?
       Check.new(name: name, passed: true, detail: results.first.summary)

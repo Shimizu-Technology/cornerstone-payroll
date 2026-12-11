@@ -59,8 +59,10 @@ class TaxDocumentDemoSmokeTest
     storage = @storage_factory.call
     checksum = Digest::SHA256.hexdigest(SYNTHETIC_PDF)
     document = nil
+    scanned = nil
     quarantine_key = nil
     quarantine_signed_url_blocked = false
+    payload = nil
 
     begin
       document, quarantine_key, quarantine_signed_url_blocked = create_quarantined_document!(
@@ -68,77 +70,74 @@ class TaxDocumentDemoSmokeTest
         storage: storage,
         checksum: checksum
       )
-      unless quarantine_signed_url_blocked
-        return failure_payload(
+      if !quarantine_signed_url_blocked
+        payload = failure_payload(
           "Quarantine key unexpectedly allowed signed_url generation",
           organization_id: organization.id,
           tax_return_document_id: document.id,
           quarantine_signed_url_blocked: false
         )
+      else
+        scanned = poll_until_settled(document_id: document.id, organization_id: organization.id)
+        if !(scanned&.scan_status == TaxReturnDocument::DOWNLOADABLE_STATUS &&
+            scanned.storage_key.present? && scanned.quarantine_key.nil?)
+          payload = failure_payload(
+            "Document did not reach clean vault state (scan_status=#{scanned&.scan_status || 'missing'})",
+            organization_id: organization.id,
+            tax_return_document_id: document.id,
+            scan_status: scanned&.scan_status,
+            quarantine_signed_url_blocked: true
+          )
+        else
+          vault_present = storage.exists?(scanned.storage_key, prefix: TaxDocumentStorage::VAULT_PREFIX)
+          quarantine_removed = !storage.exists?(quarantine_key, prefix: TaxDocumentStorage::QUARANTINE_PREFIX)
+          url = storage.signed_url(
+            scanned.storage_key,
+            organization_id: organization.id,
+            filename: scanned.filename,
+            content_type: scanned.content_type
+          )
+
+          http_status, downloaded_bytes = fetch_vault_object(url, storage: storage, vault_key: scanned.storage_key)
+          sha256_matched = downloaded_bytes.present? && Digest::SHA256.hexdigest(downloaded_bytes) == checksum
+
+          passed = vault_present && quarantine_removed && http_status == 200 && sha256_matched
+          payload = {
+            event: "tax_document_storage_demo_smoke_test",
+            passed: passed,
+            organization_id: organization.id,
+            tax_return_document_id: scanned.id,
+            scan_status: scanned.scan_status,
+            quarantine_signed_url_blocked: quarantine_signed_url_blocked,
+            vault_present: vault_present,
+            quarantine_removed: quarantine_removed,
+            http_status: http_status,
+            sha256_matched: sha256_matched
+          }
+        end
       end
-
-      scanned = poll_until_settled(document_id: document.id, organization_id: organization.id)
-      unless scanned&.scan_status == TaxReturnDocument::DOWNLOADABLE_STATUS &&
-          scanned.storage_key.present? && scanned.quarantine_key.nil?
-        return failure_payload(
-          "Document did not reach clean vault state (scan_status=#{scanned&.scan_status || 'missing'})",
-          organization_id: organization.id,
-          tax_return_document_id: document.id,
-          scan_status: scanned&.scan_status,
-          quarantine_signed_url_blocked: true
-        )
-      end
-
-      vault_present = storage.exists?(scanned.storage_key, prefix: TaxDocumentStorage::VAULT_PREFIX)
-      quarantine_removed = !storage.exists?(quarantine_key, prefix: TaxDocumentStorage::QUARANTINE_PREFIX)
-      url = storage.signed_url(
-        scanned.storage_key,
-        organization_id: organization.id,
-        filename: scanned.filename,
-        content_type: scanned.content_type
-      )
-
-      http_status, downloaded_bytes = fetch_vault_object(url, storage: storage, vault_key: scanned.storage_key)
-      sha256_matched = downloaded_bytes.present? && Digest::SHA256.hexdigest(downloaded_bytes) == checksum
-
-      passed = vault_present && quarantine_removed && http_status == 200 && sha256_matched
-      {
-        event: "tax_document_storage_demo_smoke_test",
-        passed: passed,
-        organization_id: organization.id,
-        tax_return_document_id: scanned.id,
-        scan_status: scanned.scan_status,
-        quarantine_signed_url_blocked: quarantine_signed_url_blocked,
-        vault_present: vault_present,
-        quarantine_removed: quarantine_removed,
-        http_status: http_status,
-        sha256_matched: sha256_matched,
-        cleaned_up: cleanup_document!(
-          organization_id: organization.id,
-          document_id: scanned.id,
-          storage: storage,
-          keys: [ scanned.storage_key, quarantine_key ].compact
-        )
-      }
     rescue StandardError => error
+      payload = failure_payload(
+        "Smoke test raised #{error.class.name}",
+        organization_id: organization.id,
+        tax_return_document_id: document&.id,
+        quarantine_signed_url_blocked: quarantine_signed_url_blocked
+      )
+    ensure
       cleaned = if document
         cleanup_document!(
           organization_id: organization.id,
           document_id: document.id,
           storage: storage,
-          keys: [ document.storage_key, quarantine_key ].compact
+          keys: [ scanned&.storage_key, document.storage_key, quarantine_key ].compact
         )
       else
         false
       end
-      failure_payload(
-        "Smoke test raised #{error.class.name}",
-        organization_id: organization.id,
-        tax_return_document_id: document&.id,
-        quarantine_signed_url_blocked: quarantine_signed_url_blocked,
-        cleaned_up: cleaned
-      )
+      payload[:cleaned_up] = cleaned if payload.is_a?(Hash)
     end
+
+    payload
   end
 
   private

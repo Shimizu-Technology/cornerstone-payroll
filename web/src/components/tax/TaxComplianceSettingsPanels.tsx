@@ -211,7 +211,7 @@ export function CompliancePolicyForm({
             Compliance, region &amp; retention
           </h2>
           <p className="mt-1 text-sm text-neutral-600">
-            Editable hosting region targets, retention periods (with statutory minimums), and malware handling policy.
+            Editable hosting region targets, retention targets (validated against legal minimums), and virus-check policy. Automated purge jobs and consent-signing pickers use these targets in upcoming releases.
           </p>
         </div>
         {runtime && (
@@ -235,7 +235,7 @@ export function CompliancePolicyForm({
 
       {runtime && (
         <div className="space-y-2 rounded-xl border border-neutral-200 bg-neutral-50 p-3 text-sm">
-          <p className="font-semibold text-neutral-900">Live runtime regions</p>
+          <p className="font-semibold text-neutral-900">Where your data is hosted</p>
           {runtime.mismatches.length > 0 && (
             <Alert tone={runtime.demo_exempt ? 'info' : 'warning'}>
               {runtime.demo_exempt
@@ -263,15 +263,18 @@ export function CompliancePolicyForm({
       )}
 
       <FieldGroup title="Hosting region policy">
-        <Select
-          label="Hosting region policy"
-          value={draft.hosting_region_policy}
-          onChange={(event) => edit({ hosting_region_policy: event.target.value as HostingRegionPolicy })}
-        >
-          {(Object.keys(REGION_POLICY_LABELS) as HostingRegionPolicy[]).map((value) => (
-            <option key={value} value={value}>{REGION_POLICY_LABELS[value]}</option>
-          ))}
-        </Select>
+        <div className="space-y-1">
+          <Select
+            label="Hosting region policy"
+            value={draft.hosting_region_policy}
+            onChange={(event) => edit({ hosting_region_policy: event.target.value as HostingRegionPolicy })}
+          >
+            {(Object.keys(REGION_POLICY_LABELS) as HostingRegionPolicy[]).map((value) => (
+              <option key={value} value={value}>{REGION_POLICY_LABELS[value]}</option>
+            ))}
+          </Select>
+          <p className="text-xs text-neutral-600">Only a platform owner can change this policy away from US-only.</p>
+        </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <Input
             label="Expected storage region"
@@ -333,12 +336,12 @@ export function CompliancePolicyForm({
             onChange={(event) => edit({ consent_retention_years: event.target.value })}
           />
           <Input
-            label="Audit log retention (years)"
+            label="Audit history retention (years)"
             type="number"
             inputMode="numeric"
             min={6}
             max={15}
-            helperText="Minimum 6 years (WISP §10.3)."
+            helperText="Minimum 6 years (security policy floor)."
             value={draft.audit_log_retention_years}
             onChange={(event) => edit({ audit_log_retention_years: event.target.value })}
           />
@@ -353,12 +356,12 @@ export function CompliancePolicyForm({
             onChange={(event) => edit({ default_consent_expiry_days: event.target.value })}
           />
           <Input
-            label="Backup Object Lock (days)"
+            label="Backup tamper protection (days)"
             type="number"
             inputMode="numeric"
             min={7}
             max={365}
-            helperText="Governance mode retention (7–365)."
+            helperText="Target protection window (7–365 days)."
             value={draft.backup_object_lock_days}
             onChange={(event) => edit({ backup_object_lock_days: event.target.value })}
           />
@@ -595,6 +598,9 @@ export function ComplianceTemplatesPanel({ onUnavailable }: { onUnavailable: () 
 
   function deleteDraft(draft: TaxComplianceTemplate): void {
     if (draft.id === null) return;
+    if (typeof window !== 'undefined' && !window.confirm(`Delete draft v${draft.version}? This can’t be undone.`)) {
+      return;
+    }
     void run(async () => {
       setActionErrors([]);
       setNotice(undefined);
@@ -619,7 +625,7 @@ export function ComplianceTemplatesPanel({ onUnavailable }: { onUnavailable: () 
           Versioned compliance templates
         </h2>
         <p className="mt-1 text-sm text-neutral-600">
-          Rev. Proc. 2013-14 §7216 consent forms, public intake notice, and contractor notice. Published versions are immutable; create a draft to publish a new version.
+          IRS client consent forms, public intake notice, and contractor notice. Published versions can’t be edited — create a draft to publish a new version.
         </p>
       </div>
 
@@ -664,7 +670,6 @@ export function ComplianceTemplatesPanel({ onUnavailable }: { onUnavailable: () 
                   <p className="mt-1 text-xs text-neutral-600">
                     v{template.version}
                     {template.consent_kind ? ` · ${template.consent_kind.toUpperCase()} consent` : ' · Notice'}
-                    {` · SHA-256 ${template.body_sha256.slice(0, 12)}…`}
                   </p>
                 </button>
               );
@@ -680,7 +685,7 @@ export function ComplianceTemplatesPanel({ onUnavailable }: { onUnavailable: () 
                     Active version: <span className="font-semibold">v{effective.version}</span> ({effective.source === 'organization' ? 'Organization published' : 'Built-in default'})
                     {effective.default_expiry_days ? ` · Default expiry: ${effective.default_expiry_days} days` : ''}
                   </p>
-                  <p className="font-mono text-xs text-neutral-500 break-all">SHA-256: {effective.body_sha256}</p>
+                  <p className="font-mono text-xs text-neutral-500 break-all">Document fingerprint: {effective.body_sha256}</p>
                 </div>
                 <Button type="button" variant="outline" disabled={busy} onClick={() => openNewDraft(effective)}>
                   <Plus aria-hidden="true" className="mr-2 h-4 w-4" />

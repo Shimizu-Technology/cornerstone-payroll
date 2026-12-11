@@ -5,7 +5,7 @@ require "rails_helper"
 RSpec.describe TaxComplianceRegionCheck do
   describe ".classify_region" do
     it "classifies US regions vs non-US regions vs unset" do
-      %w[us-west-2 us-east-1 aws-us-west-2 aws-us-east-2 oregon ohio virginia].each do |region|
+      %w[us-west-2 us-east-1 us-gov-west-1 aws-us-west-2 aws-us-east-2 oregon ohio virginia].each do |region|
         expect(described_class.classify_region(region)).to eq("us"), region
       end
       %w[ap-southeast-1 singapore eu-west-1 ap-northeast-1].each do |region|
@@ -52,6 +52,13 @@ RSpec.describe TaxComplianceRegionCheck do
       mismatch = described_class.evaluate(setting: TaxPracticeSetting.new, env: wrong_us, demo: false)
       expect(mismatch.passed?).to be(false)
       expect(mismatch.mismatches).to include(a_string_matching(/TAX_STORAGE_REGION \(us-east-1\) does not match expected region us-west-2/))
+    end
+
+    it "fails closed when TAX_DATABASE_REGION is unset under us_only with require_configured: true" do
+      without_db_region = us_env.except("TAX_DATABASE_REGION")
+      result = described_class.evaluate(setting: TaxPracticeSetting.new, env: without_db_region, demo: false, require_configured: true)
+      expect(result.passed?).to be(false)
+      expect(result.mismatches).to include(a_string_matching(/TAX_DATABASE_REGION is not set/))
     end
 
     it "exempts demo organizations while still surfacing advisory mismatch details" do
