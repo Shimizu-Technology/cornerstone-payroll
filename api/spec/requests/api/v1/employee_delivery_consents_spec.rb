@@ -581,6 +581,37 @@ RSpec.describe "Employee electronic-delivery consents", :portal_notifications, t
         .to include("withdrawal_confirmation" => "skipped", "withdrawal_confirmation_skip_reason" => "email_not_verified")
     end
 
+    it "refuses a Clerk impersonated (act) session on consent, keep paper and withdrawal, so no email goes out" do
+      consent = consent!("w2gu")
+      disclosure = DeliveryDisclosure.current_for("pay_statements")
+      impersonated = employee_headers(act: { "sub" => "user_support" })
+
+      with_portal_email do
+        [
+          [ "#{base}/withdraw", { kind: "w2gu" } ],
+          [ "#{base}/keep_paper", { kind: "pay_statements" } ],
+          [ base, { kind: "pay_statements", acknowledged: true, disclosure_version: disclosure.version,
+                    disclosure_digest: disclosure.digest } ]
+        ].each do |path, params|
+          post path, params: params, headers: impersonated, as: :json
+          expect(response).to have_http_status(:forbidden), "#{path} returned #{response.status}"
+          expect(response.parsed_body).to include("code" => "impersonated")
+        end
+        expect(SendDeliveryConsentWithdrawalConfirmationJob).not_to have_been_enqueued
+        expect(captured_portal_emails).to be_empty
+      end
+      expect(consent.reload).to have_attributes(withdrawn_at: nil, withdrawal_confirmation_status: nil)
+      expect(DeliveryConsent.count).to eq(1)
+      expect(DeliveryPreference.count).to eq(0)
+
+      # Reads still work, and the employee's own session can still withdraw.
+      get base, headers: impersonated
+      expect(response).to have_http_status(:ok)
+      with_portal_email { withdraw!("w2gu") }
+      expect(consent.reload).to have_attributes(withdrawn_at: be_present,
+        withdrawal_confirmation_recipient_email: "jordan.reyes@example.test")
+    end
+
     it "sends nothing when a newer disclosure replaces a consent" do
       old = consent!("pay_statements")
       old.update_columns(disclosure_version: "older", disclosure_digest: "0" * 64)

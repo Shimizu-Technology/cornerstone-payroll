@@ -24,6 +24,8 @@ module DeliveryConsents
     AUDIT_ACTION = "employee_delivery_consents#withdrawal_confirmation"
     MAX_ATTEMPTS = 5
     RETRY_AFTER = 10.minutes
+    # A pending row this new still belongs to its own job.
+    PENDING_GRACE = 2.minutes
 
     COPY = {
       "w2gu" => {
@@ -42,17 +44,23 @@ module DeliveryConsents
     module_function
 
     # Called in the withdrawal's transaction, after withdrawn_at is set.
-    # Never from a view-only support session.
-    def schedule!(consent, employee:)
+    # Never from a view-only support session or a Clerk "Sign in as"
+    # (impersonated) session: the email confirms the employee's own act.
+    # Snapshots the verified address, so every attempt goes to the same
+    # recipient under the same idempotency key even if the email on file
+    # changes before it sends.
+    def schedule!(consent, employee:, impersonated:)
       Current.prevent_view_as_side_effects!
+      raise ActiveRecord::ReadOnlyError, "Only the employee can withdraw their own consent" if impersonated
 
-      if (reason = skip_reason(consent.company, employee))
+      to = employee.email
+      if (reason = skip_reason(consent.company, to, verified: employee.email_verified_at.present?))
         consent.update!(withdrawal_confirmation_status: "skipped", withdrawal_confirmation_skip_reason: reason)
         audit!(consent, employee, "skipped", skip_reason: reason)
         return consent
       end
 
-      consent.update!(withdrawal_confirmation_status: "pending")
+      consent.update!(withdrawal_confirmation_status: "pending", withdrawal_confirmation_recipient_email: to)
       consent_id = consent.id
       ActiveRecord.after_all_transactions_commit { enqueue_delivery(consent_id) }
       consent
@@ -65,9 +73,8 @@ module DeliveryConsents
       Rails.logger.warn("[DeliveryConsents::WithdrawalConfirmation] Couldn't enqueue consent #{consent_id} (#{error.class}); left for the sweep")
     end
 
-    def skip_reason(company, employee)
-      to = employee.email
-      return "email_not_verified" unless EmployeeLinks.email_format?(to) && employee.email_verified_at.present?
+    def skip_reason(company, to, verified: true)
+      return "email_not_verified" unless EmployeeLinks.email_format?(to) && verified
       return "email_delivery_disabled" unless PortalNotifications.delivery_enabled?
       return "email_not_configured" unless PortalNotifications::Transport.configured?
       return "recipient_not_allowed" unless DemoOutbound.permit?(company: company, email: to, channel: CHANNEL)
@@ -75,48 +82,42 @@ module DeliveryConsents
       nil
     end
 
-    # Sends a pending or failed confirmation. Returns :sent, :captured,
-    # :skipped or :failed; on a transport failure it records the attempt and
-    # raises DeliveryError, whose message names only the consent and error
-    # class (never the address), so the job's retry log can't leak it.
-    def deliver_pending!(consent_id)
-      consent = DeliveryConsent.find_by(id: consent_id)
-      return :skipped unless consent
-
+    # Sends a pending or failed confirmation to its snapshotted recipient.
+    # Returns :sent, :captured, :skipped or :failed; on a transport failure
+    # it records the attempt and raises DeliveryError, whose message names
+    # only the consent and error class (never the address), so the job's
+    # retry log can't leak it. Only the transport call is rescued: if saving
+    # the outcome fails after a send, the transaction rolls back and a retry
+    # reuses the idempotency key, so the provider won't deliver it twice.
+    #
+    # sweep: true skips a row another worker holds (SKIP LOCKED) and one not
+    # yet due (sweep_due?), so the sweep never races the row's own job.
+    def deliver_pending!(consent_id, sweep: false)
       outcome = :skipped
       failure = nil
-      consent.with_lock do
-        status = consent.withdrawal_confirmation_status
+      DeliveryConsent.transaction do
+        consent = DeliveryConsent.lock(sweep ? "FOR UPDATE SKIP LOCKED" : true).find_by(id: consent_id)
+        status = consent&.withdrawal_confirmation_status
         next unless %w[pending failed].include?(status) && consent.withdrawn?
         if status == "failed" && consent.withdrawal_confirmation_attempts >= MAX_ATTEMPTS
           outcome = :failed
           next
         end
+        next if sweep && !sweep_due?(consent)
 
         employee = consent.employee
         company = consent.company
-        if (reason = skip_reason(company, employee))
+        to = consent.withdrawal_confirmation_recipient_email
+        if (reason = skip_reason(company, to))
           consent.update!(withdrawal_confirmation_status: "skipped", withdrawal_confirmation_skip_reason: reason)
           audit!(consent, employee, "skipped", skip_reason: reason)
           next
         end
 
-        to = employee.email
         attempts = consent.withdrawal_confirmation_attempts + 1
         begin
           response = DemoOutbound.scoped(company, channel: CHANNEL) do
-            PortalNotifications::Transport.deliver(payload(consent, to), idempotency_key: "delivery-consent-withdrawn-#{consent.id}")
-          end
-          if response["suppressed"]
-            consent.update!(withdrawal_confirmation_status: "skipped", withdrawal_confirmation_skip_reason: "recipient_not_allowed",
-              withdrawal_confirmation_attempts: attempts)
-            audit!(consent, employee, "skipped", skip_reason: "recipient_not_allowed")
-          else
-            consent.update!(withdrawal_confirmation_status: "sent", withdrawal_confirmation_attempts: attempts,
-              withdrawal_confirmation_sent_at: Time.current, withdrawal_confirmation_recipient_email: to,
-              withdrawal_confirmation_skip_reason: nil)
-            audit!(consent, employee, "sent", recipient_email: to, attempt: attempts)
-            outcome = response["captured"] || response["staging_captured"] ? :captured : :sent
+            PortalNotifications::Transport.deliver(payload(consent, to), idempotency_key: idempotency_key(consent))
           end
         rescue StandardError => error
           Rails.logger.warn("[DeliveryConsents::WithdrawalConfirmation] Consent #{consent.id} failed: #{error.class}")
@@ -124,26 +125,49 @@ module DeliveryConsents
           audit!(consent, employee, "failed", attempt: attempts, error_class: error.class.name)
           failure = error
           outcome = :failed
+          next
+        end
+
+        if response["suppressed"]
+          consent.update!(withdrawal_confirmation_status: "skipped", withdrawal_confirmation_skip_reason: "recipient_not_allowed",
+            withdrawal_confirmation_attempts: attempts)
+          audit!(consent, employee, "skipped", skip_reason: "recipient_not_allowed")
+        else
+          consent.update!(withdrawal_confirmation_status: "sent", withdrawal_confirmation_attempts: attempts,
+            withdrawal_confirmation_sent_at: Time.current, withdrawal_confirmation_skip_reason: nil)
+          audit!(consent, employee, "sent", recipient_email: to, attempt: attempts)
+          outcome = response["captured"] || response["staging_captured"] ? :captured : :sent
         end
       end
-      raise DeliveryError, "Withdrawal confirmation for consent #{consent.id} failed: #{failure.class}" if failure
+      raise DeliveryError, "Withdrawal confirmation for consent #{consent_id} failed: #{failure.class}" if failure
 
       outcome
+    end
+
+    def idempotency_key(consent)
+      "delivery-consent-withdrawn-#{consent.id}"
     end
 
     # The recovery sweep: pending confirmations whose job was lost, and
     # failed ones due another try.
     def retry_unsent!(limit: 100)
-      due = DeliveryConsent.where(withdrawal_confirmation_status: "pending")
+      due = DeliveryConsent.where(withdrawal_confirmation_status: "pending").where(updated_at: ..PENDING_GRACE.ago)
         .or(DeliveryConsent.where(withdrawal_confirmation_status: "failed")
           .where(withdrawal_confirmation_attempts: ...MAX_ATTEMPTS).where(updated_at: ..RETRY_AFTER.ago))
         .order(:id).limit(limit)
       due.pluck(:id).count do |id|
-        deliver_pending!(id)
+        deliver_pending!(id, sweep: true)
         true
       rescue DeliveryError
         false
       end
+    end
+
+    # Rechecked under the row lock: the row's own job may have moved it on
+    # since the sweep listed it.
+    def sweep_due?(consent)
+      wait = consent.withdrawal_confirmation_status == "pending" ? PENDING_GRACE : RETRY_AFTER
+      consent.updated_at <= wait.ago
     end
 
     # What the app tells the employee about the email: "sending", "sent" or

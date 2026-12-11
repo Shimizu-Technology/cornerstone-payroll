@@ -23,7 +23,8 @@ RSpec.describe SendDeliveryConsentWithdrawalConfirmationJob, :portal_notificatio
       kind: kind, disclosure_version: disclosure.version, disclosure_digest: disclosure.digest, given_at: 1.hour.ago,
       method: kind == "w2gu" ? "employee_portal_pdf_verified" : "employee_portal_checkbox",
       access_proof_verified_at: (1.hour.ago if kind == "w2gu"),
-      withdrawn_at: 1.minute.ago, withdrawn_by_user: user, withdrawal_confirmation_status: "pending"
+      withdrawn_at: 1.minute.ago, withdrawn_by_user: user, withdrawal_confirmation_status: "pending",
+      withdrawal_confirmation_recipient_email: email
     )
   end
 
@@ -34,10 +35,10 @@ RSpec.describe SendDeliveryConsentWithdrawalConfirmationJob, :portal_notificatio
   it "retries a transport failure with the same idempotency key and sends once" do
     consent = withdrawn_consent
     with_portal_email do
-      calls = 0
+      keys = []
       allow(PortalNotifications::Transport).to receive(:deliver).and_wrap_original do |original, payload, idempotency_key:|
-        calls += 1
-        raise Timeout::Error, "provider timeout" if calls == 1
+        keys << idempotency_key
+        raise Timeout::Error, "provider timeout" if keys.one?
 
         original.call(payload, idempotency_key: idempotency_key)
       end
@@ -51,6 +52,7 @@ RSpec.describe SendDeliveryConsentWithdrawalConfirmationJob, :portal_notificatio
       expect(described_class.perform_now(consent.id)).to eq(:captured)
       expect(captured_portal_emails.sole).to include(idempotency_key: "delivery-consent-withdrawn-#{consent.id}")
       expect(consent.reload).to have_attributes(withdrawal_confirmation_status: "sent", withdrawal_confirmation_attempts: 2)
+      expect(keys).to eq([ "delivery-consent-withdrawn-#{consent.id}" ] * 2)
       expect(audits("sent").count).to eq(1)
 
       described_class.perform_now(consent.id)
@@ -68,6 +70,7 @@ RSpec.describe SendDeliveryConsentWithdrawalConfirmationJob, :portal_notificatio
 
   it "has the sweep send a confirmation whose job was lost, and give up after the last attempt" do
     lost = withdrawn_consent
+    lost.update_columns(updated_at: 5.minutes.ago)
     exhausted = withdrawn_consent(email: "casey.cruz@example.test")
     exhausted.update_columns(withdrawal_confirmation_status: "failed", withdrawal_confirmation_attempts: 5, updated_at: 1.hour.ago)
 
@@ -77,6 +80,82 @@ RSpec.describe SendDeliveryConsentWithdrawalConfirmationJob, :portal_notificatio
     end
     expect(lost.reload.withdrawal_confirmation_status).to eq("sent")
     expect(DeliveryConsents::WithdrawalConfirmation.state_for(exhausted.reload)).to eq(status: "not_sent", reason: "delivery_failed")
+  end
+
+  it "has the sweep leave rows that still belong to their own job and retry the ones that are due" do
+    fresh_pending = withdrawn_consent(email: "fresh.pending@example.test")
+    recent_failure = withdrawn_consent(email: "recent.failure@example.test")
+    recent_failure.update_columns(withdrawal_confirmation_status: "failed", withdrawal_confirmation_attempts: 1,
+      updated_at: 1.minute.ago)
+    due_failure = withdrawn_consent(email: "due.failure@example.test")
+    due_failure.update_columns(withdrawal_confirmation_status: "failed", withdrawal_confirmation_attempts: 1,
+      updated_at: 11.minutes.ago)
+
+    with_portal_email do
+      expect(DeliveryConsents::WithdrawalConfirmation.retry_unsent!).to eq(1)
+      expect(captured_portal_emails.pluck(:to)).to eq([ "due.failure@example.test" ])
+
+      # Listed, then retried by its own job before the sweep reached it: under the lock it's no longer due.
+      expect(DeliveryConsents::WithdrawalConfirmation.deliver_pending!(recent_failure.id, sweep: true)).to eq(:skipped)
+      expect(captured_portal_emails.size).to eq(1)
+    end
+    expect(fresh_pending.reload.withdrawal_confirmation_status).to eq("pending")
+    expect(recent_failure.reload).to have_attributes(withdrawal_confirmation_status: "failed", withdrawal_confirmation_attempts: 1)
+    expect(due_failure.reload).to have_attributes(withdrawal_confirmation_status: "sent", withdrawal_confirmation_attempts: 2)
+  end
+
+  it "sends to the address verified at withdrawal even if the email on file changes before it goes" do
+    consent = withdrawn_consent
+    consent.employee.update_columns(email: "someone.new@example.test", email_verified_at: nil)
+    with_portal_email do
+      described_class.perform_now(consent.id)
+      expect(captured_portal_emails.sole).to include(to: "jordan.reyes@example.test")
+    end
+    expect(consent.reload.withdrawal_confirmation_recipient_email).to eq("jordan.reyes@example.test")
+  end
+
+  it "records a suppressed send as skipped" do
+    consent = withdrawn_consent
+    with_portal_email do
+      allow(PortalNotifications::Transport).to receive(:deliver).and_return("suppressed" => true)
+      expect(described_class.perform_now(consent.id)).to eq(:skipped)
+    end
+    expect(consent.reload).to have_attributes(withdrawal_confirmation_status: "skipped",
+      withdrawal_confirmation_skip_reason: "recipient_not_allowed", withdrawal_confirmation_attempts: 1)
+    expect(audits("skipped").sole.metadata).to include("skip_reason" => "recipient_not_allowed")
+    expect(DeliveryConsents::WithdrawalConfirmation.state_for(consent)).to eq(status: "not_sent", reason: "recipient_not_allowed")
+  end
+
+  it "skips when no email transport is configured" do
+    consent = withdrawn_consent
+    with_portal_email(transport: nil, from: nil) do
+      expect(PortalNotifications::Transport).not_to receive(:deliver)
+      described_class.perform_now(consent.id)
+    end
+    expect(consent.reload).to have_attributes(withdrawal_confirmation_status: "skipped",
+      withdrawal_confirmation_skip_reason: "email_not_configured", withdrawal_confirmation_attempts: 0)
+  end
+
+  it "keeps a delivered email sent once when saving the outcome fails, by retrying under the same key" do
+    consent = withdrawn_consent
+    with_portal_email do
+      fail_once = true
+      allow(AuditLog).to receive(:record!).and_wrap_original do |original, **args|
+        if fail_once && args[:action].end_with?("_sent")
+          fail_once = false
+          raise ActiveRecord::StatementInvalid, "audit write failed"
+        end
+        original.call(**args)
+      end
+
+      expect { described_class.perform_now(consent.id) }.to raise_error(ActiveRecord::StatementInvalid)
+      expect(consent.reload).to have_attributes(withdrawal_confirmation_status: "pending", withdrawal_confirmation_attempts: 0)
+
+      described_class.perform_now(consent.id)
+      expect(captured_portal_emails.pluck(:idempotency_key)).to eq([ "delivery-consent-withdrawn-#{consent.id}" ] * 2)
+      expect(consent.reload.withdrawal_confirmation_status).to eq("sent")
+      expect(audits("failed")).to be_empty
+    end
   end
 
   it "skips a pending confirmation when email is turned off before it sends" do
@@ -123,13 +202,15 @@ RSpec.describe SendDeliveryConsentWithdrawalConfirmationJob, :portal_notificatio
     end
   end
 
-  it "can't be scheduled from a view-only support session" do
+  it "can't be scheduled from a view-only support session or a Clerk impersonated session" do
     consent = withdrawn_consent
-    consent.update_columns(withdrawal_confirmation_status: nil)
+    consent.update_columns(withdrawal_confirmation_status: nil, withdrawal_confirmation_recipient_email: nil)
     Current.set(view_as_grant: instance_double(ViewAsGrant)) do
-      expect { DeliveryConsents::WithdrawalConfirmation.schedule!(consent, employee: consent.employee) }
+      expect { DeliveryConsents::WithdrawalConfirmation.schedule!(consent, employee: consent.employee, impersonated: false) }
         .to raise_error(ActiveRecord::ReadOnlyError)
     end
+    expect { DeliveryConsents::WithdrawalConfirmation.schedule!(consent, employee: consent.employee, impersonated: true) }
+      .to raise_error(ActiveRecord::ReadOnlyError)
     expect(consent.reload.withdrawal_confirmation_status).to be_nil
   end
 end

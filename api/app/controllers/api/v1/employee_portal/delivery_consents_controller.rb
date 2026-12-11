@@ -17,6 +17,7 @@ module Api
         AUDIT_ACTION = "employee_delivery_consents"
 
         before_action :no_store, :require_delivery_consent!, :load_employee
+        before_action :require_direct_employee!, only: %i[create withdraw keep_paper]
         before_action :require_active_link!, only: %i[create w2gu_access_proof]
 
         # GET /api/v1/employee/delivery_consents
@@ -194,7 +195,8 @@ module Api
               actor: @current_user
             )
             # The written confirmation (26 CFR 31.6051-1(j)(3)(v)(B)), sent after commit.
-            DeliveryConsents::WithdrawalConfirmation.schedule!(active_consent, employee: @employee)
+            DeliveryConsents::WithdrawalConfirmation.schedule!(active_consent, employee: @employee,
+              impersonated: impersonated_session?)
             consent_record = active_consent
           end
 
@@ -284,6 +286,15 @@ module Api
 
         def load_employee
           @employee = Employee.where(company_id: current_company_id).find(employee_access_context.employee_id)
+        end
+
+        # A consent answer and its withdrawal confirmation are the employee's
+        # own acts, so a Clerk "Sign in as" (act) session can't record them.
+        # View-As is already refused as read only.
+        def require_direct_employee!
+          return unless impersonated_session?
+
+          render json: { error: "Only the employee can change their delivery consent.", code: "impersonated" }, status: :forbidden
         end
 
         def require_active_link!
