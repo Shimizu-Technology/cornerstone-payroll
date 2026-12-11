@@ -20,6 +20,7 @@ const actor = vi.hoisted(() => ({
   accountingHandoff: false,
   employeeAppUrl: null as string | null,
   timeEntryUrl: null as string | null,
+  taxPortals: [] as { organization_id: number; organization_name: string; portal_url: string }[],
   demo: false,
 }));
 const getBlobMock = vi.hoisted(() => vi.fn());
@@ -49,6 +50,7 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
     email: 'accountant@example.test',
     employee_app_url: actor.employeeAppUrl,
     time_entry_url: actor.timeEntryUrl,
+    tax_portal_workspaces: actor.taxPortals,
   },
   isAccountant: true, signOut: signOutMock,
   hasCapability: (capability: string) => actor.allowed && ['manage_own_aire_account_link', 'payroll_operations'].includes(capability),
@@ -77,6 +79,7 @@ vi.mock('@/hooks/useAccountingHandoffAvailability', () => ({
 vi.mock('./CompanySwitcher', () => ({ CompanySwitcher: () => null }));
 vi.mock('./OrganizationSwitcher', () => ({ OrganizationSwitcher: () => null }));
 beforeEach(() => {
+  actor.taxPortals = [];
   clearClientBrandLogoCache();
   getBlobMock.mockReset();
   signOutMock.mockReset().mockResolvedValue(undefined);
@@ -217,6 +220,19 @@ describe('Account menu', () => {
       expect(screen.getByRole('link', { name }).className).toContain('min-h-11');
     }
     expect(screen.getByRole('button', { name: 'Log out' }).className).toContain('min-h-11');
+  });
+
+  it('offers each firm’s tax portal to a login that also has a tax profile', () => {
+    const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    expect(screen.queryByRole('link', { name: /My tax portal/ })).toBeNull();
+
+    actor.taxPortals = [{ organization_id: 1, organization_name: 'Sample Tax Firm', portal_url: 'https://sample-firm.portal.portal-base.example.test' }];
+    view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+    const portal = screen.getByRole('link', { name: /My tax portal/ });
+    expect(portal.getAttribute('href')).toBe('https://sample-firm.portal.portal-base.example.test');
+    expect(portal.textContent).toContain('Sample Tax Firm');
+    expect(portal.className).toContain('min-h-11');
   });
 
   it('never turns an unsafe server link into a menu entry', () => {

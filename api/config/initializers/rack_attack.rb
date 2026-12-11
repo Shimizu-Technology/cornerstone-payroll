@@ -127,6 +127,10 @@ class Rack::Attack
     throttle_ip(request) if TenantSubdomainRegistry::BRANDING_PATH.match?(throttle_path(request))
   end
 
+  throttle("tax_portal_branding/ip", limit: 120, period: 1.minute) do |request|
+    throttle_ip(request) if TaxPortalOriginRegistry::BRANDING_PATH.match?(throttle_path(request))
+  end
+
   # Dedicated buckets for PWA install assets so ~60 employees on one restaurant
   # Wi-Fi can install at once (1 manifest + up to 4-6 icons per phone) without
   # crowding ordinary branding/logo loads, while keeping R2 reads bounded.

@@ -8163,8 +8163,10 @@ type AuthMeResponse =
      * tax_staff: an active Tax staff grant, never true in a support (View-As) session.
      * tax_workspace_active: tax_staff and the organization's Tax Practice workspace switch is on.
      */
-    roles?: { tax_staff?: boolean; tax_workspace_active?: boolean };
+    roles?: { tax_staff?: boolean; tax_workspace_active?: boolean; tax_client_links_count?: number };
     entitlements?: AuthEntitlements | null;
+    /** Each firm's branded Tax Client Portal where this login has a profile (#990); empty in a support (View-As) session. */
+    tax_portal_workspaces?: { organization_id: number; organization_name: string; portal_host_label: string | null; portal_url: string | null; links_count: number }[];
   }
   /** The 200 bootstrap for a session MFA turns away: code says what to do next, as on every MFA 403. */
   | { user?: never; mfa_required: true; mfa_verified: false; code?: 'mfa_required' | 'mfa_enrollment_required'; error?: string };

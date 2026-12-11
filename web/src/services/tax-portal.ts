@@ -1,0 +1,244 @@
+import api, { ApiError } from '@/services/api';
+
+// Tax Client Portal APIs (/api/v1/tax_portal). The server checks a verified
+// second factor, refuses support (View-As) sessions, and answers a record the
+// acting link can't see with the same 404 as a missing one. Every call names
+// the acting profile link (link_id), so a reload or a second tab acts for the
+// profile its URL names.
+
+export type TaxPortalRelationship = 'self' | 'spouse' | 'parent' | 'authorized_representative' | 'business_owner';
+export type TaxPortalAuthorizationBasis =
+  | 'self' | 'joint_return_spouse' | 'form_2848_poa' | 'form_8821' | 'entity_officer' | 'sec_7216_disclosure_consent';
+export type TaxPortalScanStatus = 'pending' | 'not_scanned' | 'clean' | 'infected' | 'error';
+export type TaxPortalActionKind = 'none' | 'documents_needed' | 'ready_to_sign' | 'ready_for_pickup';
+export type TaxPortalNotificationPreference = 'email' | 'none';
+
+/** View and download only: these links never upload, sign, revoke or change settings (TaxPortal::LinkPermissions). */
+export const VIEW_ONLY_BASES: ReadonlySet<TaxPortalAuthorizationBasis> = new Set(['form_8821', 'sec_7216_disclosure_consent']);
+
+export function isViewOnlyLink(link: Pick<TaxPortalLink, 'authorization_basis'>): boolean {
+  return VIEW_ONLY_BASES.has(link.authorization_basis);
+}
+
+export interface TaxPortalLink {
+  id: number;
+  organization_id: number;
+  organization_name: string;
+  portal_host_label: string | null;
+  portal_url: string | null;
+  tax_client_id: number;
+  relationship: TaxPortalRelationship;
+  authorization_basis: TaxPortalAuthorizationBasis;
+  notification_preference: TaxPortalNotificationPreference;
+  accepted_at: string | null;
+}
+
+export interface TaxPortalContext {
+  user: { id: number; email: string; name: string; role: string };
+  organization: { id: number; name: string; portal_host_label: string | null; portal_url: string | null };
+  active_link: TaxPortalLink;
+  links: TaxPortalLink[];
+}
+
+export interface TaxPortalBranding {
+  name: string;
+  portal_host_label: string;
+}
+
+export interface TaxPortalStep {
+  id: number;
+  name: string;
+  color: string | null;
+  state: 'complete' | 'current' | 'upcoming';
+}
+
+export interface TaxPortalActionItem {
+  kind: Exclude<TaxPortalActionKind, 'none'>;
+  message: string;
+  upload_allowed?: boolean;
+}
+
+export interface TaxPortalReturn {
+  id: number;
+  tax_year: number;
+  return_type: string;
+  form_type: string | null;
+  jurisdiction: string;
+  filing_status: string;
+  signature_status: string;
+  documents_enabled: boolean;
+  received_at: string | null;
+  completed_at: string | null;
+  current_stage: {
+    id: number; name: string; description: string | null; color: string | null; portal_action_kind: TaxPortalActionKind; is_terminal: boolean;
+  } | null;
+  progress: TaxPortalStep[];
+  action_items: TaxPortalActionItem[];
+  documents: { available_count: number; processing_count: number; blocked_count: number };
+}
+
+export interface TaxPortalDocument {
+  id: number;
+  tax_return_id: number;
+  category: string;
+  filename: string;
+  content_type: string;
+  byte_size: number;
+  description: string | null;
+  scan_status: TaxPortalScanStatus;
+  downloadable: boolean;
+  upload_source: string;
+  uploaded_by_you: boolean;
+  created_at: string;
+}
+
+export interface TaxPortalPreferences {
+  link_id: number;
+  notification_preference: TaxPortalNotificationPreference;
+  options: TaxPortalNotificationPreference[];
+  editable: boolean;
+}
+
+export type TaxPortalConsentStatus = 'active' | 'expired' | 'revoked';
+
+export interface TaxPortalConsent {
+  id: number;
+  consent_kind: 'use' | 'disclosure';
+  purpose_key: string;
+  tax_year: number | null;
+  tax_return_id: number | null;
+  recipient_name: string | null;
+  disclosure_version: string;
+  disclosure_text_sha256: string;
+  signature_method: 'staff_offline' | 'portal_esign';
+  signer_name: string;
+  signed_by_you: boolean;
+  granted_at: string;
+  expires_at: string;
+  copy_delivered_at: string;
+  copy_delivery_channel: string;
+  status: TaxPortalConsentStatus;
+  revoked_at: string | null;
+  can_sign: boolean;
+  can_revoke: boolean;
+  /** Detail only: the verbatim signed text while its SHA-256 still matches. */
+  disclosure_text?: string | null;
+  disclosure_text_verified?: boolean;
+  signed_document_id?: number | null;
+}
+
+export interface TaxPortalConsentForm {
+  id: string;
+  purpose_key: string;
+  consent_kind: 'use' | 'disclosure';
+  title: string;
+  disclosure_version: string;
+  template_sha256: string;
+  default_expiry_days: number | null;
+  /** client: the whole profile; year: one tax year; client_or_year: either. */
+  scope: 'client' | 'year' | 'client_or_year';
+  recipient_required: boolean;
+  /** The firm's full consent text, verbatim, with sample signature details. */
+  preview_text: string | null;
+  can_sign: boolean;
+}
+
+export interface TaxPortalAccountLink {
+  id: number;
+  relationship: TaxPortalRelationship;
+  authorization_basis: TaxPortalAuthorizationBasis;
+  status: 'invited' | 'active' | 'revoked';
+  /** Masked: first and last letter of the name, then the domain. */
+  email: string | null;
+  current: boolean;
+  invited_at: string;
+  invite_expires_at: string | null;
+  accepted_at: string | null;
+  revoked_at: string | null;
+  can_revoke: boolean;
+}
+
+export interface TaxPortalConsentSignInput {
+  typed_signature_name: string;
+  affirmative_consent: true;
+  disclosure_version: string;
+  template_sha256: string;
+  tax_year?: number;
+  recipient_name?: string;
+}
+
+export interface TaxPortalDownloadLink {
+  url: string;
+  disposition: 'attachment' | 'inline';
+  expires_in: number;
+  expires_at: string;
+}
+
+/** Upload limit per file (TaxReturnDocument::MAX_BYTES). */
+export const TAX_PORTAL_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
+
+/** Categories a client may choose (the server refuses draft and final returns from the portal). */
+export const TAX_PORTAL_UPLOAD_CATEGORIES = ['w2', '1099', 'id', 'prior_return', 'tax_notice', 'organizer', 'supporting_statement', 'other'] as const;
+
+const link = (linkId: number | null | undefined) => (linkId ? { link_id: linkId } : undefined);
+
+export const taxPortalApi = {
+  /** Public: the firm's name for this portal host, without signing in. Null when the host isn't an open portal. */
+  branding: async (host: string, signal?: AbortSignal): Promise<TaxPortalBranding | null> => {
+    try {
+      return await api.get<TaxPortalBranding>('/public/tax_portal_branding', { host }, { signal, authToken: null, notifyMaintenance: false, notifyMfa: false });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+  },
+  context: (linkId: number | null, signal?: AbortSignal) =>
+    api.get<TaxPortalContext>('/tax_portal/context', link(linkId), { signal, notifyMfa: false }),
+  returns: (linkId: number, signal?: AbortSignal) =>
+    api.get<{ returns: TaxPortalReturn[] }>('/tax_portal/returns', link(linkId), { signal }).then((response) => response.returns),
+  getReturn: (linkId: number, id: number, signal?: AbortSignal) =>
+    api.get<{ return: TaxPortalReturn }>(`/tax_portal/returns/${id}`, link(linkId), { signal }).then((response) => response.return),
+  documents: (linkId: number, returnId: number, signal?: AbortSignal) =>
+    api.get<{ documents: TaxPortalDocument[]; meta: { truncated: boolean } }>(`/tax_portal/returns/${returnId}/documents`, link(linkId), { signal }),
+  upload: (linkId: number, returnId: number, input: { file: File; category: string; description?: string }) => {
+    const form = new FormData();
+    form.append('link_id', String(linkId));
+    form.append('file', input.file);
+    form.append('category', input.category);
+    if (input.description) form.append('description', input.description);
+    return api.postForm<{ document: TaxPortalDocument }>(`/tax_portal/returns/${returnId}/documents`, form, { companyId: null })
+      .then((response) => response.document);
+  },
+  downloadLink: (linkId: number, returnId: number, id: number, disposition: 'attachment' | 'inline' = 'attachment') =>
+    api.get<TaxPortalDownloadLink>(`/tax_portal/returns/${returnId}/documents/${id}/download`, { link_id: linkId, disposition }),
+  preferences: (linkId: number, signal?: AbortSignal) =>
+    api.get<{ preferences: TaxPortalPreferences }>('/tax_portal/preferences', link(linkId), { signal }).then((response) => response.preferences),
+  updatePreferences: (linkId: number, notification_preference: TaxPortalNotificationPreference) =>
+    api.patch<{ preferences: TaxPortalPreferences }>('/tax_portal/preferences', { link_id: linkId, notification_preference })
+      .then((response) => response.preferences),
+  consents: (linkId: number, signal?: AbortSignal) =>
+    api.get<{ consents: TaxPortalConsent[]; consent_forms: TaxPortalConsentForm[] }>('/tax_portal/consents', link(linkId), { signal }),
+  consent: (linkId: number, id: number, signal?: AbortSignal) =>
+    api.get<{ consent: TaxPortalConsent }>(`/tax_portal/consents/${id}`, link(linkId), { signal }).then((response) => response.consent),
+  signConsent: (linkId: number, formId: string, input: TaxPortalConsentSignInput) =>
+    api.post<{ consent: TaxPortalConsent }>(`/tax_portal/consents/${encodeURIComponent(formId)}/sign`, { link_id: linkId, ...input })
+      .then((response) => response.consent),
+  revokeConsent: (linkId: number, id: number, reason?: string) =>
+    api.post<{ consent: TaxPortalConsent; revoked_link_ids: number[] }>(`/tax_portal/consents/${id}/revoke`, { link_id: linkId, ...(reason ? { reason } : {}) }),
+  /** A portal-signed consent comes back as a text file; a staff consent's signed copy as a short-lived link. */
+  downloadConsent: async (linkId: number, id: number): Promise<{ file: Blob; filename: string } | { url: string }> => {
+    const { blob, filename } = await api.getBlobWithParams(`/tax_portal/consents/${id}/download`, { link_id: linkId }, { companyId: null });
+    if (blob.type.includes('json')) {
+      const body = JSON.parse(await blob.text()) as Partial<TaxPortalDownloadLink>;
+      if (typeof body.url === 'string') return { url: body.url };
+    }
+    return { file: blob, filename: filename || `section-7216-consent-${id}.txt` };
+  },
+  accountLinks: (linkId: number, signal?: AbortSignal) =>
+    api.get<{ can_manage_links: boolean; links: TaxPortalAccountLink[] }>('/tax_portal/account_links', link(linkId), { signal }),
+  revokeAccountLink: (linkId: number, id: number, reason?: string) =>
+    api.post<{ link: TaxPortalAccountLink }>(`/tax_portal/account_links/${id}/revoke`, { link_id: linkId, ...(reason ? { reason } : {}) })
+      .then((response) => response.link),
+  redeemInvite: (token: string) =>
+    api.post<Record<string, unknown>>('/tax_portal/invitations/redeem', { token }),
+};

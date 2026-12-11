@@ -14,6 +14,8 @@ const STANDALONE = new Set([
   '/src/pages/legal/LegalLayout.tsx',
   // The time supervisor workspace (#874) is its own shell, outside Layout.
   '/src/pages/supervisor/SupervisorWorkspace.tsx',
+  // The Tax Client Portal (#990) is its own app on a portal host, outside Layout.
+  '/src/pages/tax-portal/TaxPortalShell.tsx',
   '/src/pages/tenant/TenantComingSoon.tsx',
   // The curated public Website templates (#988) mount outside the signed-in app.
   '/src/pages/website/PublicWebsitePreview.tsx',

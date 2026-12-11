@@ -331,3 +331,37 @@ describe('Client sections', () => {
     expect(screen.getByRole('link', { name: /All clients/ }).getAttribute('href')).toBe('/tax/clients');
   });
 });
+
+describe('Portal access tab', () => {
+  function renderWithPortal(portalActive: boolean, role: 'admin' | 'employee' = 'admin', path = '/tax/clients/5') {
+    return render(
+      <MemoryRouter initialEntries={[path]}>
+        <TaxPracticeContextProvider value={{ ...context, tax_role: role, client_portal_active: portalActive }}>
+          <Routes><Route path="/tax/clients/:clientId/:tab?" element={<TaxClientDetail />} /></Routes>
+        </TaxPracticeContextProvider>
+      </MemoryRouter>,
+    );
+  }
+
+  it('shows Portal access to a Tax admin once the portal is on', async () => {
+    renderWithPortal(true);
+    const tab = await screen.findByRole('link', { name: 'Portal access' });
+    expect(tab.getAttribute('href')).toBe('/tax/clients/5/portal');
+  });
+
+  it('stays dark while the portal is off, and never shows to a Tax employee', async () => {
+    renderWithPortal(false);
+    await screen.findByRole('heading', { name: /Sample Taxpayer/ });
+    expect(screen.queryByRole('link', { name: 'Portal access' })).toBeNull();
+    cleanup();
+    renderWithPortal(true, 'employee');
+    await screen.findByRole('heading', { name: /Sample Taxpayer/ });
+    expect(screen.queryByRole('link', { name: 'Portal access' })).toBeNull();
+  });
+
+  it('sends a Tax employee who opens the address back to the overview', async () => {
+    renderWithPortal(true, 'employee', '/tax/clients/5/portal');
+    expect(await screen.findByRole('heading', { name: 'Details' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Portal access' })).toBeNull();
+  });
+});

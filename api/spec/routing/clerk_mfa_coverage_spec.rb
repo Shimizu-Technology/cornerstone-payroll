@@ -8,6 +8,7 @@ RSpec.describe "Clerk MFA route coverage" do
       rails/health
       health/dependencies
       api/v1/public/tenant_branding
+      api/v1/public/tax_portal_branding
       api/v1/public/employee_terms
       api/v1/public/w9_invites
       api/v1/public/website_forms
