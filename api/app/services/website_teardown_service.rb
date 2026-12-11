@@ -35,7 +35,7 @@ module WebsiteTeardownService
     end
 
     adapter ||= WebsitePublisher.adapter
-    result, deployed = system_scope(organization_id, company_id, trigger, requested_by_id, "Tear down a Website after publishing turned off") do
+    result, on_host = system_scope(organization_id, company_id, trigger, requested_by_id, "Tear down a Website after publishing turned off") do
       site = scoped_site(organization_id, company_id)
       next [ Result.new(status: :nothing_to_do, site_id: nil, removed_hostnames: [], dangling_dns_hostnames: []), false ] unless site
 
@@ -44,7 +44,7 @@ module WebsiteTeardownService
     return result if result.site_id.nil?
 
     WebsiteHostRegistry.invalidate_public_form_hosts!
-    return result unless deployed
+    return result unless on_host
 
     site_key = system_scope(organization_id, company_id, trigger, requested_by_id, "Read a Website site key for teardown") do
       scoped_site(organization_id, company_id)&.site_host_label
@@ -76,13 +76,21 @@ module WebsiteTeardownService
   end
 
   # The database half of a site teardown, inside the system scope. Returns
-  # [Result, whether anything may be live on the static host].
+  # [Result, whether anything may be on the static host].
+  #
+  # A site may be on the host if it ever had a release (deployed, or still
+  # uploading when this ran) or a custom domain attached there. Those rows
+  # outlive this teardown, so a retry after a host failure still unpublishes;
+  # unpublishing a site the host doesn't have is a no-op.
   def unpublish_records!(site, trigger, requested_by_id, now: Time.current)
     ApplicationRecord.transaction do
       locked = TenantSite.lock("FOR UPDATE").find(site.id)
       live = locked.published_release
-      deployed = locked.releases.where.not(deploy_id: nil).exists?
+      on_host = locked.releases.exists? || locked.domains.where.not(verified_at: nil).exists?
       live.update!(status: "unpublished") if live && live.status == "live"
+      # A publish still uploading must not go live afterwards: WebsitePublishJob
+      # sees this and takes its upload back down.
+      locked.releases.where(status: "building").find_each { |building| building.update!(status: "unpublished") }
       locked.update!(status: "unpublished", published_release: nil) if locked.status == "published" || locked.published_release_id
 
       routed = locked.domains.where(dns_status: "verified").or(locked.domains.where(dns_status: "pending").where.not(verified_at: nil)).to_a
@@ -95,7 +103,7 @@ module WebsiteTeardownService
                     requested_by_user_id: requested_by_id })
       [
         Result.new(status: :torn_down, site_id: locked.id, removed_hostnames: hostnames, dangling_dns_hostnames: hostnames),
-        deployed || hostnames.any?
+        on_host
       ]
     end
   end

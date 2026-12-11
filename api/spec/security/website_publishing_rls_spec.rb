@@ -13,7 +13,7 @@ RSpec.describe "Website publishing under enforced RLS", :rls do
   include EnforcedRlsHelpers
   include ActiveJob::TestHelper
 
-  FakeResolver = Struct.new(:txt, :cname) do
+  WebsitePublishingSpecResolver = Struct.new(:txt, :cname) do
     def txt_records(_name) = txt
     def cname_target(_name) = cname
   end
@@ -126,8 +126,11 @@ RSpec.describe "Website publishing under enforced RLS", :rls do
     second = publish!(site_a, portal_url: portal_url)
     expect(memory.live_files("harbor-tax").fetch("/index.html")).to include(">Welcome</a>")
 
+    WebsiteReleaseService.rollback!(organization_id: org_a.id, company_id: nil, release_id: first.id, actor: super_admin)
+    # A release ID from this organization means nothing in another one.
+    expect { WebsiteReleaseService.rollback!(organization_id: org_b.id, company_id: nil, release_id: first.id, actor: super_admin) }
+      .to raise_error(WebsiteReleaseService::Refused) { |error| expect(error.code).to eq("website_release_not_found") }
     TenantScope.with_website_org(org_a.id) do
-      WebsiteReleaseService.rollback!(site: site_a.reload, release: first, actor: super_admin)
       expect(site_a.reload.published_release_id).to eq(first.id)
       expect(second.reload.status).to eq("rolled_back")
       expect(WebsiteAuditLog.where(action: "tenant_site_release#rollback", actor_user_id: super_admin.id).count).to eq(1)
@@ -146,25 +149,23 @@ RSpec.describe "Website publishing under enforced RLS", :rls do
     hostname = "www.harbor-tax.example.test"
 
     domain = WebsiteDomainService.create_org_domain!(organization: org_a, site: site_a, hostname: hostname, actor: super_admin)
-    TenantScope.with_website_org(org_a.id) do
-      missing = FakeResolver.new([], nil)
-      _, check = WebsiteDomainVerifier.check!(site: site_a, domain: domain, actor: super_admin, resolver: missing)
-      expect(check.ownership_proven).to be(false)
-      expect(domain.reload).to have_attributes(dns_status: "pending", verified_at: nil)
+    check_a = ->(resolver, organization: org_a) {
+      WebsiteDomainVerifier.check!(organization_id: organization.id, company_id: nil, domain_id: domain.id, actor: super_admin, resolver: resolver)
+    }
+    _, check = check_a.call(WebsitePublishingSpecResolver.new([], nil))
+    expect(check.ownership_proven).to be(false)
+    TenantScope.with_website_org(org_a.id) { expect(domain.reload).to have_attributes(dns_status: "pending", verified_at: nil) }
 
-      elsewhere = FakeResolver.new([ domain.verification_token ], "attacker.example.test")
-      _, check = WebsiteDomainVerifier.check!(site: site_a, domain: domain, actor: super_admin, resolver: elsewhere)
-      expect(check).to have_attributes(txt_found: true, cname_ok: false, ownership_proven: false)
-    end
+    _, check = check_a.call(WebsitePublishingSpecResolver.new([ domain.verification_token ], "attacker.example.test"))
+    expect(check).to have_attributes(txt_found: true, cname_ok: false, ownership_proven: false)
+    # Another organization can't check this domain at all.
+    expect { check_a.call(WebsitePublishingSpecResolver.new([ domain.verification_token ], nil), organization: org_b) }
+      .to raise_error(WebsiteDomainVerifier::Refused) { |error| expect(error.code).to eq("domain_not_found") }
     expect(memory.calls.map(&:first)).not_to include(:attach_domain)
 
     memory.set_ssl_status!(hostname, :pending)
-    proven = FakeResolver.new([ domain.verification_token ], "harbor-tax.sites.#{base_domain}")
-    expect do
-      TenantScope.with_website_org(org_a.id) do
-        WebsiteDomainVerifier.check!(site: site_a, domain: domain, actor: super_admin, resolver: proven)
-      end
-    end.to have_enqueued_job(WebsiteDomainSslJob).with(domain.id, org_a.id, nil)
+    proven = WebsitePublishingSpecResolver.new([ domain.verification_token ], "harbor-tax.sites.#{base_domain}")
+    expect { check_a.call(proven) }.to have_enqueued_job(WebsiteDomainSslJob).with(domain.id, org_a.id, nil)
     TenantScope.with_website_org(org_a.id) { expect(domain.reload).to have_attributes(dns_status: "pending", ssl_status: "pending") }
 
     # Ownership proven but no certificate yet: no resolution and no CORS.
@@ -292,5 +293,148 @@ RSpec.describe "Website publishing under enforced RLS", :rls do
       expect(site_a.reload.status).to eq("draft")
       expect(WebsiteAuditLog.where(action: "tenant_site_release#deploy", outcome: "error").count).to eq(1)
     end
+  end
+
+  # A Memory host that runs a block in the middle of an upload or restore.
+  class WebsitePublishingSpecInterruptedHost < WebsitePublisher::Memory
+    attr_accessor :during_deploy, :during_restore
+
+    def deploy(**)
+      result = super
+      during_deploy&.call
+      result
+    end
+
+    def restore(**)
+      result = super
+      during_restore&.call
+      result
+    end
+  end
+
+  def close_org_switch!(reason = "Taking the site down")
+    TenantScope.as_system(reason: "Close the org publishing switch") do
+      OrganizationModuleSwitch.open.find_by!(organization: org_a, key: OrganizationModuleSwitch::WEBSITE_PUBLISHING_KEY)
+        .update!(turned_off_at: Time.current, turned_off_by: super_admin, off_reason: reason)
+    end
+  end
+
+  def reopen_org_switch!
+    TenantScope.as_system(reason: "Reopen the org publishing switch") do
+      OrganizationModuleSwitch.create!(organization: org_a, key: OrganizationModuleSwitch::WEBSITE_PUBLISHING_KEY, turned_on_at: Time.current, checks: {})
+    end
+  end
+
+  describe "teardown racing a publish" do
+    let(:memory) { WebsitePublishingSpecInterruptedHost.new }
+
+    it "never goes live after a teardown lands mid-upload, even if publishing comes back on" do
+      enforce_as_runtime_role!
+      site_a = create_site(org_a, "harbor-tax")
+      release = TenantScope.with_website_org(org_a.id) { WebsiteReleaseService.request_publish!(site: site_a, actor: super_admin, portal_url: nil) }
+      memory.during_deploy = lambda do
+        memory.during_deploy = nil
+        close_org_switch!
+        expect(WebsiteTeardownService.teardown_site!(organization_id: org_a.id, company_id: nil, trigger: "org_publishing_off").status).to eq(:torn_down)
+        reopen_org_switch!
+      end
+
+      expect(WebsiteReleaseService.deploy!(release_id: release.id, organization_id: org_a.id, company_id: nil)).to eq(:superseded)
+      expect(memory.site("harbor-tax")).to be_nil
+      TenantScope.with_website_org(org_a.id) do
+        # Never published, so it stays a draft; it never flips to published.
+        expect(site_a.reload).to have_attributes(status: "draft", published_release_id: nil)
+        expect(release.reload.status).to eq("unpublished")
+      end
+    end
+
+    it "takes a deploy down when publishing turns off mid-upload, retrying through WebsiteTeardownJob if the host fails" do
+      enforce_as_runtime_role!
+      site_a = create_site(org_a, "harbor-tax")
+      release = TenantScope.with_website_org(org_a.id) { WebsiteReleaseService.request_publish!(site: site_a, actor: super_admin, portal_url: nil) }
+      memory.during_deploy = lambda do
+        memory.during_deploy = nil
+        close_org_switch!
+        memory.fail_next!(:unpublish, WebsitePublisher::Transient.new("host busy"))
+      end
+
+      expect { expect(WebsiteReleaseService.deploy!(release_id: release.id, organization_id: org_a.id, company_id: nil)).to eq(:failed) }
+        .to have_enqueued_job(WebsiteTeardownJob).with(org_a.id, nil, "org_publishing_off", nil)
+      expect(memory.site("harbor-tax")).to be_present # the host refused the first takedown
+      TenantScope.with_website_org(org_a.id) do
+        expect(site_a.reload.status).to eq("draft")
+        expect(release.reload.status).to eq("failed")
+      end
+
+      WebsiteTeardownJob.perform_now(org_a.id, nil, "org_publishing_off", nil)
+      expect(memory.site("harbor-tax")).to be_nil
+      TenantScope.with_website_org(org_a.id) { expect(site_a.reload.status).not_to eq("published") }
+    end
+
+    it "takes a rollback back down when publishing turns off during the restore" do
+      enforce_as_runtime_role!
+      site_a = create_site(org_a, "harbor-tax")
+      first = publish!(site_a)
+      publish!(site_a)
+      memory.during_restore = -> { close_org_switch! }
+
+      expect { WebsiteReleaseService.rollback!(organization_id: org_a.id, company_id: nil, release_id: first.id, actor: super_admin) }
+        .to raise_error(WebsiteReleaseService::Refused) { |error| expect(error.code).to eq("website_publishing_off") }
+      expect(memory.site("harbor-tax")).to be_nil
+      TenantScope.with_website_org(org_a.id) { expect(site_a.reload.published_release_id).not_to eq(first.id) }
+    end
+  end
+
+  it "retries unpublishing a domain-only site after a host failure" do
+    enforce_as_runtime_role!
+    site_a = create_site(org_a, "harbor-tax")
+    hostname = "www.harbor-tax.example.test"
+    TenantScope.with_website_org(org_a.id) do
+      site_a.domains.create!(hostname: hostname, dns_status: "pending", ssl_status: "pending").update!(verified_at: Time.current)
+    end
+    memory.attach_domain(site_key: "harbor-tax", primary_host: "harbor-tax.sites.#{base_domain}", hostname: hostname)
+    close_org_switch!
+    memory.fail_next!(:unpublish, WebsitePublisher::Transient.new("host busy"))
+
+    expect { WebsiteTeardownService.teardown_site!(organization_id: org_a.id, company_id: nil, trigger: "org_publishing_off") }
+      .to raise_error(WebsitePublisher::Transient)
+    expect(memory.site("harbor-tax")).to be_present
+    TenantScope.with_website_org(org_a.id) { expect(site_a.domains.first.dns_status).to eq("removed") }
+
+    expect(WebsiteTeardownService.teardown_site!(organization_id: org_a.id, company_id: nil, trigger: "org_publishing_off").status).to eq(:torn_down)
+    expect(memory.site("harbor-tax")).to be_nil
+    TenantScope.with_website_org(org_a.id) do
+      expect(WebsiteAuditLog.where(action: "tenant_site#unpublish").order(:id).pluck(:outcome)).to eq(%w[error success])
+    end
+  end
+
+  it "detaches expired routed claims and holds certificates while publishing is off" do
+    enforce_as_runtime_role!
+    site_a = create_site(org_a, "harbor-tax")
+    publish!(site_a)
+    stale, waiting = TenantScope.with_website_org(org_a.id) do
+      [ [ "old.harbor-tax.example.test", 7.days.from_now ], [ "new.harbor-tax.example.test", 10.days.from_now ] ].map do |hostname, expires|
+        site_a.domains.create!(hostname: hostname, dns_status: "pending", ssl_status: "pending")
+          .tap { |domain| domain.update!(verified_at: Time.current, claim_expires_at: expires) }
+      end
+    end
+    memory.attach_domain(site_key: "harbor-tax", primary_host: "harbor-tax.sites.#{base_domain}", hostname: stale.hostname)
+    memory.attach_domain(site_key: "harbor-tax", primary_host: "harbor-tax.sites.#{base_domain}", hostname: waiting.hostname)
+
+    expect do
+      TenantScope.with_website_org(org_a.id) { TenantDomain.expire_stale_claims!(site: site_a, now: 8.days.from_now) }
+    end.to have_enqueued_job(WebsiteTeardownJob).with(org_a.id, nil, "domain_removed", nil, stale.id)
+    TenantScope.with_website_org(org_a.id) do
+      expect(stale.reload).to have_attributes(dns_status: "expired")
+      expect(stale.dangling_dns_warning_at).to be_present
+      expect(waiting.reload.dns_status).to eq("pending")
+    end
+    expect(WebsiteDomainVerifier.poll_ssl!(tenant_domain_id: stale.id, organization_id: org_a.id, company_id: nil)).to eq(:skipped)
+    WebsiteTeardownJob.perform_now(org_a.id, nil, "domain_removed", nil, stale.id)
+    expect(memory.site("harbor-tax").aliases).to eq([ waiting.hostname ])
+
+    close_org_switch!
+    expect(WebsiteDomainVerifier.poll_ssl!(tenant_domain_id: waiting.id, organization_id: org_a.id, company_id: nil)).to eq(:publishing_off)
+    TenantScope.with_website_org(org_a.id) { expect(waiting.reload.dns_status).to eq("pending") }
   end
 end

@@ -139,7 +139,58 @@ RSpec.describe WebsiteStaticBundle do
     expect { described_class.build(snapshot.merge("hosts" => {})) }.to raise_error(described_class::Invalid)
   end
 
+  it "refuses a snapshot whose canonical host or portal URL isn't a plain host or https origin" do
+    expect { described_class.build(snapshot.merge("hosts" => { "canonical" => "evil.example.test/\"><script>" })) }
+      .to raise_error(described_class::Invalid, /canonical/)
+    expect { described_class.build(snapshot.merge("portal_url" => "#{portal_url}/x y")) }.to raise_error(described_class::Invalid, /portal/)
+    expect { described_class.build(snapshot.merge("portal_url" => "javascript:alert(1)")) }.to raise_error(described_class::Invalid, /portal/)
+    expect { described_class.build(snapshot.merge("redirects" => [ { "from" => "/a", "to" => "/b\n/c", "status" => 301 } ])) }
+      .to raise_error(described_class::Invalid, /whitespace/)
+  end
+
+  it "drops links with malformed escapes or invalid UTF-8, like the React templates" do
+    page = pages.first.merge("sections" => [
+      { "type" => "cta_banner", "heading" => "Go", "cta_label" => "Bad escape", "cta_url" => "/a%zz" },
+      { "type" => "cta_banner", "heading" => "Go", "cta_label" => "Bad bytes", "cta_url" => "/a%ff" },
+      { "type" => "cta_banner", "heading" => "Go", "cta_label" => "Encoded climb", "cta_url" => "/%2e%2e/x" },
+      { "type" => "cta_banner", "heading" => "Go", "cta_label" => "Fine", "cta_url" => "/caf%C3%A9" }
+    ])
+    html = described_class.build(snapshot.merge("pages" => [ page ])).files.fetch("/index.html")
+      .sub(%r{<script type="application/json" id="tenant-site-data">.*?</script>}m, "")
+    expect(html).not_to include("Bad escape", "Bad bytes", "Encoded climb")
+    expect(html).to include(%(href="/caf%C3%A9"))
+  end
+
+  it "keeps title templates literal and leaves /portal to the portal redirect" do
+    tricky = snapshot.deep_merge("site" => { "seo_metadata" => { "title_template" => "%s | Office" } })
+    tricky["pages"] = pages.map { |page| page.merge("title" => 'Rates \\& \\1 fees') } +
+      [ { "page_key" => "resource", "title" => "Portal info", "slug" => "portal", "position" => 3, "sections" => [] } ]
+    bundle = described_class.build(tricky)
+    expect(bundle.files.fetch("/contact/index.html")).to include('<title>Rates \\&amp; \\1 fees | Office</title>')
+    expect(bundle.files.fetch("/portal/index.html")).to include("http-equiv=\"refresh\"")
+    expect(bundle.files.fetch("/sitemap.xml")).not_to include("/portal/")
+    expect(bundle.files.fetch("/index.html")).not_to include("Portal info")
+  end
+
   describe WebsiteRedirectManifest do
+    it "refuses case, dot-segment, and encoded tricks aimed at reserved paths" do
+      [ "/Portal", "/PORTAL/*", "/./portal", "/a/../portal", "/Assets/x", "/a/./b" ].each do |from|
+        expect { described_class.normalize_tenant_rules([ { from: from, to: "/" } ]) }.to raise_error(described_class::Invalid), from
+      end
+    end
+
+    it "keeps placeholders out of a target's scheme, host, and port" do
+      [
+        "https://:host.com/:splat", "https://x:splat.example.test/", "https://example.test::port/", "https://user@example.test/",
+        "https://example.test:8443/x", "https://exa mple.test/", "https://example.test/a b", "https://example.test/\tb",
+        "/a/../b", "/./b", "//evil.example.test/x", "https:example.test"
+      ].each do |to|
+        expect { described_class.normalize_tenant_rules([ { from: "/old/:id", to: to } ]) }.to raise_error(described_class::Invalid), to
+      end
+      expect(described_class.normalize_tenant_rules([ { from: "/old/:id", to: "https://portal.example.test/returns/:id?from=:splat" } ]))
+        .to eq([ { "from" => "/old/:id", "to" => "https://portal.example.test/returns/:id?from=:splat", "status" => 301 } ])
+    end
+
     it "validates tenant rules and refuses reserved paths, scripts, and line injection" do
       expect(described_class.normalize_tenant_rules([ { from: "/admin/*", to: "/contact", status: "302" } ]))
         .to eq([ { "from" => "/admin/*", "to" => "/contact", "status" => 302 } ])

@@ -149,7 +149,7 @@ class WebsiteStaticBundle
 
     def format_title(title)
       template = text(@seo["title_template"])
-      return template.sub("%s", title.to_s) if template.include?("%s")
+      return template.sub("%s") { title.to_s } if template.include?("%s")
 
       title == @site_name ? @site_name : "#{title} | #{@site_name}"
     end
@@ -486,7 +486,11 @@ class WebsiteStaticBundle
       suffix = suffix_at ? relative[suffix_at..] : ""
       segments = []
       path.split("/", -1).drop(1).each do |raw|
-        segment = CGI.unescape(raw.gsub("+", "%2B"))
+        # Malformed escapes and invalid UTF-8 are refused, as in site-data.ts.
+        return nil if raw.match?(/%(?![0-9a-fA-F]{2})/)
+
+        segment = CGI.unescape(raw.gsub("+", "%2B")).force_encoding(Encoding::UTF_8)
+        return nil unless segment.valid_encoding?
         return nil if segment.include?("/") || segment.include?("\\")
         next if segment.empty? || segment == "."
 

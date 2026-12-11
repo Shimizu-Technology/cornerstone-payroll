@@ -55,13 +55,28 @@ class WebsiteStaticBundle
     raise Invalid, "Unsupported snapshot format" unless @snapshot["format"] == FORMAT
 
     @site = @snapshot.fetch("site")
-    @pages = Array(@snapshot.fetch("pages"))
     @hosts = @snapshot.fetch("hosts")
+    canonical = @hosts["canonical"].to_s
+    raise Invalid, "The release has no canonical host" unless WebsiteHostRegistry::BASE_DOMAIN_PATTERN.match?(canonical)
+
+    raw_portal = @snapshot["portal_url"].presence
+    @portal_url = raw_portal && WebsitePublisher.https_origin(raw_portal)
+    raise Invalid, "The release's portal URL isn't an https:// origin" if raw_portal && @portal_url != raw_portal
+
+    # /portal belongs to the portal redirect, so a page there is left out.
+    @pages = Array(@snapshot.fetch("pages")).reject { |page| @portal_url && page["slug"].to_s.casecmp?("portal") }
     raise Invalid, "The release has no pages to publish" if @pages.empty?
-    raise Invalid, "The release has no canonical host" if @hosts["canonical"].blank?
   end
 
   def build
+    build_files
+  rescue WebsiteRedirectManifest::Invalid => error
+    raise Invalid, error.message
+  end
+
+  private
+
+  def build_files
     renderer = PageRenderer.new(
       site: @site,
       pages: @pages,
@@ -81,14 +96,10 @@ class WebsiteStaticBundle
     files["/robots.txt"] = robots
     files["/_headers"] = headers_file
     files["/_redirects"] = WebsiteRedirectManifest.redirects_file(redirect_rules)
-    if (portal = @snapshot["portal_url"].presence)
-      files["/portal/index.html"] = renderer.redirect_html(portal)
-    end
+    files["/portal/index.html"] = renderer.redirect_html(@portal_url) if @portal_url
     files = files.sort.to_h.freeze
     Result.new(files: files, sha256: self.class.digest(files))
   end
-
-  private
 
   def canonical_origin
     "https://#{@hosts.fetch('canonical')}"
@@ -104,7 +115,7 @@ class WebsiteStaticBundle
   end
 
   def redirect_rules
-    WebsiteRedirectManifest.portal_rules(@snapshot["portal_url"].presence) + Array(@snapshot["redirects"])
+    WebsiteRedirectManifest.portal_rules(@portal_url) + Array(@snapshot["redirects"])
   end
 
   def robots_index?

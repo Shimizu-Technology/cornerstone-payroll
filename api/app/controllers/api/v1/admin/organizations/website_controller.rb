@@ -11,7 +11,9 @@ module Api
         # without ever setting app.current_company_id or entering CompanyRlsScoped.
         class WebsiteController < Api::V1::Admin::Website::BaseController
           before_action :load_and_authorize_organization!
-          around_action :with_website_scope
+          # Rollback and domain checks call DNS and the static host, so they
+          # open their own short Website scopes instead.
+          around_action :with_website_scope, except: %i[rollback_release verify_domain]
 
           private
 

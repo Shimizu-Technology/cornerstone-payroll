@@ -90,6 +90,39 @@ RSpec.describe WebsitePublisher do
       expect(patch).to have_been_requested
     end
 
+    it "scopes sites to the configured team, escapes IDs, and never shows its token" do
+      team = described_class.new(env: ready_env.merge("NETLIFY_ACCOUNT_SLUG" => "our-team"), sleeper: ->(_) { })
+      odd_site = site_json.merge(id: "site/../x")
+      listed = stub_request(:get, "#{api}/our-team/sites?filter=all&name=cp-harbor-tax").to_return(status: 200, body: [ odd_site ].to_json)
+      deleted = stub_request(:delete, "#{api}/sites/site%2F..%2Fx").to_return(status: 200, body: "{}")
+      expect(team.unpublish(site_key: "harbor-tax")).to be(true)
+      expect(listed).to have_been_requested
+      expect(deleted).to have_been_requested
+      expect(team.inspect).not_to include("test-token")
+    end
+
+    it "rejects an API URL with a query or fragment and unsafe bundle paths" do
+      expect(described_class.configuration_failure(env: ready_env.merge("NETLIFY_API_URL" => "#{api}?x=1"))).to match(/API URL/)
+      expect(described_class.configuration_failure(env: ready_env.merge("NETLIFY_API_URL" => "#{api}#frag"))).to match(/API URL/)
+      expect { adapter.deploy(site_key: "harbor-tax", primary_host: "harbor-tax.sites.sites-platform.example.test", files: { "/../escape.html" => "x" }) }
+        .to raise_error(WebsitePublisher::DeployFailed, /unsafe file path/)
+    end
+
+    it "shortens long site names deterministically instead of failing" do
+      label = "a" * 63
+      first = adapter.send(:site_name, label)
+      expect(first.length).to be <= described_class::SITE_NAME_MAX
+      expect(adapter.send(:site_name, label)).to eq(first)
+      expect(adapter.send(:site_name, "#{'a' * 62}b")).not_to eq(first)
+    end
+
+    it "matches certificate domains regardless of case or trailing dot" do
+      stub_request(:get, "#{api}/sites?filter=all&name=cp-harbor-tax")
+        .to_return(status: 200, body: [ site_json.merge(domain_aliases: [ "www.harbor-tax.example.test" ]) ].to_json)
+      stub_request(:get, "#{api}/sites/site-1/ssl").to_return(status: 200, body: { state: "issued", domains: [ "WWW.Harbor-Tax.Example.Test." ] }.to_json)
+      expect(adapter.domain_ssl_status(site_key: "harbor-tax", hostname: "www.harbor-tax.example.test")).to eq(:active)
+    end
+
     it "treats rate limits and server errors as transient" do
       stub_request(:delete, "#{api}/sites/site-1").to_return(status: 503, body: "{}")
       expect { adapter.unpublish(site_key: "harbor-tax") }.to raise_error(WebsitePublisher::Transient)

@@ -13,6 +13,7 @@ class WebsiteTeardownJob < ApplicationJob
   # A company switch hook passes only the company ID; its organization is
   # read here, in the company's own scope.
   def perform(organization_id, company_id, trigger, requested_by_id = nil, tenant_domain_id = nil)
+    RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
     organization_id ||= TenantScope.with_company(company_id) { Company.where(id: company_id).pick(:organization_id) } if company_id
     return :skipped unless organization_id
 

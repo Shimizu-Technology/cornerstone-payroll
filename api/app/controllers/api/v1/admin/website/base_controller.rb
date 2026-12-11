@@ -217,37 +217,49 @@ module Api
 
           # Checks the domain's DNS records now. Proven ownership attaches the
           # domain to the static host and starts its certificate; the domain
-          # only serves (and gets public form CORS) once that is issued.
+          # only serves (and gets public form CORS) once that is issued. Runs
+          # outside the request-wide Website scope so no connection is held
+          # during DNS and host calls.
           def verify_domain
-            site = require_scoped_site!
-            return unless site
+            domain_id = positive_bigint_param(params[:id])
+            return render json: { error: "Domain not found" }, status: :not_found unless domain_id
 
-            domain = find_scoped_record!(site.domains, params[:id], label: "Domain")
-            return unless domain
-            return unless require_publishing_ready!(action: "tenant_domain#verify", event_category: "domain", record: domain)
+            ready = with_website_scope do
+              require_publishing_ready!(action: "tenant_domain#verify", event_category: "domain", record_type: "TenantDomain", record_id: domain_id)
+            end
+            return unless ready
 
-            domain, check = WebsiteDomainVerifier.check!(site: site, domain: domain, actor: current_user, request_id: request.request_id)
-            render json: {
-              domain: serialize_domain(domain, site),
-              check: {
-                txt_record_found: check.txt_found,
-                cname_target: check.cname_target,
-                cname_ok: check.cname_ok,
-                ownership_proven: check.ownership_proven
-              },
-              message: if check.ownership_proven
-                         "We found your DNS records. HTTPS is being set up, which can take up to an hour."
-                       elsif !check.txt_found
-                         "We couldn't find the TXT record yet. DNS changes can take a while to appear, so check again later."
-                       else
-                         "The domain points somewhere else. Point it at #{site.default_host} and check again."
-                       end
-            }
+            domain, check = WebsiteDomainVerifier.check!(
+              organization_id: website_organization_id, company_id: website_company_id, domain_id: domain_id,
+              actor: current_user, request_id: request.request_id
+            )
+            with_website_scope do
+              site = scoped_site
+              render json: {
+                domain: serialize_domain(domain, site),
+                check: {
+                  txt_record_found: check.txt_found,
+                  cname_target: check.cname_target,
+                  cname_ok: check.cname_ok,
+                  lookup_failed: check.lookup_failed,
+                  ownership_proven: check.ownership_proven
+                },
+                message: if check.ownership_proven
+                           "We found your DNS records. HTTPS is being set up, which can take up to an hour."
+                         elsif check.lookup_failed
+                           "We couldn't reach DNS to check this domain. Try again in a few minutes."
+                         elsif !check.txt_found
+                           "We couldn't find the TXT record yet. DNS changes can take a while to appear, so check again later."
+                         else
+                           "The domain points somewhere else. Point it at #{site.default_host} and check again."
+                         end
+              }
+            end
           rescue WebsiteDomainVerifier::Refused => error
             refuse_website_action!(error.message, code: error.code, status: error.status, action: "tenant_domain#verify",
-              event_category: "domain", record: domain)
+              event_category: "domain", record_type: "TenantDomain", record_id: domain_id)
           rescue WebsitePublisher::Error => error
-            website_host_failed!(error, action: "tenant_domain#verify", event_category: "domain", record: domain)
+            website_host_failed!(error, action: "tenant_domain#verify", event_category: "domain", record_type: "TenantDomain", record_id: domain_id)
           end
 
           def releases_index
@@ -279,26 +291,36 @@ module Api
             render json: { release: serialize_release(release, site.reload) }, status: :accepted
           rescue WebsiteReleaseService::Refused => error
             refuse_website_action!(error.message, code: error.code, status: error.status, action: "tenant_site_release#publish",
-              event_category: "publish", record: site)
+              event_category: "publish", record_type: "TenantSite", record_id: site&.id)
           end
 
           # One-click rollback: the static host re-serves an earlier release.
+          # Runs outside the request-wide Website scope so no connection is
+          # held during the host call (see WebsiteReleaseService.rollback!).
           def rollback_release
-            site = require_scoped_site!
-            return unless site
+            release_id = positive_bigint_param(params[:id])
+            return render json: { error: "Release not found" }, status: :not_found unless release_id
 
-            release = find_scoped_record!(site.releases, params[:id], label: "Release")
-            return unless release
-            return unless require_publishing_ready!(action: "tenant_site_release#rollback", event_category: "publish", record: release)
+            ready = with_website_scope do
+              require_publishing_ready!(action: "tenant_site_release#rollback", event_category: "publish",
+                record_type: "TenantSiteRelease", record_id: release_id)
+            end
+            return unless ready
 
-            WebsiteReleaseService.rollback!(site: site, release: release, actor: current_user, request_id: request.request_id)
-            site.reload
-            render json: { site: serialize_site(site), release: serialize_release(release.reload, site) }
+            WebsiteReleaseService.rollback!(
+              organization_id: website_organization_id, company_id: website_company_id, release_id: release_id,
+              actor: current_user, request_id: request.request_id
+            )
+            with_website_scope do
+              site = scoped_site
+              render json: { site: serialize_site(site), release: serialize_release(site.releases.find(release_id), site) }
+            end
           rescue WebsiteReleaseService::Refused => error
             refuse_website_action!(error.message, code: error.code, status: error.status, action: "tenant_site_release#rollback",
-              event_category: "publish", record: release)
+              event_category: "publish", record_type: "TenantSiteRelease", record_id: release_id)
           rescue WebsitePublisher::Error => error
-            website_host_failed!(error, action: "tenant_site_release#rollback", event_category: "publish", record: release)
+            website_host_failed!(error, action: "tenant_site_release#rollback", event_category: "publish",
+              record_type: "TenantSiteRelease", record_id: release_id)
           end
 
           def submissions_index
@@ -440,30 +462,40 @@ module Api
 
           # Publishing, rollback, and domain checks need the publishing switch
           # on and a configured static host. Renders and audits the refusal.
-          def require_publishing_ready!(action:, event_category:, record:)
+          def require_publishing_ready!(action:, event_category:, record: nil, record_type: record&.class&.name, record_id: record&.id)
+            refusal = { action: action, event_category: event_category, record_type: record_type, record_id: record_id }
             unless website_runtime_state.fetch(:publishing_on)
-              refuse_website_action!("Turn on Website publishing first.", code: "website_publishing_off", status: :conflict,
-                action: action, event_category: event_category, record: record)
+              refuse_website_action!("Turn on Website publishing first.", code: "website_publishing_off", status: :conflict, **refusal)
               return false
             end
             if (failure = WebsitePublisher.configuration_failure)
               refuse_website_action!("Website publishing isn't available right now. #{failure}", code: "website_publisher_unconfigured",
-                status: :service_unavailable, action: action, event_category: event_category, record: record)
+                status: :service_unavailable, **refusal)
               return false
             end
             true
           end
 
-          def refuse_website_action!(message, code:, status:, action:, event_category:, record: nil)
-            record_website_audit!(event_category: event_category, action: action, outcome: "denied", reason: code,
-              record_type: record&.class&.name, record_id: record&.id&.to_s)
+          # Records in the request's Website scope, or a short one for the
+          # actions that run outside it.
+          def in_website_scope(&)
+            TenantScope.current ? yield : with_website_scope(&)
+          end
+
+          def refuse_website_action!(message, code:, status:, action:, event_category:, record_type: nil, record_id: nil)
+            in_website_scope do
+              record_website_audit!(event_category: event_category, action: action, outcome: "denied", reason: code,
+                record_type: record_type, record_id: record_id&.to_s)
+            end
             render json: { error: message, code: code }, status: status
           end
 
-          def website_host_failed!(error, action:, event_category:, record: nil)
+          def website_host_failed!(error, action:, event_category:, record_type: nil, record_id: nil)
             PayrollTelemetry.log(:error, "website_host_failed", error_class: error.class.name, action: action, request_id: request.request_id)
-            record_website_audit!(event_category: event_category, action: action, outcome: "error", reason: error.message,
-              record_type: record&.class&.name, record_id: record&.id&.to_s, metadata: { error_class: error.class.name })
+            in_website_scope do
+              record_website_audit!(event_category: event_category, action: action, outcome: "error", reason: error.message,
+                record_type: record_type, record_id: record_id&.to_s, metadata: { error_class: error.class.name })
+            end
             render json: {
               error: "The website host didn't respond. Nothing changed on your live site. Try again in a few minutes.",
               code: "website_host_unavailable"

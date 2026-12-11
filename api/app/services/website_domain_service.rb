@@ -168,10 +168,11 @@ class WebsiteDomainService
           **audit_actor(actor)
         )
       end
-      # The job skips a domain that isn't removed, so a caller's rolled-back
-      # transaction can't detach a live domain.
       if routed
-        WebsiteTeardownJob.perform_later(site.organization_id, site.company_id, "domain_removed", actor.is_a?(User) ? actor.id : nil, domain.id)
+        actor_id = actor.is_a?(User) ? actor.id : nil
+        ActiveRecord.after_all_transactions_commit do
+          WebsiteTeardownJob.perform_later(site.organization_id, site.company_id, "domain_removed", actor_id, domain.id)
+        end
       end
       domain
     end

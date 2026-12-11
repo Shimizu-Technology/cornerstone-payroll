@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "cgi"
+
 # Redirect rules a published Website bundle carries (#989): the fixed /portal
 # rules to the firm's branded portal host plus optional tenant rules (legacy
 # routes after a migration, populated later by p4.06). Each rule is
@@ -24,6 +26,12 @@ module WebsiteRedirectManifest
   # A site path, optionally with :placeholders and a trailing * splat.
   FROM_PATTERN = %r{\A/(?:[A-Za-z0-9\-._~]+|:[a-z_]{1,32})?(?:/(?:[A-Za-z0-9\-._~]+|:[a-z_]{1,32}))*(?:/\*)?/?\z}
   TO_PATH_PATTERN = %r{\A/(?!/)(?:[A-Za-z0-9\-._~/%=&?#]|:[a-z_]{1,32}|:splat)*\z}
+  PLACEHOLDER = /:(?:splat|[a-z_]{1,32})/
+  UNSAFE_CHARS = /\s|[[:cntrl:]]|\\/
+  # https://host then an optional path, query, or fragment. The host part
+  # is matched before any placeholder is substituted, so :splat or :param
+  # can only ever land in the path or query, never in the host or port.
+  HTTPS_TARGET = %r{\Ahttps://([^/?#]+)([/?#].*)?\z}
   RESERVED_PREFIXES = %w[/portal /assets /_redirects /_headers /sitemap.xml /robots.txt].freeze
   PORTAL_STATUS = 302
 
@@ -62,9 +70,9 @@ module WebsiteRedirectManifest
       status = rule.key?("status") ? rule["status"] : 301
       status = Integer(status, exception: false) if status.is_a?(String)
 
-      if from.nil? || !FROM_PATTERN.match?(from) || from.length > WebsitePageSchema::MAX_URL_LENGTH
+      if from.nil? || !FROM_PATTERN.match?(from) || from.length > WebsitePageSchema::MAX_URL_LENGTH || dot_segment?(from)
         errors << "#{prefix}.from must be a site path like /old-page or /returns/:id"
-      elsif RESERVED_PREFIXES.any? { |reserved| from == reserved || from.start_with?("#{reserved}/") }
+      elsif reserved?(from)
         errors << "#{prefix}.from cannot change #{from}"
       elsif !seen.add?(from.downcase)
         errors << "#{prefix}.from repeats another rule"
@@ -81,15 +89,41 @@ module WebsiteRedirectManifest
 
   def valid_target?(to)
     return false unless to.is_a?(String) && to.length <= WebsitePageSchema::MAX_URL_LENGTH
-    return false if WebsitePageSchema.unsafe_text?(to)
-    return TO_PATH_PATTERN.match?(to) if to.start_with?("/")
+    return false if UNSAFE_CHARS.match?(to) || WebsitePageSchema.unsafe_text?(to)
+    return TO_PATH_PATTERN.match?(to) && !dot_segment?(to) if to.start_with?("/")
 
-    WebsitePageSchema.valid_https_navigation_url?(to.gsub(/:(?:splat|[a-z_]{1,32})/, "x"))
+    match = HTTPS_TARGET.match(to)
+    return false unless match
+
+    host = match[1]
+    # No port, credentials, or placeholder in the host.
+    return false if host.include?(":") || host.include?("@")
+    return false unless WebsiteHostRegistry::BASE_DOMAIN_PATTERN.match?(host.downcase)
+
+    WebsitePageSchema.valid_https_navigation_url?("https://#{host}#{match[2].to_s.gsub(PLACEHOLDER, 'x')}")
   end
 
-  # The host's _redirects file: one "from to status" line per rule.
+  # A "." or ".." path segment (also percent-encoded), which a host could
+  # resolve onto a reserved path such as /portal.
+  def dot_segment?(value)
+    path = value.split(/[?#]/, 2).first.to_s
+    path.split("/").any? { |segment| %w[. ..].include?(CGI.unescape(segment.gsub("+", "%2B"))) }
+  end
+
+  def reserved?(from)
+    lowered = from.downcase
+    RESERVED_PREFIXES.any? { |reserved| lowered == reserved || lowered.start_with?("#{reserved}/") }
+  end
+
+  # The host's _redirects file: one "from to status" line per rule. A rule
+  # field with whitespace would split into extra rules, so it is refused.
   def redirects_file(rules)
-    lines = rules.map { |rule| "#{rule.fetch('from')} #{rule.fetch('to')} #{rule.fetch('status')}" }
+    lines = rules.map do |rule|
+      fields = [ rule.fetch("from"), rule.fetch("to"), rule.fetch("status") ].map(&:to_s)
+      raise Invalid, [ "redirect rules cannot contain whitespace" ] if fields.any? { |field| field.empty? || UNSAFE_CHARS.match?(field) }
+
+      fields.join(" ")
+    end
     lines.empty? ? "" : "#{lines.join("\n")}\n"
   end
 end

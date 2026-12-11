@@ -18,13 +18,21 @@ class WebsitePublishJob < ApplicationJob
     )
   end
 
+  def self.give_up_reason(error)
+    case error
+    when WebsiteReleaseService::MaintenanceActive then "Writes stayed paused for maintenance through every retry"
+    when RlsDatabase::IsolatedRuntimeNotReadyError then "Website data isolation wasn't ready through every retry"
+    else "The static host didn't accept the deploy after several tries"
+    end
+  end
+
   def mark_failed(error)
     release_id, organization_id, company_id, requested_by_id = arguments
     PayrollTelemetry.log(:error, "website_publish_gave_up", release_id: release_id, error_class: error.class.name)
     RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
     WebsiteReleaseService.in_system_scope(release_id, { organization_id: organization_id, company_id: company_id, requested_by_id: requested_by_id },
       "Mark a Website release failed after retries") do |release, site|
-      WebsiteReleaseService.fail_release!(release, site, "The static host didn't accept the deploy after several tries", requested_by_id)
+      WebsiteReleaseService.fail_release!(release, site, self.class.give_up_reason(error), requested_by_id)
     end
   rescue RlsDatabase::IsolatedRuntimeNotReadyError, ActiveRecord::ActiveRecordError => failure
     PayrollTelemetry.log(:error, "website_publish_mark_failed_error", release_id: release_id, error_class: failure.class.name)

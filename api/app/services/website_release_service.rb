@@ -75,11 +75,18 @@ module WebsiteReleaseService
     raise Refused.new(error.message, code: "website_nothing_to_publish")
   end
 
-  # Runs from WebsitePublishJob. Returns :live, :failed, or :skipped.
+  # Runs from WebsitePublishJob. Returns :live, :failed, :superseded, or :skipped.
   #
   # The switch check may enter a Payroll company scope, and the host call is
   # slow, so both run between two short Website system scopes: the first
   # loads and rebuilds the release, the second records the outcome.
+  #
+  # A teardown can land while the files upload. It marks the building
+  # release unpublished under the site lock, so the second scope sees that
+  # and takes this deploy back off the host instead of going live. If the
+  # switch is off when the upload finishes, the deploy comes straight back
+  # down too; a host failure there queues WebsiteTeardownJob so the site
+  # never stays live with publishing off.
   def deploy!(release_id:, organization_id:, company_id:, requested_by_id: nil, adapter: nil)
     raise MaintenanceActive, "Writes are paused for maintenance" if WriteMaintenance.enabled?
 
@@ -111,23 +118,48 @@ module WebsiteReleaseService
       failure = error.message
       nil
     end
-    # Publishing may have been turned off while the files uploaded: take the
-    # deploy straight back down rather than leave it serving.
     if deploy && !publishing_on?(organization_id, company_id)
-      adapter.unpublish(site_key: prepared[:site_key])
+      take_down!(adapter, prepared[:site_key], organization_id, company_id, requested_by_id)
       failure = "Website publishing was turned off during the deploy"
     end
 
-    in_system_scope(release_id, scope, "Record a Website release deploy") do |release, site|
-      next fail_release!(release, site, failure, requested_by_id) if failure
+    outcome = TenantScope.as_website_system(
+      reason: "Record a Website release deploy", actor: "WebsitePublishJob", organization_id: organization_id,
+      company_id: company_id, action: "tenant_site_release#deploy", metadata: { release_id: release_id, requested_by_user_id: requested_by_id }
+    ) do
+      ApplicationRecord.transaction do
+        release = TenantSiteRelease.find_by(id: release_id, organization_id: organization_id, company_id: company_id)
+        next :skipped unless release
 
-      bundle = prepared[:bundle]
-      go_live!(site, release, deploy, previous_status: nil)
-      system_audit!(site, action: "tenant_site_release#deploy", outcome: "success", record: release,
-        metadata: { version_number: release.version_number, deploy_id: deploy.deploy_id, sha256: bundle.sha256,
-                    files: bundle.files.size, bytes: bundle.bytes, requested_by_user_id: requested_by_id })
-      :live
+        site = TenantSite.lock("FOR UPDATE").find(release.tenant_site_id)
+        release.reload
+        next superseded(site) unless release.status == "building"
+        next fail_release!(release, site, failure, requested_by_id) if failure
+
+        bundle = prepared[:bundle]
+        go_live!(site, release, deploy, previous_status: nil)
+        system_audit!(site, action: "tenant_site_release#deploy", outcome: "success", record: release,
+          metadata: { version_number: release.version_number, deploy_id: deploy.deploy_id, sha256: bundle.sha256,
+                      files: bundle.files.size, bytes: bundle.bytes, requested_by_user_id: requested_by_id })
+        :live
+      end
     end
+    return outcome unless outcome.is_a?(Hash)
+
+    # This release stopped building while its files uploaded: a teardown
+    # unpublished the site, or a newer release went live. Put the host back
+    # the way the database says it is.
+    if deploy && outcome[:restore_deploy_id]
+      begin
+        adapter.restore(site_key: prepared[:site_key], deploy_id: outcome[:restore_deploy_id])
+      rescue WebsitePublisher::Error => error
+        PayrollTelemetry.log(:error, "website_publish_restore_failed", release_id: release_id, error_class: error.class.name)
+        raise
+      end
+    elsif deploy
+      take_down!(adapter, prepared[:site_key], organization_id, company_id, requested_by_id)
+    end
+    :superseded
   end
 
   # Yields the still-building release and its site inside an audited Website
@@ -147,10 +179,71 @@ module WebsiteReleaseService
     end
   end
 
-  # Call inside the admin's Website scope. Raises Refused for an ineligible
-  # release, and WebsitePublisher errors when the host fails.
-  def rollback!(site:, release:, actor:, request_id: nil, adapter: WebsitePublisher.adapter, now: Time.current)
-    unless release.tenant_site_id == site.id && ROLLBACK_SOURCES.include?(release.status) && release.deploy_id.present?
+  # What the host should serve once a release lost its race: the site's
+  # current release, or nothing.
+  def superseded(site)
+    live = site.status == "published" ? site.published_release : nil
+    { restore_deploy_id: live&.deploy_id }
+  end
+
+  # Takes a site off the static host. If the host can't be reached, queues
+  # WebsiteTeardownJob, which retries until it is gone.
+  def take_down!(adapter, site_key, organization_id, company_id, requested_by_id)
+    adapter.unpublish(site_key: site_key)
+  rescue WebsitePublisher::Error => error
+    PayrollTelemetry.log(:error, "website_publish_takedown_failed", organization_id: organization_id, company_id: company_id,
+      error_class: error.class.name)
+    trigger = company_id ? "company_publishing_off" : "org_publishing_off"
+    WebsiteTeardownJob.perform_later(organization_id, company_id, trigger, requested_by_id)
+  end
+
+  # One-click rollback, called from the admin API outside any Website scope
+  # so no database connection is held across the host call. The release is
+  # checked in the admin's Website scope, the host restores its deploy (or,
+  # if the host pruned it, redeploys its own snapshot), the publishing switch
+  # is checked again, and only then does the live pointer move.
+  def rollback!(organization_id:, company_id:, release_id:, actor:, request_id: nil, adapter: WebsitePublisher.adapter, now: Time.current)
+    target = tenant_scope(organization_id, company_id) do
+      site = tenant_site(organization_id, company_id)
+      release = site && site.releases.find_by(id: release_id)
+      raise Refused.new("Release not found.", code: "website_release_not_found", status: :not_found) unless release
+
+      check_rollback!(site, release, now)
+      { site_key: site.site_host_label, deploy_id: release.deploy_id, snapshot: release.snapshot }
+    end
+    raise Refused.new("Turn on Website publishing first.", code: "website_publishing_off", status: :conflict) unless publishing_on?(organization_id, company_id)
+
+    deploy = begin
+      adapter.restore(site_key: target[:site_key], deploy_id: target[:deploy_id])
+    rescue WebsitePublisher::NotFound
+      bundle = WebsiteStaticBundle.build(target[:snapshot])
+      if bundle.sha256 != target[:snapshot].dig("artifact", "sha256")
+        raise Refused.new("That release's files no longer match its recorded fingerprint.", code: "website_release_corrupt")
+      end
+
+      adapter.deploy(site_key: target[:site_key], primary_host: target[:snapshot].dig("hosts", "default"), files: bundle.files)
+    end
+    unless publishing_on?(organization_id, company_id)
+      take_down!(adapter, target[:site_key], organization_id, company_id, actor.try(:id))
+      raise Refused.new("Website publishing was turned off during the rollback.", code: "website_publishing_off", status: :conflict)
+    end
+
+    tenant_scope(organization_id, company_id) do
+      ApplicationRecord.transaction do
+        site = TenantSite.lock("FOR UPDATE").find(tenant_site(organization_id, company_id).id)
+        release = site.releases.find(release_id)
+        check_rollback!(site, release, now)
+        previous_id = site.published_release_id
+        go_live!(site, release, deploy, previous_status: "rolled_back", now: now)
+        audit!(site, actor, action: "tenant_site_release#rollback", outcome: "success", request_id: request_id, record: release,
+          metadata: { version_number: release.version_number, deploy_id: deploy.deploy_id, from_release_id: previous_id })
+        release
+      end
+    end
+  end
+
+  def check_rollback!(site, release, now)
+    unless ROLLBACK_SOURCES.include?(release.status) && release.deploy_id.present?
       raise Refused.new("That release was never published, so there's nothing to roll back to.", code: "website_release_not_restorable")
     end
     if site.published_release_id == release.id && site.status == "published"
@@ -159,24 +252,18 @@ module WebsiteReleaseService
     if site.releases.where(status: "building").where(created_at: (now - BUILD_TIMEOUT)..).exists?
       raise Refused.new("A publish is in progress. Wait for it to finish, then try again.", code: "website_publish_in_progress", status: :conflict)
     end
+  end
 
-    deploy = begin
-      adapter.restore(site_key: site.site_host_label, deploy_id: release.deploy_id)
-    rescue WebsitePublisher::NotFound
-      bundle = WebsiteStaticBundle.build(release.snapshot)
-      if bundle.sha256 != release.snapshot.dig("artifact", "sha256")
-        raise Refused.new("That release's files no longer match its recorded fingerprint.", code: "website_release_corrupt")
-      end
+  def tenant_scope(organization_id, company_id, &)
+    if company_id
+      TenantScope.with_website_company(organization_id, company_id, &)
+    else
+      TenantScope.with_website_org(organization_id, &)
+    end
+  end
 
-      adapter.deploy(site_key: site.site_host_label, primary_host: release.snapshot.dig("hosts", "default"), files: bundle.files)
-    end
-    ApplicationRecord.transaction do
-      previous_id = site.published_release_id
-      go_live!(site, release, deploy, previous_status: "rolled_back", now: now)
-      audit!(site, actor, action: "tenant_site_release#rollback", outcome: "success", request_id: request_id, record: release,
-        metadata: { version_number: release.version_number, deploy_id: deploy.deploy_id, from_release_id: previous_id })
-    end
-    release
+  def tenant_site(organization_id, company_id)
+    TenantSite.find_by(organization_id: organization_id, company_id: company_id)
   end
 
   # Whether the scope's publishing switch is on and the module still
