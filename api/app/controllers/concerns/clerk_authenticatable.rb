@@ -10,6 +10,7 @@ module ClerkAuthenticatable
 
   included do
     before_action :authenticate_user!, :enforce_mfa!, unless: :auth_disabled?
+    before_action :enforce_tax_client_route_allowlist!
   end
 
   private
@@ -29,6 +30,10 @@ module ClerkAuthenticatable
 
     if TenantSubdomainRegistry.client_origin?(@clerk_token_payload["azp"]) && !allow_client_subdomain_token?
       return render json: { error: "This sign-in is limited to the employee portal" }, status: :forbidden
+    end
+
+    if TaxPortalOriginRegistry.portal_origin?(@clerk_token_payload["azp"]) && !allow_tax_portal_origin_token?
+      return render_tax_portal_origin_forbidden
     end
 
     clerk_id = @clerk_token_payload["sub"]
@@ -80,12 +85,12 @@ module ClerkAuthenticatable
     end
 
     # Sessions created at or before users.deactivated_at + skew allowance stay
-    # refused for portal_employee, tax_only and time_supervisor identities
-    # (M4-2, Tax staff #866, #874), and for a demo's own client logins, whose
-    # sessions end when their address leaves the demo's list (DemoAccess).
+    # refused for portal_employee, tax_only, tax_client, and time_supervisor
+    # identities (M4-2, Tax staff #866, #874, #982), and for a demo's own client
+    # logins, whose sessions end when their address leaves the demo's list (DemoAccess).
     # TaxStaffAccess::Verifier independently enforces SharedIdentity::SessionFence
     # for all granted staff roles on Tax verification.
-    if (@current_user.portal_employee? || @current_user.tax_only? || @current_user.time_supervisor? || @current_user.demo_client?) &&
+    if SharedIdentity::SessionFence.enforced_for?(@current_user) &&
         SharedIdentity::SessionFence.fenced?(@current_user, @clerk_token_payload)
       fenced_user = @current_user
       @current_user = nil
@@ -104,16 +109,87 @@ module ClerkAuthenticatable
 
   # The 401 for a session fenced by a deactivation. A surface with its own
   # audit sink (Tax Practice) overrides it to record the refusal there.
-  def render_session_fenced(_user)
+  # tax_client refusals always route to tax_audit_logs.
+  def render_session_fenced(user)
+    record_tax_client_security_denial(
+      user,
+      action: "authentication#session_fenced",
+      http_status: 401,
+      reason: "Session predates the login's reactivation",
+      code: SharedIdentity::SessionFence::SIGN_IN_AGAIN.fetch(:code)
+    )
     render json: SharedIdentity::SessionFence::SIGN_IN_AGAIN, status: :unauthorized
   end
 
   # The 401 for a facilitator session fenced by an assisted W-4 handoff.
-  def render_facilitator_session_fenced(_user)
+  def render_facilitator_session_fenced(user)
+    record_tax_client_security_denial(
+      user,
+      action: "authentication#facilitator_session_fenced",
+      http_status: 401,
+      reason: "Session ended for an assisted W-4 handoff",
+      code: "session_revoked"
+    )
     render json: { error: "Your Payroll session ended for an assisted W-4 handoff. Sign in again.", code: "session_revoked" }, status: :unauthorized
   end
 
+  def render_tax_portal_origin_forbidden
+    render json: { error: "This sign-in is limited to the Tax Client Portal", code: "tax_portal_origin_forbidden" }, status: :forbidden
+  end
+
+  # Default-deny route allowlist for tax_client logins (#982): permitted only
+  # on /api/v1/tax_portal/* and /api/v1/auth/me.
+  def enforce_tax_client_route_allowlist!
+    user = current_user
+    return unless user.is_a?(User) && user.tax_client?
+    return if allow_tax_client_route?
+
+    render_tax_client_route_forbidden(user)
+  end
+
+  def render_tax_client_route_forbidden(user)
+    record_tax_client_security_denial(
+      user,
+      action: "#{controller_path}##{action_name}",
+      http_status: 403,
+      reason: "Tax client accounts are restricted to Tax Client Portal routes and /api/v1/auth/me",
+      code: "tax_client_route_forbidden"
+    )
+    render json: { error: "Tax client accounts cannot access this route", code: "tax_client_route_forbidden" }, status: :forbidden
+  end
+
+  def record_tax_client_security_denial(user, action:, http_status:, reason:, code:)
+    return unless user.is_a?(User) && user.tax_client?
+
+    TaxAuditLog.append!(
+      organization_id: user.organization_id,
+      actor_type: "tax_client",
+      actor_user_id: user.id,
+      event_category: "security",
+      action: action,
+      outcome: "denied",
+      http_status: http_status,
+      resource_type: "User",
+      resource_id: user.id.to_s,
+      reason: reason,
+      ip_address: request.remote_ip,
+      user_agent: request.user_agent,
+      request_id: request.request_id,
+      metadata: { code: code, path: request.path }
+    )
+  rescue ActiveRecord::ActiveRecordError, TaxAuditLog::AppendFailed => error
+    Rails.logger.warn("[TaxClientSecurity] Failed to record denial for user=#{user.id} code=#{code}: #{error.message}")
+  end
+
   def allow_client_subdomain_token?
+    false
+  end
+
+  def allow_tax_portal_origin_token?
+    false
+  end
+
+  def allow_tax_client_route?
     false
   end
 

@@ -2,10 +2,10 @@
 
 module SharedIdentity
   # Generalized deactivation session fence for any Payroll User identity
-  # (staff, client, employee-app, or tax_only). Sessions created at or before
-  # users.deactivated_at + SESSION_SKEW_ALLOWANCE remain refused even if the
-  # user is later reactivated, on both ClerkAuthenticatable and Tax staff
-  # verification.
+  # (staff, client, employee-app, tax_only, or tax_client). Sessions created at
+  # or before users.deactivated_at + SESSION_SKEW_ALLOWANCE remain refused even
+  # if the user is later reactivated, on ClerkAuthenticatable, Tax Practice,
+  # and Tax Client Portal verification.
   module SessionFence
     SESSION_SKEW_ALLOWANCE = 5.minutes
     # Retain the employee_links/... cache key prefix for cache continuity across deploys.
@@ -18,6 +18,12 @@ module SharedIdentity
     Evaluation = Data.define(:fenced, :user_id, :deactivated_at, :session_created_at, :session_id)
 
     module_function
+
+    def enforced_for?(user)
+      return false unless user.present?
+
+      user.portal_employee? || user.tax_only? || user.tax_client? || user.time_supervisor? || user.demo_client?
+    end
 
     def evaluate(user, payload, clerk: nil)
       sid = payload["sid"] if payload.is_a?(Hash) && payload["sid"].is_a?(String) && payload["sid"].present?
