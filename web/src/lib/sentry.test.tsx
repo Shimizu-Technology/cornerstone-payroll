@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Breadcrumb, ErrorEvent } from '@sentry/react';
+import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
 import { ApiError } from '@/services/api';
 import {
   buildSentryConfig,
@@ -11,12 +15,22 @@ import {
   isSensitiveKey,
   normalizeKey,
   redactSensitiveText,
+  redactUrlQuery,
   Sentry,
   shouldEnableSentry,
   stripUrlQuery,
 } from './sentry';
 
 const SYNTHETIC_DSN = 'https://syntheticpublickey@o0.ingest.us.sentry.io/0';
+// Shared with api/spec/initializers/sentry_spec.rb so both sides redact identically.
+const REDACTION_VECTORS = JSON.parse(
+  readFileSync(
+    path.resolve(__dirname, '../../../api/spec/fixtures/files/sentry_redaction_vectors.json'),
+    'utf8',
+  ),
+) as { redacted: { input: string; expected: string }[]; preserved: string[] };
+const PORTAL_TOKEN = '3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b';
+const URLSAFE_TOKEN = 'aZ3_kQ9-mP2xL7vR4tY8wE1uI6oN5bC0dF';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -218,6 +232,14 @@ describe('Sentry scrubbing hooks', () => {
     expect(redactSensitiveText(ordinary)).toBe(ordinary);
   });
 
+  it.each(REDACTION_VECTORS.redacted)('redacts shared vector $input', ({ input, expected }) => {
+    expect(redactSensitiveText(input)).toBe(expected);
+  });
+
+  it.each(REDACTION_VECTORS.preserved)('leaves ordinary shared vector %s unchanged', (text) => {
+    expect(redactSensitiveText(text)).toBe(text);
+  });
+
   it('matches sensitive keys case- and format-insensitively without redacting safe operational keys', () => {
     expect(normalizeKey('firstName')).toBe('first_name');
     expect(normalizeKey('Date-Of-Birth')).toBe('date_of_birth');
@@ -256,6 +278,13 @@ describe('Sentry scrubbing hooks', () => {
       'w4DependentCredit',
       'emergencyContact',
       'storageKey',
+      'filename',
+      'clientDisplayName',
+      'checksumSha256',
+      'disclosureTextSha256',
+      'balanceDueCents',
+      'filingStatus',
+      'q',
     ]) {
       expect(isSensitiveKey(sensitive), `expected ${sensitive} to be sensitive`).toBe(true);
     }
@@ -269,6 +298,98 @@ describe('Sentry scrubbing hooks', () => {
     expect(stripUrlQuery('https://payroll.shimizu-technology.com/employees/42?ssn=123-45-6789#token=abc')).toBe(
       'https://payroll.shimizu-technology.com/employees/42',
     );
+  });
+
+  it('keeps URL paths and query keys while redacting every query value and dropping fragments', () => {
+    expect(
+      redactUrlQuery(
+        `https://payroll.shimizu-technology.com/api/v1/tax_portal/invitations/redeem?token=${PORTAL_TOKEN}&q=Jane+Doe&page=2#token=${URLSAFE_TOKEN}`,
+      ),
+    ).toBe(
+      'https://payroll.shimizu-technology.com/api/v1/tax_portal/invitations/redeem?token=[REDACTED]&q=[REDACTED]&page=[REDACTED]',
+    );
+    expect(redactUrlQuery(`/tax_portal/invitations/${PORTAL_TOKEN}`)).toBe('/tax_portal/invitations/[REDACTED]');
+    expect(redactUrlQuery('/tax/returns/17?Smith_2025_W2.pdf')).toBe('/tax/returns/17?[REDACTED]');
+    expect(redactUrlQuery('/tax/returns/17?')).toBe('/tax/returns/17');
+    expect(redactUrlQuery('/tax/returns/17')).toBe('/tax/returns/17');
+  });
+
+  it.each([
+    ['year run', '2024 '],
+    ['four-digit groups', '1234 '],
+    ['capitalized words', 'A '],
+    ['dotted run', 'a.'],
+    ['dashed JWT prefixes', 'eyJ-'],
+    ['at signs', 'a@'],
+    ['dashed hex', 'ab12-'],
+    ['mixed-case run', 'aB3'],
+    ['password keys', 'password '],
+    ['colon quotes', ': "'],
+    ['dotted words with an extension', 'A.a '],
+    ['lower-case words', 'jane doe '],
+    ['accented words before an extension', 'José.pdf María '],
+    ['open quoted secrets', '"password":"'],
+    ['phone parentheses', '+1(671)'],
+  ])('redacts 50 KB of %s in linear time', (_label, unit) => {
+    // The year-run lookahead this replaced took ~500 ms here; linear patterns take a few ms.
+    const text = unit.repeat(Math.floor(50_000 / unit.length));
+    // Best of three, so a busy machine's pauses don't fail a linear pattern.
+    const elapsed = Math.min(
+      ...[0, 1, 2].map(() => {
+        const started = performance.now();
+        redactSensitiveText(text);
+        redactUrlQuery(`/path?q=${text}`);
+        return performance.now() - started;
+      }),
+    );
+    expect(elapsed).toBeLessThan(100);
+  });
+
+  it('redacts query values in breadcrumb path data', () => {
+    const beforeBreadcrumb = createBeforeBreadcrumb({ hasSupportToken: false });
+    expect(
+      beforeBreadcrumb({ category: 'http', data: { path: `/tax_portal/invitations/redeem?token=${PORTAL_TOKEN}` } })?.data,
+    ).toEqual({ path: '/tax_portal/invitations/redeem?token=[REDACTED]' });
+  });
+
+  it('keeps trace and span IDs only at their exact lengths', () => {
+    const beforeSend = createBeforeSend({ surface: 'staff', hasSupportToken: false });
+    const scrubbed = beforeSend({
+      type: undefined,
+      contexts: {
+        trace: {
+          trace_id: '0123456789abcdef',
+          span_id: '0123456789abcdef0123456789abcdef',
+        },
+      },
+    });
+
+    // Neither is restored: the digit run and the 32-hex span ID are scrubbed as usual.
+    expect(scrubbed?.contexts?.trace).toEqual({ trace_id: '[REDACTED]abcdef', span_id: '[REDACTED]' });
+  });
+
+  it('keeps well-formed trace and span IDs while scrubbing the rest of the contexts', () => {
+    const beforeSend = createBeforeSend({ surface: 'staff', hasSupportToken: false });
+    const scrubbed = beforeSend({
+      type: undefined,
+      contexts: {
+        trace: {
+          trace_id: '0123456789abcdef0123456789abcdef',
+          span_id: '0123456789abcdef',
+          parent_span_id: `span ${PORTAL_TOKEN}`,
+        },
+        portal: { detail: `digest ${PORTAL_TOKEN}`, filename: 'Smith_2025_W-2.pdf' },
+      },
+    });
+
+    expect(scrubbed?.contexts).toEqual({
+      trace: {
+        trace_id: '0123456789abcdef0123456789abcdef',
+        span_id: '0123456789abcdef',
+        parent_span_id: 'span [REDACTED]',
+      },
+      portal: { detail: 'digest [REDACTED]', filename: '[REDACTED]' },
+    });
   });
 
   it('replaces ApiError messages and exception values with ApiError <status>', () => {
@@ -385,7 +506,7 @@ describe('Sentry scrubbing hooks', () => {
     expect(scrubbed?.exception?.values?.[0]?.value).not.toContain('12-3456789');
     expect(scrubbed?.exception?.values?.[0]?.value).not.toContain('998877665544');
     expect(scrubbed?.request).toEqual({
-      url: 'https://payroll.shimizu-technology.com/api/v1/employees',
+      url: 'https://payroll.shimizu-technology.com/api/v1/employees?ssn=[REDACTED]&token=[REDACTED]',
       method: 'GET',
     });
     expect(scrubbed?.request?.headers).toBeUndefined();
@@ -414,7 +535,7 @@ describe('Sentry scrubbing hooks', () => {
     });
     expect(scrubbed?.breadcrumbs).toHaveLength(1);
     expect(scrubbed?.breadcrumbs?.[0]?.data).toEqual({
-      url: 'https://api.example.test/pay_runs/42',
+      url: 'https://api.example.test/pay_runs/42?ein=[REDACTED]',
       status_code: 500,
     });
   });
@@ -478,7 +599,7 @@ describe('Sentry scrubbing hooks', () => {
     expect(cleaned?.message).not.toContain('121000358');
     expect(cleaned?.message).not.toContain('jane@example.test');
     expect(cleaned?.data).toEqual({
-      url: 'https://api.example.test/v1/w4',
+      url: 'https://api.example.test/v1/w4?ssn=[REDACTED]&code=[REDACTED]',
       firstName: '[REDACTED]',
       status_code: 502,
     });
@@ -621,5 +742,108 @@ describe('end-to-end BrowserClient envelope scrubbing', () => {
     await client.flush(2000);
 
     expect(envelopes).toHaveLength(0);
+  });
+});
+
+describe('end-to-end BrowserClient envelope scrubbing with default integrations', () => {
+  function Thrower({ message }: { message: string }): never {
+    throw new Error(message);
+  }
+
+  it('keeps the React error-boundary cause chain and request URL while scrubbing tax and portal data', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    window.history.replaceState({}, '', `/tax/clients/17?search=Jane+Doe&token=${PORTAL_TOKEN}`);
+
+    const envelopes: string[] = [];
+    const baseConfig = buildSentryConfig({
+      env: {
+        VITE_SENTRY_DSN: SYNTHETIC_DSN,
+        VITE_APP_SURFACE: 'staff',
+        VITE_DEPLOYMENT_ENV: 'production',
+        MODE: 'production',
+      },
+      surface: 'staff',
+      hasSupportToken: false,
+    });
+    const integrations =
+      typeof baseConfig.integrations === 'function'
+        ? baseConfig.integrations(Sentry.getDefaultIntegrations(baseConfig))
+        : [];
+    expect(integrations.map((integration) => integration.name)).toEqual(
+      expect.arrayContaining(['HttpContext', 'LinkedErrors', 'Breadcrumbs']),
+    );
+
+    const client = new Sentry.BrowserClient({
+      ...baseConfig,
+      stackParser: Sentry.defaultStackParser,
+      integrations,
+      transport: (options) =>
+        Sentry.createTransport(options, (request) => {
+          envelopes.push(
+            typeof request.body === 'string' ? request.body : new TextDecoder().decode(request.body),
+          );
+          return Promise.resolve({ statusCode: 200 });
+        }),
+    });
+    const previousClient = Sentry.getClient();
+    Sentry.setCurrentClient(client);
+    client.init();
+
+    try {
+      // A history breadcrumb whose query carries a document name and an invite token.
+      window.history.pushState(
+        {},
+        '',
+        `/tax/returns/9?tab=documents&file=Smith_2025_W-2.pdf&token=${URLSAFE_TOKEN}`,
+      );
+
+      render(
+        <Sentry.ErrorBoundary fallback={<p>fallback</p>}>
+          <Thrower message={`Preview failed for Smith_2025_W-2.pdf with invite ${PORTAL_TOKEN}`} />
+        </Sentry.ErrorBoundary>,
+      );
+      render(
+        <TaxPanelErrorBoundary>
+          <Thrower message={`Consent digest ${PORTAL_TOKEN} mismatch for 123.45.6789 account 1234 5678 9012`} />
+        </TaxPanelErrorBoundary>,
+      );
+
+      await client.flush(2000);
+    } finally {
+      Sentry.setCurrentClient(previousClient as Sentry.BrowserClient);
+      await client.close(0);
+    }
+
+    const combined = envelopes.join('\n');
+    expect(combined).toContain('Preview failed for [REDACTED].pdf with invite [REDACTED]');
+    expect(combined).toContain('Consent digest [REDACTED] mismatch for [REDACTED] account [REDACTED]');
+
+    // LinkedErrors keeps React's component-stack cause from Sentry.ErrorBoundary.
+    expect(combined).toContain('React ErrorBoundary');
+    expect(combined).toContain('Thrower');
+
+    // HttpContext still sends the request URL with its path and no headers. With
+    // dataCollection.urlQueryParams off the SDK already leaves the query out;
+    // redactUrlQuery is the second layer if it ever passes one through.
+    expect(combined).toContain(`"request":{"url":"${window.location.origin}/tax/returns/9"}`);
+    expect(combined).not.toMatch(/user-agent/i);
+
+    // History breadcrumbs keep their paths.
+    expect(combined).toContain('"from":"/tax/clients/17","to":"/tax/returns/9"');
+
+    // Trace IDs stay intact so events can still be linked.
+    expect(combined).toMatch(/"trace_id":"[0-9a-f]{32}"/);
+
+    for (const leaked of [
+      PORTAL_TOKEN,
+      URLSAFE_TOKEN,
+      'Jane+Doe',
+      'Jane Doe',
+      'Smith_2025_W-2',
+      '123.45.6789',
+      '1234 5678 9012',
+    ]) {
+      expect(combined).not.toContain(leaked);
+    }
   });
 });

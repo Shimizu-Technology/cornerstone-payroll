@@ -237,6 +237,91 @@ RSpec.describe CornerstoneSentry do
       )
     end
 
+    describe "shared redaction vectors (mirrored by web/src/lib/sentry.test.tsx)" do
+      vectors = JSON.parse(Rails.root.join("spec/fixtures/files/sentry_redaction_vectors.json").read)
+
+      vectors.fetch("redacted").each do |vector|
+        it "redacts #{vector.fetch('input').inspect}" do
+          expect(described_class.redact_string(vector.fetch("input"))).to eq(vector.fetch("expected"))
+        end
+      end
+
+      vectors.fetch("preserved").each do |text|
+        it "leaves ordinary text #{text.inspect} unchanged" do
+          expect(described_class.redact_string(text)).to eq(text)
+        end
+      end
+
+      vectors.fetch("database").each do |vector|
+        it "redacts database #{vector.fetch('kind')} #{vector.fetch('input').inspect}" do
+          redacted =
+            if vector.fetch("kind") == "db_message"
+              described_class.redact_string(described_class.redact_db_message(vector.fetch("input")))
+            else
+              described_class.redact_string(vector.fetch("input"))
+            end
+
+          expect(redacted).to eq(vector.fetch("expected"))
+        end
+      end
+    end
+
+    describe "database error values" do
+      {
+        "PG::InvalidTextRepresentation: ERROR:  invalid input syntax for type integer: \"Jane Doe\"" =>
+          "PG::InvalidTextRepresentation: ERROR:  invalid input syntax for type integer: \"[REDACTED]\"",
+        "PG::InvalidTextRepresentation: ERROR:  invalid input syntax for type uuid: \"O\"Brien 2025\"" =>
+          "PG::InvalidTextRepresentation: ERROR:  invalid input syntax for type uuid: \"[REDACTED]\"",
+        "PG::InvalidTextRepresentation: ERROR:  invalid input value for enum filing_status: \"Jane's status\"" =>
+          "PG::InvalidTextRepresentation: ERROR:  invalid input value for enum filing_status: \"[REDACTED]\"",
+        "PG::InvalidDatetimeFormat: ERROR:  invalid input syntax for type date: \"May 15 Jane\"" =>
+          "PG::InvalidDatetimeFormat: ERROR:  invalid input syntax for type date: \"[REDACTED]\"",
+        "PG::NumericValueOutOfRange: ERROR:  value \"4500.25\" is out of range for type smallint" =>
+          "PG::NumericValueOutOfRange: ERROR:  value \"[REDACTED]\" is out of range for type smallint",
+        "PG::SyntaxError: ERROR:  syntax error at or near \"Jane\"" =>
+          "PG::SyntaxError: ERROR:  syntax error at or near \"[REDACTED]\"",
+        "PG::UniqueViolation: ERROR:  duplicate key value violates unique constraint \"index_tax_clients_on_name\"" =>
+          "PG::UniqueViolation: ERROR:  duplicate key value violates unique constraint \"index_tax_clients_on_name\"",
+        "PG::StringDataRightTruncation: ERROR:  value too long for type character varying(255)" =>
+          "PG::StringDataRightTruncation: ERROR:  value too long for type character varying(255)",
+        "PG::NotNullViolation: ERROR:  null value in column \"name\" of relation \"tax_clients\" violates not-null constraint" =>
+          "PG::NotNullViolation: ERROR:  null value in column \"name\" of relation \"tax_clients\" violates not-null constraint",
+        "PG::ForeignKeyViolation: ERROR:  insert or update on table \"tax_documents\" violates foreign key constraint \"fk_rails_1\"" =>
+          "PG::ForeignKeyViolation: ERROR:  insert or update on table \"tax_documents\" violates foreign key constraint \"fk_rails_1\"",
+        "PG::CharacterNotInRepertoire: ERROR:  invalid byte sequence for encoding \"UTF8\": 0x00" =>
+          "PG::CharacterNotInRepertoire: ERROR:  invalid byte sequence for encoding \"UTF8\": 0x00"
+      }.each do |raw, expected|
+        it "turns #{raw.inspect} into #{expected.inspect}" do
+          error = ActiveRecord::StatementInvalid.new(raw)
+          event = build_error_event(exception: error)
+
+          scrubbed = described_class.before_send(event, { exception: error })
+
+          expect(scrubbed.exception.values.first.value).to eq("#{expected} (ActiveRecord::StatementInvalid)")
+        end
+      end
+
+      it "redacts DETAIL key values and failing rows wherever they appear" do
+        {
+          "DETAIL:  Key (email, full_name)=(jane@example.test, Jane (Jo) Doe) already exists." =>
+            "DETAIL:  Key (email, full_name)=([REDACTED]) already exists.",
+          "DETAIL:  Key (tax_client_id)=(42) is not present in table \"tax_clients\"." =>
+            "DETAIL:  Key (tax_client_id)=([REDACTED]) is not present in table \"tax_clients\".",
+          "DETAIL:  Failing row contains (7, Jane Doe, 2025, single, 1234.56)." =>
+            "DETAIL:  Failing row contains ([REDACTED])."
+        }.each do |raw, expected|
+          expect(described_class.redact_string(raw)).to eq(expected)
+        end
+      end
+
+      it "redacts a non-DB error's ordinary quoted text only through the shared patterns" do
+        ordinary = "Couldn't find TaxReturn with 'id'=\"17\""
+        event = build_error_event(exception: ActiveRecord::RecordNotFound.new(ordinary))
+
+        expect(described_class.before_send(event).exception.values.first.value).to eq("#{ordinary} (ActiveRecord::RecordNotFound)")
+      end
+    end
+
     it "keeps only the first line of ActiveRecord::StatementInvalid and PG error exception values" do
       pg_error = ActiveRecord::RecordNotUnique.new(
         "PG::UniqueViolation: ERROR:  duplicate key value violates unique constraint \"index_employees_on_email\" for jane@example.test\n" \
@@ -279,6 +364,153 @@ RSpec.describe CornerstoneSentry do
       expect(scrubbed.transaction).to eq("GET /api/v1/employees/ssn[REDACTED]")
       expect(scrubbed.server_name).to be_nil
       expect(scrubbed.fingerprint).to eq([ "{{ default }}", "emp_[REDACTED]", "[REDACTED]", "[REDACTED]" ])
+    end
+
+    it "keeps request paths, redacts every query value, and drops fragments" do
+      event = build_error_event(exception: RuntimeError.new("Boom"))
+      event.rack_env = Rack::MockRequest.env_for(
+        "https://api.example.test/api/v1/tax_portal/invitations/redeem?token=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08&q=Jane+Doe&page=2"
+      )
+      # sentry-ruby leaves the query out of request.url when url_query_params is off.
+      event.request.url = "#{event.request.url}?token=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08&q=Jane+Doe"
+
+      scrubbed = described_class.before_send(event)
+
+      expect(scrubbed.request.url).to eq(
+        "https://api.example.test/api/v1/tax_portal/invitations/redeem?token=[REDACTED]&q=[REDACTED]"
+      )
+      expect(scrubbed.request.query_string).to be_nil
+      expect(described_class.redact_url_query("/tax/returns/17?tab=documents#token=abc")).to eq("/tax/returns/17?tab=[REDACTED]")
+      expect(described_class.redact_url_query("/tax/returns/17?Smith_2025_W2.pdf")).to eq("/tax/returns/17?[REDACTED]")
+      expect(described_class.redact_url_query("/tax/returns/17")).to eq("/tax/returns/17")
+    end
+
+    it "keeps well-formed trace and span IDs while scrubbing the rest of the contexts" do
+      event = build_error_event(exception: RuntimeError.new("Boom"))
+      event.contexts = {
+        trace: {
+          trace_id: "0123456789abcdef0123456789abcdef",
+          span_id: "0123456789abcdef",
+          parent_span_id: "span 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          description: "digest 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+        }
+      }
+
+      scrubbed = described_class.before_send(event)
+
+      expect(scrubbed.contexts[:trace]).to include(
+        trace_id: "0123456789abcdef0123456789abcdef",
+        span_id: "0123456789abcdef",
+        parent_span_id: "span [REDACTED]",
+        description: "digest [REDACTED]"
+      )
+    end
+
+    it "scrubs Tax Client Portal tokens, digests, and document names from messages and breadcrumbs" do
+      token = "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b"
+      error = RuntimeError.new("Invite #{token} failed for Jane_Doe_2025_1040.pdf")
+      event = build_error_event(exception: error, message: "digest #{token}")
+      event.breadcrumbs = Sentry::BreadcrumbBuffer.new
+      event.breadcrumbs.record(
+        Sentry::Breadcrumb.new(
+          category: "http",
+          message: "POST /api/v1/tax_portal/invitations/redeem",
+          data: { path: "/api/v1/tax_portal/invitations/redeem?token=#{token}", token: token, status: 404 }
+        )
+      )
+
+      scrubbed = described_class.before_send(event)
+      crumb = scrubbed.breadcrumbs.buffer.compact.first
+
+      expect(scrubbed.exception.values.first.value).to eq("Invite [REDACTED] failed for [REDACTED].pdf (RuntimeError)")
+      expect(scrubbed.message).to eq("digest [REDACTED]")
+      expect(crumb.data[:path]).to eq("/api/v1/tax_portal/invitations/redeem?token=[REDACTED]")
+      expect(crumb.data[:token]).to eq("[FILTERED]")
+      expect(crumb.data[:status]).to eq(404)
+    end
+
+    it "filters tags by key and scrubs tax and portal keys in extra and contexts" do
+      event = build_error_event(exception: RuntimeError.new("Boom"))
+      event.tags = { ssn: "123-45-6789", search: "Jane Doe", feature: "tax_portal" }
+      event.extra = { filename: "Jane Doe W-2.pdf", client_display_name: "Jane Doe", q: "Jane", tax_return_id: 17 }
+      event.contexts = { portal: { checksum_sha256: "abc", filing_status: "single", stage: "review" } }
+
+      scrubbed = described_class.before_send(event)
+
+      expect(scrubbed.tags).to include(ssn: "[FILTERED]", search: "[FILTERED]", feature: "tax_portal")
+      expect(scrubbed.tags[:process_role]).to eq(ProcessRole.current)
+      expect(scrubbed.extra).to eq(
+        filename: "[FILTERED]", client_display_name: "[FILTERED]", q: "[FILTERED]", tax_return_id: 17
+      )
+      expect(scrubbed.contexts[:portal]).to eq(checksum_sha256: "[FILTERED]", filing_status: "[FILTERED]", stage: "review")
+    end
+
+    it "masks Tax keys' numbers and raw string or array bodies on Tax requests" do
+      url = "https://api.example.test/api/v1/tax_portal/returns/1"
+      [
+        [ { "balance_due_cents" => 450_050, "dependents" => 3, "other_income" => 12_000, "tax_year" => 2025, "title" => "Jane Doe" },
+          { "balance_due_cents" => "[FILTERED]", "dependents" => "[FILTERED]", "other_income" => "[FILTERED]", "tax_year" => 2025, "title" => "[FILTERED]" } ],
+        [ "{\"title\":\"Jane Doe 1040\"}", "[FILTERED]" ],
+        [ [ "Jane Doe", { "q" => "Smith", "page" => 2 }, 7 ], [ "[FILTERED]", { "q" => "[FILTERED]", "page" => 2 }, 7 ] ]
+      ].each do |body, expected|
+        event = build_error_event(exception: RuntimeError.new("Boom"))
+        event.rack_env = Rack::MockRequest.env_for(url)
+        event.request.data = body
+
+        expect(described_class.before_send(event).request.data).to eq(expected)
+      end
+    end
+
+    it "masks every string in Tax Practice and Tax Client Portal request bodies" do
+      %w[/api/v1/tax_portal/returns/7/documents /api/v1/tax_practice/clients].each do |path|
+        event = build_error_event(exception: RuntimeError.new("Boom"))
+        event.rack_env = Rack::MockRequest.env_for("https://api.example.test#{path}")
+        event.request.data = { "title" => "Jane Doe 1040", "nested" => { "label" => "Smith" }, "count" => 2 }
+
+        scrubbed = described_class.before_send(event)
+
+        expect(scrubbed.request.data).to eq("title" => "[FILTERED]", "nested" => { "label" => "[FILTERED]" }, "count" => 2)
+      end
+
+      event = build_error_event(exception: RuntimeError.new("Boom"))
+      event.rack_env = Rack::MockRequest.env_for("https://api.example.test/api/v1/pay_periods")
+      event.request.data = { "title" => "Biweekly" }
+      expect(described_class.before_send(event).request.data).to eq("title" => "Biweekly")
+    end
+
+    it "keeps trace and span IDs only at their exact lengths" do
+      event = build_error_event(exception: RuntimeError.new("Boom"))
+      event.contexts = { trace: { trace_id: "abcdefabcdefabcd", span_id: "0123456789abcdef0123456789abcdef" } }
+
+      scrubbed = described_class.before_send(event)
+
+      expect(scrubbed.contexts[:trace]).to include(span_id: "[REDACTED]")
+      expect(scrubbed.contexts[:trace][:trace_id]).to eq("abcdefabcdefabcd")
+    end
+
+    it "still sends an event whose message holds invalid UTF-8" do
+      error = RuntimeError.new("SSN 123-45-6789 \xFF\xFE".b)
+      event = build_error_event(exception: error, message: "digest \xFF 123.45.6789".b)
+
+      scrubbed = described_class.before_send(event)
+
+      expect(scrubbed).not_to be_nil
+      # sentry-ruby may already have replaced the bytes; either way the SSN goes.
+      expect(scrubbed.exception.values.first.value).to start_with("SSN [REDACTED] ")
+      expect(scrubbed.exception.values.first.value).not_to include("123-45-6789")
+      expect(scrubbed.message).to eq("digest ? [REDACTED]")
+    end
+
+    it "redacts a quoted value left open by first-line truncation" do
+      error = ActiveRecord::StatementInvalid.new(
+        "PG::InvalidTextRepresentation: ERROR:  invalid input syntax for type integer: \"Jane Doe\n123 Main St\""
+      )
+      event = build_error_event(exception: error)
+
+      value = described_class.before_send(event, { exception: error }).exception.values.first.value
+
+      expect(value).to start_with("PG::InvalidTextRepresentation: ERROR:  invalid input syntax for type integer: \"[REDACTED]\"")
+      expect(value).not_to include("Jane", "Main")
     end
 
     it "preserves an ordinary error message without false positives" do
@@ -432,7 +664,7 @@ RSpec.describe CornerstoneSentry do
         "jane@example.test"
       )
       expect(scrubbed.message).to include("[REDACTED]")
-      expect(scrubbed.data[:url]).to eq("https://api.example.test/hook")
+      expect(scrubbed.data[:url]).to eq("https://api.example.test/hook?token=[REDACTED]&ein=[REDACTED]")
       expect(scrubbed.data[:routing_number]).to eq("[FILTERED]")
       expect(scrubbed.data[:status]).to eq(500)
     end
