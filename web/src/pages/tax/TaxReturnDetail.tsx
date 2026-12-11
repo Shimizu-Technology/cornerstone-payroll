@@ -16,6 +16,7 @@ import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
 import { TaxReturnHistory } from '@/components/tax/TaxReturnHistory';
 import { TaxReturnIncomeSources } from '@/components/tax/TaxReturnIncomeSources';
 import { TaxReturnFacts, TaxReturnFilingPanel, TaxReturnOutcomePanel, TaxReturnStagePanel } from '@/components/tax/TaxReturnOverview';
+import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
   guamDueLabel, isReturnLate, JURISDICTION_LABELS, NOTICE_CATEGORY_LABELS, PAYMENT_STATUS_LABELS, PRIORITY_LABELS, RETURN_TYPE_LABELS,
   returnListReturnPath, taxClientPath, taxReturnPath,
@@ -42,6 +43,7 @@ export function TaxReturnDetail(): ReactElement {
   const [stagesAttempt, setStagesAttempt] = useState(0);
   const [notice, setNotice] = useState<string>();
   const valid = Number.isSafeInteger(returnId) && returnId > 0;
+  const staffPeople = useTaxStaffPeople(context, { extras: [taxReturn?.assigned_to, taxReturn?.reviewed_by] });
 
   useEffect(() => {
     if (!valid) return;
@@ -150,13 +152,14 @@ export function TaxReturnDetail(): ReactElement {
           <TaxReturnStagePanel
             taxReturn={taxReturn}
             stages={stages}
+            people={staffPeople}
             stagesFailed={stagesFailed}
             onRetryStages={() => setStagesAttempt((value) => value + 1)}
             onSaved={saved}
           />
           <TaxReturnFilingPanel taxReturn={taxReturn} onSaved={saved} />
           <TaxReturnOutcomePanel taxReturn={taxReturn} onSaved={saved} />
-          <TaxReturnFacts taxReturn={taxReturn} onSaved={saved} />
+          <TaxReturnFacts taxReturn={taxReturn} people={staffPeople} onSaved={saved} />
           {isNotice && (taxReturn.notice_number || taxReturn.payroll_notice_reference) && (
             <section aria-label="Notice details" className="rounded-2xl border border-neutral-200 bg-white p-4 text-sm text-neutral-800 sm:p-5">
               {taxReturn.notice_number && <p><span className="font-semibold">Notice number:</span> {taxReturn.notice_number}</p>}
@@ -189,6 +192,7 @@ export function TaxReturnDetail(): ReactElement {
         open={editing}
         taxReturn={taxReturn}
         stages={stages}
+        people={staffPeople}
         onClose={() => setParams({}, { replace: true })}
         onSaved={(next) => { saved(next); setNotice('Changes saved.'); setParams({}, { replace: true }); }}
       />

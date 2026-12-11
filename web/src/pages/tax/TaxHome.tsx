@@ -8,11 +8,13 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { TaxClientFormDialog } from '@/components/tax/TaxClientFormDialog';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
+import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
   boardDateLabel, DAILY_PRIORITY_LABELS, DAILY_STATUS_LABELS, featureUnavailable, formatCents, guamDueLabel, guamToday,
   hasUnpaidBalance, isInReviewStage, isReadyForPickupStage, isReturnDueWithinDays, isReturnLate, isWaitingForReviewer,
   RETURN_TYPE_LABELS, TAX_CLIENTS_PATH, TAX_DAILY_TASKS_PATH, TAX_RETURNS_PATH, taxClientPath, taxReturnPath,
 } from '@/lib/tax-practice';
+import { fetchTaxReturnsUpToCap } from '@/lib/tax-returns-loader';
 import { cn } from '@/lib/utils';
 import { taxPracticeApi, type TaxReturnSummary, type TaxWorkflowStage } from '@/services/tax-practice';
 import { taxWorkApi, type DailyTask } from '@/services/tax-practice-work';
@@ -65,6 +67,7 @@ export function TaxHome(): ReactElement {
   const today = guamToday();
   const [returns, setReturns] = useState<TaxReturnSummary[]>();
   const [totalReturns, setTotalReturns] = useState(0);
+  const [returnsCapped, setReturnsCapped] = useState(false);
   const [stages, setStages] = useState<TaxWorkflowStage[]>([]);
   const [activeClientsCount, setActiveClientsCount] = useState<number>();
   const [dailyTasks, setDailyTasks] = useState<DailyTask[]>();
@@ -83,7 +86,7 @@ export function TaxHome(): ReactElement {
     setDailyUnavailable(false);
     setDailyFailed(false);
 
-    const returnsReq = taxPracticeApi.listReturns({ per_page: 100 }, controller.signal);
+    const returnsReq = fetchTaxReturnsUpToCap({}, { signal: controller.signal });
     const stagesReq = taxPracticeApi.listWorkflowStages(controller.signal).catch(() => [] as TaxWorkflowStage[]);
     const clientsReq = taxPracticeApi.listClients({ archived: 'active', per_page: 1 }, controller.signal)
       .then((page) => page.total)
@@ -97,10 +100,11 @@ export function TaxHome(): ReactElement {
       });
 
     Promise.all([returnsReq, stagesReq, clientsReq, dailyReq])
-      .then(([returnPage, stageList, clientsTotal, dailyResult]) => {
+      .then(([returnBatch, stageList, clientsTotal, dailyResult]) => {
         if (controller.signal.aborted) return;
-        setReturns(returnPage.items);
-        setTotalReturns(returnPage.total);
+        setReturns(returnBatch.items);
+        setTotalReturns(returnBatch.total);
+        setReturnsCapped(returnBatch.capped);
         setStages(stageList);
         setActiveClientsCount(clientsTotal);
         if (dailyResult.status === 'ok') setDailyTasks(dailyResult.tasks);
@@ -134,6 +138,8 @@ export function TaxHome(): ReactElement {
 
     return { late, dueSoon, inReview, readyForPickup, unpaid, waitingForMyReview };
   }, [returns, today, context.user_id]);
+
+  const staffPeople = useTaxStaffPeople(context, { seedReturns: returns, skipReturnsFetch: true });
 
   const inReviewStage = useMemo(() => stages.find((stage) => stage.is_active && isInReviewStage(stage)), [stages]);
   const readyPickupStage = useMemo(() => stages.find((stage) => stage.is_active && isReadyForPickupStage(stage)), [stages]);
@@ -181,7 +187,7 @@ export function TaxHome(): ReactElement {
               <SummaryTile
                 label="Late"
                 count={metrics.late.length}
-                hint={metrics.late.length === 0 ? 'All open returns on time' : 'Past due date'}
+                hint={metrics.late.length === 0 ? (returnsCapped ? 'None in the newest loaded returns' : 'All open returns on time') : 'Past due date'}
                 href={`${TAX_RETURNS_PATH}?due=late`}
                 alert={metrics.late.length > 0}
                 icon={<AlertTriangle aria-hidden="true" className="h-4 w-4" />}
@@ -215,9 +221,9 @@ export function TaxHome(): ReactElement {
                 icon={<Wallet aria-hidden="true" className="h-4 w-4" />}
               />
             </div>
-            {totalReturns > (returns?.length ?? 0) && (
-              <p className="mt-2 text-xs text-neutral-500">
-                Counts reflect the {returns?.length ?? 0} most recent returns out of {totalReturns}. Open <Link to={TAX_RETURNS_PATH} className="font-semibold text-primary-800 underline underline-offset-4">Returns</Link> to search the full list.
+            {returnsCapped && (
+              <p className="mt-2 text-xs text-neutral-600">
+                Counts and queues reflect the newest {returns?.length ?? 0} of {totalReturns} returns. Open <Link to={TAX_RETURNS_PATH} className="font-semibold text-primary-800 underline underline-offset-4">Returns</Link> and filter by tax year to check older returns.
               </p>
             )}
           </section>
@@ -235,7 +241,9 @@ export function TaxHome(): ReactElement {
               </div>
               {metrics.waitingForMyReview.length === 0 ? (
                 <p className="mt-3 rounded-xl border border-dashed border-neutral-200 px-4 py-5 text-sm text-neutral-600">
-                  No returns are waiting for your review right now.
+                  {returnsCapped
+                    ? `No returns waiting for your review in the newest ${returns?.length ?? 0} of ${totalReturns} returns.`
+                    : 'No returns are waiting for your review right now.'}
                 </p>
               ) : (
                 <ul aria-label="Returns waiting for my review" className="mt-3 divide-y divide-neutral-200">
@@ -341,7 +349,11 @@ export function TaxHome(): ReactElement {
             {metrics.late.length === 0 ? (
               <div className="mt-3 flex items-center gap-2 rounded-xl border border-dashed border-neutral-200 px-4 py-5 text-sm text-neutral-700">
                 <CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0 text-success-700" />
-                <span>No late returns right now. Every open return is on track.</span>
+                <span>
+                  {returnsCapped
+                    ? `No late returns in the newest ${returns?.length ?? 0} of ${totalReturns} returns. Open Returns to check older tax years.`
+                    : 'No late returns right now. Every open return is on track.'}
+                </span>
               </div>
             ) : (
               <ul aria-label="Late returns" className="mt-3 divide-y divide-neutral-200">
@@ -383,6 +395,7 @@ export function TaxHome(): ReactElement {
       <TaxReturnFormDialog
         open={creatingReturn}
         stages={stages}
+        people={staffPeople}
         onClose={() => setCreatingReturn(false)}
         onSaved={(saved) => navigate(taxReturnPath(saved.id))}
       />

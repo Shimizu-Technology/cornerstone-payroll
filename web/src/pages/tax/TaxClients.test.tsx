@@ -83,15 +83,25 @@ describe('Tax client list', () => {
     }
   });
 
-  it('links each client to its own page, uses the updated search placeholder, and shows the Latest return stage badge', async () => {
+  it('links each client to its own page, uses the updated search placeholder, and shows the Latest return stage badge across pages', async () => {
     mocks.listClients.mockResolvedValue({ items: [client({ archived: true }), client({ id: 13, display_name: 'Internal firm work', internal: true, client_type: 'business' })], page: 1, perPage: 50, total: 2 });
-    mocks.listReturns.mockResolvedValue({
-      items: [{
-        id: 71, tax_client_id: 11, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'guam',
-        due_on: '2027-04-15', stage: { id: 2, name: 'In Review', color: null, is_terminal: false }, filed_at: null,
-      }],
-      page: 1, perPage: 100, total: 1,
-    });
+    mocks.listReturns.mockImplementation(({ page }: { page?: number }) => Promise.resolve(
+      page === 2
+        ? {
+          items: [{
+            id: 71, tax_client_id: 11, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'guam',
+            due_on: '2027-04-15', stage: { id: 2, name: 'In Review', color: null, is_terminal: false }, filed_at: null,
+          }],
+          page: 2, perPage: 100, total: 101,
+        }
+        : {
+          items: Array.from({ length: 100 }, (_, index) => ({
+            id: 500 + index, tax_client_id: 900 + index, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'guam',
+            due_on: '2027-04-15', stage: { id: 1, name: 'In Preparation', color: null, is_terminal: false }, filed_at: null,
+          })),
+          page: 1, perPage: 100, total: 101,
+        },
+    ));
     renderList();
     expect(screen.getByPlaceholderText('Search by name, business, email or phone')).toBeTruthy();
     const table = await screen.findByRole('table', { name: 'Tax clients' });

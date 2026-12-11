@@ -77,9 +77,24 @@ describe('Workflow stage settings', () => {
     expect((within(dialog).getByRole('checkbox', { name: /Needs the taxpayer’s signature before a return can enter/ }) as HTMLInputElement).checked).toBe(true);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save stage' }));
     await waitFor(() => expect(mocks.api.updateWorkflowStage).toHaveBeenCalledWith(2, expect.objectContaining({
-      name: 'Ready to File', slug: 'filing', requires_signature_before_entry: true,
+      name: 'Ready to File', requires_signature_before_entry: true,
     })));
+    expect(mocks.api.updateWorkflowStage.mock.calls[0][1]).not.toHaveProperty('slug');
     expect(await screen.findByText('Ready to File was saved.')).toBeTruthy();
+  });
+
+  it('explains a duplicate stage name plainly without slug jargon', async () => {
+    mocks.api.createWorkflowStage.mockRejectedValue(new ApiError('Validation failed', 422, undefined, {
+      code: 'workflow_stage_invalid',
+      errors: ['Slug has already been taken'],
+    }));
+    renderStages('admin');
+    await userEvent.click(await screen.findByRole('button', { name: /Add a stage/ }));
+    const dialog = screen.getByRole('dialog', { name: 'Add a stage' });
+    await userEvent.type(within(dialog).getByLabelText('Stage name'), 'In Preparation');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add stage' }));
+    expect(await within(dialog).findByText('A stage with that name already exists. Choose another name. Nothing was changed.')).toBeTruthy();
+    expect(dialog.textContent).not.toMatch(/\bslug\b/i);
   });
 
   it('explains plainly when the signature rule can’t be turned on yet', async () => {

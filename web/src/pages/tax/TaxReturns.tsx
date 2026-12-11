@@ -11,21 +11,22 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
 import { Segmented } from '@/components/tax/TaxFormParts';
+import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
   errorCode, formatCents, guamDueLabel, guamToday, hasUnpaidBalance, isInReviewStage, isReadyForPickupStage,
   isReturnDueWithinDays, isReturnLate, isWaitingForReviewer, JURISDICTION_LABELS, PAYMENT_STATUS_LABELS, RETURN_TYPE_LABELS,
   returnListReturnKey, SIGNATURE_STATUS_LABELS, signatureComplete, TAX_STAGES_PATH, taxClientPath, taxReturnPath,
   validationMessage, writeTaxSession,
 } from '@/lib/tax-practice';
+import { fetchTaxReturnsUpToCap } from '@/lib/tax-returns-loader';
 import { formatDate } from '@/lib/display-date';
 import { cn } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
-  taxPracticeApi, type Paged, type TaxPaymentStatus, type TaxPersonReference, type TaxReturnSummary, type TaxWorkflowStage,
+  taxPracticeApi, type Paged, type TaxPaymentStatus, type TaxReturnSummary, type TaxWorkflowStage,
 } from '@/services/tax-practice';
 
 const PER_PAGE = 50;
-const CLIENT_FILTER_PER_PAGE = 100;
 
 function positiveId(value: string | null): number | undefined {
   const id = Number(value);
@@ -112,6 +113,7 @@ export function TaxReturns(): ReactElement {
   const creating = params.get('new') === 'return' || params.get('new') === 'notice';
   const [searchText, setSearchText] = useState(query);
   const [result, setResult] = useState<Paged<TaxReturnSummary>>();
+  const [scanCapped, setScanCapped] = useState(false);
   const [loadError, setLoadError] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
@@ -164,50 +166,58 @@ export function TaxReturns(): ReactElement {
     return () => controller.abort();
   }, [clientId]);
 
+  const selectedStage = useMemo(() => stages.find((stage) => stage.id === stageId), [stages, stageId]);
+  const effectiveState: StateFilter = rawState ?? (selectedStage?.is_terminal ? 'all' : 'open');
   const hasClientSideFilter = Boolean(reviewMine || dueFilter || reviewerParam || unpaidOnly || quickStage);
-  const requestPerPage = hasClientSideFilter ? CLIENT_FILTER_PER_PAGE : PER_PAGE;
+  const useClientScan = hasClientSideFilter || effectiveState !== 'all';
+  const requestPage = useClientScan ? 1 : page;
 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setLoadError(undefined);
-    taxPracticeApi.listReturns({
+    const serverFilters = {
       q: query, tax_year: year, tax_workflow_stage_id: stageId, return_type: returnType, jurisdiction, payment_status: payment,
-      assigned_to_id: mine ? context.user_id : undefined, tax_client_id: clientId, page, per_page: requestPerPage,
-    }, controller.signal)
-      .then((next) => { if (!controller.signal.aborted) setResult(next); })
+      assigned_to_id: mine ? context.user_id : undefined, tax_client_id: clientId,
+    };
+
+    const request = useClientScan
+      ? fetchTaxReturnsUpToCap(serverFilters, { signal: controller.signal }).then((batch) => ({
+        paged: { items: batch.items, page: 1, perPage: batch.items.length || PER_PAGE, total: batch.total },
+        capped: batch.capped,
+      }))
+      : taxPracticeApi.listReturns({ ...serverFilters, page: requestPage, per_page: PER_PAGE }, controller.signal).then((next) => ({
+        paged: next,
+        capped: false,
+      }));
+
+    request
+      .then(({ paged, capped }) => {
+        if (controller.signal.aborted) return;
+        setResult(paged);
+        setScanCapped(capped);
+      })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setResult(undefined);
+        setScanCapped(false);
         setLoadError(error instanceof ApiError && error.status === 422
           ? 'One of the filters isn’t valid any more. Clear the filters and try again.'
           : 'Returns couldn’t be loaded. Check your connection and try again.');
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [query, year, stageId, returnType, jurisdiction, payment, mine, clientId, page, requestPerPage, attempt, context.user_id]);
+  }, [query, year, stageId, returnType, jurisdiction, payment, mine, clientId, useClientScan, requestPage, attempt, context.user_id]);
 
-  const selectedStage = useMemo(() => stages.find((stage) => stage.id === stageId), [stages, stageId]);
-  const effectiveState: StateFilter = rawState ?? (selectedStage?.is_terminal ? 'all' : 'open');
-
-  const knownPeople = useMemo<TaxPersonReference[]>(() => {
-    const map = new Map<number, string>();
-    (result?.items ?? []).forEach((item) => {
-      if (item.assigned_to?.id && !map.has(item.assigned_to.id)) map.set(item.assigned_to.id, item.assigned_to.name);
-      if (item.reviewed_by?.id && !map.has(item.reviewed_by.id)) map.set(item.reviewed_by.id, item.reviewed_by.name);
-    });
-    return Array.from(map.entries())
-      .map(([id, name]) => ({ id, name }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [result?.items]);
+  const staffPeople = useTaxStaffPeople(context, { seedReturns: result?.items, skipReturnsFetch: true });
 
   const meName = useMemo(
-    () => knownPeople.find((person) => person.id === context.user_id)?.name,
-    [knownPeople, context.user_id],
+    () => staffPeople.find((person) => person.id === context.user_id)?.name,
+    [staffPeople, context.user_id],
   );
   const otherPeople = useMemo(
-    () => knownPeople.filter((person) => person.id !== context.user_id),
-    [knownPeople, context.user_id],
+    () => staffPeople.filter((person) => person.id !== context.user_id),
+    [staffPeople, context.user_id],
   );
 
   const visibleItems = useMemo(() => {
@@ -243,15 +253,24 @@ export function TaxReturns(): ReactElement {
     || reviewMine || dueFilter || reviewerParam || unpaidOnly || quickStage
     || (rawState && rawState !== 'open'),
   );
-  const pageCount = result ? Math.max(1, Math.ceil(result.total / requestPerPage)) : 1;
+  const pageCount = useClientScan
+    ? Math.max(1, Math.ceil(visibleItems.length / PER_PAGE))
+    : (result ? Math.max(1, Math.ceil(result.total / PER_PAGE)) : 1);
+  const displayedItems = useMemo(() => {
+    if (!useClientScan) return visibleItems;
+    const start = (page - 1) * PER_PAGE;
+    return visibleItems.slice(start, start + PER_PAGE);
+  }, [useClientScan, visibleItems, page]);
+  const pastEnd = Boolean(result && displayedItems.length === 0 && (
+    useClientScan ? visibleItems.length > 0 && page > pageCount : result.total > 0 && result.items.length === 0
+  ));
   const range = useMemo(() => {
-    if (!result || visibleItems.length === 0) return '';
-    if (hasClientSideFilter || effectiveState !== 'all') {
-      return `${visibleItems.length} ${visibleItems.length === 1 ? 'return' : 'returns'} shown`;
-    }
-    const first = (result.page - 1) * requestPerPage + 1;
-    return `${first}–${first + visibleItems.length - 1} of ${result.total}`;
-  }, [result, visibleItems.length, hasClientSideFilter, effectiveState, requestPerPage]);
+    if (!result || displayedItems.length === 0) return '';
+    const first = (page - 1) * PER_PAGE + 1;
+    const last = first + displayedItems.length - 1;
+    const totalShown = useClientScan ? visibleItems.length : result.total;
+    return `${first}–${last} of ${totalShown}`;
+  }, [result, displayedItems.length, page, useClientScan, visibleItems.length]);
   const years = useMemo(() => {
     const current = Number(guamToday().slice(0, 4));
     return Array.from({ length: 7 }, (_, index) => current - index);
@@ -274,6 +293,13 @@ export function TaxReturns(): ReactElement {
       const saved = await taxPracticeApi.transitionReturn(item.id, nextStageId);
       setResult((current) => {
         if (!current) return current;
+        if (stageId && saved.stage?.id !== stageId) {
+          return {
+            ...current,
+            total: Math.max(0, current.total - 1),
+            items: current.items.filter((row) => row.id !== item.id),
+          };
+        }
         return {
           ...current,
           items: current.items.map((row) => (row.id === item.id ? {
@@ -494,41 +520,62 @@ export function TaxReturns(): ReactElement {
         <div className="space-y-2" role="status" aria-label="Loading returns">
           {[0, 1, 2, 3].map((row) => <Skeleton key={row} className="h-14 w-full rounded-xl" />)}
         </div>
-      ) : result && visibleItems.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-neutral-300 bg-white px-5 py-10 text-center">
-          {result.total > 0 && result.items.length === 0 ? (
-            <>
-              <h2 className="text-base font-bold text-neutral-950">This page is past the end of the list</h2>
-              <Button type="button" variant="outline" className="mt-4" onClick={() => setParam({ page: null })}>Back to page 1</Button>
-            </>
-          ) : hiddenFinishedCount > 0 && !filtered ? (
-            <>
-              <h2 className="text-base font-bold text-neutral-950">No open returns right now</h2>
-              <p className="mt-1 text-sm text-neutral-600">
-                {hiddenFinishedCount === 1 ? '1 finished return is hidden.' : `${hiddenFinishedCount} finished returns are hidden.`} Switch to Finished or All to view them.
-              </p>
-              <Button type="button" variant="outline" className="mt-4" onClick={() => setParam({ state: 'all' })}>Show all returns</Button>
-            </>
-          ) : filtered ? (
-            <>
-              <h2 className="text-base font-bold text-neutral-950">No returns match</h2>
-              <p className="mt-1 text-sm text-neutral-600">Try another search, or clear the filters.</p>
-              <Button type="button" variant="outline" className="mt-4" onClick={clearFilters}>Clear filters</Button>
-            </>
-          ) : (
-            <>
-              <h2 className="text-base font-bold text-neutral-950">No returns yet</h2>
-              <p className="mt-1 text-sm text-neutral-600">Create a return or a notice response for one of your clients.</p>
-              <Button type="button" className="mt-4" onClick={() => setParam({ new: 'return' }, false)}>
-                <FilePlus2 aria-hidden="true" className="mr-2 h-4 w-4" />New return
+      ) : result && displayedItems.length === 0 ? (
+        <div className="space-y-3">
+          <div className="rounded-2xl border border-dashed border-neutral-300 bg-white px-5 py-10 text-center">
+            {pastEnd ? (
+              <>
+                <h2 className="text-base font-bold text-neutral-950">This page is past the end of the list</h2>
+                <Button type="button" variant="outline" className="mt-4" onClick={() => setParam({ page: null })}>Back to page 1</Button>
+              </>
+            ) : hiddenFinishedCount > 0 && !filtered ? (
+              <>
+                <h2 className="text-base font-bold text-neutral-950">No open returns right now</h2>
+                <p className="mt-1 text-sm text-neutral-600">
+                  {hiddenFinishedCount === 1 ? '1 finished return is hidden.' : `${hiddenFinishedCount} finished returns are hidden.`} Switch to Finished or All to view them.
+                </p>
+                <Button type="button" variant="outline" className="mt-4" onClick={() => setParam({ state: 'all' })}>Show all returns</Button>
+              </>
+            ) : filtered ? (
+              <>
+                <h2 className="text-base font-bold text-neutral-950">No returns match</h2>
+                <p className="mt-1 text-sm text-neutral-600">
+                  {scanCapped
+                    ? `Checked the newest ${result.items.length} of ${result.total} returns. Narrow the tax year or search to check older returns, or clear the filters.`
+                    : 'Try another search, or clear the filters.'}
+                </p>
+                <Button type="button" variant="outline" className="mt-4" onClick={clearFilters}>Clear filters</Button>
+              </>
+            ) : (
+              <>
+                <h2 className="text-base font-bold text-neutral-950">No returns yet</h2>
+                <p className="mt-1 text-sm text-neutral-600">Create a return or a notice response for one of your clients.</p>
+                <Button type="button" className="mt-4" onClick={() => setParam({ new: 'return' }, false)}>
+                  <FilePlus2 aria-hidden="true" className="mr-2 h-4 w-4" />New return
+                </Button>
+              </>
+            )}
+          </div>
+          {pageCount > 1 && (
+            <nav aria-label="Return pages" className="flex items-center justify-end gap-2 text-sm text-neutral-600">
+              <Button type="button" variant="outline" disabled={page <= 1} onClick={() => setParam({ page: page - 1 > 1 ? String(page - 1) : null }, false)} aria-label="Previous page">
+                <ChevronLeft aria-hidden="true" className="h-4 w-4" />
               </Button>
-            </>
+              <Button type="button" variant="outline" disabled={page >= pageCount} onClick={() => setParam({ page: String(page + 1) }, false)} aria-label="Next page">
+                <ChevronRight aria-hidden="true" className="h-4 w-4" />
+              </Button>
+            </nav>
           )}
         </div>
       ) : result ? (
         <div className={loading ? 'opacity-60 transition-opacity motion-reduce:transition-none' : undefined} aria-busy={loading || undefined}>
+          {scanCapped && (
+            <p className="mb-3 rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 py-2 text-xs text-neutral-700">
+              Checked the newest {result.items.length} of {result.total} returns. Choose a tax year or search to check older returns.
+            </p>
+          )}
           <ul className="space-y-2 sm:hidden" aria-label="Returns">
-            {visibleItems.map((item) => {
+            {displayedItems.map((item) => {
               const late = isReturnLate(item, today);
               return (
                 <li key={item.id}>
@@ -569,9 +616,9 @@ export function TaxReturns(): ReactElement {
                 </TableRow>
               </TableHeader>
               <TableBody className="bg-white">
-                {visibleItems.map((item) => {
+                {displayedItems.map((item) => {
                   const late = isReturnLate(item, today);
-                  const rowBusy = savingRowId === item.id;
+                  const anyRowBusy = savingRowId !== null;
                   const stageMissingFromActive = Boolean(item.stage && !activeStages.some((stage) => stage.id === item.stage?.id));
                   const preparerOptions = [
                     ...(item.assigned_to?.id && item.assigned_to.id !== context.user_id && !otherPeople.some((person) => person.id === item.assigned_to?.id)
@@ -593,7 +640,7 @@ export function TaxReturns(): ReactElement {
                             aria-label={`Stage for ${item.client_display_name ?? 'Tax client'} ${item.tax_year}`}
                             className={inlineSelectClass}
                             value={item.stage ? String(item.stage.id) : ''}
-                            disabled={rowBusy}
+                            disabled={anyRowBusy}
                             onChange={(event) => { void handleInlineStageChange(item, event.target.value); }}
                           >
                             {!item.stage && <option value="">No stage yet</option>}
@@ -619,7 +666,7 @@ export function TaxReturns(): ReactElement {
                           aria-label={`Preparer for ${item.client_display_name ?? 'Tax client'} ${item.tax_year}`}
                           className={inlineSelectClass}
                           value={item.assigned_to?.id ? String(item.assigned_to.id) : ''}
-                          disabled={rowBusy}
+                          disabled={anyRowBusy}
                           onChange={(event) => { void handleInlinePreparerChange(item, event.target.value); }}
                         >
                           <option value="">Nobody yet</option>
@@ -664,6 +711,7 @@ export function TaxReturns(): ReactElement {
       <TaxReturnFormDialog
         open={creating}
         stages={stages}
+        people={staffPeople}
         startAsNotice={params.get('new') === 'notice'}
         clientId={clientId ?? null}
         clientName={clientId && clientName?.id === clientId ? clientName.name : undefined}

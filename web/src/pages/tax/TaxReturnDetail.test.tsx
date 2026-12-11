@@ -12,6 +12,7 @@ import { TaxReturnDetail } from './TaxReturnDetail';
 const mocks = vi.hoisted(() => ({
   api: {
     getReturn: vi.fn(), updateReturn: vi.fn(), transitionReturn: vi.fn(), listWorkflowStages: vi.fn(), listReturnEvents: vi.fn(),
+    listReturns: vi.fn(),
     createIncomeSource: vi.fn(), updateIncomeSource: vi.fn(), deleteIncomeSource: vi.fn(), listDocuments: vi.fn(),
     listConsents: vi.fn(), getInvoiceLink: vi.fn(), syncInvoicePayment: vi.fn(), listClients: vi.fn(),
   },
@@ -73,6 +74,14 @@ beforeEach(() => {
   mocks.user.capabilities = [];
   mocks.api.getReturn.mockResolvedValue(record());
   mocks.api.listWorkflowStages.mockResolvedValue(STAGES);
+  mocks.api.listReturns.mockResolvedValue({
+    items: [
+      { id: 99, tax_client_id: 5, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'guam', due_on: null, stage: null, filed_at: null, assigned_to: { id: 3, name: 'Example Preparer' }, reviewed_by: { id: 9, name: 'Sample Checker' } },
+    ],
+    page: 1,
+    perPage: 100,
+    total: 1,
+  });
 });
 afterEach(cleanup);
 
@@ -171,6 +180,55 @@ describe('Return page', () => {
     await userEvent.click(screen.getByRole('button', { name: /Send for review/ }));
     await waitFor(() => expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 3));
     expect(await screen.findByText(/Sent to In Review for Example Preparer/)).toBeTruthy();
+  });
+
+  it('lets a preparer pick another staff reviewer when sending for review and moves the stage before assigning', async () => {
+    const callOrder: string[] = [];
+    mocks.api.transitionReturn.mockImplementationOnce(async () => {
+      callOrder.push('transition');
+      return record({ stage: { id: 3, name: 'In Review', slug: 'in_review', color: null, is_terminal: false } });
+    });
+    mocks.api.updateReturn.mockImplementationOnce(async () => {
+      callOrder.push('assign');
+      return record({
+        stage: { id: 3, name: 'In Review', slug: 'in_review', color: null, is_terminal: false },
+        reviewed_by: { id: 9, name: 'Sample Checker' },
+      });
+    });
+
+    renderDetail();
+    await screen.findByRole('heading', { name: 'Details & team' });
+
+    // Colleague appears in Details & team Reviewer picker
+    const detailsReviewer = screen.getByLabelText('Reviewer');
+    await waitFor(() => expect(within(detailsReviewer).getByRole('option', { name: 'Sample Checker' })).toBeTruthy());
+
+    // Clicking Send for review without a reviewer opens the hand-off picker with Sample Checker available
+    await userEvent.click(screen.getByRole('button', { name: /Send for review/ }));
+    const handoffReviewer = await screen.findByLabelText('Reviewer for this hand-off');
+    expect(within(handoffReviewer).getByRole('option', { name: 'Sample Checker' })).toBeTruthy();
+    await userEvent.selectOptions(handoffReviewer, '9');
+    await userEvent.click(screen.getByRole('button', { name: /Confirm & send for review/ }));
+
+    await waitFor(() => expect(screen.getByText('Sent to In Review for Sample Checker.')).toBeTruthy());
+    expect(callOrder).toEqual(['transition', 'assign']);
+    expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 3);
+    expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { reviewed_by_id: 9 });
+  });
+
+  it('does not assign a reviewer when Send for review stage move is refused', async () => {
+    mocks.api.transitionReturn.mockRejectedValueOnce(new ApiError('Signature required', 422, undefined, { code: 'signature_required_before_filing' }));
+
+    renderDetail();
+    await screen.findByRole('heading', { name: 'Details & team' });
+    await userEvent.click(screen.getByRole('button', { name: /Send for review/ }));
+    const handoffReviewer = await screen.findByLabelText('Reviewer for this hand-off');
+    await waitFor(() => expect(within(handoffReviewer).getByRole('option', { name: 'Sample Checker' })).toBeTruthy());
+    await userEvent.selectOptions(handoffReviewer, '9');
+    await userEvent.click(screen.getByRole('button', { name: /Confirm & send for review/ }));
+
+    expect(await screen.findByText('The taxpayer’s signature comes first.')).toBeTruthy();
+    expect(mocks.api.updateReturn).not.toHaveBeenCalled();
   });
 
   it('returns to the list with the same filters it was opened from', async () => {

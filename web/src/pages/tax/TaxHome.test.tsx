@@ -17,12 +17,16 @@ const mocks = vi.hoisted(() => ({
     createClient: vi.fn(),
     createReturn: vi.fn(),
   },
+  adminApi: {
+    grants: vi.fn(),
+  },
   workApi: {
     listDailyTasks: vi.fn(),
   },
 }));
 
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks.taxApi }));
+vi.mock('@/services/tax-practice-admin', () => ({ taxPracticeAdminApi: mocks.adminApi }));
 vi.mock('@/services/tax-practice-work', () => ({ taxWorkApi: mocks.workApi }));
 
 const context = {
@@ -123,6 +127,10 @@ beforeEach(() => {
 
   mocks.taxApi.listWorkflowStages.mockResolvedValue(STAGES);
   mocks.taxApi.listClients.mockResolvedValue({ items: [], page: 1, perPage: 1, total: 14 });
+  mocks.adminApi.grants.mockResolvedValue([
+    { id: 1, user_id: 7, user_name: 'Sample Reviewer', user_email: 'reviewer@example.com', tax_role: 'admin', status: 'active', revoked_at: null, user_active: true },
+    { id: 2, user_id: 8, user_name: 'Colleague Checker', user_email: 'checker@example.com', tax_role: 'employee', status: 'active', revoked_at: null, user_active: true },
+  ]);
   mocks.taxApi.listReturns.mockResolvedValue({
     items: [
       // Late (older) + In Review + waiting for user #7 + unpaid
@@ -237,6 +245,32 @@ describe('Tax Home overview', () => {
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
 
     await userEvent.click(screen.getByRole('button', { name: /New return/ }));
-    expect(await screen.findByRole('dialog', { name: 'New tax return' })).toBeTruthy();
+    const dialog = await screen.findByRole('dialog', { name: 'New tax return' });
+    expect(within(within(dialog).getByLabelText('Reviewer')).getByRole('option', { name: 'Colleague Checker' })).toBeTruthy();
+  });
+
+  it('scans past page 1 for late returns and avoids saying "on track" when results are capped', async () => {
+    const cleanPage = (page: number) => Array.from({ length: 100 }, (_, index) => taxReturn({
+      id: page * 1000 + index,
+      client_display_name: `On Time Client ${page}-${index}`,
+      due_on: '2027-04-15',
+      stage: { id: 1, name: 'In Preparation', slug: 'in_preparation', color: null, is_terminal: false },
+      reviewed_by: null,
+      balance_due_cents: 0,
+      payment_status: 'paid',
+    }));
+
+    mocks.taxApi.listReturns.mockImplementation(({ page }: { page?: number }) => Promise.resolve({
+      items: cleanPage(page ?? 1),
+      page: page ?? 1,
+      perPage: 100,
+      total: 1200,
+    }));
+
+    renderHome();
+    await screen.findByRole('region', { name: 'Practice overview' });
+    expect(screen.getByText(/None in the newest loaded returns/)).toBeTruthy();
+    expect(screen.getByText(/No late returns in the newest 1000 of 1200 returns/)).toBeTruthy();
+    expect(screen.queryByText(/Every open return is on track/)).toBeNull();
   });
 });

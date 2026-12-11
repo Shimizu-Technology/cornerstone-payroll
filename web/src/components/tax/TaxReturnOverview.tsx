@@ -13,8 +13,8 @@ import {
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import {
-  taxPracticeApi, type TaxOutcomeStatus, type TaxReturnDetail, type TaxReturnFilingStatus, type TaxSignatureStatus,
-  type TaxWorkflowStage,
+  taxPracticeApi, type TaxOutcomeStatus, type TaxPersonReference, type TaxReturnDetail, type TaxReturnFilingStatus,
+  type TaxSignatureStatus, type TaxWorkflowStage,
 } from '@/services/tax-practice';
 import { DetailItem } from './TaxFormParts';
 import { PersonSelect } from './TaxPickers';
@@ -49,12 +49,13 @@ function SignatureNeeded({ status, onMark, busy }: { status?: TaxSignatureStatus
 /** Where the return is in the practice's workflow, and moving it on. */
 interface StagePanelProps extends PanelProps {
   stages: TaxWorkflowStage[];
+  people?: TaxPersonReference[];
   /** The stage list couldn't load: say so instead of claiming there's no other stage. */
   stagesFailed?: boolean;
   onRetryStages?: () => void;
 }
 
-export function TaxReturnStagePanel({ taxReturn, stages, stagesFailed = false, onRetryStages, onSaved }: StagePanelProps): ReactElement {
+export function TaxReturnStagePanel({ taxReturn, stages, people = [], stagesFailed = false, onRetryStages, onSaved }: StagePanelProps): ReactElement {
   const context = useTaxPractice();
   const [target, setTarget] = useState('');
   const [busy, run] = useSingleFlight();
@@ -94,23 +95,34 @@ export function TaxReturnStagePanel({ taxReturn, stages, stagesFailed = false, o
       setFailure(undefined);
       setSignatureRefused(false);
       setNotice(undefined);
+      let moved: TaxReturnDetail;
       try {
-        let current = taxReturn;
-        if (reviewerId !== undefined && reviewerId !== (taxReturn.reviewed_by?.id ?? null)) {
-          current = await taxPracticeApi.updateReturn(taxReturn.id, { reviewed_by_id: reviewerId });
-          onSaved(current);
-        }
-        const saved = await taxPracticeApi.transitionReturn(taxReturn.id, inReviewStage.id);
-        onSaved(saved);
-        setTarget('');
-        setPickingReviewer(false);
-        setPendingReviewerId('');
-        const reviewerName = saved.reviewed_by?.name ?? current.reviewed_by?.name;
-        setNotice(reviewerName ? `Sent to ${inReviewStage.name} for ${reviewerName}.` : `Moved to ${inReviewStage.name}.`);
+        moved = await taxPracticeApi.transitionReturn(taxReturn.id, inReviewStage.id);
+        onSaved(moved);
       } catch (error) {
         if (errorCode(error) === SIGNATURE_REFUSAL) setSignatureRefused(true);
-        else setFailure(`${validationMessage(error, 'The return couldn’t be sent for review.')} Check the return and try again.`);
+        else setFailure(`${validationMessage(error, 'The return couldn’t be sent for review.')} It stayed where it was.`);
+        return;
       }
+
+      setTarget('');
+      setPickingReviewer(false);
+      setPendingReviewerId('');
+
+      if (reviewerId !== undefined && reviewerId !== (moved.reviewed_by?.id ?? null)) {
+        try {
+          const updated = await taxPracticeApi.updateReturn(taxReturn.id, { reviewed_by_id: reviewerId });
+          onSaved(updated);
+          const reviewerName = updated.reviewed_by?.name;
+          setNotice(reviewerName ? `Sent to ${inReviewStage.name} for ${reviewerName}.` : `Moved to ${inReviewStage.name}.`);
+        } catch (error) {
+          setFailure(`Moved to ${inReviewStage.name}, but the reviewer couldn’t be assigned (${validationMessage(error, 'try again')}). Pick the reviewer under Details & team below.`);
+        }
+        return;
+      }
+
+      const reviewerName = moved.reviewed_by?.name;
+      setNotice(reviewerName ? `Sent to ${inReviewStage.name} for ${reviewerName}.` : `Moved to ${inReviewStage.name}.`);
     });
   }
 
@@ -190,6 +202,7 @@ export function TaxReturnStagePanel({ taxReturn, stages, stagesFailed = false, o
                 label="Reviewer for this hand-off"
                 value={pendingReviewerId}
                 current={taxReturn.reviewed_by}
+                people={people}
                 userId={context.user_id}
                 disabled={busy}
                 onChange={setPendingReviewerId}
@@ -374,7 +387,11 @@ interface NotesDraft { notes: string }
 const notesDraft = (taxReturn: TaxReturnDetail): NotesDraft => ({ notes: taxReturn.notes ?? '' });
 
 /** The return's details, with Preparer, Reviewer and team notes editable right in place. */
-export function TaxReturnFacts({ taxReturn, onSaved }: { taxReturn: TaxReturnDetail; onSaved?: (saved: TaxReturnDetail) => void }): ReactElement {
+export function TaxReturnFacts({ taxReturn, people = [], onSaved }: {
+  taxReturn: TaxReturnDetail;
+  people?: TaxPersonReference[];
+  onSaved?: (saved: TaxReturnDetail) => void;
+}): ReactElement {
   const context = useTaxPractice();
   const { draft, edit, settle } = useReturnDraft(taxReturn, notesDraft);
   const [teamBusy, runTeam] = useSingleFlight();
@@ -434,6 +451,7 @@ export function TaxReturnFacts({ taxReturn, onSaved }: { taxReturn: TaxReturnDet
             label="Preparer"
             value={taxReturn.assigned_to?.id ? String(taxReturn.assigned_to.id) : ''}
             current={taxReturn.assigned_to}
+            people={people}
             userId={context.user_id}
             disabled={teamBusy}
             onChange={(value) => { void savePerson('assigned_to_id', value); }}
@@ -442,6 +460,7 @@ export function TaxReturnFacts({ taxReturn, onSaved }: { taxReturn: TaxReturnDet
             label="Reviewer"
             value={taxReturn.reviewed_by?.id ? String(taxReturn.reviewed_by.id) : ''}
             current={taxReturn.reviewed_by}
+            people={people}
             userId={context.user_id}
             disabled={teamBusy}
             onChange={(value) => { void savePerson('reviewed_by_id', value); }}

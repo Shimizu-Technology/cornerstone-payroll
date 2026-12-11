@@ -30,8 +30,13 @@ function stageProblem(error: unknown): string {
       return 'A standard stage clashes with one of your existing stages. Rename that stage, then try again.';
     case 'tax_admin_required':
       return 'Only Tax admins can change stages.';
-    default:
-      return `${validationMessage(error, 'The stage couldn’t be saved.')} Nothing was changed.`;
+    default: {
+      const message = validationMessage(error, 'The stage couldn’t be saved.');
+      if (/\bslug\b/i.test(message) && /already|taken|used/i.test(message)) {
+        return 'A stage with that name already exists. Choose another name. Nothing was changed.';
+      }
+      return `${message} Nothing was changed.`;
+    }
   }
 }
 
@@ -103,11 +108,16 @@ function StageDialog({ stage, nextPosition, onClose, onSaved }: StageDialogProps
       return;
     }
     const trimmedName = form.name.trim();
-    const resolvedSlug = editing ? (editing.slug || stageSlugFromName(trimmedName)) : stageSlugFromName(trimmedName);
     const input: TaxWorkflowStageInput = {
-      name: trimmedName, slug: resolvedSlug, description: form.description.trim() || null, color: form.color || null,
-      notify_client: form.notify_client, requires_signature_before_entry: form.requires_signature_before_entry,
-      requests_signature_on_entry: form.requests_signature_on_entry, is_terminal: form.is_terminal, portal_action_kind: form.portal_action_kind,
+      name: trimmedName,
+      ...(editing ? {} : { slug: stageSlugFromName(trimmedName) }),
+      description: form.description.trim() || null,
+      color: form.color || null,
+      notify_client: form.notify_client,
+      requires_signature_before_entry: form.requires_signature_before_entry,
+      requests_signature_on_entry: form.requests_signature_on_entry,
+      is_terminal: form.is_terminal,
+      portal_action_kind: form.portal_action_kind,
     };
     void run(async () => {
       setFailure(undefined);

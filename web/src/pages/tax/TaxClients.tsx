@@ -13,6 +13,7 @@ import { Segmented } from '@/components/tax/TaxFormParts';
 import {
   CLIENT_TYPE_LABELS, clientListReturnKey, FILING_STATUS_LABELS, isReturnLate, taxClientPath, taxReturnPath,
 } from '@/lib/tax-practice';
+import { fetchTaxReturnsUpToCap } from '@/lib/tax-returns-loader';
 import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import {
@@ -64,6 +65,7 @@ export function TaxClients(): ReactElement {
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [latestReturnsByClient, setLatestReturnsByClient] = useState<Map<number, TaxReturnSummary>>(new Map());
+  const [latestReturnsSummary, setLatestReturnsSummary] = useState<{ loaded: number; total: number; capped: boolean }>();
 
   // The list's search and filters live in the URL, so back, reload and a
   // shared link land on the same list (UX-05).
@@ -116,19 +118,19 @@ export function TaxClients(): ReactElement {
   }, [query, type, status, page, attempt]);
 
   useEffect(() => {
-    if (typeof taxPracticeApi.listReturns !== 'function') return;
     const controller = new AbortController();
-    Promise.resolve(taxPracticeApi.listReturns({ per_page: 100 }, controller.signal))
-      .then((response) => {
-        if (controller.signal.aborted || !response?.items) return;
+    fetchTaxReturnsUpToCap({}, { signal: controller.signal })
+      .then((batch) => {
+        if (controller.signal.aborted) return;
         const map = new Map<number, TaxReturnSummary>();
-        for (const item of response.items) {
+        for (const item of batch.items) {
           const existing = map.get(item.tax_client_id);
           if (!existing || item.tax_year > existing.tax_year || (item.tax_year === existing.tax_year && item.id > existing.id)) {
             map.set(item.tax_client_id, item);
           }
         }
         setLatestReturnsByClient(map);
+        setLatestReturnsSummary({ loaded: batch.items.length, total: batch.total, capped: batch.capped });
       })
       .catch(() => undefined);
     return () => controller.abort();
@@ -311,6 +313,11 @@ export function TaxClients(): ReactElement {
               </TableBody>
             </Table>
           </div>
+          {latestReturnsSummary?.capped && (
+            <p className="mt-2 text-xs text-neutral-600">
+              Latest return badges reflect the newest {latestReturnsSummary.loaded} of {latestReturnsSummary.total} returns. Open a client to see all of their returns.
+            </p>
+          )}
           <nav aria-label="Client pages" className="mt-3 flex items-center justify-between gap-3 text-sm text-neutral-600">
             <span>{range}</span>
             {pageCount > 1 && (

@@ -15,9 +15,11 @@ const mocks = vi.hoisted(() => ({
     getOperationTemplate: vi.fn(), listOperationAssignments: vi.fn(), generateOperationCycle: vi.fn(), completeOperationTask: vi.fn(),
     reopenOperationTask: vi.fn(), updateOperationTask: vi.fn(), createOperationTemplate: vi.fn(),
   },
+  authUser: { role: 'org_admin' as string },
 }));
 vi.mock('@/services/tax-practice-work', () => ({ taxWorkApi: mocks.api }));
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: { listClients: vi.fn() } }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ user: mocks.authUser }) }));
 
 const context = { organization_id: 1, organization_name: 'Example Firm', demo: true, user_id: 3, grant_id: 4 };
 
@@ -53,6 +55,7 @@ const page = <T,>(items: T[]) => ({ items, page: 1, perPage: 50, total: items.le
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.authUser.role = 'org_admin';
   mocks.api.listOperationTasks.mockResolvedValue(page([task({})]));
   mocks.api.listOperationCycles.mockResolvedValue(page([cycle({})]));
   mocks.api.listOperationTemplates.mockResolvedValue({ operation_templates: [template], active_categories: ['bookkeeping'], recurrences: ['monthly'] });
@@ -212,5 +215,13 @@ describe('Operations Boards', () => {
     expect(await screen.findByText('Monthly GRT and bookkeeping')).toBeTruthy();
     expect(screen.getByText(/Only Tax admins create and change templates/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'New template' })).toBeNull();
+  });
+
+  it('hides the Payroll Run Board hand-off card from tax_only staff', async () => {
+    mocks.authUser.role = 'tax_only';
+    renderPage('/tax/operations');
+    await screen.findByRole('list', { name: 'Operations tasks' });
+    expect(screen.queryByRole('link', { name: /Open Payroll Run Board/ })).toBeNull();
+    expect(screen.queryByText(/Looking for Payroll Checklists/)).toBeNull();
   });
 });

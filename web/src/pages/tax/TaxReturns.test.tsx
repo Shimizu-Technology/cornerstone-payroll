@@ -61,13 +61,13 @@ afterEach(cleanup);
 
 describe('Returns pipeline', () => {
   it('reads every filter from the URL, so back and reload land on the same list', async () => {
-    renderList('/tax/returns?year=2026&stage=1&type=notice&agency=guam&payment=unpaid&assigned=me&client=5&page=2');
+    renderList('/tax/returns?year=2026&stage=1&type=notice&agency=guam&payment=unpaid&assigned=me&client=5&state=all&page=2');
     await screen.findByRole('table', { name: 'Returns' });
     expect(mocks.api.listReturns).toHaveBeenCalledWith({
       q: '', tax_year: 2026, tax_workflow_stage_id: 1, return_type: 'notice', jurisdiction: 'guam', payment_status: 'unpaid',
       assigned_to_id: 3, tax_client_id: 5, page: 2, per_page: 50,
     }, expect.any(AbortSignal));
-    expect(sessionStorage.getItem('tax-practice:3:1:return-list-search')).toBe('?year=2026&stage=1&type=notice&agency=guam&payment=unpaid&assigned=me&client=5&page=2');
+    expect(sessionStorage.getItem('tax-practice:3:1:return-list-search')).toBe('?year=2026&stage=1&type=notice&agency=guam&payment=unpaid&assigned=me&client=5&state=all&page=2');
   });
 
   it('mentions Guam time once in the subtitle, keeps the table header clean and sticky', async () => {
@@ -83,12 +83,12 @@ describe('Returns pipeline', () => {
   });
 
   it('changes a filter in the URL and clears back to page one', async () => {
-    renderList('/tax/returns?page=3');
+    renderList('/tax/returns?state=all&page=3');
     await screen.findByRole('table', { name: 'Returns' });
     await userEvent.selectOptions(screen.getByLabelText('Type'), 'notice');
-    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns?type=notice'));
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns?state=all&type=notice'));
     await userEvent.click(screen.getByRole('radio', { name: 'Assigned to me' }));
-    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns?type=notice&assigned=me'));
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns?state=all&type=notice&assigned=me'));
     await userEvent.click(screen.getByRole('button', { name: /Clear filters/ }));
     await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns'));
   });
@@ -230,5 +230,72 @@ describe('Returns pipeline', () => {
     await waitFor(() => expect(mocks.api.createReturn).toHaveBeenCalledWith(expect.objectContaining({
       tax_client_id: 5, reviewed_by_id: 3,
     })));
+  });
+
+  it('scans past page 1 so Late and Waiting for my review never miss older returns', async () => {
+    const page1 = Array.from({ length: 100 }, (_, index) => summary({
+      id: 1000 + index,
+      client_display_name: `Current Year Client ${index}`,
+      tax_year: 2026,
+      due_on: '2029-04-15',
+      reviewed_by: null,
+    }));
+    const page2 = [
+      summary({
+        id: 2001,
+        client_display_name: 'Older Late Review Client',
+        tax_year: 2024,
+        due_on: '2025-04-15',
+        stage: { id: 2, name: 'In Review', slug: 'in_review', color: null, is_terminal: false },
+        reviewed_by: { id: 3, name: 'Sample Checker' },
+      }),
+    ];
+    mocks.api.listReturns.mockImplementation(({ page }: { page?: number }) => Promise.resolve(
+      page === 2
+        ? { items: page2, page: 2, perPage: 100, total: 101 }
+        : { items: page1, page: 1, perPage: 100, total: 101 },
+    ));
+
+    renderList('/tax/returns?due=late&review=me');
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    expect(within(table).getByText('Older Late Review Client')).toBeTruthy();
+    expect(mocks.api.listReturns).toHaveBeenCalledWith(expect.objectContaining({ page: 1, per_page: 100 }), expect.any(AbortSignal));
+    expect(mocks.api.listReturns).toHaveBeenCalledWith(expect.objectContaining({ page: 2, per_page: 100 }), expect.any(AbortSignal));
+  });
+
+  it('disables all row inline dropdowns while a save is in flight and removes a row moved out of an active stage filter', async () => {
+    let finishMove: (value: unknown) => void = () => undefined;
+    mocks.api.listReturns.mockResolvedValue({
+      items: [
+        summary({ id: 71, client_display_name: 'First Taxpayer', stage: { id: 1, name: 'In Preparation', color: null, is_terminal: false } }),
+        summary({ id: 72, client_display_name: 'Second Taxpayer', stage: { id: 1, name: 'In Preparation', color: null, is_terminal: false } }),
+      ],
+      page: 1,
+      perPage: 100,
+      total: 2,
+    });
+    mocks.api.transitionReturn.mockImplementation(() => new Promise((resolve) => { finishMove = resolve; }));
+
+    renderList('/tax/returns?stage=1');
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    const firstStage = within(table).getByLabelText('Stage for First Taxpayer 2026') as HTMLSelectElement;
+    const secondStage = within(table).getByLabelText('Stage for Second Taxpayer 2026') as HTMLSelectElement;
+    const secondPreparer = within(table).getByLabelText('Preparer for Second Taxpayer 2026') as HTMLSelectElement;
+
+    const movePromise = userEvent.selectOptions(firstStage, '2');
+    await waitFor(() => {
+      expect(firstStage.disabled).toBe(true);
+      expect(secondStage.disabled).toBe(true);
+      expect(secondPreparer.disabled).toBe(true);
+    });
+
+    finishMove({ ...summary({ id: 71, client_display_name: 'First Taxpayer' }), stage: { id: 2, name: 'In Review', color: null, is_terminal: false } });
+    await movePromise;
+
+    await waitFor(() => {
+      expect(within(table).queryByText('First Taxpayer')).toBeNull();
+      expect(within(table).getByText('Second Taxpayer')).toBeTruthy();
+      expect(secondStage.disabled).toBe(false);
+    });
   });
 });
