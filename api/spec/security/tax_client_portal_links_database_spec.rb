@@ -148,10 +148,17 @@ RSpec.describe "Tax Client Portal links database guards", :rls do
       "policies" => %w[
         tax_isolation:*:restrictive
         tax_portal_select:r:permissive
+        tax_portal_update:w:permissive
         tax_staff:*:permissive
         tax_system:*:permissive
       ]
     )
+    # p3.03 (#984): the portal may update only its acting link, and only
+    # notification_preference.
+    update_policy = connection.select_one("SELECT qual, with_check FROM pg_policies " \
+      "WHERE tablename = 'tax_client_account_links' AND policyname = 'tax_portal_update'")
+    expect(update_policy.values).to all(include("app_try_tax_portal_link_id()", "'active'", "app_try_tax_client_id()"))
+    expect(DatabaseIntegrity.snapshot_sql(connection)).to include("CREATE OR REPLACE TRIGGER #{TaxClientPortalCoreGuards::GUARD_TRIGGER_NAME}")
 
     [
       TaxClientPortalGuards::LINKS_FOR_USER_SIGNATURE,
@@ -235,17 +242,34 @@ RSpec.describe "Tax Client Portal links database guards", :rls do
       expect(TaxClientAccountLink.pluck(:id)).to match_array([ link_a1.id, link_a2.id, pending_sibling.id ])
     end
 
+    co_contact = create(:user, organization: org_a, company: nil, role: :tax_client,
+      email: "co.contact.db@example.test", name: "Synthetic Co Contact")
+    co_contact_link = TenantScope.with_tax_staff(org_a.id) do
+      TaxClientAccountLink.create!(
+        organization: org_a,
+        tax_client: client_a1,
+        user: co_contact,
+        relationship: "spouse",
+        authorization_basis: "joint_return_spouse",
+        status: "active",
+        accepted_at: Time.current
+      )
+    end
+
     # Portal scope sees ONLY active links on the scoped tax_client_id (never pending
     # invitations with invite_token_digest/invited_email), records link_id on Context,
-    # and refuses UPDATE/INSERT/DELETE in portal scope.
+    # updates only the acting link's notification_preference (p3.03, #984), and
+    # refuses every other UPDATE plus INSERT/DELETE in portal scope.
     TenantScope.with_tax_portal(org_a.id, client_a1.id, link_id: link_a1.id) do
       expect(TenantScope.current.link_id).to eq(link_a1.id)
-      expect(TaxClientAccountLink.pluck(:id)).to eq([ link_a1.id ])
+      expect(connection.select_value("SELECT app_try_tax_portal_link_id()")).to eq(link_a1.id)
+      expect(TaxClientAccountLink.pluck(:id)).to contain_exactly(link_a1.id, co_contact_link.id)
       expect(TaxClientAccountLink.where(id: pending_sibling.id).count).to eq(0)
 
       # Identical nesting or inner call without link_id succeeds; conflicting link_id raises.
       TenantScope.with_tax_portal(org_a.id, client_a1.id) do
-        expect(TaxClientAccountLink.count).to eq(1)
+        expect(TaxClientAccountLink.count).to eq(2)
+        expect(connection.select_value("SELECT app_try_tax_portal_link_id()")).to eq(link_a1.id)
       end
       expect {
         TenantScope.with_tax_portal(org_a.id, client_a1.id, link_id: link_a2.id) { nil }
@@ -253,7 +277,23 @@ RSpec.describe "Tax Client Portal links database guards", :rls do
 
       expect(connection.exec_update(
         "UPDATE tax_client_account_links SET notification_preference = 'none' WHERE id = #{link_a1.id}"
+      )).to eq(1)
+      # Another contact's link on the same client is outside the acting-link fence.
+      expect(connection.exec_update(
+        "UPDATE tax_client_account_links SET notification_preference = 'none' WHERE id = #{co_contact_link.id}"
       )).to eq(0)
+      {
+        "status = 'revoked', revoked_at = now()" => /tax_client_account_link_portal_guarded/,
+        "relationship = 'self', authorization_basis = 'self'" => /tax_client_account_link_portal_guarded/,
+        "user_id = #{co_contact.id}" => /tax_client_account_link_portal_guarded/,
+        "notification_preference = 'email', authorization_notes = 'planted'" => /tax_client_account_link_portal_guarded/
+      }.each do |assignment, pattern|
+        refused(pattern) { connection.exec_update("UPDATE tax_client_account_links SET #{assignment} WHERE id = #{link_a1.id}") }
+      end
+      # Moving the acting link to another client fails the policy's WITH CHECK.
+      refused(/row-level security|tax_client_account_link_portal_guarded|foreign key/) do
+        connection.exec_update("UPDATE tax_client_account_links SET tax_client_id = #{client_a2.id} WHERE id = #{link_a1.id}")
+      end
       expect(connection.exec_update(
         "UPDATE tax_client_account_links SET user_id = #{dual_user.id}, status = 'active' WHERE id = #{pending_sibling.id}"
       )).to eq(0)
@@ -271,8 +311,18 @@ RSpec.describe "Tax Client Portal links database guards", :rls do
       end
     end
 
+    # Without an acting link the portal can't update any link.
+    TenantScope.with_tax_portal(org_a.id, client_a1.id) do
+      expect(connection.exec_update("UPDATE tax_client_account_links SET notification_preference = 'email'")).to eq(0)
+    end
+
     # Even in Tax staff scope, payroll_app holds no DELETE on tax_client_account_links.
     TenantScope.with_tax_staff(org_a.id) do
+      expect(TaxClientAccountLink.find(link_a1.id).notification_preference).to eq("none")
+      # Staff edits are outside the portal-only column guard.
+      expect(connection.exec_update(
+        "UPDATE tax_client_account_links SET authorization_notes = 'Staff note' WHERE id = #{link_a1.id}"
+      )).to eq(1)
       refused(/permission denied/) do
         connection.exec_delete("DELETE FROM tax_client_account_links WHERE id = #{link_a1.id}")
       end

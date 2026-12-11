@@ -58,6 +58,24 @@ RSpec.describe "Isolated Tax RLS runtime helpers" do
       expect(sql).not_to include("current_setting('app.rls_mode', true) = 'system'")
     end
 
+    it "pins portal insert and update conditions and supports organization-wide portal reads" do
+      sql = RlsDatabase.install_tax_policy_sql("public", "tax_client_account_links",
+        portal: { client_column: "tax_client_id", commands: %i[select insert update], insert_condition: "kind = 'portal'",
+                  update_condition: "id = app_try_tax_portal_link_id()" })
+      lines = sql.lines.to_h { |line| [ line[/CREATE POLICY (\w+)/, 1], line ] }
+      expect(lines["tax_portal_select"]).not_to include("kind = 'portal'", "app_try_tax_portal_link_id")
+      expect(lines["tax_portal_insert"]).to match(/WITH CHECK \(.*app_try_tax_client_id\(\).*kind = 'portal'.*\)/)
+      expect(lines["tax_portal_update"]).to match(/USING \(.*app_try_tax_portal_link_id.*\) WITH CHECK \(.*app_try_tax_portal_link_id.*\)/)
+
+      stages = RlsDatabase.install_tax_policy_sql("public", "tax_workflow_stages",
+        portal: { organization_wide: true, condition: "is_active = true" })
+      select = stages.lines.find { |line| line.start_with?("CREATE POLICY tax_portal_select") }
+      expect(select).to include("app_try_organization_id()", "'portal'", "is_active = true")
+      expect(select).not_to include("app_try_tax_client_id")
+      expect { RlsDatabase.tax_policy_signatures(portal: { organization_wide: true, client_column: "id" }) }
+        .to raise_error(ArgumentError, /organization_wide/)
+    end
+
     it "applies the intake update condition to both USING and WITH CHECK" do
       sql = RlsDatabase.install_tax_policy_sql("public", "tax_intake_submissions",
         intake: { submission_column: "id", commands: %i[select update], update_condition: "status = 'pending_review'" })

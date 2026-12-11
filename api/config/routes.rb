@@ -214,6 +214,13 @@ Rails.application.routes.draw do
         get :context, to: "context#show"
         get :profiles, to: "profiles#index"
         post "invitations/redeem", to: "invitations#redeem"
+        # Published returns, stage progress, documents and preferences (#984).
+        resources :returns, only: %i[index show] do
+          resources :documents, only: %i[index create] do
+            get :download, on: :member
+          end
+        end
+        resource :preferences, only: %i[show update]
       end if payroll_routes
 
       resources :form_500s, only: [] do

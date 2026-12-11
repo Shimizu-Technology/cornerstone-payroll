@@ -77,10 +77,15 @@ RSpec.describe "Tax return documents database guards", :rls do
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(10)
     status = RlsDatabase.isolated_table_status(connection).find { |row| row["table"] == "tax_return_documents" }
     expect(status).to include("installed" => true, "enabled" => true, "forced" => true, "policy" => true,
-      "policies" => %w[tax_isolation:*:restrictive tax_portal_select:r:permissive tax_staff:*:permissive tax_system:*:permissive])
+      "policies" => %w[tax_isolation:*:restrictive tax_portal_insert:a:permissive tax_portal_select:r:permissive
+        tax_staff:*:permissive tax_system:*:permissive])
     portal = connection.select_value("SELECT qual FROM pg_policies WHERE tablename = 'tax_return_documents' " \
       "AND policyname = 'tax_portal_select'")
-    expect(portal).to include("client_visible = true", "scan_status", "'clean'", "deleted_at IS NULL", "app_try_tax_client_id()")
+    expect(portal).to include("client_visible = true", "scan_status", "'clean'", "upload_source", "'portal'",
+      "deleted_at IS NULL", "app_try_tax_client_id()")
+    insert = connection.select_value("SELECT with_check FROM pg_policies WHERE tablename = 'tax_return_documents' " \
+      "AND policyname = 'tax_portal_insert'")
+    expect(insert).to include("'pending'", "storage_key IS NULL", "portal_visible = true", "documents_enabled = true")
     expect(DatabaseIntegrity.verify!(connection)).to be(true)
   end
 
@@ -123,6 +128,54 @@ RSpec.describe "Tax return documents database guards", :rls do
     expect { TaxReturnDocument.count }.to raise_error(TenantScope::MissingContextError, /tax_return_documents/)
     TenantScope.as_tax_system(reason: "Count every organization's Tax documents", actor: "spec") do
       expect(visible_ids.size).to eq(9)
+    end
+  end
+
+  # p3.03 (#984): a portal upload is a pending, client_visible portal row in
+  # quarantine on a published return that takes documents, and the portal can
+  # follow its own uploads' scan while downloads stay clean-only.
+  it "lets a portal insert only pending portal uploads on a published return and list them in any scan state" do
+    enforce_as_runtime_role!
+    client, tax_return = client_and_return!(org_a, "Alpha")
+    unpublished = TenantScope.with_tax_staff(org_a.id) { TaxReturn.create!(organization: org_a, tax_client: client, tax_year: 2025) }
+    no_documents = TenantScope.with_tax_staff(org_a.id) do
+      TaxReturn.create!(organization: org_a, tax_client: client, tax_year: 2024, portal_visible: true, documents_enabled: false)
+    end
+    TenantScope.with_tax_staff(org_a.id) { tax_return.update!(portal_visible: true) }
+    insert = lambda do |target, **overrides|
+      values = { organization_id: org_a.id, tax_client_id: target.tax_client_id, tax_return_id: target.id, filename: "'x.pdf'",
+        content_type: "'application/pdf'", byte_size: 1, checksum_sha256: "'#{'b' * 64}'", quarantine_key: "'#{key(quarantine, target)}'",
+        client_visible: true, upload_source: "'portal'", scan_status: "'pending'", created_at: "now()", updated_at: "now()" }
+        .merge(overrides)
+      connection.select_value("INSERT INTO tax_return_documents (#{values.keys.join(', ')}) VALUES (#{values.values.join(', ')}) " \
+        "RETURNING id")
+    end
+    staff_pending = document!(tax_return, visible: true, status: "pending")
+
+    TenantScope.with_tax_portal(org_a.id, client.id) do
+      uploaded = insert.call(tax_return)
+      expect(visible_ids).to eq([ uploaded ])
+      expect(visible_ids).not_to include(staff_pending.id)
+      {
+        "a staff upload" => { upload_source: "'staff'" },
+        "a hidden upload" => { client_visible: false },
+        "an already-clean upload" => { scan_status: "'clean'" },
+        "a vault key" => { storage_key: "'#{key(vault, tax_return)}'" }
+      }.each_value do |overrides|
+        refused(/row-level security|tax_return_document_guarded/) { insert.call(tax_return, **overrides) }
+      end
+      refused(/row-level security/) { insert.call(unpublished) }
+      refused(/row-level security/) { insert.call(no_documents) }
+    end
+    uploaded_id = TenantScope.with_tax_staff(org_a.id) { TaxReturnDocument.find_by!(upload_source: "portal").id }
+    TenantScope.as_tax_system(reason: "Settle a spec portal upload as infected", actor: "spec") do
+      TaxReturnDocument.where(id: uploaded_id).update_all(scan_status: "infected", scanned_at: Time.current)
+    end
+    TenantScope.with_tax_portal(org_a.id, client.id) do
+      expect(visible_ids).to eq([ uploaded_id ])
+      expect(TaxReturnDocument.portal_visible.pluck(:id)).to be_empty
+      expect(TaxReturnDocument.portal_listed.pluck(:id)).to eq([ uploaded_id ])
+      expect(connection.exec_update("UPDATE tax_return_documents SET scan_status = 'clean'")).to eq(0)
     end
   end
 

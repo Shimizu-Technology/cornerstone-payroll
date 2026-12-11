@@ -51,7 +51,9 @@ RSpec.describe "Clerk MFA route coverage" do
       "/api/v1/employee/links/reactivate", "/api/v1/employee/help", "/api/v1/employee/statements",
       "/api/v1/employee/statements/:id", "/api/v1/employee/statements/:id/pdf",
       "/api/v1/employee/tax_forms", "/api/v1/employee/tax_forms/:id", "/api/v1/employee/tax_forms/:id/pdf",
-      "/api/v1/tax_portal/context", "/api/v1/tax_portal/invitations/redeem"
+      "/api/v1/tax_portal/context", "/api/v1/tax_portal/invitations/redeem", "/api/v1/tax_portal/returns",
+      "/api/v1/tax_portal/returns/:id", "/api/v1/tax_portal/returns/:return_id/documents",
+      "/api/v1/tax_portal/returns/:return_id/documents/:id/download", "/api/v1/tax_portal/preferences"
     )
   end
 

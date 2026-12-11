@@ -25,6 +25,7 @@ class TenantScope
   ISOLATED_SETTING_KEYS = RlsConnection::ISOLATED_SETTINGS.to_h do |name|
     [ name == "app.current_organization_id" ? :organization_id : name.delete_prefix("app.").to_sym, name ]
   end.freeze
+  PORTAL_LINK_SETTING = ISOLATED_SETTING_KEYS.keys.index(:tax_portal_link_id)
 
   def self.with_company(company_id, &)
     refuse_inside_isolated_scope!
@@ -54,11 +55,13 @@ class TenantScope
     enter_isolated("tax_staff", isolated_settings(organization_id: positive_id!(organization_id, "organization"), tax_scope: "staff"), &)
   end
 
+  # link_id also sets app.tax_portal_link_id, which pins the portal's
+  # tax_client_account_links UPDATE policy to the acting link (#984).
   def self.with_tax_portal(organization_id, tax_client_id, link_id: nil, &)
     resolved_link_id = link_id.nil? ? nil : positive_id!(link_id, "tax portal link").to_i
     settings = isolated_settings(
       organization_id: positive_id!(organization_id, "organization"), tax_scope: "portal",
-      tax_client_id: positive_id!(tax_client_id, "tax client")
+      tax_client_id: positive_id!(tax_client_id, "tax client"), tax_portal_link_id: resolved_link_id.to_s
     )
     enter_isolated("tax_portal", settings, link_id: resolved_link_id, &)
   end
@@ -186,8 +189,11 @@ class TenantScope
   def self.enter_isolated(mode, settings, rls_mode: "", link_id: nil)
     context = Context.new(nil, mode, settings, link_id)
     if (active = current)
+      # A nested portal scope without a link_id runs inside the acting link's.
+      inherited = context.link_id.nil? && active.isolated && settings[PORTAL_LINK_SETTING].empty?
+      active_settings = inherited ? active.isolated.dup.tap { |values| values[PORTAL_LINK_SETTING] = "" } : active.isolated
       same_scope = active.company_id == context.company_id && active.mode == context.mode &&
-        active.isolated == context.isolated &&
+        active_settings == context.isolated &&
         (context.link_id.nil? || active.link_id == context.link_id)
       return yield if same_scope
 

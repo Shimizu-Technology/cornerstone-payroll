@@ -46,6 +46,8 @@ RSpec.describe MultipartUploadBodyLimit do
     "/api/v1/admin/invoice_billing_profiles/123/sample_pdf" => 2.megabytes,
     "/api/v1/admin/invoices/import" => 16.megabytes,
     "/api/v1/admin/expenses/123/upload_artifact" => 16.megabytes,
+    "/api/v1/tax_practice/returns/123/documents" => 51.megabytes,
+    "/api/v1/tax_portal/returns/123/documents" => 51.megabytes,
     "/api/v1/admin/invoice_chat_sessions/123/message" => 4 * InvoiceAiAttachmentContentService::MAX_ATTACHMENT_BYTES + 1.megabyte,
     "/api/v1/other" => 26.megabytes
   }
