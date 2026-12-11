@@ -12,6 +12,7 @@ class CompanyModuleSwitch < ApplicationRecord
   after_create_commit :enqueue_credential_termination_reconciliation, if: -> { key == EmployeeCredentials::Manager::KEY }
 
   after_commit { WebsiteHostRegistry.invalidate_public_hosts! if key == ModuleSwitch::WEBSITE_PUBLISHING_KEY }
+  after_commit :enqueue_website_teardown, if: :website_publishing_closed?
 
   scope :open, -> { where(turned_off_at: nil) }
 
@@ -20,6 +21,20 @@ class CompanyModuleSwitch < ApplicationRecord
   end
 
   private
+
+  def website_publishing_closed?
+    key == ModuleSwitch::WEBSITE_PUBLISHING_KEY && saved_change_to_turned_off_at? && turned_off_at.present?
+  end
+
+  # Turning company Website publishing off, directly or through a plan
+  # downgrade, unpublishes the company's site and removes its custom-domain
+  # routing (#989).
+  def enqueue_website_teardown
+    trigger = off_reason.to_s.start_with?(PlatformEntitlements::DowngradeCascade::OFF_REASON_PREFIX) ? "entitlement_revoked" : "company_publishing_off"
+    WebsiteTeardownJob.perform_later(nil, company_id, trigger, turned_off_by_id)
+  rescue StandardError => error
+    PayrollTelemetry.log(:error, "website_teardown_enqueue_failed", company_id: company_id, error_class: error.class.name)
+  end
 
   def enqueue_hr_catch_up
     HrTaskSources.enqueue_catch_up(self)

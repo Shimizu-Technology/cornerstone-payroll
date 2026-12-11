@@ -45,7 +45,7 @@ module Api
               custom_domain_limit: website_runtime_state.fetch(:custom_domain_limit),
               site: site && serialize_site(site),
               pages: pages.map { |page| serialize_page(page) },
-              domains: domains.map { |domain| serialize_domain(domain) },
+              domains: domains.map { |domain| serialize_domain(domain, site) },
               releases_count: site ? site.releases.count : 0
             }
           end
@@ -154,7 +154,7 @@ module Api
             render json: {
               custom_domain_limit: website_runtime_state.fetch(:custom_domain_limit),
               active_claims_count: site.domains.active_claims.count,
-              domains: domains.map { |domain| serialize_domain(domain) }
+              domains: domains.map { |domain| serialize_domain(domain, site) }
             }
           end
 
@@ -168,7 +168,7 @@ module Api
             end
 
             domain = claim_scoped_domain!(site: site, hostname: hostname)
-            render json: { domain: serialize_domain(domain) }, status: :created
+            render json: { domain: serialize_domain(domain, site) }, status: :created
           rescue WebsiteDomainService::DomainLimitExceeded => error
             render json: {
               error: error.message,
@@ -199,7 +199,55 @@ module Api
               actor: current_user,
               request_id: request.request_id
             )
-            render json: { domain: serialize_domain(updated) }
+            render json: {
+              domain: serialize_domain(updated, site),
+              dangling_dns_warning: updated.dangling_dns_warning_at ? WebsiteDomainVerifier.dangling_dns_message(updated, site) : nil
+            }
+          end
+
+          def show_domain
+            site = require_scoped_site!
+            return unless site
+
+            domain = find_scoped_record!(site.domains, params[:id], label: "Domain")
+            return unless domain
+
+            render json: { domain: serialize_domain(domain, site) }
+          end
+
+          # Checks the domain's DNS records now. Proven ownership attaches the
+          # domain to the static host and starts its certificate; the domain
+          # only serves (and gets public form CORS) once that is issued.
+          def verify_domain
+            site = require_scoped_site!
+            return unless site
+
+            domain = find_scoped_record!(site.domains, params[:id], label: "Domain")
+            return unless domain
+            return unless require_publishing_ready!(action: "tenant_domain#verify", event_category: "domain", record: domain)
+
+            domain, check = WebsiteDomainVerifier.check!(site: site, domain: domain, actor: current_user, request_id: request.request_id)
+            render json: {
+              domain: serialize_domain(domain, site),
+              check: {
+                txt_record_found: check.txt_found,
+                cname_target: check.cname_target,
+                cname_ok: check.cname_ok,
+                ownership_proven: check.ownership_proven
+              },
+              message: if check.ownership_proven
+                         "We found your DNS records. HTTPS is being set up, which can take up to an hour."
+                       elsif !check.txt_found
+                         "We couldn't find the TXT record yet. DNS changes can take a while to appear, so check again later."
+                       else
+                         "The domain points somewhere else. Point it at #{site.default_host} and check again."
+                       end
+            }
+          rescue WebsiteDomainVerifier::Refused => error
+            refuse_website_action!(error.message, code: error.code, status: error.status, action: "tenant_domain#verify",
+              event_category: "domain", record: domain)
+          rescue WebsitePublisher::Error => error
+            website_host_failed!(error, action: "tenant_domain#verify", event_category: "domain", record: domain)
           end
 
           def releases_index
@@ -207,7 +255,50 @@ module Api
             return unless site
 
             releases = site.releases.newest_first.limit(50).to_a
-            render json: { releases: releases.map { |release| serialize_release(release) } }
+            render json: { releases: releases.map { |release| serialize_release(release, site) } }
+          end
+
+          def publishing_status
+            site = scoped_site
+            render json: publishing_payload(site)
+          end
+
+          # Freezes the site into a release and queues WebsitePublishJob to
+          # deploy it to the static host.
+          def publish
+            site = require_scoped_site!
+            return unless site
+            return unless require_publishing_ready!(action: "tenant_site_release#publish", event_category: "publish", record: site)
+
+            redirects = params.key?(:redirects) ? redirect_rules_param : nil
+            release = WebsiteReleaseService.request_publish!(
+              site: site, actor: current_user, portal_url: website_portal_url, redirects: redirects,
+              notes: params[:notes], request_id: request.request_id
+            )
+            WebsitePublishJob.perform_later(release.id, site.organization_id, site.company_id, current_user.id)
+            render json: { release: serialize_release(release, site.reload) }, status: :accepted
+          rescue WebsiteReleaseService::Refused => error
+            refuse_website_action!(error.message, code: error.code, status: error.status, action: "tenant_site_release#publish",
+              event_category: "publish", record: site)
+          end
+
+          # One-click rollback: the static host re-serves an earlier release.
+          def rollback_release
+            site = require_scoped_site!
+            return unless site
+
+            release = find_scoped_record!(site.releases, params[:id], label: "Release")
+            return unless release
+            return unless require_publishing_ready!(action: "tenant_site_release#rollback", event_category: "publish", record: release)
+
+            WebsiteReleaseService.rollback!(site: site, release: release, actor: current_user, request_id: request.request_id)
+            site.reload
+            render json: { site: serialize_site(site), release: serialize_release(release.reload, site) }
+          rescue WebsiteReleaseService::Refused => error
+            refuse_website_action!(error.message, code: error.code, status: error.status, action: "tenant_site_release#rollback",
+              event_category: "publish", record: release)
+          rescue WebsitePublisher::Error => error
+            website_host_failed!(error, action: "tenant_site_release#rollback", event_category: "publish", record: release)
           end
 
           def submissions_index
@@ -342,6 +433,87 @@ module Api
             require_scoped_site!
           end
 
+          # The firm's branded portal URL for the /portal redirect, or nil.
+          def website_portal_url
+            nil
+          end
+
+          # Publishing, rollback, and domain checks need the publishing switch
+          # on and a configured static host. Renders and audits the refusal.
+          def require_publishing_ready!(action:, event_category:, record:)
+            unless website_runtime_state.fetch(:publishing_on)
+              refuse_website_action!("Turn on Website publishing first.", code: "website_publishing_off", status: :conflict,
+                action: action, event_category: event_category, record: record)
+              return false
+            end
+            if (failure = WebsitePublisher.configuration_failure)
+              refuse_website_action!("Website publishing isn't available right now. #{failure}", code: "website_publisher_unconfigured",
+                status: :service_unavailable, action: action, event_category: event_category, record: record)
+              return false
+            end
+            true
+          end
+
+          def refuse_website_action!(message, code:, status:, action:, event_category:, record: nil)
+            record_website_audit!(event_category: event_category, action: action, outcome: "denied", reason: code,
+              record_type: record&.class&.name, record_id: record&.id&.to_s)
+            render json: { error: message, code: code }, status: status
+          end
+
+          def website_host_failed!(error, action:, event_category:, record: nil)
+            PayrollTelemetry.log(:error, "website_host_failed", error_class: error.class.name, action: action, request_id: request.request_id)
+            record_website_audit!(event_category: event_category, action: action, outcome: "error", reason: error.message,
+              record_type: record&.class&.name, record_id: record&.id&.to_s, metadata: { error_class: error.class.name })
+            render json: {
+              error: "The website host didn't respond. Nothing changed on your live site. Try again in a few minutes.",
+              code: "website_host_unavailable"
+            }, status: :bad_gateway
+          end
+
+          def redirect_rules_param
+            raw = params[:redirects]
+            return raw unless raw.is_a?(Array)
+
+            raw.map { |rule| rule.is_a?(ActionController::Parameters) ? rule.to_unsafe_h : rule }
+          end
+
+          def publishing_payload(site)
+            failure = WebsitePublisher.configuration_failure
+            publishing_on = website_runtime_state.fetch(:publishing_on)
+            live = site&.published_release
+            building = site&.releases&.where(status: "building")&.newest_first&.first
+            visible_pages = site ? site.pages.where(visible: true).count : 0
+            warnings = if site
+              site.domains.where(dns_status: %w[removed expired failed]).where.not(dangling_dns_warning_at: nil).order(:id).map do |domain|
+                { domain_id: domain.id, hostname: domain.hostname, since: domain.dangling_dns_warning_at.iso8601,
+                  message: WebsiteDomainVerifier.dangling_dns_message(domain, site) }
+              end
+            else
+              []
+            end
+            {
+              publishing_on: publishing_on,
+              publisher_configured: failure.nil?,
+              publisher_unavailable_reason: failure,
+              site_status: site&.status,
+              default_host: site&.default_host,
+              portal_redirect_url: website_portal_url,
+              live_release: live && serialize_release(live, site),
+              building_release: building && serialize_release(building, site),
+              readiness_checks: [
+                readiness_check("website_publishing_on", "Website publishing is on", publishing_on),
+                readiness_check("website_publisher_configured", "Static hosting is configured", failure.nil?),
+                readiness_check("website_site_created", "The site is set up", site.present?),
+                readiness_check("website_has_visible_page", "At least one page is visible", visible_pages.positive?)
+              ],
+              dangling_dns_warnings: warnings
+            }
+          end
+
+          def readiness_check(key, label, passed)
+            { key: key, label: label, status: passed ? "passed" : "failed" }
+          end
+
           def require_scoped_site!
             site = scoped_site
             return site if site
@@ -449,7 +621,8 @@ module Api
             }
           end
 
-          def serialize_domain(domain)
+          def serialize_domain(domain, site)
+            closed = %w[removed expired].include?(domain.dns_status)
             {
               id: domain.id,
               hostname: domain.hostname,
@@ -460,16 +633,25 @@ module Api
               verified_at: domain.verified_at&.iso8601,
               dangling_dns_warning_at: domain.dangling_dns_warning_at&.iso8601,
               is_primary: domain.is_primary,
+              ownership_proven: domain.verified_at.present? && !closed,
+              serving: domain.dns_status == "verified" && domain.ssl_status == "active",
+              verification: closed ? nil : WebsiteDomainVerifier.instructions(domain, site),
+              dangling_dns_warning: domain.dangling_dns_warning_at && (closed || domain.dns_status == "failed") ? WebsiteDomainVerifier.dangling_dns_message(domain, site) : nil,
               created_at: domain.created_at&.iso8601,
               updated_at: domain.updated_at&.iso8601
             }
           end
 
-          def serialize_release(release)
+          def serialize_release(release, site)
+            current = site.published_release_id == release.id && site.status == "published"
             {
               id: release.id,
               version_number: release.version_number,
               status: release.status,
+              current: current,
+              rollback_eligible: !current && WebsiteReleaseService::ROLLBACK_SOURCES.include?(release.status) && release.deploy_id.present?,
+              content_sha256: release.artifact_sha256,
+              file_count: release.snapshot.is_a?(Hash) ? release.snapshot.dig("artifact", "files")&.size : nil,
               published_by_id: release.published_by_id,
               published_at: release.published_at&.iso8601,
               deploy_id: release.deploy_id,

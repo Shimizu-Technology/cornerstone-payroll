@@ -140,15 +140,20 @@ class WebsiteDomainService
       end
     end
 
+    # A domain whose ownership was proven (verified, or waiting for its
+    # certificate) is routed on the static host, so removing it also queues
+    # WebsiteTeardownJob to detach it there and warns the admin to delete the
+    # DNS records (#989).
     def remove_domain!(site:, domain:, actor:, request_id: nil)
       now = Time.current
       was_verified = domain.dns_status == "verified"
+      routed = was_verified || domain.verified_at.present?
       ApplicationRecord.transaction do
         domain.update!(
           dns_status: "removed",
           ssl_status: "removed",
           is_primary: false,
-          dangling_dns_warning_at: (was_verified ? now : domain.dangling_dns_warning_at)
+          dangling_dns_warning_at: (routed ? now : domain.dangling_dns_warning_at)
         )
         WebsiteAuditLog.append!(
           organization_id: site.organization_id,
@@ -159,9 +164,14 @@ class WebsiteDomainService
           record_type: "TenantDomain",
           record_id: domain.id.to_s,
           request_id: request_id,
-          metadata: { hostname: domain.hostname, was_verified: was_verified },
+          metadata: { hostname: domain.hostname, was_verified: was_verified, routed: routed },
           **audit_actor(actor)
         )
+      end
+      # The job skips a domain that isn't removed, so a caller's rolled-back
+      # transaction can't detach a live domain.
+      if routed
+        WebsiteTeardownJob.perform_later(site.organization_id, site.company_id, "domain_removed", actor.is_a?(User) ? actor.id : nil, domain.id)
       end
       domain
     end

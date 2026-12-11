@@ -75,6 +75,12 @@ module Api
             TenantSite.org_scoped.for_organization(@website_organization.id).first
           end
 
+          # /portal on the firm's site sends visitors to its branded Tax Client
+          # Portal host, when the firm has set a portal host label.
+          def website_portal_url
+            TaxPortalOriginRegistry.portal_origin(@website_organization.portal_host_label)
+          end
+
           def claim_scoped_domain!(site:, hostname:)
             WebsiteDomainService.create_org_domain!(
               organization: @website_organization,

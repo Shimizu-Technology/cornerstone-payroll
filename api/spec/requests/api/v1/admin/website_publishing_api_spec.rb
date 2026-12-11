@@ -1,0 +1,221 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# p3.08 (#989): Website admin publish, rollback, custom-domain verification,
+# and teardown warnings, with every refusal audited and admin scoping intact.
+RSpec.describe "Website publishing admin API", type: :request do
+  include ActiveJob::TestHelper
+
+  let(:base_domain) { "sites-platform.example.test" }
+  let(:memory) { WebsitePublisher::Memory.new }
+  let!(:org_a) { create(:organization, name: "Alpha Accounting", slug: "alpha-#{SecureRandom.hex(3)}", portal_host_label: "alpha-#{SecureRandom.hex(2)}") }
+  let!(:org_b) { create(:organization, name: "Beta Accounting", slug: "beta-#{SecureRandom.hex(3)}") }
+  let!(:primary_a) { create(:company, organization: org_a, name: "Alpha Primary") }
+  let!(:company_a1) { create(:company, organization: org_a, name: "Alpha Client One") }
+  let!(:company_a2) { create(:company, organization: org_a, name: "Alpha Client Two") }
+  let!(:org_admin_a) { create(:user, organization: org_a, company: primary_a, role: :org_admin, clerk_id: "user_org_admin_a_#{SecureRandom.hex(4)}") }
+  let!(:client_admin_a1) do
+    create(:user, organization: org_a, company: company_a1, role: :client, client_access_level: "manager", clerk_id: "user_client_a1_#{SecureRandom.hex(4)}").tap do |user|
+      CompanyAssignment.create!(user: user, company: company_a1)
+    end
+  end
+  let!(:client_admin_a2) do
+    create(:user, organization: org_a, company: company_a2, role: :client, client_access_level: "manager", clerk_id: "user_client_a2_#{SecureRandom.hex(4)}").tap do |user|
+      CompanyAssignment.create!(user: user, company: company_a2)
+    end
+  end
+  let!(:org_admin_b) do
+    create(:user, organization: org_b, company: create(:company, organization: org_b, name: "Beta Primary"), role: :org_admin,
+      clerk_id: "user_org_admin_b_#{SecureRandom.hex(4)}")
+  end
+  let(:org_path) { "/api/v1/admin/organizations/#{org_a.id}/website" }
+  let(:company_path) { "/api/v1/admin/companies/#{company_a1.id}/website" }
+
+  around do |example|
+    keys = %w[TENANT_SITES_BASE_DOMAIN TAX_PORTAL_BASE_DOMAIN WEBSITE_PUBLIC_API_ORIGIN WEBSITE_PUBLISHER]
+    previous = keys.index_with { |key| ENV.fetch(key, nil) }
+    ENV["TENANT_SITES_BASE_DOMAIN"] = base_domain
+    ENV["TAX_PORTAL_BASE_DOMAIN"] = "portal-platform.example.test"
+    ENV["WEBSITE_PUBLIC_API_ORIGIN"] = "https://forms-api.example.test"
+    ENV.delete("WEBSITE_PUBLISHER")
+    WebsitePublisher.with_adapter(memory) { example.run }
+  ensure
+    previous.each { |key, value| value.nil? ? ENV.delete(key) : ENV[key] = value }
+  end
+
+  before do
+    org_a.update!(primary_company: primary_a)
+    RlsDatabase.reset_isolated_runtime_cache!
+    TenantScope.as_system(reason: "Grant Website entitlements") do
+      OrganizationEntitlement.create!(organization: org_a, effective_on: Date.current, version: 1, enforcement_mode: "enforced",
+        enabled_module_keys: %w[org.firm_ops], limits: { "custom_domain_limit" => 1 }, reason: "Org Website via Firm Ops")
+      CompanyEntitlement.create!(company: company_a1, organization: org_a, effective_on: Date.current, version: 1, plan_key: "base",
+        addon_module_keys: %w[company.website], payer_type: "client", enforcement_mode: "enforced", reason: "Company Website")
+    end
+  end
+
+  after { RlsDatabase.reset_isolated_runtime_cache! }
+
+  def sign_in(user)
+    payload = { "sub" => user.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true }
+    allow(ClerkTokenVerifier).to receive(:new).and_return(instance_double(ClerkTokenVerifier, verify: payload))
+    { "Authorization" => "Bearer test-token" }
+  end
+
+  def turn_on_org_publishing!
+    TenantScope.as_system(reason: "Turn on org Website publishing") do
+      OrganizationModuleSwitch.create!(organization: org_a, key: OrganizationModuleSwitch::WEBSITE_PUBLISHING_KEY, turned_on_at: Time.current, checks: {})
+    end
+  end
+
+  def create_site!(path, headers, label)
+    put path, headers: headers, as: :json, params: { site: { template_key: "accounting_tax_firm", site_host_label: label,
+                                                             branding: { display_name: "Alpha Accounting", contact_phone: "671-555-0100" } } }
+    expect(response).to have_http_status(:created), response.body
+  end
+
+  def audit_rows(action)
+    TenantScope.with_website_org(org_a.id) { WebsiteAuditLog.where(action: action).order(:id).pluck(:outcome, :reason) }
+  end
+
+  it "publishes a firm site in the background, reports it live, and rolls back in one click" do
+    headers = sign_in(org_admin_a)
+    create_site!(org_path, headers, "alpha-firm-site")
+
+    post "#{org_path}/publish", headers: headers, as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body.fetch("code")).to eq("website_publishing_off")
+    expect(audit_rows("tenant_site_release#publish")).to eq([ %w[denied website_publishing_off] ])
+
+    turn_on_org_publishing!
+    get "#{org_path}/publishing", headers: headers
+    expect(response.parsed_body).to include("publishing_on" => true, "publisher_configured" => true, "site_status" => "draft",
+      "default_host" => "alpha-firm-site.sites.#{base_domain}",
+      "portal_redirect_url" => "https://#{org_a.portal_host_label}.portal.portal-platform.example.test")
+    expect(response.parsed_body.fetch("readiness_checks").map { |check| check["status"] }.uniq).to eq([ "passed" ])
+
+    expect do
+      post "#{org_path}/publish", headers: headers, as: :json, params: { notes: "Launch", redirects: [ { from: "/old-contact", to: "/contact" } ] }
+    end.to have_enqueued_job(WebsitePublishJob)
+    expect(response).to have_http_status(:accepted), response.body
+    first_id = response.parsed_body.dig("release", "id")
+    expect(response.parsed_body.fetch("release")).to include("status" => "building", "version_number" => 1)
+
+    post "#{org_path}/publish", headers: headers, as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body.fetch("code")).to eq("website_publish_in_progress")
+
+    perform_enqueued_jobs(only: WebsitePublishJob)
+    expect(memory.live_files("alpha-firm-site").fetch("/_redirects")).to include("/old-contact /contact 301")
+
+    post "#{org_path}/publish", headers: headers, as: :json
+    expect(response).to have_http_status(:accepted)
+    perform_enqueued_jobs(only: WebsitePublishJob)
+    # Redirect rules carry forward when a publish doesn't send new ones.
+    expect(memory.live_files("alpha-firm-site").fetch("/_redirects")).to include("/old-contact /contact 301")
+
+    get "#{org_path}/releases", headers: headers
+    releases = response.parsed_body.fetch("releases")
+    expect(releases.map { |release| release.slice("version_number", "current", "rollback_eligible") })
+      .to eq([ { "version_number" => 2, "current" => true, "rollback_eligible" => false },
+               { "version_number" => 1, "current" => false, "rollback_eligible" => true } ])
+    expect(releases.first.fetch("content_sha256")).to match(/\A\h{64}\z/)
+
+    post "#{org_path}/releases/#{first_id}/rollback", headers: headers, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("site", "published_release_id")).to eq(first_id)
+    expect(response.parsed_body.dig("release", "current")).to be(true)
+
+    post "#{org_path}/releases/#{first_id}/rollback", headers: headers, as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(audit_rows("tenant_site_release#rollback").map(&:first)).to eq(%w[success denied])
+  end
+
+  it "refuses cleanly and audits when the host is unconfigured, unreachable, or writes are paused" do
+    headers = sign_in(org_admin_a)
+    create_site!(org_path, headers, "alpha-firm-site")
+    turn_on_org_publishing!
+
+    WebsitePublisher.with_adapter(nil) do
+      post "#{org_path}/publish", headers: headers, as: :json
+      expect(response).to have_http_status(:service_unavailable)
+      expect(response.parsed_body.fetch("code")).to eq("website_publisher_unconfigured")
+    end
+    expect(audit_rows("tenant_site_release#publish")).to eq([ %w[denied website_publisher_unconfigured] ])
+
+    post "#{org_path}/publish", headers: headers, as: :json
+    perform_enqueued_jobs(only: WebsitePublishJob)
+    post "#{org_path}/publish", headers: headers, as: :json
+    perform_enqueued_jobs(only: WebsitePublishJob)
+    first_id = TenantScope.with_website_org(org_a.id) { TenantSiteRelease.order(:version_number).first.id }
+    memory.fail_next!(:restore, WebsitePublisher::Transient.new("busy"))
+    post "#{org_path}/releases/#{first_id}/rollback", headers: headers, as: :json
+    expect(response).to have_http_status(:bad_gateway)
+    expect(response.parsed_body.fetch("code")).to eq("website_host_unavailable")
+    expect(audit_rows("tenant_site_release#rollback").map(&:first)).to eq([ "error" ])
+
+    allow(WriteMaintenance).to receive(:enabled?).and_return(true)
+    post "#{org_path}/publish", headers: headers, as: :json
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.parsed_body.fetch("code")).to eq("write_maintenance")
+  end
+
+  it "keeps company and organization publishing scoped to their own admins" do
+    TenantScope.with_company(company_a1.id) do
+      CompanyModuleSwitch.create!(company: company_a1, key: ModuleSwitch::WEBSITE_PUBLISHING_KEY, turned_on_at: Time.current, turned_on_by: org_admin_a)
+    end
+    company_headers = sign_in(client_admin_a1)
+    put company_path, headers: company_headers, as: :json, params: { site: { template_key: "employer_business", site_host_label: "client-one-site" } }
+    expect(response).to have_http_status(:created), response.body
+    post "#{company_path}/publish", headers: company_headers, as: :json
+    expect(response).to have_http_status(:accepted), response.body
+    perform_enqueued_jobs(only: WebsitePublishJob)
+    expect(memory.live_files("client-one-site").fetch("/_redirects")).to eq("")
+
+    post "#{org_path}/publish", headers: sign_in(client_admin_a1), as: :json
+    expect(response).to have_http_status(:forbidden)
+    post "#{company_path}/publish", headers: sign_in(client_admin_a2), as: :json
+    expect(response).to have_http_status(:forbidden)
+    post "#{org_path}/publish", headers: sign_in(org_admin_b), as: :json
+    expect(response).to have_http_status(:forbidden)
+  end
+
+  it "walks a custom domain through DNS instructions, verification, and removal with a dangling-DNS warning" do
+    headers = sign_in(org_admin_a)
+    create_site!(org_path, headers, "alpha-firm-site")
+    turn_on_org_publishing!
+    post "#{org_path}/domains", headers: headers, as: :json, params: { hostname: "www.alpha-firm.example.test" }
+    expect(response).to have_http_status(:created), response.body
+    domain = response.parsed_body.fetch("domain")
+    expect(domain.dig("verification", "txt_record")).to eq(
+      "type" => "TXT", "name" => "_site-verify.www.alpha-firm.example.test", "value" => domain.fetch("verification_token")
+    )
+    expect(domain.dig("verification", "routing_record", "value")).to eq("alpha-firm-site.sites.#{base_domain}")
+    expect(domain).to include("serving" => false, "ownership_proven" => false)
+
+    resolver = instance_double(WebsiteDomainVerifier::Resolver, txt_records: [], cname_target: nil)
+    allow(WebsiteDomainVerifier::Resolver).to receive(:new).and_return(resolver)
+    post "#{org_path}/domains/#{domain['id']}/verify", headers: headers, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("check", "ownership_proven")).to be(false)
+    expect(response.parsed_body.fetch("message")).to match(/couldn't find the TXT record/)
+
+    allow(resolver).to receive(:txt_records).and_return([ domain.fetch("verification_token") ])
+    memory.set_ssl_status!("www.alpha-firm.example.test", :pending)
+    expect { post "#{org_path}/domains/#{domain['id']}/verify", headers: headers, as: :json }.to have_enqueued_job(WebsiteDomainSslJob)
+    expect(response.parsed_body.dig("domain", "ownership_proven")).to be(true)
+    expect(response.parsed_body.dig("domain", "serving")).to be(false)
+
+    get "#{org_path}/domains/#{domain['id']}", headers: sign_in(org_admin_b)
+    expect(response).to have_http_status(:forbidden)
+
+    headers = sign_in(org_admin_a)
+    expect { delete "#{org_path}/domains/#{domain['id']}", headers: headers }
+      .to have_enqueued_job(WebsiteTeardownJob).with(org_a.id, nil, "domain_removed", org_admin_a.id, domain.fetch("id"))
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("dangling_dns_warning")).to include("www.alpha-firm.example.test", "alpha-firm-site.sites.#{base_domain}")
+    get "#{org_path}/publishing", headers: headers
+    expect(response.parsed_body.fetch("dangling_dns_warnings").map { |warning| warning["hostname"] }).to eq([ "www.alpha-firm.example.test" ])
+  end
+end

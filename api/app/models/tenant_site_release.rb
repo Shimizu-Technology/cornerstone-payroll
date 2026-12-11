@@ -18,10 +18,24 @@ class TenantSiteRelease < ApplicationRecord
   validates :notes, length: { maximum: 2_000 }, allow_nil: true
   validate :snapshot_is_object
   validate :scope_matches_site
+  validate :artifact_immutable, on: :update
 
   scope :newest_first, -> { order(version_number: :desc, id: :desc) }
 
+  # The snapshot is the release's immutable artifact (#989): what was
+  # published, its sha256, and the files' digests never change after creation.
+  IMMUTABLE_ATTRIBUTES = %w[tenant_site_id organization_id company_id version_number snapshot published_by_id].freeze
+
+  def artifact_sha256
+    snapshot.is_a?(Hash) ? snapshot.dig("artifact", "sha256") : nil
+  end
+
   private
+
+  def artifact_immutable
+    changed = changed_attribute_names_to_save & IMMUTABLE_ATTRIBUTES
+    errors.add(:base, "A published release's snapshot can't be changed") if changed.any?
+  end
 
   def sync_scope_from_site
     return unless tenant_site

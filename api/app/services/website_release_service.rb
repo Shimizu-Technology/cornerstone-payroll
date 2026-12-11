@@ -1,0 +1,295 @@
+# frozen_string_literal: true
+
+# Publish and rollback for Universal Website static releases (#989).
+#
+# Publishing has two halves:
+# 1. request_publish! runs in the admin's Website scope. It freezes the site
+#    into an immutable TenantSiteRelease snapshot (pages, branding, hosts,
+#    /portal URL, redirect rules, form API origin), builds the bundle once to
+#    record its sha256 and per-file digests, and leaves the release
+#    "building" for WebsitePublishJob.
+# 2. deploy! runs in WebsitePublishJob under the audited Website system
+#    scope. It refuses unless the isolated runtime verifies, writes aren't
+#    paused, the publisher is configured, and publishing is still on; then it
+#    rebuilds the bundle from the snapshot, checks the sha256 still matches,
+#    deploys it atomically, and moves the site's live pointer.
+#
+# rollback! re-points the site at an earlier release in one step: the host
+# restores that release's deploy (or, if the host has pruned it, redeploys
+# the release's own snapshot), then the live pointer moves in one transaction.
+module WebsiteReleaseService
+  class Refused < StandardError
+    attr_reader :code, :status
+
+    def initialize(message, code:, status: :unprocessable_content)
+      @code = code
+      @status = status
+      super(message)
+    end
+  end
+
+  class MaintenanceActive < StandardError; end
+
+  BUILD_TIMEOUT = 30.minutes
+  NOTES_MAX = 2_000
+  ROLLBACK_SOURCES = %w[live rolled_back unpublished].freeze
+  SNAPSHOT_MAX_BYTES = 450_000
+
+  module_function
+
+  # Call inside TenantScope.with_website_org / with_website_company.
+  def request_publish!(site:, actor:, portal_url:, redirects: nil, notes: nil, request_id: nil, now: Time.current)
+    raise Refused.new(WebsitePublisher.configuration_failure, code: "website_publisher_unconfigured", status: :service_unavailable) unless WebsitePublisher.configured?
+
+    normalized_notes = normalize_notes!(notes)
+    ApplicationRecord.transaction do
+      locked = TenantSite.lock("FOR UPDATE").find(site.id)
+      expire_stale_builds!(locked, now)
+      if locked.releases.where(status: "building").exists?
+        raise Refused.new("A publish is already in progress. Wait for it to finish, then try again.",
+          code: "website_publish_in_progress", status: :conflict)
+      end
+
+      rules = if redirects.nil?
+        Array(locked.releases.where(status: ROLLBACK_SOURCES).newest_first.first&.snapshot&.dig("redirects"))
+      else
+        WebsiteRedirectManifest.normalize_tenant_rules(redirects)
+      end
+      snapshot = build_snapshot(locked, portal_url: portal_url, redirects: rules, generated_at: now)
+      release = locked.releases.create!(
+        organization_id: locked.organization_id,
+        company_id: locked.company_id,
+        version_number: (locked.releases.maximum(:version_number) || 0) + 1,
+        status: "building",
+        snapshot: snapshot,
+        published_by: actor.is_a?(User) ? actor : nil,
+        notes: normalized_notes
+      )
+      audit!(locked, actor, action: "tenant_site_release#publish_requested", outcome: "success", request_id: request_id,
+        record: release, metadata: { version_number: release.version_number, sha256: snapshot.dig("artifact", "sha256") })
+      release
+    end
+  rescue WebsiteRedirectManifest::Invalid => error
+    raise Refused.new(error.message, code: "website_redirects_invalid")
+  rescue WebsiteStaticBundle::Invalid => error
+    raise Refused.new(error.message, code: "website_nothing_to_publish")
+  end
+
+  # Runs from WebsitePublishJob. Returns :live, :failed, or :skipped.
+  #
+  # The switch check may enter a Payroll company scope, and the host call is
+  # slow, so both run between two short Website system scopes: the first
+  # loads and rebuilds the release, the second records the outcome.
+  def deploy!(release_id:, organization_id:, company_id:, requested_by_id: nil, adapter: nil)
+    raise MaintenanceActive, "Writes are paused for maintenance" if WriteMaintenance.enabled?
+
+    RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
+    adapter ||= WebsitePublisher.adapter
+    scope = { organization_id: organization_id, company_id: company_id, requested_by_id: requested_by_id }
+    still_on = publishing_on?(organization_id, company_id)
+
+    prepared = in_system_scope(release_id, scope, "Build a Website release for the static host") do |release, site|
+      next fail_release!(release, site, "Website publishing is off", requested_by_id) unless still_on
+
+      bundle = begin
+        WebsiteStaticBundle.build(release.snapshot)
+      rescue WebsiteStaticBundle::Invalid, KeyError => error
+        next fail_release!(release, site, "The release snapshot can't be built (#{error.class.name})", requested_by_id)
+      end
+      if bundle.sha256 != release.snapshot.dig("artifact", "sha256")
+        next fail_release!(release, site, "The release snapshot no longer matches its recorded sha256", requested_by_id)
+      end
+
+      { site_key: site.site_host_label, primary_host: release.snapshot.dig("hosts", "default"), bundle: bundle }
+    end
+    return prepared unless prepared.is_a?(Hash)
+
+    failure = nil
+    deploy = begin
+      adapter.deploy(site_key: prepared[:site_key], primary_host: prepared[:primary_host], files: prepared[:bundle].files)
+    rescue WebsitePublisher::NotConfigured, WebsitePublisher::DeployFailed, WebsitePublisher::DomainConflict => error
+      failure = error.message
+      nil
+    end
+    # Publishing may have been turned off while the files uploaded: take the
+    # deploy straight back down rather than leave it serving.
+    if deploy && !publishing_on?(organization_id, company_id)
+      adapter.unpublish(site_key: prepared[:site_key])
+      failure = "Website publishing was turned off during the deploy"
+    end
+
+    in_system_scope(release_id, scope, "Record a Website release deploy") do |release, site|
+      next fail_release!(release, site, failure, requested_by_id) if failure
+
+      bundle = prepared[:bundle]
+      go_live!(site, release, deploy, previous_status: nil)
+      system_audit!(site, action: "tenant_site_release#deploy", outcome: "success", record: release,
+        metadata: { version_number: release.version_number, deploy_id: deploy.deploy_id, sha256: bundle.sha256,
+                    files: bundle.files.size, bytes: bundle.bytes, requested_by_user_id: requested_by_id })
+      :live
+    end
+  end
+
+  # Yields the still-building release and its site inside an audited Website
+  # system scope, or returns :skipped when there's nothing left to do. Every
+  # lookup carries the job's organization and company, so a release ID from
+  # another tenant finds nothing.
+  def in_system_scope(release_id, scope, reason)
+    TenantScope.as_website_system(
+      reason: reason, actor: "WebsitePublishJob", organization_id: scope.fetch(:organization_id),
+      company_id: scope.fetch(:company_id), action: "tenant_site_release#deploy",
+      metadata: { release_id: release_id, requested_by_user_id: scope[:requested_by_id] }
+    ) do
+      release = TenantSiteRelease.find_by(id: release_id, organization_id: scope.fetch(:organization_id), company_id: scope.fetch(:company_id))
+      next :skipped unless release&.status == "building"
+
+      yield release, release.tenant_site
+    end
+  end
+
+  # Call inside the admin's Website scope. Raises Refused for an ineligible
+  # release, and WebsitePublisher errors when the host fails.
+  def rollback!(site:, release:, actor:, request_id: nil, adapter: WebsitePublisher.adapter, now: Time.current)
+    unless release.tenant_site_id == site.id && ROLLBACK_SOURCES.include?(release.status) && release.deploy_id.present?
+      raise Refused.new("That release was never published, so there's nothing to roll back to.", code: "website_release_not_restorable")
+    end
+    if site.published_release_id == release.id && site.status == "published"
+      raise Refused.new("That release is already live.", code: "website_release_already_live", status: :conflict)
+    end
+    if site.releases.where(status: "building").where(created_at: (now - BUILD_TIMEOUT)..).exists?
+      raise Refused.new("A publish is in progress. Wait for it to finish, then try again.", code: "website_publish_in_progress", status: :conflict)
+    end
+
+    deploy = begin
+      adapter.restore(site_key: site.site_host_label, deploy_id: release.deploy_id)
+    rescue WebsitePublisher::NotFound
+      bundle = WebsiteStaticBundle.build(release.snapshot)
+      if bundle.sha256 != release.snapshot.dig("artifact", "sha256")
+        raise Refused.new("That release's files no longer match its recorded fingerprint.", code: "website_release_corrupt")
+      end
+
+      adapter.deploy(site_key: site.site_host_label, primary_host: release.snapshot.dig("hosts", "default"), files: bundle.files)
+    end
+    ApplicationRecord.transaction do
+      previous_id = site.published_release_id
+      go_live!(site, release, deploy, previous_status: "rolled_back", now: now)
+      audit!(site, actor, action: "tenant_site_release#rollback", outcome: "success", request_id: request_id, record: release,
+        metadata: { version_number: release.version_number, deploy_id: deploy.deploy_id, from_release_id: previous_id })
+    end
+    release
+  end
+
+  # Whether the scope's publishing switch is on and the module still
+  # permitted, read without entering a Website scope.
+  def publishing_on?(organization_id, company_id)
+    if company_id.nil?
+      state = WebsiteDomainService.org_runtime_state(organization_id)
+      return state.present? && state.fetch(:permitted) && state.fetch(:publishing_on)
+    end
+
+    company = TenantScope.with_company(company_id) { Company.find_by(id: company_id, organization_id: organization_id) }
+    return false if company.nil? || company.practice_copy?
+
+    state = WebsiteDomainService.company_runtime_state(company)
+    state.fetch(:permitted) && state.fetch(:publishing_on)
+  end
+
+  def build_snapshot(site, portal_url:, redirects:, generated_at:)
+    default_host = site.default_host
+    raise Refused.new("The base domain for published sites isn't configured.", code: "website_publisher_unconfigured", status: :service_unavailable) unless default_host
+
+    pages = site.pages.ordered.select(&:visible).map do |page|
+      page.slice(:page_key, :title, :slug, :seo_title, :seo_description, :sections, :position).stringify_keys
+    end
+    if pages.empty?
+      raise Refused.new("Add at least one visible page before publishing.", code: "website_nothing_to_publish")
+    end
+
+    active_domains = site.domains.where(dns_status: "verified", ssl_status: "active").order(is_primary: :desc, id: :asc).to_a
+    snapshot = {
+      "format" => WebsiteStaticBundle::FORMAT,
+      "generated_at" => generated_at.utc.iso8601,
+      "site" => {
+        "id" => site.id,
+        "site_host_label" => site.site_host_label,
+        "template_key" => site.template_key,
+        "branding" => site.branding.to_h,
+        "seo_metadata" => site.seo_metadata.to_h
+      },
+      "pages" => pages,
+      "hosts" => {
+        "default" => default_host,
+        "canonical" => active_domains.first&.hostname || default_host,
+        "custom" => active_domains.map(&:hostname)
+      },
+      "api_origin" => WebsitePublisher.public_api_origin,
+      "portal_url" => portal_url.presence,
+      "redirects" => redirects
+    }
+    bundle = WebsiteStaticBundle.build(snapshot)
+    snapshot["artifact"] = { "sha256" => bundle.sha256, "bytes" => bundle.bytes, "files" => bundle.manifest }
+    if snapshot.to_json.bytesize > SNAPSHOT_MAX_BYTES
+      raise Refused.new("This site has too much content to publish in one release. Shorten some pages and try again.",
+        code: "website_release_too_large")
+    end
+
+    snapshot
+  end
+
+  def go_live!(site, release, deploy, previous_status:, now: Time.current)
+    ApplicationRecord.transaction do
+      locked = TenantSite.lock("FOR UPDATE").find(site.id)
+      previous = locked.published_release
+      if previous_status && previous && previous.id != release.id && previous.status == "live"
+        previous.update!(status: previous_status)
+      end
+      release.update!(status: "live", deploy_id: deploy.deploy_id, deploy_url: deploy.deploy_url&.truncate(500, omission: ""),
+        published_at: now)
+      locked.update!(status: "published", first_published_at: locked.first_published_at || now, published_release: release)
+      site.reload
+    end
+  end
+
+  def fail_release!(release, site, reason, requested_by_id)
+    release.update!(status: "failed", notes: [ release.notes, "Publish failed: #{reason}" ].compact.join("\n\n").truncate(NOTES_MAX))
+    system_audit!(site, action: "tenant_site_release#deploy", outcome: "error", record: release, reason: reason,
+      metadata: { version_number: release.version_number, requested_by_user_id: requested_by_id })
+    PayrollTelemetry.log(:warn, "website_publish_failed", tenant_site_id: site.id, release_id: release.id)
+    :failed
+  end
+
+  def expire_stale_builds!(site, now)
+    site.releases.where(status: "building").where(created_at: ...(now - BUILD_TIMEOUT)).find_each do |stale|
+      stale.update!(status: "failed", notes: [ stale.notes, "Publish failed: timed out" ].compact.join("\n\n").truncate(NOTES_MAX))
+    end
+  end
+
+  def normalize_notes!(notes)
+    return nil if notes.nil?
+    raise Refused.new("Notes must be text.", code: "website_release_notes_invalid") unless notes.is_a?(String)
+
+    trimmed = notes.strip
+    raise Refused.new("Keep notes under #{NOTES_MAX} characters.", code: "website_release_notes_invalid") if trimmed.length > NOTES_MAX
+
+    trimmed.presence
+  end
+
+  def audit!(site, actor, action:, outcome:, request_id:, record: nil, reason: nil, metadata: {})
+    WebsiteAuditLog.append!(
+      organization_id: site.organization_id, company_id: site.company_id, event_category: "publish", action: action,
+      outcome: outcome, reason: reason, record_type: record&.class&.name, record_id: record&.id&.to_s, request_id: request_id,
+      metadata: metadata, **audit_actor(actor)
+    )
+  end
+
+  def system_audit!(site, action:, outcome:, record: nil, reason: nil, metadata: {})
+    audit!(site, "WebsitePublishJob", action: action, outcome: outcome, request_id: Current.request_id, record: record,
+      reason: reason, metadata: metadata)
+  end
+
+  def audit_actor(actor)
+    return { actor_type: actor.client? ? "client" : "staff", actor_user_id: actor.id } if actor.is_a?(User)
+
+    { actor_type: "system", actor_label: actor.to_s.presence || "system" }
+  end
+end
