@@ -849,3 +849,91 @@ describe('twice a month on set weekdays (New Pay Period defaults)', () => {
     expect(screen.queryByText(/dates filled from your schedule/i)).toBeNull();
   });
 });
+
+describe('PayPeriods live refresh', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMocks.activeCompany = { id: 11 };
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('silently polls every 60s to update payroll run statuses and ignores background failures without flashing loading or errors', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const draftPeriod: PayrollHistoryRecord = { ...editablePeriod, status: 'draft', test_workspace_role: null, parallel_run: false };
+    const approvedPeriod: PayrollHistoryRecord = { ...draftPeriod, status: 'approved' };
+
+    apiMocks.payrollHistoryList
+      .mockResolvedValueOnce(historyResponse([draftPeriod]))
+      .mockResolvedValueOnce(historyResponse([approvedPeriod]))
+      .mockRejectedValueOnce(new Error('Background payroll refresh failed'));
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+
+    expect(await screen.findByRole('row', { name: /Aug 24 – Sep 6, 2026/ })).toBeTruthy();
+    expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(1);
+
+    // 59s elapsed -> no poll yet
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(59_000);
+    });
+    expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(1);
+
+    // 60s elapsed -> silent refresh updates status to Approved without flashing Loading...
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Loading...')).toBeNull();
+    const updatedRow = await screen.findByRole('row', { name: /Aug 24 – Sep 6, 2026/ });
+    expect(within(updatedRow).getByText('Approved')).toBeTruthy();
+
+    // Next 60s poll fails silently -> existing rows stay intact and no error banner appears
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('row', { name: /Aug 24 – Sep 6, 2026/ })).toBeTruthy();
+    expect(screen.queryByText('Background payroll refresh failed')).toBeNull();
+  });
+
+  it('pauses live polling while the New Pay Period modal is open and resumes once closed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const draftPeriod: PayrollHistoryRecord = { ...editablePeriod, status: 'draft', test_workspace_role: null, parallel_run: false };
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([draftPeriod]));
+    apiMocks.companyGet.mockResolvedValue({ company: { next_check_number: 1001 } });
+    apiMocks.payScheduleGet.mockResolvedValue({
+      pay_schedule_settings: {
+        pay_schedule: {
+          frequency: 'biweekly',
+          period_rule: 'manual',
+          pay_date_rule: 'manual',
+          confirmation_status: 'confirmed',
+        },
+      },
+    });
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    expect(await screen.findByRole('row', { name: /Aug 24 – Sep 6, 2026/ })).toBeTruthy();
+    expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'New Pay Period' }));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180_000);
+    });
+    expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(2);
+  });
+});

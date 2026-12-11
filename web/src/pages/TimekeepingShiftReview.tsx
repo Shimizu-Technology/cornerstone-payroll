@@ -3,6 +3,7 @@ import { useInRouterContext, useSearchParams } from 'react-router';
 import { AlertCircle, BarChart3, Check, ClipboardCheck, Clock, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
+import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -76,6 +77,8 @@ const WORKSPACE_TABS: ReadonlyArray<{ id: ReviewWorkspaceTab; label: string }> =
 function resolveWorkspaceTab(tabParam: string | null, allowReportTab: boolean): ReviewWorkspaceTab {
   return allowReportTab && tabParam === 'report' ? 'report' : 'review';
 }
+
+const SHIFT_REVIEW_POLL_MS = 30_000;
 
 const STATUS_FILTER_CHIPS: ReadonlyArray<{ value: 'all' | ShiftReviewStatus; label: string }> = [
   { value: 'all', label: 'All' },
@@ -288,13 +291,16 @@ function TimekeepingShiftReviewContent({
     setAttestEvidence('');
   }, []);
 
-  const loadWorkspace = useCallback(async (opts?: { preserveSelection?: boolean }) => {
+  const loadWorkspace = useCallback(async (opts?: { preserveSelection?: boolean; silent?: boolean; signal?: AbortSignal }) => {
+    const silent = Boolean(opts?.silent);
     const reqSeq = ++workspaceSeqRef.current;
     const selectionAtStart = selectionSeqRef.current;
-    setLoading(true);
-    setError('');
-    setSwitchedOff(false);
-    setUnauthorizedMessage('');
+    if (!silent) {
+      setLoading(true);
+      setError('');
+      setSwitchedOff(false);
+      setUnauthorizedMessage('');
+    }
     try {
       const data = await reviewsApi.getWorkspace({
         review_group_id: groupFilter || undefined,
@@ -302,7 +308,8 @@ function TimekeepingShiftReviewContent({
         exceptions_only: exceptionsOnly || undefined,
         ...(pageCursor ? { cursor: pageCursor } : {}),
       });
-      if (reqSeq !== workspaceSeqRef.current) return;
+      if (opts?.signal?.aborted || reqSeq !== workspaceSeqRef.current) return;
+      if (silent && (drawerDraftRef.current.open || savingRef.current || approvingIdsRef.current.size > 0)) return;
       setWorkspace(data);
       if (selectionAtStart !== selectionSeqRef.current) return;
       const currentId = opts?.preserveSelection ? selectedShiftIdRef.current : null;
@@ -369,7 +376,10 @@ function TimekeepingShiftReviewContent({
       setStaleCorrectionDraft(null);
       setRefreshBlockedShiftId(null);
     } catch (err) {
-      if (reqSeq !== workspaceSeqRef.current) return;
+      if (opts?.signal?.aborted || reqSeq !== workspaceSeqRef.current) return;
+      if (silent) {
+        throw err;
+      }
       if (err instanceof ApiError && err.status === 404) {
         setSwitchedOff(true);
       } else if (err instanceof ApiError && err.status === 403) {
@@ -378,7 +388,7 @@ function TimekeepingShiftReviewContent({
         setError(err instanceof Error ? err.message : 'Failed to load shifts.');
       }
     } finally {
-      if (reqSeq === workspaceSeqRef.current) {
+      if (!silent && reqSeq === workspaceSeqRef.current) {
         setLoading(false);
       }
     }
@@ -391,6 +401,20 @@ function TimekeepingShiftReviewContent({
     if (activeTab !== 'review') return;
     void loadWorkspace({ preserveSelection: true });
   }, [activeTab, loadWorkspace]);
+
+  useLiveRefresh({
+    intervalMs: SHIFT_REVIEW_POLL_MS,
+    enabled: activeTab === 'review' && workspace !== null && !switchedOff && !unauthorizedMessage,
+    paused:
+      drawerOpen
+      || selectedShift !== null
+      || saving
+      || detailLoading
+      || loading
+      || approvingShiftIds.size > 0,
+    resetKey: `${activeTab}:${groupFilter}:${statusFilter}:${exceptionsOnly ? '1' : '0'}:${pageCursor ?? ''}`,
+    onRefresh: (signal) => loadWorkspaceRef.current({ preserveSelection: true, silent: true, signal }),
+  });
 
   const closeDrawer = useCallback((force = false) => {
     if (!force && savingRef.current) return;

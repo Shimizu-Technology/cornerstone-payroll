@@ -2764,4 +2764,87 @@ describe('TimekeepingShiftReview', () => {
       expect(exportsApi.preview).not.toHaveBeenCalled();
     });
   });
+
+  describe('live background refresh (useLiveRefresh)', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('silently refreshes every 30s without flashing loading state or wiping shifts on failure', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const initialShift = buildCleanWaitingShift({ id: '101', current_review_status: 'pending' });
+      const updatedShift = buildCleanWaitingShift({
+        id: '101',
+        current_review_status: 'approved',
+        employee: { id: 10, full_name: 'Ana Cruz', status: 'active' },
+      });
+      const secondShift = buildCleanWaitingShift({
+        id: '102',
+        employee: { id: 11, full_name: 'Ben Santos', status: 'active' },
+      });
+
+      let resolveSilentRefresh!: (value: TimekeepingReviewWorkspace) => void;
+      vi.mocked(timekeepingReviewsApi.getWorkspace)
+        .mockResolvedValueOnce(buildWorkspace([initialShift]))
+        .mockImplementationOnce(
+          () => new Promise<TimekeepingReviewWorkspace>((resolve) => { resolveSilentRefresh = resolve; }),
+        )
+        .mockRejectedValueOnce(new Error('Transient network failure'));
+
+      render(<TimekeepingShiftReview />);
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+      expect(timekeepingReviewsApi.getWorkspace).toHaveBeenCalledTimes(1);
+
+      // Advance 30s -> triggers silent refresh without showing "Loading shifts…"
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(timekeepingReviewsApi.getWorkspace).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText('Loading shifts…')).toBeNull();
+      expect(screen.getByTestId('shift-row-101')).toBeTruthy();
+
+      await act(async () => {
+        resolveSilentRefresh(buildWorkspace([updatedShift, secondShift]));
+      });
+      expect(await screen.findByTestId('shift-row-102')).toBeTruthy();
+
+      // Next 30s poll fails silently: rows stay intact and no page error alert flashes
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(timekeepingReviewsApi.getWorkspace).toHaveBeenCalledTimes(3);
+      expect(screen.getByTestId('shift-row-102')).toBeTruthy();
+      expect(screen.queryByText('Transient network failure')).toBeNull();
+    });
+
+    it('pauses live polling while the Fix drawer is open and resumes after closing it', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const shift = buildShift({ id: '101' });
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+      vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift });
+
+      render(<TimekeepingShiftReview />);
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+      expect(timekeepingReviewsApi.getWorkspace).toHaveBeenCalledTimes(1);
+
+      // Open Fix/Review drawer -> polling must pause
+      fireEvent.click(screen.getByRole('button', { name: /Review Ana Cruz's shift/ }));
+      expect(await screen.findByRole('dialog')).toBeTruthy();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(90_000);
+      });
+      expect(timekeepingReviewsApi.getWorkspace).toHaveBeenCalledTimes(1);
+
+      // Close drawer -> polling resumes cleanly on the 30s cadence
+      fireEvent.click(screen.getByRole('button', { name: 'Close shift details' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(timekeepingReviewsApi.getWorkspace).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(timekeepingReviewsApi.getWorkspace).toHaveBeenCalledTimes(2);
+    });
+  });
 });

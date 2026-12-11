@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router';
 import { KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
 import { Button } from '@/components/ui/button';
 import { useFeedback } from '@/components/ui/action-feedback';
+import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import {
   timekeepingKiosksApi,
@@ -24,6 +25,7 @@ type KioskTab = 'devices' | 'workers' | 'settings' | 'unsaved';
 const TABS: KioskTab[] = ['devices', 'workers', 'settings', 'unsaved'];
 
 const PAIRING_POLL_MS = 15_000;
+const KIOSK_LIVE_POLL_MS = 30_000;
 
 function readTab(value: string | null): KioskTab {
   return TABS.includes(value as KioskTab) ? value as KioskTab : 'devices';
@@ -61,6 +63,14 @@ export default function TimekeepingKiosks() {
   const [slips, setSlips] = useState<KioskPinSlip[] | null>(null);
   // Bumped when worker PINs, settings, or kiosk pauses change here, so the PIN help panel reloads.
   const [pinHelpRefresh, setPinHelpRefresh] = useState(0);
+  const [devicesBusy, setDevicesBusy] = useState(false);
+  const [workersBusy, setWorkersBusy] = useState(false);
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [unsavedBusy, setUnsavedBusy] = useState(false);
+  const unsavedSilentRefreshRef = useRef<((signal: AbortSignal) => Promise<void>) | null>(null);
+  const registerUnsavedSilentRefresh = useCallback((fn: ((signal: AbortSignal) => Promise<void>) | null) => {
+    unsavedSilentRefreshRef.current = fn;
+  }, []);
 
   // A new batch never replaces PINs still on screen: they can't be shown again.
   const showSlips = useCallback((next: KioskPinSlip[]) => {
@@ -85,12 +95,13 @@ export default function TimekeepingKiosks() {
   // replace data refreshed after a revoke or save.
   const loadSeqRef = useRef(0);
   const loadedRef = useRef(false);
-  const loadWorkspace = useCallback(async () => {
+  const loadWorkspace = useCallback(async (opts?: { silent?: boolean; signal?: AbortSignal }) => {
+    const silent = Boolean(opts?.silent);
     const seq = ++loadSeqRef.current;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const data = await timekeepingKiosksApi.getWorkspace();
-      if (seq !== loadSeqRef.current) return;
+      if (opts?.signal?.aborted || seq !== loadSeqRef.current) return;
       loadedRef.current = true;
       setWorkspace(data);
       setLoadError(null);
@@ -100,13 +111,16 @@ export default function TimekeepingKiosks() {
         return activeSiteList[0]?.id ?? '';
       });
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (opts?.signal?.aborted || seq !== loadSeqRef.current) return;
+      if (silent) {
+        throw err;
+      }
       const message = errorText(err, 'Unable to load site kiosks.');
       // After the first load a failed refresh keeps the page and says so.
       if (loadedRef.current) notify('error', message);
       else setLoadError(message);
     } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
+      if (!silent && seq === loadSeqRef.current) setLoading(false);
     }
   }, [notify]);
 
@@ -118,6 +132,31 @@ export default function TimekeepingKiosks() {
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  const liveRefreshPaused =
+    loading
+    || creating
+    || revokingId !== null
+    || issuedPairing !== null
+    || slips !== null
+    || devicesBusy
+    || workersBusy
+    || settingsBusy
+    || unsavedBusy;
+
+  useLiveRefresh({
+    intervalMs: KIOSK_LIVE_POLL_MS,
+    enabled: workspace !== null,
+    paused: liveRefreshPaused,
+    resetKey: `${workspace?.company_id ?? 'none'}:${tab}:${unsavedFilter}`,
+    onRefresh: async (signal) => {
+      const tasks: Promise<void>[] = [loadWorkspace({ silent: true, signal })];
+      if (tab === 'unsaved' && unsavedSilentRefreshRef.current) {
+        tasks.push(unsavedSilentRefreshRef.current(signal));
+      }
+      await Promise.all(tasks);
+    },
+  });
 
   // While a pairing code is on screen, check quietly for the tablet to pair so
   // the code and its New code action give way to "paired" without a reload.
@@ -490,6 +529,7 @@ export default function TimekeepingKiosks() {
               revokingId={revokingId}
               onRevoke={(device) => { void handleRevokeDevice(device); }}
               onNewCode={(device) => { void createFreshPairing(device.site_id, device.name, device.id); }}
+              onBusyChange={setDevicesBusy}
               onDeviceMoved={(previousDevice, movedDevice) => {
                 setWorkspace((current) => {
                   if (!current) return current;
@@ -532,6 +572,7 @@ export default function TimekeepingKiosks() {
             showSlips={showSlips}
             givePins={givePins}
             switchToWorkerCode={switchToWorkerCode}
+            onBusyChange={setWorkersBusy}
           />
         </div>
       )}
@@ -542,6 +583,7 @@ export default function TimekeepingKiosks() {
             workspace={workspace}
             onSaved={handleSettingsSaved}
             onGivePins={givePins}
+            onBusyChange={setSettingsBusy}
           />
         </div>
       )}
@@ -556,6 +598,8 @@ export default function TimekeepingKiosks() {
             notify={notify}
             onHandled={handleUnsavedHandled}
             onOpenCountChange={handleOpenCountChange}
+            onBusyChange={setUnsavedBusy}
+            registerSilentRefresh={registerUnsavedSilentRefresh}
           />
         </div>
       )}
