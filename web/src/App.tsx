@@ -320,7 +320,7 @@ export { PageLoader };
 function RouteErrorBoundary({ children }: { children: ReactNode }): ReactElement {
   return (
     <Sentry.ErrorBoundary
-      fallback={<AppErrorFallback />}
+      fallback={({ error }) => <AppErrorFallback error={error} />}
       onError={(error, componentStack) => {
         console.error('Route render failed:', error, { componentStack });
       }}
