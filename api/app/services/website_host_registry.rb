@@ -12,6 +12,10 @@ class WebsiteHostRegistry
   # published site host or verified custom domain.
   PUBLIC_FORMS_PATH = %r{\A/api/v1/public/website_forms/?\z}
   PUBLIC_FORMS_METHODS = %w[POST OPTIONS].freeze
+  PUBLIC_FORM_HOSTS_TTL = 45.seconds
+
+  @public_form_hosts_version = 0
+  PUBLIC_FORM_HOSTS_LOCK = Mutex.new
 
   class << self
     def base_domain(env: ENV)
@@ -127,13 +131,53 @@ class WebsiteHostRegistry
     end
 
     # True when the Origin belongs to a published site or verified custom
-    # domain that can take public form posts right now.
+    # domain that takes public form posts. Answers from a short-lived snapshot
+    # of every such host, so CORS preflights and throttled 429s never run a
+    # query per visitor-supplied hostname. The form endpoint itself still
+    # resolves each post live.
     def public_form_origin?(origin, env: ENV)
       host = origin_host(origin, env: env)
-      host.present? && resolve(host, env: env)&.fetch(:active_capabilities)&.include?("public_forms") == true
+      host.present? && public_form_hosts(env: env).include?(host)
+    end
+
+    def public_form_hosts(env: ENV)
+      version = PUBLIC_FORM_HOSTS_LOCK.synchronize { @public_form_hosts_version.to_s }
+      key = [ "website-public-form-hosts", base_domain(env: env).to_s ]
+      RequestPathCache.store.fetch(key, version: version, expires_in: PUBLIC_FORM_HOSTS_TTL) do
+        load_public_form_hosts(env: env)
+      end
+    end
+
+    def invalidate_public_form_hosts!
+      PUBLIC_FORM_HOSTS_LOCK.synchronize { @public_form_hosts_version += 1 }
     end
 
     private
+
+    # Published hosts of every tenant whose Website publishing switch is on,
+    # each confirmed through tenant_domain_resolve.
+    def load_public_form_hosts(env:)
+      org_ids, company_scopes = TenantScope.as_system(reason: "List tenants with Website publishing on") do
+        [
+          OrganizationModuleSwitch.for_key(OrganizationModuleSwitch::WEBSITE_PUBLISHING_KEY).open.distinct.pluck(:organization_id),
+          CompanyModuleSwitch.open.where(key: ModuleSwitch::WEBSITE_PUBLISHING_KEY).joins(:company).distinct
+            .pluck("companies.organization_id", "companies.id")
+        ]
+      end
+      candidates = org_ids.flat_map do |organization_id|
+        TenantScope.with_website_org(organization_id) { published_hosts(TenantSite.org_scoped.for_organization(organization_id), env: env) }
+      end
+      candidates += company_scopes.flat_map do |organization_id, company_id|
+        TenantScope.with_website_company(organization_id, company_id) { published_hosts(TenantSite.for_company(company_id), env: env) }
+      end
+      candidates.uniq.select { |host| resolve(host, env: env)&.fetch(:active_capabilities)&.include?("public_forms") }.to_set.freeze
+    end
+
+    def published_hosts(sites, env:)
+      sites.where(status: "published").includes(:domains).flat_map do |site|
+        [ default_host(site.site_host_label, env: env), *site.domains.select { |domain| domain.dns_status == "verified" }.map(&:hostname) ]
+      end.compact
+    end
 
     def private_or_reserved_hostname?(normalized, env:)
       return true if PRIVATE_HOST_SUFFIXES.any? { |suffix| normalized == suffix || normalized.end_with?(".#{suffix}") }

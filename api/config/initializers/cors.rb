@@ -49,6 +49,9 @@ module PayrollCors
     return false if WebsiteHostRegistry.origin_host(origin).nil?
 
     Rails.application.executor.wrap { WebsiteHostRegistry.public_form_origin?(origin) }
+  rescue ActiveRecord::ActiveRecordError, TenantScope::ConflictingContextError => error
+    PayrollTelemetry.log(:error, "website_form_cors_lookup_failed", error_class: error.class.name)
+    false
   end
 
   def self.tax_portal_origin_allowed?(origin, env)

@@ -8,12 +8,14 @@
 module WebsiteSensitivePatternRedactor
   REDACTED = "[REDACTED]"
 
-  # "account 12345678", "routing #: 021000021", "acct no. 1234-5678".
-  BANK_CONTEXT = /\b(?:account|acct|routing|aba|iban|bank)\b(?:\s*(?:number|num|no\.?|#))?[\s:#.-]{0,4}(\d(?:[\d -]{2,32}\d))/i
-  # 123-45-6789 or 123 45 6789 (SSN and ITIN).
-  TAXPAYER_ID = /(?<!\d)\d{3}[- ]\d{2}[- ]\d{4}(?!\d)/
-  # 12-3456789 (EIN).
-  EMPLOYER_ID = /(?<!\d)\d{2}-\d{7}(?!\d)/
+  # Hyphen, space, dot, en dash, or em dash between digit groups.
+  SEPARATOR = "[- .\u2013\u2014]"
+  # "account 12345678", "routing #: 021000021", "account number is 1234-5678".
+  BANK_CONTEXT = /\b(?:account|acct|routing|aba|iban|bank)\b(?:\s*(?:number|num|no\.?|#))?(?:\s+is)?[\s:#.-]{0,4}(\d(?:[\d -]{2,32}\d))/i
+  # 123-45-6789, 123 45 6789, 123.45.6789, or (123) 45-6789 (SSN and ITIN).
+  TAXPAYER_ID = /(?<!\d)(?:\(\d{3}\)\s?|\d{3}#{SEPARATOR})\d{2}#{SEPARATOR}\d{4}(?!\d)/
+  # 12-3456789 or 12 3456789 (EIN).
+  EMPLOYER_ID = /(?<!\d)\d{2}[- \u2013\u2014]\d{7}(?!\d)/
   # A bare 9-17 digit run: a 9-digit SSN, a routing number, or an account number.
   LONG_DIGIT_RUN = /(?<!\d)\d{9,17}(?!\d)/
   # 13-19 digits with optional single spaces or dashes, checked with Luhn.
@@ -31,15 +33,17 @@ module WebsiteSensitivePatternRedactor
     [ redacted, redacted != text ]
   end
 
-  # A phone field keeps its digits unless the whole value is shaped like an
-  # SSN/ITIN or EIN.
+  # A phone field keeps a phone number (7, 10, or 11 digits, or an
+  # international number with separators) and is replaced whole when it holds
+  # an SSN/ITIN or EIN shape, a bare 9-digit or 12-19 digit run, or a card number.
   def redact_phone(text)
     return [ text, false ] unless text.is_a?(String)
 
     stripped = text.strip
-    return [ REDACTED, true ] if stripped.match?(/\A#{TAXPAYER_ID.source}\z/) || stripped.match?(/\A#{EMPLOYER_ID.source}\z/)
-
-    [ text, false ]
+    sensitive = [ TAXPAYER_ID, EMPLOYER_ID ].any? { |pattern| stripped.match?(/\A#{pattern.source}\z/) } ||
+      stripped.match?(/\A(?:\d{9}|\d{12,19})\z/) ||
+      (stripped.match?(/\A#{CARD_CANDIDATE.source}\z/) && luhn?(stripped.delete("^0-9")))
+    sensitive ? [ REDACTED, true ] : [ text, false ]
   end
 
   def luhn?(digits)

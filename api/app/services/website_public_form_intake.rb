@@ -37,7 +37,8 @@ class WebsitePublicFormIntake
   EMAIL_PATTERN = /\A[^@\s<>]{1,64}@[^@\s<>]{1,255}\.[a-z]{2,63}\z/i
   PHONE_PATTERN = /\A\+?[0-9 ().-]{7,40}\z/
   SOURCE_PATH_PATTERN = %r{\A/[A-Za-z0-9\-._~/]{0,199}\z}
-  LINK_PATTERN = %r{https?://|www\.}i
+  # One match per link: "https://www.example.test" counts once.
+  LINK_PATTERN = %r{https?://\S+|\bwww\.\S+}i
   SPAM_LINK_THRESHOLD = 4
   HONEYPOT_FIELD = "website_url"
 
@@ -128,6 +129,11 @@ class WebsitePublicFormIntake
     end
     fields["phone"], changed = WebsiteSensitivePatternRedactor.redact_phone(fields["phone"])
     redacted << "phone" if changed
+    # A page path never needs digits like these; drop it rather than store a mangled path.
+    if WebsiteSensitivePatternRedactor.redact(fields["source_path"]).last
+      fields.delete("source_path")
+      redacted << "source_path"
+    end
     redacted
   end
 

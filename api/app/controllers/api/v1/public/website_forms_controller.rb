@@ -11,9 +11,10 @@ module Api
       # publishing switch is on, or a verified custom domain. Fails closed
       # (503) when the isolated Website runtime isn't ready, and stores each
       # submission through the INSERT-only website_public_write scope, so an
-      # anonymous caller can never read any stored submission.
+      # anonymous caller can never read any stored submission. WebsiteFormBodyLimit
+      # caps the body and WebsiteFormLogPrivacy masks it in logs before Rails
+      # parses it; only body parameters are read, never the query string.
       class WebsiteFormsController < ActionController::API
-        MAX_BODY_BYTES = 16_384
         PERMITTED_KEYS = %w[
           form_kind name email phone business_name subject message entity_type tax_year preferred_contact
           source_path services
@@ -26,7 +27,6 @@ module Api
         before_action { response.headers["Cache-Control"] = "no-store" }
         before_action :require_website_isolation!
         before_action :forbid_write_maintenance!
-        before_action :limit_body_size!
         before_action :resolve_site!
 
         def create
@@ -76,14 +76,6 @@ module Api
           render json: UNAVAILABLE, status: :service_unavailable
         end
 
-        def limit_body_size!
-          length = request.content_length
-          return if length.present? ? length.to_i <= MAX_BODY_BYTES : request.raw_post.to_s.bytesize <= MAX_BODY_BYTES
-
-          render json: { error: "This message is too long. Shorten it and try again.", code: "website_form_too_large" },
-            status: :content_too_large
-        end
-
         # The browser Origin names the public site. Without one (the site
         # proxies the API on its own host), the request host does.
         def resolve_site!
@@ -96,7 +88,8 @@ module Api
         end
 
         def submission_params
-          source = params[:submission].is_a?(ActionController::Parameters) ? params[:submission] : params
+          body = request.request_parameters
+          source = body["submission"].is_a?(Hash) ? body["submission"] : body
           PERMITTED_KEYS.each_with_object({}) do |key, values|
             value = source[key]
             if key == "services"

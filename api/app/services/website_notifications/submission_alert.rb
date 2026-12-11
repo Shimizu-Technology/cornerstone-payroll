@@ -39,10 +39,13 @@ module WebsiteNotifications
       response["captured"] || response["staging_captured"] || response["local_captured"] ? :captured : :sent
     end
 
-    # Reads the stored submission through the audited Website system scope.
+    # Reads the stored submission through the audited Website system scope,
+    # only after the isolated runtime checks pass (raises
+    # RlsDatabase::IsolatedRuntimeNotReadyError otherwise, so the job retries).
     # nil when the site has no contact email, or the submission is gone,
     # purged, or already handled.
     def alert_details(organization_id:, company_id:, tenant_site_id:, reference_uuid:)
+      RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
       TenantScope.as_website_system(
         reason: "Alert the office about a new website form",
         actor: "WebsiteFormSubmissionAlertJob",

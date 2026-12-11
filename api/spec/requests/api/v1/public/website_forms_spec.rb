@@ -137,7 +137,18 @@ RSpec.describe "Public Website forms", type: :request do
     %w[123-45-6789 123456789 98-7654321 021000021 4455667788 4111].each { |digits| expect(message).not_to include(digits) }
     expect(message).to include("Call 671-555-0142.")
     expect(submission.payload.fetch("redacted_fields")).to contain_exactly("name", "message", "phone")
+    expect(submission.payload).to include("source_path" => "/contact")
     expect(org_audit_actions.first.last).to include("redacted_sensitive_patterns" => true)
+  end
+
+  it "drops a page path that carries a sensitive number instead of storing it" do
+    submit(contact.merge(source_path: "/contact/123456789"))
+
+    expect(response).to have_http_status(:created)
+    submission = org_submissions.sole
+    expect(submission.payload).not_to have_key("source_path")
+    expect(submission.payload.fetch("redacted_fields")).to eq([ "source_path" ])
+    expect(submission.redacted_sensitive_patterns).to be(true)
   end
 
   it "stores an interest request and a business tax inquiry for the tax firm site" do
@@ -194,20 +205,87 @@ RSpec.describe "Public Website forms", type: :request do
     expect(org_submissions).to be_empty
   end
 
-  it "files a link-stuffed message as spam without alerting the office" do
-    links = Array.new(4) { |index| "https://promo-#{index}.example.test" }.join(" ")
+  it "files a link-stuffed message as spam without alerting the office, counting each link once" do
+    two_links = "Our sites are https://www.alpha.example.test and https://www.beta.example.test"
+    expect { submit(contact.merge(message: two_links)) }.to have_enqueued_job(WebsiteFormSubmissionAlertJob)
+    expect(org_submissions.sole.status).to eq("new")
+
+    links = %w[https://www.promo-a.example.test http://promo-b.example.test www.promo-c.example.test https://promo-d.example.test].join(" ")
     expect { submit(contact.merge(message: "Cheap offers #{links}")) }.not_to have_enqueued_job(WebsiteFormSubmissionAlertJob)
 
     expect(response).to have_http_status(:created)
-    expect(org_submissions.sole.status).to eq("spam")
+    expect(org_submissions.first.status).to eq("spam")
   end
 
-  it "refuses an oversized body with 413 before reading it" do
+  it "refuses an oversized body with 413 before Rails parses it, and keeps the answer readable on the site" do
+    expect(WebsitePublicFormIntake).not_to receive(:new)
     submit(contact.merge(message: "a" * 17_000))
 
     expect(response).to have_http_status(:content_too_large)
     expect(response.parsed_body.fetch("code")).to eq("website_form_too_large")
+    expect(response.headers["Access-Control-Allow-Origin"]).to eq(org_origin)
+    expect(response.headers["Access-Control-Allow-Credentials"]).to be_nil
     expect(org_submissions).to be_empty
+  end
+
+  it "caps a chunked body that declares no length before Rails reads past the limit" do
+    downstream = ->(_env) { raise "the app must not see an oversized body" }
+    input = StringIO.new({ form_kind: "contact", message: "a" * 20_000 }.to_json)
+    env = Rack::MockRequest.env_for(path, method: "POST", input: input, "CONTENT_TYPE" => "application/json",
+      "HTTP_TRANSFER_ENCODING" => "chunked")
+    env.delete("CONTENT_LENGTH")
+
+    status, headers, body = WebsiteFormBodyLimit.new(downstream).call(env)
+
+    expect(status).to eq(413)
+    expect(headers["content-type"]).to eq("application/json")
+    expect(JSON.parse(body.join)).to include("code" => "website_form_too_large")
+    expect(input.pos).to eq(WebsiteFormBodyLimit::MAX_BODY_BYTES + 1)
+
+    small = { form_kind: "contact" }.to_json
+    seen = nil
+    env = Rack::MockRequest.env_for("/api//v1/public/website_forms", method: "POST", input: StringIO.new(small),
+      "HTTP_TRANSFER_ENCODING" => "chunked")
+    env.delete("CONTENT_LENGTH")
+    WebsiteFormBodyLimit.new(->(inner) { seen = inner["rack.input"].read; [ 204, {}, [] ] }).call(env)
+    expect(seen).to eq(small)
+    expect(env["CONTENT_LENGTH"]).to eq(small.bytesize.to_s)
+    expect(env).not_to have_key("HTTP_TRANSFER_ENCODING")
+  end
+
+  it "reads the form only from the body and ignores query-string values" do
+    post "#{path}?name=Smuggled&email=smuggled@example.test&message=Smuggled", params: contact.merge(name: "Dana Synthetic").to_json,
+      headers: { "CONTENT_TYPE" => "application/json", "Origin" => org_origin }
+    expect(response).to have_http_status(:created)
+    expect(org_submissions.sole).to have_attributes(submitter_name: "Dana Synthetic", submitter_email: "dana@example.test")
+
+    post "#{path}?form_kind=contact&name=Smuggled&email=smuggled@example.test&message=Smuggled", params: {}.to_json,
+      headers: { "CONTENT_TYPE" => "application/json", "Origin" => org_origin }
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.dig("errors", "form_kind")).to eq("Choose a form.")
+  end
+
+  it "masks every visitor value on the form endpoint in request logs, body and query string" do
+    body = {
+      form_kind: "contact", subject: "Refund", message: "EIN 98-7654321, routing 021000021, account 4455667788, card 4111 1111 1111 1111",
+      submission: { name: "Dana Synthetic", email: "dana@example.test" }
+    }
+    env = Rack::MockRequest.env_for("#{path}?message=EIN+98-7654321&submission%5Bname%5D=Dana", method: "POST",
+      input: body.to_json, "CONTENT_TYPE" => "application/json")
+    WebsiteFormLogPrivacy.new(->(_env) { [ 204, {}, [] ] }).call(env)
+    request = ActionDispatch::Request.new(env)
+
+    filtered = request.filtered_parameters
+    expect(filtered.values_at("form_kind", "subject", "message")).to all(eq("[FILTERED]"))
+    expect(filtered.fetch("submission").values).to all(eq("[FILTERED]"))
+    expect(request.filtered_path).not_to include("98-7654321", "Dana")
+    [ "98-7654321", "021000021", "4455667788", "4111", "Refund", "Dana" ].each do |value|
+      expect(filtered.to_s).not_to include(value)
+    end
+
+    other = Rack::MockRequest.env_for("/api/v1/public/tenant_branding?slug=harbor")
+    WebsiteFormLogPrivacy.new(->(_env) { [ 204, {}, [] ] }).call(other)
+    expect(ActionDispatch::Request.new(other).filtered_path).to include("harbor")
   end
 
   it "fails closed with 404 for unknown, insecure, unpublished, or switched-off site hosts" do
@@ -280,6 +358,27 @@ RSpec.describe "Public Website forms", type: :request do
     expect(response.headers["Access-Control-Allow-Origin"]).to be_nil
   end
 
+  it "answers CORS from a cached host snapshot, drops a site as soon as it unpublishes, and fails closed on database errors" do
+    preflight = ->(origin) do
+      options path, headers: { "Origin" => origin, "Access-Control-Request-Method" => "POST" }
+      response.headers["Access-Control-Allow-Origin"]
+    end
+
+    expect(preflight.call(org_origin)).to eq(org_origin)
+    expect(WebsiteHostRegistry).not_to receive(:resolve)
+    expect(preflight.call(org_origin)).to eq(org_origin)
+    expect(preflight.call(company_origin)).to eq(company_origin)
+    expect(preflight.call("https://attacker-#{SecureRandom.hex(4)}.example.test")).to be_nil
+    RSpec::Mocks.space.proxy_for(WebsiteHostRegistry).reset
+
+    TenantScope.with_website_org(organization.id) { org_site.update!(status: "unpublished") }
+    expect(preflight.call(org_origin)).to be_nil
+
+    allow(WebsiteHostRegistry).to receive(:public_form_origin?).and_raise(ActiveRecord::ConnectionNotEstablished)
+    expect(preflight.call(company_origin)).to be_nil
+    expect(response).to have_http_status(:ok)
+  end
+
   it "rate limits form posts per IP and keeps the 429 readable on the site" do
     previously_enabled = Rack::Attack.enabled
     Rack::Attack.enabled = true
@@ -328,6 +427,27 @@ RSpec.describe "Public Website forms", type: :request do
         expect(content).not_to include("Dana", "dana@example.test", "671-555-0142", "Private note", "123-45-6789")
       end
       expect(org_audit_actions.map(&:first)).to include("website_form_submission#alert")
+    end
+
+    it "fails closed before reading the site or sending mail when the isolated runtime isn't ready" do
+      submit(contact)
+      reference = response.parsed_body.fetch("reference")
+      allow(RlsDatabase).to receive(:verify_isolated_runtime!).and_raise(RlsDatabase::IsolatedRuntimeNotReadyError, "not ready")
+      expect(TenantScope).not_to receive(:as_website_system)
+      expect(TenantSite).not_to receive(:find_by)
+
+      expect {
+        WebsiteNotifications::SubmissionAlert.deliver(
+          organization_id: organization.id, company_id: nil, tenant_site_id: org_site.id, reference_uuid: reference
+        )
+      }.to raise_error(RlsDatabase::IsolatedRuntimeNotReadyError)
+      expect(PortalNotifications::Transport.captured).to be_empty
+    end
+
+    it "retries transient mail errors and an unready runtime a bounded number of times" do
+      handlers = WebsiteFormSubmissionAlertJob.rescue_handlers.map(&:first)
+      expect(handlers).to include("RlsDatabase::IsolatedRuntimeNotReadyError", "Resend::Error", "Timeout::Error", "SocketError")
+      expect(handlers).not_to include("StandardError")
     end
 
     it "skips a submission that staff already purged" do
