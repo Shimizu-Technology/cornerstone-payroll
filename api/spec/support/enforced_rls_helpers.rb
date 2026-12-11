@@ -29,6 +29,7 @@ module EnforcedRlsHelpers
       connection.execute("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.tax_audit_logs FROM #{quoted_role}")
       connection.execute("REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.tax_return_workflow_events FROM #{quoted_role}")
       connection.execute("REVOKE DELETE ON TABLE public.tax_return_consents FROM #{quoted_role}")
+      connection.execute("REVOKE DELETE ON TABLE public.tax_client_account_links FROM #{quoted_role}")
       connection.execute("REVOKE DELETE ON TABLE public.companies FROM #{quoted_role}")
       connection.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO #{quoted_role}")
       connection.execute("GRANT EXECUTE ON FUNCTION #{RlsDatabase::LOGIN_LINK_DECISION} TO #{quoted_role}")

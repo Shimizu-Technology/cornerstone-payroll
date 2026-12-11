@@ -207,6 +207,15 @@ Rails.application.routes.draw do
         end
       end if payroll_routes
 
+      # Tax Client Portal APIs (#983): independent of CompanyRlsScoped and Payroll
+      # home-org access, with fail-closed Tax isolation, mandatory MFA, and
+      # cross-org multi-account links.
+      namespace :tax_portal, format: false do
+        get :context, to: "context#show"
+        get :profiles, to: "profiles#index"
+        post "invitations/redeem", to: "invitations#redeem"
+      end if payroll_routes
+
       resources :form_500s, only: [] do
         collection do
           get :defaults

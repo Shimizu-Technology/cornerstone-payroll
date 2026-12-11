@@ -6849,6 +6849,51 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_235500) do
     t.check_constraint "schedule_type::text = 'standard'::text AND bracket_order >= 1 AND bracket_order <= 1000 OR schedule_type::text = 'step2'::text AND bracket_order >= 1001 AND bracket_order <= 2000", name: "tax_brackets_schedule_order_range"
   end
 
+  create_table "tax_client_account_links", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "tax_client_id", null: false
+    t.bigint "user_id"
+    t.string "relationship", null: false
+    t.string "status", default: "invited", null: false
+    t.string "authorization_basis"
+    t.bigint "tax_return_consent_id"
+    t.bigint "authority_document_id"
+    t.text "authorization_notes"
+    t.string "invite_token_digest"
+    t.timestamptz "invite_expires_at"
+    t.bigint "invited_by_id"
+    t.string "invited_email"
+    t.timestamptz "accepted_at"
+    t.timestamptz "revoked_at"
+    t.bigint "revoked_by_id"
+    t.string "revocation_reason"
+    t.string "notification_preference", default: "email", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["authority_document_id", "organization_id"], name: "idx_tax_client_account_links_authority_document", where: "(authority_document_id IS NOT NULL)"
+    t.index ["id", "organization_id"], name: "idx_tax_client_account_links_tenant_key", unique: true
+    t.index ["invite_token_digest"], name: "idx_tax_client_account_links_invite_token_digest", unique: true, where: "(invite_token_digest IS NOT NULL)"
+    t.index ["invited_by_id"], name: "idx_tax_client_account_links_invited_by", where: "(invited_by_id IS NOT NULL)"
+    t.index ["organization_id", "tax_client_id", "status"], name: "idx_tax_client_account_links_org_client_status"
+    t.index ["organization_id", "tax_client_id", "user_id"], name: "idx_tax_client_account_links_active_user_client", unique: true, where: "(((status)::text = 'active'::text) AND (user_id IS NOT NULL))"
+    t.index ["revoked_by_id"], name: "idx_tax_client_account_links_revoked_by", where: "(revoked_by_id IS NOT NULL)"
+    t.index ["tax_return_consent_id", "organization_id"], name: "idx_tax_client_account_links_consent", where: "(tax_return_consent_id IS NOT NULL)"
+    t.index ["user_id", "status", "organization_id"], name: "idx_tax_client_account_links_user_status", where: "(user_id IS NOT NULL)"
+    t.check_constraint "(invite_token_digest IS NULL) = (invite_expires_at IS NULL)", name: "tax_client_account_links_invite_token_pair_check"
+    t.check_constraint "authorization_basis IS NULL OR (authorization_basis::text = ANY (ARRAY['self'::character varying, 'joint_return_spouse'::character varying, 'form_2848_poa'::character varying, 'form_8821'::character varying, 'entity_officer'::character varying, 'sec_7216_disclosure_consent'::character varying]::text[]))", name: "tax_client_account_links_authorization_basis_check"
+    t.check_constraint "authorization_notes IS NULL OR char_length(authorization_notes) <= 2000", name: "tax_client_account_links_authorization_notes_check"
+    t.check_constraint "invite_token_digest IS NULL OR invite_token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tax_client_account_links_invite_token_digest_check"
+    t.check_constraint "invited_email IS NULL OR char_length(btrim(invited_email::text)) >= 1 AND char_length(btrim(invited_email::text)) <= 320", name: "tax_client_account_links_invited_email_check"
+    t.check_constraint "notification_preference::text = ANY (ARRAY['email'::character varying, 'none'::character varying]::text[])", name: "tax_client_account_links_notification_preference_check"
+    t.check_constraint "relationship::text = 'self'::text AND (authorization_basis IS NULL OR authorization_basis::text = 'self'::text) OR relationship::text <> 'self'::text AND (authorization_basis IS NULL OR authorization_basis::text <> 'self'::text)", name: "tax_client_account_links_relationship_basis_alignment_check"
+    t.check_constraint "relationship::text = ANY (ARRAY['self'::character varying, 'spouse'::character varying, 'parent'::character varying, 'authorized_representative'::character varying, 'business_owner'::character varying]::text[])", name: "tax_client_account_links_relationship_check"
+    t.check_constraint "revocation_reason IS NULL OR char_length(revocation_reason::text) <= 500", name: "tax_client_account_links_revocation_reason_check"
+    t.check_constraint "status::text <> 'active'::text OR authorization_basis::text IS DISTINCT FROM 'sec_7216_disclosure_consent'::text OR tax_return_consent_id IS NOT NULL", name: "tax_client_account_links_sec_7216_consent_active_check"
+    t.check_constraint "status::text <> 'active'::text OR relationship::text = 'self'::text OR authorization_basis IS NOT NULL AND (authorization_basis::text = ANY (ARRAY['joint_return_spouse'::character varying, 'form_2848_poa'::character varying, 'form_8821'::character varying, 'entity_officer'::character varying, 'sec_7216_disclosure_consent'::character varying]::text[]))", name: "tax_client_account_links_non_self_active_basis_check"
+    t.check_constraint "status::text = 'invited'::text AND user_id IS NULL AND accepted_at IS NULL AND revoked_at IS NULL AND revoked_by_id IS NULL AND revocation_reason IS NULL OR status::text = 'active'::text AND user_id IS NOT NULL AND accepted_at IS NOT NULL AND revoked_at IS NULL AND revoked_by_id IS NULL AND revocation_reason IS NULL AND invite_token_digest IS NULL AND invite_expires_at IS NULL OR status::text = 'revoked'::text AND revoked_at IS NOT NULL AND invite_token_digest IS NULL AND invite_expires_at IS NULL", name: "tax_client_account_links_lifecycle_check"
+    t.check_constraint "status::text = ANY (ARRAY['invited'::character varying, 'active'::character varying, 'revoked'::character varying]::text[])", name: "tax_client_account_links_status_check"
+  end
+
   create_table "tax_client_contacts", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.bigint "tax_client_id", null: false
@@ -7137,6 +7182,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_235500) do
     t.datetime "updated_at", null: false
     t.index ["created_by_id"], name: "idx_tax_return_consents_created_by", where: "(created_by_id IS NOT NULL)"
     t.index ["id", "organization_id"], name: "idx_tax_return_consents_tenant_key", unique: true
+    t.index ["id", "tax_client_id", "organization_id"], name: "idx_tax_return_consents_client_tenant_key", unique: true
     t.index ["organization_id", "tax_client_id", "purpose_key", "consent_kind", "expires_at"], name: "idx_tax_return_consents_active_lookup", where: "(revoked_at IS NULL)"
     t.index ["revoked_by_id"], name: "idx_tax_return_consents_revoked_by", where: "(revoked_by_id IS NOT NULL)"
     t.index ["signature_evidence_document_id", "organization_id"], name: "idx_tax_return_consents_evidence_document", where: "(signature_evidence_document_id IS NOT NULL)"
@@ -10403,6 +10449,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_235500) do
   add_foreign_key "tax_audit_logs", "organizations", on_delete: :restrict
   add_foreign_key "tax_audit_logs", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "tax_brackets", "filing_status_configs"
+  add_foreign_key "tax_client_account_links", "organizations", on_delete: :restrict
+  add_foreign_key "tax_client_account_links", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_client_account_links_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_client_account_links", "tax_return_consents", column: ["tax_return_consent_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_client_account_links_consent_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_client_account_links", "tax_return_documents", column: ["authority_document_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_client_account_links_authority_document_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_client_account_links", "users", column: "invited_by_id", name: "fk_tax_client_account_links_invited_by", on_delete: :restrict
+  add_foreign_key "tax_client_account_links", "users", column: "revoked_by_id", name: "fk_tax_client_account_links_revoked_by", on_delete: :restrict
+  add_foreign_key "tax_client_account_links", "users", name: "fk_tax_client_account_links_user", on_delete: :restrict
   add_foreign_key "tax_client_contacts", "organizations", on_delete: :restrict
   add_foreign_key "tax_client_contacts", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_client_contacts_tax_client_tenant", on_delete: :restrict
   add_foreign_key "tax_client_service_types", "organizations", on_delete: :restrict
