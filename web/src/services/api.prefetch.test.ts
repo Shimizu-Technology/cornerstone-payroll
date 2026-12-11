@@ -13,7 +13,7 @@ vi.hoisted((): void => {
   });
 });
 
-import { apiClient, authApi, payPeriodsApi, prefetchReads, PREFETCH_TTL_MS, setAuthToken } from './api';
+import { apiClient, authApi, forgetPrefetch, payPeriodsApi, prefetchReads, PREFETCH_TTL_MS, setAuthToken } from './api';
 import { sendPayrollApprovalRequest } from './payroll-approval-api';
 
 // Every test here runs the real cache and the real write tracking; only the
@@ -120,19 +120,44 @@ describe('prefetched reads', (): void => {
     }
   });
 
-  it('does not share a read that starts while a write is still in flight', async () => {
+  it('sends no prefetch while a write is still in flight; the screen reads after it', async () => {
     let finishWrite: (response: Response) => void = () => {};
     fetchMock.mockImplementationOnce(() => new Promise((resolve) => { finishWrite = resolve; }));
     const write = payPeriodsApi.approve(42);
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
 
     prefetchReads(() => { void payPeriodsApi.comparison(42); });
-    await vi.waitFor(() => expect(reads()).toEqual(['/api/v1/admin/pay_periods/42/comparison']));
+    await settle();
+    expect(reads()).toEqual([]);
     finishWrite(Response.json({ served: 'write' }));
     await write;
 
+    await expect(payPeriodsApi.comparison(42)).resolves.toEqual({ served: 1 });
+    expect(reads()).toEqual(['/api/v1/admin/pay_periods/42/comparison']);
+  });
+
+  it('counts a Request object passed without init by its own method', async () => {
+    const { trackedFetch, currentReadGeneration } = await import('@/lib/tracked-fetch');
+    const before = currentReadGeneration();
+    await trackedFetch(new Request('http://api.test/api/v1/admin/pay_periods/42'));
+    expect(currentReadGeneration()).toBe(before);
+    await trackedFetch(new Request('http://api.test/api/v1/admin/pay_periods/42/approve', { method: 'POST' }));
+    expect(currentReadGeneration()).toBe(before + 2);
+    await trackedFetch(new Request('http://api.test/api/v1/cable_ticket', { method: 'POST' }));
+    expect(currentReadGeneration()).toBe(before + 2);
+  });
+
+  it('forgets a read without sending it, handing back a promise that never settles', async () => {
+    prefetchReads(() => { void payPeriodsApi.comparison(42); });
+    await settle();
+    const chained = vi.fn();
+    const failed = vi.fn();
+    forgetPrefetch(() => { authApi.me().then(chained, failed); void payPeriodsApi.comparison(42); });
+    await settle();
+    expect(chained).not.toHaveBeenCalled();
+    expect(failed).not.toHaveBeenCalled();
+    expect(reads()).toEqual(['/api/v1/admin/pay_periods/42/comparison']);
     await expect(payPeriodsApi.comparison(42)).resolves.toEqual({ served: 2 });
-    expect(reads()).toHaveLength(2);
   });
 
   it('does not serve a read prefetched before a write that is still in flight', async () => {

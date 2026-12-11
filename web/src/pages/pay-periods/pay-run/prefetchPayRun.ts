@@ -1,4 +1,4 @@
-import { dropPrefetchedReads, employeesApi, payPeriodsApi, prefetchReads } from '@/services/api';
+import { employeesApi, forgetPrefetch, payPeriodsApi, prefetchReads } from '@/services/api';
 import type { PayPeriod } from '@/types';
 
 // Opening a pay run used to wait for the run, then for the processing code,
@@ -16,14 +16,16 @@ function headStart(reads: () => void): void {
   }
 }
 
-/** The worksheet reads in usePayRunController's loadPayPeriod, which need only the run's id. */
+// The worksheet reads in usePayRunController's loadPayPeriod, which need only the run's id.
+function worksheetReads(payRunId: number): void {
+  void employeesApi.list({ eligible_pay_period_id: payRunId, per_page: 100, page: 1 });
+  void payPeriodsApi.liabilities(payRunId);
+  void payPeriodsApi.payrollFieldInputs(payRunId);
+  void payPeriodsApi.getLoanSchedule(payRunId);
+}
+
 export function prefetchPayRunWorksheet(payRunId: number): void {
-  headStart(() => {
-    void employeesApi.list({ eligible_pay_period_id: payRunId, per_page: 100, page: 1 });
-    void payPeriodsApi.liabilities(payRunId);
-    void payPeriodsApi.payrollFieldInputs(payRunId);
-    void payPeriodsApi.getLoanSchedule(payRunId);
-  });
+  headStart(() => worksheetReads(payRunId));
 }
 
 /**
@@ -45,10 +47,10 @@ export function prefetchPayRunStatusReads(
   });
 }
 
-/** For a run that turned out not to open the worksheet: nothing started for it may be served later. */
-export function forgetPayRunPrefetches(): void {
+/** For a run whose worksheet won't open (retired, baseline, failed or replaced load): none of its reads may be served later. */
+export function forgetPayRunWorksheet(payRunId: number): void {
   try {
-    dropPrefetchedReads();
+    forgetPrefetch(() => worksheetReads(payRunId));
   } catch {
     // Nothing was prefetched.
   }

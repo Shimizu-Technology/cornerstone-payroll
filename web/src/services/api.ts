@@ -182,6 +182,13 @@ export const PREFETCH_TTL_MS = 10_000;
 interface PrefetchedRead { promise: Promise<unknown>; expiresAt: number; generation: number }
 const prefetchedReads = new Map<string, PrefetchedRead>();
 
+// What a skipped prefetch or a forget hands back: it never settles, so it never
+// rejects, and a wrapper that chains .then (authApi.me does) never runs on a
+// made-up answer.
+function unanswered<T>(): Promise<T> {
+  return new Promise<T>(() => {});
+}
+
 function servable(entry: PrefetchedRead, now = Date.now()): boolean {
   return entry.generation === currentReadGeneration() && entry.expiresAt > now;
 }
@@ -277,8 +284,10 @@ class ApiClient {
    * identical GET (same user, URL, client and finance scope) within
    * PREFETCH_TTL_MS receives that response once; any later read asks the
    * server again. A prefetched read is never served once a write has started
-   * after it (see tracked-fetch.ts), none starts while a write is in flight,
-   * and a failed one is dropped so the screen asks again.
+   * after it (see tracked-fetch.ts), and a failed one is dropped so the screen
+   * asks again. While a write is in flight nothing is sent: the read inside
+   * `reads` gets a promise that never settles, and the screen's own read
+   * goes to the server.
    */
   prefetch(reads: () => unknown): void {
     this.prefetchDepth += 1;
@@ -294,7 +303,9 @@ class ApiClient {
 
   /**
    * Drops the prefetched reads that `reads` names without sending anything,
-   * for a screen that learns a panel won't mount after all.
+   * for a screen that learns a panel won't mount after all. Each read inside
+   * gets a promise that never settles: it never rejects, and wrappers that
+   * chain on it never run.
    */
   forgetPrefetch(reads: () => unknown): void {
     this.forgetDepth += 1;
@@ -323,12 +334,9 @@ class ApiClient {
   private startPrefetch<T>(key: string, read: () => Promise<T>): Promise<T> {
     const existing = prefetchedReads.get(key);
     if (existing && servable(existing)) return existing.promise as Promise<T>;
+    // A write in flight could change what this read returns: send nothing; the screen asks after it.
+    if (writeInFlight()) return unanswered<T>();
     const promise = read();
-    // A write in flight could change what this read returns: start it, but never share it.
-    if (writeInFlight()) {
-      promise.catch(() => {});
-      return promise;
-    }
     const now = Date.now();
     for (const [staleKey, stale] of prefetchedReads) if (!servable(stale, now)) prefetchedReads.delete(staleKey);
     const entry: PrefetchedRead = { promise, expiresAt: now + PREFETCH_TTL_MS, generation: currentReadGeneration() };
@@ -510,7 +518,7 @@ class ApiClient {
     const read = () => this.request<T>(endpoint, { method: 'GET', params, ...options });
     if (this.forgetDepth > 0) {
       if (key) prefetchedReads.delete(key);
-      return Promise.resolve(undefined as T);
+      return unanswered<T>();
     }
     if (key && this.prefetchDepth > 0) return this.startPrefetch(key, read);
     return (key && this.takePrefetched<T>(key)) || read();
@@ -724,8 +732,6 @@ export const getActiveCompanyId = () => api.getActiveCompanyId();
 export const prefetchReads = (reads: () => unknown) => api.prefetch(reads);
 /** Drops the prefetched reads `reads` names, without sending them. */
 export const forgetPrefetch = (reads: () => unknown) => api.forgetPrefetch(reads);
-/** Drops every prefetched read, for a screen that learns it won't use what it started. */
-export const dropPrefetchedReads = () => forgetPrefetchedReads();
 export const setActiveFinanceBookId = (financeBookId: number | null) => api.setActiveFinanceBookId(financeBookId);
 export const getApiBaseUrl = () => API_BASE_URL;
 

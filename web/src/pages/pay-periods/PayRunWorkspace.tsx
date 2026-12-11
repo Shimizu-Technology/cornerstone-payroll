@@ -47,7 +47,7 @@ import { countActivePayrollChecks, parsePayRunId } from '@/lib/pay-run-filters';
 import { payRunPaymentDisplay } from '@/lib/payroll-payment-label';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { checksApi, payPeriodsApi } from '@/services/api';
-import { forgetPayRunPrefetches, prefetchPayRunStatusReads, prefetchPayRunWorksheet } from './pay-run/prefetchPayRun';
+import { forgetPayRunWorksheet, prefetchPayRunStatusReads, prefetchPayRunWorksheet } from './pay-run/prefetchPayRun';
 import type { PromotedPaymentPreview } from '@/services/api';
 import type { NonEmployeeCheck, PayPeriod, PayrollItem } from '@/types';
 
@@ -127,23 +127,28 @@ export function PayRunWorkspace(): ReactElement {
     setError(null);
     setPayRun(null);
     const scope = prefetchScopeRef.current;
-    if (scope.opensWorksheet && !scope.testWorkspace) {
+    const prefetchedWorksheet = scope.opensWorksheet && !scope.testWorkspace;
+    if (prefetchedWorksheet) {
       void loadPayPeriodDetail().catch(() => {});
       prefetchPayRunWorksheet(payRunId);
     }
     try {
       const response = await payPeriodsApi.get(payRunId, companyId);
+      // A replaced load never mounts its worksheet: drop what it started.
+      if (!isCurrentRequest() && prefetchedWorksheet) forgetPayRunWorksheet(payRunId);
       if (isCurrentRequest()) {
         const run = response.pay_period;
         const worksheet = scope.opensWorksheet && run.test_workspace_role !== 'baseline' && run.status !== 'retired_history';
         // A retired or baseline run never opens the worksheet: drop what was started for it.
-        if (!worksheet) forgetPayRunPrefetches();
+        if (!worksheet && prefetchedWorksheet) forgetPayRunWorksheet(payRunId);
         // Writers keep the Payroll section mounted (hidden) on every tab; read-only views show the receipt only there.
         prefetchPayRunStatusReads(run, companyId, { worksheet, receipt: worksheet || scope.activeTab === 'work' });
         setPayRun(response.pay_period);
         setResolvedRouteKey(routeKey);
       }
     } catch (loadError) {
+      // A run that failed to open shows no worksheet.
+      if (prefetchedWorksheet) forgetPayRunWorksheet(payRunId);
       if (isCurrentRequest()) {
         setError(loadError instanceof Error ? loadError.message : 'Could not load this pay-run workspace.');
         setResolvedRouteKey(routeKey);
