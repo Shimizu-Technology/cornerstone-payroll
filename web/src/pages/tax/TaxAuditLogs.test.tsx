@@ -62,7 +62,7 @@ describe('Tax audit log', () => {
   it('lists entries in Guam time, filters to refused attempts in the URL and loads more by cursor', async () => {
     renderPage('admin');
     const table = await screen.findByRole('table', { name: 'Audit entries' });
-    expect(within(table).getByRole('columnheader', { name: 'When (Guam, ChST)' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: 'When' })).toBeTruthy();
     expect(within(table).getAllByText('Dec 8, 2026, 10:15 AM')).toHaveLength(2);
     expect(within(table).getByText('Returns · index')).toBeTruthy();
     expect(within(table).getAllByText('Refused · 403').length).toBe(1);

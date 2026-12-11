@@ -1200,7 +1200,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     description: 'Open the Tax Practice workspace: tax clients, returns, and daily work.',
     group: 'tax_practice',
     scope: 'tax',
-    href: () => '/tax/clients',
+    href: () => '/tax',
     visible: (ctx) =>
       !ctx.isClient &&
       !TAX_INELIGIBLE_ROLES.has(ctx.user?.role ?? '') &&

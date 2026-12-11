@@ -282,16 +282,16 @@ for (const viewport of VIEWPORTS) {
     test('J1: the returns list keeps its filters, a sticky table and Guam due dates', async ({ page }) => {
       await mockApi(page);
       await page.goto('/tax/returns');
-      await expect(page.getByRole('heading', { name: 'Returns and notices' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Returns', exact: true })).toBeVisible();
       await expect(page.getByRole('navigation', { name: 'Tax Practice', exact: true }).getByRole('link', { name: /Returns/ })).toHaveAttribute('aria-current', 'page');
       await expect(page.getByRole('button', { name: /open (navigation|menu|sidebar)/i })).toHaveCount(0);
       expect(await horizontalOverflow(page)).toBe(0);
       if (phone) {
-        await expect(page.getByRole('list', { name: 'Returns' }).getByText('Due Apr 15, 2027 (Guam, ChST)').first()).toBeVisible();
+        await expect(page.getByRole('list', { name: 'Returns' }).getByText('Due Apr 15, 2027').first()).toBeVisible();
         expect(await smallTargets(page)).toEqual([]);
       } else {
         const table = page.getByRole('table', { name: 'Returns' });
-        await expect(table.getByRole('columnheader', { name: 'Due (Guam, ChST)' })).toBeVisible();
+        await expect(table.getByRole('columnheader', { name: 'Due', exact: true })).toBeVisible();
         const sticky = await table.evaluate((element) => ({
           head: getComputedStyle(element.querySelector('thead th') as Element).position,
           first: getComputedStyle(element.querySelector('tbody td') as Element).position,
@@ -333,23 +333,23 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Edit Filing' }).click();
       await expectFooterOnScreen(page, 'Edit Filing', 'Save stage', viewport.height);
       const stageDialog = page.getByRole('dialog', { name: 'Edit Filing' });
-      await stageDialog.getByLabel('Code (optional)').fill('file_with_agency');
+      await stageDialog.getByLabel('Stage name').fill('Filing with Agency');
       await expect(stageDialog.getByRole('checkbox', { name: /Needs the taxpayer’s signature before a return can enter/ })).toBeChecked();
       await stageDialog.getByRole('button', { name: 'Save stage' }).click();
-      await expect(page.getByText('Filing was saved.')).toBeVisible();
-      expect(state.stages[1]).toMatchObject({ slug: 'file_with_agency', requires_signature_before_entry: true });
+      await expect(page.getByText('Filing with Agency was saved.')).toBeVisible();
+      expect(state.stages[1]).toMatchObject({ name: 'Filing with Agency', requires_signature_before_entry: true });
       if (phone) expect(await smallTargets(page)).toEqual([]);
 
       await page.goto('/tax/returns/71');
-      await page.getByLabel('Move to').selectOption({ label: 'Filing (needs signature)' });
+      await page.getByLabel('Move to').selectOption({ label: 'Filing with Agency (needs signature)' });
       await page.getByRole('button', { name: 'Move return' }).click();
       await expect(page.getByText('The taxpayer’s signature comes first.')).toBeVisible();
       await expect(page.getByText(/signed or waived signature before it can be filed/)).toHaveCount(0);
       await page.getByRole('button', { name: 'Mark as signed' }).click();
       await expect(page.getByText(/Marked as signed/)).toBeVisible();
-      await page.getByLabel('Move to').selectOption({ label: 'Filing (needs signature)' });
+      await page.getByLabel('Move to').selectOption({ label: 'Filing with Agency (needs signature)' });
       await page.getByRole('button', { name: 'Move return' }).click();
-      await expect(page.getByText('Moved to Filing.')).toBeVisible();
+      await expect(page.getByText('Moved to Filing with Agency.')).toBeVisible();
 
       await page.getByLabel('Filing', { exact: true }).selectOption('filed_drt');
       await page.getByLabel('Guam DRT confirmation number').fill('DRT-2026-0001');
@@ -399,8 +399,8 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/tax/clients/12/payroll');
       await expect(page.getByText('Not linked.')).toBeVisible();
       await page.getByRole('button', { name: 'Record a signed consent' }).click();
-      await expectFooterOnScreen(page, 'Record a signed §7216 consent', 'Record consent', viewport.height);
-      const dialog = page.getByRole('dialog', { name: 'Record a signed §7216 consent' });
+      await expectFooterOnScreen(page, 'Record a signed client consent', 'Record consent', viewport.height);
+      const dialog = page.getByRole('dialog', { name: 'Record a signed client consent' });
       // One kind per record: the Payroll link is a Use consent, never combined with a Disclosure.
       await expect(dialog.getByRole('radio', { name: 'Disclosure consent' })).toHaveCount(0);
       await dialog.getByLabel('Taxpayer who signed').fill('Sample Owner');
@@ -431,7 +431,7 @@ for (const viewport of VIEWPORTS) {
       const state = await mockApi(page);
       await page.goto('/tax/returns/71/consents');
       await page.getByRole('button', { name: 'Record a signed consent' }).click();
-      const dialog = page.getByRole('dialog', { name: 'Record a signed §7216 consent' });
+      const dialog = page.getByRole('dialog', { name: 'Record a signed client consent' });
       await dialog.getByRole('radio', { name: 'Disclosure consent' }).click();
       await expect(dialog.getByRole('radio', { name: 'Use consent' })).toHaveAttribute('aria-checked', 'false');
       await dialog.getByLabel('Taxpayer who signed').fill('Sample Taxpayer');
