@@ -38,6 +38,9 @@ module EmployeePortalRequestContext
 
     user = User.find_by(clerk_id: subject)
     return unless user && StagingOutboundPolicy.tester?(user_id: user.id, email: user.email, id: subject)
+    # Refuse Clerk-impersonated (act claim) sessions across all Employee Portal
+    # routes for tax_only logins (parity with Tax Practice and /auth/me).
+    return if user.tax_only? && @clerk_token_payload&.key?("act")
     # An inactive login this route refuses anyway never costs a Clerk call.
     return unless user.payroll_access_allowed? || reactivating_login?(user)
 

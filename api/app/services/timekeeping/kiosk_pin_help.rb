@@ -408,6 +408,8 @@ module Timekeeping
               fresh_link.association(:company).target = locked_company
               fresh_link.association(:employee).target = employee
               fresh_link.association(:user).target = fresh_user
+              fresh_user.association(:organization).target = locked_org if fresh_user.organization_id == locked_org.id
+              fresh_user.association(:company).target = locked_company if fresh_user.company_id == locked_company.id
               allowed = PhoneClock.can_clock?(
                 link: fresh_link, user: fresh_user, company: locked_company, employee: employee,
                 check_switch: false, retire_windows: false

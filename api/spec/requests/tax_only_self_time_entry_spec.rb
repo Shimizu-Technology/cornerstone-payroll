@@ -339,12 +339,27 @@ RSpec.describe "Tax-only self-time-entry (p2.12)", type: :request do
         expect(response.parsed_body["code"]).to eq("mfa_enrollment_required")
       end
 
-      # Clerk impersonation (act claim) refused 404 on clock/work_lines/workspaces and omitted on /auth/me.
+      # Clerk impersonation (act claim) refused 404 across ALL Employee Portal routes and omitted on /auth/me.
       act_headers = mfa_bearer(paid_tax_staff, azp: demo_origin, act: { "sub" => "user_support" })
         .merge("Origin" => demo_origin, "X-Employee-Link-Id" => paid_tax_link.id.to_s)
-      [ "/api/v1/employee/clock", "/api/v1/employee/work_lines", "/api/v1/employee/workspaces" ].each do |path|
+      [
+        "/api/v1/employee/links",
+        "/api/v1/employee/context",
+        "/api/v1/employee/statements",
+        "/api/v1/employee/tax_forms",
+        "/api/v1/employee/profile",
+        "/api/v1/employee/clock",
+        "/api/v1/employee/work_lines",
+        "/api/v1/employee/workspaces"
+      ].each do |path|
         get path, headers: act_headers
         expect(response).to have_http_status(:not_found), "expected 404 under act on #{path}"
+      end
+
+      # View-As employee view refuses tax_only link holders (parity with firm staff), while resolving regular employees.
+      TenantScope.with_company(demo_company.id) do
+        expect(ViewAsEmployeeContext.resolve(paid_employee, demo_company)).to be_nil
+        expect(ViewAsEmployeeContext.resolve(coworker_employee, demo_company)).to be_present
       end
 
       get "/api/v1/auth/me", headers: mfa_bearer(paid_tax_staff, act: { "sub" => "user_support" })
