@@ -192,6 +192,16 @@ describe('Client sections', () => {
     expect(within(tabs).getByRole('link', { name: /Returns/ }).getAttribute('href')).toBe('/tax/clients/5/returns');
   });
 
+  it('offers Hand over documents for the client, with the client already chosen', async () => {
+    renderDetail('/tax/clients/5');
+    const link = await screen.findByRole('link', { name: /Hand over documents/ });
+    expect(link.getAttribute('href')).toBe('/tax/transmittals?new=1&client=5');
+    const tabs = screen.getByRole('navigation', { name: 'Client sections' });
+    expect(within(tabs).getByRole('link', { name: 'Contacts & dependents' })).toBeTruthy();
+    expect(within(tabs).getByRole('link', { name: 'Client consents' })).toBeTruthy();
+    expect(within(tabs).queryByText('People')).toBeNull();
+  });
+
   it('makes a new primary contact the only primary', async () => {
     mocks.api.createContact.mockResolvedValue({ id: 32, tax_client_id: 5, first_name: 'Second', last_name: 'Contact', email: null, phone: null, role: null, is_primary: true });
     renderDetail('/tax/clients/5/people');

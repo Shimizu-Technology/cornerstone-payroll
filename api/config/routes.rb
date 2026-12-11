@@ -105,6 +105,8 @@ Rails.application.routes.draw do
       namespace :tax_practice, format: false do
         get :context, to: "context#show"
         get :admin_context, to: "context#admin"
+        # Active Tax staff directory for preparer and reviewer pickers, every Tax staff role.
+        resources :staff_members, only: :index
         # Tax Client Master and service catalog (#971).
         resources :clients, only: %i[index show create update] do
           collection { post :ensure_internal }

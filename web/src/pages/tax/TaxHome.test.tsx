@@ -12,13 +12,11 @@ import { TaxHome } from './TaxHome';
 const mocks = vi.hoisted(() => ({
   taxApi: {
     listReturns: vi.fn(),
+    listStaffMembers: vi.fn(),
     listWorkflowStages: vi.fn(),
     listClients: vi.fn(),
     createClient: vi.fn(),
     createReturn: vi.fn(),
-  },
-  adminApi: {
-    grants: vi.fn(),
   },
   workApi: {
     listDailyTasks: vi.fn(),
@@ -26,7 +24,6 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks.taxApi }));
-vi.mock('@/services/tax-practice-admin', () => ({ taxPracticeAdminApi: mocks.adminApi }));
 vi.mock('@/services/tax-practice-work', () => ({ taxWorkApi: mocks.workApi }));
 
 const context = {
@@ -127,9 +124,9 @@ beforeEach(() => {
 
   mocks.taxApi.listWorkflowStages.mockResolvedValue(STAGES);
   mocks.taxApi.listClients.mockResolvedValue({ items: [], page: 1, perPage: 1, total: 14 });
-  mocks.adminApi.grants.mockResolvedValue([
-    { id: 1, user_id: 7, user_name: 'Sample Reviewer', user_email: 'reviewer@example.com', tax_role: 'admin', status: 'active', revoked_at: null, user_active: true },
-    { id: 2, user_id: 8, user_name: 'Colleague Checker', user_email: 'checker@example.com', tax_role: 'employee', status: 'active', revoked_at: null, user_active: true },
+  mocks.taxApi.listStaffMembers.mockResolvedValue([
+    { id: 8, name: 'Colleague Checker', tax_role: 'employee' },
+    { id: 7, name: 'Sample Reviewer', tax_role: 'admin' },
   ]);
   mocks.taxApi.listReturns.mockResolvedValue({
     items: [

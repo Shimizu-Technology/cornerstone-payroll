@@ -5,7 +5,8 @@ import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
-import { WorkspaceTabs, type WorkspaceTab } from '@/components/records/WorkspaceTabs';
+import type { WorkspaceTab } from '@/components/records/WorkspaceTabs';
+import { HandOverDocumentsLink } from '@/components/tax/HandOverDocumentsLink';
 import { TaxClientFormDialog } from '@/components/tax/TaxClientFormDialog';
 import { TaxClientContacts, TaxClientDependents } from '@/components/tax/TaxClientPeople';
 import { TaxClientServices } from '@/components/tax/TaxClientServices';
@@ -13,7 +14,9 @@ import { TaxConsentManager } from '@/components/tax/TaxConsentManager';
 import { ConfirmDialog, DetailItem } from '@/components/tax/TaxFormParts';
 import { TaxPayrollLinkPanel } from '@/components/tax/TaxPayrollLinkPanel';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
+import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
 import { TaxSensitivePanel } from '@/components/tax/TaxSensitivePanel';
+import { TaxTabStrip } from '@/components/tax/TaxTabStrip';
 import {
   CLIENT_TYPE_LABELS, FILING_STATUS_LABELS, clientListReturnPath, clientReturnsPipelinePath, guamDueLabel, isReturnLate, JURISDICTION_LABELS,
   RETURN_TYPE_LABELS, errorCode, taxClientPath, taxReturnPath, validationMessage,
@@ -230,11 +233,11 @@ export function TaxClientDetail(): ReactElement {
   if (tab === 'payroll' && !business) return <Navigate to={taxClientPath(client.id)} replace />;
   const tabs: WorkspaceTab[] = [
     { id: 'overview', label: 'Overview', href: taxClientPath(client.id), icon: FileText, end: true },
-    { id: 'people', label: business ? 'Contacts' : 'Contacts & dependents', mobileLabel: 'People', href: taxClientPath(client.id, 'people'), icon: Users },
+    { id: 'people', label: business ? 'Contacts' : 'Contacts & dependents', href: taxClientPath(client.id, 'people'), icon: Users },
     { id: 'services', label: 'Services', href: taxClientPath(client.id, 'services'), icon: Tags },
-    ...(business ? [{ id: 'payroll', label: 'Payroll link', mobileLabel: 'Payroll', href: taxClientPath(client.id, 'payroll'), icon: Link2 }] : []),
+    ...(business ? [{ id: 'payroll', label: 'Payroll link', href: taxClientPath(client.id, 'payroll'), icon: Link2 }] : []),
     { id: 'returns', label: 'Returns', href: taxClientPath(client.id, 'returns'), icon: FileText },
-    { id: 'consents', label: 'Client consents', mobileLabel: 'Consents', href: taxClientPath(client.id, 'consents'), icon: FileSignature },
+    { id: 'consents', label: 'Client consents', href: taxClientPath(client.id, 'consents'), icon: FileSignature },
   ];
 
   async function toggleArchive(): Promise<void> {
@@ -275,6 +278,9 @@ export function TaxClientDetail(): ReactElement {
           </div>
         </div>
         <div className="flex flex-col gap-2 sm:flex-row">
+          {!client.archived && (
+            <HandOverDocumentsLink clientId={client.id} />
+          )}
           {!client.internal && (
             <Button type="button" variant="outline" onClick={() => setParams({ edit: '1' })}>
               <Pencil aria-hidden="true" className="mr-2 h-4 w-4" />Edit details
@@ -292,10 +298,9 @@ export function TaxClientDetail(): ReactElement {
 
       {notice && <Alert tone="success" role="status">{notice}</Alert>}
 
-      <div className="-mx-4 sm:mx-0 sm:overflow-hidden sm:rounded-2xl sm:border sm:border-neutral-200">
-        <WorkspaceTabs label="Client sections" tabs={tabs} />
-      </div>
+      <TaxTabStrip label="Client sections" tabs={tabs} />
 
+      <TaxPanelErrorBoundary resetKey={`${client.id}:${tab}`}>
       {tab === 'overview' && (
         <div className="space-y-5">
           <LatestReturnCard key={client.id} clientId={client.id} />
@@ -342,6 +347,7 @@ export function TaxClientDetail(): ReactElement {
       {tab === 'returns' && <ClientReturns key={client.id} clientId={client.id} />}
 
       {tab === 'consents' && <TaxConsentManager key={client.id} clientId={client.id} />}
+      </TaxPanelErrorBoundary>
 
       <TaxClientFormDialog
         open={editing}

@@ -13,8 +13,13 @@ let writesInFlight = 0;
 // every prefetch on every navigation. Matched on the exact API path.
 const SESSION_ONLY_POSTS = /\/api\/v1\/(?:cable_ticket|activity\/heartbeat)$/;
 
+// A Request passed without init carries its own method.
+function requestMethod(init?: RequestInit, input?: RequestInfo | URL): string {
+  return (init?.method || (input instanceof Request ? input.method : '') || 'GET').toUpperCase();
+}
+
 function sessionOnlyPost(input: RequestInfo | URL, init?: RequestInit): boolean {
-  if ((init?.method || 'GET').toUpperCase() !== 'POST') return false;
+  if (requestMethod(init, input) !== 'POST') return false;
   try {
     const url = input instanceof Request ? input.url : String(input);
     return SESSION_ONLY_POSTS.test(new URL(url, 'http://local.invalid').pathname);
@@ -23,8 +28,8 @@ function sessionOnlyPost(input: RequestInfo | URL, init?: RequestInit): boolean 
   }
 }
 
-export function isReadRequest(init?: RequestInit): boolean {
-  return ['GET', 'HEAD'].includes((init?.method || 'GET').toUpperCase());
+export function isReadRequest(init?: RequestInit, input?: RequestInfo | URL): boolean {
+  return ['GET', 'HEAD'].includes(requestMethod(init, input));
 }
 
 /** The current read generation; a prefetched read from an older one is stale. */
@@ -43,7 +48,7 @@ export function invalidateReads(): void {
 }
 
 export async function trackedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  if (isReadRequest(init) || sessionOnlyPost(input, init)) return fetch(input, init);
+  if (isReadRequest(init, input) || sessionOnlyPost(input, init)) return fetch(input, init);
   invalidateReads();
   writesInFlight += 1;
   try {

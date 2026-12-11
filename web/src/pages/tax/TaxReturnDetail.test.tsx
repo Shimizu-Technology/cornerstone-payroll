@@ -353,3 +353,30 @@ describe('Return page', () => {
     expect(mocks.api.getInvoiceLink).not.toHaveBeenCalled();
   });
 });
+
+describe('Return page top strip', () => {
+  it('shows who prepares and who reviews above the tabs, with a Hand over documents shortcut', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({ assigned_to: { id: 3, name: 'Example Preparer' }, reviewed_by: { id: 9, name: 'Sample Checker' } }));
+    renderDetail();
+    const team = await screen.findByTestId('return-team-strip');
+    expect(within(team).getByText('Preparer')).toBeTruthy();
+    expect(within(team).getByText('Example Preparer')).toBeTruthy();
+    expect(within(team).getByText('Reviewer')).toBeTruthy();
+    expect(within(team).getByText('Sample Checker')).toBeTruthy();
+    const tabs = screen.getByRole('navigation', { name: 'Return sections' });
+    expect(team.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Hand over documents/ }).getAttribute('href')).toBe('/tax/transmittals?new=1&client=5&return=71');
+  });
+
+  it('says Nobody yet when no one is assigned, and keeps the same tab names on every screen size', async () => {
+    renderDetail();
+    const team = await screen.findByTestId('return-team-strip');
+    expect(within(team).getAllByText('Nobody yet')).toHaveLength(2);
+    const tabs = screen.getByRole('navigation', { name: 'Return sections' });
+    for (const label of ['Overview', 'Income sources', 'Fees and payments', 'Documents', 'Client consents', 'History']) {
+      expect(within(tabs).getByRole('link', { name: label })).toBeTruthy();
+    }
+    expect(tabs.querySelector('.sm\\:hidden')).toBeNull();
+  });
+});
+

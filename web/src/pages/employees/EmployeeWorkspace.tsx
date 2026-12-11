@@ -217,8 +217,10 @@ export function EmployeeWorkspace(): ReactElement {
         getEmployeeProfile(employeeId),
         reportsApi.employeePayHistory(employeeId, { all_time: true }),
       ]);
-      // Before the panels mount: drop what they won't read, or everything if this load was replaced.
-      if (prefetched) settleEmployeeOverviewPrefetch(companyId, employeeId, isCurrentRequest() && employeeResult.status === 'fulfilled' ? employeeResult.value.data : null);
+      // Before the panels mount: drop what they won't read, or everything if this
+      // load was replaced or the user has left the Overview tab meanwhile.
+      const panelsMount = isCurrentRequest() && overviewPrefetchRef.current.overview && employeeResult.status === 'fulfilled';
+      if (prefetched) settleEmployeeOverviewPrefetch(companyId, employeeId, panelsMount ? employeeResult.value.data : null);
       if (!isCurrentRequest()) return;
       if (employeeResult.status === 'rejected') throw employeeResult.reason;
 

@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import { taxPracticeAdminApi } from '@/services/tax-practice-admin';
 import { taxPracticeApi, type TaxPersonReference, type TaxPracticeContext, type TaxReturnSummary } from '@/services/tax-practice';
 
 function collectPeopleFromReturns(items: TaxReturnSummary[] | undefined): TaxPersonReference[] {
@@ -12,67 +11,53 @@ function collectPeopleFromReturns(items: TaxReturnSummary[] | undefined): TaxPer
 }
 
 export interface UseTaxStaffPeopleOptions {
-  /** Returns already loaded by the page, so the hook doesn't issue a duplicate returns request. */
+  /** Returns already loaded by the page; their preparers and reviewers stay pickable. */
   seedReturns?: TaxReturnSummary[];
-  /** Skip fetching returns even while `seedReturns` is still loading. */
+  /** Skip the returns fallback even while `seedReturns` is still loading. */
   skipReturnsFetch?: boolean;
   /** Additional known person references (for example the currently open return's preparer/reviewer). */
   extras?: (TaxPersonReference | null | undefined)[];
 }
 
 /**
- * Resolves known Tax Practice staff members so Preparer, Reviewer, and Send-for-review
- * pickers can offer colleagues instead of only "Me".
- * Uses active Tax staff grants when the signed-in user is a payroll-staff Tax admin
- * (falling back gracefully on 403) and merges people seen on practice returns so
- * non-admin preparers and tax-only staff also see their teammates.
+ * Resolves the firm's Tax staff so Preparer, Reviewer, and Send-for-review
+ * pickers offer every colleague instead of only "Me". The list comes from
+ * the Tax staff directory (/tax_practice/staff_members), which every Tax
+ * staff role may read, tax_only included. People already on a return (or
+ * passed as extras) stay in the list even after their grant ends, so a
+ * picker never loses the current assignee. If the directory can't be read,
+ * people seen on practice returns are the fallback.
  */
 export function useTaxStaffPeople(
   context: TaxPracticeContext,
   options: UseTaxStaffPeopleOptions = {},
 ): TaxPersonReference[] {
   const { seedReturns, skipReturnsFetch = false, extras = [] } = options;
+  const hasSeedReturns = Boolean(seedReturns);
   const [fetched, setFetched] = useState<TaxPersonReference[]>([]);
 
   useEffect(() => {
     const controller = new AbortController();
-    const promises: Promise<TaxPersonReference[]>[] = [];
+    const fromReturns = (): Promise<TaxPersonReference[]> => {
+      if (skipReturnsFetch || hasSeedReturns || typeof taxPracticeApi?.listReturns !== 'function') return Promise.resolve([]);
+      return Promise.resolve(taxPracticeApi.listReturns({ page: 1, per_page: 100 }, controller.signal))
+        .then((page) => collectPeopleFromReturns(page?.items))
+        .catch(() => []);
+    };
+    const directory = typeof taxPracticeApi?.listStaffMembers === 'function'
+      ? Promise.resolve(taxPracticeApi.listStaffMembers(controller.signal))
+        .then((members) => (Array.isArray(members) ? members : []).map(({ id, name }) => ({ id, name })))
+        .catch(() => (controller.signal.aborted ? [] : fromReturns()))
+      : fromReturns();
 
-    if (context.tax_role === 'admin' && typeof taxPracticeAdminApi?.grants === 'function') {
-      promises.push(
-        Promise.resolve(taxPracticeAdminApi.grants(context.organization_id, controller.signal))
-          .then((grants) => (Array.isArray(grants) ? grants : [])
-            .filter((grant) => grant.status === 'active' && !grant.revoked_at && grant.user_active !== false)
-            .map((grant) => ({ id: grant.user_id, name: grant.user_name || grant.user_email || `Staff #${grant.user_id}` })))
-          .catch(() => []),
-      );
-    }
-
-    if (!skipReturnsFetch && !seedReturns && typeof taxPracticeApi?.listReturns === 'function') {
-      promises.push(
-        Promise.resolve(taxPracticeApi.listReturns({ page: 1, per_page: 100 }, controller.signal))
-          .then((page) => collectPeopleFromReturns(page?.items))
-          .catch(() => []),
-      );
-    }
-
-    if (promises.length === 0) return () => controller.abort();
-
-    Promise.all(promises)
-      .then((groups) => {
-        if (controller.signal.aborted) return;
-        const map = new Map<number, string>();
-        for (const group of groups) {
-          for (const person of group) {
-            if (person.id && person.name && !map.has(person.id)) map.set(person.id, person.name);
-          }
-        }
-        setFetched(Array.from(map.entries()).map(([id, name]) => ({ id, name })));
+    directory
+      .then((people) => {
+        if (!controller.signal.aborted) setFetched(people);
       })
       .catch(() => undefined);
 
     return () => controller.abort();
-  }, [context.organization_id, context.tax_role, seedReturns, skipReturnsFetch]);
+  }, [context.organization_id, hasSeedReturns, skipReturnsFetch]);
 
   const extraKey = extras.map((person) => (person?.id ? `${person.id}:${person.name}` : '')).join('|');
 

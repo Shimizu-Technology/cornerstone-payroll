@@ -53,8 +53,10 @@ describe('Tax client list', () => {
     expect(mocks.listClients).toHaveBeenCalledWith(
       { q: 'sample', client_type: 'business', archived: 'archived', page: 2, per_page: 50 }, expect.any(AbortSignal));
     expect((screen.getByRole('searchbox', { name: 'Search clients' }) as HTMLInputElement).value).toBe('sample');
-    expect(screen.getByRole('radio', { name: 'Businesses' }).getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByRole('radio', { name: 'Archived' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Archived' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByLabelText('1 active')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: /More filters/ }));
+    expect((screen.getByLabelText('Client type') as HTMLSelectElement).value).toBe('business');
     expect(sessionStorage.getItem(clientListReturnKey(context))).toBe('?q=sample&type=business&status=archived&page=2');
     expect(clientListReturnPath(context)).toBe('/tax/clients?q=sample&type=business&status=archived&page=2');
   });
@@ -65,7 +67,8 @@ describe('Tax client list', () => {
     try {
       renderList('/tax/clients?page=3');
       await screen.findAllByText('Sample Taxpayer');
-      await user.click(screen.getByRole('radio', { name: 'Individuals' }));
+      await user.click(screen.getByRole('button', { name: /More filters/ }));
+      await user.selectOptions(screen.getByLabelText('Client type'), 'individual');
       await waitFor(() => {
         expect(screen.getByTestId('where').textContent).toBe('/tax/clients?type=individual');
         expect(mocks.listClients).toHaveBeenLastCalledWith(expect.objectContaining({ q: '', client_type: 'individual', page: 1 }), expect.any(AbortSignal));
