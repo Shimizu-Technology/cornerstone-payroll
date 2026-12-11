@@ -633,4 +633,75 @@ describe('TimekeepingKiosks', () => {
       expect(screen.queryByTestId('revoked-kiosks-section')).toBeNull();
     });
   });
+
+  describe('site management shortcut and kiosk site reassignment (p1.16)', () => {
+    const secondSite = {
+      id: '6',
+      name: 'Hagatna Annex',
+      code: 'HAG',
+      timezone: 'Pacific/Guam',
+      status: 'active' as const,
+    };
+
+    it('links to Manage sites and hides Change site when only one active site exists', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(baseWorkspace);
+
+      renderPage();
+
+      const row = await screen.findByTestId('device-row-10');
+      const manageLink = screen.getByRole('link', { name: 'Manage sites' });
+      expect(manageLink.getAttribute('href')).toBe('/companies/1/timekeeping-assignments');
+      expect(within(row).queryByRole('button', { name: 'Change site' })).toBeNull();
+    });
+
+    it('moves a paired kiosk to another active site with warning copy, inline error handling, and success toast', async () => {
+      const twoSiteWorkspace: TimekeepingKiosksWorkspace = {
+        ...baseWorkspace,
+        sites: [...baseWorkspace.sites, secondSite],
+      };
+      const movedDevice: AdminKioskDevice = {
+        ...baseWorkspace.devices[0],
+        id: '15',
+        site_id: '6',
+        site_name: 'Hagatna Annex',
+      };
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace')
+        .mockResolvedValueOnce(twoSiteWorkspace)
+        .mockResolvedValue({ ...twoSiteWorkspace, devices: [movedDevice] });
+      const changeSiteSpy = vi.spyOn(timekeepingKiosksApi, 'changeDeviceSite')
+        .mockRejectedValueOnce(new ApiError('Archived sites can’t receive time clocks.', 422))
+        .mockResolvedValueOnce({ device: movedDevice });
+
+      renderPage();
+
+      const row = await screen.findByTestId('device-row-10');
+      fireEvent.click(within(row).getByRole('button', { name: 'Change site' }));
+
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByText('Change site for Lobby Tablet')).toBeTruthy();
+      expect(
+        within(dialog).getByText(
+          'Moving a time clock signs out anyone currently on its screen. Past shifts stay on the original site.',
+        ),
+      ).toBeTruthy();
+
+      const select = within(dialog).getByLabelText<HTMLSelectElement>('New site');
+      expect(select.value).toBe('6');
+
+      // First attempt fails and displays error inline inside the dialog.
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Move time clock' }));
+      await waitFor(() => {
+        expect(within(dialog).getByRole('alert').textContent).toContain('Archived sites can’t receive time clocks.');
+      });
+
+      // Second attempt succeeds, closes dialog, shows toast, and reloads workspace.
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Move time clock' }));
+      await waitFor(() => {
+        expect(changeSiteSpy).toHaveBeenLastCalledWith('10', '6');
+      });
+      expect(within(toastRegion()).getByText('Moved "Lobby Tablet" to Hagatna Annex.')).toBeTruthy();
+      const updatedRow = await screen.findByTestId('device-row-15');
+      expect(within(updatedRow).getByText('Hagatna Annex')).toBeTruthy();
+    });
+  });
 });

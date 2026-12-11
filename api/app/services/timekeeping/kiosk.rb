@@ -361,6 +361,150 @@ module Timekeeping
       end
     end
 
+    # Moves an active (paired or pending) kiosk to another active site in the
+    # same company. Because timekeeping_kiosk_devices.site_id and session FKs
+    # are immutable for historical audit integrity, this atomically closes
+    # active sessions, revokes live commit grants, closes open action intents,
+    # revokes the old site-bound device row, and transfers the device's paired
+    # token (or pending pairing code) to a replacement row at the target site so
+    # the physical tablet picks up the new site on its next status poll without
+    # re-pairing while past shifts and punches remain bound to the original site.
+    def change_device_site!(company:, device_id:, site_id:, authorize:)
+      parsed_device_id = parse_positive_id!(device_id, code: "invalid_device", message: "Invalid kiosk device ID.")
+      parsed_site_id = parse_positive_id!(site_id, code: "invalid_site", message: "Choose a valid active site.")
+
+      with_admin_locked_company(company, authorize: authorize) do |locked_company, activation, actor|
+        device = TimekeepingKioskDevice.where(company_id: locked_company.id)
+          .lock("FOR UPDATE")
+          .find_by(id: parsed_device_id)
+        raise NotFoundError.new("device_not_found", "Kiosk device not found.") unless device
+
+        now = Time.current
+        if device.revoked?
+          raise ValidationError.new("device_revoked", "Revoked kiosks can't be moved to another site.")
+        end
+        if device.module_switch_id != activation.id
+          raise ValidationError.new("re_pair_required", "This pairing was made before phone clock was paused and can't be moved. Remove it and pair again.")
+        end
+        if device.expired?(now)
+          raise ValidationError.new("device_expired", "Expired kiosks can't be moved to another site. Pair a new kiosk instead.")
+        end
+        if device.pairing_expired?(now)
+          raise ValidationError.new("pairing_code_expired", "This pending pairing code has expired. Create a new pairing code at the target site instead.")
+        end
+
+        target_site = TimekeepingSite.where(company_id: locked_company.id)
+          .lock("FOR SHARE")
+          .find_by(id: parsed_site_id)
+        raise NotFoundError.new("site_not_found", "Site not found.") unless target_site
+        unless target_site.active?
+          raise ValidationError.new("site_archived", "Archived sites can't receive time clocks. Restore the site or choose an active site.")
+        end
+
+        if device.site_id == target_site.id
+          active_session = TimekeepingKioskSession.where(company_id: locked_company.id, kiosk_device_id: device.id)
+            .active
+            .where("expires_at > ?", now)
+            .exists?
+          next serialize_admin_device(
+            device,
+            active_session: active_session,
+            current_activation_id: activation.id,
+            lockout: KioskLockout.new(company: locked_company, device: device,
+              identification_mode: identification_mode_for(locked_company))
+          )
+        end
+
+        from_site_id = device.site_id
+        from_site_name = TimekeepingSite.where(company_id: locked_company.id, id: from_site_id).pick(:name)
+
+        closed_sessions_count = close_active_sessions_for_device!(
+          company_id: locked_company.id,
+          device_id: device.id,
+          status: "revoked",
+          reason: "device_site_changed",
+          now: now
+        )
+        revoke_commit_grants!(
+          TimekeepingKioskSession.where(company_id: locked_company.id, kiosk_device_id: device.id),
+          reason: "device_revoked",
+          now: now
+        )
+        closed_intents_count = close_open_intents_for_device!(
+          company_id: locked_company.id,
+          device_id: device.id,
+          reason: "device_site_changed",
+          now: now
+        )
+
+        transfer_attrs = if device.paired?
+          {
+            status: "paired",
+            device_token_digest: device.device_token_digest,
+            paired_at: device.paired_at,
+            expires_at: device.expires_at,
+            last_seen_at: device.last_seen_at,
+            renewal_7d_reminded_at: device.renewal_7d_reminded_at,
+            renewal_1d_reminded_at: device.renewal_1d_reminded_at
+          }
+        else
+          {
+            status: "pending_pairing",
+            pairing_code_digest: device.pairing_code_digest,
+            pairing_expires_at: device.pairing_expires_at
+          }
+        end
+
+        device.update!(
+          status: "revoked",
+          pairing_code_digest: nil,
+          device_token_digest: nil,
+          revoked_at: now,
+          revoked_by_user: actor,
+          revocation_reason: "Moved to #{target_site.name}"[0, 240]
+        )
+
+        moved_device = TimekeepingKioskDevice.create!(
+          transfer_attrs.merge(
+            company: locked_company,
+            site: target_site,
+            module_switch_id: device.module_switch_id,
+            name: device.name,
+            created_by_user: actor
+          )
+        )
+
+        AuditLog.record!(
+          user: actor,
+          organization_id: locked_company.organization_id,
+          company_id: locked_company.id,
+          action: "timekeeping_kiosk#device_site_changed",
+          record_type: "TimekeepingKioskDevice",
+          record_id: moved_device.id,
+          event_category: "configuration",
+          metadata: {
+            kiosk_device_id: moved_device.id,
+            previous_kiosk_device_id: device.id,
+            name: moved_device.name,
+            from_site_id: from_site_id,
+            from_site_name: from_site_name,
+            to_site_id: target_site.id,
+            to_site_name: target_site.name,
+            closed_sessions_count: closed_sessions_count,
+            closed_intents_count: closed_intents_count
+          }
+        )
+
+        serialize_admin_device(
+          moved_device,
+          active_session: false,
+          current_activation_id: activation.id,
+          lockout: KioskLockout.new(company: locked_company, device: moved_device,
+            identification_mode: identification_mode_for(locked_company))
+        )
+      end
+    end
+
     def configure_worker_credential!(company:, employee_id:, worker_code:, pin:, authorize:)
       parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Invalid worker ID.")
       clean_code = worker_code.to_s.strip.upcase
@@ -3581,6 +3725,24 @@ module Timekeeping
         )
       end
       sessions.size
+    end
+
+    def close_open_intents_for_device!(company_id:, device_id:, reason:, now:)
+      intents = TimekeepingKioskActionIntent
+        .where(company_id: company_id, kiosk_device_id: device_id)
+        .open_outcome
+        .order(:id)
+        .lock("FOR UPDATE")
+        .to_a
+      intents.each do |intent|
+        intent.update!(
+          outcome: "refused",
+          outcome_reason: reason,
+          outcome_attended: true,
+          outcome_at: now
+        )
+      end
+      intents.size
     end
 
     def close_active_sessions_for_subject!(company_id:, clock_subject_id:, status:, reason:, now:)

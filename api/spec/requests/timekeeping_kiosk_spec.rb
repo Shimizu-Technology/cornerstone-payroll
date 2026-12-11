@@ -837,6 +837,225 @@ RSpec.describe "Shared site kiosk", type: :request do
     end
   end
 
+  describe "safe kiosk site reassignment (PATCH /api/v1/admin/timekeeping_kiosks/devices/:id/site)", :pinned_guam_clock do
+    before do
+      enable_phone_clock!
+      create_site_and_assign_workers!
+      configure_worker_pin!(employee_a, worker_code: "W101", pin: "2468")
+      configure_worker_pin!(employee_other_site, worker_code: "W202", pin: "3579")
+    end
+
+    it "atomically closes active sessions and open intents, preserves historical shifts, audits the move, and updates kiosk status poll without re-pairing" do
+      device_id, device_token = pair_site_a_kiosk!
+
+      # 1. Worker A signs in at site A and clocks in (creates historical shift/punch/work choice bound to site A).
+      post "/api/v1/kiosk/sessions",
+        params: { worker_code: "W101", pin: "2468" }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+      expect(response).to have_http_status(:created)
+      first_session_token = response.parsed_body.fetch("session_token")
+
+      post "/api/v1/kiosk/clock/in",
+        params: { action_key: "kiosk-move-hist-in", work_category_id: @cat_front.id }.to_json,
+        headers: {
+          "CONTENT_TYPE" => "application/json",
+          "X-Kiosk-Device-Token" => device_token,
+          "X-Kiosk-Session-Token" => first_session_token
+        }
+      expect(response).to have_http_status(:created)
+      shift_id = response.parsed_body.dig("shift", "id")
+
+      # 2. Worker A starts a new session and opens an action intent (in-flight countdown).
+      post "/api/v1/kiosk/sessions",
+        params: { worker_code: "W101", pin: "2468" }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+      expect(response).to have_http_status(:created)
+      active_session_token = response.parsed_body.fetch("session_token")
+      active_commit_grant = response.parsed_body.dig("commit_grant", "token")
+
+      post "/api/v1/kiosk/actions/intent",
+        params: { action_key: "kiosk-move-open-intent", kind: "clock_out", elapsed_ms: 500 }.to_json,
+        headers: {
+          "CONTENT_TYPE" => "application/json",
+          "X-Kiosk-Device-Token" => device_token,
+          "X-Kiosk-Session-Token" => active_session_token
+        }
+      expect(response).to have_http_status(:accepted)
+
+      # 3. Same-site move is an idempotent no-op that leaves the active session untouched.
+      patch "/api/v1/admin/timekeeping_kiosks/devices/#{device_id}/site",
+        params: { site_id: @site_a.id }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("device", "id")).to eq(device_id)
+      expect(response.parsed_body.dig("device", "site_id")).to eq(@site_a.id.to_s)
+      expect(response.parsed_body.dig("device", "active_session_present")).to eq(true)
+
+      # 4. Move the kiosk from site A to site B.
+      patch "/api/v1/admin/timekeeping_kiosks/devices/#{device_id}/site",
+        params: { site_id: @site_b.id }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      moved = response.parsed_body.fetch("device")
+      expect(moved["site_id"]).to eq(@site_b.id.to_s)
+      expect(moved["site_name"]).to eq("Hagatna Annex")
+      expect(moved["status"]).to eq("paired")
+      expect(moved["active_session_present"]).to eq(false)
+
+      # Verify active session closed, commit grant revoked, open intent closed, historical shift untouched, and audit logged.
+      TenantScope.with_company(company.id) do
+        old_session = TimekeepingKioskSession.where(company_id: company.id, kiosk_device_id: device_id).order(:id).last
+        expect(old_session.status).to eq("revoked")
+        expect(old_session.ended_reason).to eq("device_site_changed")
+        expect(old_session.session_token_digest).to be_nil
+        expect(old_session.commit_grant_revoked_at).to be_present
+
+        intent = TimekeepingKioskActionIntent.find_by!(company_id: company.id, action_key: "kiosk-move-open-intent")
+        expect(intent).to have_attributes(
+          outcome: "refused",
+          outcome_reason: "device_site_changed",
+          outcome_attended: true
+        )
+        expect(intent.problem?).to eq(false)
+
+        # Historical shift & work choice keep original site A untouched.
+        work_choice = TimekeepingWorkChoiceRecord.find_by!(company_id: company.id, shift_id: shift_id)
+        expect(work_choice.site_id).to eq(@site_a.id)
+        expect(work_choice.site_name_snapshot).to eq("Tamuning Clinic")
+
+        audit = AuditLog.where(company_id: company.id, action: "timekeeping_kiosk#device_site_changed").order(:id).last
+        expect(audit).to be_present
+        expect(audit.metadata).to include(
+          "from_site_id" => @site_a.id,
+          "from_site_name" => "Tamuning Clinic",
+          "to_site_id" => @site_b.id,
+          "to_site_name" => "Hagatna Annex",
+          "closed_sessions_count" => 1,
+          "closed_intents_count" => 1
+        )
+      end
+
+      # 5. Old session token and commit grant can NEVER punch across sites!
+      post "/api/v1/kiosk/clock/out",
+        params: { action_key: "kiosk-move-open-intent", shift_id: shift_id }.to_json,
+        headers: {
+          "CONTENT_TYPE" => "application/json",
+          "X-Kiosk-Device-Token" => device_token,
+          "X-Kiosk-Session-Token" => active_session_token
+        }
+      expect(response).to have_http_status(:unauthorized)
+
+      post "/api/v1/kiosk/clock/out",
+        params: { action_key: "kiosk-move-grant-try", shift_id: shift_id }.to_json,
+        headers: {
+          "CONTENT_TYPE" => "application/json",
+          "X-Kiosk-Device-Token" => device_token,
+          "X-Kiosk-Commit-Grant" => active_commit_grant
+        }
+      expect(response).to have_http_status(:unauthorized)
+
+      # 6. Physical tablet's next GET /api/v1/kiosk/status poll sees the new site name with the same device token!
+      get "/api/v1/kiosk/status", headers: { "X-Kiosk-Device-Token" => device_token }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("device", "site_id")).to eq(@site_b.id.to_s)
+      expect(response.parsed_body.dig("device", "site_name")).to eq("Hagatna Annex")
+
+      # 7. Worker assigned to site B can now sign in on the moved tablet; worker A (only site A) cannot.
+      post "/api/v1/kiosk/sessions",
+        params: { worker_code: "W202", pin: "3579" }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+      expect(response).to have_http_status(:created)
+
+      post "/api/v1/kiosk/sessions",
+        params: { worker_code: "W101", pin: "2468" }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device_token }
+      expect(response).to have_http_status(:unauthorized)
+    end
+
+    it "supports moving a pending pairing kiosk and rejects revoked, expired, archived-site, cross-company, and non-writer requests" do
+      # Create pending kiosk at site A and move it to site B before pairing.
+      post "/api/v1/admin/timekeeping_kiosks",
+        params: { site_id: @site_a.id, name: "Pending Tablet" }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:created)
+      pending_id = response.parsed_body.dig("device", "id")
+      pairing_code = response.parsed_body.fetch("pairing_code")
+
+      patch "/api/v1/admin/timekeeping_kiosks/devices/#{pending_id}/site",
+        params: { site_id: @site_b.id }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      moved_pending_id = response.parsed_body.dig("device", "id")
+      expect(response.parsed_body.dig("device", "site_id")).to eq(@site_b.id.to_s)
+      expect(response.parsed_body.dig("device", "status")).to eq("pending_pairing")
+
+      # Pairing code still works and pairs at site B.
+      post "/api/v1/kiosk/pair",
+        params: { pairing_code: pairing_code }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json" }
+      expect(response).to have_http_status(:created)
+      expect(response.parsed_body.dig("device", "site_name")).to eq("Hagatna Annex")
+
+      # Reject archived target site (422).
+      archived_site_id = nil
+      TenantScope.with_company(company.id) do
+        svc = Timekeeping::Assignments.new
+        auth = ->(_co) { admin }
+        archived_site_id = svc.create_site!(company: company, params: { name: "Closed Site" }, authorize: auth)[:id]
+        svc.archive_site!(company: company, id: archived_site_id, authorize: auth)
+      end
+
+      patch "/api/v1/admin/timekeeping_kiosks/devices/#{moved_pending_id}/site",
+        params: { site_id: archived_site_id }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("site_archived")
+
+      # Reject cross-company target site (404).
+      enable_phone_clock!(other_company)
+      other_site_id = nil
+      TenantScope.with_company(other_company.id) do
+        other_site_id = Timekeeping::Assignments.new.create_site!(
+          company: other_company, params: { name: "Other Co Site" }, authorize: ->(_co) { admin }
+        )[:id]
+      end
+      patch "/api/v1/admin/timekeeping_kiosks/devices/#{moved_pending_id}/site",
+        params: { site_id: other_site_id }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("site_not_found")
+
+      # Reject non-writer viewer (403).
+      CompanyAssignment.find_or_create_by!(user: viewer_user, company: company)
+      patch "/api/v1/admin/timekeeping_kiosks/devices/#{moved_pending_id}/site",
+        params: { site_id: @site_a.id }.to_json,
+        headers: admin_headers(viewer_user)
+      expect(response).to have_http_status(:forbidden)
+
+      # Reject expired paired kiosk (422).
+      travel_to(31.days.from_now) do
+        patch "/api/v1/admin/timekeeping_kiosks/devices/#{moved_pending_id}/site",
+          params: { site_id: @site_a.id }.to_json,
+          headers: admin_headers
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["code"]).to eq("device_expired")
+      end
+
+      # Reject revoked kiosk (422 with plain-English message).
+      post "/api/v1/admin/timekeeping_kiosks/#{moved_pending_id}/revoke",
+        params: { reason: "Retired" }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:ok)
+
+      patch "/api/v1/admin/timekeeping_kiosks/devices/#{moved_pending_id}/site",
+        params: { site_id: @site_a.id }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("device_revoked")
+      expect(response.parsed_body["error"]).to eq("Revoked kiosks can't be moved to another site.")
+    end
+  end
+
   describe "process role mounting" do
     it "mounts kiosk routes in APP_PROCESS_ROLE=employee_web and refuses them in APP_PROCESS_ROLE=payroll_web" do
       check_script = <<~RUBY

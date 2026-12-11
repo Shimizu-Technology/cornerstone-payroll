@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
 import { Button } from '@/components/ui/button';
 import { useFeedback } from '@/components/ui/action-feedback';
@@ -94,10 +94,11 @@ export default function TimekeepingKiosks() {
       loadedRef.current = true;
       setWorkspace(data);
       setLoadError(null);
-      const firstActiveSite = data.sites.find((s) => s.status === 'active');
-      if (firstActiveSite) {
-        setSelectedSiteId((current) => current || firstActiveSite.id);
-      }
+      const activeSiteList = data.sites.filter((s) => s.status === 'active');
+      setSelectedSiteId((current) => {
+        if (current && activeSiteList.some((s) => s.id === current)) return current;
+        return activeSiteList[0]?.id ?? '';
+      });
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       const message = errorText(err, 'Unable to load site kiosks.');
@@ -359,14 +360,29 @@ export default function TimekeepingKiosks() {
       {visited.includes('devices') && (
         <div role="tabpanel" id="kiosk-panel-devices" aria-labelledby="kiosk-tab-devices" hidden={tab !== 'devices'} className="space-y-6">
             <section className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
-              <h2 className="text-lg font-semibold text-neutral-900">Pair a new kiosk</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-semibold text-neutral-900">Pair a new kiosk</h2>
+                <Link
+                  to={`/companies/${workspace.company_id}/timekeeping-assignments`}
+                  className="inline-flex min-h-11 shrink-0 items-center text-sm font-medium text-primary-700 underline underline-offset-4 hover:text-primary-800"
+                >
+                  Manage sites
+                </Link>
+              </div>
               {!moduleOpen ? (
                 <p className="mt-2 text-sm text-neutral-600">
                   Turn phone clock back on to pair a new kiosk.
                 </p>
               ) : activeSites.length === 0 ? (
                 <p className="mt-2 text-sm text-neutral-600">
-                  Create an active site in Schedules &amp; work choices before pairing a kiosk.
+                  Create an active site in{' '}
+                  <Link
+                    to={`/companies/${workspace.company_id}/timekeeping-assignments`}
+                    className="font-medium text-primary-700 underline underline-offset-4"
+                  >
+                    Schedules &amp; work choices
+                  </Link>{' '}
+                  before pairing a kiosk.
                 </p>
               ) : (
                 <form onSubmit={(e) => { void handleCreateDevice(e); }} className="mt-4 grid gap-4 sm:grid-cols-3">
@@ -474,6 +490,13 @@ export default function TimekeepingKiosks() {
               revokingId={revokingId}
               onRevoke={(device) => { void handleRevokeDevice(device); }}
               onNewCode={(device) => { void createFreshPairing(device.site_id, device.name, device.id); }}
+              onDeviceMoved={(previousDevice, movedDevice) => {
+                setIssuedPairing((current) => (
+                  current?.device.id === previousDevice.id
+                    ? { ...current, device: movedDevice }
+                    : current
+                ));
+              }}
             />
         </div>
       )}
