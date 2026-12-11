@@ -14,6 +14,12 @@ RSpec.describe "Tax document operational verification rake tasks" do
   end
 
   describe "operations:tax_document_scanner:outage_drill" do
+    before do
+      if defined?(WebMock)
+        WebMock.stub_request(:any, %r{\Ahttp://127\.0\.0\.1:1/}).to_raise(Errno::ECONNREFUSED)
+      end
+    end
+
     it "verifies GuardDutyAdapter raises ClientDocumentScanner::TransientError without mutating live ENV or the database" do
       env_snapshot = ENV.to_h
       output = +""
