@@ -907,6 +907,9 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-dialog .k-dialog-exit { min-height: var(--k-btn-h); }
   .k-count { margin-top: 4px; }
   .k-count-unit { margin-bottom: 6px; }
+  /* Switch time clock: center on sideways phones rather than pinning to the narrow left column. */
+  .k-scrim[data-kiosk-switch-dialog] { place-items: center; }
+  .k-scrim[data-kiosk-switch-dialog] .k-dialog { width: min(100%, 520px); }
 }
 /* Safari's address bar on a sideways phone leaves about 340 px: the help line gives its row to the
    keys (a manager can still be asked), the job tiles show one row at a time (WorkerScreen), and
