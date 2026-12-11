@@ -14,9 +14,9 @@ import { Segmented } from '@/components/tax/TaxFormParts';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
   errorCode, formatCents, guamDueLabel, guamToday, hasUnpaidBalance, isInReviewStage, isReadyForPickupStage,
-  isReturnDueWithinDays, isReturnLate, isWaitingForReviewer, JURISDICTION_LABELS, PAYMENT_STATUS_LABELS, RETURN_TYPE_LABELS,
-  returnListReturnKey, SIGNATURE_STATUS_LABELS, signatureComplete, TAX_STAGES_PATH, taxClientPath, taxReturnPath,
-  validationMessage, writeTaxSession,
+  isReturnDueWithinDays, isReturnLate, isWaitingForReviewer, JURISDICTION_LABELS, PAYMENT_STATUS_LABELS,
+  resolveWorkflowStage, RETURN_TYPE_LABELS, returnListReturnKey, SIGNATURE_STATUS_LABELS, signatureComplete,
+  TAX_STAGES_PATH, taxClientPath, taxReturnPath, validationMessage, writeTaxSession,
 } from '@/lib/tax-practice';
 import { fetchTaxReturnsUpToCap } from '@/lib/tax-returns-loader';
 import { formatDate } from '@/lib/display-date';
@@ -220,18 +220,24 @@ export function TaxReturns(): ReactElement {
     [staffPeople, context.user_id],
   );
 
+  const stagesById = useMemo(
+    () => new Map(stages.map((stage) => [stage.id, stage])),
+    [stages],
+  );
+
   const visibleItems = useMemo(() => {
     const items = result?.items ?? [];
     const filteredList = items.filter((item) => {
-      const terminal = Boolean(item.stage?.is_terminal);
+      const stage = resolveWorkflowStage(item.stage, stagesById);
+      const terminal = Boolean(stage?.is_terminal);
       if (effectiveState === 'open' && terminal) return false;
       if (effectiveState === 'finished' && !terminal) return false;
-      if (reviewMine && !isWaitingForReviewer(item, context.user_id)) return false;
+      if (reviewMine && !isWaitingForReviewer(item, context.user_id, stagesById)) return false;
       if (dueFilter === 'late' && !isReturnLate(item, today)) return false;
       if (dueFilter === 'week' && !isReturnDueWithinDays(item, 7, today)) return false;
       if (unpaidOnly && !hasUnpaidBalance(item)) return false;
-      if (quickStage === 'in_review' && !isInReviewStage(item.stage)) return false;
-      if (quickStage === 'ready_for_pickup' && !isReadyForPickupStage(item.stage)) return false;
+      if (quickStage === 'in_review' && !isInReviewStage(stage)) return false;
+      if (quickStage === 'ready_for_pickup' && !isReadyForPickupStage(stage)) return false;
       if (reviewerParam === 'me' && item.reviewed_by?.id !== context.user_id) return false;
       if (reviewerParam === 'unassigned' && item.reviewed_by?.id) return false;
       if (reviewerParam && reviewerParam !== 'me' && reviewerParam !== 'unassigned') {
@@ -244,7 +250,7 @@ export function TaxReturns(): ReactElement {
       return [...filteredList].sort((a, b) => (a.due_on ?? '').localeCompare(b.due_on ?? ''));
     }
     return filteredList;
-  }, [result?.items, effectiveState, reviewMine, dueFilter, unpaidOnly, quickStage, reviewerParam, context.user_id, today]);
+  }, [result?.items, stagesById, effectiveState, reviewMine, dueFilter, unpaidOnly, quickStage, reviewerParam, context.user_id, today]);
 
   const activeStages = useMemo(() => stages.filter((stage) => stage.is_active), [stages]);
 

@@ -201,11 +201,11 @@ describe('Tax Home overview', () => {
     expect(within(weekTile).getByText('1')).toBeTruthy();
 
     const reviewTile = within(overview).getByRole('link', { name: /In review/ });
-    expect(reviewTile.getAttribute('href')).toBe('/tax/returns?stage=2');
+    expect(reviewTile.getAttribute('href')).toBe('/tax/returns?quick=in_review');
     expect(within(reviewTile).getByText('1')).toBeTruthy();
 
     const pickupTile = within(overview).getByRole('link', { name: /Ready for pickup/ });
-    expect(pickupTile.getAttribute('href')).toBe('/tax/returns?stage=3');
+    expect(pickupTile.getAttribute('href')).toBe('/tax/returns?quick=ready_for_pickup');
     expect(within(pickupTile).getByText('1')).toBeTruthy();
 
     const unpaidTile = within(overview).getByRole('link', { name: /Unpaid balance/ });
@@ -272,5 +272,36 @@ describe('Tax Home overview', () => {
     expect(screen.getByText(/None in the newest loaded returns/)).toBeTruthy();
     expect(screen.getByText(/No late returns in the newest 1000 of 1200 returns/)).toBeTruthy();
     expect(screen.queryByText(/Every open return is on track/)).toBeNull();
+  });
+
+  it('recognizes a renamed default In Review stage via workflow-stage platform_default_key', async () => {
+    mocks.taxApi.listWorkflowStages.mockResolvedValue([
+      ...STAGES.filter((item) => item.id !== 2),
+      stage({ id: 2, name: 'Manager Check', slug: 'manager_check', platform_default_key: 'in_review' }),
+    ]);
+    mocks.taxApi.listReturns.mockResolvedValue({
+      items: [
+        taxReturn({
+          id: 21,
+          client_display_name: 'Renamed Stage Client',
+          due_on: '2026-12-20',
+          // Return payload omits platform_default_key (matching tax_return_payload.rb).
+          stage: { id: 2, name: 'Manager Check', slug: 'manager_check', color: null, is_terminal: false },
+          reviewed_by: { id: 7, name: 'Sample Reviewer' },
+        }),
+      ],
+      page: 1,
+      perPage: 100,
+      total: 1,
+    });
+
+    renderHome();
+    const overview = await screen.findByRole('region', { name: 'Practice overview' });
+    const reviewTile = within(overview).getByRole('link', { name: /In review/ });
+    expect(within(reviewTile).getByText('1')).toBeTruthy();
+    expect(reviewTile.getAttribute('href')).toBe('/tax/returns?quick=in_review');
+
+    const reviewList = screen.getByRole('list', { name: 'Returns waiting for my review' });
+    expect(within(reviewList).getByText('Renamed Stage Client')).toBeTruthy();
   });
 });

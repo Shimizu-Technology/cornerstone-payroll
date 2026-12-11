@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   guamDateTime, guamDueLabel, hasUnpaidBalance, isInReviewStage, isReadyForPickupStage, isReturnDueWithinDays, isReturnLate,
-  isWaitingForReviewer, SCAN_STATUS_LABELS, stageSlugFromName,
+  isWaitingForReviewer, resolveWorkflowStage, SCAN_STATUS_LABELS, stageSlugFromName,
 } from './tax-practice';
 
 describe('Tax Practice plain-words & status helpers', () => {
@@ -36,6 +36,13 @@ describe('Tax Practice plain-words & status helpers', () => {
     expect(isWaitingForReviewer({ stage: { slug: 'in_review', is_terminal: false }, reviewed_by: { id: 7 } }, 7)).toBe(true);
     expect(isWaitingForReviewer({ stage: { slug: 'in_review', is_terminal: false }, reviewed_by: { id: 8 } }, 7)).toBe(false);
     expect(isWaitingForReviewer({ stage: { slug: 'in_preparation', is_terminal: false }, reviewed_by: { id: 7 } }, 7)).toBe(false);
+
+    const renamedStages = new Map([
+      [2, { id: 2, name: 'Manager Check', slug: 'manager_check', platform_default_key: 'in_review', is_terminal: false }],
+    ]);
+    const refWithoutKey = { id: 2, name: 'Manager Check', slug: 'manager_check', is_terminal: false };
+    expect(isInReviewStage(resolveWorkflowStage(refWithoutKey, renamedStages))).toBe(true);
+    expect(isWaitingForReviewer({ stage: refWithoutKey, reviewed_by: { id: 7 } }, 7, renamedStages)).toBe(true);
 
     expect(hasUnpaidBalance({ balance_due_cents: 1500, payment_status: 'unpaid' })).toBe(true);
     expect(hasUnpaidBalance({ balance_due_cents: 0, payment_status: 'paid' })).toBe(false);

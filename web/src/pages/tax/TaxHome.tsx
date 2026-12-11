@@ -12,7 +12,8 @@ import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
   boardDateLabel, DAILY_PRIORITY_LABELS, DAILY_STATUS_LABELS, featureUnavailable, formatCents, guamDueLabel, guamToday,
   hasUnpaidBalance, isInReviewStage, isReadyForPickupStage, isReturnDueWithinDays, isReturnLate, isWaitingForReviewer,
-  RETURN_TYPE_LABELS, TAX_CLIENTS_PATH, TAX_DAILY_TASKS_PATH, TAX_RETURNS_PATH, taxClientPath, taxReturnPath,
+  resolveWorkflowStage, RETURN_TYPE_LABELS, TAX_CLIENTS_PATH, TAX_DAILY_TASKS_PATH, TAX_RETURNS_PATH, taxClientPath,
+  taxReturnPath,
 } from '@/lib/tax-practice';
 import { fetchTaxReturnsUpToCap } from '@/lib/tax-returns-loader';
 import { cn } from '@/lib/utils';
@@ -123,29 +124,37 @@ export function TaxHome(): ReactElement {
     return () => controller.abort();
   }, [today, attempt]);
 
+  const stagesById = useMemo(
+    () => new Map(stages.map((stage) => [stage.id, stage])),
+    [stages],
+  );
+
   const metrics = useMemo(() => {
     const list = returns ?? [];
     const late = list
       .filter((item) => isReturnLate(item, today))
       .sort((a, b) => (a.due_on ?? '').localeCompare(b.due_on ?? ''));
     const dueSoon = list.filter((item) => isReturnDueWithinDays(item, 7, today));
-    const inReview = list.filter((item) => !item.stage?.is_terminal && isInReviewStage(item.stage));
-    const readyForPickup = list.filter((item) => !item.stage?.is_terminal && isReadyForPickupStage(item.stage));
+    const inReview = list.filter((item) => {
+      const stage = resolveWorkflowStage(item.stage, stagesById);
+      return !stage?.is_terminal && isInReviewStage(stage);
+    });
+    const readyForPickup = list.filter((item) => {
+      const stage = resolveWorkflowStage(item.stage, stagesById);
+      return !stage?.is_terminal && isReadyForPickupStage(stage);
+    });
     const unpaid = list.filter((item) => hasUnpaidBalance(item));
     const waitingForMyReview = list
-      .filter((item) => isWaitingForReviewer(item, context.user_id))
+      .filter((item) => isWaitingForReviewer(item, context.user_id, stagesById))
       .sort((a, b) => (a.due_on ?? '9999-12-31').localeCompare(b.due_on ?? '9999-12-31'));
 
     return { late, dueSoon, inReview, readyForPickup, unpaid, waitingForMyReview };
-  }, [returns, today, context.user_id]);
+  }, [returns, stagesById, today, context.user_id]);
 
   const staffPeople = useTaxStaffPeople(context, { seedReturns: returns, skipReturnsFetch: true });
 
-  const inReviewStage = useMemo(() => stages.find((stage) => stage.is_active && isInReviewStage(stage)), [stages]);
-  const readyPickupStage = useMemo(() => stages.find((stage) => stage.is_active && isReadyForPickupStage(stage)), [stages]);
-
-  const inReviewHref = inReviewStage ? `${TAX_RETURNS_PATH}?stage=${inReviewStage.id}` : `${TAX_RETURNS_PATH}?quick=in_review`;
-  const readyPickupHref = readyPickupStage ? `${TAX_RETURNS_PATH}?stage=${readyPickupStage.id}` : `${TAX_RETURNS_PATH}?quick=ready_for_pickup`;
+  const inReviewHref = `${TAX_RETURNS_PATH}?quick=in_review`;
+  const readyPickupHref = `${TAX_RETURNS_PATH}?quick=ready_for_pickup`;
 
   return (
     <div className="mx-auto max-w-7xl space-y-6">

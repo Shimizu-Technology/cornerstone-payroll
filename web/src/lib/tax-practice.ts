@@ -217,9 +217,37 @@ export function isReturnDueWithinDays(
   return Boolean(item.due_on && !item.stage?.is_terminal && item.due_on >= today && item.due_on <= addDays(today, days));
 }
 
+export interface WorkflowStageLike {
+  id?: number | null;
+  name?: string | null;
+  slug?: string | null;
+  is_terminal?: boolean;
+  portal_action_kind?: string | null;
+  platform_default_key?: string | null;
+}
+
+/**
+ * Resolve a return's embedded stage reference against the full workflow-stage
+ * list by ID so immutable `platform_default_key` and `portal_action_kind` stay
+ * intact even when a practice renames a default stage's name and slug.
+ */
+export function resolveWorkflowStage<T extends WorkflowStageLike>(
+  stage: T | null | undefined,
+  stagesById?: ReadonlyMap<number, WorkflowStageLike>,
+): T | null | undefined {
+  if (!stage || stage.id == null || !stagesById) return stage;
+  const full = stagesById.get(stage.id);
+  if (!full) return stage;
+  return {
+    ...stage,
+    platform_default_key: stage.platform_default_key ?? full.platform_default_key,
+    portal_action_kind: stage.portal_action_kind ?? full.portal_action_kind,
+  };
+}
+
 /** Whether a workflow stage is the practice's "In Review" stage. */
 export function isInReviewStage(
-  stage?: { name?: string | null; slug?: string | null; platform_default_key?: string | null } | null,
+  stage?: WorkflowStageLike | null,
 ): boolean {
   if (!stage) return false;
   if (stage.slug === 'in_review' || stage.platform_default_key === 'in_review') return true;
@@ -228,7 +256,7 @@ export function isInReviewStage(
 
 /** Whether a workflow stage is the practice's "Ready for Pickup" stage. */
 export function isReadyForPickupStage(
-  stage?: { name?: string | null; slug?: string | null; portal_action_kind?: string | null; platform_default_key?: string | null } | null,
+  stage?: WorkflowStageLike | null,
 ): boolean {
   if (!stage) return false;
   if (stage.slug === 'ready_for_pickup' || stage.platform_default_key === 'ready_for_pickup' || stage.portal_action_kind === 'ready_for_pickup') return true;
@@ -242,10 +270,12 @@ export function hasUnpaidBalance(item: { balance_due_cents?: number | null; paym
 
 /** Whether a return is currently waiting for a specific user to review it. */
 export function isWaitingForReviewer(
-  item: { stage?: { name?: string | null; slug?: string | null; is_terminal?: boolean } | null; reviewed_by?: { id: number | null } | null },
+  item: { stage?: WorkflowStageLike | null; reviewed_by?: { id: number | null } | null },
   userId: number,
+  stagesById?: ReadonlyMap<number, WorkflowStageLike>,
 ): boolean {
-  return !item.stage?.is_terminal && isInReviewStage(item.stage) && item.reviewed_by?.id === userId;
+  const stage = resolveWorkflowStage(item.stage, stagesById);
+  return !stage?.is_terminal && isInReviewStage(stage) && item.reviewed_by?.id === userId;
 }
 
 /** Auto-generate a valid internal stage code from a plain-English stage name. */
