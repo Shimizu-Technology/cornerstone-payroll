@@ -13,7 +13,7 @@ module RlsConnection
   # helpers. Every lease, restore and reset writes them with the Payroll pair,
   # so a Payroll scope can never inherit a Tax or Website scope's values.
   ISOLATED_SETTINGS = %w[
-    app.current_organization_id app.tax_scope app.tax_client_id app.tax_intake_submission_id
+    app.current_organization_id app.tax_scope app.tax_client_id app.tax_portal_link_id app.tax_intake_submission_id
     app.website_scope app.website_org_scope app.website_company_scope app.website_company_id app.website_public_site_id
   ].freeze
   ALL_SETTINGS = ([ "app.current_company_id", "app.rls_mode" ] + ISOLATED_SETTINGS).freeze

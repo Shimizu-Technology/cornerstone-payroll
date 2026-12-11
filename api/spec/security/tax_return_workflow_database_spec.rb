@@ -62,8 +62,13 @@ RSpec.describe "Tax return workflow database guards", :rls do
     expect(RlsDatabase.table_status(connection).pluck("table") & TaxReturnWorkflowGuards::TABLES).to be_empty
     status = RlsDatabase.isolated_table_status(connection).select { |row| TaxReturnWorkflowGuards::TABLES.include?(row["table"]) }
     expect(status.size).to eq(TaxReturnWorkflowGuards::TABLES.size)
-    expect(status).to all(include("installed" => true, "enabled" => true, "forced" => true, "policy" => true,
-      "policies" => %w[tax_isolation:*:restrictive tax_staff:*:permissive tax_system:*:permissive]))
+    expect(status).to all(include("installed" => true, "enabled" => true, "forced" => true, "policy" => true))
+    # p3.03 (#984): the portal reads published returns and active stages only.
+    portal_readable = %w[tax_returns tax_workflow_stages]
+    expect(status.to_h { |row| [ row["table"], row["policies"] ] }).to eq(TaxReturnWorkflowGuards::TABLES.to_h do |table|
+      portal = portal_readable.include?(table) ? %w[tax_portal_select:r:permissive] : []
+      [ table, (%w[tax_isolation:*:restrictive tax_staff:*:permissive tax_system:*:permissive] + portal).sort ]
+    end)
     expect(RlsDatabase::ISOLATED_APPEND_ONLY_TRIGGERS).to include("tax_return_workflow_events")
     expect(RlsDatabase::ISOLATED_INSERT_ONLY_TABLES).to eq(%w[tax_return_workflow_events])
     expect(DatabaseIntegrity.verify!(connection)).to be(true)
@@ -88,7 +93,32 @@ RSpec.describe "Tax return workflow database guards", :rls do
       expect(counts).to eq("tax_workflow_stages" => 8, "tax_returns" => 1, "tax_return_income_sources" => 1,
         "tax_return_workflow_events" => 1)
     end
-    TenantScope.with_tax_portal(org_a.id, seeded[:client].id) { expect(counts.values).to all(eq(0)) }
+    # The portal sees its organization's active stages, and a return only
+    # once staff publish it (p3.03, #984); never income sources or events.
+    TenantScope.with_tax_portal(org_a.id, seeded[:client].id) do
+      expect(counts).to eq("tax_workflow_stages" => 8, "tax_returns" => 0, "tax_return_income_sources" => 0,
+        "tax_return_workflow_events" => 0)
+    end
+    TenantScope.with_tax_staff(org_a.id) do
+      seeded[:tax_return].update!(portal_visible: true)
+      seeded[:stages].fetch("in_review").update!(is_active: false)
+    end
+    TenantScope.with_tax_portal(org_a.id, seeded[:client].id) do
+      expect(counts).to eq("tax_workflow_stages" => 7, "tax_returns" => 1, "tax_return_income_sources" => 0,
+        "tax_return_workflow_events" => 0)
+      expect(connection.exec_update("UPDATE tax_returns SET notes = 'tampered'")).to eq(0)
+      expect(connection.exec_update("UPDATE tax_workflow_stages SET name = 'tampered'")).to eq(0)
+    end
+    other_client = TenantScope.with_tax_staff(org_a.id) do
+      TaxClient.create!(organization: org_a, first_name: "Other", last_name: "Sample")
+    end
+    TenantScope.with_tax_portal(org_a.id, other_client.id) { expect(counts["tax_returns"]).to eq(0) }
+    # Another organization's portal scope sees only that organization's stages.
+    TenantScope.with_tax_portal(org_b.id, seeded[:client].id) do
+      expect(counts).to eq("tax_workflow_stages" => 8, "tax_returns" => 0, "tax_return_income_sources" => 0,
+        "tax_return_workflow_events" => 0)
+      expect(TaxWorkflowStage.distinct.pluck(:organization_id)).to eq([ org_b.id ])
+    end
     TenantScope.with_company(company_a.id) do
       expect(counts.values).to all(eq(0))
       refused(/row-level security/) do

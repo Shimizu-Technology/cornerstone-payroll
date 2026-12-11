@@ -361,9 +361,13 @@ module RlsDatabase
   # - tax_staff (staff: :all) or tax_staff_select (staff: :select): the
   #   organization under app.tax_scope = 'staff'.
   # - portal: { client_column:, visible_column: nil, condition: nil,
-  #   commands: [:select] }: tax_portal_select/insert/update for that
+  #   commands: [:select], insert_condition: nil, update_condition: nil,
+  #   organization_wide: false }: tax_portal_select/insert/update for that
   #   organization's client, and only rows where visible_column is true and
-  #   the trusted SQL condition holds.
+  #   the trusted SQL condition holds. insert_condition is added to the INSERT
+  #   check and update_condition to both UPDATE clauses. organization_wide: true
+  #   (no client_column) is for organization configuration a portal may read,
+  #   such as workflow stages.
   # - intake: { submission_column:, commands: [:select, :insert],
   #   insert_condition: nil, update_condition: nil }: tax_intake_select/insert/
   #   update for the one submission; the conditions are trusted SQL fragments
@@ -478,14 +482,22 @@ module RlsDatabase
     policies << (staff == :all ? [ "tax_staff", "ALL", true, scoped.call("staff"), scoped.call("staff") ] :
       [ "tax_staff_select", "SELECT", true, scoped.call("staff"), nil ])
     if portal
-      portal = tax_context_options(portal, %i[client_column visible_column condition commands], required: :client_column)
-      read = "#{scoped.call('portal')} AND #{column.call(portal[:client_column])} = #{helper.call('app_try_tax_client_id')}"
+      organization_wide = portal.to_h.symbolize_keys[:organization_wide] == true
+      portal = tax_context_options(portal,
+        %i[client_column visible_column condition commands insert_condition update_condition organization_wide],
+        required: (:client_column unless organization_wide))
+      raise ArgumentError, "An organization_wide portal policy has no client_column" if organization_wide && portal[:client_column]
+
+      read = scoped.call("portal")
+      read += " AND #{column.call(portal[:client_column])} = #{helper.call('app_try_tax_client_id')}" unless organization_wide
       read += " AND #{column.call(portal[:visible_column])} = true" if portal[:visible_column]
       read += " AND (#{portal[:condition]})" if portal[:condition]
+      insert = portal[:insert_condition] ? "#{read} AND (#{portal[:insert_condition]})" : read
+      update = portal[:update_condition] ? "#{read} AND (#{portal[:update_condition]})" : read
       commands = tax_commands(portal.fetch(:commands, [ :select ]))
       policies << [ "tax_portal_select", "SELECT", true, read, nil ] if commands.include?(:select)
-      policies << [ "tax_portal_insert", "INSERT", true, nil, read ] if commands.include?(:insert)
-      policies << [ "tax_portal_update", "UPDATE", true, read, read ] if commands.include?(:update)
+      policies << [ "tax_portal_insert", "INSERT", true, nil, insert ] if commands.include?(:insert)
+      policies << [ "tax_portal_update", "UPDATE", true, update, update ] if commands.include?(:update)
     end
     if intake
       intake = tax_context_options(intake, %i[submission_column commands insert_condition update_condition], required: :submission_column)
@@ -504,7 +516,7 @@ module RlsDatabase
     options = options.to_h.symbolize_keys
     unknown = options.keys - allowed
     raise ArgumentError, "Unknown Tax policy options: #{unknown.join(', ')}" if unknown.any?
-    raise ArgumentError, "Tax policy option #{required} is required" if options[required].blank?
+    raise ArgumentError, "Tax policy option #{required} is required" if required && options[required].blank?
 
     options
   end
