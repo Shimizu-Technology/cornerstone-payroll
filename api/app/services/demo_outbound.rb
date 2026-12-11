@@ -38,6 +38,7 @@ module DemoOutbound
   EMPLOYEE_CHANNELS = %w[
     employee_link_invite employee_link_claim employee_link_activation employee_link_bind
     employee_link_activation_notice employee_tax_form_notice employee_pay_stub_notice employee_portal_notification
+    employee_delivery_consent_withdrawal
   ].freeze
 
   module_function
