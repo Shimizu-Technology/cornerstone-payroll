@@ -242,18 +242,44 @@ module CornerstoneSentry
   end
 
   def scrub_request!(request, filter: parameter_filter)
-    if request.url.is_a?(String)
-      path = SensitiveTextPatterns.utf8(request.url).sub(%r{\A[a-z][a-z0-9+.-]*://[^/]*}i, "")
-      if path.match?(TAX_REQUEST_PATH_PATTERN)
-        filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters + [ MASK_EVERY_STRING ])
-      end
+    if request.data
+      request.data = tax_request?(request.url) ? mask_tax_body(request.data) : scrub_value(request.data, filter: filter)
     end
     request.url = redact_url_query(request.url) if request.url.is_a?(String)
     request.query_string = nil
-    request.data = scrub_value(request.data, filter: filter) if request.data
     request.headers = {} if request.headers
     request.cookies = {} if request.cookies
     request.env = {} if request.env
+  end
+
+  def tax_request?(url)
+    return false unless url.is_a?(String)
+
+    path = SensitiveTextPatterns.utf8(url).sub(%r{\A[a-z][a-z0-9+.-]*://[^/]*}i, "").split(/[?#]/, 2).first.to_s
+    path = begin
+      Rack::Utils.unescape_path(path)
+    rescue ArgumentError
+      path
+    end
+    path.match?(TAX_REQUEST_PATH_PATTERN)
+  end
+
+  # On Tax Practice and Tax Client Portal requests every string is masked,
+  # whether the body arrived parsed, as a raw string, or as an array, and the
+  # Tax keys hide numbers too (`balance_due_cents`, `dependents`).
+  def mask_tax_body(value, filter: tax_body_filter)
+    case value
+    when Hash then scrub_hash(value, filter: filter)
+    when Array then value.map { |item| mask_tax_body(item, filter: filter) }
+    when String then "[FILTERED]"
+    else value
+    end
+  end
+
+  def tax_body_filter
+    ActiveSupport::ParameterFilter.new(
+      Rails.application.config.filter_parameters + [ TAX_SENSITIVE_KEY_PATTERN, MASK_EVERY_STRING ]
+    )
   end
 
   # Trace and span IDs are opaque hex that the token pattern would otherwise

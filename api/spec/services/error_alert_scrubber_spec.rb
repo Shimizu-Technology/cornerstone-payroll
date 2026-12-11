@@ -66,6 +66,24 @@ RSpec.describe ErrorAlertScrubber do
         end
       end
 
+      it "removes every value the shared database vectors redact" do
+        vectors = JSON.parse(Rails.root.join("spec/fixtures/files/sentry_redaction_vectors.json").read)
+
+        vectors.fetch("database").each do |vector|
+          scrubbed = described_class.scrub(vector.fetch("input"), db_error: vector.fetch("kind") == "db_message")
+
+          vector.fetch("leaks").each do |value|
+            expect(scrubbed).not_to include(value), "#{vector.fetch('input').inspect} leaked #{value.inspect}: #{scrubbed.inspect}"
+          end
+        end
+      end
+
+      it "redacts standard Base64 secrets that hold + / or =" do
+        scrubbed = described_class.scrub("Upstream rejected tokenvalue+12345abcdefg== twice")
+
+        expect(scrubbed).to eq("Upstream rejected [REDACTED_TOKEN] twice")
+      end
+
       it "removes every value the shared Sentry vectors redact" do
         vectors = JSON.parse(Rails.root.join("spec/fixtures/files/sentry_redaction_vectors.json").read)
 

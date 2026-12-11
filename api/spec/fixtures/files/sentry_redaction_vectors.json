@@ -1,5 +1,5 @@
 {
-  "_comment": "Shared Sentry text-redaction vectors. Read by api/spec/initializers/sentry_spec.rb (CornerstoneSentry.redact_string) and web/src/lib/sentry.test.tsx (redactSensitiveText); both must produce `expected` exactly. All values are synthetic.",
+  "_comment": "Shared redaction vectors (all values synthetic). `redacted` and `preserved` are read by api/spec/initializers/sentry_spec.rb (CornerstoneSentry.redact_string), web/src/lib/sentry.test.tsx (redactSensitiveText) and the alert email scrubber spec; Sentry must produce `expected` exactly on both sides. `database` is backend-only (the frontend has no Postgres errors): `db_message` cases go through a database error's message, `text` cases through any text, on both the Sentry and email paths.",
   "redacted": [
     {
       "input": "SSN 123-45-6789",
@@ -120,6 +120,42 @@
     {
       "input": "digest 0x3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
       "expected": "digest [REDACTED]"
+    },
+    {
+      "input": "Upload failed for Jane_Doe_W2.Pdf",
+      "expected": "Upload failed for [REDACTED].Pdf"
+    },
+    {
+      "input": "Upload failed for Jane_Doe_W2.Heic",
+      "expected": "Upload failed for [REDACTED].Heic"
+    },
+    {
+      "input": "Upload failed for José_García_W2.pdf",
+      "expected": "Upload failed for [REDACTED].pdf"
+    },
+    {
+      "input": "María Peña 2025 W-2.pdf",
+      "expected": "[REDACTED].pdf"
+    },
+    {
+      "input": "jane doe w2.pdf",
+      "expected": "[REDACTED].pdf"
+    },
+    {
+      "input": "Payload {\"password\":\"mySuperSecretPassw",
+      "expected": "Payload {[REDACTED]"
+    },
+    {
+      "input": "(671)555-1234",
+      "expected": "[REDACTED]"
+    },
+    {
+      "input": "+1(671)555-1234",
+      "expected": "[REDACTED]"
+    },
+    {
+      "input": "123%2E45%2E6789",
+      "expected": "[REDACTED]"
     }
   ],
   "preserved": [
@@ -138,5 +174,46 @@
     "YearEndBox12ClassificationsController and Form941xAbandonedUnfiledEligibility",
     "quarterlyCompliancePacketForm941Pdf is not a function",
     "Tax years 2024 2025 2026 2027 were filed"
+  ],
+  "database": [
+    {
+      "kind": "db_message",
+      "input": "PG::NumericValueOutOfRange: ERROR:  value \"Jane \"Secret\" Doe\" is out of range for type integer",
+      "expected": "PG::NumericValueOutOfRange: ERROR:  value \"[REDACTED]\" is out of range for type integer",
+      "leaks": [
+        "Jane",
+        "Secret",
+        "Doe"
+      ]
+    },
+    {
+      "kind": "db_message",
+      "input": "PG::SyntaxError: ERROR:  syntax error at or near \"Jane \"Secret\" Doe\"",
+      "expected": "PG::SyntaxError: ERROR:  syntax error at or near \"[REDACTED]\"",
+      "leaks": [
+        "Jane",
+        "Secret",
+        "Doe"
+      ]
+    },
+    {
+      "kind": "text",
+      "input": "DETAIL:  Key (employee_id, during)=(42, [2025-01-01, 2025-01-02)) conflicts with existing key (employee_id, during)=(99, Jane Doe).",
+      "expected": "DETAIL:  Key (employee_id, during)=([REDACTED]) conflicts with existing key (employee_id, during)=([REDACTED]).",
+      "leaks": [
+        "Jane Doe",
+        "2025-01-01"
+      ]
+    },
+    {
+      "kind": "text",
+      "input": "DETAIL:  Failing row contains (7, See note (1)\nRE: Jane Doe, 123 Main St).\n: INSERT INTO x",
+      "expected": "DETAIL:  Failing row contains ([REDACTED]).\n: INSERT INTO x",
+      "leaks": [
+        "Jane Doe",
+        "Main St",
+        "See note"
+      ]
+    }
   ]
 }

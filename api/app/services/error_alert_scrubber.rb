@@ -16,7 +16,8 @@ module ErrorAlertScrubber
   URI_QUERY_PATTERN = %r{(\bhttps?://[^\s?#"'<>]+)\?[^\s"'<>#]*}i
   URI_FRAGMENT_PATTERN = %r{(\bhttps?://[^\s#"'<>]+)#[^\s"'<>]*}i
   HEX_TOKEN_PATTERN = /\b[0-9a-f]{20,}\b/i
-  HIGH_ENTROPY_TOKEN_PATTERN = %r{(?<![A-Za-z0-9_\-/+=])(?=[A-Za-z0-9_\-/+]*[A-Za-z])(?=[A-Za-z0-9_\-/+]*\d)[A-Za-z0-9_\-/+]{24,}={0,2}(?![A-Za-z0-9_\-/+=])}
+  # 24+ characters counting Base64 `=` padding (`tokenvalue+12345abcdefg==`).
+  HIGH_ENTROPY_TOKEN_PATTERN = %r{(?<![A-Za-z0-9_\-/+=])(?=[A-Za-z0-9_\-/+=]{24})(?=[A-Za-z0-9_\-/+]*[A-Za-z])(?=[A-Za-z0-9_\-/+]*\d)[A-Za-z0-9_\-/+]+={0,2}(?![A-Za-z0-9_\-/+=])}
   GROUPED_DIGITS_PATTERN = /\b\d{3,4}(?:[-\s]\d{3,4}){2,}\b/
   LONG_DIGITS_PATTERN = /\d{6,}/
   SCRUBBER_ERROR_MESSAGE = "[Message omitted: scrubber error]"
@@ -42,8 +43,8 @@ module ErrorAlertScrubber
     text = text.gsub(patterns::JWT_PATTERN, "[REDACTED_TOKEN]")
     text = text.gsub(patterns::TOKEN_PREFIX_PATTERN, "[REDACTED_TOKEN]")
     text = text.gsub(patterns::HEX_TOKEN_PATTERN, "[REDACTED_TOKEN]")
-    text = text.gsub(patterns::BASE64URL_TOKEN_PATTERN) { |match| patterns.identifier_like?(match) ? match : "[REDACTED_TOKEN]" }
-    text = text.gsub(patterns::DOCUMENT_FILENAME_PATTERN) { "[REDACTED_FILE].#{Regexp.last_match(1)}" }
+    text = patterns.apply_pattern(text, "BASE64URL_TOKEN_PATTERN", "[REDACTED_TOKEN]")
+    text = patterns.apply_pattern(text, "DOCUMENT_FILENAME_PATTERN", "[REDACTED_FILE]")
     text = text.gsub(HEX_TOKEN_PATTERN, "[REDACTED_TOKEN]")
     text = text.gsub(HIGH_ENTROPY_TOKEN_PATTERN) { |match| patterns.identifier_like?(match) ? match : "[REDACTED_TOKEN]" }
     text = text.gsub(patterns::URL_ENCODED_SSN_PATTERN, "[REDACTED_SSN]")
@@ -52,7 +53,7 @@ module ErrorAlertScrubber
     text = text.gsub(patterns::SSN_PATTERN) { |match| match.match?(/\A\d+\z/) ? "[REDACTED_NUMBER]" : "[REDACTED_SSN]" }
     text = text.gsub(patterns::EIN_PATTERN) { |match| match.match?(/\A\d+\z/) ? "[REDACTED_NUMBER]" : "[REDACTED_EIN]" }
     text = text.gsub(patterns::PHONE_PATTERN, "[REDACTED_PHONE]")
-    text = text.gsub(patterns::GROUPED_ACCOUNT_PATTERN) { |match| patterns.year_run?(match) ? match : "[REDACTED_NUMBER]" }
+    text = patterns.apply_pattern(text, "GROUPED_ACCOUNT_PATTERN", "[REDACTED_NUMBER]")
     text = text.gsub(GROUPED_DIGITS_PATTERN) { |match| patterns.year_run?(match) ? match : "[REDACTED_NUMBER]" }
     text = text.gsub(LONG_DIGITS_PATTERN, "[REDACTED_NUMBER]")
 

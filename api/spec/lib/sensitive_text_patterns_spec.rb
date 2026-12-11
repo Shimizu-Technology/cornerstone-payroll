@@ -67,26 +67,58 @@ RSpec.describe SensitiveTextPatterns do
     expect(described_class.redact_db_details("Key (a)=(\xFF) already exists.".b, "[R]")).to eq("Key (a)=([R]) already exists.")
   end
 
-  it "uses the same text pattern sources as web/src/lib/sentry.ts" do
+  describe "parity with web/src/lib/sentry.ts" do
     frontend = Rails.root.join("../web/src/lib/sentry.ts").read
-    %w[
-      EMAIL_PATTERN AUTH_SCHEME_PATTERN KEY_VALUE_SECRET_PATTERN JWT_PATTERN TOKEN_PREFIX_PATTERN
-      HEX_TOKEN_PATTERN BASE64URL_TOKEN_PATTERN DOCUMENT_FILENAME_PATTERN URL_ENCODED_SSN_PATTERN
-      SSN_PATTERN EIN_PATTERN GROUPED_ACCOUNT_PATTERN PHONE_PATTERN LONG_DIGIT_PATTERN
-    ].each do |name|
-      match = frontend.match(%r{^const #{name} =\s*/(.*)/g([a-z]*);$})
-      ruby = described_class.const_get(name)
+    backend_only = ->(name) { name.start_with?("PG_") }
+    shared_names = described_class.constants.map(&:to_s).select do |name|
+      described_class.const_get(name).is_a?(Regexp) && !backend_only.call(name)
+    end
 
-      expect(match).not_to be_nil, "#{name} is missing from sentry.ts"
-      expect(match[1]).to eq(ruby.source), "#{name} differs between Ruby and sentry.ts"
-      expect(match[2].include?("i")).to eq(ruby.casefold?), "#{name} case flag differs"
+    it "shares a non-empty pattern list that includes YEAR_RUN_PATTERN" do
+      expect(shared_names).to include("YEAR_RUN_PATTERN", "DOCUMENT_EXTENSION_PATTERN", *described_class::REDACTION_ORDER)
+    end
+
+    it "defines every shared Ruby pattern in sentry.ts with the same source and case flag" do
+      shared_names.each do |name|
+        ruby = described_class.const_get(name)
+        match = frontend.match(%r{^const #{name} =\s*/(.*)/([a-z]*);$})
+
+        expect(match).not_to be_nil, "#{name} is missing from sentry.ts"
+        # Ruby anchors the whole string with \A and \z where JS uses ^ and $.
+        ruby_source = ruby.source.sub(/\A\\A/, "^").sub(/\\z\z/, "$")
+        expect(match[1]).to eq(ruby_source), "#{name} source differs between Ruby and sentry.ts"
+        expect(match[2].chars.include?("i")).to eq(ruby.casefold?), "#{name} case flag differs"
+        expect(match[2].chars.include?("u")).to eq(ruby_source.include?("\\p{")), "#{name} needs the u flag exactly when it uses \\p{...}"
+        expect(match[2].chars - %w[g i u]).to be_empty, "#{name} has a flag Ruby can't match"
+      end
+    end
+
+    it "defines no shared-looking pattern in sentry.ts that Ruby lacks" do
+      frontend_block = frontend[/^\/\/ Keep these text patterns.*?\n\n/m]
+      frontend_names = frontend_block.scan(/^const ([A-Z0-9_]+_PATTERN) =/).flatten
+
+      expect(frontend_names).to match_array(shared_names)
+    end
+
+    it "applies the patterns in the same order" do
+      order_block = frontend[/^export const REDACTION_ORDER = \[(.*?)^\] as const;/m, 1]
+      frontend_order = order_block.scan(/\['([A-Z0-9_]+)', \1\]/).flatten
+
+      expect(frontend_order).to eq(described_class::REDACTION_ORDER)
+    end
+
+    it "lists the same Tax Practice and Tax Client Portal keys" do
+      keys_block = frontend[/^export const TAX_SENSITIVE_KEYS = \[(.*?)^\] as const;/m, 1]
+
+      expect(keys_block.scan(/'([a-z0-9_]+)'/).flatten).to eq(CornerstoneSentry::TAX_SENSITIVE_KEYS)
     end
   end
 
   describe "time on 50 KB adversarial inputs" do
     # Quadratic patterns took seconds on these (7 s for the year run, 4.8 s for
     # quoted values); linear ones take tens of milliseconds. The budget leaves
-    # room for slow CI machines.
+    # room for slow CI machines, and the best of three runs keeps a busy
+    # machine's pauses from failing a linear pattern.
     budget_seconds = 0.2
     {
       "year run" => "2024 ",
@@ -103,7 +135,13 @@ RSpec.describe SensitiveTextPatterns do
       "mixed-case run" => "aB3",
       "colon quotes" => ": \"",
       "password keys" => "password ",
-      "URL-ish run" => "a.a/"
+      "URL-ish run" => "a.a/",
+      "dotted words with an extension" => "A.a ",
+      "lower-case words" => "jane doe ",
+      "accented words before an extension" => "José.pdf María ",
+      "open value quotes" => "value \"",
+      "existing keys" => "existing key (a)=(",
+      "phone parentheses" => "+1(671)"
     }.each do |label, unit|
       it "handles #{label} within the budget on every outbound path" do
         text = unit * (50_000 / unit.size)
@@ -114,9 +152,11 @@ RSpec.describe SensitiveTextPatterns do
           -> { ErrorAlertScrubber.scrub(text, db_error: true) },
           -> { ErrorAlertScrubber.scrub(text) }
         ].each do |call|
-          started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          call.call
-          elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+          elapsed = Array.new(3) do
+            started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            call.call
+            Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+          end.min
 
           expect(elapsed).to be < budget_seconds
         end

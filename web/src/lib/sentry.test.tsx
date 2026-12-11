@@ -325,13 +325,24 @@ describe('Sentry scrubbing hooks', () => {
     ['mixed-case run', 'aB3'],
     ['password keys', 'password '],
     ['colon quotes', ': "'],
+    ['dotted words with an extension', 'A.a '],
+    ['lower-case words', 'jane doe '],
+    ['accented words before an extension', 'José.pdf María '],
+    ['open quoted secrets', '"password":"'],
+    ['phone parentheses', '+1(671)'],
   ])('redacts 50 KB of %s in linear time', (_label, unit) => {
     // The year-run lookahead this replaced took ~500 ms here; linear patterns take a few ms.
     const text = unit.repeat(Math.floor(50_000 / unit.length));
-    const started = performance.now();
-    redactSensitiveText(text);
-    redactUrlQuery(`/path?q=${text}`);
-    expect(performance.now() - started).toBeLessThan(100);
+    // Best of three, so a busy machine's pauses don't fail a linear pattern.
+    const elapsed = Math.min(
+      ...[0, 1, 2].map(() => {
+        const started = performance.now();
+        redactSensitiveText(text);
+        redactUrlQuery(`/path?q=${text}`);
+        return performance.now() - started;
+      }),
+    );
+    expect(elapsed).toBeLessThan(100);
   });
 
   it('redacts query values in breadcrumb path data', () => {

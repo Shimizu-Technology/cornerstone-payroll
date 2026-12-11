@@ -251,6 +251,19 @@ RSpec.describe CornerstoneSentry do
           expect(described_class.redact_string(text)).to eq(text)
         end
       end
+
+      vectors.fetch("database").each do |vector|
+        it "redacts database #{vector.fetch('kind')} #{vector.fetch('input').inspect}" do
+          redacted =
+            if vector.fetch("kind") == "db_message"
+              described_class.redact_string(described_class.redact_db_message(vector.fetch("input")))
+            else
+              described_class.redact_string(vector.fetch("input"))
+            end
+
+          expect(redacted).to eq(vector.fetch("expected"))
+        end
+      end
     end
 
     describe "database error values" do
@@ -430,6 +443,22 @@ RSpec.describe CornerstoneSentry do
         filename: "[FILTERED]", client_display_name: "[FILTERED]", q: "[FILTERED]", tax_return_id: 17
       )
       expect(scrubbed.contexts[:portal]).to eq(checksum_sha256: "[FILTERED]", filing_status: "[FILTERED]", stage: "review")
+    end
+
+    it "masks Tax keys' numbers and raw string or array bodies on Tax requests" do
+      url = "https://api.example.test/api/v1/tax_portal/returns/1"
+      [
+        [ { "balance_due_cents" => 450_050, "dependents" => 3, "other_income" => 12_000, "tax_year" => 2025, "title" => "Jane Doe" },
+          { "balance_due_cents" => "[FILTERED]", "dependents" => "[FILTERED]", "other_income" => "[FILTERED]", "tax_year" => 2025, "title" => "[FILTERED]" } ],
+        [ "{\"title\":\"Jane Doe 1040\"}", "[FILTERED]" ],
+        [ [ "Jane Doe", { "q" => "Smith", "page" => 2 }, 7 ], [ "[FILTERED]", { "q" => "[FILTERED]", "page" => 2 }, 7 ] ]
+      ].each do |body, expected|
+        event = build_error_event(exception: RuntimeError.new("Boom"))
+        event.rack_env = Rack::MockRequest.env_for(url)
+        event.request.data = body
+
+        expect(described_class.before_send(event).request.data).to eq(expected)
+      end
     end
 
     it "masks every string in Tax Practice and Tax Client Portal request bodies" do
