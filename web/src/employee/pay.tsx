@@ -380,8 +380,8 @@ function HomeWithPay(): ReactElement {
   const latest = statements[0];
   const recent = statements.slice(1, 4);
   const latestActive = statements.find((statement) => !statement.withdrawn);
-  const body = (content: (latestCheck: StatementSummary) => ReactNode, empty: ReactNode): ReactNode => {
-    if (state.status === 'loading') return <SkeletonRows label="Loading your pay" />;
+  const body = (content: (latestCheck: StatementSummary) => ReactNode, empty: ReactNode, loading: ReactNode = <SkeletonRows label="Loading your pay" />): ReactNode => {
+    if (state.status === 'loading') return loading;
     if (state.status === 'error') return <LoadProblem kind={state.kind} onRetry={reload} what="your pay" />;
     return latest ? content(latest) : empty;
   };
@@ -389,7 +389,7 @@ function HomeWithPay(): ReactElement {
     <div className="emp-home-grid">
       <div className="emp-column">
         <Card title="Latest pay" className="emp-home-latest" action={latestActive ? <HideAmountsToggle /> : undefined}>
-          {body((check) => <LatestPay statement={check} statements={statements} />, <NoPayYet />)}
+          {body((check) => <LatestPay statement={check} statements={statements} />, <NoPayYet />, <LatestPaySkeleton />)}
         </Card>
         {(state.status !== 'ready' || recent.length > 0) && (
           <Card title="Recent pay" className="emp-home-recent">
@@ -413,6 +413,36 @@ function HomeWithPay(): ReactElement {
 }
 
 // ---------- Pay ----------
+
+/** Shaped like Latest pay (amount, date lines, button), so the card doesn't grow when it loads. */
+export function LatestPaySkeleton(): ReactElement {
+  return (
+    <div className="space-y-4" aria-busy="true">
+      <span className="sr-only" role="status">Loading your pay</span>
+      <div aria-hidden="true" className="space-y-2">
+        <div className="emp-skel h-4 w-1/3" />
+        <div className="emp-skel h-11 w-1/2" />
+        <div className="emp-skel h-4 w-2/3" />
+        <div className="emp-skel h-4 w-1/4" />
+      </div>
+      <div aria-hidden="true" className="emp-skel h-[52px] w-full" />
+    </div>
+  );
+}
+
+/**
+ * The list before the newest year is known. How many years there are isn't
+ * known yet either, so it reserves only the plain year label's row (one year);
+ * the taller year switch replaces it only for people with more than one year.
+ */
+export function PayListSkeleton(): ReactElement {
+  return (
+    <div className="space-y-4">
+      <div aria-hidden="true" className="emp-skel h-6 w-14" />
+      <SkeletonRows rows={5} label="Loading your pay stubs" />
+    </div>
+  );
+}
 
 function YearPicker({ years, year, onChange }: { years: number[]; year: number; onChange: (year: number) => void }): ReactElement | null {
   if (years.length < 2) return null;
@@ -516,7 +546,7 @@ function PayDesktop(): ReactElement {
       <div className="emp-pay-grid">
         <Card title="Your pay">
           {year === null
-            ? (newest.state.status === 'error' ? <LoadProblem kind={newest.state.kind} onRetry={newest.reload} what="your pay stubs" /> : <SkeletonRows rows={5} label="Loading your pay stubs" />)
+            ? (newest.state.status === 'error' ? <LoadProblem kind={newest.state.kind} onRetry={newest.reload} what="your pay stubs" /> : <PayListSkeleton />)
             : newest.state.status === 'ready' && newest.state.data.statements.length === 0 ? <NoPayYet />
               : (
                 <PayHistory
@@ -571,7 +601,7 @@ function PayListPhone(): ReactElement {
   } else if (newest.state.status === 'error') {
     body = <LoadProblem kind={newest.state.kind} onRetry={newest.reload} what="your pay stubs" />;
   } else {
-    body = <SkeletonRows rows={5} label="Loading your pay stubs" />;
+    body = <PayListSkeleton />;
   }
   const shown = useStatements(year);
   const hasAmounts = shown.state.status === 'ready' && shown.state.data.statements.some((statement) => !statement.withdrawn);

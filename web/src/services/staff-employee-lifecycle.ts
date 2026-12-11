@@ -1,5 +1,6 @@
 import api, { employeesApi, getApiBaseUrl } from '@/services/api';
 import type { OperatingProfileResponse, OperatingProfileVersion } from '@/services/operating-profile';
+import { trackedFetch } from '@/lib/tracked-fetch';
 
 export const LIFECYCLE_MODE_KEY = 'client_portal.employee_lifecycle_mode';
 
@@ -115,7 +116,7 @@ export const staffEmployeeLifecycleApi = {
     const body = mutation.action === 'grant'
       ? { ...mutation.scope, reason: mutation.reason, default_w4_acknowledged: mutation.default_w4_acknowledged }
       : { reason: mutation.reason };
-    return fetch(`${getApiBaseUrl()}${path}/${actionPath}`, {
+    return trackedFetch(`${getApiBaseUrl()}${path}/${actionPath}`, {
       method: mutation.action === 'revoke' ? 'DELETE' : 'POST',
       cache: 'no-store',
       redirect: 'error',

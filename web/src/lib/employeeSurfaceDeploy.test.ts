@@ -224,6 +224,7 @@ describe('employee site deploy files', () => {
       ['/terms', '/legal/employee-terms-2026-12-11.html', '200'],
       ['/privacy', '/legal/employee-privacy-2026-12-11.html', '200'],
       ['/manifest/*', 'https://employee-api.example.test/api/v1/public/tenant_branding/manifest/:splat', '200'],
+      ['/assets/*', '/404.html', '404'],
       ['/*', '/index.html', '200'],
     ]);
 

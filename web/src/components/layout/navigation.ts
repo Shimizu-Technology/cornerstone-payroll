@@ -694,6 +694,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
     icon: Clock,
     keywords: ['timekeeping', 'shift review', 'corrections', 'punches', 'missed punch', 'clock in', 'timecard'],
+    matchesTab: (tab) => tab !== 'report',
   },
   {
     id: 'timekeeping-assignments',
@@ -729,11 +730,13 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'client',
     href: (ctx) =>
       ctx.activeCompanyId
-        ? `/companies/${ctx.activeCompanyId}/timekeeping-workforce-exports`
-        : '/timekeeping-workforce-exports',
+        ? `/companies/${ctx.activeCompanyId}/timekeeping-review?tab=report`
+        : '/timekeeping-review?tab=report',
+    alsoAt: ['/companies/:companyId/timekeeping-workforce-exports', '/timekeeping-workforce-exports'],
     visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
     icon: FileDown,
-    keywords: ['timekeeping', 'hours', 'exports', 'workforce'],
+    keywords: ['timekeeping', 'hours', 'hours report', 'exports', 'workforce'],
+    matchesTab: (tab) => tab === 'report',
   },
   {
     id: 'timekeeping-activity-history',
@@ -1200,7 +1203,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     description: 'Open the Tax Practice workspace: tax clients, returns, and daily work.',
     group: 'tax_practice',
     scope: 'tax',
-    href: () => '/tax/clients',
+    href: () => '/tax',
     visible: (ctx) =>
       !ctx.isClient &&
       !TAX_INELIGIBLE_ROLES.has(ctx.user?.role ?? '') &&
@@ -1412,7 +1415,7 @@ const normalizePath = (path: string): string => {
 };
 
 const normalizeCompanySegment = (path: string): string =>
-  path.replace(/^\/companies\/\d+(?=\/|$)/, '/companies/1');
+  path.replace(/^\/companies\/(?:\d+|:companyid)(?=\/|$)/, '/companies/1');
 
 const PROBE_BASE_CONTEXT: Omit<NavigationContext, 'activeCompanyId' | 'verificationCompany'> = {
   user: null,
@@ -1475,15 +1478,27 @@ export function resolveNavigationEntry(pathname: string, search = ''): Navigatio
   const tab = new URLSearchParams(search).get('tab');
 
   for (const entry of NAVIGATION_ENTRIES) {
-    if (entry.shortcutTo || (entry.matchesTab && !entry.matchesTab(tab))) continue;
+    if (entry.shortcutTo) continue;
+    const matchesAlsoAt =
+      entry.alsoAt?.some((path) => {
+        const normalizedAlsoAt = normalizePath(path);
+        return (
+          normalizedAlsoAt === normalized ||
+          normalizeCompanySegment(normalizedAlsoAt) === normalizedCompanyPath
+        );
+      }) ?? false;
+    if (matchesAlsoAt) {
+      return entry;
+    }
+
+    if (entry.matchesTab && !entry.matchesTab(tab)) continue;
     const staticPath = normalizePath(entry.href(PROBE_STATIC_CTX));
     const companyPath = normalizePath(entry.href(PROBE_COMPANY_CTX));
 
     if (
       normalized === staticPath ||
       normalized === companyPath ||
-      normalizedCompanyPath === companyPath ||
-      entry.alsoAt?.some((path) => normalizePath(path) === normalized)
+      normalizedCompanyPath === companyPath
     ) {
       return entry;
     }

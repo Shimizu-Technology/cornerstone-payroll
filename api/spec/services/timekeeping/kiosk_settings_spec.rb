@@ -7,6 +7,34 @@ RSpec.describe Timekeeping::KioskSettings, type: :service do
   let(:company) { create(:company, organization: organization, demo: true) }
   let(:admin) { create(:user, :super_admin, organization: organization, company: company) }
 
+  describe ".for and pairing_duration_days validation" do
+    it "defaults pairing_duration_days to 90 when no settings row exists" do
+      TenantScope.with_company(company.id) do
+        value = described_class.for(company)
+        expect(value.pairing_duration_days).to eq(90)
+        expect(value.persisted).to be(false)
+      end
+    end
+
+    it "accepts 30, 90, 180, and 365 days and rejects invalid or infinite values" do
+      TenantScope.with_company(company.id) do
+        setting = TimekeepingKioskSetting.create!(company: company, identification_mode: "pin_only")
+        expect(setting.pairing_duration_days).to eq(90)
+
+        [ 30, 90, 180, 365 ].each do |days|
+          setting.update!(pairing_duration_days: days)
+          expect(described_class.for(company).pairing_duration_days).to eq(days)
+        end
+
+        [ 0, -1, nil, 999, 60 ].each do |invalid|
+          setting.pairing_duration_days = invalid
+          expect(setting).not_to be_valid
+          expect(setting.errors[:pairing_duration_days]).to be_present
+        end
+      end
+    end
+  end
+
   describe ".ensure_demo_pin_only!" do
     it "creates a pin_only settings row when none exists" do
       TenantScope.with_company(company.id) do
