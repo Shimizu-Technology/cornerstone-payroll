@@ -6,7 +6,16 @@
 - **Title:** `Electronic Pay Statement Delivery Consent`
 - **Effective Date:** December 11, 2026
 - **Status upon activation:** `approved` (inserts a new immutable `delivery_disclosures` row; existing draft row `2026-11-25-draft-1` is never mutated)
-- **Rollout posture:** `employee_portal.features.delivery_consent` remains **off** for live clients during Milestone 4; paper pay statements continue for everyone during the pilot. Populate the bracketed employer business contact fields before activating electronic-only delivery for a live employer (never insert personal employee data).
+- **Rollout posture:** `employee_portal.features.delivery_consent` remains **off** for live clients during Milestone 4; paper pay statements continue for everyone during the pilot.
+
+> **Fill Before Activation (replace every bracketed business contact field before inserting the `DeliveryDisclosure` row — never insert personal employee data):**
+> - `[Employer Payroll Department]` — employer's designated payroll department or role title
+> - `[Employer Business Mailing Address]` — employer's business street/P.O. Box mailing address
+> - `[Employer Business Phone]` — employer's business phone number
+> - `[Employer Business Email]` — employer's business payroll email address
+> - `[Cornerstone Business Mailing Address]` — Cornerstone Accounting and Business Management's business mailing address
+> - `[Cornerstone Payroll Support Email]` — Cornerstone Accounting and Business Management's payroll support email address
+
 - **Correction from prior draft (`api/app/services/delivery_disclosures/draft_seeds.rb:14`):** Fixes the Guam UETA citation from the erroneous `14 GCA Ch. 10` to **`18 GCA Chapter 91`**, adds a specific business contact for paper copy requests and written withdrawals, and adds a notice-and-reconsent clause for material hardware or software requirement changes.
 - **Format note:** The text block below is formatted directly for `DisclosureBody` (`web/src/employee/consent.tsx:44-62`), where blank-line-separated blocks render line 1 as the section heading and lines 2+ as paragraph body text.
 
@@ -19,7 +28,7 @@ Purpose and scope
 This separate consent covers electronic delivery of your itemized pay statements (pay stubs), including any corrected pay statements, through the Cornerstone Payroll employee app for your employment with your employer under 22 GCA § 3212(a) and the Guam Uniform Electronic Transactions Act (18 GCA Chapter 91). During the pilot period, paper pay statements continue for everyone even if you give consent; recording your consent records your preference for future electronic delivery once your employer enables it.
 
 Your right to paper copies at no charge
-You are not required to consent to electronic pay statements, and you cannot waive your right to refuse electronic delivery (18 GCA § 91105(c)). If you do not consent, or if you select Keep paper, you will continue to receive paper pay statements at no charge. Even if you consent, you may request a paper copy of any pay statement at any time at no charge by contacting your employer's payroll contact ([Employer Payroll Department], [Employer Business Mailing Address], [Employer Business Phone], [Employer Business Email]) or Cornerstone Accounting and Business Management (Payroll Department, 671-482-8671, cornerstone-accounting.tax). Requesting a paper copy does not withdraw your consent unless you also choose to withdraw consent.
+You are not required to consent to electronic pay statements, and you cannot waive your right to refuse electronic delivery (18 GCA § 91105(c)). If you do not consent, or if you select Keep paper, you will continue to receive paper pay statements at no charge. Even if you consent, you may request a paper copy of any pay statement at any time at no charge by contacting your employer's payroll contact ([Employer Payroll Department], [Employer Business Mailing Address], [Employer Business Phone], [Employer Business Email]) or Cornerstone Accounting and Business Management (Payroll Department, [Cornerstone Business Mailing Address], 671-482-8671, [Cornerstone Payroll Support Email]). Requesting a paper copy does not withdraw your consent unless you also choose to withdraw consent.
 
 Downloading, saving, and printing
 Each posted pay statement is provided as a standard PDF file that you can view, download, save, and print freely without restrictions (18 GCA § 91108). Pay statements are posted on or before payday, and any revision is posted as a separate corrected pay statement.
