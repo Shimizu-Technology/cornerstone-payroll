@@ -317,8 +317,18 @@ function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, o
   const failedProof = proofFailed(step.proof_document);
   const needsProof = step.proof_required && (!step.proof_document || failedProof) && !receipt.trim();
 
-  useEffect(() => { setBlocker(step.blocker_reason ?? ''); }, [step.blocker_reason]);
-  useEffect(() => { setReceipt(step.proof_note ?? ''); }, [step.proof_note]);
+  // A new saved value replaces the draft. This is done while rendering rather than in an effect: a
+  // mount effect runs after the card shows and would wipe anything typed before it ran.
+  const [savedBlocker, setSavedBlocker] = useState(step.blocker_reason);
+  if (step.blocker_reason !== savedBlocker) {
+    setSavedBlocker(step.blocker_reason);
+    setBlocker(step.blocker_reason ?? '');
+  }
+  const [savedReceipt, setSavedReceipt] = useState(step.proof_note);
+  if (step.proof_note !== savedReceipt) {
+    setSavedReceipt(step.proof_note);
+    setReceipt(step.proof_note ?? '');
+  }
 
   const loadLinkable = async (search?: string): Promise<void> => {
     const current = ++linkRequest.current;
@@ -547,7 +557,12 @@ function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, o
 
 function CustomItemRow({ item, busy, onSave }: { item: FulfillmentCustomItem; busy: string | null; onSave: (changes: { status: 'pending' | 'completed'; proof_notes?: string | null }, success: string) => Promise<boolean> }): ReactElement {
   const [notes, setNotes] = useState(item.proof_notes ?? '');
-  useEffect(() => { setNotes(item.proof_notes ?? ''); }, [item.proof_notes]);
+  // As in the step card: a new saved value replaces the draft, never a mount effect.
+  const [savedNotes, setSavedNotes] = useState(item.proof_notes);
+  if (item.proof_notes !== savedNotes) {
+    setSavedNotes(item.proof_notes);
+    setNotes(item.proof_notes ?? '');
+  }
   const pending = item.status === 'pending';
   const completeLabel = item.signal_status === 'met' ? 'Confirm complete' : item.signal_status === 'not_met' ? 'Mark complete anyway' : 'Mark complete';
   const needsNotes = item.proof_required && !notes.trim();
