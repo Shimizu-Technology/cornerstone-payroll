@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
+import type { TimekeepingWorkforceExportsApi, WorkforceHoursPreview } from '@/services/timekeeping-workforce-exports';
 import {
   canOneClickApprove,
   formatBreakLabel,
@@ -2553,6 +2555,213 @@ describe('TimekeepingShiftReview', () => {
       await waitFor(() =>
         expect(statusLine.textContent).toBe('The real meal must fall inside the corrected shift.'),
       );
+    });
+  });
+
+  describe('embedded Hours report tab (?tab=report)', () => {
+    const buildExportsPreview = (): WorkforceHoursPreview => ({
+      company: { id: 1, name: 'Demo Bakery Co', demo: true },
+      scope: {
+        from_date: '2026-12-06',
+        to_date: '2026-12-19',
+        review_groups: [{ id: 3, name: 'North Operations' }],
+        unassigned_included: true,
+        employee_id: null,
+        timezone: 'Pacific/Guam',
+      },
+      audience: 'staff',
+      formats: [],
+      review_group_options: [{ id: 3, name: 'North Operations' }],
+      pay_periods: [{ id: 77, start_date: '2026-12-06', end_date: '2026-12-19' }],
+      rows: [],
+      open_shifts: [],
+      workers: [
+        {
+          clock_subject_id: 21,
+          employee_id: 10,
+          name: 'Ana Cruz',
+          review_groups: ['North Operations'],
+          totals: {
+            shift_count: 5,
+            denied_shift_count: 0,
+            worked_seconds: 144000,
+            regular_seconds: 144000,
+            overtime_seconds: 0,
+            paid_break_seconds: 0,
+            unpaid_break_seconds: 0,
+            approved_seconds: 144000,
+            pending_seconds: 0,
+            needs_correction_seconds: 0,
+            denied_seconds: 0,
+            worked_hours: '40.00',
+            regular_hours: '40.00',
+            overtime_hours: '0.00',
+            paid_break_hours: '0.00',
+            unpaid_break_hours: '0.00',
+            approved_hours: '40.00',
+            pending_hours: '0.00',
+            needs_correction_hours: '0.00',
+            denied_hours: '0.00',
+          },
+          open_shift_count: 0,
+          shift_ids: [],
+        },
+      ],
+      totals: {
+        shift_count: 5,
+        denied_shift_count: 0,
+        worked_seconds: 144000,
+        regular_seconds: 144000,
+        overtime_seconds: 0,
+        paid_break_seconds: 0,
+        unpaid_break_seconds: 0,
+        approved_seconds: 144000,
+        pending_seconds: 0,
+        needs_correction_seconds: 0,
+        denied_seconds: 0,
+        worked_hours: '40.00',
+        regular_hours: '40.00',
+        overtime_hours: '0.00',
+        paid_break_hours: '0.00',
+        unpaid_break_hours: '0.00',
+        approved_hours: '40.00',
+        pending_hours: '0.00',
+        needs_correction_hours: '0.00',
+        denied_hours: '0.00',
+      },
+      notes: ['Hours are rounded to two decimals per shift and per total.'],
+      reference: 'rpt-20261219',
+      generated_at: '2026-12-19T18:00:00+10:00',
+    });
+
+    function RouterHarness({
+      initialEntry,
+      exportsApi,
+      audience = 'staff',
+    }: {
+      initialEntry: string;
+      exportsApi: TimekeepingWorkforceExportsApi;
+      audience?: 'staff' | 'supervisor';
+    }) {
+      function LocationProbe() {
+        const location = useLocation();
+        const navigate = useNavigate();
+        return (
+          <>
+            <output data-testid="router-location">{`${location.pathname}${location.search}`}</output>
+            <button type="button" onClick={() => void navigate(-1)}>
+              Go back
+            </button>
+            <button type="button" onClick={() => void navigate(1)}>
+              Go forward
+            </button>
+          </>
+        );
+      }
+
+      return (
+        <MemoryRouter initialEntries={[initialEntry]}>
+          <LocationProbe />
+          <TimekeepingShiftReview audience={audience} exportsApi={exportsApi} />
+        </MemoryRouter>
+      );
+    }
+
+    it('switches between Review shifts and embedded Hours report, updates ?tab=report, and preserves browser back/forward history', async () => {
+      const shift = buildCleanWaitingShift();
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+      const exportsApi: TimekeepingWorkforceExportsApi = {
+        preview: vi.fn().mockResolvedValue(buildExportsPreview()),
+        download: vi.fn(),
+      };
+
+      render(<RouterHarness initialEntry="/companies/1/timekeeping-review" exportsApi={exportsApi} />);
+
+      const tabList = await screen.findByTestId('review-workspace-tabs');
+      expect(tabList.hasAttribute('data-scroll-row')).toBe(true);
+      const reviewTab = within(tabList).getByRole('tab', { name: /Review shifts/ });
+      const reportTab = within(tabList).getByRole('tab', { name: 'Hours report' });
+      expect(reviewTab.getAttribute('aria-selected')).toBe('true');
+      expect(reportTab.getAttribute('aria-selected')).toBe('false');
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+
+      fireEvent.click(reportTab);
+
+      await waitFor(() =>
+        expect(screen.getByTestId('router-location').textContent).toBe('/companies/1/timekeeping-review?tab=report'),
+      );
+      expect(reportTab.getAttribute('aria-selected')).toBe('true');
+      expect(reviewTab.getAttribute('aria-selected')).toBe('false');
+      expect(await screen.findByRole('heading', { level: 2, name: /Period hours & payroll readiness/ })).toBeTruthy();
+      expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+      expect(await screen.findByText('rpt-20261219')).toBeTruthy();
+      expect(screen.getByRole('button', { name: /Summary by worker/ })).toBeTruthy();
+      expect(screen.queryByTestId('shift-row-101')).toBeNull();
+
+      // Browser Back returns to Review shifts without ?tab=report
+      fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+      await waitFor(() =>
+        expect(screen.getByTestId('router-location').textContent).toBe('/companies/1/timekeeping-review'),
+      );
+      expect(reviewTab.getAttribute('aria-selected')).toBe('true');
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+
+      // Browser Forward returns to Hours report
+      fireEvent.click(screen.getByRole('button', { name: 'Go forward' }));
+      await waitFor(() =>
+        expect(screen.getByTestId('router-location').textContent).toBe('/companies/1/timekeeping-review?tab=report'),
+      );
+      expect(reportTab.getAttribute('aria-selected')).toBe('true');
+
+      // Clicking Review shifts tab removes the tab param cleanly
+      fireEvent.click(reviewTab);
+      await waitFor(() =>
+        expect(screen.getByTestId('router-location').textContent).toBe('/companies/1/timekeeping-review'),
+      );
+      expect(reviewTab.getAttribute('aria-selected')).toBe('true');
+    });
+
+    it('opens the embedded Hours report immediately on ?tab=report without calling the shift review API first', async () => {
+      const exportsApi: TimekeepingWorkforceExportsApi = {
+        preview: vi.fn().mockResolvedValue(buildExportsPreview()),
+        download: vi.fn(),
+      };
+
+      render(<RouterHarness initialEntry="/companies/1/timekeeping-review?tab=report" exportsApi={exportsApi} />);
+
+      expect(await screen.findByRole('heading', { level: 2, name: /Period hours & payroll readiness/ })).toBeTruthy();
+      expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+      expect(exportsApi.preview).toHaveBeenCalledTimes(1);
+      expect(timekeepingReviewsApi.getWorkspace).not.toHaveBeenCalled();
+
+      // ArrowLeft keyboard navigation switches back to Review shifts and loads the shift queue
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([buildCleanWaitingShift()]));
+      fireEvent.keyDown(screen.getByTestId('review-workspace-tabs'), { key: 'ArrowLeft' });
+      await waitFor(() =>
+        expect(screen.getByTestId('router-location').textContent).toBe('/companies/1/timekeeping-review'),
+      );
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+    });
+
+    it('hides the Hours report tab for supervisors because SupervisorWorkspace provides its own Team hours tab', async () => {
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([buildCleanWaitingShift()]));
+      const exportsApi: TimekeepingWorkforceExportsApi = {
+        preview: vi.fn().mockResolvedValue(buildExportsPreview()),
+        download: vi.fn(),
+      };
+
+      render(
+        <RouterHarness
+          initialEntry="/supervisor?tab=report"
+          exportsApi={exportsApi}
+          audience="supervisor"
+        />,
+      );
+
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+      expect(screen.queryByTestId('review-workspace-tabs')).toBeNull();
+      expect(screen.queryByRole('tab', { name: 'Hours report' })).toBeNull();
+      expect(exportsApi.preview).not.toHaveBeenCalled();
     });
   });
 });

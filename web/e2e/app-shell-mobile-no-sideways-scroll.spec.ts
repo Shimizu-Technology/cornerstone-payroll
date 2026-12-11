@@ -20,6 +20,7 @@ const PAGES: Array<[string, RegExp, string?]> = [
   ['/companies/1/employees/31/edit', /Demo Worker|Edit/],
   ['/companies/1/pay-runs', /^Pay periods$/],
   ['/companies/1/timekeeping-review', /^Review shifts$/, 'Ana Cruz'],
+  ['/companies/1/timekeeping-review?tab=report', /^Review shifts$/, 'Ana Cruz'],
   ['/companies/1/timekeeping-workforce-exports', /^Hours exports$/, 'Ana Cruz'],
   ['/reports', /Reports/],
   ['/settings/users', /^Users & access$/],

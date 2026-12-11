@@ -7,6 +7,7 @@ import type { AuthEntitlements, StaffAuthEntitlements } from '@/services/platfor
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
 import { Sidebar } from './Sidebar';
 import { CommandPalette } from './CommandPalette';
+import { resolveNavigationEntry } from './navigation';
 
 type TestRole = 'super_admin' | 'org_admin' | 'manager' | 'accountant' | 'client' | 'employee';
 type ClientKind = 'demo' | 'normal' | 'no_portals';
@@ -440,7 +441,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
           item('Review shifts', '/companies/7/timekeeping-review', 'lucide-clock'),
           item('Work schedules', '/companies/7/timekeeping-assignments', 'lucide-calendar-range'),
           item('Time-clock kiosks', '/companies/7/timekeeping-kiosks', 'lucide-tablet'),
-          item('Hours exports', '/companies/7/timekeeping-workforce-exports', 'lucide-file-down'),
+          item('Hours exports', '/companies/7/timekeeping-review?tab=report', 'lucide-file-down'),
           item('Timekeeping activity', '/companies/7/timekeeping-activity-history', 'lucide-history'),
         ]
       : []),
@@ -676,7 +677,14 @@ describe('No role gains or loses a page in the regroup', () => {
     const accountHrefs = readAccountMenu().map((link) => link.href ?? '').filter((href) => !ACCOUNT_MENU_BEFORE.has(href));
     const now = [...sidebarHrefs, ...accountHrefs].sort();
     const expected = [
-      ...beforeRegroupHrefs(role, clientKind).filter((href) => href !== '/settings/organization-package?tab=firm-defaults'),
+      ...beforeRegroupHrefs(role, clientKind)
+        .filter((href) => href !== '/settings/organization-package?tab=firm-defaults')
+        // Hours exports now opens the embedded Hours report tab inside Review shifts (legacy route stays reachable via alsoAt).
+        .map((href) =>
+          href === '/companies/7/timekeeping-workforce-exports'
+            ? '/companies/7/timekeeping-review?tab=report'
+            : href,
+        ),
       ...surfacedHrefs(role, clientKind),
     ].sort();
     expect(now).toEqual(expected);
@@ -1342,6 +1350,27 @@ describe('Sidebar badges, ?tab= active state, and collapsed-mode tooltips & aria
       (label) => screen.getByRole('link', { name: label }).getAttribute('aria-current') === 'page',
     );
     expect(current).toEqual(expectedCurrent);
+  });
+
+  it.each([
+    { path: '/companies/7/timekeeping-review', expectedCurrent: ['Review shifts'], expectedId: 'timekeeping-review' },
+    { path: '/companies/7/timekeeping-review?tab=review', expectedCurrent: ['Review shifts'], expectedId: 'timekeeping-review' },
+    { path: '/companies/7/timekeeping-review?tab=report', expectedCurrent: ['Hours exports'], expectedId: 'timekeeping-workforce-exports' },
+    { path: '/companies/7/timekeeping-workforce-exports', expectedCurrent: ['Hours exports'], expectedId: 'timekeeping-workforce-exports' },
+  ])('marks only the matching Review shifts / Hours exports link as current for $path', ({ path, expectedCurrent, expectedId }) => {
+    configureScenario('org_admin', 'demo');
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const timeEntries = ['Review shifts', 'Hours exports'];
+    const current = timeEntries.filter(
+      (label) => screen.getByRole('link', { name: label }).getAttribute('aria-current') === 'page',
+    );
+    expect(current).toEqual(expectedCurrent);
+    const [pathname, search = ''] = path.split('?');
+    expect(resolveNavigationEntry(pathname, search ? `?${search}` : '')?.id).toBe(expectedId);
   });
 
   it('preserves aria-labels, collapsed count badges, and hover/focus FloatingTooltips in collapsed mode', () => {
