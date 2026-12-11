@@ -14,10 +14,9 @@ describe('loading placeholders', () => {
     expect(status.querySelectorAll('[aria-hidden="true"]').length).toBeGreaterThan(0);
   });
 
-  it('pulses only when motion is allowed', () => {
+  it('stays still, so it costs nothing to draw and never moves for people who turn motion off', () => {
     const { container } = render(<Skeleton />);
-    expect(container.firstElementChild?.className).toContain('motion-safe:animate-pulse');
-    expect(container.firstElementChild?.className).not.toMatch(/(^|\s)animate-pulse/);
+    expect(container.firstElementChild?.className).not.toContain('animate');
   });
 
   it('gives a page shell a label for screen readers', () => {
