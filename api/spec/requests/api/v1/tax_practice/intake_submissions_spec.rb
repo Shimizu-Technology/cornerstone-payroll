@@ -135,7 +135,11 @@ RSpec.describe "Api::V1::TaxPractice::IntakeSubmissions", type: :request do
 
   it "keeps a matched submission separate as a new client, and refuses another organization's client" do
     other_client = as_tax_staff(other_org) { TaxClient.create!(organization: other_org, first_name: "Other", last_name: "Org") }
+    matched = as_tax_staff(organization) do
+      TaxClient.create!(organization: organization, first_name: "Same", last_name: "Email", email: "sample.filer@example.test")
+    end
     submission = staged!(upload: false)
+    expect(intake_submission(organization, submission["id"]).matched_tax_client_id).to eq(matched.id)
 
     review(submission["id"], :merge, tax_client_id: other_client.id)
     expect(response).to have_http_status(:not_found)
@@ -143,8 +147,12 @@ RSpec.describe "Api::V1::TaxPractice::IntakeSubmissions", type: :request do
     review(submission["id"], :keep_separate)
     expect(response).to have_http_status(:ok), response.body
     stored = intake_submission(organization, submission["id"])
-    expect(stored).to have_attributes(status: "kept_separate")
-    expect(as_tax_staff(organization) { TaxClient.find(stored.tax_client_id).first_name }).to eq("Sample")
+    expect(stored).to have_attributes(status: "kept_separate", matched_tax_client_id: matched.id)
+    expect(stored.tax_client_id).not_to eq(matched.id)
+    as_tax_staff(organization) do
+      expect(TaxClient.find(stored.tax_client_id).first_name).to eq("Sample")
+      expect(matched.reload).to have_attributes(first_name: "Same", last_name: "Email", bank_account_number: nil)
+    end
   end
 
   it "rejects: no client, uploads tombstoned and their stored objects removed" do
@@ -172,6 +180,8 @@ RSpec.describe "Api::V1::TaxPractice::IntakeSubmissions", type: :request do
 
     review(submission["id"], :reject)
     expect(response).to have_http_status(:ok), response.body
+    # The earlier tombstone still holds its key, so storage isn't fully purged yet.
+    expect(response.parsed_body).to include("storage_purged" => false)
     expect(intake_submission(organization, submission["id"])).to have_attributes(status: "rejected")
     first_after, second_after = intake_documents(organization, submission["id"])
     expect(second_after).to have_attributes(quarantine_key: nil, deleted_at: be_present)
@@ -179,6 +189,24 @@ RSpec.describe "Api::V1::TaxPractice::IntakeSubmissions", type: :request do
     # Never cleared without its object being removed.
     expect(first_after.quarantine_key).to eq(first.quarantine_key)
     expect(File.exist?(TaxDocumentStorage::LOCAL_ROOT.join("quarantine", first.quarantine_key))).to be(true)
+  end
+
+  it "keeps a committed rejection a 200 with storage_purged false when the key clear or its audit entry fails" do
+    submission = staged!
+    allow(TaxAuditLog).to receive(:append!).and_wrap_original do |original, **attributes|
+      raise ActiveRecord::StatementInvalid, "spec audit outage" if attributes[:action] == "tax_intake.reject_storage_purged"
+
+      original.call(**attributes)
+    end
+
+    review(submission["id"], :reject)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body).to include("storage_purged" => false)
+    expect(response.parsed_body.dig("submission", "status")).to eq("rejected")
+    expect(intake_submission(organization, submission["id"])).to have_attributes(status: "rejected", tax_client_id: nil)
+    # The key clear rolled back with its audit entry, so the cleanup job retries it.
+    expect(intake_documents(organization, submission["id"]).sole).to have_attributes(deleted_at: be_present,
+      quarantine_key: be_present)
   end
 
   it "attaches clean and pending uploads but never an infected one, and a later scan files into the return's vault" do

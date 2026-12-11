@@ -158,9 +158,13 @@ RSpec.describe "Api::V1::Public::TaxIntake", type: :request do
         Rack::MockRequest.env_for(submissions_path, method: "POST", input: "a" * bytes, "CONTENT_TYPE" => "application/json")
           .tap { |env| env.delete("CONTENT_LENGTH") }.merge("HTTP_TRANSFER_ENCODING" => "chunked")
       end
+      allow(PayrollTelemetry).to receive(:log).and_call_original
       status, = PublicTaxIntakeBodyLimit.new(app).call(chunked.call(PublicTaxIntakeBodyLimit::MAX_BODY_BYTES + 1))
       expect(status).to eq(413)
       expect(parsed).to be(false)
+      # Refused before the controller, so recorded in telemetry, not tax_audit_logs.
+      expect(PayrollTelemetry).to have_received(:log).with(:warn, "tax_intake_body_too_large",
+        hash_including(chunked: true, declared_length: nil))
       status, = PublicTaxIntakeBodyLimit.new(app).call(chunked.call(1_000))
       expect([ status, parsed ]).to eq([ 200, 1_000 ])
       # A chunked multipart questionnaire gets the same 64 KB cap.
@@ -243,6 +247,18 @@ RSpec.describe "Api::V1::Public::TaxIntake", type: :request do
       expect(entry.metadata).to include("matched_existing_client" => true, "matched_tax_client_id" => existing.id)
       expect(entry.metadata.to_json).not_to include("sample.filer", "000123456789")
       expect(payroll_audit_actions).to be_empty
+    end
+
+    it "refuses a NUL byte in any answer before it is staged" do
+      submit(origin, intake_answers(first_name: "Sam\u0000ple", bank_account_number: "0001\u000023456789",
+        dependents: [ { name: "Kid\u0000Filer" } ]))
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("fields" => %w[bank_account_number dependents first_name])
+      expect(TenantScope.as_tax_system(reason: "Count spec submissions", actor: "spec") { TaxIntakeSubmission.count }).to eq(0)
+
+      result = TaxIntakePayload.build({ "first_name" => "A\u0000B", "last_name" => "Filer", "email" => "a@example.test",
+        "notice_acknowledged" => true }, organization: organization)
+      expect(result.errors).to eq(%w[first_name])
     end
 
     it "refuses invalid answers with field names only" do

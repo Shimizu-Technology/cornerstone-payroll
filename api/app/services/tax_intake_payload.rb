@@ -44,14 +44,14 @@ class TaxIntakePayload
     STRING_FIELDS.each do |field, limit|
       value = @params[field]
       next if value.nil?
-      next refuse(field) unless value.is_a?(String) && value.length <= limit
+      next refuse(field) unless storable_string?(value, limit)
 
       payload[field] = value.strip.presence
     end
     (DATE_FIELDS + BANK_FIELDS).each do |field|
       value = @params[field]
       next if value.nil?
-      next refuse(field) unless value.is_a?(String) && value.length <= 40
+      next refuse(field) unless storable_string?(value, 40)
 
       payload[field] = value.strip.presence
     end
@@ -96,7 +96,7 @@ class TaxIntakePayload
 
       DEPENDENT_FIELDS.to_h do |field, limit|
         item = dependent[field]
-        refuse("dependents") unless item.nil? || (item.is_a?(String) && item.length <= limit)
+        refuse("dependents") unless item.nil? || storable_string?(item, limit)
         [ field, item.is_a?(String) ? item.strip.presence : nil ]
       end.compact.presence
     end.compact.presence
@@ -125,6 +125,12 @@ class TaxIntakePayload
 
   def client_attributes(payload)
     payload.slice(*CLIENT_FIELDS).symbolize_keys
+  end
+
+  # A string within its limit that PostgreSQL can store: a NUL byte would pass
+  # the encrypted staged payload and only fail when review creates the client.
+  def storable_string?(value, limit)
+    value.is_a?(String) && value.length <= limit && !value.include?("\u0000")
   end
 
   def refuse(field)

@@ -17,8 +17,9 @@ module Api
       #
       # The portal scope reads active links only and may update just the
       # acting link's notification_preference (a trigger-guarded UPDATE,
-      # #984), so a compromised portal request can never activate, revoke or
-      # re-point a link. The authority check
+      # #984): it can't activate, revoke or re-point a link directly. A
+      # revocation happens only through after_portal_scope, once the acting
+      # link's authority check has passed. The authority check
       # runs in the portal scope; only an allowed listing or revocation then
       # runs in the Tax system scope, pinned to the link's organization and
       # client (TaxPortalLinkSystemStep), and a revocation is audited in its

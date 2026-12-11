@@ -25,7 +25,7 @@ class PublicTaxIntakeBodyLimit
     return @app.call(env) unless env["REQUEST_METHOD"] == "POST" && guarded_path?(env)
 
     length = env["CONTENT_LENGTH"].presence
-    return reject if length && (!length.match?(/\A[0-9]+\z/) || length.to_i > MAX_BODY_BYTES)
+    return reject(env, chunked: false) if length && (!length.match?(/\A[0-9]+\z/) || length.to_i > MAX_BODY_BYTES)
 
     input = env["rack.input"]
     return @app.call(env) if !input || (length && env["HTTP_TRANSFER_ENCODING"].blank?)
@@ -33,7 +33,7 @@ class PublicTaxIntakeBodyLimit
     body = +""
     while (chunk = input.read([ CHUNK_BYTES, MAX_BODY_BYTES - body.bytesize + 1 ].min)) && !chunk.empty?
       body << chunk
-      return reject if body.bytesize > MAX_BODY_BYTES
+      return reject(env, chunked: true) if body.bytesize > MAX_BODY_BYTES
     end
     env["rack.input"] = StringIO.new(body)
     env["CONTENT_LENGTH"] = body.bytesize.to_s
@@ -47,7 +47,12 @@ class PublicTaxIntakeBodyLimit
     PATH.match?(ActionDispatch::Journey::Router::Utils.normalize_path(env["PATH_INFO"].to_s))
   end
 
-  def reject
+  # The refusal never reaches the controller, so it is recorded in
+  # structured telemetry (no body, no taxpayer data) rather than
+  # tax_audit_logs.
+  def reject(env, chunked:)
+    PayrollTelemetry.log(:warn, "tax_intake_body_too_large", chunked: chunked,
+      declared_length: env["CONTENT_LENGTH"].to_s[/\A[0-9]{1,12}\z/]&.to_i, request_id: env["action_dispatch.request_id"])
     [ 413, { "content-type" => "application/json", "cache-control" => "no-store" }, [ JSON.generate(TOO_LARGE) ] ]
   end
 end

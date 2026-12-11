@@ -12,7 +12,8 @@
 # - infected: an infected file whose quarantined object is still there (the
 #   scan job's own removal failed) has it removed, unless the organization
 #   holds infected files for an incident (infected_file_policy
-#   quarantine_incident_hold); held organizations are never even listed.
+#   quarantine_incident_hold); a held organization's infected files are never
+#   even listed, deleted or not.
 # - leftover: a deleted staged intake upload (a rejected submission, or an
 #   abandoned upload whose removal failed) whose objects outlived it has them
 #   removed.
@@ -65,10 +66,11 @@ class TaxQuarantineCleanupJob < ApplicationJob
       abandoned = staged.and(documents[:tax_return_id].eq(nil)).and(documents[:deleted_at].eq(nil))
         .and(documents[:scan_status].in(ABANDONED_STATUSES)).and(documents[:quarantine_key].not_eq(nil))
         .and(documents[:created_at].lt(now - 1.hour))
-      infected = documents[:scan_status].eq("infected").and(documents[:quarantine_key].not_eq(nil))
-        .and(documents[:organization_id].not_in(held.arel))
+      held_infected = documents[:scan_status].eq("infected").and(documents[:organization_id].in(held.arel))
+      infected = documents[:scan_status].eq("infected").and(documents[:quarantine_key].not_eq(nil)).and(held_infected.not)
+      # A held organization's infected file stays put even once deleted.
       leftover = staged.and(documents[:deleted_at].not_eq(nil))
-        .and(documents[:quarantine_key].not_eq(nil).or(documents[:storage_key].not_eq(nil)))
+        .and(documents[:quarantine_key].not_eq(nil).or(documents[:storage_key].not_eq(nil))).and(held_infected.not)
       rows = TaxReturnDocument.where(abandoned.or(infected).or(leftover)).where(documents[:id].gt(after_id))
         .order(:id).limit(BATCH_SIZE)
         .pluck(:id, :organization_id, :scan_status, :tax_intake_submission_id, :tax_return_id, :deleted_at, :created_at,
@@ -86,10 +88,12 @@ class TaxQuarantineCleanupJob < ApplicationJob
   end
 
   def reason_for(row, setting, now)
+    return nil if row[:scan_status] == "infected" && setting[:infected_file_policy] == INCIDENT_HOLD
+
     if row[:intake] && row[:deleted_at]
       "leftover"
     elsif row[:scan_status] == "infected"
-      "infected" unless setting[:infected_file_policy] == INCIDENT_HOLD
+      "infected"
     elsif row[:staged] && row[:created_at] <= now - (setting[:abandon_hours] || DEFAULT_ABANDON_HOURS).hours
       "abandoned"
     end

@@ -131,24 +131,32 @@ module Api
             status: @submission.status }, status: :conflict
         end
 
-        # Removes the stored objects of the documents this rejection
-        # tombstoned, then clears exactly those documents' keys, logged as a
-        # second mutation. A failed removal keeps the keys for
-        # TaxQuarantineCleanupJob and reports false, as does an upload the
-        # cleanup tombstoned earlier, which its leftover pass handles.
+        # Runs after the rejection has committed. Removes the stored objects of
+        # the documents this rejection tombstoned, then clears exactly those
+        # documents' keys, logged as a second mutation. Returns whether the
+        # submission's uploads now hold no stored objects at all: false when a
+        # removal, the key clear or its audit entry failed (the keys stay for
+        # TaxQuarantineCleanupJob, logged to telemetry), or when an upload the
+        # cleanup tombstoned earlier still holds a key for its leftover pass.
+        # A failure here never turns the committed rejection into an error.
         def purge_discarded!(document_ids, keys)
-          return true if keys.empty?
-
-          storage = TaxDocumentStorage.new
-          keys.each { |key| storage.delete(key) }
-          TaxReturnDocument.transaction do
-            TaxReturnDocument.for_organization(tax_organization).where(id: document_ids, tax_intake_submission_id: @submission.id)
-              .where.not(deleted_at: nil).update_all(storage_key: nil, quarantine_key: nil, updated_at: Time.current)
-            record_tax_audit!("mutation", action: "tax_intake.reject_storage_purged", resource: @submission,
-              metadata: { storage_purged: true, object_count: keys.size })
+          if keys.any?
+            storage = TaxDocumentStorage.new
+            keys.each { |key| storage.delete(key) }
+            TaxReturnDocument.transaction do
+              TaxReturnDocument.for_organization(tax_organization).where(id: document_ids, tax_intake_submission_id: @submission.id)
+                .where.not(deleted_at: nil).update_all(storage_key: nil, quarantine_key: nil, updated_at: Time.current)
+              record_tax_audit!("mutation", action: "tax_intake.reject_storage_purged", resource: @submission,
+                metadata: { storage_purged: true, object_count: keys.size })
+            end
           end
-          true
-        rescue TaxDocumentStorage::ConfigurationError, TaxDocumentStorage::StorageError, TaxDocumentStorage::InvalidKeyError => error
+          TaxReturnDocument.for_organization(tax_organization).where(tax_intake_submission_id: @submission.id)
+            .where.not(quarantine_key: nil).or(
+              TaxReturnDocument.for_organization(tax_organization).where(tax_intake_submission_id: @submission.id)
+                .where.not(storage_key: nil)
+            ).none?
+        rescue TaxDocumentStorage::ConfigurationError, TaxDocumentStorage::StorageError, TaxDocumentStorage::InvalidKeyError,
+               ActiveRecord::ActiveRecordError, TaxAuditable::AuditWriteFailed => error
           PayrollTelemetry.log(:warn, "tax_intake_storage_cleanup_failed", organization_id: tax_organization.id,
             error_class: error.class.name, request_id: request.request_id)
           false

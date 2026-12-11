@@ -145,10 +145,18 @@ RSpec.describe TaxQuarantineCleanupJob, type: :job do
     submission = submission!
     abandoned = staged!(submission, age: 3.days)
     infected = staged!(submission, status: "infected")
+    # A rejected (deleted) infected upload whose object outlived it is held too.
+    rejected_infected = staged!(submission, status: "infected")
+    TenantScope.as_tax_system(reason: "Spec rejected infected upload", actor: "spec") do
+      TaxReturnDocument.where(id: rejected_infected.id).update_all(deleted_at: Time.current, client_visible: false)
+    end
 
-    described_class.perform_now
+    results = described_class.perform_now
+    expect(results).not_to include("leftover", "infected")
     expect(reload(abandoned).quarantine_key).to be_present
     expect(reload(infected).quarantine_key).to be_present
     expect(on_disk?(reload(infected).quarantine_key)).to be(true)
+    expect(reload(rejected_infected).quarantine_key).to eq(rejected_infected.quarantine_key)
+    expect(on_disk?(rejected_infected.quarantine_key)).to be(true)
   end
 end

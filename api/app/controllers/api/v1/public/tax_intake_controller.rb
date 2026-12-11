@@ -28,8 +28,12 @@ module Api
       # no client or return, and queues its malware scan after commit. It is
       # refused (503) without a real scanner or configured Tax storage.
       #
-      # Every request, refusals included, writes tax_audit_logs as
-      # public_intake, never Payroll's audit_logs, and never the answers.
+      # Every request that reaches the controller's audited checks, refusals
+      # included, writes tax_audit_logs as public_intake, never Payroll's
+      # audit_logs, and never the answers. Two refusals happen before that and
+      # emit structured telemetry instead: PublicTaxIntakeBodyLimit's 413 for
+      # an oversized questionnaire (middleware, before the controller) and the
+      # 503 when Tax or Website isolation isn't verified.
       class TaxIntakeController < ActionController::API
         include TaxAuditable
 
