@@ -26,6 +26,7 @@ const apiMocks = vi.hoisted(() => ({
   packagePdf: vi.fn(),
   savedDocuments: vi.fn(() => Promise.resolve({ transmittal: null, check_signoff: null })),
   prefetchReads: vi.fn(),
+  forgetPrefetch: vi.fn(),
   isAdmin: true,
   activeCompany: { id: 7, payroll_environment: 'migration_rehearsal', workspace_can_write: true } as Record<string, unknown>,
 }));
@@ -55,6 +56,7 @@ vi.mock('@/services/api', () => ({
   transmittalApi: { preview: apiMocks.reportTransmittalPreview },
   reportsApi: { savedDocuments: apiMocks.savedDocuments, checkSignoffPreview: apiMocks.reportSignoffPreview, checkSignoffPdf: apiMocks.signoffPdf, transmittalLogPdf: apiMocks.transmittalPdf, fullPrintPackagePdf: apiMocks.packagePdf },
   prefetchReads: apiMocks.prefetchReads,
+  forgetPrefetch: apiMocks.forgetPrefetch,
 }));
 
 vi.mock('@/components/checks/UnifiedCheckPrintDialog', () => ({
@@ -242,6 +244,61 @@ describe('PayRunWorkspace rehearsal checks', () => {
     expect(apiMocks.payrollFieldInputs).toHaveBeenCalledWith(12);
     answer({ pay_period: payRun });
     await waitFor(() => expect(apiMocks.prefetchReads).toHaveBeenCalledTimes(2));
+  });
+
+  const openRun = (tab = 'work') => render(<MemoryRouter initialEntries={[`/companies/7/pay-runs/12/${tab}`]}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<PayRunWorkspace />} /></Routes></MemoryRouter>);
+  // The mock has no loan-schedule read, so running the worksheet reads throws on it last; the real helpers swallow that.
+  const runReads = (reads: () => void) => { try { reads(); } catch { /* see above */ } };
+
+  it.each([
+    ['a retired run', { status: 'retired_history' }],
+    ['a locked baseline run', { test_workspace_role: 'baseline' }],
+  ])('drops the worksheet reads it started for %s', async (_label, change) => {
+    apiMocks.getPayPeriod.mockResolvedValue({ pay_period: { ...payRun, ...change } });
+    openRun();
+    await waitFor(() => expect(apiMocks.forgetPrefetch).toHaveBeenCalledTimes(1));
+    runReads(apiMocks.forgetPrefetch.mock.calls[0][0]);
+    expect(apiMocks.employeesList).toHaveBeenCalledWith({ eligible_pay_period_id: 12, per_page: 100, page: 1 });
+    expect(apiMocks.liabilities).toHaveBeenCalledWith(12);
+  });
+
+  it('drops the worksheet reads it started when the pay run fails to open', async () => {
+    apiMocks.getPayPeriod.mockRejectedValue(new Error('Pay period not found'));
+    openRun();
+    expect(await screen.findByText('This pay-run workspace could not be opened')).toBeTruthy();
+    expect(apiMocks.forgetPrefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts no worksheet reads early in a test workspace, where baseline runs live', async () => {
+    apiMocks.activeCompany = { id: 7, payroll_environment: 'migration_rehearsal', workspace_can_write: true, test_workspace: true };
+    let answer: (value: { pay_period: typeof payRun }) => void = () => {};
+    apiMocks.getPayPeriod.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    openRun();
+    await waitFor(() => expect(apiMocks.getPayPeriod).toHaveBeenCalled());
+    expect(apiMocks.prefetchReads).not.toHaveBeenCalled();
+    answer({ pay_period: payRun });
+    await waitFor(() => expect(apiMocks.prefetchReads).toHaveBeenCalledTimes(1));
+    expect(apiMocks.forgetPrefetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['checks', false],
+    ['reports', false],
+    ['work', true],
+  ])('in a read-only workspace prefetches the receipt only where its card shows (%s tab)', async (tab, receipt) => {
+    apiMocks.activeCompany = { id: 7, payroll_environment: 'live', workspace_can_write: false };
+    apiMocks.getPayPeriod.mockResolvedValue({ pay_period: { ...payRun, status: 'committed' } });
+    openRun(tab);
+    await waitFor(() => expect(apiMocks.prefetchReads).toHaveBeenCalledTimes(1));
+    const api = await import('@/services/api');
+    const receiptRead = vi.fn();
+    Object.assign(api.payPeriodsApi, { receipt: receiptRead });
+    try {
+      runReads(apiMocks.prefetchReads.mock.calls[0][0]);
+    } finally {
+      delete (api.payPeriodsApi as { receipt?: unknown }).receipt;
+    }
+    expect(receiptRead.mock.calls).toEqual(receipt ? [[12, 7]] : []);
   });
 
   it('skips the worksheet reads for a read-only workspace', async () => {
