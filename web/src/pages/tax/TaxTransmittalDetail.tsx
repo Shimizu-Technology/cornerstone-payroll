@@ -152,7 +152,7 @@ export function TaxTransmittalDetail(): ReactElement {
               )}
             </div>
             <dl className="mt-3 grid gap-4 sm:grid-cols-3">
-              <DetailItem label="Date (Guam, ChST)" value={formatDate(transmittal.transmittal_date)} />
+              <DetailItem label="Date" value={formatDate(transmittal.transmittal_date)} />
               <DetailItem label="Recipient" value={transmittal.recipient_name ?? 'Not named'} />
               <DetailItem label="Recipient email" value={transmittal.recipient_email ?? 'None'} />
               <DetailItem label="Sent" value={transmittal.sent_at ? guamDateTime(transmittal.sent_at) : 'Not yet'} />

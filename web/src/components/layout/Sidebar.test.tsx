@@ -18,6 +18,7 @@ const actor = vi.hoisted(() => ({
   firmOpsEnabled: false,
   practicePortal: false,
   accountingHandoff: false,
+  demo: false,
 }));
 const getBlobMock = vi.hoisted(() => vi.fn());
 const signOutMock = vi.hoisted(() => vi.fn());
@@ -48,6 +49,7 @@ vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
   activeCompany: {
     id: 7,
     active: true,
+    demo: actor.demo,
     client_managed_employee_lifecycle: actor.queue,
     name: 'Assigned client',
     brand_display_name: actor.displayName,
@@ -81,6 +83,7 @@ beforeEach(() => {
   actor.firmOpsEnabled = false;
   actor.practicePortal = false;
   actor.accountingHandoff = false;
+  actor.demo = false;
   releaseNotesUnread.hasUnread = false;
 });
 afterEach(() => {
@@ -237,6 +240,27 @@ it('highlights only Contact details when visiting its route', () => {
   render(<MemoryRouter initialEntries={['/companies/7/employees/contact-details']}><Sidebar /></MemoryRouter>);
   expect(screen.getByRole('link', { name: 'Employees' }).getAttribute('aria-current')).toBeNull();
   expect(screen.getByRole('link', { name: 'Contact details' }).getAttribute('aria-current')).toBe('page');
+});
+
+it('routes Hours exports to ?tab=report and highlights the matching Time & shifts entry on review, report, and legacy export URLs', () => {
+  actor.demo = true;
+  actor.delegated = true;
+
+  const reviewView = render(<MemoryRouter initialEntries={['/companies/7/timekeeping-review']}><Sidebar /></MemoryRouter>);
+  const hoursExportsLink = screen.getByRole('link', { name: 'Hours exports' });
+  expect(hoursExportsLink.getAttribute('href')).toBe('/companies/7/timekeeping-review?tab=report');
+  expect(screen.getByRole('link', { name: 'Review shifts' }).getAttribute('aria-current')).toBe('page');
+  expect(hoursExportsLink.getAttribute('aria-current')).toBeNull();
+  reviewView.unmount();
+
+  const reportView = render(<MemoryRouter initialEntries={['/companies/7/timekeeping-review?tab=report']}><Sidebar /></MemoryRouter>);
+  expect(screen.getByRole('link', { name: 'Review shifts' }).getAttribute('aria-current')).toBeNull();
+  expect(screen.getByRole('link', { name: 'Hours exports' }).getAttribute('aria-current')).toBe('page');
+  reportView.unmount();
+
+  render(<MemoryRouter initialEntries={['/companies/7/timekeeping-workforce-exports']}><Sidebar /></MemoryRouter>);
+  expect(screen.getByRole('link', { name: 'Review shifts' }).getAttribute('aria-current')).toBeNull();
+  expect(screen.getByRole('link', { name: 'Hours exports' }).getAttribute('aria-current')).toBe('page');
 });
 
 it('hides the command shortcut badge on mobile viewports', () => {

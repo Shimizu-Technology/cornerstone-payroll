@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useInRouterContext, useSearchParams } from 'react-router';
+import { AlertCircle, BarChart3, Check, ClipboardCheck, Clock, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
+import { controlClassName } from '@/components/ui/field-styles';
 import { Input } from '@/components/ui/input';
 import { ApiError } from '@/services/api';
 import {
-  formatDurationWords,
   initialRealBreakDrafts,
   previewLongBreakCorrection,
   type RealBreakDrafts,
@@ -15,322 +18,153 @@ import {
   formatSecondsAsHours,
   generateReviewActionKey,
   timekeepingReviewsApi,
-  type TimekeepingReviewsApi,
   type OvertimeAuthorizationStatus,
-  type MealReliefBasis,
   type ShiftDecisionStatus,
-  type TimekeepingLocationCheck,
+  type ShiftReviewStatus,
+  type TimekeepingReviewsApi,
   type TimekeepingReviewWorkspace,
-  type TimekeepingShiftExceptionItem,
   type TimekeepingShiftReviewItem,
 } from '@/services/timekeeping-reviews';
-
-const REVIEW_STATUS_BADGE: Record<string, 'default' | 'success' | 'warning' | 'danger'> = {
-  pending: 'warning',
-  approved: 'success',
-  denied: 'danger',
-  needs_correction: 'warning',
-};
-
-const OT_STATUS_LABEL: Record<OvertimeAuthorizationStatus, string> = {
-  not_applicable: 'Not applicable',
-  pending: 'OT pending review',
-  approved: 'OT authorized',
-  denied_unauthorized: 'OT unauthorized (still compensable)',
-};
-
-const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-
-function toGuamLocalInput(iso: string | null): string {
-  if (!iso) return '';
-  // ISO strings returned by the backend are already in Pacific/Guam (+10:00)
-  // Preserve seconds when present so editing another field never truncates them.
-  const secMatch = iso.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})/);
-  if (secMatch) return secMatch[1];
-  const minMatch = iso.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/);
-  return minMatch ? minMatch[1] : '';
-}
-
-function fromGuamLocalInput(localValue: string): string {
-  if (!localValue) return '';
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(localValue)) {
-    return `${localValue}+10:00`;
-  }
-  return `${localValue}:00+10:00`;
-}
-
-function formatBreakMinutesInput(seconds: number): string {
-  if (seconds % 60 === 0) return String(seconds / 60);
-  return String(Number((seconds / 60).toFixed(4)));
-}
-
-// Review exceptions read as words; a kiosk row is "By: Kiosk (tablet)" (kiosk spec 8.14).
-const REVIEW_EXCEPTION_LABELS: Record<string, string> = {
-  long_break_review: 'Long break',
-  stale_shift_review: 'Forgotten clock-out',
-  late_delivery_review: 'Late delivery',
-};
-
-function exceptionTypeLabel(type: TimekeepingShiftExceptionItem['exception_type']): string {
-  return REVIEW_EXCEPTION_LABELS[type] ?? type;
-}
-
-function breakMinutesToSeconds(minutes: string): number {
-  return Math.max(0, Math.round(Number(minutes || '0') * 60));
-}
-
-const BREAK_TYPE_WORDS: Record<string, string> = {
-  unpaid_meal: 'Meal break',
-  on_duty_meal: 'On-duty meal',
-  paid_rest: 'Rest break',
-};
-
-function formatGuamTime(iso: string): string {
-  return new Date(iso).toLocaleString('en-US', {
-    timeZone: 'Pacific/Guam', weekday: 'short', hour: 'numeric', minute: '2-digit',
-  });
-}
-
-/** Full Guam date and time for admin reading, e.g. "Dec 8, 2026, 6:50:57 PM ChST" (raw ISO stays in dateTime/title). */
-function formatGuamDateTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return `${date.toLocaleString('en-US', {
-    timeZone: 'Pacific/Guam', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit',
-  })} ChST`;
-}
-
-/** "needs_confirmation" -> "Needs confirmation". */
-function humanizeStatus(value: string | null | undefined): string {
-  if (!value) return 'Unconfirmed';
-  const words = value.replaceAll('_', ' ').trim();
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
-const ENTRY_SOURCE_LABEL: Record<string, string> = {
-  phone: 'Phone',
-  kiosk: 'Kiosk',
-  manual_recovery: 'Manual recovery',
-};
-
-/** Kiosk shifts are stored with the phone default; the opening punch records the real channel. */
-function shiftSourceLabel(shift: TimekeepingShiftReviewItem): string {
-  const opening = shift.punches.find((punch) => punch.punch_type === 'clock_in');
-  const source = shift.entry_source === 'phone' && opening?.capture_channel === 'kiosk' ? 'kiosk' : shift.entry_source;
-  return ENTRY_SOURCE_LABEL[source] ?? humanizeStatus(source);
-}
-
-function derivePairedShiftId(
-  exc: { shift_id?: string | null; related_shift_id?: string | null },
-  selectedShiftId: string,
-): string {
-  const anchorId = exc.shift_id?.trim() || '';
-  const relatedId = exc.related_shift_id?.trim() || '';
-  if (anchorId && anchorId !== selectedShiftId && relatedId === selectedShiftId) {
-    return anchorId;
-  }
-  if (relatedId && relatedId !== selectedShiftId && (!anchorId || anchorId === selectedShiftId)) {
-    return relatedId;
-  }
-  return '';
-}
-
-function findPendingSplitPairedShiftId(shift: TimekeepingShiftReviewItem): string {
-  const attestedPairs = new Set(
-    shift.exceptions
-      .filter((exc) => exc.exception_type === 'split_shift_emergency' && exc.authority_kind === 'employer_attestation')
-      .map((exc) => derivePairedShiftId(exc, shift.id))
-      .filter(Boolean),
-  );
-  const workerReports = shift.exceptions.filter(
-    (exc) => exc.exception_type === 'split_shift_emergency' && exc.authority_kind === 'worker_report',
-  );
-  const unattested = workerReports.find((exc) => {
-    const otherId = derivePairedShiftId(exc, shift.id);
-    return Boolean(otherId) && !attestedPairs.has(otherId);
-  });
-  const candidate = unattested ?? workerReports.find((exc) => Boolean(derivePairedShiftId(exc, shift.id)));
-  return candidate ? derivePairedShiftId(candidate, shift.id) : '';
-}
-
-interface StaleDecisionDraft {
-  shiftId: string;
-  staleRevisionToken: string;
-  reviewStatus: ShiftDecisionStatus;
-  otStatus: OvertimeAuthorizationStatus;
-  reason: string;
-}
-
-function decisionReasonRequired(
-  status: ShiftDecisionStatus,
-  overtimeStatus: OvertimeAuthorizationStatus,
-): boolean {
-  return status !== 'approved' || overtimeStatus === 'denied_unauthorized';
-}
-
-function decisionReasonHelperText(
-  status: ShiftDecisionStatus,
-  overtimeStatus: OvertimeAuthorizationStatus,
-): string {
-  if (status === 'needs_correction') {
-    return 'Required for Needs correction so the worker and payroll team know what to fix.';
-  }
-  if (status === 'denied') {
-    return 'Required when denying a shift so the audit record shows why.';
-  }
-  if (overtimeStatus === 'denied_unauthorized') {
-    return 'Required when denying overtime authorization so the record shows why.';
-  }
-  return 'Optional for approved shifts. Leave blank to approve without a note.';
-}
-
-function decisionReasonPlaceholder(
-  status: ShiftDecisionStatus,
-  overtimeStatus: OvertimeAuthorizationStatus,
-): string {
-  if (status === 'needs_correction') {
-    return 'Describe what needs to be fixed on this shift';
-  }
-  if (status === 'denied') {
-    return 'Explain why this shift is being denied';
-  }
-  if (overtimeStatus === 'denied_unauthorized') {
-    return 'Explain why overtime was not authorized';
-  }
-  return 'Optional note for the audit trail';
-}
-
-interface StaleCorrectionDraft {
-  shiftId: string;
-  staleRevisionToken: string;
-  clockIn: string;
-  clockOut: string;
-  paidBreakMins: string;
-  unpaidBreakMins: string;
-  clockInEdited: boolean;
-  clockOutEdited: boolean;
-  paidBreakEdited: boolean;
-  unpaidBreakEdited: boolean;
-  realBreaks: RealBreakDrafts;
-  reason: string;
-}
-
-function locationCheckText(check: TimekeepingLocationCheck): string {
-  const site = check.site_name ?? 'the site';
-  const accuracy = check.accuracy_meters !== null ? `, phone accurate to ${check.accuracy_meters} m` : '';
-  switch (check.result) {
-    case 'inside': return `Location: at ${site} (${check.distance_meters ?? 0} m from the pin${accuracy})`;
-    case 'outside': return `Location: about ${check.distance_meters ?? '?'} m from ${site}, radius ${check.radius_meters ?? '?'} m${accuracy}`;
-    case 'refused': return 'Location: the worker did not share it';
-    case 'unavailable': return `Location: unavailable${check.reason ? ` (${check.reason.replaceAll('_', ' ')})` : ''}`;
-    default: return 'Location: not checked (site has no pin)';
-  }
-}
-
-function OriginalShiftEvidence({ shift }: { shift: TimekeepingShiftReviewItem }) {
-  return (
-    <details className="rounded-md border p-3">
-      <summary className="cursor-pointer font-medium">Original punches, breaks and recovery</summary>
-      <div className="mt-3 grid gap-3 text-xs">
-        <section aria-label="Original punches">
-          <h3 className="font-medium">Punches</h3>
-          {shift.punches.length === 0 ? <p className="text-muted-foreground">No punches recorded.</p> : (
-            <ul className="divide-y">
-              {shift.punches.map((punch) => (
-                <li key={punch.id} className="py-1.5">
-                  <span className="capitalize">{punch.punch_type.replaceAll('_', ' ')} ({punch.capture_channel.replaceAll('_', ' ')})</span>
-                  <time dateTime={punch.occurred_at} title={punch.occurred_at} className="ml-2 text-muted-foreground">{formatGuamDateTime(punch.occurred_at)}</time>
-                  {punch.notes && <p>{punch.notes}</p>}
-                  {punch.location_check && (
-                    <p className={punch.location_check.decision === 'allowed_flagged' ? 'text-warning-800' : 'text-muted-foreground'}>
-                      {locationCheckText(punch.location_check)}
-                      {punch.location_check.decision === 'allowed_flagged' && ' · flagged for review'}
-                    </p>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-        {(shift.location_block_attempts?.length ?? 0) > 0 && (
-          <section aria-label="Refused clock-ins">
-            <h3 className="font-medium">Clock-ins the location rules refused</h3>
-            <ul className="divide-y">
-              {shift.location_block_attempts!.map((attempt, index) => (
-                <li key={`${attempt.attempted_at}:${attempt.code}:${index}`} className="py-1.5">
-                  <time dateTime={attempt.attempted_at} title={attempt.attempted_at}>{formatGuamDateTime(attempt.attempted_at)}</time>
-                  {attempt.location_check && <p className="text-muted-foreground">{locationCheckText(attempt.location_check)}</p>}
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-        <section aria-label="Original breaks">
-          <h3 className="font-medium">Breaks</h3>
-          {shift.breaks.length === 0 ? <p className="text-muted-foreground">No breaks recorded.</p> : (
-            <ul className="divide-y">
-              {shift.breaks.map((shiftBreak) => (
-                <li key={shiftBreak.id} className="py-1.5">
-                  <p>
-                    <span className="capitalize">{shiftBreak.break_type.replaceAll('_', ' ')}</span>
-                    {' · '}{shiftBreak.paid ? 'Paid' : 'Unpaid'}
-                    {shiftBreak.qualifying_unpaid_meal && ' · Qualifying unpaid meal'}
-                  </p>
-                  <p className="text-muted-foreground">
-                    <time dateTime={shiftBreak.started_at} title={shiftBreak.started_at}>{formatGuamDateTime(shiftBreak.started_at)}</time>
-                    {' → '}
-                    {shiftBreak.ended_at
-                      ? <time dateTime={shiftBreak.ended_at} title={shiftBreak.ended_at}>{formatGuamDateTime(shiftBreak.ended_at)}</time>
-                      : shiftBreak.status.replaceAll('_', ' ')}
-                  </p>
-                  {shiftBreak.notes && <p>{shiftBreak.notes}</p>}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-        <section aria-label="Original recovery events">
-          <h3 className="font-medium">Recovery events</h3>
-          {shift.recovery_events.length === 0 ? <p className="text-muted-foreground">No recovery events recorded.</p> : (
-            <ul className="divide-y">
-              {shift.recovery_events.map((event) => (
-                <li key={event.id} className="py-1.5">
-                  <span className="capitalize">{event.recovery_kind.replaceAll('_', ' ')} ({event.recovery_source.replaceAll('_', ' ')})</span>
-                  <time dateTime={event.occurred_at} title={event.occurred_at} className="ml-2 text-muted-foreground">{formatGuamDateTime(event.occurred_at)}</time>
-                  <p>{event.reason}</p>
-                  <p className="text-muted-foreground">Recorded by user {event.actor_user_id}</p>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
-    </details>
-  );
-}
+import {
+  timekeepingWorkforceExportsApi,
+  type TimekeepingWorkforceExportsApi,
+} from '@/services/timekeeping-workforce-exports';
+import TimekeepingWorkforceExports from './TimekeepingWorkforceExports';
+import {
+  ShiftFixDrawer,
+  type StaleCorrectionDraft,
+  type StaleDecisionDraft,
+} from './timekeeping-review/ShiftFixDrawer';
+import {
+  breakMinutesToSeconds,
+  canOneClickApprove,
+  decisionReasonRequired,
+  exceptionTypeLabel,
+  findPendingSplitPairedShiftId,
+  formatBreakMinutesInput,
+  formatGuamClockTime,
+  formatGuamWorkDate,
+  formatShiftBreakSummary,
+  fromGuamLocalInput,
+  humanizeStatus,
+  isShiftStillClockedIn,
+  OT_STATUS_LABEL,
+  parseValidBreakMinutes,
+  REVIEW_STATUS_BADGE,
+  reviewStatusLabel,
+  shiftNeedsAttention,
+  shiftSourceLabel,
+  toGuamLocalInput,
+  workerDisplayName,
+  workerInitials,
+} from './timekeeping-review/review-formatters';
 
 interface TimekeepingShiftReviewProps {
   /** A company-scoped time supervisor (#874) reviews through /supervisor and never records employer attestations. */
   audience?: 'staff' | 'supervisor';
   reviewsApi?: TimekeepingReviewsApi;
+  exportsApi?: TimekeepingWorkforceExportsApi;
 }
 
-export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi = timekeepingReviewsApi }: TimekeepingShiftReviewProps = {}) {
+type ReviewWorkspaceTab = 'review' | 'report';
+
+const WORKSPACE_TABS: ReadonlyArray<{ id: ReviewWorkspaceTab; label: string }> = [
+  { id: 'review', label: 'Review shifts' },
+  { id: 'report', label: 'Hours report' },
+];
+
+function resolveWorkspaceTab(tabParam: string | null, allowReportTab: boolean): ReviewWorkspaceTab {
+  return allowReportTab && tabParam === 'report' ? 'report' : 'review';
+}
+
+const STATUS_FILTER_CHIPS: ReadonlyArray<{ value: 'all' | ShiftReviewStatus; label: string }> = [
+  { value: 'all', label: 'All' },
+  { value: 'pending', label: 'Waiting' },
+  { value: 'needs_correction', label: 'Needs a fix' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'denied', label: 'Denied' },
+];
+
+export default function TimekeepingShiftReview(props: TimekeepingShiftReviewProps = {}) {
+  const inRouter = useInRouterContext();
+  if (inRouter) {
+    return <TimekeepingShiftReviewWithRouter {...props} />;
+  }
+  return <TimekeepingShiftReviewStandalone {...props} />;
+}
+
+function TimekeepingShiftReviewWithRouter(props: TimekeepingShiftReviewProps) {
+  const allowReportTab = (props.audience ?? 'staff') === 'staff';
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = resolveWorkspaceTab(searchParams.get('tab'), allowReportTab);
+
+  const handleSelectTab = useCallback(
+    (nextTab: ReviewWorkspaceTab) => {
+      if (!allowReportTab || nextTab === activeTab) return;
+      setSearchParams((current) => {
+        const next = new URLSearchParams(current);
+        if (nextTab === 'report') {
+          next.set('tab', 'report');
+        } else {
+          next.delete('tab');
+        }
+        return next;
+      });
+    },
+    [activeTab, allowReportTab, setSearchParams],
+  );
+
+  return <TimekeepingShiftReviewContent {...props} activeTab={activeTab} onSelectTab={handleSelectTab} />;
+}
+
+function TimekeepingShiftReviewStandalone(props: TimekeepingShiftReviewProps) {
+  const allowReportTab = (props.audience ?? 'staff') === 'staff';
+  const [tab, setTab] = useState<ReviewWorkspaceTab>('review');
+  const activeTab: ReviewWorkspaceTab = allowReportTab ? tab : 'review';
+
+  const handleSelectTab = useCallback(
+    (nextTab: ReviewWorkspaceTab) => {
+      if (!allowReportTab || nextTab === activeTab) return;
+      setTab(nextTab);
+    },
+    [activeTab, allowReportTab],
+  );
+
+  return <TimekeepingShiftReviewContent {...props} activeTab={activeTab} onSelectTab={handleSelectTab} />;
+}
+
+interface TimekeepingShiftReviewContentProps extends TimekeepingShiftReviewProps {
+  activeTab: ReviewWorkspaceTab;
+  onSelectTab: (tab: ReviewWorkspaceTab) => void;
+}
+
+function TimekeepingShiftReviewContent({
+  audience = 'staff',
+  reviewsApi = timekeepingReviewsApi,
+  exportsApi = timekeepingWorkforceExportsApi,
+  activeTab,
+  onSelectTab,
+}: TimekeepingShiftReviewContentProps) {
   const canAttest = audience === 'staff';
+  const showReportTab = audience === 'staff';
   const [workspace, setWorkspace] = useState<TimekeepingReviewWorkspace | null>(null);
   const [selectedShift, setSelectedShift] = useState<TimekeepingShiftReviewItem | null>(null);
+  const [requestedShiftId, setRequestedShiftId] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [approvingShiftIds, setApprovingShiftIds] = useState<Set<string>>(() => new Set());
   const [switchedOff, setSwitchedOff] = useState(false);
   const [unauthorizedMessage, setUnauthorizedMessage] = useState('');
   const [error, setError] = useState('');
   const [conflictMessage, setConflictMessage] = useState('');
-  const [feedback, setFeedback] = useState('');
+  const [feedback, setFeedback, feedbackAttempt] = useFeedbackState('');
 
   // Filters
+  const [searchQuery, setSearchQuery] = useState('');
   const [groupFilter, setGroupFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | ShiftReviewStatus>('all');
   const [exceptionsOnly, setExceptionsOnly] = useState(false);
   const [pageCursors, setPageCursors] = useState<(string | undefined)[]>([undefined]);
   const pageCursor = pageCursors[pageCursors.length - 1];
@@ -338,6 +172,8 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
   // Decision form state
   const [decisionStatus, setDecisionStatus] = useState<ShiftDecisionStatus>('approved');
   const [otStatus, setOtStatus] = useState<OvertimeAuthorizationStatus>('not_applicable');
+  const [decisionStatusEdited, setDecisionStatusEdited] = useState(false);
+  const [otStatusEdited, setOtStatusEdited] = useState(false);
   const [decisionReason, setDecisionReason] = useState('');
 
   // Correction form state
@@ -349,9 +185,8 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
   const [corrClockOutEdited, setCorrClockOutEdited] = useState(false);
   const [corrPaidBreakEdited, setCorrPaidBreakEdited] = useState(false);
   const [corrUnpaidBreakEdited, setCorrUnpaidBreakEdited] = useState(false);
-  const [corrReason, setCorrReason] = useState('');
   const [realBreakDrafts, setRealBreakDrafts] = useState<RealBreakDrafts>({});
-  // Shown under the save button in reserved space, so feedback never moves the button (UI-07).
+  // Shown under the save-times button in reserved space, so feedback never moves the button (UI-07).
   const [correctionStatus, setCorrectionStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
 
   // Exception attestation form state
@@ -368,6 +203,61 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
   const selectedShiftIdRef = useRef<string | null>(null);
   const selectionSeqRef = useRef(0);
   const workspaceSeqRef = useRef(0);
+  const approvingIdsRef = useRef<Set<string>>(new Set());
+  const savingRef = useRef(false);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const drawerReturnFocusRef = useRef<HTMLElement | null>(null);
+  const drawerDraftRef = useRef<{
+    open: boolean;
+    dirty: boolean;
+    hasTimeEdits: boolean;
+    hasDecisionEdits: boolean;
+    hasAttestEdits: boolean;
+    selectedShift: TimekeepingShiftReviewItem | null;
+    decisionStatus: ShiftDecisionStatus;
+    otStatus: OvertimeAuthorizationStatus;
+    otStatusEdited: boolean;
+    decisionReason: string;
+    corrClockIn: string;
+    corrClockOut: string;
+    corrPaidBreakMins: string;
+    corrUnpaidBreakMins: string;
+    corrClockInEdited: boolean;
+    corrClockOutEdited: boolean;
+    corrPaidBreakEdited: boolean;
+    corrUnpaidBreakEdited: boolean;
+    realBreakDrafts: RealBreakDrafts;
+    attestType: 'meal_waiver' | 'split_shift_emergency';
+    attestWorkDate: string;
+    attestRelatedShiftId: string;
+    attestReason: string;
+    attestEvidence: string;
+  }>({
+    open: false,
+    dirty: false,
+    hasTimeEdits: false,
+    hasDecisionEdits: false,
+    hasAttestEdits: false,
+    selectedShift: null,
+    decisionStatus: 'approved',
+    otStatus: 'not_applicable',
+    otStatusEdited: false,
+    decisionReason: '',
+    corrClockIn: '',
+    corrClockOut: '',
+    corrPaidBreakMins: '0',
+    corrUnpaidBreakMins: '0',
+    corrClockInEdited: false,
+    corrClockOutEdited: false,
+    corrPaidBreakEdited: false,
+    corrUnpaidBreakEdited: false,
+    realBreakDrafts: {},
+    attestType: 'meal_waiver',
+    attestWorkDate: '',
+    attestRelatedShiftId: '',
+    attestReason: '',
+    attestEvidence: '',
+  });
 
   const hydrateFormsFromShift = useCallback((shift: TimekeepingShiftReviewItem) => {
     setDecisionStatus(
@@ -377,6 +267,8 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
       shift.current_decision?.overtime_authorization_status
       ?? (shift.compensable_time.overtime_flagged ? 'pending' : 'not_applicable'),
     );
+    setDecisionStatusEdited(false);
+    setOtStatusEdited(false);
     setDecisionReason('');
     setCorrClockIn(toGuamLocalInput(shift.effective.clocked_in_at));
     setCorrClockOut(toGuamLocalInput(shift.effective.clocked_out_at));
@@ -386,7 +278,6 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
     setCorrClockOutEdited(false);
     setCorrPaidBreakEdited(false);
     setCorrUnpaidBreakEdited(false);
-    setCorrReason('');
     setRealBreakDrafts(initialRealBreakDrafts(shift));
     setAttestWorkDate(shift.effective.clock_in_work_date);
     setAttestRelatedShiftId(findPendingSplitPairedShiftId(shift));
@@ -415,15 +306,68 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
       setWorkspace(data);
       if (selectionAtStart !== selectionSeqRef.current) return;
       const currentId = opts?.preserveSelection ? selectedShiftIdRef.current : null;
-      const nextShift = (currentId ? data.shifts.find((s) => s.id === currentId) : null) ?? data.shifts[0] ?? null;
-      selectedShiftIdRef.current = nextShift?.id ?? null;
-      setSelectedShift(nextShift);
+      if (currentId) {
+        const refreshedSelected = data.shifts.find((s) => s.id === currentId);
+        if (refreshedSelected) {
+          const draft = drawerDraftRef.current;
+          if (draft.open && draft.dirty) {
+            const priorShift = draft.selectedShift;
+            const revisionChanged = Boolean(
+              priorShift
+              && priorShift.id === currentId
+              && priorShift.source_revision.revision_token !== refreshedSelected.source_revision.revision_token,
+            );
+            if (revisionChanged && priorShift) {
+              setConflictMessage(
+                'This shift was updated by another reviewer. Check the latest details before saving.',
+              );
+              setSelectedShift(refreshedSelected);
+              hydrateFormsFromShift(refreshedSelected);
+              if (draft.hasTimeEdits) {
+                setStaleCorrectionDraft({
+                  shiftId: priorShift.id,
+                  staleRevisionToken: priorShift.source_revision.revision_token,
+                  clockIn: draft.corrClockIn,
+                  clockOut: draft.corrClockOut,
+                  paidBreakMins: draft.corrPaidBreakMins,
+                  unpaidBreakMins: draft.corrUnpaidBreakMins,
+                  clockInEdited: draft.corrClockInEdited,
+                  clockOutEdited: draft.corrClockOutEdited,
+                  paidBreakEdited: draft.corrPaidBreakEdited,
+                  unpaidBreakEdited: draft.corrUnpaidBreakEdited,
+                  realBreaks: draft.realBreakDrafts,
+                  reason: draft.decisionReason.trim(),
+                });
+              }
+              if (draft.hasDecisionEdits) {
+                setStaleDecisionDraft({
+                  shiftId: priorShift.id,
+                  staleRevisionToken: priorShift.source_revision.revision_token,
+                  reviewStatus: draft.decisionStatus,
+                  otStatus: draft.otStatus,
+                  otStatusEdited: draft.otStatusEdited,
+                  reason: draft.decisionReason.trim(),
+                });
+              }
+              if (draft.hasAttestEdits) {
+                setAttestType(draft.attestType);
+                setAttestWorkDate(draft.attestWorkDate);
+                setAttestRelatedShiftId(draft.attestRelatedShiftId);
+                setAttestReason(draft.attestReason);
+                setAttestEvidence(draft.attestEvidence);
+              }
+              return;
+            }
+            // Same revision with dirty drawer edits: keep the reviewer's draft intact.
+            return;
+          }
+          setSelectedShift(refreshedSelected);
+          hydrateFormsFromShift(refreshedSelected);
+        }
+      }
       setStaleDecisionDraft(null);
       setStaleCorrectionDraft(null);
       setRefreshBlockedShiftId(null);
-      if (nextShift) {
-        hydrateFormsFromShift(nextShift);
-      }
     } catch (err) {
       if (reqSeq !== workspaceSeqRef.current) return;
       if (err instanceof ApiError && err.status === 404) {
@@ -431,7 +375,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
       } else if (err instanceof ApiError && err.status === 403) {
         setUnauthorizedMessage(err.message || 'You are not assigned to a review group for this company.');
       } else {
-        setError(err instanceof Error ? err.message : 'Failed to load shift review queue.');
+        setError(err instanceof Error ? err.message : 'Failed to load shifts.');
       }
     } finally {
       if (reqSeq === workspaceSeqRef.current) {
@@ -440,30 +384,75 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
     }
   }, [exceptionsOnly, groupFilter, hydrateFormsFromShift, pageCursor, reviewsApi, statusFilter]);
 
-  useEffect(() => {
-    void loadWorkspace({ preserveSelection: true });
-  }, [loadWorkspace]);
+  const loadWorkspaceRef = useRef(loadWorkspace);
+  loadWorkspaceRef.current = loadWorkspace;
 
-  const changeQueuePage = (cursors: (string | undefined)[]) => {
-    ++workspaceSeqRef.current;
+  useEffect(() => {
+    if (activeTab !== 'review') return;
+    void loadWorkspace({ preserveSelection: true });
+  }, [activeTab, loadWorkspace]);
+
+  const closeDrawer = useCallback((force = false) => {
+    if (!force && savingRef.current) return;
     ++selectionSeqRef.current;
     selectedShiftIdRef.current = null;
+    setRequestedShiftId(null);
+    setDrawerOpen(false);
     setSelectedShift(null);
     setDetailLoading(false);
     setConflictMessage('');
-    setFeedback('');
     setCorrectionStatus(null);
+    setStaleDecisionDraft(null);
+    setStaleCorrectionDraft(null);
+    setRefreshBlockedShiftId(null);
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'report' && drawerOpen) {
+      closeDrawer(true);
+    }
+  }, [activeTab, closeDrawer, drawerOpen]);
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const index = WORKSPACE_TABS.findIndex((item) => item.id === activeTab);
+    const last = WORKSPACE_TABS.length - 1;
+    const target =
+      event.key === 'ArrowLeft'
+        ? index === 0
+          ? last
+          : index - 1
+        : event.key === 'ArrowRight'
+          ? index === last
+            ? 0
+            : index + 1
+          : event.key === 'Home'
+            ? 0
+            : event.key === 'End'
+              ? last
+              : null;
+    if (target === null) return;
+    event.preventDefault();
+    const next = WORKSPACE_TABS[target];
+    onSelectTab(next.id);
+    document.getElementById(`timekeeping-tab-${next.id}`)?.focus();
+  };
+
+  const changeQueuePage = (cursors: (string | undefined)[]) => {
+    ++workspaceSeqRef.current;
+    closeDrawer();
     setPageCursors(cursors);
   };
 
-  const selectShift = async (shiftId: string) => {
+  const openShiftDrawer = async (shiftId: string) => {
     const reqSeq = ++selectionSeqRef.current;
     if (selectedShiftIdRef.current !== shiftId) setSelectedShift(null);
     selectedShiftIdRef.current = shiftId;
+    drawerReturnFocusRef.current = null;
+    setRequestedShiftId(shiftId);
+    setDrawerOpen(true);
     setDetailLoading(true);
     setError('');
     setConflictMessage('');
-    setFeedback('');
     setCorrectionStatus(null);
     setStaleDecisionDraft(null);
     setStaleCorrectionDraft(null);
@@ -481,7 +470,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
         setError(err.message || 'This shift is no longer accessible in your review scope.');
       } else {
         setRefreshBlockedShiftId(shiftId);
-        setError(err instanceof Error ? err.message : 'Failed to load shift detail.');
+        setError(err instanceof Error ? err.message : 'Failed to load shift details.');
       }
     } finally {
       if (reqSeq === selectionSeqRef.current) {
@@ -497,7 +486,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
     onFreshLoaded?: () => void,
   ) => {
     setConflictMessage(
-      conflictErrMessage || 'This shift was updated by another reviewer. Inspect the latest evidence before saving.',
+      conflictErrMessage || 'This shift was updated by another reviewer. Check the latest details before saving.',
     );
     try {
       const fresh = await reviewsApi.getShiftDetail(targetShiftId);
@@ -519,71 +508,66 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
       } else {
         setError(
           refreshErr instanceof Error
-            ? `Unable to refresh latest shift evidence (${refreshErr.message}). Submission is blocked until refresh succeeds.`
-            : 'Unable to refresh latest shift evidence. Submission is blocked until refresh succeeds.',
+            ? `Unable to refresh latest shift details (${refreshErr.message}). Submission is blocked until refresh succeeds.`
+            : 'Unable to refresh latest shift details. Submission is blocked until refresh succeeds.',
         );
       }
     }
   };
 
-  const handleDecisionSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!selectedShift) return;
-    if (refreshBlockedShiftId === selectedShift.id) return;
-    if (staleDecisionDraft && staleDecisionDraft.shiftId === selectedShift.id) return;
+  const updateShiftInWorkspace = (updatedShift: TimekeepingShiftReviewItem) => {
+    setWorkspace((current) => {
+      if (!current) return current;
+      const nextShifts = current.shifts.map((item) => (item.id === updatedShift.id ? updatedShift : item));
+      return {
+        ...current,
+        shifts: nextShifts,
+        summary: {
+          ...current.summary,
+          pending_count: nextShifts.filter((s) => s.current_review_status === 'pending').length,
+          approved_count: nextShifts.filter((s) => s.current_review_status === 'approved').length,
+          denied_count: nextShifts.filter((s) => s.current_review_status === 'denied').length,
+          needs_correction_count: nextShifts.filter((s) => s.current_review_status === 'needs_correction').length,
+        },
+      };
+    });
+  };
 
-    const trimmedReason = decisionReason.trim();
-    if (decisionReasonRequired(decisionStatus, otStatus) && !trimmedReason) return;
+  const handleQuickApprove = async (shift: TimekeepingShiftReviewItem) => {
+    if (approvingIdsRef.current.has(shift.id) || !canOneClickApprove(shift)) {
+      return;
+    }
 
-    const targetShift = selectedShift;
-    const targetSeq = selectionSeqRef.current;
-    const submittedStatus = decisionStatus;
-    const submittedOtStatus = otStatus;
-    const submittedReason = trimmedReason || null;
-
-    setSaving(true);
+    approvingIdsRef.current.add(shift.id);
+    setApprovingShiftIds(new Set(approvingIdsRef.current));
     setError('');
     setConflictMessage('');
-    setFeedback('');
     try {
-      const res = await reviewsApi.createDecision(targetShift.id, {
-        action_key: generateReviewActionKey(`decide-${targetShift.id}`),
-        review_status: submittedStatus,
-        overtime_authorization_status: submittedOtStatus,
-        reason: submittedReason,
-        expected_correction_revision: targetShift.source_revision.correction_revision,
-        expected_decision_number: targetShift.source_revision.decision_number,
-        expected_revision_token: targetShift.source_revision.revision_token,
+      const res = await reviewsApi.createDecision(shift.id, {
+        action_key: generateReviewActionKey(`approve-${shift.id}`),
+        review_status: 'approved',
+        overtime_authorization_status: 'not_applicable',
+        reason: null,
+        expected_correction_revision: shift.source_revision.correction_revision,
+        expected_decision_number: shift.source_revision.decision_number,
+        expected_revision_token: shift.source_revision.revision_token,
       });
-      if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
-      setStaleDecisionDraft(null);
-      setRefreshBlockedShiftId(null);
-      setSelectedShift(res.shift);
-      hydrateFormsFromShift(res.shift);
-      setFeedback(`Recorded review decision #${res.decision.decision_number} (${res.decision.review_status}).`);
-      await loadWorkspace({ preserveSelection: true });
+      updateShiftInWorkspace(res.shift);
+      const name = workerDisplayName(res.shift);
+      setFeedback(`Approved ${name}'s shift (${formatSecondsAsHours(res.shift.compensable_time.known_compensable_worked_seconds)}).`);
+      await loadWorkspaceRef.current({ preserveSelection: true });
     } catch (err) {
-      if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       if (err instanceof ApiError && err.status === 409) {
-        await refreshAfterConflict(
-          targetShift.id,
-          targetSeq,
-          err.message,
-          () => {
-            setStaleDecisionDraft({
-              shiftId: targetShift.id,
-              staleRevisionToken: targetShift.source_revision.revision_token,
-              reviewStatus: submittedStatus,
-              otStatus: submittedOtStatus,
-              reason: trimmedReason,
-            });
-          },
+        setConflictMessage(
+          `${workerDisplayName(shift)}'s shift was updated by another reviewer. Open Fix to review the latest times before approving.`,
         );
+        await loadWorkspaceRef.current({ preserveSelection: true });
       } else {
-        setError(err instanceof Error ? err.message : 'Failed to save review decision.');
+        setError(err instanceof Error ? err.message : `Could not approve ${workerDisplayName(shift)}'s shift.`);
       }
     } finally {
-      setSaving(false);
+      approvingIdsRef.current.delete(shift.id);
+      setApprovingShiftIds(new Set(approvingIdsRef.current));
     }
   };
 
@@ -594,22 +578,69 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
     return !edited && recorded ? recorded : fromGuamLocalInput(which === 'in' ? corrClockIn : corrClockOut);
   };
 
-  const buildCorrectionPreview = (shift: TimekeepingShiftReviewItem) => previewLongBreakCorrection({
-    shift,
-    drafts: realBreakDrafts,
-    clockInIso: exactClockIso(shift, 'in'),
-    clockOutIso: exactClockIso(shift, 'out'),
-    paidOverrideSeconds: corrPaidBreakEdited ? breakMinutesToSeconds(corrPaidBreakMins) : null,
-    unpaidOverrideSeconds: corrUnpaidBreakEdited ? breakMinutesToSeconds(corrUnpaidBreakMins) : null,
-  });
+  const buildCorrectionPreview = (shift: TimekeepingShiftReviewItem) =>
+    previewLongBreakCorrection({
+      shift,
+      drafts: realBreakDrafts,
+      clockInIso: exactClockIso(shift, 'in'),
+      clockOutIso: exactClockIso(shift, 'out'),
+      paidOverrideSeconds: corrPaidBreakEdited ? breakMinutesToSeconds(corrPaidBreakMins) : null,
+      unpaidOverrideSeconds: corrUnpaidBreakEdited ? breakMinutesToSeconds(corrUnpaidBreakMins) : null,
+    });
 
-  const handleCorrectionSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!selectedShift || !corrReason.trim() || !corrClockIn || !corrClockOut) return;
-    if (refreshBlockedShiftId === selectedShift.id) return;
+  const hasRealBreakTouched = Object.values(realBreakDrafts).some((draft) => draft.touched);
+  const hasTimeEdits =
+    corrClockInEdited || corrClockOutEdited || corrPaidBreakEdited || corrUnpaidBreakEdited || hasRealBreakTouched;
+  const hasDecisionEdits = decisionStatusEdited || otStatusEdited || decisionReason.trim().length > 0;
+  const hasAttestEdits = attestReason.trim().length > 0 || attestEvidence.trim().length > 0;
+  const isDrawerDirty = drawerOpen && (hasTimeEdits || hasDecisionEdits || hasAttestEdits);
 
-    const targetShift = selectedShift;
-    const targetSeq = selectionSeqRef.current;
+  drawerDraftRef.current = {
+    open: drawerOpen,
+    dirty: isDrawerDirty,
+    hasTimeEdits,
+    hasDecisionEdits,
+    hasAttestEdits,
+    selectedShift,
+    decisionStatus,
+    otStatus,
+    otStatusEdited,
+    decisionReason,
+    corrClockIn,
+    corrClockOut,
+    corrPaidBreakMins,
+    corrUnpaidBreakMins,
+    corrClockInEdited,
+    corrClockOutEdited,
+    corrPaidBreakEdited,
+    corrUnpaidBreakEdited,
+    realBreakDrafts,
+    attestType,
+    attestWorkDate,
+    attestRelatedShiftId,
+    attestReason,
+    attestEvidence,
+  };
+
+  const submitCorrection = async (
+    targetShift: TimekeepingShiftReviewItem,
+    targetSeq: number,
+    reasonText: string,
+    onConflict?: () => void,
+  ): Promise<TimekeepingShiftReviewItem | null> => {
+    const preview = buildCorrectionPreview(targetShift);
+    if (!preview.valid) return null;
+    if (
+      !preview.usingRealBreaks
+      && (parseValidBreakMinutes(corrPaidBreakMins) === null || parseValidBreakMinutes(corrUnpaidBreakMins) === null)
+    ) {
+      setCorrectionStatus({
+        tone: 'error',
+        message: 'Break minutes must be 0 or greater.',
+      });
+      return null;
+    }
+
     const draftSnapshot: StaleCorrectionDraft = {
       shiftId: targetShift.id,
       staleRevisionToken: targetShift.source_revision.revision_token,
@@ -622,75 +653,205 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
       paidBreakEdited: corrPaidBreakEdited,
       unpaidBreakEdited: corrUnpaidBreakEdited,
       realBreaks: realBreakDrafts,
-      reason: corrReason.trim(),
+      reason: reasonText,
     };
-    const preview = buildCorrectionPreview(targetShift);
-    if (!preview.valid) return;
 
-    setSaving(true);
-    setCorrectionStatus(null);
-    setError('');
-    setFeedback('');
-    setConflictMessage('');
     try {
       const submittedClockIn = exactClockIso(targetShift, 'in');
       const submittedClockOut = exactClockIso(targetShift, 'out');
-      // Saved real breaks nobody touched are left out, so the server carries them forward verbatim.
-      // Otherwise real breaks set both totals on the server, and [] clears earlier real breaks.
       const breakTotals = preview.carryForward
         ? {}
         : preview.usingRealBreaks
-        ? { unpaid_meal_intervals: preview.intervals }
-        : preview.clearing
-        ? {
-          unpaid_meal_intervals: [],
-          ...(corrPaidBreakEdited ? { corrected_paid_break_seconds: breakMinutesToSeconds(corrPaidBreakMins) } : {}),
-          ...(corrUnpaidBreakEdited ? { corrected_unpaid_break_seconds: breakMinutesToSeconds(corrUnpaidBreakMins) } : {}),
-        }
-        : {
-          corrected_paid_break_seconds: !corrPaidBreakEdited
-            ? targetShift.effective.paid_break_seconds
-            : breakMinutesToSeconds(corrPaidBreakMins),
-          corrected_unpaid_break_seconds: !corrUnpaidBreakEdited
-            ? targetShift.effective.unpaid_break_seconds
-            : breakMinutesToSeconds(corrUnpaidBreakMins),
-        };
+          ? { unpaid_meal_intervals: preview.intervals }
+          : preview.clearing
+            ? {
+                unpaid_meal_intervals: [],
+                ...(corrPaidBreakEdited ? { corrected_paid_break_seconds: breakMinutesToSeconds(corrPaidBreakMins) } : {}),
+                ...(corrUnpaidBreakEdited ? { corrected_unpaid_break_seconds: breakMinutesToSeconds(corrUnpaidBreakMins) } : {}),
+              }
+            : {
+                corrected_paid_break_seconds: !corrPaidBreakEdited
+                  ? targetShift.effective.paid_break_seconds
+                  : breakMinutesToSeconds(corrPaidBreakMins),
+                corrected_unpaid_break_seconds: !corrUnpaidBreakEdited
+                  ? targetShift.effective.unpaid_break_seconds
+                  : breakMinutesToSeconds(corrUnpaidBreakMins),
+              };
 
       const res = await reviewsApi.createCorrection(targetShift.id, {
         action_key: generateReviewActionKey(`correct-${targetShift.id}`),
         corrected_clocked_in_at: submittedClockIn,
         corrected_clocked_out_at: submittedClockOut,
         ...breakTotals,
-        reason: draftSnapshot.reason,
+        reason: reasonText,
         expected_correction_revision: targetShift.source_revision.correction_revision,
         expected_decision_number: targetShift.source_revision.decision_number,
         expected_revision_token: targetShift.source_revision.revision_token,
       });
-      if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
+      if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return null;
       setStaleCorrectionDraft(null);
       setRefreshBlockedShiftId(null);
       setSelectedShift(res.shift);
       hydrateFormsFromShift(res.shift);
+      updateShiftInWorkspace(res.shift);
       setCorrectionStatus({
         tone: 'success',
-        message: `Recorded shift correction revision #${res.correction.revision_number}. Original capture remains preserved.`,
+        message: `Saved time edits (edit #${res.correction.revision_number}). Original punch stays in history.`,
       });
-      await loadWorkspace({ preserveSelection: true });
+      return res.shift;
+    } catch (err) {
+      if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return null;
+      if (err instanceof ApiError && err.status === 409) {
+        await refreshAfterConflict(targetShift.id, targetSeq, err.message, () => {
+          setStaleCorrectionDraft(draftSnapshot);
+          onConflict?.();
+        });
+      } else {
+        setCorrectionStatus({
+          tone: 'error',
+          message: err instanceof Error ? err.message : 'Failed to save shift time edits.',
+        });
+      }
+      return null;
+    }
+  };
+
+  const handleSaveTimeEditsOnly = async () => {
+    if (!selectedShift || !decisionReason.trim() || !corrClockIn || !corrClockOut) return;
+    if (refreshBlockedShiftId === selectedShift.id) return;
+    if (staleCorrectionDraft && staleCorrectionDraft.shiftId === selectedShift.id) return;
+    if (hasInvalidBreakMinutes) return;
+
+    const targetShift = selectedShift;
+    const targetSeq = selectionSeqRef.current;
+
+    savingRef.current = true;
+    setSaving(true);
+    setCorrectionStatus(null);
+    setError('');
+    setConflictMessage('');
+    try {
+      const updated = await submitCorrection(targetShift, targetSeq, decisionReason.trim());
+      if (updated) {
+        await loadWorkspaceRef.current({ preserveSelection: true });
+      }
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  const handleDecisionSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!selectedShift) return;
+    if (refreshBlockedShiftId === selectedShift.id) return;
+    if (staleDecisionDraft && staleDecisionDraft.shiftId === selectedShift.id) return;
+    if (staleCorrectionDraft && staleCorrectionDraft.shiftId === selectedShift.id) return;
+
+    const shouldApplyTimeEdits = hasTimeEdits && selectedShift.status === 'completed';
+    const trimmedReason = decisionReason.trim();
+    if (decisionReasonRequired(decisionStatus, otStatus, shouldApplyTimeEdits) && !trimmedReason) return;
+
+    if (shouldApplyTimeEdits) {
+      if (!corrClockIn || !corrClockOut || hasInvalidBreakMinutes) return;
+      const preview = buildCorrectionPreview(selectedShift);
+      if (!preview.valid) return;
+    }
+
+    const targetShift = selectedShift;
+    const targetSeq = selectionSeqRef.current;
+    const submittedStatus = decisionStatus;
+    const submittedOtStatus = otStatus;
+    const otWasEdited = otStatusEdited;
+    const submittedReason = trimmedReason || null;
+
+    savingRef.current = true;
+    setSaving(true);
+    setError('');
+    setConflictMessage('');
+    setCorrectionStatus(null);
+    let shiftForDecision = targetShift;
+    let correctionCommitted = false;
+    let resolvedOtStatus: OvertimeAuthorizationStatus = submittedOtStatus;
+    try {
+      if (shouldApplyTimeEdits) {
+        const correctedShift = await submitCorrection(targetShift, targetSeq, trimmedReason, () => {
+          setStaleDecisionDraft({
+            shiftId: targetShift.id,
+            staleRevisionToken: targetShift.source_revision.revision_token,
+            reviewStatus: submittedStatus,
+            otStatus: submittedOtStatus,
+            otStatusEdited: otWasEdited,
+            reason: trimmedReason,
+          });
+        });
+        if (!correctedShift) return;
+        correctionCommitted = true;
+        shiftForDecision = correctedShift;
+
+        // Recompute overtime authorization from the newly saved corrected shift.
+        // Never carry over an earlier decision's OT 'approved' across changed hours unless
+        // the reviewer explicitly selected an OT status in this drawer session.
+        if (!otWasEdited) {
+          resolvedOtStatus = shiftForDecision.compensable_time.overtime_flagged ? 'pending' : 'not_applicable';
+        } else if (shiftForDecision.compensable_time.overtime_flagged && resolvedOtStatus === 'not_applicable') {
+          resolvedOtStatus = 'pending';
+        }
+      }
+
+      const res = await reviewsApi.createDecision(shiftForDecision.id, {
+        action_key: generateReviewActionKey(`decide-${shiftForDecision.id}`),
+        review_status: submittedStatus,
+        overtime_authorization_status: resolvedOtStatus,
+        reason: submittedReason,
+        expected_correction_revision: shiftForDecision.source_revision.correction_revision,
+        expected_decision_number: shiftForDecision.source_revision.decision_number,
+        expected_revision_token: shiftForDecision.source_revision.revision_token,
+      });
+      if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
+      setStaleDecisionDraft(null);
+      setRefreshBlockedShiftId(null);
+      updateShiftInWorkspace(res.shift);
+      const name = workerDisplayName(res.shift);
+      const msg =
+        res.decision.review_status === 'approved'
+          ? `Approved ${name}'s shift (${formatSecondsAsHours(res.shift.compensable_time.known_compensable_worked_seconds)}).`
+          : res.decision.review_status === 'needs_correction'
+            ? `Marked ${name}'s shift as Needs a fix.`
+            : `Denied ${name}'s shift.`;
+      setFeedback(msg);
+      drawerReturnFocusRef.current = headingRef.current;
+      closeDrawer(true);
+      await loadWorkspaceRef.current({ preserveSelection: false });
     } catch (err) {
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       if (err instanceof ApiError && err.status === 409) {
-        await refreshAfterConflict(
-          targetShift.id,
-          targetSeq,
-          err.message,
-          () => {
-            setStaleCorrectionDraft(draftSnapshot);
-          },
+        await refreshAfterConflict(shiftForDecision.id, targetSeq, err.message, () => {
+          setStaleDecisionDraft({
+            shiftId: shiftForDecision.id,
+            staleRevisionToken: shiftForDecision.source_revision.revision_token,
+            reviewStatus: submittedStatus,
+            otStatus: resolvedOtStatus,
+            otStatusEdited: otWasEdited,
+            reason: trimmedReason,
+          });
+        });
+      } else if (correctionCommitted) {
+        // Correction already saved and selectedShift already holds the fresh revision token.
+        // Keep the drawer open with updated shift state so retrying Approve submits cleanly without a 409.
+        setDecisionStatus(submittedStatus);
+        setOtStatus(resolvedOtStatus);
+        setDecisionReason(trimmedReason);
+        setError(
+          submittedStatus === 'approved'
+            ? "Times saved; approval didn't go through — try Approve again"
+            : "Times saved; review decision didn't go through — try saving again",
         );
       } else {
-        setCorrectionStatus({ tone: 'error', message: err instanceof Error ? err.message : 'Failed to record shift correction.' });
+        setError(err instanceof Error ? err.message : 'Failed to save review decision.');
       }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -707,10 +868,10 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
     const targetShift = selectedShift;
     const targetSeq = selectionSeqRef.current;
 
+    savingRef.current = true;
     setSaving(true);
     setError('');
     setConflictMessage('');
-    setFeedback('');
     try {
       await reviewsApi.attestException(targetShift.id, {
         action_key: generateReviewActionKey(`attest-${targetShift.id}`),
@@ -725,21 +886,28 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       setSelectedShift(fresh.shift);
       hydrateFormsFromShift(fresh.shift);
-      setFeedback('Recorded employer exception attestation.');
-      await loadWorkspace({ preserveSelection: true });
+      setFeedback('Saved employer confirmation.');
+      await loadWorkspaceRef.current({ preserveSelection: true });
     } catch (err) {
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
-      if (err instanceof ApiError && err.status === 409
-        && err.data && typeof err.data === 'object' && 'code' in err.data && err.data.code === 'stale_review_revision') {
+      if (
+        err instanceof ApiError
+        && err.status === 409
+        && err.data
+        && typeof err.data === 'object'
+        && 'code' in err.data
+        && err.data.code === 'stale_review_revision'
+      ) {
         await refreshAfterConflict(
           targetShift.id,
           targetSeq,
-          'The evidence changed. Review the updated shift before entering a new attestation.',
+          'This shift changed. Review the updated details before saving a confirmation.',
         );
       } else {
-        setError(err instanceof Error ? err.message : 'Failed to record employer attestation.');
+        setError(err instanceof Error ? err.message : 'Failed to save employer confirmation.');
       }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -748,6 +916,8 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
     if (!staleDecisionDraft || !selectedShift || staleDecisionDraft.shiftId !== selectedShift.id) return;
     setDecisionStatus(staleDecisionDraft.reviewStatus);
     setOtStatus(staleDecisionDraft.otStatus);
+    setDecisionStatusEdited(true);
+    setOtStatusEdited(staleDecisionDraft.otStatusEdited);
     setDecisionReason(staleDecisionDraft.reason);
     setStaleDecisionDraft(null);
     setConflictMessage('');
@@ -778,30 +948,20 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
       }
       return next;
     });
-    setCorrReason(staleCorrectionDraft.reason);
+    setDecisionReason(staleCorrectionDraft.reason);
     setStaleCorrectionDraft(null);
     setConflictMessage('');
   };
 
-  const isMutationBlocked = Boolean(
-    selectedShift && (saving || selectedShift.self_review_blocked || refreshBlockedShiftId === selectedShift.id),
-  );
-  const isDecisionBlockedByStaleDraft = Boolean(
-    selectedShift && staleDecisionDraft && staleDecisionDraft.shiftId === selectedShift.id,
-  );
-  const isDecisionReasonRequired = decisionReasonRequired(decisionStatus, otStatus);
-  const isDecisionSubmitDisabled = isMutationBlocked
-    || isDecisionBlockedByStaleDraft
-    || (isDecisionReasonRequired && !decisionReason.trim());
-
-  const longBreakSources = selectedShift?.long_break_corrections ?? [];
-  const correctionPreview = selectedShift ? buildCorrectionPreview(selectedShift) : null;
-  const breakTotalsFromPreview = Boolean(correctionPreview && (correctionPreview.usingRealBreaks || correctionPreview.clearing));
-  const realBreaksStaleEdited = Boolean(
-    staleCorrectionDraft && Object.values(staleCorrectionDraft.realBreaks).some((draft) => draft.touched),
-  );
+  const resetPriorOtApprovalOnTimeEdit = () => {
+    // Changing shift times invalidates an earlier decision's OT approval until explicitly re-selected in this session.
+    if (!otStatusEdited && otStatus === 'approved') {
+      setOtStatus('pending');
+    }
+  };
 
   const updateRealBreak = (sourceBreakId: string, change: Partial<RealBreakDrafts[string]>) => {
+    resetPriorOtApprovalOnTimeEdit();
     setRealBreakDrafts((current) => ({
       ...current,
       [sourceBreakId]: {
@@ -814,10 +974,76 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
     }));
   };
 
-  if (switchedOff) {
+  const isMutationBlocked = Boolean(
+    selectedShift && (saving || selectedShift.self_review_blocked || refreshBlockedShiftId === selectedShift.id),
+  );
+  const isDecisionBlockedByStaleDraft = Boolean(
+    selectedShift && staleDecisionDraft && staleDecisionDraft.shiftId === selectedShift.id,
+  );
+  const isBlockedByStaleCorrection = Boolean(
+    selectedShift && staleCorrectionDraft && staleCorrectionDraft.shiftId === selectedShift.id,
+  );
+  const correctionPreview = selectedShift ? buildCorrectionPreview(selectedShift) : null;
+  const paidBreakError =
+    selectedShift && selectedShift.status === 'completed' && !correctionPreview?.usingRealBreaks
+    && parseValidBreakMinutes(corrPaidBreakMins) === null
+      ? 'Enter 0 or more minutes.'
+      : undefined;
+  const unpaidBreakError =
+    selectedShift && selectedShift.status === 'completed' && !correctionPreview?.usingRealBreaks
+    && parseValidBreakMinutes(corrUnpaidBreakMins) === null
+      ? 'Enter 0 or more minutes.'
+      : undefined;
+  const hasInvalidBreakMinutes = Boolean(paidBreakError || unpaidBreakError);
+  const effectiveTimeEdits = Boolean(selectedShift && selectedShift.status === 'completed' && hasTimeEdits);
+  const isDecisionReasonRequired = decisionReasonRequired(decisionStatus, otStatus, effectiveTimeEdits);
+  const isDecisionSubmitDisabled =
+    isMutationBlocked
+    || isDecisionBlockedByStaleDraft
+    || isBlockedByStaleCorrection
+    || (isDecisionReasonRequired && !decisionReason.trim())
+    || (effectiveTimeEdits && (!corrClockIn || !corrClockOut || hasInvalidBreakMinutes || correctionPreview?.valid === false));
+
+  const realBreaksStaleEdited = Boolean(
+    staleCorrectionDraft && Object.values(staleCorrectionDraft.realBreaks).some((draft) => draft.touched),
+  );
+
+  const visibleShifts = useMemo(() => {
+    if (!workspace) return [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return workspace.shifts;
+    return workspace.shifts.filter((shift) => {
+      const name = workerDisplayName(shift).toLowerCase();
+      const group = shift.review_group?.name?.toLowerCase() ?? '';
+      return name.includes(q) || group.includes(q);
+    });
+  }, [searchQuery, workspace]);
+
+  const stillClockedInShift = useMemo(
+    () => workspace?.shifts.find((shift) => isShiftStillClockedIn(shift)) ?? null,
+    [workspace],
+  );
+
+  const statusChipCount = (value: 'all' | ShiftReviewStatus): number | null => {
+    if (!workspace) return null;
+    switch (value) {
+      case 'all':
+        return workspace.summary.total_shifts;
+      case 'pending':
+        return workspace.summary.pending_count;
+      case 'needs_correction':
+        return workspace.summary.needs_correction_count;
+      case 'approved':
+        return workspace.summary.approved_count;
+      case 'denied':
+        return workspace.summary.denied_count;
+    }
+  };
+
+  if (activeTab === 'review' && switchedOff) {
     return (
       <div className={canAttest ? 'space-y-4 p-4 sm:p-6 lg:p-8' : 'space-y-4'}>
-        <h1 className="text-2xl font-semibold">Review shifts</h1>
+        <h1 className="text-2xl font-semibold text-neutral-900">Review shifts</h1>
         <Alert tone="warning">
           {audience === 'supervisor'
             ? 'Team time review is not switched on for this company yet.'
@@ -827,797 +1053,639 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
     );
   }
 
-  if (unauthorizedMessage) {
+  if (activeTab === 'review' && unauthorizedMessage) {
     return (
       <div className={canAttest ? 'space-y-4 p-4 sm:p-6 lg:p-8' : 'space-y-4'}>
-        <h1 className="text-2xl font-semibold">Review shifts</h1>
-        <Alert tone="error">
-          {unauthorizedMessage}
-        </Alert>
+        <h1 className="text-2xl font-semibold text-neutral-900">Review shifts</h1>
+        <Alert tone="error">{unauthorizedMessage}</Alert>
       </div>
     );
   }
 
   return (
-    <div className={canAttest ? 'space-y-6 p-4 sm:p-6 lg:p-8' : 'space-y-6'}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold">Review shifts</h1>
-          <p className="text-sm text-muted-foreground">
-            Review assigned workers&apos; shifts and exceptions in Pacific/Guam time. Original punches and prior decisions are preserved append-only.
+    <div className={canAttest ? 'space-y-5 p-4 sm:p-6 lg:p-8' : 'space-y-5'}>
+      <ActionFeedback tone="success" message={feedback} retryKey={feedbackAttempt} />
+
+      {/* Page Header */}
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className="text-2xl font-semibold tracking-tight text-neutral-900 focus:outline-none"
+          >
+            Review shifts
+          </h1>
+          <p className="mt-1 text-sm text-neutral-600">
+            Check worked hours, approve clean shifts in one click, or open any shift to fix times and breaks.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void loadWorkspace({ preserveSelection: true })} disabled={loading || detailLoading || saving}>
-          Refresh queue
-        </Button>
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="hidden items-center gap-1.5 rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-600 sm:inline-flex">
+            <Clock className="h-3.5 w-3.5 text-neutral-400" aria-hidden="true" />
+            Guam time (ChST)
+          </span>
+          {activeTab === 'review' && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void loadWorkspace({ preserveSelection: true })}
+              disabled={loading || detailLoading || saving}
+            >
+              <RefreshCw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              Refresh
+            </Button>
+          )}
+        </div>
       </div>
 
-      {error && <Alert tone="error">{error}</Alert>}
-      {conflictMessage && (
-        <Alert tone="warning">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>{conflictMessage}</span>
-            {selectedShift && refreshBlockedShiftId === selectedShift.id && (
-              <Button
+      {/* Single-line two-tab switcher for staff: Review shifts (?tab=review / default) & Hours report (?tab=report) */}
+      {showReportTab && (
+        <div
+          data-scroll-row
+          role="tablist"
+          aria-label="Time review sections"
+          data-testid="review-workspace-tabs"
+          onKeyDown={handleTabKeyDown}
+          className="flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap border-b border-neutral-200 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {WORKSPACE_TABS.map((item) => {
+            const selected = activeTab === item.id;
+            const pendingBadge =
+              item.id === 'review' && workspace && workspace.summary.pending_count > 0
+                ? workspace.summary.pending_count
+                : null;
+            return (
+              <button
+                key={item.id}
+                id={`timekeeping-tab-${item.id}`}
                 type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void selectShift(selectedShift.id)}
-                disabled={detailLoading}
+                role="tab"
+                aria-selected={selected}
+                aria-controls={`timekeeping-panel-${item.id}`}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => onSelectTab(item.id)}
+                className={`inline-flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-t-lg border-b-2 px-4 py-2.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 ${
+                  selected
+                    ? 'border-primary-600 text-primary-700'
+                    : 'border-transparent text-neutral-600 hover:bg-neutral-900/5 hover:text-neutral-900'
+                }`}
               >
-                Retry refresh
-              </Button>
-            )}
-          </div>
-        </Alert>
+                {item.id === 'review' ? (
+                  <ClipboardCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <BarChart3 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                )}
+                <span>{item.label}</span>
+                {pendingBadge !== null && (
+                  <span
+                    className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                      selected
+                        ? 'bg-primary-100 text-primary-700'
+                        : 'bg-warning-100 text-warning-800'
+                    }`}
+                  >
+                    {pendingBadge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
       )}
-      {feedback && <Alert tone="success">{feedback}</Alert>}
+
+      {activeTab === 'report' ? (
+        <section
+          id="timekeeping-panel-report"
+          role="tabpanel"
+          aria-labelledby="timekeeping-tab-report"
+          className="min-w-0"
+        >
+          <TimekeepingWorkforceExports embedded audience={audience} exportsApi={exportsApi} />
+        </section>
+      ) : (
+        <section
+          id="timekeeping-panel-review"
+          role={showReportTab ? 'tabpanel' : undefined}
+          aria-labelledby={showReportTab ? 'timekeeping-tab-review' : undefined}
+          className="space-y-5"
+        >
+      {/* Page-level error/conflict alerts when drawer is closed */}
+      {!drawerOpen && error && <Alert tone="error">{error}</Alert>}
+      {!drawerOpen && conflictMessage && <Alert tone="warning">{conflictMessage}</Alert>}
+
+      {/* Still-clocked-in alert banner */}
+      {stillClockedInShift && (
+        <div
+          role="status"
+          className="flex flex-col gap-3 rounded-2xl border border-warning-300 bg-warning-50 px-4 py-3 text-sm text-warning-900 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex min-w-0 items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning-700" aria-hidden="true" />
+            <p className="min-w-0 break-words">
+              <strong className="font-semibold">{workerDisplayName(stillClockedInShift)}</strong> is still clocked in from{' '}
+              {formatGuamWorkDate(stillClockedInShift.effective.clock_in_work_date)} at{' '}
+              {formatGuamClockTime(stillClockedInShift.effective.clocked_in_at)}. Confirm their clock-out before approving.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0 border-warning-300 bg-warning-100 text-warning-900 hover:bg-warning-200"
+            onClick={() => void openShiftDrawer(stillClockedInShift.id)}
+          >
+            Review shift
+          </Button>
+        </div>
+      )}
+
+      {/* Initial loading state */}
+      {!workspace && loading && (
+        <Card>
+          <CardContent className="py-10 text-center text-sm text-neutral-500">
+            <p role="status">Loading shifts…</p>
+          </CardContent>
+        </Card>
+      )}
 
       {workspace && (
         <>
-          <section aria-label="Current page summary" className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          {/* Summary Metric Strip */}
+          <section aria-label="Shift summary" className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <Card>
-              <CardContent className="pt-4">
-                <p className="text-xs text-muted-foreground">Shifts on this page</p>
-                <p className="text-2xl font-semibold">{workspace.summary.total_shifts}</p>
+              <CardContent className="p-4">
+                <p className="text-xs font-medium text-neutral-500">Waiting</p>
+                <p className="mt-1 text-2xl font-bold tabular-nums text-primary-700">
+                  {workspace.summary.pending_count}
+                </p>
+                <p className="mt-0.5 text-xs text-neutral-500">
+                  {workspace.summary.pending_count > 0 ? 'Ready for review' : 'All caught up'}
+                </p>
               </CardContent>
             </Card>
             <Card>
-              <CardContent className="pt-4">
-                <p className="text-xs text-muted-foreground">Pending review</p>
-                <p className="text-2xl font-semibold">{workspace.summary.pending_count}</p>
+              <CardContent className="p-4">
+                <p className="text-xs font-medium text-neutral-500">Needs attention</p>
+                <p
+                  className={`mt-1 text-2xl font-bold tabular-nums ${
+                    workspace.summary.exceptions_count > 0 ? 'text-warning-700' : 'text-success-700'
+                  }`}
+                >
+                  {workspace.summary.exceptions_count}
+                </p>
+                <p className="mt-0.5 text-xs text-neutral-500">
+                  {workspace.summary.needs_correction_count > 0
+                    ? `${workspace.summary.needs_correction_count} needs a fix`
+                    : workspace.summary.exceptions_count > 0
+                      ? 'Flagged for a closer look'
+                      : 'No flagged shifts'}
+                </p>
               </CardContent>
             </Card>
             <Card>
-              <CardContent className="pt-4">
-                <p className="text-xs text-muted-foreground">Exceptions flagged</p>
-                <p className="text-2xl font-semibold">{workspace.summary.exceptions_count}</p>
+              <CardContent className="p-4">
+                <p className="text-xs font-medium text-neutral-500">Approved</p>
+                <p className="mt-1 text-2xl font-bold tabular-nums text-success-700">
+                  {workspace.summary.approved_count}
+                </p>
+                <p className="mt-0.5 text-xs text-neutral-500">Ready for payroll</p>
               </CardContent>
             </Card>
             <Card>
-              <CardContent className="pt-4">
-                <p className="text-xs text-muted-foreground">Overtime flagged</p>
-                <p className="text-2xl font-semibold">{workspace.summary.overtime_flagged_count}</p>
+              <CardContent className="p-4">
+                <p className="text-xs font-medium text-neutral-500">Overtime</p>
+                <p className="mt-1 text-2xl font-bold tabular-nums text-neutral-900">
+                  {workspace.summary.overtime_flagged_count}
+                </p>
+                <p className="mt-0.5 text-xs text-neutral-500">
+                  {workspace.summary.total_shifts}{' '}
+                  {workspace.summary.total_shifts === 1 ? 'shift' : 'shifts'} on this page
+                </p>
               </CardContent>
             </Card>
           </section>
 
+          {/* Search & Single-Line Scrollable Filter Chips */}
           <Card>
-            <CardContent data-scroll-row className="flex flex-nowrap items-center gap-2 overflow-x-auto pt-4">
-              <label className="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm">
-                <span>Review group</span>
-                <select
-                  aria-label="Filter by review group"
-                  className="h-9 rounded-md border bg-background px-2 text-sm"
-                  value={groupFilter}
-                  onChange={(e) => {
-                    changeQueuePage([undefined]);
-                    setGroupFilter(e.target.value);
-                  }}
-                >
-                  <option value="">All assigned groups</option>
-                  {workspace.assigned_review_groups.map((group) => (
-                    <option key={group.id} value={String(group.id)}>
-                      {group.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+            <CardContent className="space-y-2.5 p-3.5">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <div className="min-w-0 flex-1">
+                  <Input
+                    type="search"
+                    aria-label="Search shifts by employee"
+                    placeholder="Search by employee name…"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
+                </div>
+                <div className="min-w-0 sm:w-56">
+                  <select
+                    aria-label="Filter by review group"
+                    className={controlClassName('w-full')}
+                    value={groupFilter}
+                    onChange={(e) => {
+                      changeQueuePage([undefined]);
+                      setGroupFilter(e.target.value);
+                    }}
+                  >
+                    <option value="">All assigned groups</option>
+                    {workspace.assigned_review_groups.map((group) => (
+                      <option key={group.id} value={String(group.id)}>
+                        {group.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
 
-              <label className="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm">
-                <span>Review status</span>
-                <select
-                  aria-label="Filter by review status"
-                  className="h-9 rounded-md border bg-background px-2 text-sm"
-                  value={statusFilter}
-                  onChange={(e) => {
-                    changeQueuePage([undefined]);
-                    setStatusFilter(e.target.value);
-                  }}
-                >
-                  <option value="all">All statuses</option>
-                  <option value="pending">Pending</option>
-                  <option value="approved">Approved</option>
-                  <option value="denied">Denied</option>
-                  <option value="needs_correction">Needs correction</option>
-                </select>
-              </label>
+              {/* Single-line horizontally scrollable filter chip row (Leon's app-wide UI rule + data-scroll-row for mobile CI) */}
+              <div
+                data-scroll-row
+                role="group"
+                aria-label="Filter by review status"
+                data-testid="review-filter-chips"
+                className="flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              >
+                {STATUS_FILTER_CHIPS.map((chip) => {
+                  const active = statusFilter === chip.value;
+                  const count = statusChipCount(chip.value);
+                  return (
+                    <button
+                      key={chip.value}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        if (statusFilter === chip.value) return;
+                        changeQueuePage([undefined]);
+                        setStatusFilter(chip.value);
+                      }}
+                      className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-sm font-semibold transition sm:min-h-9 sm:text-xs ${
+                        active
+                          ? 'border-primary-700 bg-primary-700 text-white'
+                          : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-300 hover:bg-neutral-50'
+                      }`}
+                    >
+                      <span>{chip.label}</span>
+                      {count !== null && (
+                        <span
+                          className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                            active
+                              ? 'bg-white/20 text-white'
+                              : 'bg-neutral-100 text-neutral-600'
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
 
-              <label className="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm">
-                <input
-                  type="checkbox"
-                  checked={exceptionsOnly}
-                  onChange={(e) => {
+                <span className="h-5 w-px shrink-0 bg-neutral-200" aria-hidden="true" />
+
+                <button
+                  type="button"
+                  aria-pressed={exceptionsOnly}
+                  onClick={() => {
                     changeQueuePage([undefined]);
-                    setExceptionsOnly(e.target.checked);
+                    setExceptionsOnly((prev) => !prev);
                   }}
-                />
-                <span>Exceptions only</span>
-              </label>
+                  className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-sm font-semibold transition sm:min-h-9 sm:text-xs ${
+                    exceptionsOnly
+                      ? 'border-warning-600 bg-warning-600 text-white'
+                      : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-300 hover:bg-neutral-50'
+                  }`}
+                >
+                  <span>Has alerts</span>
+                  <span
+                    className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                      exceptionsOnly
+                        ? 'bg-white/20 text-white'
+                        : 'bg-warning-100 text-warning-800'
+                    }`}
+                  >
+                    {workspace.summary.exceptions_count}
+                  </span>
+                </button>
+              </div>
             </CardContent>
           </Card>
 
-          <div className="grid gap-6 lg:grid-cols-12">
-            <Card className="min-w-0 lg:col-span-5">
-              <CardHeader>
-                <CardTitle>Assigned review queue</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                {loading ? (
-                  <p role="status" className="py-3 text-sm text-muted-foreground">Loading review queue…</p>
-                ) : workspace.shifts.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">
-                    {workspace.pagination?.next_cursor
-                      ? 'No matching shifts on this page. Check older shifts to continue.'
-                      : 'No shifts match the current filters on this page.'}
+          {/* Shift Queue List */}
+          <section aria-label="Shifts list" className="space-y-3">
+            {loading ? (
+              <Card>
+                <CardContent className="py-8 text-center text-sm text-neutral-500">
+                  <p role="status">Loading shifts…</p>
+                </CardContent>
+              </Card>
+            ) : visibleShifts.length === 0 ? (
+              <Card>
+                <CardContent className="space-y-3 py-10 text-center">
+                  <p className="text-sm font-medium text-neutral-700">
+                    {searchQuery.trim()
+                      ? workspace.pagination?.next_cursor
+                        ? `No shifts on this page match “${searchQuery.trim()}”. Check older shifts or clear the search.`
+                        : `No shifts on this page match “${searchQuery.trim()}”.`
+                      : workspace.pagination?.next_cursor
+                        ? 'No matching shifts on this page. Check older shifts to continue.'
+                        : 'No shifts match the current filters on this page.'}
                   </p>
-                ) : (
-                  <ul className="divide-y">
-                    {workspace.shifts.map((shift) => {
-                      const isSelected = selectedShift?.id === shift.id;
-                      return (
-                        <li key={shift.id} className="py-2">
-                          <button
-                            type="button"
-                            className={`w-full rounded-md p-2 text-left transition ${
-                              isSelected ? 'bg-accent/50 ring-1 ring-primary' : 'hover:bg-muted/50'
-                            }`}
-                            onClick={() => void selectShift(shift.id)}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-medium text-sm">
-                                {shift.employee?.full_name || `Subject #${shift.clock_subject_id}`}
-                              </span>
-                              <Badge variant={REVIEW_STATUS_BADGE[shift.current_review_status] ?? 'default'}>
-                                {shift.current_review_status}
-                              </Badge>
-                            </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                              <span>{shift.effective.clock_in_work_date}</span>
-                              <span>·</span>
-                              <span>{formatSecondsAsHours(shift.compensable_time.known_compensable_worked_seconds)}</span>
-                              {shift.review_group && (
-                                <>
-                                  <span>·</span>
-                                  <span>{shift.review_group.name}</span>
-                                </>
-                              )}
-                              {shift.effective.corrected && <Badge variant="default">Corrected r{shift.source_revision.correction_revision}</Badge>}
-                              {shift.has_exceptions && <Badge variant="warning">Exception</Badge>}
-                              {shift.location_flagged && <Badge variant="warning">Location</Badge>}
-                              {shift.compensable_time.overtime_flagged && <Badge variant="warning">OT</Badge>}
-                            </div>
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-                {(pageCursors.length > 1 || workspace.pagination?.next_cursor) && (
-                  <div className="flex justify-between gap-2 border-t pt-3">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={loading || pageCursors.length === 1}
-                      onClick={() => changeQueuePage(pageCursors.slice(0, -1))}
-                    >
-                      Newer shifts
+                  {searchQuery.trim() && (
+                    <Button type="button" variant="outline" size="sm" onClick={() => setSearchQuery('')}>
+                      Clear search
                     </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={loading || !workspace.pagination?.next_cursor}
-                      onClick={() => {
-                        const cursor = workspace.pagination?.next_cursor;
-                        if (cursor) changeQueuePage([...pageCursors, cursor]);
-                      }}
-                    >
-                      Older shifts
-                    </Button>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+                  )}
+                </CardContent>
+              </Card>
+            ) : (
+              <ul className="space-y-2.5">
+                {visibleShifts.map((shift) => {
+                  const name = workerDisplayName(shift);
+                  const stillClockedIn = isShiftStillClockedIn(shift);
+                  const needsAttn = shiftNeedsAttention(shift);
+                  const canQuickApprove = canOneClickApprove(shift);
+                  const isApproving = approvingShiftIds.has(shift.id);
+                  const drawerActionLabel =
+                    shift.current_review_status === 'approved' || shift.current_review_status === 'denied'
+                      ? 'Details'
+                      : shift.current_review_status === 'pending' && !canQuickApprove
+                        ? 'Review'
+                        : 'Fix';
+                  const drawerActionAriaLabel =
+                    drawerActionLabel === 'Details'
+                      ? `Details for ${name}'s shift`
+                      : `${drawerActionLabel} ${name}'s shift`;
+                  const exceptionLabels = Array.from(
+                    new Set(shift.exceptions.map((exc) => exceptionTypeLabel(exc.exception_type))),
+                  );
 
-            <div className="min-w-0 space-y-4 lg:col-span-7">
-              {detailLoading ? (
-                <Card>
-                  <CardContent className="py-8 text-center text-sm text-muted-foreground">Loading shift evidence…</CardContent>
-                </Card>
-              ) : !selectedShift ? (
-                <Card>
-                  <CardContent className="py-8 text-center text-sm text-muted-foreground">
-                    Select a shift from your assigned review queue to inspect evidence and record decisions.
-                  </CardContent>
-                </Card>
-              ) : (
-                <>
-                  <Card>
-                    <CardHeader className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <CardTitle className="break-words">
-                          {selectedShift.employee?.full_name || `Subject #${selectedShift.clock_subject_id}`} — Shift #{selectedShift.id}
-                        </CardTitle>
-                        <p className="break-words text-xs text-muted-foreground">
-                          Revision token: {selectedShift.source_revision.revision_token} · Group: {selectedShift.review_group?.name || 'Unassigned'} · Timezone: {selectedShift.effective.timezone}
-                        </p>
-                      </div>
-                      <Badge variant={REVIEW_STATUS_BADGE[selectedShift.current_review_status] ?? 'default'}>
-                        {selectedShift.current_review_status}
-                      </Badge>
-                    </CardHeader>
-                    <CardContent className="space-y-4 text-sm">
-                      {selectedShift.self_review_blocked && (
-                        <Alert tone="warning">
-                          Self-review is prohibited: another authorized reviewer in this review group must decide or correct your own shift.
-                        </Alert>
-                      )}
+                  const avatarTone =
+                    needsAttn
+                      ? 'bg-warning-100 text-warning-800'
+                      : shift.current_review_status === 'approved'
+                        ? 'bg-success-100 text-success-800'
+                        : shift.current_review_status === 'denied'
+                          ? 'bg-danger-100 text-danger-700'
+                          : 'bg-primary-100 text-primary-800';
 
-                      <div className="grid gap-3 md:grid-cols-2">
-                        <div className="rounded-md border p-3">
-                          <p className="font-medium text-xs uppercase text-muted-foreground">Original capture (immutable)</p>
-                          <p className="mt-1" title={selectedShift.original.clocked_in_at}>In: {formatGuamDateTime(selectedShift.original.clocked_in_at)}</p>
-                          <p title={selectedShift.original.clocked_out_at ?? undefined}>Out: {selectedShift.original.clocked_out_at ? formatGuamDateTime(selectedShift.original.clocked_out_at) : 'Still active'}</p>
-                          <p>Worked: {formatSecondsAsHours(selectedShift.original.worked_seconds)}</p>
-                          <p className="text-xs text-muted-foreground">
-                            Source: {shiftSourceLabel(selectedShift)} · Work date: {selectedShift.original.clock_in_work_date}
-                          </p>
-                        </div>
-
-                        <div className="rounded-md border p-3">
-                          <p className="font-medium text-xs uppercase text-muted-foreground">
-                            Effective compensable time {selectedShift.effective.corrected ? `(Correction r${selectedShift.source_revision.correction_revision})` : '(Original)'}
-                          </p>
-                          <p className="mt-1 font-semibold">
-                            Known compensable worked: {formatSecondsAsHours(selectedShift.compensable_time.known_compensable_worked_seconds)}
-                          </p>
-                          <p>
-                            {selectedShift.compensable_time.weekly_totals_scope === 'review_group_scoped'
-                              ? 'Review-group workweek subtotal'
-                              : 'Workweek total'}
-                            {': '}{formatSecondsAsHours(selectedShift.compensable_time.weekly_worked_seconds)}
-                            {selectedShift.compensable_time.weekly_overtime_seconds > 0 && (
-                              <> ({formatSecondsAsHours(selectedShift.compensable_time.weekly_overtime_seconds)} OT)</>
-                            )}
-                          </p>
-                          {selectedShift.compensable_time.weekly_totals_scope === 'review_group_scoped' && (
-                            <p className="text-xs text-muted-foreground">
-                              The subtotal excludes shifts outside your assigned groups.
-                            </p>
-                          )}
-                          <p className="text-xs text-muted-foreground">
-                            OT decision: {OT_STATUS_LABEL[selectedShift.compensable_time.overtime_authorization_status]}
-                          </p>
-                          <p className="mt-1 text-xs text-muted-foreground">{selectedShift.compensable_time.notice}</p>
-                        </div>
-                      </div>
-
-                      <div className="rounded-md border p-3 text-xs space-y-1">
-                        <p className="font-medium uppercase text-muted-foreground">Pay-policy facts</p>
-                        <p>
-                          Workweek starts: {WEEKDAY_NAMES[selectedShift.pay_policy.workweek.starts_on_weekday] ?? 'Sunday'} ({selectedShift.pay_policy.workweek.workweek_started_on}, {humanizeStatus(selectedShift.pay_policy.workweek.confirmation_status)})
-                        </p>
-                        <p>
-                          {audience === 'supervisor' || selectedShift.pay_policy.work_profile.overtime_review_applies !== undefined ? (
-                            <>
-                              Overtime review: {selectedShift.pay_policy.work_profile.overtime_review_applies ? 'Applies' : 'Not required'} ({humanizeStatus(selectedShift.pay_policy.work_profile.confirmation_status)})
-                            </>
-                          ) : (
-                            <>
-                              Work profile: {selectedShift.pay_policy.work_profile.pay_basis || 'unconfirmed'} · OT status: {humanizeStatus(selectedShift.pay_policy.work_profile.overtime_status)} ({humanizeStatus(selectedShift.pay_policy.work_profile.confirmation_status)})
-                            </>
-                          )}
-                        </p>
-                      </div>
-
-                      <OriginalShiftEvidence key={selectedShift.id} shift={selectedShift} />
-
-                      {selectedShift.exceptions.length > 0 && (
-                        <div className="rounded-md border p-3 space-y-2">
-                          <p className="font-medium text-xs uppercase text-muted-foreground">Recorded exceptions &amp; attestations</p>
-                          <ul className="space-y-1 text-xs">
-                            {selectedShift.exceptions.map((exc) => (
-                              <li key={exc.id} className="rounded bg-muted/40 p-2">
-                                <span className="font-medium">{exceptionTypeLabel(exc.exception_type)}</span> ({exc.authority_kind}) — {exc.reason}
-                                <span className="block text-muted-foreground">
-                                  Evidence: {exc.evidence_summary} · By: {exc.actor_name ?? exc.actor_label ?? 'Unknown'}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </CardContent>
-                  </Card>
-
-                  <Card>
-                    <CardHeader>
-                      <CardTitle>Record review decision</CardTitle>
-                    </CardHeader>
-                    <CardContent className="space-y-3">
-                      {staleDecisionDraft && staleDecisionDraft.shiftId === selectedShift.id && (
-                        <Alert tone="warning">
-                          <div className="space-y-2 text-xs">
-                            <p className="font-medium">
-                              Preserved stale decision draft (from earlier revision {staleDecisionDraft.staleRevisionToken})
-                            </p>
-                            <p>
-                              Status: {staleDecisionDraft.reviewStatus} · OT: {staleDecisionDraft.otStatus}
-                              {staleDecisionDraft.reason ? ` · Reason: ${staleDecisionDraft.reason}` : ''}
-                            </p>
-                            <p className="text-muted-foreground">
-                              Review the updated shift evidence above before reapplying or entering a new decision.
-                            </p>
-                            <div className="flex flex-wrap gap-2">
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                onClick={reapplyStaleDecisionDraft}
-                                disabled={isMutationBlocked}
-                              >
-                                Reapply decision draft to latest revision
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                onClick={() => setStaleDecisionDraft(null)}
-                              >
-                                Dismiss draft
-                              </Button>
-                            </div>
-                          </div>
-                        </Alert>
-                      )}
-                      <form className="space-y-3" onSubmit={(e) => void handleDecisionSubmit(e)}>
-                        <div className="grid gap-3 sm:grid-cols-2">
-                          <label className="space-y-1 text-sm">
-                            <span>Review status</span>
-                            <select
-                              aria-label="Review decision status"
-                              className="h-9 w-full rounded-md border bg-background px-2 text-sm"
-                              value={decisionStatus}
-                              disabled={isMutationBlocked}
-                              onChange={(e) => setDecisionStatus(e.target.value as ShiftDecisionStatus)}
+                  return (
+                    <li key={shift.id}>
+                      <article
+                        data-testid={`shift-row-${shift.id}`}
+                        className={`rounded-2xl border bg-white p-4 shadow-xs transition ${
+                          needsAttn
+                            ? 'border-warning-300 bg-gradient-to-r from-warning-50/50 via-white to-white'
+                            : 'border-neutral-200 hover:border-neutral-300'
+                        }`}
+                      >
+                        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                          {/* Worker + Time Summary */}
+                          <div className="flex min-w-0 flex-1 items-start gap-3">
+                            <span
+                              aria-hidden="true"
+                              className={`hidden h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold sm:inline-flex ${avatarTone}`}
                             >
-                              <option value="approved">Approved</option>
-                              <option value="denied">Denied</option>
-                              <option value="needs_correction">Needs correction</option>
-                            </select>
-                          </label>
+                              {workerInitials(name)}
+                            </span>
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <h2 className="break-words text-sm font-semibold text-neutral-900">
+                                    {name}
+                                  </h2>
+                                  <p className="mt-0.5 text-xs text-neutral-500">
+                                    {shift.review_group?.name || 'Unassigned'}
+                                    {' · '}
+                                    {shiftSourceLabel(shift)}
+                                  </p>
+                                </div>
+                                {/* Mobile hours readout top-right */}
+                                <div className="shrink-0 text-right lg:hidden">
+                                  <p className="text-base font-bold tabular-nums text-neutral-900">
+                                    {formatSecondsAsHours(shift.compensable_time.known_compensable_worked_seconds)}
+                                  </p>
+                                  {shift.compensable_time.weekly_overtime_seconds > 0 && (
+                                    <p className="text-[11px] font-semibold tabular-nums text-warning-800">
+                                      Week OT +{formatSecondsAsHours(shift.compensable_time.weekly_overtime_seconds)}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
 
-                          <label className="space-y-1 text-sm">
-                            <span>Overtime authorization</span>
-                            <select
-                              aria-label="Overtime authorization status"
-                              className="h-9 w-full rounded-md border bg-background px-2 text-sm"
-                              value={otStatus}
-                              disabled={isMutationBlocked}
-                              onChange={(e) => setOtStatus(e.target.value as OvertimeAuthorizationStatus)}
-                            >
-                              <option value="not_applicable">Not applicable</option>
-                              <option value="pending">Pending authorization</option>
-                              <option value="approved">Authorized</option>
-                              <option value="denied_unauthorized">Denied (unauthorized OT; worked time stays compensable)</option>
-                            </select>
-                          </label>
-                        </div>
-
-                        <Input
-                          label={isDecisionReasonRequired ? 'Decision reason (required)' : 'Decision note (optional)'}
-                          placeholder={decisionReasonPlaceholder(decisionStatus, otStatus)}
-                          helperText={decisionReasonHelperText(decisionStatus, otStatus)}
-                          required={isDecisionReasonRequired}
-                          value={decisionReason}
-                          disabled={isMutationBlocked}
-                          onChange={(e) => setDecisionReason(e.target.value)}
-                        />
-
-                        <Button
-                          type="submit"
-                          disabled={isDecisionSubmitDisabled}
-                        >
-                          Save decision
-                        </Button>
-                      </form>
-                    </CardContent>
-                  </Card>
-
-                  {selectedShift.status === 'completed' && (
-                    <Card>
-                      <CardHeader>
-                        <CardTitle>Record append-only shift correction</CardTitle>
-                      </CardHeader>
-                      <CardContent className="space-y-3">
-                        {staleCorrectionDraft && staleCorrectionDraft.shiftId === selectedShift.id && (
-                          <Alert tone="warning">
-                            <div className="space-y-2 text-xs">
-                              <p className="font-medium">
-                                Preserved stale correction draft (from earlier revision {staleCorrectionDraft.staleRevisionToken})
+                              <p className="text-sm font-medium text-neutral-800">
+                                {formatGuamWorkDate(shift.effective.clock_in_work_date)}
+                                {' · '}
+                                {formatGuamClockTime(shift.effective.clocked_in_at)}
+                                {' – '}
+                                {stillClockedIn
+                                  ? 'Still clocked in'
+                                  : shift.effective.clocked_out_at
+                                    ? formatGuamClockTime(shift.effective.clocked_out_at)
+                                    : humanizeStatus(shift.status)}
                               </p>
-                              <p>
-                                Reason: {staleCorrectionDraft.reason}
-                                {staleCorrectionDraft.clockInEdited ? ` · Clock-in: ${staleCorrectionDraft.clockIn}` : ''}
-                                {staleCorrectionDraft.clockOutEdited ? ` · Clock-out: ${staleCorrectionDraft.clockOut}` : ''}
-                                {staleCorrectionDraft.paidBreakEdited ? ` · Paid break: ${staleCorrectionDraft.paidBreakMins}m` : ''}
-                                {staleCorrectionDraft.unpaidBreakEdited ? ` · Unpaid break: ${staleCorrectionDraft.unpaidBreakMins}m` : ''}
-                                {realBreaksStaleEdited ? ' · Real break time edited' : ''}
+
+                              <p className="text-xs text-neutral-500">
+                                {formatShiftBreakSummary(shift)}
                               </p>
-                              <p className="text-muted-foreground">
-                                Review the updated shift evidence above before reapplying your edited fields to the latest revision.
-                              </p>
-                              <div className="flex flex-wrap gap-2">
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={reapplyStaleCorrectionDraft}
-                                  disabled={isMutationBlocked}
-                                >
-                                  Reapply correction draft to latest revision
-                                </Button>
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => setStaleCorrectionDraft(null)}
-                                >
-                                  Dismiss draft
-                                </Button>
+
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                <Badge variant={REVIEW_STATUS_BADGE[shift.current_review_status] ?? 'default'}>
+                                  {reviewStatusLabel(shift.current_review_status)}
+                                </Badge>
+                                {stillClockedIn && <Badge variant="warning">Still clocked in</Badge>}
+                                {shift.effective.corrected && <Badge variant="outline">Edited</Badge>}
+                                {shift.self_review_blocked && <Badge variant="outline">Own shift</Badge>}
+                                {shift.location_flagged && <Badge variant="warning">Location check</Badge>}
+                                {shift.compensable_time.overtime_flagged && (
+                                  <Badge variant="warning">
+                                    {OT_STATUS_LABEL[shift.compensable_time.overtime_authorization_status]}
+                                  </Badge>
+                                )}
+                                {exceptionLabels.map((label) => (
+                                  <Badge key={label} variant="warning">
+                                    {label}
+                                  </Badge>
+                                ))}
                               </div>
                             </div>
-                          </Alert>
-                        )}
-                        <form className="space-y-3" onSubmit={(e) => void handleCorrectionSubmit(e)}>
-                          <div className="grid gap-3 sm:grid-cols-2">
-                            <label className="space-y-1 text-sm">
-                              <span>Corrected clock-in (Pacific/Guam)</span>
-                              <Input
-                                type="datetime-local"
-                                step={1}
-                                aria-label="Corrected clock-in"
-                                value={corrClockIn}
-                                disabled={isMutationBlocked}
-                                onChange={(e) => {
-                                  setCorrClockIn(e.target.value);
-                                  setCorrClockInEdited(true);
-                                }}
-                              />
-                            </label>
-                            <label className="space-y-1 text-sm">
-                              <span>Corrected clock-out (Pacific/Guam)</span>
-                              <Input
-                                type="datetime-local"
-                                step={1}
-                                aria-label="Corrected clock-out"
-                                value={corrClockOut}
-                                disabled={isMutationBlocked}
-                                onChange={(e) => {
-                                  setCorrClockOut(e.target.value);
-                                  setCorrClockOutEdited(true);
-                                }}
-                              />
-                            </label>
-                            <label className="space-y-1 text-sm">
-                              <span>Paid break minutes</span>
-                              <Input
-                                type="number"
-                                min={0}
-                                step="any"
-                                aria-label="Paid break minutes"
-                                value={breakTotalsFromPreview && correctionPreview && (correctionPreview.usingRealBreaks || !corrPaidBreakEdited)
-                                  ? formatBreakMinutesInput(correctionPreview.paidSeconds)
-                                  : corrPaidBreakMins}
-                                readOnly={Boolean(correctionPreview?.usingRealBreaks)}
-                                title={correctionPreview?.usingRealBreaks ? 'Set by the real break time below' : undefined}
-                                disabled={isMutationBlocked}
-                                onChange={(e) => {
-                                  setCorrPaidBreakMins(e.target.value);
-                                  setCorrPaidBreakEdited(true);
-                                }}
-                              />
-                            </label>
-                            <label className="space-y-1 text-sm">
-                              <span>Unpaid break minutes</span>
-                              <Input
-                                type="number"
-                                min={0}
-                                step="any"
-                                aria-label="Unpaid break minutes"
-                                value={breakTotalsFromPreview && correctionPreview && (correctionPreview.usingRealBreaks || !corrUnpaidBreakEdited)
-                                  ? formatBreakMinutesInput(correctionPreview.unpaidSeconds)
-                                  : corrUnpaidBreakMins}
-                                readOnly={Boolean(correctionPreview?.usingRealBreaks)}
-                                title={correctionPreview?.usingRealBreaks ? 'Set by the real break time below' : undefined}
-                                disabled={isMutationBlocked}
-                                onChange={(e) => {
-                                  setCorrUnpaidBreakMins(e.target.value);
-                                  setCorrUnpaidBreakEdited(true);
-                                }}
-                              />
-                            </label>
                           </div>
 
-                          {longBreakSources.length > 0 && correctionPreview && (
-                            <fieldset className="space-y-3 rounded-md border p-3" aria-describedby="real-break-help">
-                              <legend className="px-1 text-sm font-medium">Real break time</legend>
-                              <p id="real-break-help" className="text-xs text-muted-foreground">
-                                This break ran past its limit, so it was saved as paid. If the worker really took an unpaid meal,
-                                enter when it started and ended. The rest of the break counts as work.
+                          {/* Desktop Hours + Row Actions */}
+                          <div className="flex flex-col gap-2 lg:shrink-0 lg:flex-row lg:items-center lg:gap-4">
+                            <div className="hidden text-right lg:block">
+                              <p className="text-base font-bold tabular-nums text-neutral-900">
+                                {formatSecondsAsHours(shift.compensable_time.known_compensable_worked_seconds)}
                               </p>
-                              {longBreakSources.map((source, index) => {
-                                const draft = realBreakDrafts[source.source_break_id];
-                                if (!draft) return null;
-                                const label = BREAK_TYPE_WORDS[source.break_type] ?? 'Break';
-                                const fieldsDisabled = isMutationBlocked || !draft.enabled;
-                                const problem = correctionPreview.problems[source.source_break_id];
-                                // With several flagged breaks, each field's name says which break it belongs to.
-                                const nameSuffix = longBreakSources.length > 1 ? `, break ${index + 1}` : '';
-                                const fieldName = (visible: string) => (nameSuffix ? `${visible}${nameSuffix}` : undefined);
-                                const titleId = `real-break-${source.source_break_id}-title`;
-                                return (
-                                  <div
-                                    key={source.source_break_id}
-                                    role="group"
-                                    aria-labelledby={titleId}
-                                    className="space-y-2"
-                                    data-testid={`real-break-${source.source_break_id}`}
-                                  >
-                                    <label className="flex items-start gap-2 text-sm">
-                                      <input
-                                        type="checkbox"
-                                        className="mt-1 h-4 w-4"
-                                        checked={draft.enabled}
-                                        disabled={isMutationBlocked}
-                                        onChange={(e) => updateRealBreak(source.source_break_id, { enabled: e.target.checked })}
-                                      />
-                                      <span id={titleId}>
-                                        Take the real meal off this {label.toLowerCase()}: recorded {formatGuamTime(source.started_at)} to{' '}
-                                        {formatGuamTime(source.ended_at)} ({formatDurationWords(source.duration_seconds)})
-                                      </span>
-                                    </label>
-                                    <div className="grid gap-3 sm:grid-cols-2">
-                                      <label className="space-y-1 text-sm">
-                                        <span>Real break start (Pacific/Guam)</span>
-                                        <Input
-                                          type="datetime-local"
-                                          step={1}
-                                          aria-label={fieldName('Real break start (Pacific/Guam)')}
-                                          value={draft.start}
-                                          disabled={fieldsDisabled}
-                                          onChange={(e) => updateRealBreak(source.source_break_id, { start: e.target.value })}
-                                        />
-                                      </label>
-                                      <label className="space-y-1 text-sm">
-                                        <span>Real break end (Pacific/Guam)</span>
-                                        <Input
-                                          type="datetime-local"
-                                          step={1}
-                                          aria-label={fieldName('Real break end (Pacific/Guam)')}
-                                          value={draft.end}
-                                          disabled={fieldsDisabled}
-                                          onChange={(e) => updateRealBreak(source.source_break_id, { end: e.target.value })}
-                                        />
-                                      </label>
-                                      <label className="space-y-1 text-sm sm:col-span-2">
-                                        <span>How you know they did no work</span>
-                                        <select
-                                          aria-label={fieldName('How you know they did no work')}
-                                          className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                          value={draft.reliefBasis}
-                                          disabled={fieldsDisabled}
-                                          onChange={(e) => updateRealBreak(source.source_break_id, { reliefBasis: e.target.value as MealReliefBasis })}
-                                        >
-                                          <option value="confirmed_with_worker">I confirmed it with the worker</option>
-                                          <option value="worker_answer_at_kiosk" disabled={!source.worker_said_relieved}>
-                                            {source.worker_said_relieved
-                                              ? 'The worker said so at the time clock'
-                                              : 'The worker said so at the time clock (not recorded)'}
-                                          </option>
-                                        </select>
-                                      </label>
-                                    </div>
-                                    <p
-                                      className="min-h-9 text-xs text-red-700"
-                                      aria-live="polite"
-                                      data-testid={`real-break-problem-${source.source_break_id}`}
-                                    >
-                                      {draft.enabled ? (problem ?? '') : ''}
-                                    </p>
-                                  </div>
-                                );
-                              })}
-                              <dl className="grid grid-cols-3 gap-2 rounded-md bg-muted/50 p-2 text-sm" data-testid="correction-preview">
-                                <div>
-                                  <dt className="text-xs text-muted-foreground">Paid breaks</dt>
-                                  <dd className="font-medium">{formatDurationWords(correctionPreview.paidSeconds)}</dd>
-                                </div>
-                                <div>
-                                  <dt className="text-xs text-muted-foreground">Unpaid meals</dt>
-                                  <dd className="font-medium">{formatDurationWords(correctionPreview.unpaidSeconds)}</dd>
-                                </div>
-                                <div>
-                                  <dt className="text-xs text-muted-foreground">Worked</dt>
-                                  <dd className="font-medium">{formatDurationWords(correctionPreview.workedSeconds)}</dd>
-                                </div>
-                              </dl>
-                            </fieldset>
-                          )}
+                              {shift.compensable_time.weekly_overtime_seconds > 0 && (
+                                <p className="text-[11px] font-semibold tabular-nums text-warning-800">
+                                  Week OT +{formatSecondsAsHours(shift.compensable_time.weekly_overtime_seconds)}
+                                </p>
+                              )}
+                            </div>
 
-                          <label className="block space-y-1 text-sm">
-                            <span>Correction reason</span>
-                            <Input
-                              aria-label="Correction reason"
-                              placeholder="Explain why the worked interval or break totals are being corrected"
-                              value={corrReason}
-                              disabled={isMutationBlocked}
-                              onChange={(e) => setCorrReason(e.target.value)}
-                            />
-                          </label>
-
-                          <Button
-                            type="submit"
-                            variant="outline"
-                            disabled={
-                              isMutationBlocked || !corrReason.trim() || !corrClockIn || !corrClockOut
-                              || correctionPreview?.valid === false
-                            }
-                          >
-                            Record correction
-                          </Button>
-                          <p
-                            role="status"
-                            aria-live="polite"
-                            data-testid="correction-status"
-                            className={`min-h-10 text-sm ${correctionStatus?.tone === 'error' ? 'text-red-700' : 'text-emerald-700'}`}
-                          >
-                            {correctionStatus?.message ?? ''}
-                          </p>
-                        </form>
-                      </CardContent>
-                    </Card>
-                  )}
-
-                  {canAttest && (Boolean(selectedShift.policy_summary.meal_waiver_pending_employer_attestation)
-                    || Boolean(selectedShift.policy_summary.split_shift_emergency_pending_approval)) && (
-                    <Card>
-                      <CardHeader>
-                        <CardTitle>Employer exception attestation</CardTitle>
-                      </CardHeader>
-                      <CardContent>
-                        <form className="space-y-3" onSubmit={(e) => void handleAttestSubmit(e)}>
-                          <div className="grid gap-3 sm:grid-cols-2">
-                            <label className="space-y-1 text-sm">
-                              <span>Exception type</span>
-                              <select
-                                aria-label="Attestation exception type"
-                                className="h-9 w-full rounded-md border bg-background px-2 text-sm"
-                                value={attestType}
-                                disabled={isMutationBlocked}
-                                onChange={(e) => setAttestType(e.target.value as 'meal_waiver' | 'split_shift_emergency')}
+                            <div
+                              className={`grid gap-2 ${
+                                canQuickApprove ? 'grid-cols-2 lg:flex lg:items-center' : 'grid-cols-1 lg:flex lg:items-center'
+                              }`}
+                            >
+                              {canQuickApprove && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  loading={isApproving}
+                                  loadingLabel="Approving…"
+                                  disabled={isApproving}
+                                  aria-label={`Approve ${name}'s shift`}
+                                  className="min-h-11 bg-success-600 text-white hover:bg-success-700 sm:min-h-9"
+                                  onClick={() => void handleQuickApprove(shift)}
+                                >
+                                  <Check className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                                  Approve
+                                </Button>
+                              )}
+                              <Button
+                                type="button"
+                                variant={needsAttn && !canQuickApprove ? 'primary' : 'outline'}
+                                size="sm"
+                                aria-label={drawerActionAriaLabel}
+                                className={
+                                  needsAttn && !canQuickApprove
+                                    ? 'min-h-11 bg-warning-600 text-white hover:bg-warning-700 sm:min-h-9'
+                                    : 'min-h-11 sm:min-h-9'
+                                }
+                                onClick={() => void openShiftDrawer(shift.id)}
                               >
-                                <option value="meal_waiver">Meal waiver</option>
-                                <option value="split_shift_emergency">Split-shift extraordinary emergency</option>
-                              </select>
-                            </label>
-                            {attestType === 'meal_waiver' ? (
-                              <label className="space-y-1 text-sm">
-                                <span>Guam work date</span>
-                                <Input
-                                  aria-label="Attestation work date"
-                                  value={attestWorkDate}
-                                  disabled={isMutationBlocked}
-                                  onChange={(e) => setAttestWorkDate(e.target.value)}
-                                />
-                              </label>
-                            ) : (
-                              <label className="space-y-1 text-sm">
-                                <span>Paired shift ID</span>
-                                <Input
-                                  aria-label="Attestation paired shift ID"
-                                  value={attestRelatedShiftId}
-                                  disabled={isMutationBlocked}
-                                  onChange={(e) => setAttestRelatedShiftId(e.target.value)}
-                                />
-                              </label>
-                            )}
+                                <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                                {drawerActionLabel}
+                              </Button>
+                            </div>
                           </div>
-                          <Input
-                            aria-label="Attestation reason"
-                            placeholder="Employer attestation reason"
-                            value={attestReason}
-                            disabled={isMutationBlocked}
-                            onChange={(e) => setAttestReason(e.target.value)}
-                          />
-                          <Input
-                            aria-label="Attestation evidence summary"
-                            placeholder="Supporting documentation summary"
-                            value={attestEvidence}
-                            disabled={isMutationBlocked}
-                            onChange={(e) => setAttestEvidence(e.target.value)}
-                          />
-                          <Button
-                            type="submit"
-                            variant="outline"
-                            disabled={isMutationBlocked || !attestReason.trim() || !attestEvidence.trim()}
-                          >
-                            Record employer attestation
-                          </Button>
-                        </form>
-                      </CardContent>
-                    </Card>
-                  )}
+                        </div>
+                      </article>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
 
-                  <Card>
-                    <CardHeader>
-                      <CardTitle>Audit trail: prior decisions &amp; corrections</CardTitle>
-                    </CardHeader>
-                    <CardContent className="space-y-4 text-xs">
-                      <div>
-                        <p className="font-medium uppercase text-muted-foreground">Review decisions ({selectedShift.decisions.length})</p>
-                        {selectedShift.decisions.length === 0 ? (
-                          <p className="mt-1 text-muted-foreground">No decisions recorded yet.</p>
-                        ) : (
-                          <ul className="mt-1 space-y-1.5">
-                            {selectedShift.decisions.map((dec) => (
-                              <li key={dec.id} className="break-words rounded border p-2">
-                                <span className="font-medium">Decision #{dec.decision_number}</span> — {dec.review_status} · OT: {dec.overtime_authorization_status} · Compensable: {formatSecondsAsHours(dec.compensable_worked_seconds)} (rev {dec.target_source_revision})
-                                <span className="block text-muted-foreground">
-                                  {dec.reason ? `Reason: ${dec.reason} · ` : ''}By: {dec.actor_name || `User #${dec.actor_user_id}`} at {dec.decided_at}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-
-                      <div>
-                        <p className="font-medium uppercase text-muted-foreground">Corrections ({selectedShift.corrections.length})</p>
-                        {selectedShift.corrections.length === 0 ? (
-                          <p className="mt-1 text-muted-foreground">No corrections recorded yet.</p>
-                        ) : (
-                          <ul className="mt-1 space-y-1.5">
-                            {selectedShift.corrections.map((corr) => (
-                              <li key={corr.id} className="rounded border p-2">
-                                <span className="font-medium">Revision #{corr.revision_number}</span> — Worked: {formatSecondsAsHours(corr.corrected_worked_seconds)} ({corr.corrected_clocked_in_at} → {corr.corrected_clocked_out_at})
-                                <span className="block text-muted-foreground">
-                                  Reason: {corr.reason} · By: {corr.actor_name || `User #${corr.actor_user_id}`} at {corr.recorded_at}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    </CardContent>
-                  </Card>
-                </>
-              )}
-            </div>
-          </div>
+            {(pageCursors.length > 1 || workspace.pagination?.next_cursor) && (
+              <div className="flex items-center justify-between gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={loading || pageCursors.length === 1}
+                  onClick={() => changeQueuePage(pageCursors.slice(0, -1))}
+                >
+                  Newer shifts
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={loading || !workspace.pagination?.next_cursor}
+                  onClick={() => {
+                    const cursor = workspace.pagination?.next_cursor;
+                    if (cursor) changeQueuePage([...pageCursors, cursor]);
+                  }}
+                >
+                  Older shifts
+                </Button>
+              </div>
+            )}
+          </section>
         </>
+      )}
+
+      {/* Slide-over Fix / Details Drawer */}
+      <ShiftFixDrawer
+        open={drawerOpen}
+        onClose={closeDrawer}
+        returnFocusRef={drawerReturnFocusRef}
+        audience={audience}
+        canAttest={canAttest}
+        shift={selectedShift}
+        detailLoading={detailLoading}
+        saving={saving}
+        error={error}
+        conflictMessage={conflictMessage}
+        refreshBlocked={Boolean(requestedShiftId && refreshBlockedShiftId === requestedShiftId)}
+        onRetryRefresh={() => {
+          if (requestedShiftId) void openShiftDrawer(requestedShiftId);
+        }}
+        decisionStatus={decisionStatus}
+        onDecisionStatusChange={(status) => {
+          setDecisionStatus(status);
+          setDecisionStatusEdited(true);
+        }}
+        otStatus={otStatus}
+        onOtStatusChange={(status) => {
+          setOtStatus(status);
+          setOtStatusEdited(true);
+        }}
+        decisionReason={decisionReason}
+        onDecisionReasonChange={setDecisionReason}
+        isDecisionReasonRequired={isDecisionReasonRequired}
+        isDecisionSubmitDisabled={isDecisionSubmitDisabled}
+        onDecisionSubmit={(e) => void handleDecisionSubmit(e)}
+        corrClockIn={corrClockIn}
+        corrClockOut={corrClockOut}
+        corrPaidBreakMins={corrPaidBreakMins}
+        corrUnpaidBreakMins={corrUnpaidBreakMins}
+        corrPaidBreakEdited={corrPaidBreakEdited}
+        corrUnpaidBreakEdited={corrUnpaidBreakEdited}
+        paidBreakError={paidBreakError}
+        unpaidBreakError={unpaidBreakError}
+        hasTimeEdits={hasTimeEdits}
+        onCorrClockInChange={(value) => {
+          resetPriorOtApprovalOnTimeEdit();
+          setCorrClockIn(value);
+          setCorrClockInEdited(true);
+        }}
+        onCorrClockOutChange={(value) => {
+          resetPriorOtApprovalOnTimeEdit();
+          setCorrClockOut(value);
+          setCorrClockOutEdited(true);
+        }}
+        onCorrPaidBreakChange={(value) => {
+          resetPriorOtApprovalOnTimeEdit();
+          setCorrPaidBreakMins(value);
+          setCorrPaidBreakEdited(true);
+        }}
+        onCorrUnpaidBreakChange={(value) => {
+          resetPriorOtApprovalOnTimeEdit();
+          setCorrUnpaidBreakMins(value);
+          setCorrUnpaidBreakEdited(true);
+        }}
+        realBreakDrafts={realBreakDrafts}
+        onUpdateRealBreak={updateRealBreak}
+        correctionPreview={correctionPreview}
+        correctionStatus={correctionStatus}
+        onSaveTimeEditsOnly={() => void handleSaveTimeEditsOnly()}
+        staleDecisionDraft={staleDecisionDraft}
+        onReapplyStaleDecision={reapplyStaleDecisionDraft}
+        onDismissStaleDecision={() => setStaleDecisionDraft(null)}
+        staleCorrectionDraft={staleCorrectionDraft}
+        realBreaksStaleEdited={realBreaksStaleEdited}
+        onReapplyStaleCorrection={reapplyStaleCorrectionDraft}
+        onDismissStaleCorrection={() => setStaleCorrectionDraft(null)}
+        attestType={attestType}
+        onAttestTypeChange={setAttestType}
+        attestWorkDate={attestWorkDate}
+        onAttestWorkDateChange={setAttestWorkDate}
+        attestRelatedShiftId={attestRelatedShiftId}
+        onAttestRelatedShiftIdChange={setAttestRelatedShiftId}
+        attestReason={attestReason}
+        onAttestReasonChange={setAttestReason}
+        attestEvidence={attestEvidence}
+        onAttestEvidenceChange={setAttestEvidence}
+        onAttestSubmit={(e) => void handleAttestSubmit(e)}
+        isMutationBlocked={isMutationBlocked}
+      />
+        </section>
       )}
     </div>
   );

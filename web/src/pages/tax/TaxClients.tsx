@@ -10,10 +10,15 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxClientFormDialog } from '@/components/tax/TaxClientFormDialog';
 import { Segmented } from '@/components/tax/TaxFormParts';
-import { CLIENT_TYPE_LABELS, clientListReturnKey, FILING_STATUS_LABELS, taxClientPath } from '@/lib/tax-practice';
+import {
+  CLIENT_TYPE_LABELS, clientListReturnKey, FILING_STATUS_LABELS, isReturnLate, taxClientPath, taxReturnPath,
+} from '@/lib/tax-practice';
+import { fetchTaxReturnsUpToCap } from '@/lib/tax-returns-loader';
 import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
-import { taxPracticeApi, type Paged, type TaxArchiveFilter, type TaxClientSummary, type TaxClientType } from '@/services/tax-practice';
+import {
+  taxPracticeApi, type Paged, type TaxArchiveFilter, type TaxClientSummary, type TaxClientType, type TaxReturnSummary,
+} from '@/services/tax-practice';
 
 const PER_PAGE = 50;
 
@@ -59,6 +64,8 @@ export function TaxClients(): ReactElement {
   const [loadError, setLoadError] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
+  const [latestReturnsByClient, setLatestReturnsByClient] = useState<Map<number, TaxReturnSummary>>(new Map());
+  const [latestReturnsSummary, setLatestReturnsSummary] = useState<{ loaded: number; total: number; capped: boolean }>();
 
   // The list's search and filters live in the URL, so back, reload and a
   // shared link land on the same list (UX-05).
@@ -110,6 +117,25 @@ export function TaxClients(): ReactElement {
     return () => controller.abort();
   }, [query, type, status, page, attempt]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchTaxReturnsUpToCap({}, { signal: controller.signal })
+      .then((batch) => {
+        if (controller.signal.aborted) return;
+        const map = new Map<number, TaxReturnSummary>();
+        for (const item of batch.items) {
+          const existing = map.get(item.tax_client_id);
+          if (!existing || item.tax_year > existing.tax_year || (item.tax_year === existing.tax_year && item.id > existing.id)) {
+            map.set(item.tax_client_id, item);
+          }
+        }
+        setLatestReturnsByClient(map);
+        setLatestReturnsSummary({ loaded: batch.items.length, total: batch.total, capped: batch.capped });
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [attempt]);
+
   const filtered = query !== '' || type !== 'all' || status !== 'active';
   const pageCount = result ? Math.max(1, Math.ceil(result.total / PER_PAGE)) : 1;
   const range = useMemo(() => {
@@ -128,7 +154,7 @@ export function TaxClients(): ReactElement {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950 sm:text-3xl">Tax clients</h1>
-          <p className="mt-1.5 max-w-2xl text-sm leading-6 text-neutral-600">Individuals and businesses your practice prepares returns for.</p>
+          <p className="mt-1.5 max-w-2xl text-sm leading-6 text-neutral-600">Individuals and businesses your practice prepares returns for. All dates and times are Guam time.</p>
         </div>
         <div className="flex flex-col-reverse gap-2 sm:flex-row">
           {isAdmin && (
@@ -146,7 +172,7 @@ export function TaxClients(): ReactElement {
           <Input
             aria-label="Search clients"
             type="search"
-            placeholder="Search by name or email"
+            placeholder="Search by name, business, email or phone"
             className="pl-10"
             value={searchText}
             onChange={(event) => setSearchText(event.target.value)}
@@ -195,7 +221,7 @@ export function TaxClients(): ReactElement {
           ) : filtered ? (
             <>
               <h2 className="text-base font-bold text-neutral-950">No clients match</h2>
-              <p className="mt-1 text-sm text-neutral-600">Try another name or email, or clear the filters.</p>
+              <p className="mt-1 text-sm text-neutral-600">Try another name, business, email or phone, or clear the filters.</p>
               <Button type="button" variant="outline" className="mt-4" onClick={clearFilters}>Clear filters</Button>
             </>
           ) : (
@@ -212,22 +238,33 @@ export function TaxClients(): ReactElement {
       ) : result ? (
         <div className={loading ? 'opacity-60 transition-opacity motion-reduce:transition-none' : undefined} aria-busy={loading || undefined}>
           <ul className="space-y-2 sm:hidden" aria-label="Tax clients">
-            {result.items.map((client) => (
-              <li key={client.id}>
-                <Link to={taxClientPath(client.id)} className="block rounded-2xl border border-neutral-200 bg-white p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
-                  <span className="flex items-start justify-between gap-3">
-                    <span className="flex min-w-0 items-center gap-2">
-                      <ClientIcon type={client.client_type} />
-                      <span className="truncate font-semibold text-neutral-950">{client.display_name}</span>
+            {result.items.map((client) => {
+              const latest = latestReturnsByClient.get(client.id);
+              const late = latest ? isReturnLate(latest) : false;
+              return (
+                <li key={client.id}>
+                  <Link to={taxClientPath(client.id)} className="block rounded-2xl border border-neutral-200 bg-white p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+                    <span className="flex items-start justify-between gap-3">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <ClientIcon type={client.client_type} />
+                        <span className="truncate font-semibold text-neutral-950">{client.display_name}</span>
+                      </span>
+                      <StatusBadge client={client} />
                     </span>
-                    <StatusBadge client={client} />
-                  </span>
-                  <span className="mt-1 block truncate text-sm text-neutral-600">
-                    {CLIENT_TYPE_LABELS[client.client_type]}{client.email ? ` · ${client.email}` : ''}
-                  </span>
-                </Link>
-              </li>
-            ))}
+                    <span className="mt-1 block truncate text-sm text-neutral-600">
+                      {CLIENT_TYPE_LABELS[client.client_type]}{client.email ? ` · ${client.email}` : ''}
+                    </span>
+                    {latest && (
+                      <span className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-neutral-600">
+                        <span>{latest.tax_year}:</span>
+                        <Badge variant={latest.stage?.is_terminal ? 'success' : latest.stage ? 'info' : 'default'}>{latest.stage?.name ?? 'No stage yet'}</Badge>
+                        {late && <Badge variant="danger">Late</Badge>}
+                      </span>
+                    )}
+                  </Link>
+                </li>
+              );
+            })}
           </ul>
           <div className="hidden overflow-hidden rounded-2xl border border-neutral-200 bg-white sm:block">
             <Table stickyHeader containerClassName="max-h-[calc(100dvh-20rem)]" aria-label="Tax clients">
@@ -235,6 +272,7 @@ export function TaxClients(): ReactElement {
                 <TableRow>
                   <TableHead stickyLeft className="z-30 min-w-56 bg-neutral-50">Client</TableHead>
                   <TableHead className="bg-neutral-50">Type</TableHead>
+                  <TableHead className="bg-neutral-50">Latest return</TableHead>
                   <TableHead className="bg-neutral-50">Email</TableHead>
                   <TableHead className="bg-neutral-50">Phone</TableHead>
                   <TableHead className="bg-neutral-50">Filing status</TableHead>
@@ -243,25 +281,43 @@ export function TaxClients(): ReactElement {
                 </TableRow>
               </TableHeader>
               <TableBody className="bg-white">
-                {result.items.map((client) => (
-                  <TableRow key={client.id} className="bg-white">
-                    <TableCell stickyLeft className="bg-white py-3">
-                      <Link to={taxClientPath(client.id)} className="flex min-h-10 items-center gap-2 font-semibold text-primary-800 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
-                        <ClientIcon type={client.client_type} />
-                        <span className="max-w-[18rem] truncate">{client.display_name}</span>
-                      </Link>
-                    </TableCell>
-                    <TableCell className="py-3 text-neutral-700">{CLIENT_TYPE_LABELS[client.client_type]}</TableCell>
-                    <TableCell className="py-3 text-neutral-700">{client.email ?? '—'}</TableCell>
-                    <TableCell className="py-3 text-neutral-700">{client.phone ?? '—'}</TableCell>
-                    <TableCell className="py-3 text-neutral-700">{client.filing_status ? FILING_STATUS_LABELS[client.filing_status] : '—'}</TableCell>
-                    <TableCell className="py-3"><StatusBadge client={client} /></TableCell>
-                    <TableCell className="py-3 text-neutral-700">{formatGuamDate(client.updated_at)}</TableCell>
-                  </TableRow>
-                ))}
+                {result.items.map((client) => {
+                  const latest = latestReturnsByClient.get(client.id);
+                  const late = latest ? isReturnLate(latest) : false;
+                  return (
+                    <TableRow key={client.id} className="bg-white">
+                      <TableCell stickyLeft className="bg-white py-3">
+                        <Link to={taxClientPath(client.id)} className="flex min-h-10 items-center gap-2 font-semibold text-primary-800 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+                          <ClientIcon type={client.client_type} />
+                          <span className="max-w-[18rem] truncate">{client.display_name}</span>
+                        </Link>
+                      </TableCell>
+                      <TableCell className="py-3 text-neutral-700">{CLIENT_TYPE_LABELS[client.client_type]}</TableCell>
+                      <TableCell className="whitespace-nowrap py-3">
+                        {latest ? (
+                          <Link to={taxReturnPath(latest.id)} className="inline-flex items-center gap-1.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+                            <span className="text-xs font-semibold tabular-nums text-neutral-600">{latest.tax_year}</span>
+                            <Badge variant={latest.stage?.is_terminal ? 'success' : latest.stage ? 'info' : 'default'}>{latest.stage?.name ?? 'No stage yet'}</Badge>
+                            {late && <Badge variant="danger">Late</Badge>}
+                          </Link>
+                        ) : <span className="text-neutral-400">—</span>}
+                      </TableCell>
+                      <TableCell className="py-3 text-neutral-700">{client.email ?? '—'}</TableCell>
+                      <TableCell className="py-3 text-neutral-700">{client.phone ?? '—'}</TableCell>
+                      <TableCell className="py-3 text-neutral-700">{client.filing_status ? FILING_STATUS_LABELS[client.filing_status] : '—'}</TableCell>
+                      <TableCell className="py-3"><StatusBadge client={client} /></TableCell>
+                      <TableCell className="py-3 text-neutral-700">{formatGuamDate(client.updated_at)}</TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </div>
+          {latestReturnsSummary?.capped && (
+            <p className="mt-2 text-xs text-neutral-600">
+              Latest return badges reflect the newest {latestReturnsSummary.loaded} of {latestReturnsSummary.total} returns. Open a client to see all of their returns.
+            </p>
+          )}
           <nav aria-label="Client pages" className="mt-3 flex items-center justify-between gap-3 text-sm text-neutral-600">
             <span>{range}</span>
             {pageCount > 1 && (

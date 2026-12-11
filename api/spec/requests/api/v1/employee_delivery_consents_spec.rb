@@ -468,6 +468,165 @@ RSpec.describe "Employee electronic-delivery consents", :portal_notifications, t
     end
   end
 
+  describe "withdrawal confirmation email (26 CFR 31.6051-1(j)(3)(v)(B))" do
+    include ActiveJob::TestHelper
+
+    def consent!(kind)
+      disclosure = DeliveryDisclosure.current_for(kind)
+      DeliveryConsent.create!(
+        company: company, user: worker, employee: employee, employee_account_link: link, delivery_disclosure: disclosure,
+        kind: kind, disclosure_version: disclosure.version, disclosure_digest: disclosure.digest, given_at: 1.minute.ago,
+        method: kind == "w2gu" ? "employee_portal_pdf_verified" : "employee_portal_checkbox",
+        access_proof_verified_at: (1.minute.ago if kind == "w2gu")
+      )
+    end
+
+    def withdraw!(kind)
+      post "#{base}/withdraw", params: { kind: kind }, headers: employee_headers(fva: [ 25, 25 ]), as: :json
+      expect(response).to have_http_status(:ok)
+      response.parsed_body.fetch("consents").find { |c| c["kind"] == kind }
+    end
+
+    def confirmation_audits(outcome)
+      AuditLog.where(action: "employee_delivery_consents#withdrawal_confirmation_#{outcome}")
+    end
+
+    it "emails one W-2GU confirmation with the Guam effective date, paper copies and how to consent again" do
+      consent = consent!("w2gu")
+      # 8 p.m. UTC is already the next day on Guam (UTC+10).
+      withdrawn_at = 1.day.from_now.utc.change(hour: 20)
+      guam_date = (withdrawn_at.to_date + 1).strftime("%B %-d, %Y")
+
+      with_portal_email do
+        item = travel_to(withdrawn_at) { withdraw!("w2gu") }
+        expect(item).to include("status" => "withdrawn", "withdrawal_confirmation" => { "status" => "sending" })
+        expect(SendDeliveryConsentWithdrawalConfirmationJob).to have_been_enqueued.with(consent.id).exactly(:once)
+
+        perform_enqueued_jobs(only: SendDeliveryConsentWithdrawalConfirmationJob)
+        email = captured_portal_emails.sole
+        expect(email).to include(to: "jordan.reyes@example.test", idempotency_key: "delivery-consent-withdrawn-#{consent.id}",
+          subject: "Confirmation: you turned off electronic Form W-2GU")
+        expect(email[:from]).to include("Harbor Finch Bistro via Cornerstone Payroll")
+        expect(email[:text]).to include(
+          "you withdrew your consent to receive your Form W-2GU (Guam Wage and Tax Statement) electronically from Harbor Finch Bistro",
+          "Effective date: #{guam_date} (Guam time)",
+          "will furnish your Form W-2GU on paper, at no charge",
+          "give consent again at any time in your employee app under My info",
+          "#{EmployeeLinkHelpers::APP_URL}/my-info"
+        )
+        expect(email[:html]).to include(guam_date, "Open My info")
+        expect(email[:text]).not_to match(/\$|\d{3}-\d{2}-\d{4}|SSN|Social Security/)
+
+        expect(consent.reload).to have_attributes(withdrawal_confirmation_status: "sent", withdrawal_confirmation_attempts: 1,
+          withdrawal_confirmation_recipient_email: "jordan.reyes@example.test")
+        expect(confirmation_audits("sent").sole).to have_attributes(record_type: "delivery_consents", record_id: consent.id,
+          company_id: company.id, actor_type: "system_job")
+        expect(confirmation_audits("sent").sole.metadata).to include("kind" => "w2gu", "attempt" => 1,
+          "effective_on" => (withdrawn_at.to_date + 1).iso8601)
+        expect(AuditLog.find_by!(action: "employee_delivery_consents#withdraw").metadata).to include("withdrawal_confirmation" => "pending")
+
+        get base, headers: employee_headers
+        expect(response.parsed_body.fetch("consents").find { |c| c["kind"] == "w2gu" }["withdrawal_confirmation"])
+          .to eq("status" => "sent")
+
+        # Never twice: another job run, the sweep and a repeated withdrawal send nothing more.
+        SendDeliveryConsentWithdrawalConfirmationJob.perform_now(consent.id)
+        SendDeliveryConsentWithdrawalConfirmationJob.perform_now
+        travel_to(withdrawn_at + 1.minute) { withdraw!("w2gu") }
+        perform_enqueued_jobs(only: SendDeliveryConsentWithdrawalConfirmationJob)
+        expect(captured_portal_emails.size).to eq(1)
+        expect(confirmation_audits("sent").count).to eq(1)
+      end
+    end
+
+    it "confirms a pay statement withdrawal in its own words" do
+      consent!("pay_statements")
+      with_portal_email do
+        withdraw!("pay_statements")
+        perform_enqueued_jobs(only: SendDeliveryConsentWithdrawalConfirmationJob)
+        email = captured_portal_emails.sole
+        expect(email[:subject]).to eq("Confirmation: you turned off electronic pay statements")
+        expect(email[:text]).to include("your pay statements (pay stubs)", "Harbor Finch Bistro will give you paper pay statements from now on.")
+        expect(email[:text]).not_to include("W-2GU")
+      end
+    end
+
+    it "sends nothing while portal email notifications are off, and records why" do
+      consent = consent!("pay_statements")
+      item = with_portal_email(enabled: false) { withdraw!("pay_statements") }
+
+      expect(item["withdrawal_confirmation"]).to eq("status" => "not_sent", "reason" => "email_delivery_disabled")
+      expect(SendDeliveryConsentWithdrawalConfirmationJob).not_to have_been_enqueued
+      expect(captured_portal_emails).to be_empty
+      expect(consent.reload).to have_attributes(withdrawal_confirmation_status: "skipped",
+        withdrawal_confirmation_skip_reason: "email_delivery_disabled")
+      expect(confirmation_audits("skipped").sole.metadata).to include("skip_reason" => "email_delivery_disabled")
+    end
+
+    it "records a missing verified email and tells the app, without sending" do
+      employee.update!(email_verified_at: nil)
+      consent = consent!("w2gu")
+      with_portal_email do
+        item = withdraw!("w2gu")
+        expect(item["withdrawal_confirmation"]).to eq("status" => "not_sent", "reason" => "email_not_verified")
+        perform_enqueued_jobs(only: SendDeliveryConsentWithdrawalConfirmationJob)
+        expect(captured_portal_emails).to be_empty
+      end
+      expect(consent.reload).to have_attributes(withdrawal_confirmation_status: "skipped",
+        withdrawal_confirmation_skip_reason: "email_not_verified")
+      audit = confirmation_audits("skipped").sole
+      expect(audit).to have_attributes(user_id: worker.id, record_id: consent.id)
+      expect(audit.metadata).to include("skip_reason" => "email_not_verified", "kind" => "w2gu")
+      expect(AuditLog.find_by!(action: "employee_delivery_consents#withdraw").metadata)
+        .to include("withdrawal_confirmation" => "skipped", "withdrawal_confirmation_skip_reason" => "email_not_verified")
+    end
+
+    it "refuses a Clerk impersonated (act) session on consent, keep paper and withdrawal, so no email goes out" do
+      consent = consent!("w2gu")
+      disclosure = DeliveryDisclosure.current_for("pay_statements")
+      impersonated = employee_headers(act: { "sub" => "user_support" })
+
+      with_portal_email do
+        [
+          [ "#{base}/withdraw", { kind: "w2gu" } ],
+          [ "#{base}/keep_paper", { kind: "pay_statements" } ],
+          [ base, { kind: "pay_statements", acknowledged: true, disclosure_version: disclosure.version,
+                    disclosure_digest: disclosure.digest } ]
+        ].each do |path, params|
+          post path, params: params, headers: impersonated, as: :json
+          expect(response).to have_http_status(:forbidden), "#{path} returned #{response.status}"
+          expect(response.parsed_body).to include("code" => "impersonated")
+        end
+        expect(SendDeliveryConsentWithdrawalConfirmationJob).not_to have_been_enqueued
+        expect(captured_portal_emails).to be_empty
+      end
+      expect(consent.reload).to have_attributes(withdrawn_at: nil, withdrawal_confirmation_status: nil)
+      expect(DeliveryConsent.count).to eq(1)
+      expect(DeliveryPreference.count).to eq(0)
+
+      # Reads still work, and the employee's own session can still withdraw.
+      get base, headers: impersonated
+      expect(response).to have_http_status(:ok)
+      with_portal_email { withdraw!("w2gu") }
+      expect(consent.reload).to have_attributes(withdrawn_at: be_present,
+        withdrawal_confirmation_recipient_email: "jordan.reyes@example.test")
+    end
+
+    it "sends nothing when a newer disclosure replaces a consent" do
+      old = consent!("pay_statements")
+      old.update_columns(disclosure_version: "older", disclosure_digest: "0" * 64)
+      disclosure = DeliveryDisclosure.current_for("pay_statements")
+      with_portal_email do
+        post base, params: { kind: "pay_statements", acknowledged: true, disclosure_version: disclosure.version,
+          disclosure_digest: disclosure.digest }, headers: employee_headers, as: :json
+        expect(response).to have_http_status(:created)
+        perform_enqueued_jobs(only: SendDeliveryConsentWithdrawalConfirmationJob)
+        expect(captured_portal_emails).to be_empty
+      end
+      expect(old.reload).to have_attributes(withdrawn_at: be_present, withdrawal_confirmation_status: nil)
+    end
+  end
+
   describe "keep paper answer" do
     def give_pay_consent!
       disclosure = DeliveryDisclosure.current_for("pay_statements")

@@ -312,8 +312,8 @@ for (const viewport of VIEWPORTS) {
     test('J2: a monthly template with two dependent tasks, assigned, generated and completed with proof; payroll stays read-only', async ({ page }) => {
       const state = await mockApi(page);
       await page.goto('/tax/operations?view=templates');
-      await expect(page.getByRole('heading', { name: 'Operations', exact: true })).toBeVisible();
-      await expect(page.getByRole('navigation', { name: 'Tax Practice', exact: true }).getByRole('link', { name: 'Operations' })).toHaveAttribute('aria-current', 'page');
+      await expect(page.getByRole('heading', { name: 'Recurring work', exact: true })).toBeVisible();
+      await expect(page.getByRole('navigation', { name: 'Tax Practice', exact: true }).getByRole('link', { name: /Recurring work/ })).toHaveAttribute('aria-current', 'page');
       await expect(page.getByText('Migrated history · read-only').first()).toBeVisible();
 
       await page.getByRole('button', { name: 'New template' }).click();
@@ -377,10 +377,11 @@ for (const viewport of VIEWPORTS) {
       if (phone) expect(await smallTargets(page, 'main button:not([disabled]), main [role="radio"], main a[href]')).toEqual([]);
     });
 
-    test('J2: the Daily Task Board is labelled Guam (ChST); a task is added and copied to the next day', async ({ page }) => {
+    test('J2: the Daily Task Board notes Guam time plainly; a task is added and copied to the next day', async ({ page }) => {
       const state = await mockApi(page);
       await page.goto('/tax/daily-tasks?scope=firm');
-      await expect(page.getByText('Board date · Guam (ChST)')).toBeVisible();
+      await expect(page.getByText(/All dates and times are Guam time\./)).toBeVisible();
+      await expect(page.getByText('Board date', { exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: /open (navigation|menu|sidebar)/i })).toHaveCount(0);
       await page.getByRole('button', { name: 'Add a task' }).first().click();
       await expectFooterOnScreen(page, 'Add a task', 'Add task', viewport.height);
@@ -450,7 +451,7 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/tax/audit-logs');
       await expect(page.getByRole('heading', { name: 'Tax audit log' })).toBeVisible();
       if (!phone) {
-        await expect(page.getByRole('columnheader', { name: 'When (Guam, ChST)' })).toBeVisible();
+        await expect(page.getByRole('columnheader', { name: 'When', exact: true })).toBeVisible();
         await expectStickyTable(page, 'Audit entries');
       }
       await page.getByRole('radio', { name: 'Refused attempts' }).click();

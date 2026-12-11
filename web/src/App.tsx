@@ -128,6 +128,7 @@ const HistoricalPayroll = lazy(() => import('@/pages/HistoricalPayroll').then((m
 const PayrollGoLive = lazy(() => import('@/pages/PayrollGoLive').then((module) => ({ default: module.PayrollGoLive })));
 const TaxPracticeShell = lazy(() => import('@/components/tax/TaxPracticeShell').then((module) => ({ default: module.TaxPracticeShell })));
 const TaxAdminRoute = lazy(() => import('@/components/tax/TaxPracticeShell').then((module) => ({ default: module.TaxAdminRoute })));
+const TaxHome = lazy(() => import('@/pages/tax/TaxHome').then((module) => ({ default: module.TaxHome })));
 const TaxClients = lazy(() => import('@/pages/tax/TaxClients').then((module) => ({ default: module.TaxClients })));
 const TaxClientDetail = lazy(() => import('@/pages/tax/TaxClientDetail').then((module) => ({ default: module.TaxClientDetail })));
 const TaxClientImport = lazy(() => import('@/pages/tax/TaxClientImport').then((module) => ({ default: module.TaxClientImport })));
@@ -320,7 +321,7 @@ export { PageLoader };
 function RouteErrorBoundary({ children }: { children: ReactNode }): ReactElement {
   return (
     <Sentry.ErrorBoundary
-      fallback={<AppErrorFallback />}
+      fallback={({ error }) => <AppErrorFallback error={error} />}
       onError={(error, componentStack) => {
         console.error('Route render failed:', error, { componentStack });
       }}
@@ -338,7 +339,7 @@ function W4ExemptRenewalsRoute() {
 
 const taxPracticeRoutes = (
   <>
-    <Route index element={<Navigate to="/tax/clients" replace />} />
+    <Route index element={<TaxHome />} />
     <Route path="clients" element={<TaxClients />} />
     <Route path="clients/:clientId/:tab?" element={<TaxClientDetail />} />
     <Route path="returns" element={<TaxReturns />} />
@@ -352,7 +353,7 @@ const taxPracticeRoutes = (
     <Route path="transmittals/:transmittalId" element={<TaxTransmittalDetail />} />
     <Route path="settings" element={<TaxAdminRoute><TaxPracticeSettings /></TaxAdminRoute>} />
     <Route path="audit-logs" element={<TaxAdminRoute><TaxAuditLogs /></TaxAdminRoute>} />
-    <Route path="*" element={<Navigate to="/tax/clients" replace />} />
+    <Route path="*" element={<Navigate to="/tax" replace />} />
   </>
 );
 
@@ -528,7 +529,7 @@ function TaxOnlyRoutes(): ReactElement {
             <Route path="/tax" element={<ProtectedRoute><TaxPracticeShell /></ProtectedRoute>}>
               {taxPracticeRoutes}
             </Route>
-            <Route path="*" element={<Navigate to="/tax/clients" replace />} />
+            <Route path="*" element={<Navigate to="/tax" replace />} />
           </Routes>
         </Suspense>
       </RouteErrorBoundary>
