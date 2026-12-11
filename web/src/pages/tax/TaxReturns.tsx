@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { AlertTriangle, ChevronLeft, ChevronRight, ClipboardCheck, FilePlus2, Mail, Search, Settings2, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -10,6 +10,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
+import { TaxDialog } from '@/components/tax/TaxFormParts';
+import { PersonSelect } from '@/components/tax/TaxPickers';
 import { FilterChip, FilterChipDivider, FilterChipRow } from '@/components/tax/FilterChipRow';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
@@ -123,8 +125,12 @@ export function TaxReturns(): ReactElement {
   const [stages, setStages] = useState<TaxWorkflowStage[]>([]);
   const [clientName, setClientName] = useState<{ id: number; name: string }>();
   const [savingRowId, setSavingRowId] = useState<number | null>(null);
+  // Set before any await, so a double tap can't start a second save before the re-render.
+  const savingRef = useRef(false);
   const [inlineError, setInlineError] = useState<{ message: string; returnId?: number }>();
   const [inlineNotice, setInlineNotice] = useState<string>();
+  const [reviewPrompt, setReviewPrompt] = useState<{ item: TaxReturnSummary; stage: TaxWorkflowStage; open: boolean }>();
+  const [promptReviewerId, setPromptReviewerId] = useState('');
 
   // Filters live in the URL, so back, reload and a shared link land on the same list (UX-05).
   const setParam = useCallback((updates: Record<string, string | null>, replace = true) => {
@@ -294,16 +300,40 @@ export function TaxReturns(): ReactElement {
 
   async function handleInlineStageChange(item: TaxReturnSummary, nextStageValue: string): Promise<void> {
     const nextStageId = Number(nextStageValue);
-    if (!nextStageId || nextStageId === item.stage?.id || savingRowId !== null) return;
+    if (!nextStageId || nextStageId === item.stage?.id || savingRef.current) return;
     const targetStage = stages.find((stage) => stage.id === nextStageId);
+    // Same as Send for review on the return: with no reviewer yet, ask who first.
+    if (targetStage && isInReviewStage(targetStage) && !item.reviewed_by?.id) {
+      setInlineError(undefined);
+      setInlineNotice(undefined);
+      setPromptReviewerId('');
+      setReviewPrompt({ item, stage: targetStage, open: true });
+      return;
+    }
+    await moveReturn(item, nextStageId, targetStage);
+  }
+
+  // The prompt's text stays while the dialog fades out, so it never flashes empty.
+  const closeReviewPrompt = (): void => setReviewPrompt((current) => (current ? { ...current, open: false } : current));
+
+  async function confirmReviewPrompt(): Promise<void> {
+    if (!reviewPrompt?.open || savingRef.current) return;
+    await moveReturn(reviewPrompt.item, reviewPrompt.stage.id, reviewPrompt.stage, promptReviewerId ? Number(promptReviewerId) : null);
+    closeReviewPrompt();
+  }
+
+  async function moveReturn(item: TaxReturnSummary, nextStageId: number, targetStage?: TaxWorkflowStage, reviewerId: number | null = null): Promise<void> {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSavingRowId(item.id);
     setInlineError(undefined);
     setInlineNotice(undefined);
     try {
       const saved = await taxPracticeApi.transitionReturn(item.id, nextStageId);
+      const removed = Boolean(stageId && saved.stage?.id !== stageId);
       setResult((current) => {
         if (!current) return current;
-        if (stageId && saved.stage?.id !== stageId) {
+        if (removed) {
           return {
             ...current,
             total: Math.max(0, current.total - 1),
@@ -320,7 +350,29 @@ export function TaxReturns(): ReactElement {
           } : row)),
         };
       });
-      setInlineNotice(`${item.client_display_name ?? 'Return'} moved to ${saved.stage?.name ?? targetStage?.name ?? 'new stage'}.`);
+      const clientLabel = item.client_display_name ?? 'Return';
+      const stageName = saved.stage?.name ?? targetStage?.name ?? 'new stage';
+      if (reviewerId === null) {
+        setInlineNotice(`${clientLabel} moved to ${stageName}.`);
+        return;
+      }
+      try {
+        const updated = await taxPracticeApi.updateReturn(item.id, { reviewed_by_id: reviewerId });
+        if (!removed) {
+          setResult((current) => (current ? {
+            ...current,
+            items: current.items.map((row) => (row.id === item.id ? { ...row, reviewed_by: updated.reviewed_by } : row)),
+          } : current));
+        }
+        setInlineNotice(updated.reviewed_by?.name
+          ? `Sent ${clientLabel} to ${stageName} for ${updated.reviewed_by.name}.`
+          : `${clientLabel} moved to ${stageName}.`);
+      } catch (error) {
+        setInlineError({
+          returnId: item.id,
+          message: `${clientLabel} moved to ${stageName}, but the reviewer couldn’t be assigned (${validationMessage(error, 'try again')}). Open the return to pick the reviewer.`,
+        });
+      }
     } catch (error) {
       if (errorCode(error) === SIGNATURE_REFUSAL) {
         setInlineError({
@@ -333,13 +385,15 @@ export function TaxReturns(): ReactElement {
         });
       }
     } finally {
+      savingRef.current = false;
       setSavingRowId(null);
     }
   }
 
   async function handleInlinePreparerChange(item: TaxReturnSummary, nextValue: string): Promise<void> {
     const nextId = nextValue ? Number(nextValue) : null;
-    if (nextId === (item.assigned_to?.id ?? null) || savingRowId !== null) return;
+    if (nextId === (item.assigned_to?.id ?? null) || savingRef.current) return;
+    savingRef.current = true;
     setSavingRowId(item.id);
     setInlineError(undefined);
     setInlineNotice(undefined);
@@ -360,6 +414,7 @@ export function TaxReturns(): ReactElement {
         message: `${validationMessage(error, 'Preparer couldn’t be updated.')} Nothing was changed.`,
       });
     } finally {
+      savingRef.current = false;
       setSavingRowId(null);
     }
   }
@@ -608,6 +663,11 @@ export function TaxReturns(): ReactElement {
                       <span>Due {guamDueLabel(item.due_on)}</span>
                       {late && <Badge variant="danger">Late</Badge>}
                     </span>
+                    <span className="mt-2 flex flex-wrap gap-x-2 text-sm text-neutral-600" data-testid="return-card-people">
+                      <span className="min-w-0 wrap-anywhere">Preparer: <span className="font-medium text-neutral-800">{item.assigned_to?.name ?? 'Nobody yet'}</span></span>
+                      {' '}<span aria-hidden="true">·</span>{' '}
+                      <span className="min-w-0 wrap-anywhere">Reviewer: <span className="font-medium text-neutral-800">{item.reviewed_by?.name ?? 'Nobody yet'}</span></span>
+                    </span>
                     <span className="mt-2 flex flex-wrap gap-1.5">
                       <SignatureBadge item={item} />
                       {item.payment_status && <Badge variant={item.payment_status === 'paid' || item.payment_status === 'waived' ? 'success' : 'outline'}>{PAYMENT_STATUS_LABELS[item.payment_status]}</Badge>}
@@ -735,6 +795,35 @@ export function TaxReturns(): ReactElement {
         onClose={() => setParam({ new: null })}
         onSaved={(saved) => navigate(taxReturnPath(saved.id), { replace: true })}
       />
+
+      <TaxDialog
+        open={Boolean(reviewPrompt?.open)}
+        onOpenChange={(open) => { if (!open) closeReviewPrompt(); }}
+        busy={savingRowId !== null}
+        title="Who should review this return?"
+        description={reviewPrompt
+          ? `${reviewPrompt.item.client_display_name ?? 'This return'} (${returnTitle(reviewPrompt.item)}) is moving to ${reviewPrompt.stage.name}. Choose a reviewer, or send it now and pick one later.`
+          : undefined}
+        footer={(
+          <>
+            <Button type="button" variant="ghost" disabled={savingRowId !== null} onClick={closeReviewPrompt}>Cancel</Button>
+            <Button type="button" loading={savingRowId !== null} onClick={() => { void confirmReviewPrompt(); }}>
+              Send to {reviewPrompt?.stage.name ?? 'review'}
+            </Button>
+          </>
+        )}
+      >
+        {reviewPrompt && (
+          <PersonSelect
+            label="Reviewer (optional)"
+            value={promptReviewerId}
+            people={staffPeople}
+            userId={context.user_id}
+            disabled={savingRowId !== null}
+            onChange={setPromptReviewerId}
+          />
+        )}
+      </TaxDialog>
     </div>
   );
 }

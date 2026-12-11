@@ -10,6 +10,7 @@ import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { CheckboxRow, FieldGroup, TaxDialog } from '@/components/tax/TaxFormParts';
 import { CompliancePolicyForm, ComplianceTemplatesPanel } from '@/components/tax/TaxComplianceSettingsPanels';
+import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
 import { useReturnDraft } from '@/components/tax/useReturnDraft';
 import { useSingleFlight } from '@/components/tax/useSingleFlight';
 import { transmittalProblem } from '@/components/tax/transmittals/transmittalCopy';
@@ -308,10 +309,11 @@ export function TaxPracticeSettings(): ReactElement {
       ) : (
         <>
           {!settings.saved && <Alert tone="info">These are the starting settings. Save them to keep your own.</Alert>}
-          <SettingsForm settings={settings} onSaved={setSettings} />
-          <CompliancePolicyForm settings={settings} onSaved={setSettings} />
-          <ComplianceTemplatesPanel onUnavailable={markUnavailable} />
-          <NotificationsPanel onUnavailable={markUnavailable} />
+          {/* Each section fails on its own, so one broken section never hides the others. */}
+          <TaxPanelErrorBoundary><SettingsForm settings={settings} onSaved={setSettings} /></TaxPanelErrorBoundary>
+          <TaxPanelErrorBoundary><CompliancePolicyForm settings={settings} onSaved={setSettings} /></TaxPanelErrorBoundary>
+          <TaxPanelErrorBoundary><ComplianceTemplatesPanel onUnavailable={markUnavailable} /></TaxPanelErrorBoundary>
+          <TaxPanelErrorBoundary><NotificationsPanel onUnavailable={markUnavailable} /></TaxPanelErrorBoundary>
         </>
       )}
     </div>
