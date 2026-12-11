@@ -10,6 +10,7 @@ import {
   DOCUMENT_CATEGORY_LABELS, errorCode, formatFileSize, SCAN_STATUS_LABELS, TAX_DOCUMENT_MAX_BYTES, validationMessage,
 } from '@/lib/tax-practice';
 import { cn, formatGuamDate } from '@/lib/utils';
+import { trackedFetch } from '@/lib/tracked-fetch';
 import { ApiError } from '@/services/api';
 import { taxPracticeApi, type TaxDocument, type TaxDocumentCategory } from '@/services/tax-practice';
 import { CheckboxRow, ConfirmDialog, TaxDialog } from './TaxFormParts';
@@ -288,7 +289,7 @@ function DocumentPreviewDialog({ returnId, document, onClose, onBlocked }: {
         let src = validatedUrl;
         let response: Response | undefined;
         try {
-          response = await fetch(validatedUrl, { signal: controller.signal, credentials: 'omit' });
+          response = await trackedFetch(validatedUrl, { signal: controller.signal, credentials: 'omit' });
         } catch {
           if (controller.signal.aborted) return;
           // Network or CORS fetch block: fall back to the validated short-lived signed HTTP(S) URL.
