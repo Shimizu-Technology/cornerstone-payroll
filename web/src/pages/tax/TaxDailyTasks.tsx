@@ -273,9 +273,11 @@ export function TaxDailyTasks(): ReactElement {
           <h1 className="font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950 sm:text-3xl">Daily tasks</h1>
           <p className="mt-1.5 max-w-2xl text-sm leading-6 text-neutral-600">Today’s practice work in one place, for you or the whole firm. All dates and times are Guam time.</p>
         </div>
-        <div className="flex items-center gap-2 print:hidden">
+        <div className="flex flex-wrap items-center gap-2 print:hidden">
           <Button type="button" onClick={() => setEditing('new')}><Plus aria-hidden="true" className="mr-2 h-4 w-4" />Add a task</Button>
-          <Button type="button" variant="outline" className="hidden sm:inline-flex" onClick={() => window.print()}><Printer aria-hidden="true" className="mr-2 h-4 w-4" />Print</Button>
+          <span className="hidden sm:inline-flex">
+            <Button type="button" variant="outline" onClick={() => window.print()}><Printer aria-hidden="true" className="mr-2 h-4 w-4" />Print</Button>
+          </span>
           <div ref={moreMenuRef} className="relative">
             <Button
               type="button"
