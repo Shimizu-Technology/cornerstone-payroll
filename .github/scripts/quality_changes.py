@@ -105,6 +105,7 @@ KIOSK_EXACT_PATHS = frozenset({
     "web/src/lib/reload-page.ts",
     "web/src/lib/report-period.ts",
     "web/src/lib/routes.ts",
+    "web/src/lib/safe-url.ts",
     "web/src/lib/secondFactorSession.ts",
     "web/src/lib/sentry.ts",
     "web/src/lib/stale-chunk-reload.ts",
