@@ -127,9 +127,7 @@ RSpec.describe TaxComplianceRegionCheck do
     end
   end
 
-  describe "OrganizationModuleSwitchService inside guarded Payroll system scope", :no_transaction do
-    self.use_transactional_tests = false
-
+  describe "OrganizationModuleSwitchService inside guarded Payroll system scope" do
     before do
       allow(OrganizationAdminMfaEnrollment).to receive(:status).and_return(:enrolled)
       RlsDatabase.reset_isolated_runtime_cache!
@@ -144,7 +142,7 @@ RSpec.describe TaxComplianceRegionCheck do
       saved.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
     end
 
-    it "reads saved TaxPracticeSetting on a separate Tax scope boundary while inside TenantScope.as_system" do
+    it "reads saved TaxPracticeSetting through tax_practice_region_policy_lookup while inside TenantScope.as_system" do
       org = create(:organization, demo: false, slug: "region-check-system-#{SecureRandom.hex(6)}")
       TenantScope.with_tax_staff(org.id) do
         TaxPracticeSetting.create!(organization: org, hosting_region_policy: "us_preferred_interim_apac")
@@ -162,16 +160,6 @@ RSpec.describe TaxComplianceRegionCheck do
       end
 
       expect(check).to have_attributes(status: "passed", blocking?: false)
-    ensure
-      if org
-        TenantScope.with_tax_staff(org.id) { TaxPracticeSetting.for_organization(org).delete_all }
-        TenantScope.as_system(reason: "Clean up non-transactional spec organization") do
-          FinanceBook.where(organization_id: org.id).delete_all
-          OrganizationEntitlement.where(organization_id: org.id).delete_all
-          OrganizationSubscription.where(organization_id: org.id).delete_all if defined?(OrganizationSubscription)
-          org.delete
-        end
-      end
     end
   end
 end

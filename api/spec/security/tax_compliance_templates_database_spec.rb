@@ -6,6 +6,8 @@ require "rails_helper"
 # tax_compliance_templates and the compliance policy columns on
 # tax_practice_settings.
 RSpec.describe "Tax compliance templates & policy settings database guards", :rls do
+  include EnforcedRlsHelpers
+
   let(:connection) { ActiveRecord::Base.connection }
   let(:org_a) { create(:organization) }
   let(:org_b) { create(:organization) }
@@ -19,12 +21,14 @@ RSpec.describe "Tax compliance templates & policy settings database guards", :rl
       .to raise_error(ActiveRecord::StatementInvalid, pattern)
   end
 
-  it "registers tax_compliance_templates in RLS_TAX_PROTECTED_TABLES with forced Tax RLS and keeps Payroll/function counts intact" do
+  it "registers tax_compliance_templates in RLS_TAX_PROTECTED_TABLES with forced Tax RLS and registers tax_practice_region_policy_lookup" do
     expect(RlsTables::PROTECTED_TABLES.size).to eq(251)
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include("tax_compliance_templates")
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(23)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(0)
-    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(5)
+    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(6)
+    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS)
+      .to include(TaxComplianceTemplateGuards::REGION_POLICY_LOOKUP_SIGNATURE => "s")
 
     status = RlsDatabase.isolated_table_status(connection).find { |row| row["table"] == "tax_compliance_templates" }
     expect(status).to include(
@@ -34,7 +38,12 @@ RSpec.describe "Tax compliance templates & policy settings database guards", :rl
       "policy" => true,
       "policies" => %w[tax_isolation:*:restrictive tax_staff:*:permissive tax_system:*:permissive]
     )
+    expect(RlsDatabase.isolated_function_status(connection).fetch(TaxComplianceTemplateGuards::REGION_POLICY_LOOKUP_SIGNATURE)).to include(
+      "installed" => true, "security_definer" => true, "volatility" => "s", "search_path_pinned" => true,
+      "row_security_off" => true, "public_can_execute" => false, "grant_option_granted" => false
+    )
     expect(RlsDatabase.isolated_runtime_failures(connection)).to eq([])
+    expect(DatabaseIntegrity.verify!(connection)).to be(true)
 
     fn = connection.select_one(<<~SQL)
       SELECT prosecdef AS security_definer, proconfig AS config
@@ -145,6 +154,53 @@ RSpec.describe "Tax compliance templates & policy settings database guards", :rl
       refused(/tax_practice_settings_infected_file_policy_check/) do
         connection.execute("UPDATE tax_practice_settings SET infected_file_policy = 'ignore' WHERE id = #{setting.id}")
       end
+    end
+  end
+
+  context "tax_practice_region_policy_lookup as payroll_app" do
+    let!(:company_b) { create(:company, organization: org_b) }
+
+    before do
+      TenantScope.with_tax_staff(org_a.id) do
+        TaxPracticeSetting.create!(
+          organization: org_a,
+          hosting_region_policy: "us_preferred_interim_apac",
+          expected_storage_region: "us-east-1",
+          expected_backup_region: "us-east-2",
+          expected_scan_region: "us-west-1",
+          expected_database_region: "aws-us-east-1"
+        )
+      end
+      enforce_as_runtime_role!
+    end
+
+    it "reads only the five region policy columns from Payroll system scope and own org scope, refusing cross-org scopes" do
+      expect(RlsDatabase.verify_isolated_runtime!(connection)).to be(true)
+
+      from_system = TenantScope.as_system(reason: "Verify region lookup in Payroll system scope") do
+        TaxPracticeSetting.lookup_region_policy(org_a)
+      end
+      expect(from_system).to have_attributes(
+        hosting_region_policy: "us_preferred_interim_apac",
+        expected_storage_region: "us-east-1",
+        expected_backup_region: "us-east-2",
+        expected_scan_region: "us-west-1",
+        expected_database_region: "aws-us-east-1"
+      )
+
+      from_own_tax = TenantScope.with_tax_staff(org_a.id) { TaxPracticeSetting.lookup_region_policy(org_a) }
+      expect(from_own_tax.hosting_region_policy).to eq("us_preferred_interim_apac")
+
+      from_other_tax = TenantScope.with_tax_staff(org_b.id) { TaxPracticeSetting.lookup_region_policy(org_a) }
+      expect(from_other_tax.hosting_region_policy).to eq("us_only")
+
+      from_other_company = TenantScope.with_company(company_b.id) { TaxPracticeSetting.lookup_region_policy(org_a) }
+      expect(from_other_company.hosting_region_policy).to eq("us_only")
+
+      unset_org = TenantScope.as_system(reason: "Verify default fallback when org has no row") do
+        TaxPracticeSetting.lookup_region_policy(org_b)
+      end
+      expect(unset_org.hosting_region_policy).to eq("us_only")
     end
   end
 end

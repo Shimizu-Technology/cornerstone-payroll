@@ -65,6 +65,24 @@ class TaxPracticeSetting < ApplicationRecord
     for_organization(organization).first || new(organization_id: organization.id)
   end
 
+  # Narrow read of the five non-PII hosting-region policy columns through the
+  # STABLE SECURITY DEFINER tax_practice_region_policy_lookup function, uncached,
+  # so OrganizationModuleSwitchService (running in Payroll's system scope) can
+  # evaluate saved region policy without nesting scopes or spawning threads.
+  def self.lookup_region_policy(organization)
+    organization_id = organization.is_a?(Organization) ? organization.id : organization
+    return new(organization_id: organization_id) unless organization_id.present?
+
+    sql = sanitize_sql_array([
+      "SELECT hosting_region_policy, expected_storage_region, expected_backup_region, " \
+      "expected_scan_region, expected_database_region " \
+      "FROM tax_practice_region_policy_lookup(?)",
+      Integer(organization_id)
+    ])
+    row = uncached { connection.select_one(sql) }
+    row ? new(row.symbolize_keys.merge(organization_id: organization_id)) : new(organization_id: organization_id)
+  end
+
   # The organization's settings row, created with the defaults if missing and
   # locked FOR UPDATE until the transaction ends. Concurrent callers (a
   # settings edit, transmittal numbering) wait for each other here; a

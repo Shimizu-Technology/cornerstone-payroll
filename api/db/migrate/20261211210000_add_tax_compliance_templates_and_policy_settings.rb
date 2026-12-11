@@ -84,7 +84,6 @@ class AddTaxComplianceTemplatesAndPolicySettings < ActiveRecord::Migration[8.1]
     add_foreign_key TABLE, :users, column: :published_by_id, name: "fk_#{TABLE}_published_by", on_delete: :restrict
 
     RlsDatabase.install_tax_policy!(connection, TABLE)
-    execute TaxComplianceTemplateGuards.schema_sql(current_schema)
 
     change_table :tax_practice_settings, bulk: true do |t|
       t.string :hosting_region_policy, null: false, default: "us_only"
@@ -143,10 +142,13 @@ class AddTaxComplianceTemplatesAndPolicySettings < ActiveRecord::Migration[8.1]
     add_check_constraint :tax_practice_settings,
       "contractor_notice_version IS NULL OR char_length(btrim(contractor_notice_version)) BETWEEN 1 AND 50",
       name: "tax_practice_settings_contractor_notice_version_check"
+
+    execute TaxComplianceTemplateGuards.schema_sql(current_schema)
   end
 
   def down
     execute "SET LOCAL lock_timeout = '5s'"
+    execute TaxComplianceTemplateGuards.drop_sql(current_schema)
 
     %w[
       tax_practice_settings_contractor_notice_version_check
@@ -177,7 +179,6 @@ class AddTaxComplianceTemplatesAndPolicySettings < ActiveRecord::Migration[8.1]
         :infected_file_policy, :contractor_notice_version, :contractor_notice_acknowledged_at
     end
 
-    execute TaxComplianceTemplateGuards.drop_sql(current_schema)
     drop_table TABLE
   end
 

@@ -2,7 +2,7 @@
 
 require "pg"
 
-# Database guards for versioned Tax compliance templates (p4.01).
+# Database guards for versioned Tax compliance templates and policy lookup (p4.01).
 #
 # - refuse_tax_organization_change (from TaxClientMasterGuards) pins
 #   organization_id.
@@ -15,6 +15,11 @@ require "pg"
 #     superseded_at set. Active rows may never be deleted.
 #   * superseded rows are completely read-only and may never be updated or
 #     deleted.
+# - tax_practice_region_policy_lookup(organization_id): a narrow STABLE SECURITY
+#   DEFINER read of only the five non-PII hosting-region policy columns on
+#   tax_practice_settings so OrganizationModuleSwitchService (running in
+#   Payroll's system scope) can evaluate tax_hosting_region_ready without
+#   nesting scopes, spawning threads, or opening another database connection.
 module TaxComplianceTemplateGuards
   TABLE = "tax_compliance_templates"
   TABLES = [ TABLE ].freeze
@@ -26,6 +31,13 @@ module TaxComplianceTemplateGuards
   FUNCTION_NAMES = [ GUARD_FUNCTION_NAME ].freeze
   TRIGGER_FUNCTION_ATTRIBUTES = { security_definer: false, config: [ "search_path=pg_catalog, pg_temp" ] }.freeze
 
+  REGION_POLICY_LOOKUP_NAME = "tax_practice_region_policy_lookup"
+  REGION_POLICY_LOOKUP_SIGNATURE = "#{REGION_POLICY_LOOKUP_NAME}(bigint)".freeze
+  REGION_POLICY_LOOKUP_ATTRIBUTES = {
+    security_definer: true, config: [ "search_path=pg_catalog, pg_temp", "row_security=off" ]
+  }.freeze
+  SYSTEM_RLS_MODES = %w[system tax_system website_system].freeze
+
   IMMUTABLE_COLUMNS = %w[
     id organization_id template_key consent_kind version title body_text body_sha256
     default_expiry_days change_note supersedes_id effective_at created_by_id published_by_id created_at
@@ -35,7 +47,11 @@ module TaxComplianceTemplateGuards
     "#{table}_organization_pinned"
   end
 
-  def self.schema_sql(_schema = nil)
+  def self.schema_sql(schema)
+    "#{template_guards_sql}\n#{region_policy_lookup_sql(schema)}"
+  end
+
+  def self.template_guards_sql
     immutable = ->(row) { "(#{IMMUTABLE_COLUMNS.map { |column| "#{row}.#{column}" }.join(', ')})" }
     <<~SQL
       CREATE OR REPLACE TRIGGER #{organization_trigger_name}
@@ -89,9 +105,64 @@ module TaxComplianceTemplateGuards
     SQL
   end
 
+  def self.region_policy_lookup_sql(schema)
+    target = PG::Connection.quote_ident(schema)
+    signature = "#{target}.#{REGION_POLICY_LOOKUP_SIGNATURE}"
+    <<~SQL
+      CREATE OR REPLACE FUNCTION #{REGION_POLICY_LOOKUP_NAME}(p_organization_id bigint)
+      RETURNS TABLE (
+        hosting_region_policy text,
+        expected_storage_region text,
+        expected_backup_region text,
+        expected_scan_region text,
+        expected_database_region text
+      )
+      LANGUAGE sql
+      STABLE
+      SECURITY DEFINER
+      SET search_path = pg_catalog, pg_temp
+      SET row_security = off
+      AS $$
+        SELECT s.hosting_region_policy::text,
+               s.expected_storage_region::text,
+               s.expected_backup_region::text,
+               s.expected_scan_region::text,
+               s.expected_database_region::text
+        FROM #{target}.tax_practice_settings s
+        WHERE p_organization_id IS NOT NULL
+          AND s.organization_id = p_organization_id
+          AND (
+            coalesce(current_setting('app.rls_mode', true), '') IN (#{SYSTEM_RLS_MODES.map { |mode| "'#{mode}'" }.join(', ')})
+            OR (
+              coalesce(#{target}.app_try_organization_id(), s.organization_id) = s.organization_id
+              AND (
+                #{target}.app_try_company_id() IS NULL
+                OR EXISTS (
+                  SELECT 1 FROM #{target}.companies c
+                  WHERE c.id = #{target}.app_try_company_id() AND c.organization_id = s.organization_id
+                )
+              )
+            )
+          )
+        LIMIT 1
+      $$;
+
+      REVOKE ALL ON FUNCTION #{signature} FROM PUBLIC;
+
+      DO $tax_practice_region_policy_lookup_grants$
+      BEGIN
+        IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'payroll_app') THEN
+          GRANT EXECUTE ON FUNCTION #{signature} TO payroll_app;
+        END IF;
+      END;
+      $tax_practice_region_policy_lookup_grants$;
+    SQL
+  end
+
   def self.drop_sql(schema)
     target = PG::Connection.quote_ident(schema)
     [
+      "DROP FUNCTION IF EXISTS #{target}.#{REGION_POLICY_LOOKUP_SIGNATURE};",
       "DROP TRIGGER IF EXISTS #{GUARD_TRIGGER_NAME} ON #{target}.#{TABLE};",
       "DROP TRIGGER IF EXISTS #{organization_trigger_name} ON #{target}.#{TABLE};",
       "DROP FUNCTION IF EXISTS #{target}.#{GUARD_FUNCTION_SIGNATURE};"
