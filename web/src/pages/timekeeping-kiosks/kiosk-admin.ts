@@ -4,6 +4,7 @@ import type {
   AdminKioskDevice,
   AdminKioskWorkerRow,
   KioskCompanyLock,
+  KioskPairingDurationDays,
   KioskPausedLock,
   KioskPinSlip,
   KioskUnsavedAction,
@@ -15,7 +16,17 @@ import type {
 export const PIN_ONLY_LIMIT = 100;
 export const PIN_ONLY_WARNING_AT = 90;
 export const RENEW_REMINDER_DAYS = 7;
-export const MAX_PAIRING_DAYS = 90;
+export const DEFAULT_PAIRING_DURATION_DAYS: KioskPairingDurationDays = 90;
+export const PAIRING_DURATION_OPTIONS: ReadonlyArray<{
+  value: KioskPairingDurationDays;
+  label: string;
+  help: string;
+}> = [
+  { value: 30, label: '30 days', help: 'Shorter window; renew each month.' },
+  { value: 90, label: '90 days (recommended)', help: 'Balanced default; renew once a quarter.' },
+  { value: 180, label: '6 months', help: '180 days; renew twice a year.' },
+  { value: 365, label: '1 year', help: '365 days; renew once a year.' },
+];
 export const DEFAULT_PIN_LENGTH = 6;
 export const HANDLED_NOTE_MAX = 500;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -95,6 +106,11 @@ export function activeCredentialCount(workspace: TimekeepingKiosksWorkspace): nu
 
 export function pinLength(workspace: Pick<TimekeepingKiosksWorkspace, 'settings'>): number {
   return workspace.settings?.pin_length ?? DEFAULT_PIN_LENGTH;
+}
+
+export function pairingDurationDays(workspace: Pick<TimekeepingKiosksWorkspace, 'settings'>): KioskPairingDurationDays {
+  const value = workspace.settings?.pairing_duration_days;
+  return value === 30 || value === 90 || value === 180 || value === 365 ? value : DEFAULT_PAIRING_DURATION_DAYS;
 }
 
 export function isCodeTypable(credential: AdminKioskCredential): boolean {
@@ -207,19 +223,19 @@ export function showRenew(device: AdminKioskDevice): boolean {
   return renewable(device);
 }
 
-// The server sends renew_limit_at (PR B4a); older servers get paired_at + 90 days.
+// Respect a server-sent renew_limit_at when present; under configurable
+// pairing durations (p1.17), paired tablets renew in one click before expiry.
 function renewLimitMs(device: AdminKioskDevice): number | null {
-  if (device.renew_limit_at) return new Date(device.renew_limit_at).getTime();
-  return device.paired_at ? new Date(device.paired_at).getTime() + MAX_PAIRING_DAYS * DAY_MS : null;
+  return device.renew_limit_at ? new Date(device.renew_limit_at).getTime() : null;
 }
 
-// Renew moves expiry to min(now + 30 days, paired_at + 90 days); past that the
-// tablet must be paired again (spec 8.8).
+// Renew extends expiry by the company's configured setup length; expired
+// tablets (or a server-capped tablet) must be paired again with a new code.
 export function renewBlockedReason(device: AdminKioskDevice, now: Date, timeZone?: string): string | null {
   if (!renewable(device)) return null;
   if (device.expired) return 'Setup already ended. Pair this time clock again with a new code.';
-  if (renewLimitMs(device) === null) return null;
-  const cap = renewLimitMs(device) as number;
+  const cap = renewLimitMs(device);
+  if (cap === null) return null;
   if (cap <= now.getTime()) {
     return 'This time clock was paired 90 days ago. Pair it again with a new code.';
   }

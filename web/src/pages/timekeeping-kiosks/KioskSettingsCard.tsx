@@ -5,15 +5,18 @@ import {
   timekeepingKiosksApi,
   type KioskBreakType,
   type KioskIdentificationMode,
+  type KioskPairingDurationDays,
   type TimekeepingKiosksWorkspace,
   type UpdateKioskSettingsResponse,
 } from '@/services/timekeeping-kiosks';
 import {
+  PAIRING_DURATION_OPTIONS,
   pinOnlyWarning,
   activeCredentialCount,
   apiErrorCode,
   apiErrorNumber,
   errorText,
+  pairingDurationDays,
   pinOnlyLimit,
   pinLength,
   pinOnlyWarningAt,
@@ -61,6 +64,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
   const moduleOpen = workspace.module_open;
   const [mode, setMode] = useState<KioskIdentificationMode>(settings?.identification_mode ?? 'pin_only');
   const [breakTypes, setBreakTypes] = useState<KioskBreakType[]>(settings?.break_types ?? ['paid_rest', 'unpaid_meal']);
+  const [pairingDuration, setPairingDuration] = useState<KioskPairingDurationDays>(pairingDurationDays(workspace));
   const [saving, setSaving] = useState(false);
   const [givingPins, setGivingPins] = useState(false);
   const [status, setStatus] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
@@ -71,14 +75,22 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
   // leaves the admin's pending choice alone.
   const savedMode = settings?.identification_mode;
   const savedBreaks = settings?.break_types.join(',');
-  const prevSavedRef = useRef({ mode: savedMode, breaks: savedBreaks });
+  const savedDuration = pairingDurationDays(workspace);
+  const prevSavedRef = useRef({ mode: savedMode, breaks: savedBreaks, duration: savedDuration });
   useEffect(() => {
     if (savedMode === undefined || savedBreaks === undefined) return;
-    if (prevSavedRef.current.mode === savedMode && prevSavedRef.current.breaks === savedBreaks) return;
-    prevSavedRef.current = { mode: savedMode, breaks: savedBreaks };
+    if (
+      prevSavedRef.current.mode === savedMode
+      && prevSavedRef.current.breaks === savedBreaks
+      && prevSavedRef.current.duration === savedDuration
+    ) {
+      return;
+    }
+    prevSavedRef.current = { mode: savedMode, breaks: savedBreaks, duration: savedDuration };
     setMode(savedMode);
     setBreakTypes(savedBreaks === '' ? [] : savedBreaks.split(',') as KioskBreakType[]);
-  }, [savedMode, savedBreaks]);
+    setPairingDuration(savedDuration);
+  }, [savedMode, savedBreaks, savedDuration]);
 
   const limit = pinOnlyLimit(workspace);
   const active = activeCredentialCount(workspace);
@@ -103,7 +115,9 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
     );
   }
 
-  const dirty = mode !== settings.identification_mode || !sameBreaks(breakTypes, settings.break_types);
+  const dirty = mode !== settings.identification_mode
+    || !sameBreaks(breakTypes, settings.break_types)
+    || pairingDuration !== savedDuration;
 
   function toggleBreak(type: KioskBreakType, checked: boolean) {
     setBreakTypes((current) => (checked ? [...current.filter((value) => value !== type), type] : current.filter((value) => value !== type)));
@@ -115,7 +129,11 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
     setBlocker(null);
     try {
       const ordered = BREAKS.map((option) => option.value).filter((value) => breakTypes.includes(value));
-      const response = await timekeepingKiosksApi.updateSettings({ identification_mode: mode, break_types: ordered });
+      const response = await timekeepingKiosksApi.updateSettings({
+        identification_mode: mode,
+        break_types: ordered,
+        pairing_duration_days: pairingDuration,
+      });
       setStatus({ tone: 'success', text: 'Settings saved. Time clocks pick them up at the next sign-in.' });
       await onSaved(response);
     } catch (err) {
@@ -157,7 +175,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
   return (
     <section aria-labelledby="kiosk-settings-heading" className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
       <h2 id="kiosk-settings-heading" className="text-lg font-semibold text-neutral-900">Sign-in settings</h2>
-      <p className="mt-1 text-sm text-neutral-600">How workers sign in at every time clock in this company, and which breaks they can take there.</p>
+      <p className="mt-1 text-sm text-neutral-600">How workers sign in at every time clock in this company, which breaks they can take there, and how long each setup stays connected.</p>
 
       <fieldset className="mt-4" disabled={!moduleOpen || saving}>
         <legend className="text-sm font-medium text-neutral-800">How workers sign in</legend>
@@ -249,12 +267,41 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
         )}
       </fieldset>
 
+      <fieldset className="mt-5" disabled={!moduleOpen || saving}>
+        <legend className="text-sm font-medium text-neutral-800">How long a time clock stays connected</legend>
+        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+          {PAIRING_DURATION_OPTIONS.map((option) => (
+            <label
+              key={option.value}
+              className={`flex min-h-11 cursor-pointer items-start gap-2 rounded-lg border p-3 ${pairingDuration === option.value ? 'border-primary-500 bg-primary-50/60' : 'border-neutral-200'}`}
+            >
+              <input
+                type="radio"
+                name="kiosk-pairing-duration-days"
+                value={option.value}
+                checked={pairingDuration === option.value}
+                onChange={() => setPairingDuration(option.value)}
+                className="mt-1"
+              />
+              <span>
+                <span className="block text-sm font-semibold text-neutral-900">{option.label}</span>
+                <span className="block text-xs text-neutral-600">{option.help}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        <p className="mt-2 text-xs text-neutral-600">
+          Applies to newly paired and renewed time clocks. Existing paired tablets keep their current end date until renewed. Managers get renewal reminders before a tablet expires and can renew with one click without re-pairing.
+        </p>
+      </fieldset>
+
       <div className="mt-5">
         {!moduleOpen && (
           <p className="mb-2 text-sm text-neutral-600">Turn phone clock back on to change these settings.</p>
         )}
         <Button
           type="button"
+          className="min-h-11"
           onClick={() => { void handleSave(); }}
           disabled={!moduleOpen || !dirty}
           loading={saving}

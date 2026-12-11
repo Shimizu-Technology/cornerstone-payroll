@@ -7,6 +7,7 @@ import {
   apiErrorNumber,
   devicePause,
   formatPin,
+  pairingDurationDays,
   pauseCountText,
   pauseDetail,
   renewBlockedReason,
@@ -62,10 +63,18 @@ describe('kiosk admin helpers', () => {
     expect(setupEndsInDays({ ...device, expires_at: at(DAY), re_pair_required: true }, now)).toBeNull();
   });
 
-  it('blocks Renew past the 90-day cap', () => {
+  it('defaults pairingDurationDays to 90 and accepts 30, 90, 180, and 365', () => {
+    expect(pairingDurationDays({ settings: undefined })).toBe(90);
+    expect(pairingDurationDays({ settings: { identification_mode: 'pin_only', break_types: [] } })).toBe(90);
+    expect(pairingDurationDays({ settings: { identification_mode: 'pin_only', break_types: [], pairing_duration_days: 30 } })).toBe(30);
+    expect(pairingDurationDays({ settings: { identification_mode: 'pin_only', break_types: [], pairing_duration_days: 180 } })).toBe(180);
+    expect(pairingDurationDays({ settings: { identification_mode: 'pin_only', break_types: [], pairing_duration_days: 365 } })).toBe(365);
+  });
+
+  it('allows one-click renew without a client-side 90-day cap and still blocks expired or server-capped devices', () => {
     expect(renewBlockedReason(device, now)).toBeNull();
-    expect(renewBlockedReason({ ...device, paired_at: at(-91 * DAY) }, now)).toMatch(/paired 90 days ago/);
-    expect(renewBlockedReason({ ...device, paired_at: at(-80 * DAY), expires_at: at(10 * DAY) }, now)).toMatch(/90-day limit/);
+    expect(renewBlockedReason({ ...device, paired_at: at(-91 * DAY), expires_at: at(5 * DAY) }, now)).toBeNull();
+    expect(renewBlockedReason({ ...device, paired_at: at(-80 * DAY), expires_at: at(10 * DAY), renew_limit_at: null }, now)).toBeNull();
     expect(renewBlockedReason({ ...device, expired: true }, now)).toMatch(/already ended/);
   });
 
@@ -85,9 +94,8 @@ describe('kiosk admin helpers', () => {
       .toBe('Server says no.');
   });
 
-  it('prefers the server’s renew_limit_at over its own 90-day sum', () => {
+  it('honors renew_limit_at when the server explicitly sends one', () => {
     const paired = { ...device, paired_at: at(-80 * DAY), expires_at: at(5 * DAY) };
-    // Computed: paired_at + 90 days is 10 days out and expiry is well short of it.
     expect(renewBlockedReason(paired, now)).toBeNull();
     expect(renewBlockedReason({ ...paired, renew_limit_at: at(5 * DAY) }, now)).toMatch(/90-day limit/);
     expect(renewBlockedReason({ ...paired, renew_limit_at: at(-DAY) }, now)).toMatch(/paired 90 days ago/);

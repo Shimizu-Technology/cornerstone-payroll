@@ -65,7 +65,7 @@ function workspace(overrides: Partial<TimekeepingKiosksWorkspace> = {}): Timekee
     sites: [{ id: '5', name: 'Tamuning Clinic', code: 'TAM', timezone: 'Pacific/Guam', status: 'active' }],
     devices: [device],
     workers: [worker('21', 'Ana Cruz', null)],
-    settings: { identification_mode: 'pin_only', pin_length: 6, break_types: ['paid_rest', 'unpaid_meal'], configured: true },
+    settings: { identification_mode: 'pin_only', pin_length: 6, break_types: ['paid_rest', 'unpaid_meal'], pairing_duration_days: 90, configured: true },
     pin_only_limit: 100,
     pin_only_warning_at: 90,
     active_credential_count: 12,
@@ -213,7 +213,11 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       fireEvent.click(save);
 
       await waitFor(() => {
-        expect(saveSpy).toHaveBeenCalledWith({ identification_mode: 'pin_only', break_types: ['paid_rest'] });
+        expect(saveSpy).toHaveBeenCalledWith({
+          identification_mode: 'pin_only',
+          break_types: ['paid_rest'],
+          pairing_duration_days: 90,
+        });
       });
       await waitFor(() => {
         expect(screen.getByTestId('settings-status').textContent).toContain('Settings saved');
@@ -356,6 +360,43 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       // Older credentials have no code_typable flag; the page checks the code itself.
       expect(screen.getByText(/This code has letters/)).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Update PIN' })).toBeTruthy();
+    });
+
+    it('lets managers pick from the 4 setup lengths (30d, 90d default, 6mo, 1yr) with no infinite option', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      const saveSpy = vi.spyOn(timekeepingKiosksApi, 'updateSettings').mockResolvedValue({
+        settings: {
+          identification_mode: 'pin_only',
+          pin_length: 6,
+          break_types: ['paid_rest', 'unpaid_meal'],
+          pairing_duration_days: 180,
+          configured: true,
+        },
+      });
+
+      renderPage('/timekeeping-kiosks?tab=settings');
+      await screen.findByText('How long a time clock stays connected');
+
+      const durationRadios = screen.getAllByRole('radio', { name: /30 days|90 days \(recommended\)|6 months|1 year/ });
+      expect(durationRadios).toHaveLength(4);
+      expect((screen.getByRole('radio', { name: /90 days \(recommended\)/ }) as HTMLInputElement).checked).toBe(true);
+      expect(screen.queryByText(/doesn’t expire|doesn't expire|never expires|infinite/i)).toBeNull();
+      expect(screen.getByText(/renew with one click without re-pairing/i)).toBeTruthy();
+
+      const save = screen.getByRole('button', { name: 'Save settings' }) as HTMLButtonElement;
+      expect(save.disabled).toBe(true);
+
+      fireEvent.click(screen.getByRole('radio', { name: /6 months/ }));
+      expect(save.disabled).toBe(false);
+      fireEvent.click(save);
+
+      await waitFor(() => {
+        expect(saveSpy).toHaveBeenCalledWith({
+          identification_mode: 'pin_only',
+          break_types: ['paid_rest', 'unpaid_meal'],
+          pairing_duration_days: 180,
+        });
+      });
     });
   });
 
@@ -778,25 +819,38 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(await screen.findByText('Renewed "Lobby Tablet". Setup now ends Jan 6, 2027.')).toBeTruthy();
     });
 
-    it('explains a renew refusal and blocks Renew at the 90-day cap', async () => {
-      const atCap = { ...device, id: '11', name: 'Back Tablet', paired_at: iso(-85 * DAY), expires_at: iso(5 * DAY) };
-      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({ devices: [device, atCap] }));
-      vi.spyOn(timekeepingKiosksApi, 'renewDevice').mockRejectedValue(apiError(422, {
-        code: 'renew_not_allowed',
-        error: 'This kiosk can’t be renewed.',
-        reason: 'pairing_age_limit',
-      }));
+    it('allows one-click Renew past 90 days from pairing, guards double-submit, and explains a renew refusal', async () => {
+      const longLived = { ...device, id: '11', name: 'Back Tablet', paired_at: iso(-85 * DAY), expires_at: iso(5 * DAY), renew_limit_at: null };
+      const pendingRenew = deferred<{ device: AdminKioskDevice }>();
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({ devices: [device, longLived] }));
+      const renewSpy = vi.spyOn(timekeepingKiosksApi, 'renewDevice')
+        .mockReturnValueOnce(pendingRenew.promise)
+        .mockRejectedValueOnce(apiError(422, {
+          code: 'renew_not_allowed',
+          error: 'This kiosk can’t be renewed.',
+          reason: 'expired',
+        }));
 
       renderPage();
-      const capRow = await screen.findByTestId('device-row-11');
-      expect((within(capRow).getByRole('button', { name: 'Renew' }) as HTMLButtonElement).disabled).toBe(true);
-      expect(within(capRow).getByText(/Setup already runs to the 90-day limit/)).toBeTruthy();
+      const longRow = await screen.findByTestId('device-row-11');
+      const longRenewBtn = within(longRow).getByRole('button', { name: 'Renew' }) as HTMLButtonElement;
+      expect(longRenewBtn.disabled).toBe(false);
+      expect(longRenewBtn.className).toContain('min-h-11');
+
+      // Rapid double-click only sends one renew request.
+      fireEvent.click(longRenewBtn);
+      fireEvent.click(longRenewBtn);
+      expect(renewSpy).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        pendingRenew.resolve({ device: { ...longLived, expires_at: '2027-03-11T08:00:00+10:00' } });
+      });
+      expect(await screen.findByText('Renewed "Back Tablet". Setup now ends Mar 11, 2027.')).toBeTruthy();
 
       const row = screen.getByTestId('device-row-10');
       fireEvent.click(within(row).getByRole('button', { name: 'Renew' }));
       await waitFor(() => {
         expect(screen.getByTestId('device-feedback-10').textContent)
-          .toBe('This time clock was paired 90 days ago, so it must be paired again with a new code.');
+          .toBe('Setup already ended. Pair this time clock again with a new code.');
       });
     });
   });

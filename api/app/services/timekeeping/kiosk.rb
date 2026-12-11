@@ -8,9 +8,8 @@ module Timekeeping
   class Kiosk
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     PAIRING_CODE_TTL = 15.minutes
-    DEFAULT_DEVICE_TTL_DAYS = 30
-    # Renew never keeps a pairing past this; then the tablet is paired again.
-    MAX_PAIRING_AGE = 90.days
+    DEFAULT_DEVICE_TTL_DAYS = TimekeepingKioskSetting::DEFAULT_PAIRING_DURATION_DAYS
+    UNSET = Object.new.freeze
     SESSION_TTL = 2.minutes
     MAX_ACTION_KEY_LENGTH = Timekeeping::PhoneClock::MAX_ACTION_KEY_LENGTH
     ACTION_KEY_PATTERN = Timekeeping::PhoneClock::ACTION_KEY_PATTERN
@@ -663,16 +662,23 @@ module Timekeeping
       end
     end
 
-    # Identification mode and break types (spec 6.1, 8.8). A switch to PIN
-    # only is refused above the size limit and while any active credential
-    # lacks a lookup digest or shares one.
-    def update_settings!(company:, authorize:, identification_mode: nil, break_types: nil)
+    # Identification mode, break types, and pairing duration (spec 6.1, 8.8, p1.17).
+    # A switch to PIN only is refused above the size limit and while any active
+    # credential lacks a lookup digest or shares one.
+    def update_settings!(company:, authorize:, identification_mode: nil, break_types: nil, pairing_duration_days: UNSET)
       unless identification_mode.nil? || TimekeepingKioskSetting::IDENTIFICATION_MODES.include?(identification_mode)
         raise ValidationError.new("invalid_identification_mode", "Choose PIN only or worker number + PIN.")
       end
       unless break_types.nil? || (break_types.is_a?(Array) && break_types.all?(String) &&
           (break_types - TimekeepingKioskSetting::BREAK_TYPES).empty? && break_types.uniq.size == break_types.size)
         raise ValidationError.new("invalid_break_types", "Break types must be paid_rest and unpaid_meal, each at most once.")
+      end
+      unless pairing_duration_days == UNSET ||
+          (pairing_duration_days.is_a?(Integer) && TimekeepingKioskSetting::PAIRING_DURATION_OPTIONS.include?(pairing_duration_days))
+        raise ValidationError.new(
+          "invalid_pairing_duration",
+          "Choose 30 days, 90 days, 6 months, or 1 year for time-clock setup length."
+        )
       end
 
       with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, actor|
@@ -681,8 +687,18 @@ module Timekeeping
         mode = identification_mode || setting.identification_mode
         assert_pin_only_allowed!(locked_company) if mode == "pin_only" && !setting.pin_only?
 
-        previous = { identification_mode: setting.identification_mode, break_types: setting.break_types }
-        setting.update!(identification_mode: mode, break_types: break_types || setting.break_types, updated_by_user: actor)
+        previous = {
+          identification_mode: setting.identification_mode,
+          break_types: setting.break_types,
+          pairing_duration_days: setting.pairing_duration_days
+        }
+        next_duration = pairing_duration_days == UNSET ? setting.pairing_duration_days : pairing_duration_days
+        setting.update!(
+          identification_mode: mode,
+          break_types: break_types || setting.break_types,
+          pairing_duration_days: next_duration,
+          updated_by_user: actor
+        )
 
         AuditLog.record!(
           user: actor,
@@ -696,7 +712,9 @@ module Timekeeping
             identification_mode_from: previous[:identification_mode],
             identification_mode_to: setting.identification_mode,
             break_types_from: previous[:break_types],
-            break_types_to: setting.break_types
+            break_types_to: setting.break_types,
+            pairing_duration_days_from: previous[:pairing_duration_days],
+            pairing_duration_days_to: setting.pairing_duration_days
           }
         )
 
@@ -942,10 +960,10 @@ module Timekeeping
       end
     end
 
-    # Renew (spec 8.8): moves a paired tablet's expiry to min(now + 30 days,
-    # paired_at + 90 days) and clears both renewal reminders in the same
-    # update. Past 90 days the tablet must be paired again with a new code,
-    # which also rotates its token.
+    # Renew (spec 8.8, p1.17): moves a paired tablet's expiry to now + the
+    # company's configured pairing duration (30, 90, 180, or 365 days; default
+    # 90) and clears both renewal reminders in the same update. Existing paired
+    # tablets never lose remaining time if the configured duration was lowered.
     def renew_device!(company:, device_id:, authorize:)
       parsed_device_id = parse_positive_id!(device_id, code: "invalid_device", message: "Invalid kiosk device ID.")
 
@@ -957,17 +975,16 @@ module Timekeeping
 
         site = TimekeepingSite.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: device.site_id)
         now = Time.current
-        limit = device.paired_at && device.paired_at + MAX_PAIRING_AGE
         reason = if device.revoked? then "revoked"
         elsif device.pending_pairing? then "pending"
         elsif device.module_switch_id != activation.id then "re_pair_required"
         elsif device.expired?(now) then "expired"
         elsif !site&.active? then "site_archived"
-        elsif now >= limit then "pairing_age_limit"
         end
         raise renew_not_allowed_error(reason) if reason
 
-        new_expires_at = [ now + DEFAULT_DEVICE_TTL_DAYS.days, limit ].min
+        duration_days = KioskSettings.for(locked_company).pairing_duration_days
+        new_expires_at = now + duration_days.days
         if new_expires_at > device.expires_at
           previous_expires_at = device.expires_at
           device.update!(expires_at: new_expires_at, renewal_7d_reminded_at: nil, renewal_1d_reminded_at: nil)
@@ -984,15 +1001,11 @@ module Timekeeping
               kiosk_device_id: device.id,
               site_id: device.site_id,
               name: device.name,
+              pairing_duration_days: duration_days,
               previous_expires_at: previous_expires_at.iso8601,
               expires_at: new_expires_at.iso8601
             }
           )
-        # Already at the 90-day limit: renewing again can't move it. A repeat
-        # that doesn't advance a tablet short of the limit (the same instant
-        # as pairing or the last renewal) is harmless and changes nothing.
-        elsif device.expires_at >= limit
-          raise renew_not_allowed_error("pairing_age_limit")
         end
 
         active_session = TimekeepingKioskSession.where(company_id: locked_company.id, kiosk_device_id: device.id)
@@ -1137,9 +1150,11 @@ module Timekeeping
           raise UnauthorizedError.new("pairing_code_expired", "This pairing code has expired. Ask a site manager for a new one.")
         end
 
+        settings = KioskSettings.for(locked_company)
+        duration_days = settings.pairing_duration_days
         raw_token = KioskPinVerifier.generate_device_token
         token_digest = KioskPinVerifier.digest_token(raw_token)
-        expires_at = now + DEFAULT_DEVICE_TTL_DAYS.days
+        expires_at = now + duration_days.days
 
         device.update!(
           status: "paired",
@@ -1162,11 +1177,11 @@ module Timekeeping
             kiosk_device_id: device.id,
             site_id: site.id,
             site_name: site.name,
+            pairing_duration_days: duration_days,
             expires_at: expires_at.iso8601
           }
         )
 
-        settings = KioskSettings.for(locked_company)
         {
           "device_token" => raw_token,
           "device" => serialize_public_device(locked_company, device, site),
@@ -4260,8 +4275,9 @@ module Timekeeping
         pairing_expires_at: device.pairing_expires_at&.iso8601,
         paired_at: device.paired_at&.iso8601,
         expires_at: device.expires_at&.iso8601,
-        # Renew can't move expires_at past this (spec 8.8).
-        renew_limit_at: device.paired_at && (device.paired_at + MAX_PAIRING_AGE).iso8601,
+        # Configurable pairing/renewal durations (p1.17) allow one-click
+        # renewal before expiry without a 90-day hard re-pair ceiling.
+        renew_limit_at: nil,
         last_seen_at: device.last_seen_at&.iso8601,
         revoked_at: device.revoked_at&.iso8601,
         revocation_reason: device.revocation_reason,
@@ -4320,6 +4336,7 @@ module Timekeeping
         identification_mode: settings.identification_mode,
         pin_length: settings.pin_length,
         break_types: settings.break_types,
+        pairing_duration_days: settings.pairing_duration_days,
         configured: settings.persisted
       }
     end

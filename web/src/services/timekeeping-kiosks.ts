@@ -11,12 +11,15 @@ export interface KioskSiteSummary {
 export type KioskIdentificationMode = 'pin_only' | 'worker_code_and_pin';
 // on_duty_meal is not offered at the kiosk in v1 (kiosk spec 4.8).
 export type KioskBreakType = 'paid_rest' | 'unpaid_meal';
+// Configurable pairing and renewal lengths (p1.17); strictly no infinite option.
+export type KioskPairingDurationDays = 30 | 90 | 180 | 365;
 export type KioskPauseTrigger = 'hourly_device' | 'daily_device' | 'hourly_company' | 'daily_company' | 'repeat_pause';
 
 export interface KioskSettings {
   identification_mode: KioskIdentificationMode;
   pin_length?: number;
   break_types: KioskBreakType[];
+  pairing_duration_days?: KioskPairingDurationDays;
   configured?: boolean;
 }
 
@@ -58,7 +61,7 @@ export interface AdminKioskDevice {
   // From the lockout rework (PR B1); absent on older servers and null for revoked devices.
   lock?: KioskLockState | null;
   pause_count_24h?: number | null;
-  // From renewal (PR B4a): paired_at + 90 days, the last day setup can run to.
+  // Optional server-enforced renewal ceiling; null when one-click renewal has no hard cap (p1.17).
   renew_limit_at?: string | null;
 }
 
@@ -186,7 +189,11 @@ export const timekeepingKiosksApi = {
   disableWorkerCredential: (employeeId: string) =>
     api.post<{ credential: AdminKioskCredential }>(`/admin/timekeeping_kiosks/workers/${employeeId}/credential/disable`, {}),
 
-  updateSettings: (payload: { identification_mode?: KioskIdentificationMode; break_types?: KioskBreakType[] }) =>
+  updateSettings: (payload: {
+    identification_mode?: KioskIdentificationMode;
+    break_types?: KioskBreakType[];
+    pairing_duration_days?: KioskPairingDurationDays;
+  }) =>
     api.put<UpdateKioskSettingsResponse>('/admin/timekeeping_kiosks/settings', payload),
 
   assignWorkerPin: (employeeId: string, payload: { mode?: KioskPinMode; pin?: string; worker_code?: string } = {}) =>

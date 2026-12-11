@@ -6,6 +6,8 @@ class TimekeepingKioskSetting < ApplicationRecord
   IDENTIFICATION_MODES = %w[pin_only worker_code_and_pin].freeze
   BREAK_TYPES = %w[paid_rest unpaid_meal].freeze
   PIN_LENGTH = 6
+  PAIRING_DURATION_OPTIONS = [ 30, 90, 180, 365 ].freeze
+  DEFAULT_PAIRING_DURATION_DAYS = 90
 
   belongs_to :company
   belongs_to :updated_by_user, class_name: "User", optional: true
@@ -14,6 +16,7 @@ class TimekeepingKioskSetting < ApplicationRecord
 
   validates :identification_mode, inclusion: { in: IDENTIFICATION_MODES }
   validates :pin_length, inclusion: { in: [ PIN_LENGTH ] }
+  validates :pairing_duration_days, inclusion: { in: PAIRING_DURATION_OPTIONS }, if: -> { has_attribute?(:pairing_duration_days) }
   validate :break_types_allowed
 
   def pin_only?
