@@ -137,7 +137,7 @@ RSpec.describe "Time-only entry concurrent identical retries", :postgres_concurr
     end
 
     results = Array.new(outcomes.size) { outcomes.pop }
-    expect(results.map(&:first)).to eq(%i[created ok]), results.inspect
+    expect(results.map(&:first)).to match_array(%i[created ok]), results.inspect
     expect(results.map(&:last).uniq.size).to eq(1)
     TenantScope.with_company(company.id) do
       expect(TimekeepingTimeOnlyEntry.where(grant_id: grant.id).pluck(:id).map(&:to_s)).to eq([ results.first.last ])
