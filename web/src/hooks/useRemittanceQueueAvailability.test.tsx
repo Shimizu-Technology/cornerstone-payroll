@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
-import { useRemittanceQueueAvailability } from './useRemittanceQueueAvailability';
+import { announceRemittanceQueueChange, useRemittanceQueueAvailability } from './useRemittanceQueueAvailability';
 
 const availability = vi.hoisted(() => vi.fn());
 vi.mock('@/services/remittance-queue', () => ({ remittanceQueueApi: { availability } }));
@@ -15,6 +15,18 @@ afterEach(() => {
 });
 
 describe('useRemittanceQueueAvailability', () => {
+  it('asks again after a module switch, so turning the queue on shows the link without a reload', async () => {
+    availability.mockResolvedValue({ available: false });
+    const { result } = renderHook(() => useRemittanceQueueAvailability('1:1', true));
+    await waitFor(() => expect(availability).toHaveBeenCalledTimes(1));
+    expect(result.current).toBe(false);
+
+    availability.mockResolvedValue({ available: true });
+    act(() => announceRemittanceQueueChange());
+    await waitFor(() => expect(result.current).toBe(true));
+    expect(availability).toHaveBeenCalledTimes(2);
+  });
+
   it('is true only when the server says an eligible client has the queue on, and never asks when not enabled', async () => {
     availability.mockResolvedValue({ available: true });
     const { result } = renderHook(() => useRemittanceQueueAvailability('1:1', true));
