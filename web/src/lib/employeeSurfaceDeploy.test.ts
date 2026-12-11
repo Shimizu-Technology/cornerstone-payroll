@@ -397,6 +397,8 @@ describe('shared Netlify configuration', () => {
     expect(reportOnlyLine).toContain('https://img.clerk.com');
     expect(reportOnlyLine).toContain('https://cornerstone-payroll.onrender.com');
     expect(reportOnlyLine).toContain('wss://cornerstone-payroll.onrender.com');
+    expect(reportOnlyLine).toContain('https://cornerstone-payroll-usw.onrender.com');
+    expect(reportOnlyLine).toContain('wss://cornerstone-payroll-usw.onrender.com');
     expect(reportOnlyLine).not.toContain('cornerstone-payroll-api.onrender.com');
     expect(reportOnlyLine).toContain('https://*.r2.cloudflarestorage.com');
     expect(reportOnlyLine).toContain('https://us.i.posthog.com');

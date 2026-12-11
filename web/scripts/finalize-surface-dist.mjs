@@ -10,7 +10,7 @@ import { config as assistedW4ProxyConfig } from '../netlify/edge-functions/assis
 const webDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const STAFF_ONLY_FILES = ['sw.js', 'offline.html', 'sitemap.xml', 'manifest.json', 'favicon.svg', 'icon-192.png', 'icon-512.png', 'og-image.png']
 const ROBOTS_TXT = '# Employee app: nothing here is for search engines.\nUser-agent: *\nDisallow: /\n'
-const DEFAULT_STAFF_API_ORIGIN = 'https://cornerstone-payroll.onrender.com'
+const DEFAULT_STAFF_API_ORIGIN = 'https://cornerstone-payroll-usw.onrender.com'
 const DEFAULT_STAFF_CLERK_ORIGIN = 'https://clerk.shimizu-technology.com'
 
 export function apiOrigin(apiUrl) {
