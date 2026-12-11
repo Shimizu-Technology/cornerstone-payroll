@@ -1,7 +1,7 @@
 import { usePortalCounts } from '@/hooks/usePortalCounts';
 import { createPortal } from 'react-dom';
 import { useEffect, useId, useRef, useState } from 'react';
-import { NavLink, useLocation } from 'react-router';
+import { Link, NavLink, useLocation, useResolvedPath } from 'react-router';
 import {
   ChevronDown,
   Search,
@@ -41,6 +41,8 @@ interface NavItem {
   count?: number;
   /** For entries that open one tab of a page (?tab=): whether the page's current tab is this entry's. */
   matchesTab?: (tab: string | null) => boolean;
+  /** Alternate URLs that open the same page, so this sidebar item stays highlighted there too. */
+  alsoAt?: string[];
 }
 
 interface SidebarProps {
@@ -117,6 +119,19 @@ function hrefIsActive(href: string, pathname: string): boolean {
   return pathname === path || pathname.startsWith(`${path}/`);
 }
 
+function matchesAlsoAt(alsoAt: string[] | undefined, pathname: string): boolean {
+  if (!alsoAt?.length) return false;
+  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '').toLowerCase() : pathname.toLowerCase();
+  const normalizedCompany = normalized.replace(/^\/companies\/\d+(?=\/|$)/, '/companies/1');
+  return alsoAt.some((candidate) => {
+    const withoutQuery = candidate.split('?')[0] ?? candidate;
+    const normCandidate =
+      withoutQuery.length > 1 ? withoutQuery.replace(/\/+$/, '').toLowerCase() : withoutQuery.toLowerCase();
+    const normCandidateCompany = normCandidate.replace(/^\/companies\/(?:\d+|:companyid)(?=\/|$)/, '/companies/1');
+    return normCandidate === normalized || normCandidateCompany === normalizedCompany;
+  });
+}
+
 function FloatingTooltip({ anchorRef, label, visible }: { anchorRef: React.RefObject<HTMLElement | null>; label: string; visible: boolean }) {
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
 
@@ -171,41 +186,48 @@ function CollapsedNavLink({
   const anchorRef = useRef<HTMLAnchorElement | null>(null);
   const [tooltipVisible, setTooltipVisible] = useState(false);
   const location = useLocation();
+  const resolved = useResolvedPath(item.href);
   const isContactDetailsRoute = location.pathname.endsWith('/employees/contact-details');
+  const end = matchesExactly(item.href) || (item.href.endsWith('/employees') && isContactDetailsRoute);
+  const toPathname = resolved.pathname.toLowerCase();
+  const locationPathname = location.pathname.toLowerCase();
+  const endSlashPosition = toPathname !== '/' && toPathname.endsWith('/') ? toPathname.length - 1 : toPathname.length;
+  const pathMatches =
+    locationPathname === toPathname ||
+    (!end && locationPathname.startsWith(toPathname) && locationPathname.charAt(endSlashPosition) === '/');
   // Entries for one tab of a page share its path, so only the entry for the open tab is current.
+  // Entries with `alsoAt` also stay current when visiting their alternate URLs.
   const tabMatches = item.matchesTab?.(new URLSearchParams(location.search).get('tab')) ?? true;
+  const isCurrent = (pathMatches && tabMatches) || matchesAlsoAt(item.alsoAt, location.pathname);
 
   return (
     <>
-      <NavLink
+      <Link
         ref={anchorRef}
         to={item.href}
-        end={matchesExactly(item.href) || (item.href.endsWith('/employees') && isContactDetailsRoute)}
         onClick={onNavigate}
-        aria-current={tabMatches ? 'page' : false}
+        aria-current={isCurrent ? 'page' : undefined}
         aria-label={item.count ? `${item.name}, ${item.count} ${item.href === '/messages' ? 'unread' : 'waiting on staff'}` : item.name}
         onMouseEnter={() => setTooltipVisible(true)}
         onMouseLeave={() => setTooltipVisible(false)}
         onFocus={() => setTooltipVisible(true)}
         onBlur={() => setTooltipVisible(false)}
-        className={({ isActive }) =>
-          cn(
-            'group relative flex min-h-[42px] items-center rounded-xl text-[15px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2',
-            collapsed ? 'justify-center px-2 py-2' : 'gap-3 px-3 py-2',
-            isActive && tabMatches
-              ? collapsed
-                ? 'bg-primary-100 text-primary-800 shadow-sm ring-1 ring-primary-300'
-                : 'bg-primary-50 font-semibold text-primary-800 shadow-sm ring-1 ring-primary-200'
-              : collapsed
-                ? 'text-neutral-700 hover:bg-primary-50 hover:text-primary-700 hover:ring-1 hover:ring-primary-200'
-                : 'text-neutral-800 hover:bg-neutral-900/5 hover:text-neutral-950'
-          )
-        }
+        className={cn(
+          'group relative flex min-h-[42px] items-center rounded-xl text-[15px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2',
+          collapsed ? 'justify-center px-2 py-2' : 'gap-3 px-3 py-2',
+          isCurrent
+            ? collapsed
+              ? 'bg-primary-100 text-primary-800 shadow-sm ring-1 ring-primary-300'
+              : 'bg-primary-50 font-semibold text-primary-800 shadow-sm ring-1 ring-primary-200'
+            : collapsed
+              ? 'text-neutral-700 hover:bg-primary-50 hover:text-primary-700 hover:ring-1 hover:ring-primary-200'
+              : 'text-neutral-800 hover:bg-neutral-900/5 hover:text-neutral-950'
+        )}
       >
         {item.icon}
         {!collapsed && <span>{item.name}</span>}
         {!!item.count && <span className={cn('rounded-full bg-primary-100 px-2 py-0.5 text-xs font-bold tabular-nums text-primary-900', collapsed ? 'absolute -right-1 -top-1' : 'ml-auto')}>{item.count > 99 ? '99+' : item.count}</span>}
-      </NavLink>
+      </Link>
       {collapsed && <FloatingTooltip anchorRef={anchorRef} label={item.name} visible={tooltipVisible} />}
     </>
   );
@@ -220,6 +242,7 @@ function toNavItems(group: VisibleNavigationGroup, navContext: NavigationContext
       icon: <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />,
       count: entry.count?.(navContext),
       matchesTab: entry.matchesTab,
+      alsoAt: entry.alsoAt,
     };
   });
 }
@@ -382,7 +405,9 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
 
   const renderGroup = (group: VisibleNavigationGroup, headingStyle: 'section' | 'client'): React.ReactNode => {
     const items = toNavItems(group, navContext);
-    const containsCurrentPage = items.some((item) => hrefIsActive(item.href, location.pathname));
+    const containsCurrentPage = items.some(
+      (item) => hrefIsActive(item.href, location.pathname) || matchesAlsoAt(item.alsoAt, location.pathname),
+    );
     const open = !group.foldable || isGroupOpen(group.group.id, containsCurrentPage);
     return (
       <NavGroup

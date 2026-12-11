@@ -193,7 +193,7 @@ export function TransmittalFormDialog({ transmittal, client, onClose, onSaved }:
               {returns.map((item) => <option key={item.id} value={item.id}>{returnLabel(item)}</option>)}
             </Select>
           )}
-          <Input label="Date (Guam, ChST)" type="date" value={draft.transmittal_date} onChange={(event) => update({ transmittal_date: event.target.value })} />
+          <Input label="Date" type="date" value={draft.transmittal_date} onChange={(event) => update({ transmittal_date: event.target.value })} />
           <Input label="Recipient (optional)" maxLength={200} value={draft.recipient_name} onChange={(event) => update({ recipient_name: event.target.value })} />
           <Input label="Recipient email (optional)" type="email" inputMode="email" maxLength={320} value={draft.recipient_email} onChange={(event) => update({ recipient_email: event.target.value })} />
         </div>
