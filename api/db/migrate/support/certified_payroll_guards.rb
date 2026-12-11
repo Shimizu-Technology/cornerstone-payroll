@@ -6,21 +6,29 @@
 # statutory parameters is a new version, never an edit, because frozen
 # calculation lines record the version they used. The only change allowed
 # after insert is closing an open-ended version once (effective_to from NULL
-# to a date), so the next version can start the day after. Rows are never
-# deleted or truncated.
+# to a date), so the next version can start the day after; every other column
+# must stay as it was. Rows are never deleted or truncated.
+#
+# Privilege layer: PUBLIC holds nothing and payroll_app holds SELECT only, so
+# the runtime role can't add or change versions even though
+# db/rls_runtime_role.sql grants it writes on every table (and re-revokes
+# them for this table). New versions arrive by migration, as the owner role.
 module CertifiedPayrollGuards
-  def self.schema_sql
+  TABLE = "certified_payroll_rule_sets"
+  TRIGGER_FUNCTION_NAME = "protect_certified_payroll_rule_sets"
+  TRIGGER_FUNCTION_ATTRIBUTES = { security_definer: false, config: [ "search_path=pg_catalog, pg_temp" ] }.freeze
+
+  def self.schema_sql(schema)
+    target = PG::Connection.quote_ident(schema)
     <<~SQL
-      CREATE OR REPLACE FUNCTION protect_certified_payroll_rule_sets()
+      CREATE OR REPLACE FUNCTION #{TRIGGER_FUNCTION_NAME}()
       RETURNS trigger
-      LANGUAGE plpgsql AS $$
+      LANGUAGE plpgsql
+      SET search_path = pg_catalog, pg_temp
+      AS $$
       BEGIN
         IF TG_OP = 'UPDATE' AND OLD.effective_to IS NULL AND NEW.effective_to IS NOT NULL
-          AND NEW.id = OLD.id AND NEW.regime_key = OLD.regime_key AND NEW.version = OLD.version
-          AND NEW.effective_from = OLD.effective_from AND NEW.params = OLD.params
-          AND NEW.source_citations = OLD.source_citations AND NEW.review_refs = OLD.review_refs
-          AND NEW.approved_by_id IS NOT DISTINCT FROM OLD.approved_by_id AND NEW.approved_at = OLD.approved_at
-          AND NEW.created_at = OLD.created_at THEN
+          AND (to_jsonb(NEW) - 'effective_to' - 'updated_at') = (to_jsonb(OLD) - 'effective_to' - 'updated_at') THEN
           RETURN NEW;
         END IF;
         RAISE EXCEPTION 'certified_payroll_rule_sets are append-only; add a new version instead'
@@ -28,21 +36,32 @@ module CertifiedPayrollGuards
       END;
       $$;
 
-      DROP TRIGGER IF EXISTS certified_payroll_rule_sets_append_only ON certified_payroll_rule_sets;
+      DROP TRIGGER IF EXISTS certified_payroll_rule_sets_append_only ON #{TABLE};
       CREATE TRIGGER certified_payroll_rule_sets_append_only
-        BEFORE UPDATE OR DELETE ON certified_payroll_rule_sets
-        FOR EACH ROW EXECUTE FUNCTION protect_certified_payroll_rule_sets();
+        BEFORE UPDATE OR DELETE ON #{TABLE}
+        FOR EACH ROW EXECUTE FUNCTION #{TRIGGER_FUNCTION_NAME}();
 
-      DROP TRIGGER IF EXISTS certified_payroll_rule_sets_no_truncate ON certified_payroll_rule_sets;
+      DROP TRIGGER IF EXISTS certified_payroll_rule_sets_no_truncate ON #{TABLE};
       CREATE TRIGGER certified_payroll_rule_sets_no_truncate
-        BEFORE TRUNCATE ON certified_payroll_rule_sets
-        FOR EACH STATEMENT EXECUTE FUNCTION protect_certified_payroll_rule_sets();
+        BEFORE TRUNCATE ON #{TABLE}
+        FOR EACH STATEMENT EXECUTE FUNCTION #{TRIGGER_FUNCTION_NAME}();
+
+      REVOKE ALL ON TABLE #{target}.#{TABLE} FROM PUBLIC;
+
+      DO $certified_payroll_rule_set_grants$
+      BEGIN
+        IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'payroll_app') THEN
+          REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE #{target}.#{TABLE} FROM payroll_app;
+          GRANT SELECT ON TABLE #{target}.#{TABLE} TO payroll_app;
+        END IF;
+      END;
+      $certified_payroll_rule_set_grants$;
     SQL
   end
 
   def self.drop_sql
     <<~SQL
-      DROP FUNCTION IF EXISTS protect_certified_payroll_rule_sets();
+      DROP FUNCTION IF EXISTS #{TRIGGER_FUNCTION_NAME}();
     SQL
   end
 end

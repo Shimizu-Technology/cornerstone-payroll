@@ -40,7 +40,25 @@ RSpec.describe CertifiedPayrollRuleSet do
     expect(params.fetch("federal_dbra").values_at("apprentice_probation_max_days", "certified_report_due_days_after_payday",
       "retention_years_after_prime_completion", "liquidated_damages_per_day")).to eq([ 90, 7, 3, "33.00" ])
     expect(params.fetch("guam_h2b_ccpwr").values_at("board_lodging_weekly_cap", "monthly_report_due_day",
-      "exit_clearance_notice_days", "retention_years_after_pay_date")).to eq([ "80.00", 7, 15, 6 ])
+      "exit_clearance_notice_days")).to eq([ "80.00", 7, 15 ])
+  end
+
+  it "seeds the Guam 6-year pay-date retention floor on every Guam regime, and lets federal_dbra carry one" do
+    expect(seeds.transform_values { |row| row.dig(:params, "retention_years_after_pay_date") })
+      .to eq("federal_dbra" => nil, "govguam_5gca_5801" => 6, "govguam_ch55" => 6, "guam_h2b_ccpwr" => 6)
+    %w[govguam_5gca_5801 govguam_ch55 guam_h2b_ccpwr].each do |regime|
+      expect(seeds.dig(regime, :source_citations, "retention_years_after_pay_date")).to include("22 GCA § 3110")
+      expect(seeds.dig(regime, :source_citations, "weekly_ot_threshold_hours")).to include("22 GCA § 3107(a)")
+
+      without = build_from(seeds.fetch(regime))
+      without.params = without.params.merge("retention_years_after_pay_date" => nil)
+      expect(without).not_to be_valid
+      expect(without.errors[:params]).to include("retention_years_after_pay_date is required for #{regime}")
+    end
+
+    with_floor = build_from(seeds.fetch("federal_dbra"))
+    with_floor.params = with_floor.params.merge("retention_years_after_pay_date" => 6)
+    expect(with_floor).to be_valid
   end
 
   it "carries no minimum wage in any rule set" do

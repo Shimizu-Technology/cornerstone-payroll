@@ -32,7 +32,15 @@ module CertifiedPayroll
       raise NotFound, "No #{regime_key} rule set is in effect on #{date.iso8601}" unless row
 
       RuleSet.new(rule_set_id: row.id, regime_key: row.regime_key, version: row.version,
-        effective_from: row.effective_from, effective_to: row.effective_to, params: row.params.deep_dup.freeze)
+        effective_from: row.effective_from, effective_to: row.effective_to, params: deep_freeze(row.params.deep_dup))
+    end
+
+    def deep_freeze(value)
+      case value
+      when Hash then value.each_value { |nested| deep_freeze(nested) }
+      when Array then value.each { |nested| deep_freeze(nested) }
+      end
+      value.freeze
     end
   end
 end

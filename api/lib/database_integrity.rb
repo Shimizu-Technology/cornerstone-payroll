@@ -69,7 +69,8 @@ module DatabaseIntegrity
     WebsiteModuleGuards::SITE_GUARD_FUNCTION_NAME => WebsiteModuleGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     WebsiteModuleGuards::APPEND_NAME => WebsiteModuleGuards::SECURITY_DEFINER_ATTRIBUTES,
     WebsiteModuleGuards::DOMAIN_RESOLVE_NAME => WebsiteModuleGuards::SECURITY_DEFINER_ATTRIBUTES,
-    TaxClientPortalCoreGuards::GUARD_FUNCTION_NAME => TaxClientPortalCoreGuards::TRIGGER_FUNCTION_ATTRIBUTES
+    TaxClientPortalCoreGuards::GUARD_FUNCTION_NAME => TaxClientPortalCoreGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    CertifiedPayrollGuards::TRIGGER_FUNCTION_NAME => CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES
   }.freeze
 
   def self.install!(connection = ActiveRecord::Base.connection)
@@ -169,7 +170,7 @@ module DatabaseIntegrity
       TaxClientPortalGuards.schema_sql(schema) +
       WebsiteModuleGuards.schema_sql(schema) +
       TaxClientPortalCoreGuards.schema_sql(schema) +
-      CertifiedPayrollGuards.schema_sql
+      CertifiedPayrollGuards.schema_sql(schema)
   end
 
   def self.normalize_trigger(definition, namespace)

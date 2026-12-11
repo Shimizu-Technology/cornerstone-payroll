@@ -7,8 +7,8 @@ require_relative "support/certified_payroll_rule_set_seeds"
 # rule library of versioned statutory parameters per regime, seeded with
 # version 1 of each regime from CertifiedPayrollRuleSetSeeds. Global reference
 # data (RlsTables::RLS_GLOBAL_TABLES), so no company policy. One version per
-# regime per date (exclusion constraint), and append-only
-# (CertifiedPayrollGuards). Rolling back drops the library, so it refuses once
+# regime per date (exclusion constraint), append-only, and read-only for
+# payroll_app (CertifiedPayrollGuards). Rolling back drops the library, so it refuses once
 # any version beyond the seeded ones exists.
 class CreateCertifiedPayrollRuleSets < ActiveRecord::Migration[8.1]
   REGIMES = CertifiedPayrollRuleSetSeeds::ROWS.map { |row| row.fetch(:regime_key) }.freeze
@@ -40,7 +40,7 @@ class CreateCertifiedPayrollRuleSets < ActiveRecord::Migration[8.1]
         using: :gist, name: "certified_payroll_rule_sets_no_overlap"
     end
 
-    execute CertifiedPayrollGuards.schema_sql
+    execute CertifiedPayrollGuards.schema_sql(connection.select_value("SELECT current_schema()"))
     seed_rows
   end
 

@@ -35,16 +35,27 @@ class CertifiedPayrollRuleSet < ApplicationRecord
   H2B_ONLY_KEYS = %w[board_lodging_weekly_cap monthly_report_due_day exit_clearance_notice_days].freeze
 
   # Per regime, the keys that don't apply and must be null. Every other key
-  # outside OPTIONAL_KEYS is required.
+  # outside OPTIONAL_KEYS and OPTIONAL_BY_REGIME is required.
   REGIMES = {
-    "federal_dbra" => %w[retention_years_after_pay_date] + H2B_ONLY_KEYS,
+    "federal_dbra" => H2B_ONLY_KEYS,
     "govguam_5gca_5801" => %w[apprentice_probation_max_days certified_report_due_days_after_payday
-      retention_years_after_pay_date liquidated_damages_per_day] + H2B_ONLY_KEYS,
-    "govguam_ch55" => %w[retention_years_after_pay_date liquidated_damages_per_day] + H2B_ONLY_KEYS,
+      liquidated_damages_per_day] + H2B_ONLY_KEYS,
+    "govguam_ch55" => %w[liquidated_damages_per_day] + H2B_ONLY_KEYS,
     "guam_h2b_ccpwr" => %w[requires_weekly_pay apprentice_probation_max_days certified_report_due_days_after_payday
       retention_years_after_prime_completion liquidated_damages_per_day]
   }.transform_values(&:freeze).freeze
   REGIME_KEYS = REGIMES.keys.freeze
+
+  # Retention for CP-1.8a comes from this data, not code: a record's lock date
+  # is the latest, across the project's active regimes, of
+  # prime_contract_completed_on + retention_years_after_prime_completion and
+  # pay_date + retention_years_after_pay_date (a null term adds nothing). The
+  # Guam employer floor of 6 years from the pay date (22 GCA § 3110) is seeded
+  # on every Guam regime. federal_dbra may carry a pay-date term but its
+  # version 1 doesn't, so a project whose only regime is federal_dbra gets no
+  # pay-date floor from these rows; CP-1.8a must decide whether that needs a
+  # new federal_dbra version or a company-level floor.
+  OPTIONAL_BY_REGIME = { "federal_dbra" => %w[retention_years_after_pay_date] }.freeze
 
   DECIMAL = /\A\d{1,6}(?:\.\d{1,4})?\z/
   REVIEW_REF = /\ASR-\d+\z/
@@ -92,13 +103,17 @@ class CertifiedPayrollRuleSet < ApplicationRecord
 
       value = params[key]
       if value.nil?
-        errors.add(:params, "#{key} is required for #{regime_key}") unless not_applicable.include?(key) || OPTIONAL_KEYS.include?(key)
+        errors.add(:params, "#{key} is required for #{regime_key}") unless not_applicable.include?(key) || optional_key?(key)
       elsif not_applicable.include?(key)
         errors.add(:params, "#{key} doesn't apply to #{regime_key} and must be null")
       elsif !valid_value?(type, value)
         errors.add(:params, "#{key} must be #{type.to_s.tr('_', ' ')}")
       end
     end
+  end
+
+  def optional_key?(key)
+    OPTIONAL_KEYS.include?(key) || OPTIONAL_BY_REGIME.fetch(regime_key, []).include?(key)
   end
 
   def valid_value?(type, value)
