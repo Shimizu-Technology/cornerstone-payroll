@@ -842,17 +842,11 @@ describe('employee phone clock UI', () => {
         await waitFor(() => expect(screen.queryByTestId('choices-notice')).toBeNull());
       });
 
-      it('ignores a superseded reload failure after a newer refresh succeeds', async () => {
+      it('ignores a superseded reload failure after a newer refresh succeeds and re-enables Reload list', async () => {
         signedIn();
         window.history.pushState({}, '', '/clock');
         let rejectFirstReload!: (err: Error) => void;
         let clockReads = 0;
-        const practice = {
-          id: '1', client_id: '92', client_name: 'Alpha Co', client_status: 'active', internal: false,
-          category_id: null, category_name: null, category_status: null,
-          task_id: null, task_name: null, task_status: null, work_date: '2026-12-05',
-        };
-        const activeShift = shiftWithPractice(practice);
         vi.stubGlobal('fetch', respond({
           ...baseRoutes,
           'GET /employee/clock': () => {
@@ -861,34 +855,33 @@ describe('employee phone clock UI', () => {
             if (clockReads === 2) {
               return new Promise<Response>((_resolve, reject) => { rejectFirstReload = reject; });
             }
-            return Response.json({
-              ...clockedOut(),
-              status: 'working',
-              active_shift: activeShift,
-              recent_shifts: [activeShift],
-            });
+            return Response.json(clockedOut({
+              ...practiceChoices,
+              clients: [...practiceChoices.clients, { id: '96', name: 'Gamma Co', internal: false }],
+            }));
           },
           'POST /employee/clock/in': () => Response.json({
-            action: 'clock_in',
-            action_key: 'k',
-            saved: true,
-            status: 'working',
-            punch: activeShift.punches[0],
-            shift: activeShift,
-          }, { status: 201 }),
+            code: 'work_choice_retired',
+            name: 'Alpha Co',
+            kind: 'client',
+          }, { status: 409 }),
         }));
 
         render(<EmployeeApp />);
         const user = userEvent.setup();
         await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
-        await user.click(screen.getByRole('button', { name: 'Reload list' }));
-        // A clock-in triggers a newer refreshClock while the first reload is still in flight.
-        await user.click(screen.getByRole('button', { name: 'Clock in' }));
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy());
+        const reloadButton = screen.getByRole('button', { name: 'Reload list' }) as HTMLButtonElement;
+        await user.click(reloadButton);
+        expect(reloadButton.disabled).toBe(true);
 
-        // The older reload finally rejects — it must not show a stale reload error notice.
+        // A clock-in 409 triggers a newer refreshClock while the first reload is still in flight.
+        await user.click(screen.getByRole('button', { name: 'Clock in' }));
+        const client = screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement;
+        await waitFor(() => expect(within(client).getByRole('option', { name: 'Gamma Co' })).toBeTruthy());
+
+        // The older reload finally rejects — it must not show a stale notice and must re-enable Reload list.
         rejectFirstReload(new TypeError('Failed to fetch'));
-        await waitFor(() => expect(clockReads).toBeGreaterThanOrEqual(3));
+        await waitFor(() => expect((screen.getByRole('button', { name: 'Reload list' }) as HTMLButtonElement).disabled).toBe(false));
         expect(screen.queryByTestId('choices-notice')).toBeNull();
       });
     });

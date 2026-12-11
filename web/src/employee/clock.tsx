@@ -627,7 +627,7 @@ function usePhoneClock(refreshOnEntry = false) {
           : "The list couldn't be reloaded just now. You can still clock in with what's shown, or try again.",
       );
     } finally {
-      if (activeLinkRef.current === linkId && refreshSeqRef.current === reloadSeq) setReloadingChoices(false);
+      if (activeLinkRef.current === linkId) setReloadingChoices(false);
     }
   }, [api, linkId, reportError, update]);
 
