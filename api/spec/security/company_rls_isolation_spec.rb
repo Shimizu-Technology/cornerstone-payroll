@@ -30,10 +30,10 @@ RSpec.describe "Company RLS", :rls do
       # Tax and Website tables are forced from creation and verified apart
       # from Payroll's phase.
       expect(RlsTables::ISOLATED_PROTECTED_TABLES & RlsTables::PROTECTED_TABLES).to be_empty
-      # Payroll 252 (origin/main 9d0d13a21's 250 plus p2.01's 2 time-only tables),
-      # isolated Tax 22, website 0.
+      # Payroll 253 (origin/main's 251 including demo_organization_email_approvals plus p2.01's 2 time-only tables),
+      # Tax 22 (Phase 2's isolated Tax tables), Website 0.
       expect([ RlsTables::PROTECTED_TABLES.size, RlsTables::RLS_TAX_PROTECTED_TABLES.size,
-        RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size ]).to eq([ 252, 22, 0 ])
+        RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size ]).to eq([ 253, 22, 0 ])
       expect(RlsDatabase.isolated_table_status(connection))
         .to all(include("installed" => true, "enabled" => true, "forced" => true, "policy" => true))
     end

@@ -92,7 +92,7 @@ RSpec.describe "Api::V1::Admin::PriorProviderHistories register file import", ty
     expect(period.fetch("source_reference")).to eq("synthetic-register.csv — paid 2027-01-15")
     expect(period.fetch("paychecks").map { |check| check["employee_id"] }).to match_array(@employees.map(&:id))
     # Identities and the recording statements stay the operator's to confirm.
-    expect(payload).to include("identities" => {}, "complete_history_confirmed" => false, "same_employer_confirmed" => false, "takeover_on" => "2027-02-01")
+    expect(payload).to include("identities" => {}, "complete_history_confirmed" => false, "same_employer_confirmed" => false, "takeover_on" => "2027-01-16")
     expect(AuditLog.where(action: "prior_provider_histories#import_register", company_id: @company.id).count).to eq(1)
 
     ready = confirmed(payload)

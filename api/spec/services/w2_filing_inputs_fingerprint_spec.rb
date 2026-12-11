@@ -22,6 +22,18 @@ RSpec.describe W2FilingInputsFingerprint do
     expect(fingerprint).not_to eq(before)
   end
 
+  it "changes with an Address for SSA filing and returns to the same digest once it is cleared" do
+    before = fingerprint
+    employee.update!(ssa_address_line1: "1 PSV Rd")
+    with_employee_line = fingerprint
+    expect(with_employee_line).not_to eq(before)
+    company.update!(ssa_address_line2: "Attn Payroll")
+    expect(fingerprint).not_to eq(with_employee_line)
+    employee.update!(ssa_address_line1: "")
+    company.update!(ssa_address_line2: nil)
+    expect(fingerprint).to eq(before)
+  end
+
   # The fingerprint reaches the browser next to the SSN's last four digits,
   # so the SSN must go in under a server-held key: with another key, the
   # same inputs give another digest.

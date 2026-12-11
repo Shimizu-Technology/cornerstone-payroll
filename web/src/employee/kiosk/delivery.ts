@@ -144,6 +144,7 @@ export class DeliveryQueue {
   private failBanner: { atServerMs: number | null; until: number } | null = null;
   private savedBanner: { kind: KioskActionKind; atServerMs: number | null; until: number } | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private generation = 0;
   private listeners = new Set<(event: DeliveryEvent) => void>();
 
   private readonly deviceToken: () => string | null;
@@ -266,12 +267,14 @@ export class DeliveryQueue {
     // queued_ms: the tablet's monotonic time since the count ended, 0 on the first try (8.10).
     const queuedMs = d.attempts === 1 ? 0 : Math.min(MAX_QUEUED_MS, Math.max(0, Math.round(now - d.committedAt)));
     const sentAt = now;
+    const gen = this.generation;
     const auth = this.authFor(d, now);
     const usedGrant = auth.commitGrant != null;
     this.emit({ type: 'attempt', delivery: d });
     sendAction(token, d, { ...auth, queuedMs })
       .then((result) => {
         d.inFlight = false;
+        if (this.generation !== gen) return;
         this.remove(d);
         if (!d.attended) {
           this.savedBanner = { kind: d.kind, atServerMs: d.atServerMs, until: this.now() + SAVED_BANNER_MS };
@@ -281,7 +284,7 @@ export class DeliveryQueue {
       })
       .catch((err: unknown) => {
         d.inFlight = false;
-        if (!this.deliveries.includes(d)) return;
+        if (this.generation !== gen || !this.deliveries.includes(d)) return;
         const classified = classifyKioskError(err);
         // A leaving report whose session ended has nothing left to retry with.
         if (d.kind === 'leaving' && !d.sessionLive) {
@@ -340,10 +343,12 @@ export class DeliveryQueue {
   private runNotice(notice: Notice): void {
     notice.inFlight = true;
     notice.attempts += 1;
+    const gen = this.generation;
     notice.run()
       .catch((): 'retry' => 'retry')
       .then((outcome) => {
         notice.inFlight = false;
+        if (this.generation !== gen) return;
         if (notice.followUp) {
           // A cancel was waiting behind this try: the intent is settled either way, so it never retries.
           this.notices = this.notices.filter((n) => n !== notice);
@@ -489,6 +494,18 @@ export class DeliveryQueue {
   /** A device stop code on a delivery means the stop screen, not a retry. */
   static isDeviceStop(err: KioskApiError): boolean {
     return stopReasonForCode(err.code) !== null;
+  }
+
+  /** Drops queued deliveries, notices and banners when this browser switches to a different device. */
+  reset(): void {
+    this.generation += 1;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    this.deliveries = [];
+    this.notices = [];
+    this.failBanner = null;
+    this.savedBanner = null;
+    this.emit({ type: 'banners' });
   }
 
   dispose(): void {

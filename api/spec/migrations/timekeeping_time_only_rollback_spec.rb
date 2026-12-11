@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261209160000_create_timekeeping_time_only_tables")
+require Rails.root.join("db/migrate/20261211010000_create_timekeeping_time_only_tables")
 
 RSpec.describe "Timekeeping time-only rollback" do
   let(:company) do

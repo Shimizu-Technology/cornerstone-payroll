@@ -347,7 +347,7 @@ function ClientTimeTrackingSources({ navigateToAuthorization }: Required<TimeTra
   return (
     <div>
       <Header
-        title="Time Tracking Source"
+        title="Time-clock connections"
         description="Configure the time tracking system for the active client."
       />
 

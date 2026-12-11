@@ -8,10 +8,11 @@ interface AccountAccessNoticeProps {
   problem: AuthProblem;
   onRetry?: () => void;
   onSignOut?: () => void;
+  signingOut?: boolean;
   className?: string;
 }
 
-export function AccountAccessNotice({ problem, onRetry, onSignOut, className = '' }: AccountAccessNoticeProps): ReactElement {
+export function AccountAccessNotice({ problem, onRetry, onSignOut, signingOut = false, className = '' }: AccountAccessNoticeProps): ReactElement {
   const { title, body } = describeAuthProblem(problem);
   return (
     <div role="alert" className={`rounded-2xl border border-amber-300 bg-amber-50 p-4 text-amber-950 ${className}`}>
@@ -24,7 +25,7 @@ export function AccountAccessNotice({ problem, onRetry, onSignOut, className = '
           {(onRetry || onSignOut) && (
             <div className="mt-3 flex flex-col gap-2 sm:flex-row">
               {onRetry && <Button type="button" variant="outline" onClick={onRetry}>Try again</Button>}
-              {onSignOut && <Button type="button" variant="outline" onClick={onSignOut}>Sign in with a different account</Button>}
+              {onSignOut && <Button type="button" variant="outline" onClick={onSignOut} loading={signingOut}>Sign in with a different account</Button>}
             </div>
           )}
         </div>

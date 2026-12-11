@@ -82,5 +82,31 @@ module Timekeeping
       )
       TimekeepingKioskSetting.where(company_id: company.id).lock("FOR UPDATE").sole
     end
+
+    # Ensures a demo fixture company starts in PIN-only mode (default for <= 100
+    # workers). Creates the row as pin_only when absent, and upgrades an untouched
+    # worker_code_and_pin backfill row when no active credentials would be stranded.
+    def ensure_demo_pin_only!(company)
+      raise ArgumentError, "Company must be a demo company" unless company.demo?
+
+      ActiveRecord::Base.transaction do
+        KioskLockout.acquire!(company.id)
+        existed = TimekeepingKioskSetting.exists?(company_id: company.id)
+        setting = lock!(company)
+        return :created if !existed && setting.pin_only?
+        return :already_pin_only if setting.pin_only?
+        return :kept_operator_choice if setting.updated_by_user_id.present?
+
+        active = TimekeepingKioskWorkerCredential.active.where(company_id: company.id)
+        return :skipped_limit if active.count > PIN_ONLY_LIMIT
+        return :skipped_missing_digests if active.where(pin_lookup_digest: nil).exists?
+
+        duplicates = active.group(:pin_lookup_key_version, :pin_lookup_digest).having("count(*) > 1").exists?
+        return :skipped_duplicate_digests if duplicates
+
+        setting.update!(identification_mode: "pin_only")
+        :updated_to_pin_only
+      end
+    end
   end
 end

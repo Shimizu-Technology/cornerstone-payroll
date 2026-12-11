@@ -427,7 +427,7 @@ export function ReportView({ reloadKey, onGoTo, defaults = BUILT_IN_DEFAULTS }: 
                   <span>
                     <strong className="text-neutral-900">Imported pay not linked to an employee</strong>
                     <span className="block text-neutral-600">
-                      {report.imported_pay_not_linked.paycheck_count} imported paycheck{report.imported_pay_not_linked.paycheck_count === 1 ? '' : 's'}. Not in the totals or any client, matching the Annual Payroll Summary. Link the worker in Data Migration to count it.
+                      {report.imported_pay_not_linked.paycheck_count} imported paycheck{report.imported_pay_not_linked.paycheck_count === 1 ? '' : 's'}. Not in the totals or any client, matching the Annual Payroll Summary. Link the worker in Import old payroll to count it.
                     </span>
                   </span>
                   <span className="tabular-nums text-neutral-900">{money(report.imported_pay_not_linked.cost)}</span>

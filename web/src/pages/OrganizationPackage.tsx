@@ -55,7 +55,7 @@ export function OrganizationPackage() {
     }, { replace: true });
   }, [companyLoading, organizationId, setParams]);
 
-  const header = <Header title="Organization Package & Firm Defaults" organizationWide contextLabel="Organization" contextValue={companyLoading ? undefined : organizationName}
+  const header = <Header title="Firm plan & defaults" organizationWide contextLabel="Organization" contextValue={companyLoading ? undefined : organizationName}
     description="The firm’s modules, limits, managed companies, organization switches, firm defaults and close-out checklists." />;
 
   // Until the client list loads, the selected organization and any demo or practice lock aren't known yet.

@@ -1,0 +1,46 @@
+/*
+ * Date and time inputs on iPhone and iPad, shared by the staff app (index.css) and
+ * the employee app (employee/employee.css).
+ *
+ * iOS Safari draws these inputs as native controls that ignore the height they are
+ * given and keep a minimum width wider than a phone column, so they pushed dialogs
+ * sideways and ran under the buttons beside them. Without the native appearance
+ * they size like a text input. The rest of this file restores what the native control
+ * gave for free: a line of height while empty, the value centred on a white field, and
+ * a usable width for a field that sizes to its content. Everything sits in the base
+ * layer, so a call site's own utilities win.
+ *
+ * `-webkit-touch-callout` is iOS-only, so desktop browsers keep their pickers as they are.
+ */
+@supports (-webkit-touch-callout: none) {
+  @layer base {
+    input:is([type="date"], [type="time"], [type="datetime-local"], [type="month"], [type="week"]) {
+      -webkit-appearance: none;
+      appearance: none;
+      min-width: 0;
+      /* iOS won't centre the value inside a taller field; padding fills a 44px field around one line. */
+      padding-block: 0.625rem;
+      background-color: #fff;
+    }
+    /*
+     * A field with no width, or `w-auto`, shrinks to its value and is a sliver once
+     * cleared. Give only those a minimum, so an explicit width such as `w-28` still
+     * wins; a narrow column still wins over the minimum too.
+     */
+    input:is([type="date"], [type="month"], [type="week"]):not(:is([class^="w-"], [class*=" w-"]):not([class~="w-auto"])) {
+      min-width: min(9.5rem, 100%);
+    }
+    input[type="time"]:not(:is([class^="w-"], [class*=" w-"]):not([class~="w-auto"])) {
+      min-width: min(7.5rem, 100%);
+    }
+    input[type="datetime-local"]:not(:is([class^="w-"], [class*=" w-"]):not([class~="w-auto"])) {
+      min-width: min(13rem, 100%);
+    }
+    /* An empty value is 0px tall on iOS; keep one line so the field doesn't collapse. */
+    input::-webkit-date-and-time-value {
+      min-height: 1.5em;
+      line-height: 1.5;
+      text-align: start;
+    }
+  }
+}

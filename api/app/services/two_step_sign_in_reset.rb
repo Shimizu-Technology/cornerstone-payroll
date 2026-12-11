@@ -47,7 +47,7 @@ class TwoStepSignInReset
   LOCK_TIMEOUT = "5s"
 
   SECOND_FACTORS = %w[text_codes authenticator_app backup_codes].freeze
-  CATEGORIES = (SECOND_FACTORS + %w[passkeys]).freeze
+  CATEGORIES = (SECOND_FACTORS + %w[phone_numbers passkeys]).freeze
   # The Clerk IDs of phone numbers and passkeys.
   CLERK_ID_PATTERN = /\A[a-zA-Z0-9_-]+\z/
   SETUP_TOKEN_LIFETIME = 5.minutes
@@ -72,13 +72,35 @@ class TwoStepSignInReset
   class MayHavePartlyRun < StandardError; end
 
   # factors: nil for Sign out everywhere alone.
-  Result = Struct.new(:operation_id, :action, :outcome, :factors, :passkeys_removed, :sign_out, keyword_init: true) do
+  Result = Struct.new(:operation_id, :action, :outcome, :factors, :phone_numbers_removed, :passkeys_removed, :sign_out,
+    keyword_init: true) do
     def completed? = outcome == :completed
 
     def as_json(*)
       { operation_id: operation_id, action: action.to_s, outcome: outcome.to_s, factors: factors,
-        passkeys_removed: passkeys_removed, sign_out: sign_out }
+        phone_numbers_removed: phone_numbers_removed, passkeys_removed: passkeys_removed, sign_out: sign_out }
     end
+  end
+
+  # Normalizes a staff-entered phone number to E.164 (defaulting 10-digit
+  # NANP/Guam numbers to +1), or returns nil when invalid.
+  def self.normalize_phone_number(raw)
+    text = raw.to_s.strip
+    return nil if text.empty?
+
+    cleaned = text.gsub(/[\s().-]/, "")
+    return nil unless /\A\+?\d+\z/.match?(cleaned)
+
+    e164 = if cleaned.start_with?("+")
+      cleaned
+    elsif cleaned.length == 10
+      "+1#{cleaned}"
+    elsif cleaned.length == 11 && cleaned.start_with?("1")
+      "+#{cleaned}"
+    else
+      nil
+    end
+    e164 if e164 && ClerkInvitationService::E164_PHONE_PATTERN.match?(e164)
   end
 
   # The actor may reset this person: an active platform or organization
@@ -103,11 +125,12 @@ class TwoStepSignInReset
   end
 
   # What Clerk shows for each category: the sorted Clerk IDs (text-code
-  # phones, passkeys) or true/false, or nil when the answer is missing or
-  # malformed. nil is unknown, never "not set up".
+  # phones, all attached phone numbers, passkeys) or true/false, or nil when
+  # the answer is missing or malformed. nil is unknown, never "not set up".
   def self.inventory(account)
     {
       "text_codes" => listed_ids(account["phone_numbers"]) { |phone| boolean(phone["reserved_for_second_factor"]) },
+      "phone_numbers" => listed_ids(account["phone_numbers"]) { |phone| boolean(phone["reserved_for_second_factor"]).nil? ? nil : true },
       "authenticator_app" => boolean(account["totp_enabled"]),
       "backup_codes" => boolean(account["backup_code_enabled"]),
       "passkeys" => listed_ids(account["passkeys"]) { true }
@@ -123,7 +146,7 @@ class TwoStepSignInReset
 
     entries = ->(list, keys) { list.map { |entry| entry.is_a?(Hash) ? entry.values_at(*keys) : entry }.sort_by(&:to_s) }
     Digest::SHA256.hexdigest(JSON.generate([
-      account.values_at("updated_at", "two_factor_enabled", "totp_enabled", "backup_code_enabled"),
+      account.values_at("updated_at", "two_factor_enabled", "totp_enabled", "backup_code_enabled", "primary_phone_number_id"),
       entries.call(account["phone_numbers"], %w[id reserved_for_second_factor default_second_factor created_at updated_at]),
       entries.call(account["passkeys"], %w[id created_at updated_at])
     ]))
@@ -299,6 +322,7 @@ class TwoStepSignInReset
   # revision differs, nothing is changed. Then Clerk must say the actor's
   # own session is still live.
   def change!(confirmed)
+    phone_numbers_removed = 0
     passkeys_removed = 0
     if reset?
       account = self.class.read_account!(@clerk, @subject)
@@ -309,9 +333,11 @@ class TwoStepSignInReset
     actor_session_live!
     if reset?
       clear_second_factors!(confirmed) if SECOND_FACTORS.any? { |category| self.class.present?(confirmed[category]) }
+      confirmed["phone_numbers"].each { |id| phone_numbers_removed += 1 if @clerk.delete_phone_number(id) == :deleted }
       confirmed["passkeys"].each { |id| passkeys_removed += 1 if @clerk.delete_passkey(@subject, id) == :deleted }
     end
-    { passkeys_removed: passkeys_removed, sign_out: (@clerk.end_live_sessions(@subject) if @sign_out) }
+    { phone_numbers_removed: phone_numbers_removed, passkeys_removed: passkeys_removed,
+      sign_out: (@clerk.end_live_sessions(@subject) if @sign_out) }
   end
 
   # The actor's session may have ended while this request waited. Fails
@@ -346,7 +372,7 @@ class TwoStepSignInReset
     done = (factors.nil? || factors.values.all? { |status| %w[removed not_set_up].include?(status) }) &&
       %w[signed_out kept].include?(sign_out[:status])
     Result.new(operation_id: @operation_id, action: @action, outcome: done ? :completed : :incomplete, factors: factors,
-      passkeys_removed: changes[:passkeys_removed], sign_out: sign_out)
+      phone_numbers_removed: changes[:phone_numbers_removed], passkeys_removed: changes[:passkeys_removed], sign_out: sign_out)
   end
 
   def factor_result(before, after)
@@ -450,6 +476,7 @@ class TwoStepSignInReset
     record!(outcome_action, outcome_metadata(intent).merge(
       outcome: result.outcome.to_s,
       factors: result.factors,
+      phone_numbers_removed: result.phone_numbers_removed,
       passkeys_removed: result.passkeys_removed,
       sessions: result.sign_out[:status],
       session_results: result.sign_out[:sessions].map { |session| session.slice(:id, :status, :result) }

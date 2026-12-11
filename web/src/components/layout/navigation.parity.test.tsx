@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, useLocation } from 'react-router';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthEntitlements, StaffAuthEntitlements } from '@/services/platform-entitlements';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
@@ -20,6 +20,8 @@ interface TestCompany {
   historical_payroll_enabled: boolean;
   firm_ops_enabled: boolean;
   practice_portal: boolean;
+  test_workspace?: boolean;
+  migration_rehearsal_status?: string;
   form_941x_workspace_available: boolean;
   client_managed_employee_lifecycle: boolean;
   has_open_employee_verifications: boolean;
@@ -39,6 +41,7 @@ const ROLE_CAPABILITIES: Record<TestRole, string[]> = {
     'manage_employee_app_switch',
     'manage_organization_modules',
     'manage_release_notes',
+    'manage_client_administration',
   ],
   org_admin: [
     'payroll_operations',
@@ -49,12 +52,15 @@ const ROLE_CAPABILITIES: Record<TestRole, string[]> = {
     'manage_employee_app_switch',
     'manage_organization_modules',
     'manage_release_notes',
+    'manage_client_administration',
   ],
+  // Mirrors StaffRolePolicy::CAPABILITY_ROLES: managers hold manage_client_administration, accountants don't.
   manager: [
     'payroll_operations',
     'manage_payroll_fields',
     'use_printer_profiles',
     'manage_own_aire_account_link',
+    'manage_client_administration',
   ],
   accountant: [
     'payroll_operations',
@@ -90,6 +96,7 @@ const state = vi.hoisted(() => ({
   taxStaff: false,
   taxWorkspaceActive: false,
   organizationModules: [] as string[],
+  remittanceAvailable: false,
 }));
 
 vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: vi.fn() } }));
@@ -110,8 +117,11 @@ vi.mock('@/hooks/useReleaseNotesUnread', async (importOriginal) => {
 vi.mock('@/hooks/useW2cCorrectionsAvailability', () => ({
   useW2cCorrectionsAvailability: (_companyId: number | null, enabled: boolean) => enabled && state.w2cAvailable,
 }));
+vi.mock('@/hooks/useRemittanceQueueAvailability', () => ({
+  useRemittanceQueueAvailability: (_scope: string, enabled: boolean): boolean => enabled && state.remittanceAvailable,
+}));
 vi.mock('@/hooks/useAccountingHandoffAvailability', () => ({
-  useAccountingHandoffAvailability: (_organizationId: number | null, enabled: boolean) => enabled && state.accountingHandoffAvailable,
+  useAccountingHandoffAvailability: (_organizationId: number | null, enabled: boolean): boolean => enabled && state.accountingHandoffAvailable,
 }));
 vi.mock('@/support/grant', () => ({ supportToken: null }));
 vi.mock('./CompanySwitcher', () => ({ CompanySwitcher: () => null }));
@@ -212,6 +222,8 @@ interface ScenarioOptions {
   taxStaff?: boolean;
   taxWorkspaceActive?: boolean;
   taxPracticeModule?: boolean;
+  remittanceAvailable?: boolean;
+  practiceCopy?: boolean;
 }
 
 function configureScenario(role: TestRole, clientKind: ClientKind, options: ScenarioOptions = {}) {
@@ -225,6 +237,7 @@ function configureScenario(role: TestRole, clientKind: ClientKind, options: Scen
   state.counts = options.counts ?? null;
   state.taxStaff = options.taxStaff ?? false;
   state.taxWorkspaceActive = options.taxWorkspaceActive ?? false;
+  state.remittanceAvailable = options.remittanceAvailable ?? false;
   state.organizationModules = options.taxPracticeModule ? ['org.firm_ops', 'org.tax_practice'] : ['org.firm_ops'];
 
   const companyModules =
@@ -247,6 +260,7 @@ function configureScenario(role: TestRole, clientKind: ClientKind, options: Scen
       historical_payroll_enabled: options.historicalPayrollEnabled ?? false,
       firm_ops_enabled: options.clientFirmOpsEnabled ?? false,
       practice_portal: options.practicePortal ?? false,
+      test_workspace: options.practiceCopy ?? false,
       form_941x_workspace_available: options.form941xAvailable ?? false,
       client_managed_employee_lifecycle: options.clientManagedLifecycle ?? false,
       has_open_employee_verifications: false,
@@ -278,7 +292,6 @@ interface RenderedSidebarItem {
 
 interface RenderedSidebarSection {
   section: string;
-  icon: string | null;
   items: RenderedSidebarItem[];
 }
 
@@ -289,314 +302,352 @@ function readIconName(container: Element): string | null {
   return classes.find((token) => token.startsWith('lucide-')) ?? null;
 }
 
-/** Reads every section heading, section icon, and link (label + href + icon) rendered inside the sidebar <nav>. */
-function readSidebarSections(): RenderedSidebarSection[] {
-  const nav = screen.getByRole('navigation');
-  const sections: RenderedSidebarSection[] = [];
-  let currentHeading = 'Primary';
-  let currentSectionIcon: string | null = null;
+function readLinks(container: Element): RenderedSidebarItem[] {
+  return Array.from(container.querySelectorAll('a')).map((link) => ({
+    label: link.querySelector('span')?.textContent?.trim() ?? link.textContent?.trim() ?? '',
+    href: link.getAttribute('href'),
+    icon: readIconName(link),
+  }));
+}
 
-  for (const child of Array.from(nav.children)) {
-    const links = Array.from(child.querySelectorAll('a'));
-    if (links.length === 0) {
-      currentHeading = child.textContent?.trim() || currentHeading;
-      currentSectionIcon = readIconName(child);
-    } else {
-      sections.push({
-        section: currentHeading,
-        icon: currentSectionIcon,
-        items: links.map((link) => ({
-          label: link.querySelector('span')?.textContent?.trim() ?? link.textContent?.trim() ?? '',
-          href: link.getAttribute('href'),
-          icon: readIconName(link),
-        })),
-      });
-    }
+/** Opens every folded group, then reads each sidebar group's heading and links (label + href + icon), top to bottom. */
+function readSidebarSections(): RenderedSidebarSection[] {
+  const nav = screen.getByRole('navigation', { name: 'Main menu' });
+  for (const fold of within(nav).queryAllByRole('button', { expanded: false })) fireEvent.click(fold);
+  return Array.from(nav.querySelectorAll('[data-nav-group]')).map((group) => ({
+    section: group.getAttribute('aria-label') ?? '',
+    items: readLinks(group),
+  }));
+}
+
+/** Opens the footer account menu and reads its links. */
+function readAccountMenu(): RenderedSidebarItem[] {
+  fireEvent.click(screen.getByRole('button', { name: /^Open account menu/ }));
+  return readLinks(screen.getByTestId('account-menu'));
+}
+
+// ── Expected sidebar after the Dec 2026 regroup (explicit lists, never generated from navigation.ts) ──
+
+const item = (label: string, href: string, icon: string): RenderedSidebarItem => ({ label, href, icon });
+
+interface StaffScenario {
+  role: Exclude<TestRole, 'client' | 'employee'>;
+  demo?: boolean;
+  portals?: boolean;
+  company?: boolean;
+  entitlements?: boolean;
+  firmOps?: boolean;
+  payrollOperations?: boolean;
+  historical?: boolean;
+  form941x?: boolean;
+  w2c?: boolean;
+  verifyHref?: string | null;
+  /** Updates to verify for another client (the selected one has none): listed with the firm-wide work. */
+  verifyElsewhereHref?: string | null;
+  accountingHandoff?: boolean;
+  remittance?: boolean;
+  /** The overrides report capability; super admins, org admins and managers hold it. */
+  overridesReport?: boolean;
+}
+
+/** The sidebar groups a staff member sees, top to bottom: all clients, the selected client's frame, then the firm. */
+function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[] {
+  const {
+    role,
+    demo = false,
+    portals = true,
+    company = true,
+    entitlements = true,
+    firmOps = true,
+    payrollOperations = true,
+    historical = false,
+    form941x = false,
+    w2c = false,
+    verifyHref = null,
+    verifyElsewhereHref = null,
+    accountingHandoff = false,
+    remittance = false,
+    overridesReport = scenario.role !== 'accountant',
+  } = scenario;
+  const superAdmin = role === 'super_admin';
+  const admin = role === 'super_admin' || role === 'org_admin';
+  const accountant = role === 'accountant';
+  // Super admins, org admins and managers hold the selected client's configuration and administration grants.
+  const clientGrants = company && !accountant;
+  const timekeeping = demo && company;
+  const companyPath = (path: string, fallback: string): string => (company ? `/companies/7${path}` : fallback);
+
+  const sections: RenderedSidebarSection[] = [
+    {
+      section: 'All clients',
+      items: [
+        item('Inbox', '/app/client-inbox', 'lucide-inbox'),
+        ...(remittance ? [item('Withheld money', '/app/remittance-queue', 'lucide-piggy-bank')] : []),
+        ...(payrollOperations ? [item('Agency notices', '/app/agency-notices', 'lucide-file-exclamation-point')] : []),
+        item('Year-end filing', '/year-end', 'lucide-calendar-check'),
+        ...(verifyElsewhereHref && payrollOperations ? [item('Updates to verify', verifyElsewhereHref, 'lucide-badge-check')] : []),
+      ],
+    },
+    {
+      section: 'Payroll',
+      items: [
+        item('Client overview', '/app', 'lucide-layout-dashboard'),
+        item('Pay periods', companyPath('/pay-runs', '/pay-periods'), 'lucide-calendar-days'),
+        item('Checks & payments', '/checks-payments', 'lucide-wallet-cards'),
+        item('Reports', '/reports', 'lucide-file-chart-column'),
+        ...(firmOps ? [item('Payroll transmittals', '/tools/transmittals', 'lucide-send')] : []),
+        item('Scan timecards', '/tools/timecard-ocr', 'lucide-scan-line'),
+        ...(form941x && payrollOperations ? [item('Form 941-X', '/app/form-941x', 'lucide-receipt-text')] : []),
+        ...(w2c && payrollOperations ? [item('W-2c corrections', '/app/w2c-corrections', 'lucide-file-check-corner')] : []),
+      ],
+    },
+    {
+      section: 'Client portal',
+      items: [
+        item('Pay period files', '/settings/payroll-submissions', 'lucide-file-spreadsheet'),
+        item('Messages', '/settings/client-messages', 'lucide-messages-square'),
+        item('Documents', '/settings/client-documents', 'lucide-folder-open'),
+        ...(clientGrants ? [item('Change requests', '/settings/client-change-requests', 'lucide-file-pen-line')] : []),
+        ...(verifyHref && payrollOperations ? [item('Updates to verify', verifyHref, 'lucide-badge-check')] : []),
+      ],
+    },
+    {
+      section: 'People',
+      items: [
+        item('Employees', companyPath('/employees', '/employees'), 'lucide-users'),
+        item('Contact details', companyPath('/employees/contact-details', '/contact-details'), 'lucide-mail'),
+        item('Loans & deductions', '/employee-loans', 'lucide-hand-coins'),
+        item('Departments', '/departments', 'lucide-building'),
+        ...(company && portals && payrollOperations
+          ? [
+              item('Company policies', '/companies/7/policies', 'lucide-book-open-check'),
+              item('Licenses & certificates', '/companies/7/credentials', 'lucide-id-card'),
+            ]
+          : []),
+        ...(company && portals
+          ? [
+              item('Employee app', '/companies/7/employee-app/rollout', 'lucide-smartphone'),
+              item('Employee app status', '/companies/7/employee-app/status', 'lucide-user-check'),
+            ]
+          : []),
+      ],
+    },
+  ];
+
+  const time = [
+    ...(timekeeping && clientGrants
+      ? [
+          item('Review shifts', '/companies/7/timekeeping-review', 'lucide-clock'),
+          item('Work schedules', '/companies/7/timekeeping-assignments', 'lucide-calendar-range'),
+          item('Time-clock kiosks', '/companies/7/timekeeping-kiosks', 'lucide-tablet'),
+          item('Hours exports', '/companies/7/timekeeping-workforce-exports', 'lucide-file-down'),
+          item('Timekeeping activity', '/companies/7/timekeeping-activity-history', 'lucide-history'),
+        ]
+      : []),
+    ...((admin || accountant) && payrollOperations ? [item('Review time history', '/app/aire-history-approval', 'lucide-file-clock')] : []),
+  ];
+  if (time.length) sections.push({ section: 'Time & shifts', items: time });
+
+  sections.push({
+    section: 'Client setup',
+    items: [
+      ...(company && payrollOperations ? [item('How this client runs', '/companies/7/operating-profile', 'lucide-sliders-horizontal')] : []),
+      ...(company && entitlements ? [item('Client plan & features', '/companies/7/package', 'lucide-package')] : []),
+      ...(company && payrollOperations ? [item('Pay schedule & workweek', '/pay-schedule-settings', 'lucide-calendar-clock')] : []),
+      ...(clientGrants ? [item('Pay-run checklist', '/companies/7/closeout-checklist', 'lucide-list-checks')] : []),
+      ...(clientGrants ? [item('Recurring pay changes', '/standing-changes', 'lucide-repeat')] : []),
+      item('Pay items & deductions', '/payroll-fields', 'lucide-list-plus'),
+      ...(clientGrants ? [item('Payroll reminders', '/payroll-reminders', 'lucide-bell-ring')] : []),
+      ...(company && portals && clientGrants ? [item('Employee app branding & help', '/companies/7/employee-app', 'lucide-palette')] : []),
+      ...(company && portals && admin ? [item('Turn employee app on or off', '/companies/7/employee-app/switch', 'lucide-toggle-right')] : []),
+      ...(admin ? [item('Time-clock connections', '/time-tracking-sources', 'lucide-plug')] : []),
+      ...(timekeeping && clientGrants
+        ? [
+            item('Timekeeping access', '/companies/7/timekeeping-roles-access', 'lucide-key-round'),
+            item('Site location rules', '/companies/7/timekeeping-location-rules', 'lucide-map-pin'),
+          ]
+        : []),
+      ...(historical
+        ? [
+            item('Import old payroll', '/historical-payroll', 'lucide-archive-restore'),
+            item('Go-live checklist', '/companies/7/payroll-go-live', 'lucide-rocket'),
+          ]
+        : []),
+      ...(accountant ? [item('Activity history', '/settings/audit-logs', 'lucide-clipboard-list')] : []),
+      ...(superAdmin && company ? [item('View as this client', '/app/sign-in-as', 'lucide-eye')] : []),
+    ],
+  });
+
+  sections.push({
+    section: 'Your firm (all clients)',
+    items: [
+      item('All clients', '/settings/clients', 'lucide-building2'),
+      ...(admin
+        ? [
+            item('Users & access', '/settings/users', 'lucide-user-cog'),
+            item('Firm plan & defaults', '/settings/organization-package', 'lucide-boxes'),
+            item('Pay-run checklist (all clients)', '/settings/organization-package?tab=checklists', 'lucide-list-todo'),
+            item('Tax rates & tables', '/settings/tax-config', 'lucide-percent'),
+          ]
+        : []),
+      ...(overridesReport ? [item('Exceptions & approvals', '/reports/overrides', 'lucide-shield-alert')] : []),
+      ...(accountingHandoff && payrollOperations ? [item('Re-keying log', '/reports/accounting-handoff', 'lucide-timer')] : []),
+      ...(admin
+        ? [
+            item('Activity history', '/settings/audit-logs', 'lucide-clipboard-list'),
+            item('Live activity', '/settings/activity', 'lucide-activity'),
+            ...(demo ? [item('Demo access', '/settings/demo-access', 'lucide-mail-check')] : []),
+            item('Release notes', '/settings/release-notes', 'lucide-megaphone'),
+          ]
+        : []),
+    ],
+  });
+
+  if (admin && firmOps) {
+    sections.push({
+      section: 'Firm finances (all clients)',
+      items: [
+        item('Finances overview', '/tools/finance', 'lucide-chart-line'),
+        item('Invoices', '/tools/invoices', 'lucide-receipt'),
+        item('Bills & purchases', '/tools/expenses', 'lucide-shopping-bag'),
+        item('Client profitability', '/reports/client-profitability', 'lucide-chart-pie'),
+      ],
+    });
   }
+
+  if (superAdmin) sections.push({ section: 'Platform', items: [item('Organizations', '/settings/organizations', 'lucide-network')] });
+
+  return sections.filter((section) => section.items.length > 0);
+}
+
+interface ClientScenario {
+  portals?: boolean;
+  company?: boolean;
+  viewer?: boolean;
+  teamAccess?: boolean;
+}
+
+/** A client portal login's sidebar: the same groups, in their own words, with nothing firm-wide. */
+function expectedClientSections({ portals = true, company = true, viewer = false, teamAccess = false }: ClientScenario = {}): RenderedSidebarSection[] {
+  const companyPath = (path: string, fallback: string): string => (company ? `/companies/7${path}` : fallback);
+  const sections: RenderedSidebarSection[] = [
+    {
+      section: 'Payroll',
+      items: [
+        item('Dashboard', '/app', 'lucide-layout-dashboard'),
+        item('Pay periods', companyPath('/pay-runs', '/pay-periods'), 'lucide-calendar-days'),
+        item('Reports', '/reports', 'lucide-file-chart-column'),
+      ],
+    },
+    {
+      section: 'Files & messages',
+      items: [
+        item('Pay period files', '/payroll-files', 'lucide-file-spreadsheet'),
+        item('Messages', '/messages', 'lucide-messages-square'),
+        item('Documents', '/documents', 'lucide-folder-open'),
+        item('Change requests', '/change-requests', 'lucide-clipboard-check'),
+      ],
+    },
+    {
+      section: 'People',
+      items: [
+        item('Employees', companyPath('/employees', '/employees'), 'lucide-users'),
+        item('Contact details', companyPath('/employees/contact-details', '/contact-details'), 'lucide-mail'),
+        item('Departments', '/departments', 'lucide-building'),
+        ...(company && portals
+          ? [
+              item('Employee app', '/companies/7/employee-app/rollout', 'lucide-smartphone'),
+              item('Employee app status', '/companies/7/employee-app/status', 'lucide-user-check'),
+            ]
+          : []),
+      ],
+    },
+    {
+      section: 'Settings',
+      items: [
+        ...(company && portals && !viewer ? [item('Employee app branding & help', '/companies/7/employee-app', 'lucide-palette')] : []),
+        ...(teamAccess ? [item('Team Access', '/team-access', 'lucide-user-cog')] : []),
+        item('Support access', '/support-access', 'lucide-shield-check'),
+      ],
+    },
+  ];
   return sections;
 }
 
-// Explicit expected lists based on origin/main's Sidebar.tsx (never generated from navigation.ts).
-const PRIMARY_STAFF_WITH_PORTALS: RenderedSidebarItem[] = [
-  { label: 'Home', href: '/app', icon: 'lucide-layout-dashboard' },
-  { label: 'Client Inbox', href: '/app/client-inbox', icon: 'lucide-files' },
-  { label: 'Agency Notices', href: '/app/agency-notices', icon: 'lucide-file-exclamation-point' },
-  { label: 'Employees', href: '/companies/7/employees', icon: 'lucide-users' },
-  { label: 'Employee app', href: '/companies/7/employee-app/rollout', icon: 'lucide-smartphone' },
-  { label: 'Employee app status', href: '/companies/7/employee-app/status', icon: 'lucide-clipboard-check' },
-  { label: 'Contact Details', href: '/companies/7/employees/contact-details', icon: 'lucide-mail' },
-  { label: 'Departments', href: '/departments', icon: 'lucide-building' },
-  { label: 'Pay Periods', href: '/companies/7/pay-runs', icon: 'lucide-calendar-days' },
-  { label: 'Checks & Payments', href: '/checks-payments', icon: 'lucide-wallet-cards' },
-  { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
-  { label: 'Year-End Filing', href: '/year-end', icon: 'lucide-calendar-check' },
-  { label: 'Employee Loans', href: '/employee-loans', icon: 'lucide-hand-coins' },
+// ── Frozen before-regroup visibility (Dec 2026) ──────────────────────
+// Every page each role could reach from the sidebar before the regroup, copied from the parity
+// matrix on origin/main (not generated from navigation.ts). The regroup may move or rename links,
+// but no role may gain or lose a page — except the buried pages it deliberately surfaces (each
+// gated exactly like the page's own route) and Firm defaults, which is now a tab found in ⌘K.
+const BEFORE_PRIMARY_STAFF = (portals: boolean): string[] => [
+  '/app', '/app/client-inbox', '/app/agency-notices', '/companies/7/employees',
+  ...(portals ? ['/companies/7/employee-app/rollout', '/companies/7/employee-app/status'] : []),
+  '/companies/7/employees/contact-details', '/departments', '/companies/7/pay-runs', '/checks-payments', '/reports', '/year-end', '/employee-loans',
 ];
-
-const PRIMARY_STAFF_NO_PORTALS: RenderedSidebarItem[] = [
-  { label: 'Home', href: '/app', icon: 'lucide-layout-dashboard' },
-  { label: 'Client Inbox', href: '/app/client-inbox', icon: 'lucide-files' },
-  { label: 'Agency Notices', href: '/app/agency-notices', icon: 'lucide-file-exclamation-point' },
-  { label: 'Employees', href: '/companies/7/employees', icon: 'lucide-users' },
-  { label: 'Contact Details', href: '/companies/7/employees/contact-details', icon: 'lucide-mail' },
-  { label: 'Departments', href: '/departments', icon: 'lucide-building' },
-  { label: 'Pay Periods', href: '/companies/7/pay-runs', icon: 'lucide-calendar-days' },
-  { label: 'Checks & Payments', href: '/checks-payments', icon: 'lucide-wallet-cards' },
-  { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
-  { label: 'Year-End Filing', href: '/year-end', icon: 'lucide-calendar-check' },
-  { label: 'Employee Loans', href: '/employee-loans', icon: 'lucide-hand-coins' },
+const BEFORE_PRIMARY_CLIENT = (portals: boolean): string[] => [
+  '/app', '/payroll-files', '/messages', '/companies/7/employees',
+  ...(portals ? ['/companies/7/employee-app/rollout', '/companies/7/employee-app/status'] : []),
+  '/companies/7/employees/contact-details', '/departments', '/companies/7/pay-runs', '/reports', '/documents', '/change-requests', '/support-access',
 ];
-
-const PRIMARY_STAFF_WITH_941X_AND_W2C: RenderedSidebarItem[] = [
-  { label: 'Home', href: '/app', icon: 'lucide-layout-dashboard' },
-  { label: 'Client Inbox', href: '/app/client-inbox', icon: 'lucide-files' },
-  { label: 'Agency Notices', href: '/app/agency-notices', icon: 'lucide-file-exclamation-point' },
-  { label: 'Form 941-X', href: '/app/form-941x', icon: 'lucide-receipt-text' },
-  { label: 'Employees', href: '/companies/7/employees', icon: 'lucide-users' },
-  { label: 'Employee app', href: '/companies/7/employee-app/rollout', icon: 'lucide-smartphone' },
-  { label: 'Employee app status', href: '/companies/7/employee-app/status', icon: 'lucide-clipboard-check' },
-  { label: 'Contact Details', href: '/companies/7/employees/contact-details', icon: 'lucide-mail' },
-  { label: 'Departments', href: '/departments', icon: 'lucide-building' },
-  { label: 'Pay Periods', href: '/companies/7/pay-runs', icon: 'lucide-calendar-days' },
-  { label: 'Checks & Payments', href: '/checks-payments', icon: 'lucide-wallet-cards' },
-  { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
-  { label: 'Year-End Filing', href: '/year-end', icon: 'lucide-calendar-check' },
-  { label: 'W-2c Corrections', href: '/app/w2c-corrections', icon: 'lucide-receipt-text' },
-  { label: 'Employee Loans', href: '/employee-loans', icon: 'lucide-hand-coins' },
+const BEFORE_TOOLS_ADMIN = ['/tools/timecard-ocr', '/tools/transmittals', '/tools/finance', '/reports/client-profitability', '/tools/invoices', '/tools/expenses'];
+const BEFORE_TOOLS_NON_ADMIN = ['/tools/timecard-ocr', '/tools/transmittals'];
+const BEFORE_TIMEKEEPING_DEMO = [
+  '/companies/7/timekeeping-assignments', '/companies/7/timekeeping-kiosks', '/companies/7/timekeeping-review', '/companies/7/timekeeping-roles-access',
+  '/companies/7/timekeeping-location-rules', '/companies/7/timekeeping-workforce-exports', '/companies/7/timekeeping-activity-history',
 ];
-
-const PRIMARY_STAFF_NO_COMPANY: RenderedSidebarItem[] = [
-  { label: 'Home', href: '/app', icon: 'lucide-layout-dashboard' },
-  { label: 'Client Inbox', href: '/app/client-inbox', icon: 'lucide-files' },
-  { label: 'Agency Notices', href: '/app/agency-notices', icon: 'lucide-file-exclamation-point' },
-  { label: 'Employees', href: '/employees', icon: 'lucide-users' },
-  { label: 'Contact Details', href: '/contact-details', icon: 'lucide-mail' },
-  { label: 'Departments', href: '/departments', icon: 'lucide-building' },
-  { label: 'Pay Periods', href: '/pay-periods', icon: 'lucide-calendar-days' },
-  { label: 'Checks & Payments', href: '/checks-payments', icon: 'lucide-wallet-cards' },
-  { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
-  { label: 'Year-End Filing', href: '/year-end', icon: 'lucide-calendar-check' },
-  { label: 'Employee Loans', href: '/employee-loans', icon: 'lucide-hand-coins' },
-];
-
-const PRIMARY_CLIENT_WITH_PORTALS: RenderedSidebarItem[] = [
-  { label: 'Dashboard', href: '/app', icon: 'lucide-layout-dashboard' },
-  { label: 'Pay period files', href: '/payroll-files', icon: 'lucide-file-spreadsheet' },
-  { label: 'Messages', href: '/messages', icon: 'lucide-messages-square' },
-  { label: 'Employees', href: '/companies/7/employees', icon: 'lucide-users' },
-  { label: 'Employee app', href: '/companies/7/employee-app/rollout', icon: 'lucide-smartphone' },
-  { label: 'Employee app status', href: '/companies/7/employee-app/status', icon: 'lucide-clipboard-check' },
-  { label: 'Contact details', href: '/companies/7/employees/contact-details', icon: 'lucide-mail' },
-  { label: 'Departments', href: '/departments', icon: 'lucide-building' },
-  { label: 'Pay periods', href: '/companies/7/pay-runs', icon: 'lucide-calendar-days' },
-  { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
-  { label: 'Documents', href: '/documents', icon: 'lucide-folder-open' },
-  { label: 'Change requests', href: '/change-requests', icon: 'lucide-clipboard-check' },
-  { label: 'Support access', href: '/support-access', icon: 'lucide-shield-check' },
-];
-
-const PRIMARY_CLIENT_WITH_TEAM_ACCESS: RenderedSidebarItem[] = [
-  { label: 'Dashboard', href: '/app', icon: 'lucide-layout-dashboard' },
-  { label: 'Pay period files', href: '/payroll-files', icon: 'lucide-file-spreadsheet' },
-  { label: 'Messages', href: '/messages', icon: 'lucide-messages-square' },
-  { label: 'Employees', href: '/companies/7/employees', icon: 'lucide-users' },
-  { label: 'Employee app', href: '/companies/7/employee-app/rollout', icon: 'lucide-smartphone' },
-  { label: 'Employee app status', href: '/companies/7/employee-app/status', icon: 'lucide-clipboard-check' },
-  { label: 'Contact details', href: '/companies/7/employees/contact-details', icon: 'lucide-mail' },
-  { label: 'Departments', href: '/departments', icon: 'lucide-building' },
-  { label: 'Pay periods', href: '/companies/7/pay-runs', icon: 'lucide-calendar-days' },
-  { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
-  { label: 'Documents', href: '/documents', icon: 'lucide-folder-open' },
-  { label: 'Change requests', href: '/change-requests', icon: 'lucide-clipboard-check' },
-  { label: 'Team Access', href: '/team-access', icon: 'lucide-user-cog' },
-  { label: 'Support access', href: '/support-access', icon: 'lucide-shield-check' },
-];
-
-const PRIMARY_CLIENT_NO_PORTALS: RenderedSidebarItem[] = [
-  { label: 'Dashboard', href: '/app', icon: 'lucide-layout-dashboard' },
-  { label: 'Pay period files', href: '/payroll-files', icon: 'lucide-file-spreadsheet' },
-  { label: 'Messages', href: '/messages', icon: 'lucide-messages-square' },
-  { label: 'Employees', href: '/companies/7/employees', icon: 'lucide-users' },
-  { label: 'Contact details', href: '/companies/7/employees/contact-details', icon: 'lucide-mail' },
-  { label: 'Departments', href: '/departments', icon: 'lucide-building' },
-  { label: 'Pay periods', href: '/companies/7/pay-runs', icon: 'lucide-calendar-days' },
-  { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
-  { label: 'Documents', href: '/documents', icon: 'lucide-folder-open' },
-  { label: 'Change requests', href: '/change-requests', icon: 'lucide-clipboard-check' },
-  { label: 'Support access', href: '/support-access', icon: 'lucide-shield-check' },
-];
-
-const PRIMARY_CLIENT_NO_COMPANY: RenderedSidebarItem[] = [
-  { label: 'Dashboard', href: '/app', icon: 'lucide-layout-dashboard' },
-  { label: 'Pay period files', href: '/payroll-files', icon: 'lucide-file-spreadsheet' },
-  { label: 'Messages', href: '/messages', icon: 'lucide-messages-square' },
-  { label: 'Employees', href: '/employees', icon: 'lucide-users' },
-  { label: 'Contact details', href: '/contact-details', icon: 'lucide-mail' },
-  { label: 'Departments', href: '/departments', icon: 'lucide-building' },
-  { label: 'Pay periods', href: '/pay-periods', icon: 'lucide-calendar-days' },
-  { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
-  { label: 'Documents', href: '/documents', icon: 'lucide-folder-open' },
-  { label: 'Change requests', href: '/change-requests', icon: 'lucide-clipboard-check' },
-  { label: 'Support access', href: '/support-access', icon: 'lucide-shield-check' },
-];
-
-const TOOLS_ADMIN: RenderedSidebarItem[] = [
-  { label: 'Timecard OCR', href: '/tools/timecard-ocr', icon: 'lucide-scan-line' },
-  { label: 'Transmittal Builder', href: '/tools/transmittals', icon: 'lucide-clipboard-check' },
-  { label: 'Finance Overview', href: '/tools/finance', icon: 'lucide-layout-dashboard' },
-  { label: 'Client Profitability', href: '/reports/client-profitability', icon: 'lucide-chart-pie' },
-  { label: 'Invoice Center', href: '/tools/invoices', icon: 'lucide-receipt-text' },
-  { label: 'Bills & Purchases', href: '/tools/expenses', icon: 'lucide-wallet-cards' },
-];
-
-const TOOLS_ADMIN_WITH_MIGRATION: RenderedSidebarItem[] = [
-  { label: 'Data Migration', href: '/historical-payroll', icon: 'lucide-archive-restore' },
-  { label: 'Payroll Go-live', href: '/companies/7/payroll-go-live', icon: 'lucide-route' },
-  ...TOOLS_ADMIN,
-];
-
-const TOOLS_NON_ADMIN: RenderedSidebarItem[] = [
-  { label: 'Timecard OCR', href: '/tools/timecard-ocr', icon: 'lucide-scan-line' },
-  { label: 'Transmittal Builder', href: '/tools/transmittals', icon: 'lucide-clipboard-check' },
-];
-
-const TOOLS_NON_ADMIN_WITH_MIGRATION: RenderedSidebarItem[] = [
-  { label: 'Data Migration', href: '/historical-payroll', icon: 'lucide-archive-restore' },
-  { label: 'Payroll Go-live', href: '/companies/7/payroll-go-live', icon: 'lucide-route' },
-  ...TOOLS_NON_ADMIN,
-];
-
-const TOOLS_FIRM_OPS_OFF: RenderedSidebarItem[] = [
-  { label: 'Timecard OCR', href: '/tools/timecard-ocr', icon: 'lucide-scan-line' },
-];
-
-const TIMEKEEPING_DEMO_SETTINGS: RenderedSidebarItem[] = [
-  { label: 'Schedules & work choices', href: '/companies/7/timekeeping-assignments', icon: 'lucide-calendar-days' },
-  { label: 'Site kiosks', href: '/companies/7/timekeeping-kiosks', icon: 'lucide-smartphone' },
-  { label: 'Shift review & corrections', href: '/companies/7/timekeeping-review', icon: 'lucide-clipboard-check' },
-  { label: 'Roles & access', href: '/companies/7/timekeeping-roles-access', icon: 'lucide-shield-check' },
-  { label: 'Site location rules', href: '/companies/7/timekeeping-location-rules', icon: 'lucide-map-pin' },
-  { label: 'Hours exports', href: '/companies/7/timekeeping-workforce-exports', icon: 'lucide-file-spreadsheet' },
-  { label: 'Timekeeping activity', href: '/companies/7/timekeeping-activity-history', icon: 'lucide-clipboard-list' },
-];
-
-const PORTAL_ADMIN_WITH_CONFIG: RenderedSidebarItem[] = [
-  { label: 'Pay Period Files', href: '/settings/payroll-submissions', icon: 'lucide-file-spreadsheet' },
-  { label: 'Client Messages', href: '/settings/client-messages', icon: 'lucide-messages-square' },
-  { label: 'Client Documents', href: '/settings/client-documents', icon: 'lucide-files' },
-  { label: 'Change Requests', href: '/settings/client-change-requests', icon: 'lucide-clipboard-check' },
-];
-
-const PORTAL_ADMIN_NO_CONFIG: RenderedSidebarItem[] = [
-  { label: 'Pay Period Files', href: '/settings/payroll-submissions', icon: 'lucide-file-spreadsheet' },
-  { label: 'Client Messages', href: '/settings/client-messages', icon: 'lucide-messages-square' },
-  { label: 'Client Documents', href: '/settings/client-documents', icon: 'lucide-files' },
-];
-
-function expectedAdminItems(opts: { superAdmin: boolean; demo: boolean }): RenderedSidebarItem[] {
+const BEFORE_SETTINGS = (role: TestRole, demo: boolean, portals: boolean): string[] => {
+  if (role === 'accountant') {
+    return ['/app/aire-account-connection', '/companies/7/operating-profile', '/companies/7/package', '/pay-schedule-settings', '/check-settings', '/payroll-fields', '/app/aire-history-approval'];
+  }
+  const admin = role === 'super_admin' || role === 'org_admin';
   return [
-    ...(opts.superAdmin ? [{ label: 'Organizations', href: '/settings/organizations', icon: 'lucide-building2' }] : []),
-    { label: 'Live Activity', href: '/settings/activity', icon: 'lucide-activity' },
-    { label: 'Client Management', href: '/settings/clients', icon: 'lucide-building2' },
-    { label: 'Organization package', href: '/settings/organization-package', icon: 'lucide-package' },
-    { label: 'Firm defaults', href: '/settings/organization-package?tab=firm-defaults', icon: 'lucide-sliders-horizontal' },
-    { label: 'Firm checklists', href: '/settings/organization-package?tab=checklists', icon: 'lucide-list-checks' },
-    { label: 'Tax Configuration', href: '/settings/tax-config', icon: 'lucide-sliders-horizontal' },
-    { label: 'User Management', href: '/settings/users', icon: 'lucide-user-cog' },
-    ...(opts.demo ? [{ label: 'Demo access', href: '/settings/demo-access', icon: 'lucide-mail-check' }] : []),
-    { label: 'Release Notes', href: '/settings/release-notes', icon: 'lucide-sparkles' },
-    { label: 'Activity History', href: '/settings/audit-logs', icon: 'lucide-clipboard-list' },
+    ...(role === 'super_admin' ? ['/app/sign-in-as'] : []),
+    '/standing-changes', '/app/aire-account-connection', '/companies/7/operating-profile', '/companies/7/package', '/companies/7/closeout-checklist', '/pay-schedule-settings',
+    ...(portals ? ['/companies/7/employee-app', ...(admin ? ['/companies/7/employee-app/switch'] : [])] : []),
+    ...(demo ? BEFORE_TIMEKEEPING_DEMO : []),
+    '/check-settings', '/payroll-fields', '/payroll-reminders',
+    ...(admin ? ['/time-tracking-sources', '/app/aire-history-approval'] : []),
+  ];
+};
+const BEFORE_PORTAL = (clientConfiguration: boolean): string[] => [
+  '/settings/payroll-submissions', '/settings/client-messages', '/settings/client-documents',
+  ...(clientConfiguration ? ['/settings/client-change-requests'] : []),
+];
+const BEFORE_ADMIN = (superAdmin: boolean, demo: boolean): string[] => [
+  ...(superAdmin ? ['/settings/organizations'] : []),
+  '/settings/activity', '/settings/clients', '/settings/organization-package', '/settings/organization-package?tab=firm-defaults',
+  '/settings/organization-package?tab=checklists', '/settings/tax-config', '/settings/users',
+  ...(demo ? ['/settings/demo-access'] : []),
+  '/settings/release-notes', '/settings/audit-logs',
+];
+
+function beforeRegroupHrefs(role: TestRole, clientKind: ClientKind): string[] {
+  const demo = clientKind === 'demo';
+  const portals = clientKind !== 'no_portals';
+  if (role === 'client') return [...BEFORE_PRIMARY_CLIENT(portals), ...(portals ? ['/companies/7/employee-app'] : [])];
+  const admin = role === 'super_admin' || role === 'org_admin';
+  return [
+    ...BEFORE_PRIMARY_STAFF(portals),
+    ...(admin ? BEFORE_TOOLS_ADMIN : BEFORE_TOOLS_NON_ADMIN),
+    ...BEFORE_SETTINGS(role, demo, portals),
+    ...BEFORE_PORTAL(role !== 'accountant'),
+    ...(admin ? BEFORE_ADMIN(role === 'super_admin', demo) : ['/settings/clients', ...(role === 'accountant' ? ['/settings/audit-logs'] : [])]),
   ];
 }
 
-function expectedAdminSettings(opts: {
-  superAdmin: boolean;
-  demo: boolean;
-  portals: boolean;
-  hasStaffEntitlements?: boolean;
-}): RenderedSidebarItem[] {
+/** Buried pages the regroup surfaces, each shown only to people its own route already lets in. */
+function surfacedHrefs(role: TestRole, clientKind: ClientKind): string[] {
+  if (role === 'client') return [];
   return [
-    ...(opts.superAdmin ? [{ label: 'Sign in as', href: '/app/sign-in-as', icon: 'lucide-shield-check' }] : []),
-    { label: 'Standing Changes', href: '/standing-changes', icon: 'lucide-list-plus' },
-    { label: 'Time tracking account', href: '/app/aire-account-connection', icon: 'lucide-link2' },
-    { label: 'How this client runs', href: '/companies/7/operating-profile', icon: 'lucide-sliders-horizontal' },
-    ...(opts.hasStaffEntitlements === false
-      ? []
-      : [{ label: 'Company package', href: '/companies/7/package', icon: 'lucide-package' }]),
-    { label: 'Close-out checklist', href: '/companies/7/closeout-checklist', icon: 'lucide-list-checks' },
-    { label: 'Pay Schedule', href: '/pay-schedule-settings', icon: 'lucide-calendar-days' },
-    ...(opts.portals
-      ? [
-          { label: 'Employee app branding & help', href: '/companies/7/employee-app', icon: 'lucide-smartphone' },
-          { label: 'Employee app switch', href: '/companies/7/employee-app/switch', icon: 'lucide-toggle-right' },
-        ]
-      : []),
-    ...(opts.demo ? TIMEKEEPING_DEMO_SETTINGS : []),
-    { label: 'My Printer & Checks', href: '/check-settings', icon: 'lucide-printer' },
-    { label: 'Payroll Fields', href: '/payroll-fields', icon: 'lucide-list-plus' },
-    { label: 'Payroll Reminders', href: '/payroll-reminders', icon: 'lucide-bell' },
-    { label: 'Time Tracking Sources', href: '/time-tracking-sources', icon: 'lucide-link2' },
-    { label: 'Review AIRE history', href: '/app/aire-history-approval', icon: 'lucide-link2' },
+    // Company policies and Licenses & certificates: payroll staff on a client whose plan has Portals & HR.
+    ...(clientKind === 'no_portals' ? [] : ['/companies/7/policies', '/companies/7/credentials']),
+    // Exceptions & approvals: the overrides report capability (not accountants).
+    ...(role === 'accountant' ? [] : ['/reports/overrides']),
   ];
 }
 
-function expectedManagerSettings(opts: {
-  demo: boolean;
-  portals: boolean;
-  hasStaffEntitlements?: boolean;
-}): RenderedSidebarItem[] {
-  return [
-    { label: 'Standing Changes', href: '/standing-changes', icon: 'lucide-list-plus' },
-    { label: 'Time tracking account', href: '/app/aire-account-connection', icon: 'lucide-link2' },
-    { label: 'How this client runs', href: '/companies/7/operating-profile', icon: 'lucide-sliders-horizontal' },
-    ...(opts.hasStaffEntitlements === false
-      ? []
-      : [{ label: 'Company package', href: '/companies/7/package', icon: 'lucide-package' }]),
-    { label: 'Close-out checklist', href: '/companies/7/closeout-checklist', icon: 'lucide-list-checks' },
-    { label: 'Pay Schedule', href: '/pay-schedule-settings', icon: 'lucide-calendar-days' },
-    ...(opts.portals
-      ? [{ label: 'Employee app branding & help', href: '/companies/7/employee-app', icon: 'lucide-smartphone' }]
-      : []),
-    ...(opts.demo ? TIMEKEEPING_DEMO_SETTINGS : []),
-    { label: 'My Printer & Checks', href: '/check-settings', icon: 'lucide-printer' },
-    { label: 'Payroll Fields', href: '/payroll-fields', icon: 'lucide-list-plus' },
-    { label: 'Payroll Reminders', href: '/payroll-reminders', icon: 'lucide-bell' },
-  ];
-}
-
-function expectedAccountantSettings(opts: { hasStaffEntitlements?: boolean } = {}): RenderedSidebarItem[] {
-  return [
-    { label: 'Time tracking account', href: '/app/aire-account-connection', icon: 'lucide-link2' },
-    { label: 'How this client runs', href: '/companies/7/operating-profile', icon: 'lucide-sliders-horizontal' },
-    ...(opts.hasStaffEntitlements === false
-      ? []
-      : [{ label: 'Company package', href: '/companies/7/package', icon: 'lucide-package' }]),
-    { label: 'Pay Schedule', href: '/pay-schedule-settings', icon: 'lucide-calendar-days' },
-    { label: 'My Printer & Checks', href: '/check-settings', icon: 'lucide-printer' },
-    { label: 'Payroll Fields', href: '/payroll-fields', icon: 'lucide-list-plus' },
-    { label: 'Review AIRE history', href: '/app/aire-history-approval', icon: 'lucide-link2' },
-  ];
-}
-
-const SETTINGS_ADMIN_NO_COMPANY: RenderedSidebarItem[] = [
-  { label: 'Time tracking account', href: '/app/aire-account-connection', icon: 'lucide-link2' },
-  { label: 'My Printer & Checks', href: '/check-settings', icon: 'lucide-printer' },
-  { label: 'Payroll Fields', href: '/payroll-fields', icon: 'lucide-list-plus' },
-  { label: 'Time Tracking Sources', href: '/time-tracking-sources', icon: 'lucide-link2' },
-  { label: 'Review AIRE history', href: '/app/aire-history-approval', icon: 'lucide-link2' },
-];
-
-const CLIENT_BRANDING_SETTING: RenderedSidebarItem[] = [
-  { label: 'Employee app branding & help', href: '/companies/7/employee-app', icon: 'lucide-smartphone' },
-];
-
-const CLIENTS_SECTION_ITEM: RenderedSidebarItem[] = [
-  { label: 'Client Management', href: '/settings/clients', icon: 'lucide-building2' },
-];
-
-const ACTIVITY_SECTION_ITEM: RenderedSidebarItem[] = [
-  { label: 'Activity History', href: '/settings/audit-logs', icon: 'lucide-clipboard-list' },
-];
+/** The account menu's own links, which were in the account menu before the regroup too. */
+const ACCOUNT_MENU_BEFORE = new Set(['/app/account-security', '/app/whats-new', '/app/notifications']);
 
 beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
@@ -604,190 +655,445 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.restoreAllMocks();
 });
 
-describe('Sidebar parity matrix across roles and client types (labels, hrefs, and icons)', () => {
-  const cases: Array<{ role: TestRole; clientKind: ClientKind; expected: RenderedSidebarSection[] }> = [
-    // Super Admin
-    {
-      role: 'super_admin',
-      clientKind: 'demo',
-      expected: [
-        { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
-        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
-        { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: true, demo: true, portals: true }) },
-        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: true, demo: true }) },
-      ],
-    },
-    {
-      role: 'super_admin',
-      clientKind: 'normal',
-      expected: [
-        { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
-        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
-        { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: true, demo: false, portals: true }) },
-        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: true, demo: false }) },
-      ],
-    },
-    {
-      role: 'super_admin',
-      clientKind: 'no_portals',
-      expected: [
-        { section: 'Primary', icon: null, items: PRIMARY_STAFF_NO_PORTALS },
-        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
-        { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: true, demo: false, portals: false }) },
-        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: true, demo: false }) },
-      ],
-    },
-    // Organization Admin
-    {
-      role: 'org_admin',
-      clientKind: 'demo',
-      expected: [
-        { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
-        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
-        { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: false, demo: true, portals: true }) },
-        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: true }) },
-      ],
-    },
-    {
-      role: 'org_admin',
-      clientKind: 'normal',
-      expected: [
-        { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
-        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
-        { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: false, demo: false, portals: true }) },
-        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: false }) },
-      ],
-    },
-    {
-      role: 'org_admin',
-      clientKind: 'no_portals',
-      expected: [
-        { section: 'Primary', icon: null, items: PRIMARY_STAFF_NO_PORTALS },
-        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
-        { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: false, demo: false, portals: false }) },
-        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: false }) },
-      ],
-    },
-    // Manager
-    {
-      role: 'manager',
-      clientKind: 'demo',
-      expected: [
-        { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
-        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN },
-        { section: 'Settings', icon: 'lucide-settings', items: expectedManagerSettings({ demo: true, portals: true }) },
-        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
-      ],
-    },
-    {
-      role: 'manager',
-      clientKind: 'normal',
-      expected: [
-        { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
-        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN },
-        { section: 'Settings', icon: 'lucide-settings', items: expectedManagerSettings({ demo: false, portals: true }) },
-        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
-      ],
-    },
-    {
-      role: 'manager',
-      clientKind: 'no_portals',
-      expected: [
-        { section: 'Primary', icon: null, items: PRIMARY_STAFF_NO_PORTALS },
-        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN },
-        { section: 'Settings', icon: 'lucide-settings', items: expectedManagerSettings({ demo: false, portals: false }) },
-        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
-        { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
-      ],
-    },
-    // Accountant
-    {
-      role: 'accountant',
-      clientKind: 'demo',
-      expected: [
-        { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
-        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN },
-        { section: 'Settings', icon: 'lucide-settings', items: expectedAccountantSettings() },
-        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_NO_CONFIG },
-        { section: 'Activity', icon: 'lucide-clipboard-list', items: ACTIVITY_SECTION_ITEM },
-        { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
-      ],
-    },
-    {
-      role: 'accountant',
-      clientKind: 'normal',
-      expected: [
-        { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
-        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN },
-        { section: 'Settings', icon: 'lucide-settings', items: expectedAccountantSettings() },
-        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_NO_CONFIG },
-        { section: 'Activity', icon: 'lucide-clipboard-list', items: ACTIVITY_SECTION_ITEM },
-        { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
-      ],
-    },
-    {
-      role: 'accountant',
-      clientKind: 'no_portals',
-      expected: [
-        { section: 'Primary', icon: null, items: PRIMARY_STAFF_NO_PORTALS },
-        { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN },
-        { section: 'Settings', icon: 'lucide-settings', items: expectedAccountantSettings() },
-        { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_NO_CONFIG },
-        { section: 'Activity', icon: 'lucide-clipboard-list', items: ACTIVITY_SECTION_ITEM },
-        { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
-      ],
-    },
-    // Client portal user (manager)
-    {
-      role: 'client',
-      clientKind: 'demo',
-      expected: [
-        { section: 'Primary', icon: null, items: PRIMARY_CLIENT_WITH_PORTALS },
-        { section: 'Settings', icon: 'lucide-settings', items: CLIENT_BRANDING_SETTING },
-      ],
-    },
-    {
-      role: 'client',
-      clientKind: 'normal',
-      expected: [
-        { section: 'Primary', icon: null, items: PRIMARY_CLIENT_WITH_PORTALS },
-        { section: 'Settings', icon: 'lucide-settings', items: CLIENT_BRANDING_SETTING },
-      ],
-    },
-    {
-      role: 'client',
-      clientKind: 'no_portals',
-      expected: [{ section: 'Primary', icon: null, items: PRIMARY_CLIENT_NO_PORTALS }],
-    },
-  ];
+const STAFF_ROLES = ['super_admin', 'org_admin', 'manager', 'accountant'] as const;
+const CLIENT_KINDS: ClientKind[] = ['demo', 'normal', 'no_portals'];
 
-  it.each(cases)(
-    'renders exact sidebar sections, items, hrefs, and icons for $role on $clientKind client',
-    ({ role, clientKind, expected }) => {
+describe('No role gains or loses a page in the regroup', () => {
+  const cases = [...STAFF_ROLES, 'client' as const].flatMap((role) => CLIENT_KINDS.map((clientKind) => ({ role, clientKind })));
+
+  it.each(cases)('$role on a $clientKind client reaches the same pages as before (sidebar + account menu)', ({ role, clientKind }) => {
+    configureScenario(role, clientKind);
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const sidebarHrefs = readSidebarSections().flatMap((section) => section.items.map((link) => link.href ?? ''));
+    const accountHrefs = readAccountMenu().map((link) => link.href ?? '').filter((href) => !ACCOUNT_MENU_BEFORE.has(href));
+    const now = [...sidebarHrefs, ...accountHrefs].sort();
+    const expected = [
+      ...beforeRegroupHrefs(role, clientKind).filter((href) => href !== '/settings/organization-package?tab=firm-defaults'),
+      ...surfacedHrefs(role, clientKind),
+    ].sort();
+    expect(now).toEqual(expected);
+  });
+
+  it('keeps Firm defaults findable in ⌘K for the same people who had its sidebar link', async () => {
+    configureScenario('org_admin', 'normal');
+    render(
+      <MemoryRouter>
+        <CommandPalette open onOpenChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+    await userEvent.setup().type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'Firm defaults');
+    expect(screen.getByRole('button', { name: /^Firm defaults/ })).toBeTruthy();
+  });
+});
+
+describe('Sidebar regroup matrix across roles and client types (labels, hrefs, and icons)', () => {
+  it.each(STAFF_ROLES.flatMap((role) => CLIENT_KINDS.map((clientKind) => ({ role, clientKind }))))(
+    'renders exact sidebar groups, items, hrefs, and icons for $role on $clientKind client',
+    ({ role, clientKind }) => {
       configureScenario(role, clientKind);
       render(
         <MemoryRouter>
           <Sidebar />
         </MemoryRouter>,
       );
-      expect(readSidebarSections()).toEqual(expected);
+      expect(readSidebarSections()).toEqual(
+        expectedStaffSections({ role, demo: clientKind === 'demo', portals: clientKind !== 'no_portals' }),
+      );
     },
   );
+
+  it.each(CLIENT_KINDS)('renders exact sidebar groups for a client manager on a %s client', (clientKind) => {
+    configureScenario('client', clientKind);
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual(expectedClientSections({ portals: clientKind !== 'no_portals' }));
+  });
+
+  it('puts firm-wide work above the client frame, the selected client inside it, and firm setup below', () => {
+    configureScenario('super_admin', 'demo');
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const nav = screen.getByRole('navigation', { name: 'Main menu' });
+    const frame = within(nav).getByRole('region', { name: 'Working on Demo Client' });
+    const groupIds = (container: Element): Array<string | null> =>
+      Array.from(container.querySelectorAll('[data-nav-group]')).map((group) => group.getAttribute('data-nav-group'));
+    expect(groupIds(frame)).toEqual(['payroll', 'client_portal', 'people', 'time', 'client_setup']);
+    expect(groupIds(nav)).toEqual(['all_clients', 'payroll', 'client_portal', 'people', 'time', 'client_setup', 'firm', 'firm_finances', 'platform']);
+    // Client overview (was Home) shows one client, so it sits first inside the frame.
+    expect(within(frame).getAllByRole('link')[0].textContent).toBe('Client overview');
+  });
+
+  it('gives every link a distinct icon for each role', () => {
+    for (const role of [...STAFF_ROLES, 'client' as const]) {
+      configureScenario(role, 'demo', {
+        historicalPayrollEnabled: role !== 'client',
+        form941xAvailable: role !== 'client',
+        w2cAvailable: role !== 'client',
+        clientManagedLifecycle: role !== 'client',
+        accountingHandoffAvailable: true,
+        remittanceAvailable: true,
+        clientFirmOpsEnabled: role === 'client',
+        taxStaff: true,
+        taxWorkspaceActive: true,
+        taxPracticeModule: true,
+      });
+      const view = render(
+        <MemoryRouter>
+          <Sidebar />
+        </MemoryRouter>,
+      );
+      const icons = readSidebarSections().flatMap((section) => section.items.map((link) => link.icon));
+      expect(new Set(icons).size, `duplicate sidebar icons for ${role}`).toBe(icons.length);
+      view.unmount();
+    }
+  });
 });
 
-describe('Extended sidebar parity matrix (optional flags, viewer vs manager, Firm Ops off, no active company, missing entitlements)', () => {
-  it('shows Form 941-X, W-2c Corrections, and To verify when enabled for payroll operators', () => {
+describe('Folding: only setup and firm groups fold, with a count, remembered per user', () => {
+  it('starts Client setup, Your firm, Firm finances, and Platform folded with item counts and never folds daily work', () => {
+    configureScenario('super_admin', 'normal');
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const folds = screen.getAllByRole('button', { expanded: false }).filter((button) => button.hasAttribute('data-nav-fold'));
+    expect(folds.map((button) => button.textContent)).toEqual([
+      'Client setup 11 links',
+      'Your firm (all clients) 9 links',
+      'Firm finances (all clients) 4 links',
+      'Platform 1 link',
+    ]);
+    for (const daily of ['Inbox', 'Pay periods', 'Messages', 'Employees']) {
+      expect(screen.getByRole('link', { name: daily })).toBeTruthy();
+    }
+    expect(screen.queryByRole('link', { name: 'Recurring pay changes' })).toBeNull();
+  });
+
+  it('opens a folded group by itself while you are on one of its pages', () => {
+    configureScenario('org_admin', 'normal');
+    render(
+      <MemoryRouter initialEntries={['/standing-changes']}>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('button', { name: /^Client setup/ }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('link', { name: 'Recurring pay changes' }).getAttribute('aria-current')).toBe('page');
+  });
+
+  it('remembers which groups each person opened', () => {
+    configureScenario('org_admin', 'normal');
+    const first = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Your firm \(all clients\)/ }));
+    expect(screen.getByRole('link', { name: 'Users & access' })).toBeTruthy();
+    first.unmount();
+
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('button', { name: /^Your firm \(all clients\)/ }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', { name: /^Client setup/ }).getAttribute('aria-expanded')).toBe('false');
+    expect(localStorage.getItem('sidebar-open-groups:1')).toBe(JSON.stringify({ firm: true }));
+  });
+
+  it('opens a folded group again on a later visit after you closed it on one of its pages', () => {
+    function GoTo({ path }: { path: string }): React.ReactElement {
+      const navigate = useNavigate();
+      return <button type="button" onClick={() => navigate(path)}>{`Go to ${path}`}</button>;
+    }
+    configureScenario('org_admin', 'normal');
+    render(
+      <MemoryRouter initialEntries={['/standing-changes']}>
+        <GoTo path="/app" />
+        <GoTo path="/standing-changes" />
+        <GoTo path="/payroll-reminders" />
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const clientSetup = (): HTMLElement => screen.getByRole('button', { name: /^Client setup/ });
+    expect(clientSetup().getAttribute('aria-expanded')).toBe('true');
+
+    // Closing it here hides it on this page and stores nothing.
+    fireEvent.click(clientSetup());
+    expect(clientSetup().getAttribute('aria-expanded')).toBe('false');
+    expect(localStorage.getItem('sidebar-open-groups:1')).toBe('{}');
+
+    // Somewhere else it stays folded; arriving at another of its pages (⌘K, a deep or in-page link) opens it again.
+    fireEvent.click(screen.getByRole('button', { name: 'Go to /app' }));
+    expect(clientSetup().getAttribute('aria-expanded')).toBe('false');
+    // Coming back to the page where you closed it opens it again too.
+    fireEvent.click(screen.getByRole('button', { name: 'Go to /standing-changes' }));
+    expect(clientSetup().getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Go to /app' }));
+    expect(clientSetup().getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(screen.getByRole('button', { name: 'Go to /payroll-reminders' }));
+    expect(clientSetup().getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('link', { name: 'Payroll reminders' }).getAttribute('aria-current')).toBe('page');
+  });
+
+  it('points each fold button at the links it shows and reads its count as a separate word', () => {
+    configureScenario('org_admin', 'normal');
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const firm = screen.getByRole('button', { name: /^Your firm \(all clients\)/ });
+    expect(firm.getAttribute('aria-controls')).toBeNull();
+    fireEvent.click(firm);
+    const controls = firm.getAttribute('aria-controls');
+    expect(controls).toBeTruthy();
+    expect(within(document.getElementById(controls!)!).getByRole('link', { name: 'Users & access' })).toBeTruthy();
+    expect(firm.textContent).toMatch(/^Your firm \(all clients\) \d+ links$/);
+  });
+
+  it('keeps Employee app pages from opening Client setup or marking Employee app branding current', () => {
+    configureScenario('org_admin', 'normal');
+    render(
+      <MemoryRouter initialEntries={['/companies/7/employee-app/rollout']}>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('link', { name: 'Employee app' }).getAttribute('aria-current')).toBe('page');
+    const clientSetup = screen.getByRole('button', { name: /^Client setup/ });
+    expect(clientSetup.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(clientSetup);
+    expect(screen.getByRole('link', { name: 'Employee app branding & help' }).getAttribute('aria-current')).toBeNull();
+    expect(screen.getByRole('link', { name: 'Turn employee app on or off' }).getAttribute('aria-current')).toBeNull();
+  });
+
+  it('never folds a client portal login’s Settings', () => {
+    configureScenario('client', 'normal');
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.queryAllByRole('button').some((button) => button.hasAttribute('data-nav-fold'))).toBe(false);
+    expect(screen.getByRole('link', { name: 'Support access' })).toBeTruthy();
+  });
+});
+
+describe('Account menu holds the personal pages', () => {
+  it.each([
+    { role: 'org_admin', expected: ['Account & security', "What's new", 'Notifications', 'My printer & checks', 'My time-clock login'] },
+    { role: 'manager', expected: ['Account & security', "What's new", 'Notifications', 'My printer & checks', 'My time-clock login'] },
+    { role: 'accountant', expected: ['Account & security', "What's new", 'Notifications', 'My printer & checks', 'My time-clock login'] },
+    { role: 'client', expected: ['Account & security', "What's new", 'Notifications'] },
+  ] as const)('lists the personal pages for $role', ({ role, expected }) => {
+    configureScenario(role, 'normal');
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readAccountMenu().map((link) => link.label)).toEqual([...expected]);
+  });
+
+  it('shows My time-clock login only with the capability, for processors as well as admins', () => {
+    configureScenario('manager', 'normal', { capabilities: ['payroll_operations', 'use_printer_profiles'] });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const labels = readAccountMenu().map((link) => link.label);
+    expect(labels).toContain('My printer & checks');
+    expect(labels).not.toContain('My time-clock login');
+  });
+});
+
+describe('Surfaced pages keep their own route gates', () => {
+  it('hides Company policies and Licenses & certificates on a practice copy, as How this client runs does', () => {
+    configureScenario('org_admin', 'normal', { practiceCopy: true });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const people = readSidebarSections().find((section) => section.section === 'People');
+    expect(people?.items.map((link) => link.label)).not.toContain('Company policies');
+    expect(people?.items.map((link) => link.label)).not.toContain('Licenses & certificates');
+  });
+
+
+  it('shows Withheld money only when an eligible live client has the queue turned on, and only to payroll staff', () => {
+    configureScenario('manager', 'normal', { remittanceAvailable: true });
+    const view = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('link', { name: 'Withheld money' }).getAttribute('href')).toBe('/app/remittance-queue');
+    view.unmount();
+
+    configureScenario('manager', 'normal', { remittanceAvailable: true, capabilities: ['use_printer_profiles'] });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole('link', { name: 'Withheld money' })).toBeNull();
+  });
+
+  it('shows Exceptions & approvals only with the overrides report capability', () => {
+    configureScenario('org_admin', 'normal');
+    const view = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const firm = readSidebarSections().find((section) => section.section === 'Your firm (all clients)');
+    expect(firm?.items).toContainEqual(item('Exceptions & approvals', '/reports/overrides', 'lucide-shield-alert'));
+    view.unmount();
+
+    configureScenario('org_admin', 'normal', {
+      capabilities: ROLE_CAPABILITIES.org_admin.filter((capability) => capability !== 'manage_client_administration'),
+    });
+    const withoutCapability = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    readSidebarSections();
+    expect(screen.queryByRole('link', { name: 'Exceptions & approvals' })).toBeNull();
+    withoutCapability.unmount();
+
+    // Accountants never hold it.
+    configureScenario('accountant', 'normal');
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    readSidebarSections();
+    expect(screen.queryByRole('link', { name: 'Exceptions & approvals' })).toBeNull();
+  });
+
+  it('keeps View as this client to super admins in ⌘K, found by its old name', async () => {
+    configureScenario('org_admin', 'normal');
+    const user = userEvent.setup();
+    const orgView = render(
+      <MemoryRouter>
+        <CommandPalette open onOpenChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+    await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'sign in as');
+    expect(screen.queryByRole('button', { name: /^View as this client/ })).toBeNull();
+    orgView.unmount();
+
+    configureScenario('super_admin', 'normal');
+    render(
+      <MemoryRouter>
+        <CommandPalette open onOpenChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+    await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'sign in as');
+    expect(screen.getByRole('button', { name: /^View as this client/ })).toBeTruthy();
+    expect(screen.getByText(/Used to be called “Sign in as”/)).toBeTruthy();
+  });
+
+  it.each([
+    ['printer', 'My printer & checks'],
+    ['W-2', 'Year-end filing'],
+    ['941', 'Agency notices'],
+    ['health card', 'Licenses & certificates'],
+    ['missed punch', 'Review shifts'],
+    ['override', 'Exceptions & approvals'],
+    ['remittance', 'Withheld money'],
+    ['Timecard OCR', 'Scan timecards'],
+    ['Standing Changes', 'Recurring pay changes'],
+    ['Payroll Fields', 'Pay items & deductions'],
+    ['AIRE', 'Review time history'],
+  ])('finds %s → %s in ⌘K', async (query, label) => {
+    configureScenario('super_admin', 'demo', { remittanceAvailable: true });
+    render(
+      <MemoryRouter>
+        <CommandPalette open onOpenChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+    await userEvent.setup().type(screen.getByRole('textbox', { name: 'Find a page or client' }), query);
+    const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
+    expect(within(dialog).getByRole('button', { name: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) })).toBeTruthy();
+  });
+
+  it('tells duplicate client names apart in ⌘K client search and leaves out test workspaces that are not ready', async () => {
+    const extra = (id: number, name: string, overrides: Partial<TestCompany> = {}): TestCompany => ({
+      id, name, active: true, demo: false, organization_id: 1, historical_payroll_enabled: false, firm_ops_enabled: false,
+      practice_portal: false, form_941x_workspace_available: false, client_managed_employee_lifecycle: false,
+      has_open_employee_verifications: false, client_capabilities: [], active_employees: 4, pay_frequency: 'biweekly', ...overrides,
+    });
+    configureScenario('org_admin', 'normal', {
+      canSwitchCompany: true,
+      extraCompanies: [
+        extra(21, 'Harbor Finch Kitchen'),
+        extra(22, 'HARBOR FINCH KITCHEN'),
+        extra(23, 'Harbor Finch Practice', { test_workspace: true, migration_rehearsal_status: 'preparing' }),
+        // Another organization's client: never offered, and it doesn't make a name a duplicate.
+        extra(31, 'Harbor Finch Bistro', { organization_id: 2 }),
+        extra(32, 'Normal Client', { organization_id: 2 }),
+      ],
+    });
+    render(
+      <MemoryRouter>
+        <CommandPalette open mode="companies" onOpenChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+    await userEvent.setup().type(screen.getByRole('textbox', { name: 'Search clients' }), 'harbor');
+    const dialog = screen.getByRole('dialog', { name: 'Switch client' });
+    expect(within(dialog).getByRole('button', { name: /^Harbor Finch Kitchen · Client #21/ })).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: /^HARBOR FINCH KITCHEN · Client #22/ })).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: /Harbor Finch Practice/ })).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: /Harbor Finch Bistro/ })).toBeNull();
+
+    const user = userEvent.setup();
+    await user.clear(screen.getByRole('textbox', { name: 'Search clients' }));
+    await user.type(screen.getByRole('textbox', { name: 'Search clients' }), 'normal');
+    expect(within(dialog).getByRole('button', { name: /^Normal Client/ }).textContent).not.toContain('Client #');
+  });
+
+  it('labels each ⌘K result with what it acts on', async () => {
+    configureScenario('org_admin', 'normal');
+    render(
+      <MemoryRouter>
+        <CommandPalette open onOpenChange={vi.fn()} />
+      </MemoryRouter>,
+    );
+    const user = userEvent.setup();
+    const input = screen.getByRole('textbox', { name: 'Find a page or client' });
+    const badge = async (query: string, label: RegExp): Promise<string | null | undefined> => {
+      await user.clear(input);
+      await user.type(input, query);
+      return within(screen.getByRole('button', { name: label })).getAllByText(/./)[1]?.textContent;
+    };
+    expect(await badge('Year-end filing', /^Year-end filing/)).toBe('All clients');
+    expect(await badge('Pay periods', /^Pay periods/)).toBe('Normal Client');
+    expect(await badge('My printer', /^My printer & checks/)).toBe('Just you');
+  });
+});
+
+describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Firm Ops off, no active company, missing entitlements)', () => {
+  it('shows Form 941-X, W-2c corrections, and Updates to verify when enabled for payroll operators', () => {
     configureScenario('org_admin', 'normal', {
       form941xAvailable: true,
       w2cAvailable: true,
@@ -798,23 +1104,12 @@ describe('Extended sidebar parity matrix (optional flags, viewer vs manager, Fir
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual([
-      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_941X_AND_W2C },
-      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
-      { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: false, demo: false, portals: true }) },
-      {
-        section: 'Client Portal',
-        icon: 'lucide-file-spreadsheet',
-        items: [
-          ...PORTAL_ADMIN_WITH_CONFIG,
-          { label: 'To verify', href: '/companies/7/verifications', icon: 'lucide-clipboard-check' },
-        ],
-      },
-      { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: false }) },
-    ]);
+    expect(readSidebarSections()).toEqual(
+      expectedStaffSections({ role: 'org_admin', form941x: true, w2c: true, verifyHref: '/companies/7/verifications' }),
+    );
   });
 
-  it('points To verify to another active org company with open verifications when the active client has none', () => {
+  it('lists Updates to verify with the firm-wide work, not inside the selected client, when it opens another client with open work', () => {
     configureScenario('accountant', 'normal', {
       extraCompanies: [
         {
@@ -838,37 +1133,19 @@ describe('Extended sidebar parity matrix (optional flags, viewer vs manager, Fir
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual([
-      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
-      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN },
-      { section: 'Settings', icon: 'lucide-settings', items: expectedAccountantSettings() },
-      {
-        section: 'Client Portal',
-        icon: 'lucide-file-spreadsheet',
-        items: [
-          ...PORTAL_ADMIN_NO_CONFIG,
-          { label: 'To verify', href: '/companies/9/verifications', icon: 'lucide-clipboard-check' },
-        ],
-      },
-      { section: 'Activity', icon: 'lucide-clipboard-list', items: ACTIVITY_SECTION_ITEM },
-      { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
-    ]);
+    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'accountant', verifyElsewhereHref: '/companies/9/verifications' }));
+    const frame = screen.getByRole('region', { name: 'Working on Normal Client' });
+    expect(within(frame).queryByRole('link', { name: 'Updates to verify' })).toBeNull();
   });
 
-  it('shows Data Migration and Payroll Go-live in Tools when historical_payroll_enabled is on for staff', () => {
+  it('shows Import old payroll and Go-live checklist in Client setup when historical_payroll_enabled is on for staff', () => {
     configureScenario('org_admin', 'normal', { historicalPayrollEnabled: true });
     const adminView = render(
       <MemoryRouter>
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual([
-      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
-      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN_WITH_MIGRATION },
-      { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: false, demo: false, portals: true }) },
-      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
-      { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: false }) },
-    ]);
+    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', historical: true }));
     adminView.unmount();
 
     configureScenario('manager', 'normal', { historicalPayrollEnabled: true });
@@ -877,13 +1154,7 @@ describe('Extended sidebar parity matrix (optional flags, viewer vs manager, Fir
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual([
-      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
-      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN_WITH_MIGRATION },
-      { section: 'Settings', icon: 'lucide-settings', items: expectedManagerSettings({ demo: false, portals: true }) },
-      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
-      { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
-    ]);
+    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'manager', historical: true }));
     managerView.unmount();
 
     configureScenario('client', 'normal', { historicalPayrollEnabled: true });
@@ -892,10 +1163,7 @@ describe('Extended sidebar parity matrix (optional flags, viewer vs manager, Fir
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual([
-      { section: 'Primary', icon: null, items: PRIMARY_CLIENT_WITH_PORTALS },
-      { section: 'Settings', icon: 'lucide-settings', items: CLIENT_BRANDING_SETTING },
-    ]);
+    expect(readSidebarSections()).toEqual(expectedClientSections());
   });
 
   it('shows Team Access for client manager when firm_ops_enabled is on (and hides it for practice portal and client viewer)', () => {
@@ -905,10 +1173,7 @@ describe('Extended sidebar parity matrix (optional flags, viewer vs manager, Fir
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual([
-      { section: 'Primary', icon: null, items: PRIMARY_CLIENT_WITH_TEAM_ACCESS },
-      { section: 'Settings', icon: 'lucide-settings', items: CLIENT_BRANDING_SETTING },
-    ]);
+    expect(readSidebarSections()).toEqual(expectedClientSections({ teamAccess: true }));
     expect(screen.getByText('Client manager')).toBeTruthy();
     managerView.unmount();
 
@@ -918,10 +1183,7 @@ describe('Extended sidebar parity matrix (optional flags, viewer vs manager, Fir
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual([
-      { section: 'Primary', icon: null, items: PRIMARY_CLIENT_WITH_PORTALS },
-      { section: 'Settings', icon: 'lucide-settings', items: CLIENT_BRANDING_SETTING },
-    ]);
+    expect(readSidebarSections()).toEqual(expectedClientSections());
     practiceView.unmount();
 
     configureScenario('client', 'normal', { clientAccessLevel: 'viewer', clientFirmOpsEnabled: true, practicePortal: false });
@@ -930,57 +1192,21 @@ describe('Extended sidebar parity matrix (optional flags, viewer vs manager, Fir
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual([
-      { section: 'Primary', icon: null, items: PRIMARY_CLIENT_WITH_PORTALS },
-    ]);
+    expect(readSidebarSections()).toEqual(expectedClientSections({ viewer: true }));
     expect(screen.getByText('Client viewer')).toBeTruthy();
   });
 
   it('hides all Firm Operations tools when org.firm_ops is off on an enforced org plan', () => {
-    configureScenario('org_admin', 'normal', { firmOpsModuleEnabled: false });
-    const adminView = render(
-      <MemoryRouter>
-        <Sidebar />
-      </MemoryRouter>,
-    );
-    expect(readSidebarSections()).toEqual([
-      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
-      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_FIRM_OPS_OFF },
-      { section: 'Settings', icon: 'lucide-settings', items: expectedAdminSettings({ superAdmin: false, demo: false, portals: true }) },
-      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
-      { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: false }) },
-    ]);
-    adminView.unmount();
-
-    configureScenario('manager', 'normal', { firmOpsModuleEnabled: false });
-    const managerView = render(
-      <MemoryRouter>
-        <Sidebar />
-      </MemoryRouter>,
-    );
-    expect(readSidebarSections()).toEqual([
-      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
-      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_FIRM_OPS_OFF },
-      { section: 'Settings', icon: 'lucide-settings', items: expectedManagerSettings({ demo: false, portals: true }) },
-      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
-      { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
-    ]);
-    managerView.unmount();
-
-    configureScenario('accountant', 'normal', { firmOpsModuleEnabled: false });
-    render(
-      <MemoryRouter>
-        <Sidebar />
-      </MemoryRouter>,
-    );
-    expect(readSidebarSections()).toEqual([
-      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
-      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_FIRM_OPS_OFF },
-      { section: 'Settings', icon: 'lucide-settings', items: expectedAccountantSettings() },
-      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_NO_CONFIG },
-      { section: 'Activity', icon: 'lucide-clipboard-list', items: ACTIVITY_SECTION_ITEM },
-      { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
-    ]);
+    for (const role of ['org_admin', 'manager', 'accountant'] as const) {
+      configureScenario(role, 'normal', { firmOpsModuleEnabled: false });
+      const view = render(
+        <MemoryRouter>
+          <Sidebar />
+        </MemoryRouter>,
+      );
+      expect(readSidebarSections()).toEqual(expectedStaffSections({ role, firmOps: false }));
+      view.unmount();
+    }
   });
 
   it('uses static routes and omits company-dependent items when there is no active company', () => {
@@ -990,13 +1216,8 @@ describe('Extended sidebar parity matrix (optional flags, viewer vs manager, Fir
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual([
-      { section: 'Primary', icon: null, items: PRIMARY_STAFF_NO_COMPANY },
-      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
-      { section: 'Settings', icon: 'lucide-settings', items: SETTINGS_ADMIN_NO_COMPANY },
-      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_NO_CONFIG },
-      { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: false }) },
-    ]);
+    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', company: false }));
+    expect(screen.getByText('Choose a client to see its payroll and people.')).toBeTruthy();
     adminView.unmount();
 
     configureScenario('client', 'normal', { noActiveCompany: true });
@@ -1005,29 +1226,17 @@ describe('Extended sidebar parity matrix (optional flags, viewer vs manager, Fir
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual([
-      { section: 'Primary', icon: null, items: PRIMARY_CLIENT_NO_COMPANY },
-    ]);
+    expect(readSidebarSections()).toEqual(expectedClientSections({ company: false }));
   });
 
-  it('hides Company package while keeping module links when staff entitlements are missing', () => {
+  it('hides Client plan & features while keeping module links when staff entitlements are missing', () => {
     configureScenario('org_admin', 'demo', { missingStaffEntitlements: true });
     const adminView = render(
       <MemoryRouter>
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual([
-      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
-      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
-      {
-        section: 'Settings',
-        icon: 'lucide-settings',
-        items: expectedAdminSettings({ superAdmin: false, demo: true, portals: true, hasStaffEntitlements: false }),
-      },
-      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
-      { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: true }) },
-    ]);
+    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, entitlements: false }));
     adminView.unmount();
 
     configureScenario('accountant', 'normal', { missingStaffEntitlements: true });
@@ -1036,14 +1245,7 @@ describe('Extended sidebar parity matrix (optional flags, viewer vs manager, Fir
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual([
-      { section: 'Primary', icon: null, items: PRIMARY_STAFF_WITH_PORTALS },
-      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_NON_ADMIN },
-      { section: 'Settings', icon: 'lucide-settings', items: expectedAccountantSettings({ hasStaffEntitlements: false }) },
-      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_NO_CONFIG },
-      { section: 'Activity', icon: 'lucide-clipboard-list', items: ACTIVITY_SECTION_ITEM },
-      { section: 'Clients', icon: 'lucide-shield', items: CLIENTS_SECTION_ITEM },
-    ]);
+    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'accountant', entitlements: false }));
   });
 
   it('hides payroll_operations-gated entries when staff lacks payroll_operations capability', () => {
@@ -1066,45 +1268,16 @@ describe('Extended sidebar parity matrix (optional flags, viewer vs manager, Fir
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual([
-      {
-        section: 'Primary',
-        icon: null,
-        items: [
-          { label: 'Home', href: '/app', icon: 'lucide-layout-dashboard' },
-          { label: 'Client Inbox', href: '/app/client-inbox', icon: 'lucide-files' },
-          { label: 'Employees', href: '/companies/7/employees', icon: 'lucide-users' },
-          { label: 'Employee app', href: '/companies/7/employee-app/rollout', icon: 'lucide-smartphone' },
-          { label: 'Employee app status', href: '/companies/7/employee-app/status', icon: 'lucide-clipboard-check' },
-          { label: 'Contact Details', href: '/companies/7/employees/contact-details', icon: 'lucide-mail' },
-          { label: 'Departments', href: '/departments', icon: 'lucide-building' },
-          { label: 'Pay Periods', href: '/companies/7/pay-runs', icon: 'lucide-calendar-days' },
-          { label: 'Checks & Payments', href: '/checks-payments', icon: 'lucide-wallet-cards' },
-          { label: 'Reports', href: '/reports', icon: 'lucide-file-chart-column' },
-          { label: 'Year-End Filing', href: '/year-end', icon: 'lucide-calendar-check' },
-          { label: 'Employee Loans', href: '/employee-loans', icon: 'lucide-hand-coins' },
-        ],
-      },
-      { section: 'Tools', icon: 'lucide-wrench', items: TOOLS_ADMIN },
-      {
-        section: 'Settings',
-        icon: 'lucide-settings',
-        items: [
-          { label: 'Standing Changes', href: '/standing-changes', icon: 'lucide-list-plus' },
-          { label: 'Time tracking account', href: '/app/aire-account-connection', icon: 'lucide-link2' },
-          { label: 'Company package', href: '/companies/7/package', icon: 'lucide-package' },
-          { label: 'Close-out checklist', href: '/companies/7/closeout-checklist', icon: 'lucide-list-checks' },
-          { label: 'Employee app branding & help', href: '/companies/7/employee-app', icon: 'lucide-smartphone' },
-          { label: 'Employee app switch', href: '/companies/7/employee-app/switch', icon: 'lucide-toggle-right' },
-          { label: 'My Printer & Checks', href: '/check-settings', icon: 'lucide-printer' },
-          { label: 'Payroll Fields', href: '/payroll-fields', icon: 'lucide-list-plus' },
-          { label: 'Payroll Reminders', href: '/payroll-reminders', icon: 'lucide-bell' },
-          { label: 'Time Tracking Sources', href: '/time-tracking-sources', icon: 'lucide-link2' },
-        ],
-      },
-      { section: 'Client Portal', icon: 'lucide-file-spreadsheet', items: PORTAL_ADMIN_WITH_CONFIG },
-      { section: 'Administration', icon: 'lucide-shield', items: expectedAdminItems({ superAdmin: false, demo: false }) },
-    ]);
+    expect(readSidebarSections()).toEqual(
+      expectedStaffSections({
+        role: 'org_admin',
+        payrollOperations: false,
+        overridesReport: false,
+        form941x: true,
+        w2c: true,
+        verifyHref: '/companies/7/verifications',
+      }),
+    );
   });
 });
 
@@ -1116,9 +1289,9 @@ describe('Sidebar badges, ?tab= active state, and collapsed-mode tooltips & aria
         <Sidebar />
       </MemoryRouter>,
     );
-    const inboxLink = screen.getByRole('link', { name: 'Client Inbox, 5 waiting on staff' });
+    const inboxLink = screen.getByRole('link', { name: 'Inbox, 5 waiting on staff' });
     expect(within(inboxLink).getByText('5')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Home' }).getAttribute('aria-label')).toBe('Home');
+    expect(screen.getByRole('link', { name: 'Client overview' }).getAttribute('aria-label')).toBe('Client overview');
     staffView.unmount();
 
     configureScenario('org_admin', 'normal', { counts: { waiting_count: 142 } });
@@ -1127,7 +1300,7 @@ describe('Sidebar badges, ?tab= active state, and collapsed-mode tooltips & aria
         <Sidebar />
       </MemoryRouter>,
     );
-    const overflowInboxLink = screen.getByRole('link', { name: 'Client Inbox, 142 waiting on staff' });
+    const overflowInboxLink = screen.getByRole('link', { name: 'Inbox, 142 waiting on staff' });
     expect(within(overflowInboxLink).getByText('99+')).toBeTruthy();
     staffOverflowView.unmount();
 
@@ -1152,18 +1325,19 @@ describe('Sidebar badges, ?tab= active state, and collapsed-mode tooltips & aria
   });
 
   it.each([
-    { path: '/settings/organization-package', expectedCurrent: ['Organization package'] },
-    { path: '/settings/organization-package?tab=firm-defaults', expectedCurrent: ['Firm defaults'] },
-    { path: '/settings/organization-package?tab=checklists', expectedCurrent: ['Firm checklists'] },
-    { path: '/settings/organization-package?tab=switches', expectedCurrent: ['Organization package'] },
-  ])('marks only the matching Organization Package ?tab= link as current for $path', ({ path, expectedCurrent }) => {
+    { path: '/settings/organization-package', expectedCurrent: ['Firm plan & defaults'] },
+    { path: '/settings/organization-package?tab=firm-defaults', expectedCurrent: ['Firm plan & defaults'] },
+    { path: '/settings/organization-package?tab=checklists', expectedCurrent: ['Pay-run checklist (all clients)'] },
+    { path: '/settings/organization-package?tab=switches', expectedCurrent: ['Firm plan & defaults'] },
+  ])('marks only the matching Firm plan & defaults ?tab= link as current for $path', ({ path, expectedCurrent }) => {
     configureScenario('org_admin', 'normal');
     render(
       <MemoryRouter initialEntries={[path]}>
         <Sidebar />
       </MemoryRouter>,
     );
-    const tabEntries = ['Organization package', 'Firm defaults', 'Firm checklists'];
+    // Your firm opens by itself on its own pages.
+    const tabEntries = ['Firm plan & defaults', 'Pay-run checklist (all clients)'];
     const current = tabEntries.filter(
       (label) => screen.getByRole('link', { name: label }).getAttribute('aria-current') === 'page',
     );
@@ -1178,35 +1352,54 @@ describe('Sidebar badges, ?tab= active state, and collapsed-mode tooltips & aria
       </MemoryRouter>,
     );
 
-    const inboxLink = screen.getByRole('link', { name: 'Client Inbox, 7 waiting on staff' });
-    expect(within(inboxLink).queryByText('Client Inbox')).toBeNull();
+    const inboxLink = screen.getByRole('link', { name: 'Inbox, 7 waiting on staff' });
+    expect(within(inboxLink).queryByText('Inbox')).toBeNull();
     expect(within(inboxLink).getByText('7')).toBeTruthy();
 
-    const payPeriodsLink = screen.getByRole('link', { name: 'Pay Periods' });
-    expect(within(payPeriodsLink).queryByText('Pay Periods')).toBeNull();
-    expect(screen.queryByText('Pay Periods')).toBeNull();
+    const payPeriodsLink = screen.getByRole('link', { name: 'Pay periods' });
+    expect(within(payPeriodsLink).queryByText('Pay periods')).toBeNull();
+    expect(screen.queryByText('Pay periods')).toBeNull();
 
     fireEvent.mouseEnter(payPeriodsLink);
-    expect(screen.getByText('Pay Periods')).toBeTruthy();
+    expect(screen.getByText('Pay periods')).toBeTruthy();
     fireEvent.mouseLeave(payPeriodsLink);
-    expect(screen.queryByText('Pay Periods')).toBeNull();
+    expect(screen.queryByText('Pay periods')).toBeNull();
 
     fireEvent.focus(inboxLink);
-    expect(screen.getByText('Client Inbox')).toBeTruthy();
+    expect(screen.getByText('Inbox')).toBeTruthy();
     fireEvent.blur(inboxLink);
-    expect(screen.queryByText('Client Inbox')).toBeNull();
+    expect(screen.queryByText('Inbox')).toBeNull();
 
-    const commandButton = screen.getByRole('button', { name: 'Open command menu' });
+    // The icon rail lists every link, folded groups included, so nothing is out of reach.
+    expect(screen.getByRole('link', { name: 'Recurring pay changes' })).toBeTruthy();
+
+    const commandButton = screen.getByRole('button', { name: 'Find a page or client' });
     fireEvent.mouseEnter(commandButton);
-    expect(screen.getByText(`Command menu ${platformShortcut('K')}`)).toBeTruthy();
+    expect(screen.getByText(`Find a page or client ${platformShortcut('K')}`)).toBeTruthy();
     fireEvent.mouseLeave(commandButton);
-    expect(screen.queryByText(`Command menu ${platformShortcut('K')}`)).toBeNull();
+    expect(screen.queryByText(`Find a page or client ${platformShortcut('K')}`)).toBeNull();
 
-    const expandButton = screen.getByRole('button', { name: 'Expand sidebar' });
-    fireEvent.focus(expandButton);
-    expect(screen.getByText(`Expand sidebar ${platformShortcut('B')}`)).toBeTruthy();
-    fireEvent.blur(expandButton);
-    expect(screen.queryByText(`Expand sidebar ${platformShortcut('B')}`)).toBeNull();
+    // A clear Show menu button sits at the top of the icon rail to bring the words back.
+    const showMenuButton = screen.getByRole('button', { name: 'Show menu' });
+    fireEvent.focus(showMenuButton);
+    expect(screen.getByText(`Show menu ${platformShortcut('B')}`)).toBeTruthy();
+    fireEvent.blur(showMenuButton);
+    expect(screen.queryByText(`Show menu ${platformShortcut('B')}`)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Hide menu/ })).toBeNull();
+  });
+
+  it('labels the expanded sidebar toggle Hide menu', () => {
+    configureScenario('org_admin', 'normal');
+    const onToggleCollapse = vi.fn();
+    render(
+      <MemoryRouter>
+        <Sidebar onToggleCollapse={onToggleCollapse} onOpenCommandPalette={vi.fn()} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Hide menu/ }));
+    expect(onToggleCollapse).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Show menu' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Find a page or client…' })).toBeTruthy();
   });
 });
 
@@ -1222,13 +1415,14 @@ describe('Behavior fix 1: Employee app links follow company.portals_and_hr in bo
         </MemoryRouter>,
       );
 
-      for (const name of ['Employee app', 'Employee app status', 'Employee app branding & help', 'Employee app switch']) {
+      readSidebarSections();
+      for (const name of ['Employee app', 'Employee app status', 'Employee app branding & help', 'Turn employee app on or off']) {
         expect(screen.queryByRole('link', { name })).toBeNull();
       }
 
-      const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+      const input = screen.getByRole('textbox', { name: 'Find a page or client' });
       await userEvent.setup().type(input, 'Employee app');
-      const dialog = screen.getByRole('dialog', { name: 'Command palette' });
+      const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
       expect(within(dialog).queryByRole('button', { name: /Employee app/i })).toBeNull();
     },
   );
@@ -1305,11 +1499,11 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
   function readCommandTitles(dialog: HTMLElement): string[] {
     return within(dialog)
       .getAllByRole('button')
-      .filter((button) => button.getAttribute('aria-label') !== 'Close command palette')
+      .filter((button) => button.getAttribute('aria-label') !== 'Close search')
       .map((button) => button.querySelector('span.truncate')?.textContent?.trim() ?? '');
   }
 
-  it('keeps Year-End Filing, Employee Loans, and Employee app settings in the first 12 empty-query results', () => {
+  it('keeps Inbox, Year-end filing, Loans & deductions, and Employee app settings in the first 12 empty-query results', () => {
     configureScenario('super_admin', 'demo', {
       form941xAvailable: true,
       w2cAvailable: true,
@@ -1323,19 +1517,19 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
         <CommandPalette open onOpenChange={vi.fn()} />
       </MemoryRouter>,
     );
-    const dialog = screen.getByRole('dialog', { name: 'Command palette' });
+    const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
     const titles = readCommandTitles(dialog);
     const firstTwelve = titles.slice(0, 12);
 
-    expect(firstTwelve).toContain('Home');
+    expect(firstTwelve).toContain('Client overview');
     expect(firstTwelve).toContain('Employees');
-    expect(firstTwelve).toContain('Pay Periods');
-    expect(firstTwelve).toContain('Client Inbox');
+    expect(firstTwelve).toContain('Pay periods');
+    expect(firstTwelve).toContain('Inbox');
     expect(firstTwelve).toContain('Reports');
-    expect(firstTwelve).toContain('Year-End Filing');
-    expect(firstTwelve).toContain('Employee Loans');
+    expect(firstTwelve).toContain('Year-end filing');
+    expect(firstTwelve).toContain('Loans & deductions');
     expect(firstTwelve).toContain('Employee app branding & help');
-    expect(firstTwelve).toContain('Employee app switch');
+    expect(firstTwelve).toContain('Turn employee app on or off');
   });
 
   it('keeps matching clients visible when searching "client" and "employee"', async () => {
@@ -1353,13 +1547,13 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
         <CommandPalette open onOpenChange={vi.fn()} />
       </MemoryRouter>,
     );
-    const dialog = screen.getByRole('dialog', { name: 'Command palette' });
-    const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+    const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
+    const input = screen.getByRole('textbox', { name: 'Find a page or client' });
 
     await user.type(input, 'client');
     const clientQueryTitles = readCommandTitles(dialog);
-    expect(clientQueryTitles).toContain('Client Inbox');
-    expect(clientQueryTitles).toContain('Client Management');
+    expect(clientQueryTitles).toContain('Inbox');
+    expect(clientQueryTitles).toContain('All clients');
     const switchClientMatches = clientQueryTitles.filter((title) =>
       ['Demo Client', 'Harbor Bakery LLC', 'Pacific Cafe', 'Island Logistics', 'Coral Dental'].includes(title),
     );
@@ -1369,7 +1563,7 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
     await user.type(input, 'employee');
     const employeeQueryTitles = readCommandTitles(dialog);
     expect(employeeQueryTitles).toContain('Employees');
-    expect(employeeQueryTitles).toContain('Employee Loans');
+    expect(employeeQueryTitles).toContain('Loans & deductions');
     expect(employeeQueryTitles).toContain('Add Employee');
     const employeeSwitchClientMatches = employeeQueryTitles.filter((title) =>
       ['Demo Client', 'Harbor Bakery LLC', 'Pacific Cafe', 'Island Logistics', 'Coral Dental'].includes(title),
@@ -1389,8 +1583,8 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
         <CommandPalette open onOpenChange={vi.fn()} />
       </MemoryRouter>,
     );
-    const dialog = screen.getByRole('dialog', { name: 'Command palette' });
-    const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+    const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
+    const input = screen.getByRole('textbox', { name: 'Find a page or client' });
 
     await user.type(input, 'portal');
     expect(readCommandTitles(dialog)).toContain('Documents');
@@ -1426,8 +1620,8 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
     expect(navLinks).not.toContain("What's new");
     expect(navLinks).not.toContain('Notifications');
 
-    const dialog = screen.getByRole('dialog', { name: 'Command palette' });
-    const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+    const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
+    const input = screen.getByRole('textbox', { name: 'Find a page or client' });
 
     await user.type(input, 'Account & security');
     const securityButton = within(dialog).getByRole('button', { name: /^Account & security/ });
@@ -1454,8 +1648,8 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
         <CommandPalette open onOpenChange={vi.fn()} />
       </MemoryRouter>,
     );
-    const employeeDialog = screen.getByRole('dialog', { name: 'Command palette' });
-    const employeeInput = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+    const employeeDialog = screen.getByRole('dialog', { name: 'Find a page or client' });
+    const employeeInput = screen.getByRole('textbox', { name: 'Find a page or client' });
 
     await user.type(employeeInput, 'Account & security');
     expect(within(employeeDialog).getByRole('button', { name: /^Account & security/ })).toBeTruthy();
@@ -1470,7 +1664,7 @@ describe('⌘K ranking, client-switch reservation, and restored client-portal ke
   });
 });
 
-describe('Behavior fix 3: Every visible sidebar entry is findable in ⌘K for each role', { timeout: 30_000 }, () => {
+describe('Behavior fix 3: Every visible sidebar entry is findable in ⌘K for each role', { timeout: 60_000 }, () => {
   function LocationEcho() {
     const location = useLocation();
     return <output data-testid="current-location">{`${location.pathname}${location.search}`}</output>;
@@ -1496,7 +1690,8 @@ describe('Behavior fix 3: Every visible sidebar entry is findable in ⌘K for ea
       expect(sidebarItems.length).toBeGreaterThan(0);
       unmount();
 
-      const user = userEvent.setup();
+      // No pause between keystrokes: this loop types every sidebar label for the role.
+      const user = userEvent.setup({ delay: null });
       render(
         <MemoryRouter initialEntries={['/initial']}>
           <LocationEcho />
@@ -1504,8 +1699,8 @@ describe('Behavior fix 3: Every visible sidebar entry is findable in ⌘K for ea
         </MemoryRouter>,
       );
 
-      const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
-      const dialog = screen.getByRole('dialog', { name: 'Command palette' });
+      const input = screen.getByRole('textbox', { name: 'Find a page or client' });
+      const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
 
       for (const item of sidebarItems) {
         await user.clear(input);
@@ -1513,7 +1708,7 @@ describe('Behavior fix 3: Every visible sidebar entry is findable in ⌘K for ea
 
         const buttons = within(dialog)
           .getAllByRole('button')
-          .filter((button) => button.getAttribute('aria-label') !== 'Close command palette');
+          .filter((button) => button.getAttribute('aria-label') !== 'Close search');
         expect(buttons.length, `Expected ⌘K to find sidebar item "${item.label}" for ${role}`).toBeGreaterThan(0);
 
         const match =
@@ -1539,7 +1734,7 @@ describe('Behavior fix 3: Every visible sidebar entry is findable in ⌘K for ea
       </MemoryRouter>,
     );
     const items = readSidebarSections().flatMap((section) => section.items);
-    expect(items).toContainEqual({ label: 'Release Notes', href: '/settings/release-notes', icon: 'lucide-sparkles' });
+    expect(items).toContainEqual({ label: 'Release notes', href: '/settings/release-notes', icon: 'lucide-megaphone' });
     unmount();
 
     configureScenario('org_admin', 'normal', {
@@ -1560,7 +1755,7 @@ describe('Behavior fix 3: Every visible sidebar entry is findable in ⌘K for ea
 describe('Tax Practice navigation stays merge-dark per role (shared navigation.ts entries)', () => {
   const ALL_ROLES = ['super_admin', 'org_admin', 'manager', 'accountant', 'client', 'employee'] as const;
   const TAX_PRACTICE_ITEM: RenderedSidebarItem = { label: 'Tax Practice', href: '/tax/clients', icon: 'lucide-landmark' };
-  const TAX_SETUP_ITEM: RenderedSidebarItem = { label: 'Tax Practice setup', href: '/settings/tax-practice', icon: 'lucide-sliders-horizontal' };
+  const TAX_SETUP_ITEM: RenderedSidebarItem = { label: 'Tax Practice setup', href: '/settings/tax-practice', icon: 'lucide-settings2' };
 
   function taxSection(): RenderedSidebarSection | undefined {
     return readSidebarSections().find((section) => section.section === 'Tax Practice');
@@ -1602,7 +1797,7 @@ describe('Tax Practice navigation stays merge-dark per role (shared navigation.t
     if (expected === null) {
       expect(taxSection()).toBeUndefined();
     } else {
-      expect(taxSection()).toEqual({ section: 'Tax Practice', icon: 'lucide-landmark', items: [...expected] });
+      expect(taxSection()).toEqual({ section: 'Tax Practice', items: [...expected] });
     }
   });
 
@@ -1619,16 +1814,18 @@ describe('Tax Practice navigation stays merge-dark per role (shared navigation.t
     if (expected === null) {
       expect(taxSection()).toBeUndefined();
     } else {
-      expect(taxSection()).toEqual({ section: 'Tax Practice', icon: 'lucide-landmark', items: [...expected] });
+      expect(taxSection()).toEqual({ section: 'Tax Practice', items: [...expected] });
     }
   });
 
-  it('places the Tax Practice section after Client Portal and before Administration', () => {
+  it('places the Tax Practice section below the firm groups, outside the selected client’s frame', () => {
     configureScenario('org_admin', 'normal', { taxStaff: true, taxWorkspaceActive: true, taxPracticeModule: true });
     renderSidebar();
     const order = readSidebarSections().map((section) => section.section);
-    expect(order.indexOf('Tax Practice')).toBeGreaterThan(order.indexOf('Client Portal'));
-    expect(order.indexOf('Tax Practice')).toBeLessThan(order.indexOf('Administration'));
+    expect(order.indexOf('Firm finances (all clients)')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('Tax Practice')).toBeGreaterThan(order.indexOf('Firm finances (all clients)'));
+    const taxGroup = screen.getByRole('group', { name: 'Tax Practice' });
+    expect(taxGroup.closest('[data-nav-section="client"]')).toBeNull();
   });
 
   it('finds both Tax entries in ⌘K and navigates to the same routes, and hides them when Tax is off', async () => {
@@ -1645,8 +1842,8 @@ describe('Tax Practice navigation stays merge-dark per role (shared navigation.t
         <CommandPalette open onOpenChange={vi.fn()} />
       </MemoryRouter>,
     );
-    const dialog = screen.getByRole('dialog', { name: 'Command palette' });
-    const input = screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+    const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
+    const input = screen.getByRole('textbox', { name: 'Find a page or client' });
 
     await user.type(input, 'Tax Practice setup');
     await user.click(within(dialog).getByRole('button', { name: /^Tax Practice setup/ }));
@@ -1664,21 +1861,21 @@ describe('Tax Practice navigation stays merge-dark per role (shared navigation.t
         <CommandPalette open onOpenChange={vi.fn()} />
       </MemoryRouter>,
     );
-    const offDialog = screen.getByRole('dialog', { name: 'Command palette' });
-    await user.type(screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...'), 'Tax Practice');
+    const offDialog = screen.getByRole('dialog', { name: 'Find a page or client' });
+    await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'Tax Practice');
     expect(within(offDialog).queryByRole('button', { name: /^Tax Practice/ })).toBeNull();
   });
 });
 
-describe('Re-keying Log navigation parity', () => {
+describe('Re-keying log navigation parity', () => {
   const renderSidebar = () => render(<MemoryRouter initialEntries={['/app']}><Sidebar /></MemoryRouter>);
 
-  it('shows Re-keying Log in Tools and ⌘K when available for payroll staff, and hides it when unavailable or for clients', async () => {
+  it('shows Re-keying log in Your firm and ⌘K when available for payroll staff, and hides it when unavailable or for clients', async () => {
     configureScenario('org_admin', 'normal', { accountingHandoffAvailable: true });
     const sidebarView = renderSidebar();
-    const tools = readSidebarSections().find((section) => section.section === 'Tools');
-    expect(tools?.items).toContainEqual({
-      label: 'Re-keying Log',
+    const firm = readSidebarSections().find((section) => section.section === 'Your firm (all clients)');
+    expect(firm?.items).toContainEqual({
+      label: 'Re-keying log',
       href: '/reports/accounting-handoff',
       icon: 'lucide-timer',
     });
@@ -1690,18 +1887,18 @@ describe('Re-keying Log navigation parity', () => {
         <CommandPalette open onOpenChange={vi.fn()} />
       </MemoryRouter>,
     );
-    const dialog = screen.getByRole('dialog', { name: 'Command palette' });
-    await user.type(screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...'), 'Re-keying Log');
-    expect(within(dialog).getByRole('button', { name: /^Re-keying Log/ })).toBeTruthy();
+    const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
+    await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'Re-keying Log');
+    expect(within(dialog).getByRole('button', { name: /^Re-keying log/ })).toBeTruthy();
     cmdView.unmount();
 
     configureScenario('org_admin', 'normal', { accountingHandoffAvailable: false });
     const offView = renderSidebar();
-    expect(screen.queryByRole('link', { name: 'Re-keying Log' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Re-keying log' })).toBeNull();
     offView.unmount();
 
     configureScenario('client', 'normal', { accountingHandoffAvailable: true });
     renderSidebar();
-    expect(screen.queryByRole('link', { name: 'Re-keying Log' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Re-keying log' })).toBeNull();
   });
 });

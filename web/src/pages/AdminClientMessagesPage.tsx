@@ -10,7 +10,7 @@ export function AdminClientMessagesPage(): ReactElement {
   const [searchParams] = useSearchParams();
   return (
     <div>
-      <Header title="Client Messages" description="Conversations and file requests with this client." />
+      <Header title="Messages" description="Conversations and file requests with this client." />
       <div className="p-4 sm:p-6 lg:p-8">
         <PortalMessagesPanel
           initialThreadId={Number(searchParams.get('inbox') ? searchParams.get('thread_id') : null) || null}
