@@ -49,12 +49,11 @@ module Timekeeping
     end
 
     def value_of(row)
-      duration = row.has_attribute?(:pairing_duration_days) ? row.pairing_duration_days : TimekeepingKioskSetting::DEFAULT_PAIRING_DURATION_DAYS
       Value.new(
         identification_mode: row.identification_mode,
         pin_length: row.pin_length,
         break_types: row.break_types,
-        pairing_duration_days: duration,
+        pairing_duration_days: row.pairing_duration_days,
         persisted: true
       )
     end

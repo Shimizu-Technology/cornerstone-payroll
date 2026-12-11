@@ -61,8 +61,10 @@ export interface AdminKioskDevice {
   // From the lockout rework (PR B1); absent on older servers and null for revoked devices.
   lock?: KioskLockState | null;
   pause_count_24h?: number | null;
-  // Optional server-enforced renewal ceiling; null when one-click renewal has no hard cap (p1.17).
+  // Annual device-token rotation ceiling: paired_at + 1 year, the last day setup can run to.
   renew_limit_at?: string | null;
+  // False once setup already runs to the 1-year ceiling (including 365-day setups once paired).
+  renewable?: boolean;
 }
 
 export interface AdminKioskCredential {
@@ -218,7 +220,7 @@ export const timekeepingKiosksApi = {
     api.post<{ credential: AdminKioskCredential }>(`/admin/timekeeping_kiosks/workers/${employeeId}/credential/unlock`, {}),
 
   renewDevice: (deviceId: string) =>
-    api.post<{ device: AdminKioskDevice }>(`/admin/timekeeping_kiosks/${deviceId}/renew`, {}),
+    api.post<{ device: AdminKioskDevice; extended?: boolean }>(`/admin/timekeeping_kiosks/${deviceId}/renew`, {}),
 
   changeDeviceSite: (deviceId: string, siteId: string) =>
     api.patch<{ device: AdminKioskDevice }>(`/admin/timekeeping_kiosks/devices/${deviceId}/site`, {

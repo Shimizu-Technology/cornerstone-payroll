@@ -66,8 +66,8 @@ module Api
 
         def renew
           skip_default_audit_log!
-          device = service.renew_device!(company: current_company, device_id: params[:id], authorize: write_authorizer)
-          render json: { device: device }
+          result = service.renew_device!(company: current_company, device_id: params[:id], authorize: write_authorizer)
+          render json: result
         end
 
         def change_site

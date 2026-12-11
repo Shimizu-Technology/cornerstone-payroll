@@ -9,6 +9,9 @@ module Timekeeping
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     PAIRING_CODE_TTL = 15.minutes
     DEFAULT_DEVICE_TTL_DAYS = TimekeepingKioskSetting::DEFAULT_PAIRING_DURATION_DAYS
+    # Annual device-token rotation ceiling: renew never keeps a pairing past 1 year
+    # from original pairing; after that the tablet must be paired again with a new code.
+    MAX_PAIRING_AGE = 365.days
     UNSET = Object.new.freeze
     SESSION_TTL = 2.minutes
     MAX_ACTION_KEY_LENGTH = Timekeeping::PhoneClock::MAX_ACTION_KEY_LENGTH
@@ -980,10 +983,12 @@ module Timekeeping
       end
     end
 
-    # Renew (spec 8.8, p1.17): moves a paired tablet's expiry to now + the
-    # company's configured pairing duration (30, 90, 180, or 365 days; default
-    # 90) and clears both renewal reminders in the same update. Existing paired
-    # tablets never lose remaining time if the configured duration was lowered.
+    # Renew (spec 8.8, p1.17): moves a paired tablet's expiry to
+    # min(now + configured pairing duration, paired_at + 1 year) and clears both
+    # renewal reminders in the same update. Past 1 year from original pairing
+    # (including 365-day setups once paired), the tablet must be paired again
+    # with a new code to rotate its device token. Existing paired tablets never
+    # lose remaining time if the configured duration was lowered.
     def renew_device!(company:, device_id:, authorize:)
       parsed_device_id = parse_positive_id!(device_id, code: "invalid_device", message: "Invalid kiosk device ID.")
 
@@ -995,19 +1000,23 @@ module Timekeeping
 
         site = TimekeepingSite.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: device.site_id)
         now = Time.current
+        limit = device.paired_at && device.paired_at + MAX_PAIRING_AGE
         reason = if device.revoked? then "revoked"
         elsif device.pending_pairing? then "pending"
         elsif device.module_switch_id != activation.id then "re_pair_required"
         elsif device.expired?(now) then "expired"
         elsif !site&.active? then "site_archived"
+        elsif now >= limit then "pairing_age_limit"
         end
         raise renew_not_allowed_error(reason) if reason
 
         duration_days = KioskSettings.for(locked_company).pairing_duration_days
-        new_expires_at = now + duration_days.days
+        new_expires_at = [ now + duration_days.days, limit ].min
+        extended = false
         if new_expires_at > device.expires_at
           previous_expires_at = device.expires_at
           device.update!(expires_at: new_expires_at, renewal_7d_reminded_at: nil, renewal_1d_reminded_at: nil)
+          extended = true
 
           AuditLog.record!(
             user: actor,
@@ -1026,13 +1035,22 @@ module Timekeeping
               expires_at: new_expires_at.iso8601
             }
           )
+        # Already at the 1-year token-rotation ceiling (including 365-day setups
+        # once paired): renewing again can't move it. A repeat that doesn't
+        # advance a tablet short of the limit (same instant as pairing, or after
+        # lowering the company setting) returns extended: false without mutating.
+        elsif device.expires_at >= limit
+          raise renew_not_allowed_error("pairing_age_limit")
         end
 
         active_session = TimekeepingKioskSession.where(company_id: locked_company.id, kiosk_device_id: device.id)
           .active
           .where("expires_at > ?", now)
           .exists?
-        serialize_admin_device(device, active_session: active_session, current_activation_id: activation.id)
+        {
+          device: serialize_admin_device(device, active_session: active_session, current_activation_id: activation.id),
+          extended: extended
+        }
       end
     end
 
@@ -4284,6 +4302,9 @@ module Timekeeping
     def serialize_admin_device(device, active_session:, current_activation_id:, lockout: nil)
       re_pair_required = !device.revoked? && device.module_switch_id != current_activation_id
       expired = device.expired?
+      renew_limit_at = device.paired_at && (device.paired_at + MAX_PAIRING_AGE)
+      renewable = device.paired? && !expired && !re_pair_required && device.site&.active? &&
+        renew_limit_at.present? && device.expires_at.present? && device.expires_at < renew_limit_at
       {
         id: device.id.to_s,
         name: device.name,
@@ -4295,9 +4316,9 @@ module Timekeeping
         pairing_expires_at: device.pairing_expires_at&.iso8601,
         paired_at: device.paired_at&.iso8601,
         expires_at: device.expires_at&.iso8601,
-        # Configurable pairing/renewal durations (p1.17) allow one-click
-        # renewal before expiry without a 90-day hard re-pair ceiling.
-        renew_limit_at: nil,
+        # Annual device-token rotation ceiling: renew can't move expires_at past this (spec 8.8, p1.17).
+        renew_limit_at: renew_limit_at&.iso8601,
+        renewable: renewable,
         last_seen_at: device.last_seen_at&.iso8601,
         revoked_at: device.revoked_at&.iso8601,
         revocation_reason: device.revocation_reason,
@@ -4316,7 +4337,7 @@ module Timekeeping
       "re_pair_required" => "This time clock must be set up again with a new code.",
       "expired" => "This time clock's setup has ended. Set it up again with a new code.",
       "site_archived" => "This time clock's site is archived.",
-      "pairing_age_limit" => "This time clock has reached its 90-day limit. Set it up again with a new code."
+      "pairing_age_limit" => "This time clock has reached its 1-year limit. Set it up again with a new code."
     }.freeze
 
     def renew_not_allowed_error(reason)

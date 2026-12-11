@@ -16,6 +16,7 @@ import type {
 export const PIN_ONLY_LIMIT = 100;
 export const PIN_ONLY_WARNING_AT = 90;
 export const RENEW_REMINDER_DAYS = 7;
+export const MAX_PAIRING_DAYS = 365;
 export const DEFAULT_PAIRING_DURATION_DAYS: KioskPairingDurationDays = 90;
 export const PAIRING_DURATION_OPTIONS: ReadonlyArray<{
   value: KioskPairingDurationDays;
@@ -25,7 +26,7 @@ export const PAIRING_DURATION_OPTIONS: ReadonlyArray<{
   { value: 30, label: '30 days', help: 'Shorter window; renew each month.' },
   { value: 90, label: '90 days (recommended)', help: 'Balanced default; renew once a quarter.' },
   { value: 180, label: '6 months', help: '180 days; renew twice a year.' },
-  { value: 365, label: '1 year', help: '365 days; renew once a year.' },
+  { value: 365, label: '1 year', help: '365 days; re-pair once a year with a new code.' },
 ];
 export const DEFAULT_PIN_LENGTH = 6;
 export const HANDLED_NOTE_MAX = 500;
@@ -111,6 +112,17 @@ export function pinLength(workspace: Pick<TimekeepingKiosksWorkspace, 'settings'
 export function pairingDurationDays(workspace: Pick<TimekeepingKiosksWorkspace, 'settings'>): KioskPairingDurationDays {
   const value = workspace.settings?.pairing_duration_days;
   return value === 30 || value === 90 || value === 180 || value === 365 ? value : DEFAULT_PAIRING_DURATION_DAYS;
+}
+
+const PAIRING_DURATION_LABELS: Record<KioskPairingDurationDays, string> = {
+  30: '30-day',
+  90: '90-day',
+  180: '6-month',
+  365: '1-year',
+};
+
+export function pairingDurationLabel(days: KioskPairingDurationDays): string {
+  return PAIRING_DURATION_LABELS[days];
 }
 
 export function isCodeTypable(credential: AdminKioskCredential): boolean {
@@ -223,24 +235,25 @@ export function showRenew(device: AdminKioskDevice): boolean {
   return renewable(device);
 }
 
-// Respect a server-sent renew_limit_at when present; under configurable
-// pairing durations (p1.17), paired tablets renew in one click before expiry.
+// Annual device-token rotation ceiling: server sends renew_limit_at
+// (paired_at + 1 year); older servers fall back to paired_at + 365 days.
 function renewLimitMs(device: AdminKioskDevice): number | null {
-  return device.renew_limit_at ? new Date(device.renew_limit_at).getTime() : null;
+  if (device.renew_limit_at) return new Date(device.renew_limit_at).getTime();
+  return device.paired_at ? new Date(device.paired_at).getTime() + MAX_PAIRING_DAYS * DAY_MS : null;
 }
 
-// Renew extends expiry by the company's configured setup length; expired
-// tablets (or a server-capped tablet) must be paired again with a new code.
+// Renew extends expiry by min(now + company duration, paired_at + 1 year);
+// expired tablets or tablets at the 1-year ceiling must be paired again.
 export function renewBlockedReason(device: AdminKioskDevice, now: Date, timeZone?: string): string | null {
   if (!renewable(device)) return null;
   if (device.expired) return 'Setup already ended. Pair this time clock again with a new code.';
   const cap = renewLimitMs(device);
   if (cap === null) return null;
   if (cap <= now.getTime()) {
-    return 'This time clock was paired 90 days ago. Pair it again with a new code.';
+    return 'This time clock has reached its 1-year limit. Set it up again with a new code.';
   }
-  if (device.expires_at && new Date(device.expires_at).getTime() >= cap - 60_000) {
-    return `Setup already runs to the 90-day limit (${formatDate(new Date(cap).toISOString(), timeZone)}). Pair it again before then.`;
+  if (device.renewable === false || (device.expires_at && new Date(device.expires_at).getTime() >= cap - 60_000)) {
+    return `Set up again by ${formatDate(new Date(cap).toISOString(), timeZone)} with a new code (1-year limit).`;
   }
   return null;
 }
@@ -252,7 +265,7 @@ const RENEW_REFUSALS: Record<string, string> = {
   re_pair_required: 'This pairing no longer works. Remove it and pair the tablet again.',
   expired: 'Setup already ended. Pair this time clock again with a new code.',
   site_archived: 'This time clock’s site is archived. Pair a tablet at an active site instead.',
-  pairing_age_limit: 'This time clock was paired 90 days ago, so it must be paired again with a new code.',
+  pairing_age_limit: 'This time clock has reached its 1-year limit, so it must be set up again with a new code.',
 };
 
 export function renewRefusalText(err: unknown): string {

@@ -6,8 +6,10 @@ import {
   apiErrorCode,
   apiErrorNumber,
   devicePause,
+  MAX_PAIRING_DAYS,
   formatPin,
   pairingDurationDays,
+  pairingDurationLabel,
   pauseCountText,
   pauseDetail,
   renewBlockedReason,
@@ -63,18 +65,28 @@ describe('kiosk admin helpers', () => {
     expect(setupEndsInDays({ ...device, expires_at: at(DAY), re_pair_required: true }, now)).toBeNull();
   });
 
-  it('defaults pairingDurationDays to 90 and accepts 30, 90, 180, and 365', () => {
+  it('defaults pairingDurationDays to 90 and maps labels for 30, 90, 180, and 365', () => {
+    expect(MAX_PAIRING_DAYS).toBe(365);
     expect(pairingDurationDays({ settings: undefined })).toBe(90);
     expect(pairingDurationDays({ settings: { identification_mode: 'pin_only', break_types: [] } })).toBe(90);
     expect(pairingDurationDays({ settings: { identification_mode: 'pin_only', break_types: [], pairing_duration_days: 30 } })).toBe(30);
     expect(pairingDurationDays({ settings: { identification_mode: 'pin_only', break_types: [], pairing_duration_days: 180 } })).toBe(180);
     expect(pairingDurationDays({ settings: { identification_mode: 'pin_only', break_types: [], pairing_duration_days: 365 } })).toBe(365);
+    expect(pairingDurationLabel(30)).toBe('30-day');
+    expect(pairingDurationLabel(90)).toBe('90-day');
+    expect(pairingDurationLabel(180)).toBe('6-month');
+    expect(pairingDurationLabel(365)).toBe('1-year');
   });
 
-  it('allows one-click renew without a client-side 90-day cap and still blocks expired or server-capped devices', () => {
+  it('allows one-click renew up to the 1-year token-rotation ceiling and blocks at 1 year or expiry', () => {
     expect(renewBlockedReason(device, now)).toBeNull();
+    // Past 90 days is still renewable while below the 365-day ceiling.
     expect(renewBlockedReason({ ...device, paired_at: at(-91 * DAY), expires_at: at(5 * DAY) }, now)).toBeNull();
-    expect(renewBlockedReason({ ...device, paired_at: at(-80 * DAY), expires_at: at(10 * DAY), renew_limit_at: null }, now)).toBeNull();
+    // At the 365-day ceiling (including 365-day setups once paired), Renew is blocked.
+    expect(renewBlockedReason({ ...device, paired_at: at(-10 * DAY), expires_at: at(355 * DAY), renewable: false }, now))
+      .toMatch(/Set up again by .* with a new code \(1-year limit\)\./);
+    expect(renewBlockedReason({ ...device, paired_at: at(-366 * DAY), expires_at: at(5 * DAY) }, now))
+      .toMatch(/reached its 1-year limit/);
     expect(renewBlockedReason({ ...device, expired: true }, now)).toMatch(/already ended/);
   });
 
@@ -82,7 +94,7 @@ describe('kiosk admin helpers', () => {
     const refuse = (reason: string) => renewRefusalText(new ApiError('Server says no.', 422, undefined, { code: 'renew_not_allowed', reason }));
     // The reason codes B4a sends.
     expect(refuse('site_archived')).toMatch(/site is archived/);
-    expect(refuse('pairing_age_limit')).toMatch(/paired 90 days ago/);
+    expect(refuse('pairing_age_limit')).toMatch(/reached its 1-year limit/);
     expect(refuse('re_pair_required')).toMatch(/pair the tablet again/);
     expect(refuse('revoked')).toMatch(/was revoked/);
     expect(refuse('pending')).toMatch(/hasn’t been paired yet/);
@@ -94,11 +106,11 @@ describe('kiosk admin helpers', () => {
       .toBe('Server says no.');
   });
 
-  it('honors renew_limit_at when the server explicitly sends one', () => {
+  it('honors renew_limit_at from the server over the 1-year fallback', () => {
     const paired = { ...device, paired_at: at(-80 * DAY), expires_at: at(5 * DAY) };
     expect(renewBlockedReason(paired, now)).toBeNull();
-    expect(renewBlockedReason({ ...paired, renew_limit_at: at(5 * DAY) }, now)).toMatch(/90-day limit/);
-    expect(renewBlockedReason({ ...paired, renew_limit_at: at(-DAY) }, now)).toMatch(/paired 90 days ago/);
+    expect(renewBlockedReason({ ...paired, renew_limit_at: at(5 * DAY) }, now)).toMatch(/Set up again by .* \(1-year limit\)/);
+    expect(renewBlockedReason({ ...paired, renew_limit_at: at(-DAY) }, now)).toMatch(/reached its 1-year limit/);
   });
 
   it('shows a manager-only device pause ahead of a timed company pause', () => {

@@ -16,7 +16,7 @@ class TimekeepingKioskSetting < ApplicationRecord
 
   validates :identification_mode, inclusion: { in: IDENTIFICATION_MODES }
   validates :pin_length, inclusion: { in: [ PIN_LENGTH ] }
-  validates :pairing_duration_days, inclusion: { in: PAIRING_DURATION_OPTIONS }, if: -> { has_attribute?(:pairing_duration_days) }
+  validates :pairing_duration_days, inclusion: { in: PAIRING_DURATION_OPTIONS }
   validate :break_types_allowed
 
   def pin_only?

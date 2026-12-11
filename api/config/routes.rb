@@ -965,7 +965,6 @@ Rails.application.routes.draw do
         get "timekeeping_kiosks/unsaved_actions", to: "timekeeping_kiosks#unsaved_actions"
         post "timekeeping_kiosks/unsaved_actions/:id/handle", to: "timekeeping_kiosks#handle_unsaved_action"
         put "timekeeping_kiosks/settings", to: "timekeeping_kiosks#update_settings"
-        patch "timekeeping_kiosks/settings", to: "timekeeping_kiosks#update_settings"
         post "timekeeping_kiosks/workers/pins/assign_all", to: "timekeeping_kiosks#assign_all_worker_pins"
         post "timekeeping_kiosks/workers/:employee_id/pin", to: "timekeeping_kiosks#assign_worker_pin"
         post "timekeeping_kiosks/workers/:employee_id/pin/check", to: "timekeeping_kiosks#check_worker_pin"

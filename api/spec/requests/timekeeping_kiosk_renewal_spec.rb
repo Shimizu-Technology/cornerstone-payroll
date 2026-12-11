@@ -70,9 +70,9 @@ RSpec.describe "Kiosk renewal", type: :request do
     response
   end
 
-  def update_settings!(payload, method: :put, user: admin, company_id: company.id)
+  def update_settings!(payload = {}, user: admin, company_id: company.id, **fields)
     headers = bearer(user.clerk_id).merge("X-Company-Id" => company_id.to_s, "CONTENT_TYPE" => "application/json")
-    public_send(method, "/api/v1/admin/timekeeping_kiosks/settings", params: payload.to_json, headers: headers)
+    put "/api/v1/admin/timekeeping_kiosks/settings", params: payload.merge(fields).to_json, headers: headers
     response
   end
 
@@ -92,7 +92,7 @@ RSpec.describe "Kiosk renewal", type: :request do
   end
 
   describe "configurable pairing_duration_days (p1.17)" do
-    it "defaults to 90 days on workspace read and newly paired tablets" do
+    it "defaults to 90 days on workspace read and newly paired tablets with a 1-year token-rotation ceiling" do
       expect(device_row.expires_at).to eq(paired_at + 90.days)
 
       get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
@@ -101,22 +101,22 @@ RSpec.describe "Kiosk renewal", type: :request do
       serialized_device = response.parsed_body["devices"].find { |d| d["id"] == @device[:id] }
       expect(serialized_device).to include(
         "expires_at" => (paired_at + 90.days).utc.iso8601,
-        "renew_limit_at" => nil
+        "renew_limit_at" => (paired_at + 365.days).utc.iso8601,
+        "renewable" => true
       )
     end
 
-    it "supports all 4 valid durations (30, 90, 180, 365) via PUT/PATCH, audits before/after, and leaves existing tablets unchanged until renewed" do
+    it "supports all 4 valid durations (30, 90, 180, 365) via PUT, audits before/after, and leaves existing tablets unchanged until renewed" do
       original_expiry = device_row.expires_at
       expect(original_expiry).to eq(paired_at + 90.days)
 
-      # Update to 30, 180, 365, and back to 90 (exercising both PUT and PATCH).
       [
-        [ :patch, 30, 90 ],
-        [ :put, 180, 30 ],
-        [ :patch, 365, 180 ],
-        [ :put, 90, 365 ]
-      ].each do |http_method, target_days, expected_from|
-        expect(update_settings!({ pairing_duration_days: target_days }, method: http_method)).to have_http_status(:ok), response.body
+        [ 30, 90 ],
+        [ 180, 30 ],
+        [ 365, 180 ],
+        [ 90, 365 ]
+      ].each do |target_days, expected_from|
+        expect(update_settings!(pairing_duration_days: target_days)).to have_http_status(:ok), response.body
         expect(response.parsed_body.dig("settings", "pairing_duration_days")).to eq(target_days)
 
         audit = in_company { AuditLog.where(company_id: company.id, action: "timekeeping_kiosk#settings_updated").order(:id).last }
@@ -136,14 +136,14 @@ RSpec.describe "Kiosk renewal", type: :request do
 
     it "rejects invalid and infinite durations (0, -1, nil, 999, non-integers) and enforces the DB check constraint" do
       [ 0, -1, nil, 999, 60, "90", "never", true ].each do |invalid_value|
-        update_settings!({ pairing_duration_days: invalid_value }, method: :patch)
+        update_settings!(pairing_duration_days: invalid_value)
         expect(response).to have_http_status(:unprocessable_entity), "expected 422 for #{invalid_value.inspect}, got #{response.status}"
         expect(response.parsed_body["code"]).to eq("invalid_pairing_duration")
       end
 
       # Omitting pairing_duration_days keeps the current setting intact.
-      expect(update_settings!({ pairing_duration_days: 180 })).to have_http_status(:ok)
-      expect(update_settings!({ break_types: [ "paid_rest" ] })).to have_http_status(:ok)
+      expect(update_settings!(pairing_duration_days: 180)).to have_http_status(:ok)
+      expect(update_settings!(break_types: [ "paid_rest" ])).to have_http_status(:ok)
       expect(response.parsed_body.dig("settings", "pairing_duration_days")).to eq(180)
 
       # DB check constraint rejects out-of-set values even when validations are bypassed.
@@ -161,7 +161,7 @@ RSpec.describe "Kiosk renewal", type: :request do
       second_site = in_company do
         Timekeeping::Assignments.new.create_site!(company: company, params: { name: "Hagatna Annex", code: "HAG" }, authorize: auth)[:id]
       end
-      expect(update_settings!({ pairing_duration_days: 365 })).to have_http_status(:ok)
+      expect(update_settings!(pairing_duration_days: 365)).to have_http_status(:ok)
       original_expiry = device_row.expires_at
 
       travel_to(paired_at + 10.days) do
@@ -178,25 +178,27 @@ RSpec.describe "Kiosk renewal", type: :request do
       real_company = create(:company, organization: organization, name: "Real Client Co", payroll_environment: "live", demo: false)
       real_admin = create(:user, role: :super_admin, organization: organization, company: real_company, clerk_id: "user_real_kiosk_admin")
 
-      update_settings!({ pairing_duration_days: 180 }, method: :patch, user: real_admin, company_id: real_company.id)
+      update_settings!({ pairing_duration_days: 180 }, user: real_admin, company_id: real_company.id)
       expect(response).to have_http_status(:not_found)
       expect(response.parsed_body["code"]).to eq("module_switched_off")
     end
   end
 
   describe "POST renew" do
-    it "moves the expiry to now + configured pairing_duration_days across all 4 durations, clears both reminders, and audits" do
+    it "extends 30d/90d/180d setups up to the 1-year token-rotation ceiling, clears reminders, audits, and refuses past 1 year" do
       expect(device_row.expires_at).to eq(paired_at + 90.days)
       in_company do
         device_row.update!(renewal_7d_reminded_at: paired_at + 83.days, renewal_1d_reminded_at: paired_at + 89.days)
       end
 
-      # Default 90 days: renewing at day 85 extends to day 175 (no 90-day wall).
+      # Default 90 days: renewing at day 85 extends to day 175.
       travel_to(paired_at + 85.days) do
         expect(renew!).to have_http_status(:ok), response.body
+        expect(response.parsed_body["extended"]).to be(true)
         expect(response.parsed_body["device"]).to include(
           "expires_at" => (paired_at + 175.days).utc.iso8601,
-          "renew_limit_at" => nil
+          "renew_limit_at" => (paired_at + 365.days).utc.iso8601,
+          "renewable" => true
         )
       end
       expect(device_row).to have_attributes(
@@ -212,32 +214,78 @@ RSpec.describe "Kiosk renewal", type: :request do
         "expires_at" => (paired_at + 175.days).utc.iso8601
       )
 
-      # Switching to 365 days and renewing at day 170 extends to day 535.
-      expect(update_settings!({ pairing_duration_days: 365 })).to have_http_status(:ok)
-      travel_to(paired_at + 170.days) { expect(renew!).to have_http_status(:ok) }
-      expect(device_row.expires_at).to eq(paired_at + 535.days)
+      # Switching to 180 days and renewing at day 170 extends to day 350.
+      expect(update_settings!(pairing_duration_days: 180)).to have_http_status(:ok)
+      travel_to(paired_at + 170.days) do
+        expect(renew!).to have_http_status(:ok)
+        expect(response.parsed_body["extended"]).to be(true)
+      end
+      expect(device_row.expires_at).to eq(paired_at + 350.days)
 
-      # Lowering duration to 30 days never shortens an existing tablet's expiry on early renew.
-      expect(update_settings!({ pairing_duration_days: 30 })).to have_http_status(:ok)
-      travel_to(paired_at + 200.days) { expect(renew!).to have_http_status(:ok) }
-      expect(device_row.expires_at).to eq(paired_at + 535.days)
+      # Switching to 30 days and renewing at day 345 caps cleanly at paired_at + 365 days.
+      expect(update_settings!(pairing_duration_days: 30)).to have_http_status(:ok)
+      travel_to(paired_at + 345.days) do
+        expect(renew!).to have_http_status(:ok)
+        expect(response.parsed_body["extended"]).to be(true)
+        expect(response.parsed_body["device"]).to include(
+          "expires_at" => (paired_at + 365.days).utc.iso8601,
+          "renew_limit_at" => (paired_at + 365.days).utc.iso8601,
+          "renewable" => false
+        )
+      end
+      expect(device_row.expires_at).to eq(paired_at + 365.days)
 
-      # Once within 30 days of expiry, renewing extends by the configured 30 days.
-      travel_to(paired_at + 530.days) { expect(renew!).to have_http_status(:ok) }
-      expect(device_row.expires_at).to eq(paired_at + 560.days)
+      # Once at the 1-year ceiling, renewing again is refused with pairing_age_limit.
+      travel_to(paired_at + 360.days) { renew! }
+      expect_refused("pairing_age_limit")
+      expect(response.parsed_body["error"]).to include("1-year limit")
 
-      # Once expired, renew is refused and tablet must be paired again.
-      travel_to(paired_at + 560.days) { renew! }
+      # Once expired at day 365, renew is refused with expired.
+      travel_to(paired_at + 365.days) { renew! }
       expect_refused("expired")
     end
 
-    it "answers a renewal in the instant of pairing with the unchanged tablet and writes no audit row" do
+    it "marks a 365-day setup as non-renewable once paired and refuses renew with pairing_age_limit" do
+      expect(update_settings!(pairing_duration_days: 365)).to have_http_status(:ok)
+      annual = pair_kiosk!("Annual Tablet")
+
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      serialized = response.parsed_body["devices"].find { |d| d["id"] == annual[:id] }
+      expect(serialized).to include(
+        "expires_at" => (paired_at + 365.days).utc.iso8601,
+        "renew_limit_at" => (paired_at + 365.days).utc.iso8601,
+        "renewable" => false
+      )
+
+      travel_to(paired_at + 358.days) { renew!(annual[:id]) }
+      expect_refused("pairing_age_limit")
+      expect(response.parsed_body["error"]).to include("1-year limit")
+    end
+
+    it "returns extended: false without auditing when renew would not extend an existing expiry (same instant or lowered setting)" do
+      # Same instant as pairing (short of the 1-year limit).
       expect(renew!).to have_http_status(:ok), response.body
+      expect(response.parsed_body["extended"]).to be(false)
       expect(response.parsed_body["device"]).to include(
         "expires_at" => (paired_at + 90.days).utc.iso8601,
-        "renew_limit_at" => nil
+        "renew_limit_at" => (paired_at + 365.days).utc.iso8601,
+        "renewable" => true
       )
       expect(device_row.expires_at).to eq(paired_at + 90.days)
+      expect(in_company { AuditLog.where(company_id: company.id, action: "timekeeping_kiosk#device_renewed").count }).to eq(0)
+
+      # Pair under 180d, lower company setting to 30d, click Renew at day 10 -> no-op with extended: false.
+      expect(update_settings!(pairing_duration_days: 180)).to have_http_status(:ok)
+      semi_annual = pair_kiosk!("Semi-Annual Tablet")
+      expect(update_settings!(pairing_duration_days: 30)).to have_http_status(:ok)
+
+      travel_to(paired_at + 10.days) do
+        expect(renew!(semi_annual[:id])).to have_http_status(:ok), response.body
+        expect(response.parsed_body["extended"]).to be(false)
+        expect(response.parsed_body.dig("device", "expires_at")).to eq((paired_at + 180.days).utc.iso8601)
+      end
+      expect(device_row(semi_annual[:id]).expires_at).to eq(paired_at + 180.days)
       expect(in_company { AuditLog.where(company_id: company.id, action: "timekeeping_kiosk#device_renewed").count }).to eq(0)
     end
 
@@ -331,15 +379,24 @@ RSpec.describe "Kiosk renewal", type: :request do
       expect(renewal_events.last.metadata).to include("window" => "7d", "expires_at" => new_expiry.utc.iso8601)
     end
 
-    it "fires 7d and 1d reminders cleanly for 30-day, 180-day, and 365-day setups" do
-      [ 30, 180, 365 ].each do |days|
-        expect(update_settings!({ pairing_duration_days: days })).to have_http_status(:ok)
+    it "fires 7d and 1d reminders cleanly for 30-day, 180-day, and 365-day setups (marking 365d as re-pair required)" do
+      [ [ 30, true ], [ 180, true ], [ 365, false ] ].each do |days, expected_renewable|
+        expect(update_settings!(pairing_duration_days: days)).to have_http_status(:ok)
         kiosk = pair_kiosk!("Tablet #{days}d")
         expiry = paired_at + days.days
 
         travel_to(expiry - 7.days) { described_class.perform_now }
         device_events = renewal_events.select { |e| e.metadata["kiosk_device_id"] == kiosk[:id].to_i }
-        expect(device_events.map { |e| [ e.metadata["window"], e.metadata["renewable"] ] }).to eq([ [ "7d", true ] ])
+        expect(device_events.map { |e| [ e.metadata["window"], e.metadata["renewable"] ] }).to eq([ [ "7d", expected_renewable ] ])
+
+        email = PortalNotifications::Email.new(audience: "staff", delivery_mode: "immediate", events: [ device_events.first ])
+        if expected_renewable
+          expect(email.lines.join(" ")).to include("Renew it in Site kiosks")
+        else
+          expect(email.lines.join(" ")).to include("It has reached its 1-year limit and can't be renewed.")
+          expect(email.lines.join(" ")).to include("Set it up again in Site kiosks with a new code")
+          expect(email.lines.join(" ")).not_to include("Renew it")
+        end
 
         travel_to(expiry - 1.day) { described_class.perform_now }
         device_events = renewal_events.select { |e| e.metadata["kiosk_device_id"] == kiosk[:id].to_i }

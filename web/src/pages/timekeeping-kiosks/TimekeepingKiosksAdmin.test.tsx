@@ -220,7 +220,9 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
         });
       });
       await waitFor(() => {
-        expect(screen.getByTestId('settings-status').textContent).toContain('Settings saved');
+        expect(screen.getByTestId('settings-status').textContent).toBe(
+          'Settings saved. Sign-in rules apply at the next sign-in; setup length applies to new setups and renewals.',
+        );
       });
       expect(getSpy).toHaveBeenCalledTimes(2);
     });
@@ -381,7 +383,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(durationRadios).toHaveLength(4);
       expect((screen.getByRole('radio', { name: /90 days \(recommended\)/ }) as HTMLInputElement).checked).toBe(true);
       expect(screen.queryByText(/doesn’t expire|doesn't expire|never expires|infinite/i)).toBeNull();
-      expect(screen.getByText(/renew with one click without re-pairing/i)).toBeTruthy();
+      expect(screen.getByText(/renew with one click up to 1 year from original pairing/i)).toBeTruthy();
 
       const save = screen.getByRole('button', { name: 'Save settings' }) as HTMLButtonElement;
       expect(save.disabled).toBe(true);
@@ -819,16 +821,40 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(await screen.findByText('Renewed "Lobby Tablet". Setup now ends Jan 6, 2027.')).toBeTruthy();
     });
 
-    it('allows one-click Renew past 90 days from pairing, guards double-submit, and explains a renew refusal', async () => {
-      const longLived = { ...device, id: '11', name: 'Back Tablet', paired_at: iso(-85 * DAY), expires_at: iso(5 * DAY), renew_limit_at: null };
-      const pendingRenew = deferred<{ device: AdminKioskDevice }>();
-      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({ devices: [device, longLived] }));
+    it('allows one-click Renew past 90 days up to 1 year, handles no-op renew accurately, guards double-submit, and blocks 365-day setups', async () => {
+      const longLived = {
+        ...device,
+        id: '11',
+        name: 'Back Tablet',
+        paired_at: iso(-85 * DAY),
+        expires_at: iso(5 * DAY),
+        renew_limit_at: iso(280 * DAY),
+        renewable: true,
+      };
+      const annualTablet = {
+        ...device,
+        id: '12',
+        name: 'Annual Tablet',
+        paired_at: iso(-10 * DAY),
+        expires_at: iso(355 * DAY),
+        renew_limit_at: iso(355 * DAY),
+        renewable: false,
+      };
+      const pendingRenew = deferred<{ device: AdminKioskDevice; extended: boolean }>();
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        settings: { identification_mode: 'pin_only', pin_length: 6, break_types: ['paid_rest', 'unpaid_meal'], pairing_duration_days: 30, configured: true },
+        devices: [device, longLived, annualTablet],
+      }));
       const renewSpy = vi.spyOn(timekeepingKiosksApi, 'renewDevice')
         .mockReturnValueOnce(pendingRenew.promise)
+        .mockResolvedValueOnce({
+          device: { ...device, expires_at: '2027-06-03T08:00:00+10:00' },
+          extended: false,
+        })
         .mockRejectedValueOnce(apiError(422, {
           code: 'renew_not_allowed',
           error: 'This kiosk can’t be renewed.',
-          reason: 'expired',
+          reason: 'pairing_age_limit',
         }));
 
       renderPage();
@@ -837,20 +863,33 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(longRenewBtn.disabled).toBe(false);
       expect(longRenewBtn.className).toContain('min-h-11');
 
+      // 365-day setup is non-renewable once paired and prompts re-pairing by the 1-year limit.
+      const annualRow = screen.getByTestId('device-row-12');
+      expect((within(annualRow).getByRole('button', { name: 'Renew' }) as HTMLButtonElement).disabled).toBe(true);
+      expect(within(annualRow).getByText(/Set up again by .* with a new code \(1-year limit\)\./)).toBeTruthy();
+
       // Rapid double-click only sends one renew request.
       fireEvent.click(longRenewBtn);
       fireEvent.click(longRenewBtn);
       expect(renewSpy).toHaveBeenCalledTimes(1);
       await act(async () => {
-        pendingRenew.resolve({ device: { ...longLived, expires_at: '2027-03-11T08:00:00+10:00' } });
+        pendingRenew.resolve({ device: { ...longLived, expires_at: '2027-03-11T08:00:00+10:00' }, extended: true });
       });
       expect(await screen.findByText('Renewed "Back Tablet". Setup now ends Mar 11, 2027.')).toBeTruthy();
 
+      // No-op renew (extended: false) explains why expiry didn't move instead of saying "Renewed ...".
       const row = screen.getByTestId('device-row-10');
+      fireEvent.click(within(row).getByRole('button', { name: 'Renew' }));
+      expect(await screen.findByText(
+        'Lobby Tablet already runs through Jun 3, 2027, which is longer than the current 30-day setting.',
+      )).toBeTruthy();
+      expect(screen.queryByText(/Renewed "Lobby Tablet"/)).toBeNull();
+
+      // Server 422 pairing_age_limit explains the 1-year limit inline.
       fireEvent.click(within(row).getByRole('button', { name: 'Renew' }));
       await waitFor(() => {
         expect(screen.getByTestId('device-feedback-10').textContent)
-          .toBe('Setup already ended. Pair this time clock again with a new code.');
+          .toBe('This time clock has reached its 1-year limit, so it must be set up again with a new code.');
       });
     });
   });
@@ -1597,7 +1636,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       renderPage();
       const row = await screen.findByTestId('device-row-10');
       expect((within(row).getByRole('button', { name: 'Renew' }) as HTMLButtonElement).disabled).toBe(true);
-      expect(within(row).getByText(/Setup already runs to the 90-day limit/)).toBeTruthy();
+      expect(within(row).getByText(/Set up again by .* with a new code \(1-year limit\)\./)).toBeTruthy();
     });
 
     it('hides Change site while the module is paused and updates an active pairing banner when a pending kiosk moves', async () => {

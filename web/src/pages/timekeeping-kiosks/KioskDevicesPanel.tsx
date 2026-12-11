@@ -17,6 +17,8 @@ import {
   formatDate,
   isCompanyPaused,
   isConflict,
+  pairingDurationDays,
+  pairingDurationLabel,
   pauseAlerted,
   pauseCountText,
   pauseDetail,
@@ -104,10 +106,23 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
     setRowError(device.id, null);
     try {
       const res = await timekeepingKiosksApi.renewDevice(device.id);
-      const expiresAt = res.device?.expires_at;
-      notify('success', expiresAt
-        ? `Renewed "${device.name}". Setup now ends ${formatDate(expiresAt, timeZoneBySite.get(device.site_id))}.`
-        : `Renewed "${device.name}".`);
+      const expiresAt = res.device?.expires_at ?? device.expires_at;
+      if (res.extended === false) {
+        const durationLabel = pairingDurationLabel(pairingDurationDays(workspace));
+        notify(
+          'info',
+          expiresAt
+            ? `${device.name} already runs through ${formatDate(expiresAt, timeZoneBySite.get(device.site_id))}, which is longer than the current ${durationLabel} setting.`
+            : `${device.name} already runs longer than the current ${durationLabel} setting.`,
+        );
+      } else {
+        notify(
+          'success',
+          expiresAt
+            ? `Renewed "${device.name}". Setup now ends ${formatDate(expiresAt, timeZoneBySite.get(device.site_id))}.`
+            : `Renewed "${device.name}".`,
+        );
+      }
       await reload();
     } catch (err) {
       setRowError(

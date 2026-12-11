@@ -134,7 +134,10 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
         break_types: ordered,
         pairing_duration_days: pairingDuration,
       });
-      setStatus({ tone: 'success', text: 'Settings saved. Time clocks pick them up at the next sign-in.' });
+      setStatus({
+        tone: 'success',
+        text: 'Settings saved. Sign-in rules apply at the next sign-in; setup length applies to new setups and renewals.',
+      });
       await onSaved(response);
     } catch (err) {
       const code = apiErrorCode(err);
@@ -291,7 +294,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
           ))}
         </div>
         <p className="mt-2 text-xs text-neutral-600">
-          Applies to newly paired and renewed time clocks. Existing paired tablets keep their current end date until renewed. Managers get renewal reminders before a tablet expires and can renew with one click without re-pairing.
+          Applies to newly paired and renewed time clocks. Existing paired tablets keep their current end date until renewed. Managers get renewal reminders before a tablet expires and can renew with one click up to 1 year from original pairing, after which the tablet is set up again with a new code.
         </p>
       </fieldset>
 
