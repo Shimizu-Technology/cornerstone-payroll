@@ -101,11 +101,15 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
     TenantScope.with_tax_staff(org.id, &)
   end
 
-  def active_link!(user, relationship:, authorization_basis: nil, tax_client: client)
+  def active_link!(user, relationship:, authorization_basis: nil, tax_client: client, consent: nil)
     staff do
       TaxClientAccountLink.create!(organization: org, tax_client: tax_client, user: user, relationship: relationship,
-        authorization_basis: authorization_basis, status: "active", accepted_at: Time.current)
+        authorization_basis: authorization_basis, tax_return_consent: consent, status: "active", accepted_at: Time.current)
     end
+  end
+
+  def quarantined_files
+    Dir.glob(TaxDocumentStorage::LOCAL_ROOT.join("quarantine", "**", "*")).select { |path| File.file?(path) }
   end
 
   def headers_for(user, fva: [ 0, 0 ], link: nil)
@@ -339,6 +343,63 @@ RSpec.describe "Tax Client Portal returns, documents and preferences", type: :re
     expect(denied.map { |entry| [ entry.event_category, entry.http_status, entry.actor_user_id ] }).to eq(
       [ [ "upload", 403, representative.id ], [ "mutation", 403, representative.id ] ]
     )
+  end
+
+  it "keeps §7216 disclosure-consent links view and download only" do
+    consent = tax_consent!(client, clean_tax_document!(published), purpose: "portal_third_party_access",
+      recipient_name: "Synthetic Recipient Firm", created_by: admin)
+    recipient = create(:user, organization: org, company: nil, role: :tax_client, name: "Synthetic Recipient",
+      email: "synthetic.recipient.p303@example.test", clerk_id: "user_p303_recipient")
+    active_link!(recipient, relationship: "authorized_representative", authorization_basis: "sec_7216_disclosure_consent",
+      consent: consent)
+
+    get "/api/v1/tax_portal/returns", headers: headers_for(recipient)
+    expect(response).to have_http_status(:ok), response.body
+
+    post "/api/v1/tax_portal/returns/#{published.id}/documents", headers: headers_for(recipient), params: { file: upload_file }
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body).to include("code" => "portal_view_only_link")
+
+    patch "/api/v1/tax_portal/preferences", headers: headers_for(recipient), params: { notification_preference: "none" }, as: :json
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body).to include("code" => "portal_view_only_link")
+    expect(quarantined_files).to be_empty
+  end
+
+  it "removes the quarantined file when the row or its audit entry can't be saved" do
+    written = []
+    allow_any_instance_of(TaxDocumentStorage).to receive(:put_quarantine).and_wrap_original do |original, key, *args, **options|
+      written << key
+      original.call(key, *args, **options)
+    end
+    refuse_save = true
+    allow_any_instance_of(TaxReturnDocument).to receive(:save!).and_wrap_original do |original, *args|
+      next original.call(*args) unless refuse_save
+
+      original.receiver.errors.add(:base, "refused by spec")
+      raise ActiveRecord::RecordInvalid, original.receiver
+    end
+
+    post "/api/v1/tax_portal/returns/#{published.id}/documents", headers: headers_for(taxpayer), params: { file: upload_file }
+    expect(response).to have_http_status(:unprocessable_content), response.body
+    expect(response.parsed_body).to include("code" => "tax_document_invalid")
+    expect(audit_entries.last).to have_attributes(event_category: "upload", outcome: "denied", http_status: 422)
+
+    refuse_save = false
+    allow(TaxAuditLog).to receive(:append!).and_wrap_original do |original, **attributes|
+      if attributes[:event_category] == "upload" && attributes[:outcome] == "success"
+        raise ActiveRecord::StatementInvalid, "audit write refused by spec"
+      end
+
+      original.call(**attributes)
+    end
+    post "/api/v1/tax_portal/returns/#{published.id}/documents", headers: headers_for(taxpayer), params: { file: upload_file }
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.parsed_body).to include("code" => "tax_audit_unavailable")
+
+    expect(written.size).to eq(2)
+    expect(quarantined_files).to be_empty
+    expect(staff { TaxReturnDocument.where(upload_source: "portal").count }).to eq(0)
   end
 
   it "fails closed with 503 when no real scanner is configured" do

@@ -30,7 +30,7 @@ RSpec.describe "Isolated Tax RLS runtime helpers" do
   describe "RlsConnection#with_tenant_settings" do
     it "refuses a malformed isolated settings vector" do
       ActiveRecord::Base.connection_pool.with_connection do |connection|
-        expect { connection.with_tenant_settings(nil, "", [ "1" ]) { } }.to raise_error(ArgumentError, /9 strings/)
+        expect { connection.with_tenant_settings(nil, "", [ "1" ]) { } }.to raise_error(ArgumentError, /10 strings/)
       end
     end
   end

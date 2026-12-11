@@ -135,6 +135,11 @@ module RlsTables
     tenant_domains tenant_site_pages tenant_site_releases tenant_sites website_audit_logs website_form_submissions
   ].freeze
 
+  # The return a tax_return_documents row belongs to, for its portal policies.
+  PORTAL_DOCUMENT_RETURN = "SELECT FROM tax_returns r WHERE r.id = tax_return_documents.tax_return_id " \
+    "AND r.organization_id = tax_return_documents.organization_id " \
+    "AND r.tax_client_id = tax_return_documents.tax_client_id"
+
   # RlsDatabase.install_tax_policy! options per Tax table (portal: and
   # intake: contexts); a table without an entry gets the staff and
   # as_tax_system policies only. verify_isolated_runtime! derives the
@@ -165,19 +170,19 @@ module RlsTables
       portal: { organization_wide: true, condition: "is_active = true" }.freeze
     }.freeze,
     # A portal session reads only its own client's undeleted, client_visible
-    # documents that scanned clean, plus its own portal uploads in any scan
-    # state (downloads still require clean, #973). It inserts only pending,
-    # client_visible portal uploads in quarantine on a published return that
-    # takes documents (#984).
+    # documents on a published (portal_visible) return that scanned clean,
+    # plus its own portal uploads in any scan state (downloads still require
+    # clean, #973). A document on a return unpublished later, or staged with
+    # no return, stays invisible. It inserts only pending, client_visible
+    # portal uploads in quarantine on a published return that takes
+    # documents (#984).
     "tax_return_documents" => {
       portal: { client_column: "tax_client_id", visible_column: "client_visible",
-                condition: "deleted_at IS NULL AND (scan_status = 'clean' OR upload_source = 'portal')",
+                condition: "deleted_at IS NULL AND (scan_status = 'clean' OR upload_source = 'portal') " \
+                  "AND EXISTS (#{PORTAL_DOCUMENT_RETURN} AND r.portal_visible = true)",
                 commands: %i[select insert],
                 insert_condition: "upload_source = 'portal' AND scan_status = 'pending' AND storage_key IS NULL " \
-                  "AND EXISTS (SELECT FROM tax_returns r WHERE r.id = tax_return_documents.tax_return_id " \
-                  "AND r.organization_id = tax_return_documents.organization_id " \
-                  "AND r.tax_client_id = tax_return_documents.tax_client_id " \
-                  "AND r.portal_visible = true AND r.documents_enabled = true)" }.freeze
+                  "AND EXISTS (#{PORTAL_DOCUMENT_RETURN} AND r.portal_visible = true AND r.documents_enabled = true)" }.freeze
     }.freeze
   }.freeze
   # RlsDatabase.install_website_policy! options per Website table (#986).

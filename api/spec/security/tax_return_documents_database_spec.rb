@@ -35,10 +35,12 @@ RSpec.describe "Tax return documents database guards", :rls do
     TaxDocumentStorage.key_for(prefix, organization_id: organization.id, tax_return_id: tax_return.id, filename: "w2.pdf")
   end
 
+  # A client and a return published to the portal (portal_visible), so a
+  # portal session's view of its documents depends only on the document.
   def client_and_return!(organization, label)
     TenantScope.with_tax_staff(organization.id) do
       client = TaxClient.create!(organization: organization, first_name: label, last_name: "Sample")
-      [ client, TaxReturn.create!(organization: organization, tax_client: client, tax_year: 2026) ]
+      [ client, TaxReturn.create!(organization: organization, tax_client: client, tax_year: 2026, portal_visible: true) ]
     end
   end
 
@@ -86,6 +88,7 @@ RSpec.describe "Tax return documents database guards", :rls do
     insert = connection.select_value("SELECT with_check FROM pg_policies WHERE tablename = 'tax_return_documents' " \
       "AND policyname = 'tax_portal_insert'")
     expect(insert).to include("'pending'", "storage_key IS NULL", "portal_visible = true", "documents_enabled = true")
+    expect(portal).to include("portal_visible = true")
     expect(DatabaseIntegrity.verify!(connection)).to be(true)
   end
 
@@ -104,14 +107,22 @@ RSpec.describe "Tax return documents database guards", :rls do
     deleted = document!(tax_return, visible: true, deleted: true)
     sibling = document!(sibling_return, visible: true)
     document!(other_return, visible: true)
+    unpublished_return = TenantScope.with_tax_staff(org_a.id) do
+      TaxReturn.create!(organization: org_a, tax_client: client, tax_year: 2025, portal_visible: false)
+    end
+    on_unpublished = document!(unpublished_return, visible: true)
 
     TenantScope.with_tax_staff(org_a.id) do
-      expect(visible_ids).to contain_exactly(published.id, draft.id, *unscanned.map(&:id), deleted.id, sibling.id)
+      expect(visible_ids).to contain_exactly(published.id, draft.id, *unscanned.map(&:id), deleted.id, sibling.id,
+        on_unpublished.id)
     end
     TenantScope.with_tax_portal(org_a.id, client.id) do
       # The draft (client_visible false), every non-clean file, the deleted
-      # file and another client's file are invisible in SQL.
+      # file, a clean client_visible file on an unpublished return and
+      # another client's file on its published return are invisible in SQL.
       expect(visible_ids).to eq([ published.id ])
+      expect(connection.select_value("SELECT count(*) FROM tax_return_documents WHERE id = #{on_unpublished.id}")).to eq(0)
+      expect(connection.select_value("SELECT count(*) FROM tax_return_documents WHERE id = #{sibling.id}")).to eq(0)
       expect(TaxReturnDocument.portal_visible.pluck(:id)).to eq([ published.id ])
       expect(connection.exec_update("UPDATE tax_return_documents SET client_visible = true")).to eq(0)
       refused(/row-level security/) do
@@ -127,7 +138,7 @@ RSpec.describe "Tax return documents database guards", :rls do
     TenantScope.as_system(reason: "Prove Payroll system mode can't see Tax documents") { expect(visible_ids).to be_empty }
     expect { TaxReturnDocument.count }.to raise_error(TenantScope::MissingContextError, /tax_return_documents/)
     TenantScope.as_tax_system(reason: "Count every organization's Tax documents", actor: "spec") do
-      expect(visible_ids.size).to eq(9)
+      expect(visible_ids.size).to eq(10)
     end
   end
 
@@ -177,6 +188,9 @@ RSpec.describe "Tax return documents database guards", :rls do
       expect(TaxReturnDocument.portal_listed.pluck(:id)).to eq([ uploaded_id ])
       expect(connection.exec_update("UPDATE tax_return_documents SET scan_status = 'clean'")).to eq(0)
     end
+    # Unpublishing the return hides its documents from the portal in SQL too.
+    TenantScope.with_tax_staff(org_a.id) { tax_return.update!(portal_visible: false) }
+    TenantScope.with_tax_portal(org_a.id, client.id) { expect(visible_ids).to be_empty }
   end
 
   it "refuses cross-organization and cross-client links and organization moves, even in the Tax system scope" do

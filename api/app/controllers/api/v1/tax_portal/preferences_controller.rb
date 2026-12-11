@@ -40,7 +40,8 @@ module Api
 
           link = nil
           TaxClientAccountLink.transaction do
-            link = acting_link&.lock!
+            # One locked read, so a link revoked meanwhile is a logged 404.
+            link = acting_links.lock.find_by(id: current_portal_link.id)
             next unless link
 
             link.update!(notification_preference: value)
@@ -58,8 +59,12 @@ module Api
         private
 
         def acting_link
+          acting_links.find_by(id: current_portal_link.id)
+        end
+
+        def acting_links
           TaxClientAccountLink.for_organization(current_portal_link.organization_id).active
-            .find_by(id: current_portal_link.id, tax_client_id: current_portal_link.tax_client_id)
+            .where(tax_client_id: current_portal_link.tax_client_id)
         end
 
         def requested_preference

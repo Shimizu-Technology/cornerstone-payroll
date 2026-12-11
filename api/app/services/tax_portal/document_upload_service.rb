@@ -69,9 +69,12 @@ module TaxPortal
           document.save!
           yield document if block_given?
         end
-      rescue StandardError
+      rescue StandardError => error
         discard(document)
-        raise
+        raise unless error.is_a?(ActiveRecord::RecordInvalid)
+
+        raise Refused.new("tax_document_invalid", "Validation failed",
+          fields: document.errors.attribute_names.map(&:to_s).uniq.sort)
       end
       enqueue_scan(document)
       document

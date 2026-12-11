@@ -19,8 +19,8 @@ require_relative "support/tax_client_portal_core_guards"
 #   pins app.tax_portal_link_id (new app_try_tax_portal_link_id() reader) and
 #   guard_tax_client_account_link_portal_update refuses any other column.
 #
-# Adds no table and no SECURITY DEFINER function (EXPECT_RLS=256, Tax=24,
-# Website=0, ISO_FUNCS=8 unchanged).
+# Adds no table and no SECURITY DEFINER function (EXPECT_RLS=260, Tax=24,
+# Website=6, ISO_FUNCS=10 unchanged).
 class AddTaxClientPortalCorePolicies < ActiveRecord::Migration[8.1]
   TABLES = %w[tax_client_account_links tax_clients tax_returns tax_workflow_stages tax_return_documents].freeze
   READER = "app_try_tax_portal_link_id"
