@@ -156,7 +156,8 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByRole('button', { name: /open (navigation|menu|sidebar)/i })).toHaveCount(0);
       expect(await horizontalOverflow(page)).toBe(0);
 
-      await page.getByRole('radio', { name: 'Businesses' }).click();
+      await page.getByRole('button', { name: /More filters/ }).click();
+      await page.getByLabel('Client type').selectOption('business');
       await expect(page).toHaveURL(/type=business/);
       if (viewport.width >= 640) {
         const table = page.getByRole('table', { name: 'Tax clients' });
@@ -167,7 +168,7 @@ for (const viewport of VIEWPORTS) {
         }));
         expect(sticky).toEqual({ head: 'sticky', first: 'sticky' });
       } else {
-        expect(await smallTargets(page, 'main [role="radio"], main button, nav[aria-label="Tax Practice"] a')).toEqual([]);
+        expect(await smallTargets(page, 'main [aria-pressed], main button, nav[aria-label="Tax Practice"] a')).toEqual([]);
       }
 
       await page.getByRole('link', { name: /Example Trading LLC/ }).first().click();
@@ -181,7 +182,8 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText('Linked, but blocked.')).toBeVisible();
       await page.getByRole('link', { name: 'All clients' }).click();
       await expect(page).toHaveURL(/\/tax\/clients\?type=business$/);
-      await expect(page.getByRole('radio', { name: 'Businesses' })).toHaveAttribute('aria-checked', 'true');
+      await page.getByRole('button', { name: /More filters/ }).click();
+      await expect(page.getByLabel('Client type')).toHaveValue('business');
     });
 
     test('the add-client dialog keeps its footer on screen and its draft across a reload', async ({ page }) => {

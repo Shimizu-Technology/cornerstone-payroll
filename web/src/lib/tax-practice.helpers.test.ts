@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  guamDateTime, guamDueLabel, hasUnpaidBalance, isInReviewStage, isReadyForPickupStage, isReturnDueWithinDays, isReturnLate,
+  defaultTaxYear, guamDateTime, guamDueLabel, hasUnpaidBalance, isInReviewStage, isReadyForPickupStage, isReturnDueWithinDays, isReturnLate,
   isWaitingForReviewer, resolveWorkflowStage, SCAN_STATUS_LABELS, stageSlugFromName,
 } from './tax-practice';
 
@@ -53,5 +53,14 @@ describe('Tax Practice plain-words & status helpers', () => {
     expect(stageSlugFromName('Waiting on Client')).toBe('waiting_on_client');
     expect(stageSlugFromName('2026 Review!')).toBe('stage_2026_review');
     expect(stageSlugFromName('   ')).toBe('stage_custom');
+  });
+});
+
+describe('defaultTaxYear', () => {
+  it('defaults to last year from January through April and this year from May', () => {
+    expect(defaultTaxYear('2027-01-02')).toBe('2026');
+    expect(defaultTaxYear('2027-04-30')).toBe('2026');
+    expect(defaultTaxYear('2027-05-01')).toBe('2027');
+    expect(defaultTaxYear('2026-12-11')).toBe('2026');
   });
 });

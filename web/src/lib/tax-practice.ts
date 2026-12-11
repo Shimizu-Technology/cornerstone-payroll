@@ -21,6 +21,12 @@ export const TAX_SETTINGS_PATH = '/tax/settings';
 export const TAX_AUDIT_LOG_PATH = '/tax/audit-logs';
 export const PAYROLL_RUN_BOARD_PATH = '/app/client-inbox?view=runs';
 export const taxTransmittalPath = (id: number) => `${TAX_TRANSMITTALS_PATH}/${id}`;
+/** Opens New transmittal with the client (and return) already chosen. */
+export function newTransmittalPath(clientId: number, returnId?: number): string {
+  const params = new URLSearchParams({ new: '1', client: String(clientId) });
+  if (returnId) params.set('return', String(returnId));
+  return `${TAX_TRANSMITTALS_PATH}?${params.toString()}`;
+}
 export const taxReturnPath = (id: number, tab?: string) => `${TAX_RETURNS_PATH}/${id}${tab ? `/${tab}` : ''}`;
 /** The returns pipeline filtered to one client, optionally opening a new return for them. */
 export const clientReturnsPipelinePath = (clientId: number, create?: 'return' | 'notice') =>
@@ -288,6 +294,12 @@ export function stageSlugFromName(name: string): string {
 /** Today's calendar date in Guam (ChST), as YYYY-MM-DD. */
 export function guamToday(now = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Guam', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}
+
+/** New returns default to last year from January through April (finishing last year's returns), then this year. */
+export function defaultTaxYear(today: string = guamToday()): string {
+  const [year, month] = today.split('-').map(Number);
+  return String(month <= 4 ? year - 1 : year);
 }
 
 /** The start of a Guam calendar day, as an ISO timestamp the server reads unambiguously. */

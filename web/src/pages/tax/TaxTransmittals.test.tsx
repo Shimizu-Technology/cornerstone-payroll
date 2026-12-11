@@ -19,12 +19,14 @@ const mocks = vi.hoisted(() => ({
     listComplianceTemplates: vi.fn(), createComplianceTemplate: vi.fn(), updateComplianceTemplate: vi.fn(),
     publishComplianceTemplate: vi.fn(), deleteComplianceTemplate: vi.fn(),
   },
-  practice: { listClients: vi.fn(), listClientReturns: vi.fn() },
+  practice: { listClients: vi.fn(), listClientReturns: vi.fn(), getClient: vi.fn() },
+  printBlob: vi.fn(),
   saveBlob: vi.fn(),
 }));
 vi.mock('@/services/tax-practice-work', () => ({ taxWorkApi: mocks.api }));
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks.practice }));
 vi.mock('@/lib/save-blob', () => ({ saveBlob: mocks.saveBlob }));
+vi.mock('@/lib/print-blob', () => ({ printBlob: mocks.printBlob }));
 
 const context = { organization_id: 1, organization_name: 'Example Firm', demo: true, user_id: 3, grant_id: 4, tax_role: 'admin' as const };
 const client = {
@@ -66,6 +68,7 @@ beforeEach(() => {
   mocks.api.getTransmittal.mockResolvedValue(transmittal());
   mocks.practice.listClients.mockResolvedValue({ items: [client], page: 1, perPage: 8, total: 1 });
   mocks.practice.listClientReturns.mockResolvedValue({ returns: [{ id: 72, tax_year: 2026, return_type: 'business', form_type: '1120' }], meta: { total: 1 } });
+  mocks.practice.getClient.mockRejectedValue(new ApiError('Not Found', 404, undefined, {}));
 });
 afterEach(cleanup);
 
@@ -102,6 +105,38 @@ describe('Tax transmittals', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
     await waitFor(() => expect(mocks.saveBlob).toHaveBeenCalledWith(expect.any(Blob), 'TR-2026-0001.pdf'));
+  });
+
+  it('prints the transmittal PDF without a link in the page', async () => {
+    mocks.api.downloadTransmittalPdf.mockResolvedValue({ blob: new Blob(['%PDF']), filename: 'TR-2026-0001.pdf' });
+    renderAt('/tax/transmittals/9');
+    const print = await screen.findByRole('button', { name: 'Print' });
+    expect(screen.getByRole('button', { name: 'Download PDF' })).toBeTruthy();
+    await userEvent.click(print);
+    await waitFor(() => expect(mocks.printBlob).toHaveBeenCalledWith(expect.any(Blob)));
+    expect(mocks.saveBlob).not.toHaveBeenCalled();
+  });
+
+  it('opens on Open (drafts and sent), with Acknowledged and All one tap away', async () => {
+    renderAt('/tax/transmittals');
+    await screen.findByRole('link', { name: 'TR-2026-0001' });
+    expect(mocks.api.listTransmittals).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'open' }), expect.anything());
+    expect(screen.getByRole('button', { name: 'Open' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('group', { name: 'Which transmittals' }).className).toContain('flex-nowrap');
+    await userEvent.click(screen.getByRole('button', { name: 'Acknowledged' }));
+    await waitFor(() => expect(mocks.api.listTransmittals).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'acknowledged' }), expect.anything()));
+    await userEvent.click(screen.getByRole('button', { name: 'All' }));
+    await waitFor(() => expect(mocks.api.listTransmittals).toHaveBeenLastCalledWith(expect.objectContaining({ status: undefined }), expect.anything()));
+  });
+
+  it('opens New transmittal with the client and return already chosen from ?new=1&client=&return=', async () => {
+    mocks.api.listTransmittals.mockResolvedValue({ items: [], page: 1, perPage: 50, total: 0 });
+    mocks.practice.getClient.mockResolvedValue({ ...client, id: 12 });
+    renderAt('/tax/transmittals?new=1&client=12&return=72');
+    const dialog = await screen.findByRole('dialog', { name: 'New transmittal' });
+    expect(await within(dialog).findByText('Example Trading LLC')).toBeTruthy();
+    await waitFor(() => expect((within(dialog).getByLabelText('Return (optional)') as HTMLSelectElement).value).toBe('72'));
+    expect(mocks.practice.getClient).toHaveBeenCalledWith(12, expect.anything());
   });
 
   it('explains why a draft without items can’t be sent', async () => {
