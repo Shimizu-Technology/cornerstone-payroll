@@ -252,6 +252,7 @@ class ApiClient {
   private activeFinanceBookId: number | null = null;
   private userId: number | null = null;
   private prefetchDepth = 0;
+  private forgetDepth = 0;
 
   constructor(baseUrl: string) {
     this.baseUrl = baseUrl;
@@ -285,6 +286,21 @@ class ApiClient {
       // A prefetch is only a head start; the screen's own read reports errors.
     } finally {
       this.prefetchDepth -= 1;
+    }
+  }
+
+  /**
+   * Drops the prefetched reads that `reads` names without sending anything,
+   * for a screen that learns a panel won't mount after all.
+   */
+  forgetPrefetch(reads: () => unknown): void {
+    this.forgetDepth += 1;
+    try {
+      reads();
+    } catch {
+      // Nothing to drop.
+    } finally {
+      this.forgetDepth -= 1;
     }
   }
 
@@ -488,6 +504,10 @@ class ApiClient {
       // An unbuildable URL is reported by the read itself.
     }
     const read = () => this.request<T>(endpoint, { method: 'GET', params, ...options });
+    if (this.forgetDepth > 0) {
+      if (key) prefetchedReads.delete(key);
+      return Promise.resolve(undefined as T);
+    }
     if (key && this.prefetchDepth > 0) return this.startPrefetch(key, read);
     return (key && this.takePrefetched<T>(key)) || read();
   }
@@ -698,6 +718,8 @@ export const setAuthTokenProvider = (provider: (() => Promise<string | null>) | 
 export const getAuthToken = () => api.getResolvedAuthToken();
 export const getActiveCompanyId = () => api.getActiveCompanyId();
 export const prefetchReads = (reads: () => unknown) => api.prefetch(reads);
+/** Drops the prefetched reads `reads` names, without sending them. */
+export const forgetPrefetch = (reads: () => unknown) => api.forgetPrefetch(reads);
 /** Drops every prefetched read, for a screen that learns it won't use what it started. */
 export const dropPrefetchedReads = () => forgetPrefetchedReads();
 export const setActiveFinanceBookId = (financeBookId: number | null) => api.setActiveFinanceBookId(financeBookId);

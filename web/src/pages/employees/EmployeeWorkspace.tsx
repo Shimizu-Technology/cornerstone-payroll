@@ -66,7 +66,7 @@ import {
 import { employeesApi, payStubsApi, reportsApi, type EmployeeDocumentReadinessResponse } from '@/services/api';
 import type { Employee } from '@/types';
 import { ReadinessOverrideActions } from './ReadinessOverrideActions';
-import { prefetchEmployeeOverview } from './prefetchEmployeeOverview';
+import { prefetchEmployeeOverview, settleEmployeeOverviewPrefetch } from './prefetchEmployeeOverview';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { employeePaymentDelivery } from '@/lib/employee-payment-delivery';
 import { SavedHours } from '@/components/employees/SavedHours';
@@ -210,12 +210,15 @@ export function EmployeeWorkspace(): ReactElement {
     }
     setError(null);
     setPayHistoryError(null);
-    if (!background && overviewPrefetchRef.current.overview) prefetchEmployeeOverview(companyId, employeeId, overviewPrefetchRef.current.timekeeping);
+    const prefetched = !background && overviewPrefetchRef.current.overview;
+    if (prefetched) prefetchEmployeeOverview(companyId, employeeId, overviewPrefetchRef.current.timekeeping);
     try {
       const [employeeResult, historyResult] = await Promise.allSettled([
         getEmployeeProfile(employeeId),
         reportsApi.employeePayHistory(employeeId, { all_time: true }),
       ]);
+      // Before the panels mount: drop what they won't read, or everything if this load was replaced.
+      if (prefetched) settleEmployeeOverviewPrefetch(companyId, employeeId, isCurrentRequest() && employeeResult.status === 'fulfilled' ? employeeResult.value.data : null);
       if (!isCurrentRequest()) return;
       if (employeeResult.status === 'rejected') throw employeeResult.reason;
 
