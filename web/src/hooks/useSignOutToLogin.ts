@@ -4,10 +4,11 @@ import { useAuth } from '@/contexts/AuthContext';
 
 /**
  * The one staff "Sign out" action. With Clerk, the workspace shows "Signing
- * out" and Clerk opens /login as a fresh page: routing there in place needs
- * the lazy sign-in chunk, which a deploy removes. A refusal stays on that
- * screen with a retry (SignOutScreen). Dev mode has no Clerk page change, so
- * it routes to /login itself.
+ * out" and, once Clerk confirms, AuthContext clears this login's data and
+ * opens /login as a fresh page: routing there in place needs the lazy sign-in
+ * chunk, which a deploy removes. A refusal or timeout stays on that screen
+ * with a retry (SignOutScreen). Dev mode opens no new page, so it routes to
+ * /login itself.
  */
 export function useSignOutToLogin(): () => Promise<void> {
   const { signOut } = useAuth();

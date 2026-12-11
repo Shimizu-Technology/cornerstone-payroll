@@ -202,9 +202,15 @@ it('reports a sign-out Clerk never answers as failed, with a retry', async () =>
   expect(clerk.signOut).toHaveBeenCalledTimes(2);
 });
 
-it('starts the page over when the back-forward cache restores it mid-sign-out', async () => {
-  clerk.signOut.mockImplementationOnce(() => new Promise(() => {}));
-  const { reload } = await renderWorkspace();
+it('keeps the screen covered while a back-forward cache restore reloads the page', async () => {
+  let lateFinish: SignOutCallback | undefined;
+  // Clerk has ended the session but its page change never landed.
+  clerk.signOut.mockImplementationOnce((callback: SignOutCallback) => {
+    lateFinish = callback;
+    clerk.set({ isSignedIn: false });
+    return new Promise(() => {});
+  });
+  const { assign, reload } = await renderWorkspace();
   fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
   expect(await screen.findByText('Signing out…')).toBeTruthy();
 
@@ -215,7 +221,82 @@ it('starts the page over when the back-forward cache restores it mid-sign-out', 
   act(() => { window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })); });
 
   expect(reload).toHaveBeenCalledTimes(1);
-  expect(screen.queryByText('Signing out…')).toBeNull();
+  expect(screen.getByText('Loading…')).toBeTruthy();
+  // Neither the workspace nor /login renders before the reload lands, so no
+  // return_to for this page is remembered for the next person.
+  expect(screen.queryByRole('button', { name: 'Log out' })).toBeNull();
+  expect(screen.queryByText('Login page')).toBeNull();
+  expect(readStoredAuthReturnPath()).toBe('/app/payroll');
+
+  // The attempt from before the restore can no longer open a page.
+  await act(async () => { await lateFinish?.(); });
+  expect(assign).not.toHaveBeenCalled();
+});
+
+it('opens the next page once when a timed-out attempt finishes after Try again', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const { SIGN_OUT_TIMEOUT_MS } = await import('./AuthContext');
+  const callbacks: SignOutCallback[] = [];
+  clerk.signOut.mockImplementation((callback: SignOutCallback) => {
+    callbacks.push(callback);
+    return new Promise(() => {});
+  });
+  const { assign, logout } = await renderWorkspace();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+  act(() => { vi.advanceTimersByTime(SIGN_OUT_TIMEOUT_MS); });
+  fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+  expect(clerk.signOut).toHaveBeenCalledTimes(2);
+
+  // Clerk finishes the first, timed-out attempt after all.
+  await act(async () => { await callbacks[0](); });
+  expect(assign).toHaveBeenCalledExactlyOnceWith('/login');
+  expect(screen.getByText('Signing out…')).toBeTruthy();
+
+  // The retry's own finish and timeout change nothing while the page leaves.
+  await act(async () => { await callbacks[1](); });
+  act(() => { vi.advanceTimersByTime(SIGN_OUT_TIMEOUT_MS); });
+  expect(assign).toHaveBeenCalledTimes(1);
+  expect(logout).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText('Signing out…')).toBeTruthy();
+});
+
+it('replaces the failure screen when the timed-out attempt finishes after all', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const { SIGN_OUT_TIMEOUT_MS } = await import('./AuthContext');
+  let lateFinish: SignOutCallback | undefined;
+  clerk.signOut.mockImplementationOnce((callback: SignOutCallback) => {
+    lateFinish = callback;
+    return new Promise(() => {});
+  });
+  const { assign } = await renderWorkspace();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+  act(() => { vi.advanceTimersByTime(SIGN_OUT_TIMEOUT_MS); });
+  expect((await screen.findByRole('alert')).textContent).toContain('We couldn’t sign you out.');
+
+  await act(async () => { await lateFinish?.(); });
+
+  expect(assign).toHaveBeenCalledExactlyOnceWith('/login');
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText('Signing out…')).toBeTruthy();
+  // Try again can't start another sign-out while this page leaves.
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+});
+
+it('still retries after Clerk refuses synchronously', async () => {
+  clerk.signOut.mockImplementationOnce(() => { throw new Error('Synthetic synchronous refusal'); });
+  const { assign } = await renderWorkspace();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('We couldn’t sign you out.');
+
+  clerk.signOut.mockImplementationOnce(confirmSignOut);
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+  await waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith('/login'));
+  expect(clerk.signOut).toHaveBeenCalledTimes(2);
 });
 
 it('runs one Clerk sign-out for a double click', async () => {
