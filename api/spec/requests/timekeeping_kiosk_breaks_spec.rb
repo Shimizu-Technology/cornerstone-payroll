@@ -327,6 +327,46 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
       expect(in_company { [ TimekeepingClockAction.count, TimekeepingPunch.count ] }).to eq(counts)
     end
 
+    # Production, Dec 10: a deadlock answered 500 and the tablet told the
+    # worker it didn't know whether Back to work saved. The first attempt
+    # here deadlocks after its writes, inside the punch transaction.
+    it "runs a deadlocked save once more and saves it once, and answers a second deadlock with the error" do
+      shift_id = clock_in_at("2026-12-08 08:00")
+      break_id = start_break_at("2026-12-08 12:00", "paid_rest")
+      kiosk = Timekeeping::Kiosk.new
+      allow(Timekeeping::Kiosk).to receive(:new).and_return(kiosk)
+      deadlocks = 1
+      allow(kiosk).to receive(:finalize_delivery!).and_wrap_original do |original, *args|
+        if deadlocks.positive?
+          deadlocks -= 1
+          raise ActiveRecord::Deadlocked, "PG::TRDeadlockDetected: ERROR:  deadlock detected"
+        end
+        original.call(*args)
+      end
+
+      counts = in_company { [ TimekeepingClockAction.count, TimekeepingPunch.count ] }
+      allow(Rails.logger).to receive(:warn).and_call_original
+      end_break_at("2026-12-08 12:10", action_key: "go-home-retried", clock_out: true)
+      expect(response).to have_http_status(:ok), response.body
+      expect(Rails.logger).to have_received(:warn).with(/\[kiosk\] retrying after deadlock action=end_break/).once
+      expect(response.headers["X-Idempotent-Replay"]).to be_nil
+      expect(kiosk).to have_received(:finalize_delivery!).twice
+      in_company do
+        expect([ TimekeepingClockAction.count, TimekeepingPunch.count ]).to eq([ counts[0] + 2, counts[1] + 1 ])
+        expect(TimekeepingBreak.find(break_id).ended_at).to eq(guam.parse("2026-12-08 12:10"))
+        expect(TimekeepingShift.find(shift_id).status).to eq("completed")
+      end
+
+      clock_in_at("2026-12-08 12:30")
+      break_id = start_break_at("2026-12-08 13:00", "paid_rest")
+      deadlocks = 2
+      expect do
+        end_break_at("2026-12-08 13:10", action_key: "go-home-deadlocked", clock_out: true)
+      end.to raise_error(ActiveRecord::Deadlocked)
+      expect(deadlocks).to eq(0)
+      in_company { expect(TimekeepingBreak.find(break_id).status).to eq("active") }
+    end
+
     it "checks every clock-out refusal before writing: the break stays active and only the stored rejection saves" do
       earlier_id = clock_in_at("2026-12-07 08:00")
       at("2026-12-07 09:00") { expect(kiosk_post("clock/out", { action_key: "earlier-out" })).to have_http_status(:ok) }

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, within, type RenderOptions } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ContactChangeActivity } from './ContactChangeActivity';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 const api = vi.hoisted(() => ({ list: vi.fn(), confirm: vi.fn(), confirmAll: vi.fn() }));
 vi.mock('@/services/api', () => ({ staffEmployeeContactChangesApi: api }));

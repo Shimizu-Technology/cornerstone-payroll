@@ -33,6 +33,14 @@ production:
     queue: default
     schedule: "30 3 * * * Pacific/Guam"
 
+  # Daily copy of clean Tax Documents Vault files to the dedicated write-only
+  # Tax S3 backup bucket. No-op until TAX_BACKUP_S3_* and TAX_DOCUMENTS_BUCKET
+  # env vars are set.
+  backup_tax_documents:
+    class: TaxDocumentBackupJob
+    queue: default
+    schedule: "45 3 * * * Pacific/Guam"
+
   send_credential_expiry_reminders:
     class: SendCredentialExpiryRemindersJob
     queue: default
@@ -196,6 +204,14 @@ production:
 
   recover_pending_client_document_scans:
     class: ClientDocumentScanRecoveryJob
+    queue: default
+    schedule: every 5 minutes
+
+  # Recovers Tax Documents Vault rows stuck in pending scan status (>15m) and
+  # emits scrubbed alerts (>30m). No-op until UPLOAD_SCANNER and Tax storage
+  # are configured.
+  recover_pending_tax_document_scans:
+    class: TaxDocumentScanRecoveryJob
     queue: default
     schedule: every 5 minutes
 

@@ -136,8 +136,8 @@ class Efw2W2GuGenerator
 
   def address(record, object, positions)
     line2, line1, city, state, zip, extension = positions
-    put(record, line2, 22, clean(object.address_line2))
-    put(record, line1, 22, clean(object.address_line1))
+    put(record, line2, 22, filing_address_line(object, :address_line2))
+    put(record, line1, 22, filing_address_line(object, :address_line1))
     put(record, city, 22, clean(object.city))
     put(record, state, 2, clean(object.state))
     digits = object.zip.to_s.strip.delete("-")

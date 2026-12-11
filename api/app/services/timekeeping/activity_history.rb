@@ -47,6 +47,7 @@ module Timekeeping
     ACTION_LABELS = {
       "clock_in" => "Clocked in",
       "clock_out" => "Clocked out",
+      "action_undone" => "Kiosk punch undone",
       "break_started" => "Break started",
       "break_ended" => "Break ended",
       "shift_corrected" => "Shift corrected",
@@ -224,20 +225,34 @@ module Timekeeping
       list = [
         <<~SQL,
           SELECT p.occurred_at, 'punch'::text, p.id, 'punch'::text, p.punch_type::text, p.actor_user_id, ws.employee_id, p.shift_id,
-            ws.review_group_id, NULL::bigint, p.kiosk_device_id, p.capture_channel::text, NULL::text
+            ws.review_group_id, NULL::bigint, p.kiosk_device_id, p.capture_channel::text,
+            CASE WHEN p.undone_at IS NOT NULL THEN 'Undone at kiosk' ELSE NULL END::text
           FROM timekeeping_punches p JOIN ws ON ws.id = p.shift_id WHERE p.company_id = :company_id
         SQL
         <<~SQL,
           SELECT b.started_at, 'break_start'::text, b.id, 'break'::text, 'break_started'::text, b.actor_user_id, ws.employee_id, b.shift_id,
             ws.review_group_id, NULL::bigint, b.kiosk_device_id, b.capture_channel::text,
-            concat_ws(' ', replace(b.break_type, '_', ' '), CASE WHEN b.paid THEN '(paid)' ELSE '(unpaid)' END, b.notes)
+            concat_ws(' ', replace(b.break_type, '_', ' '), CASE WHEN b.status = 'undone' THEN '(undone at kiosk)' WHEN b.paid THEN '(paid)' ELSE '(unpaid)' END, b.notes)
           FROM timekeeping_breaks b JOIN ws ON ws.id = b.shift_id WHERE b.company_id = :company_id
         SQL
         <<~SQL,
           SELECT b.ended_at, 'break_end'::text, b.id, 'break'::text, 'break_ended'::text, b.actor_user_id, ws.employee_id, b.shift_id,
             ws.review_group_id, NULL::bigint, b.kiosk_device_id, COALESCE(b.end_capture_channel, b.capture_channel)::text,
             concat_ws(' ', replace(b.break_type, '_', ' '), CASE WHEN b.paid THEN '(paid)' ELSE '(unpaid)' END)
-          FROM timekeeping_breaks b JOIN ws ON ws.id = b.shift_id WHERE b.company_id = :company_id AND b.ended_at IS NOT NULL
+          FROM timekeeping_breaks b JOIN ws ON ws.id = b.shift_id WHERE b.company_id = :company_id AND b.ended_at IS NOT NULL AND b.status <> 'undone'
+        SQL
+        <<~SQL,
+          SELECT a.created_at, 'kiosk_undo'::text, a.id,
+            CASE WHEN (a.metadata ->> 'original_action_type') LIKE 'break_%' THEN 'break' ELSE 'punch' END::text,
+            'action_undone'::text, a.user_id, ws.employee_id, ws.id, ws.review_group_id, NULL::bigint,
+            NULLIF(a.metadata ->> 'kiosk_device_id', '')::bigint, 'kiosk'::text,
+            concat_ws(' ', 'Undid', replace(COALESCE(a.metadata ->> 'original_action_type', 'punch'), '_', ' '),
+              CASE WHEN a.metadata ? 'elapsed_since_action_seconds' THEN concat('after ', a.metadata ->> 'elapsed_since_action_seconds', 's') END)
+          FROM audit_logs a
+          JOIN ws ON ws.id = a.record_id
+          WHERE a.company_id = :company_id
+            AND a.action = 'timekeeping_kiosk#action_undone'
+            AND a.record_type = 'TimekeepingShift'
         SQL
         <<~SQL,
           SELECT c.recorded_at, 'correction'::text, c.id, 'correction'::text, 'shift_corrected'::text, c.actor_user_id, ws.employee_id, c.shift_id,

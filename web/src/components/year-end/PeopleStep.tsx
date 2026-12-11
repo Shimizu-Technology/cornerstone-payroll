@@ -6,9 +6,10 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { employeesApi } from '@/services/api';
 import { employeeEditPath } from '@/lib/routes';
-import { personAnchor, type YearEndChecklist, type YearEndPerson, type ActiveYearEndStep } from '@/lib/year-end';
+import { personAnchor, type YearEndChecklist, type YearEndPerson, type ActiveYearEndStep, type YearEndIssue, type YearEndEmployeeAddressChanges, ADDRESS_LINE_LABELS } from '@/lib/year-end';
 import { useStillMounted } from './useStillMounted';
 import { LinkedChecksList, OneOffPayeeList, SmallerOneOffPayeeList } from './OneOffPayees';
+import { AddressChangeList, SSA_ADDRESS_WIDTH, SsaAddressForm } from './SsaFilingAddress';
 
 type PeopleStepData = ActiveYearEndStep<'people'>;
 const PAGE_SIZE = 20;
@@ -120,6 +121,137 @@ function PersonRow({ person, companyId, canEditInline, returnTo, onSaved }: {
   );
 }
 
+/** Saves an employee's Address for SSA filing lines; the stored address is untouched. */
+function EmployeeSsaAddressForm({ employeeId, name, initial, companyId, onSaved, onCancel }: {
+  employeeId: number;
+  name: string;
+  initial: Pick<YearEndEmployeeAddressChanges, 'ssa_address_line1' | 'ssa_address_line2'>;
+  companyId: number;
+  onSaved: (message: string) => Promise<void>;
+  onCancel: () => void;
+}): ReactElement {
+  const stillMounted = useStillMounted();
+  return (
+    <SsaAddressForm
+      name={name}
+      initial={initial}
+      onCancel={onCancel}
+      onSave={async (values) => {
+        await employeesApi.update(employeeId, { ...values, mask_tax_ids: true }, companyId);
+        if (!stillMounted()) return;
+        onCancel();
+        await onSaved(`Saved ${name}'s address for SSA filing.`);
+      }}
+    />
+  );
+}
+
+function EfileIssueRow({ issue, entry, companyId, canEditInline, returnTo, onSaved }: {
+  issue: YearEndIssue;
+  entry: YearEndEmployeeAddressChanges | undefined;
+  companyId: number;
+  canEditInline: boolean;
+  returnTo: string;
+  onSaved: (message: string) => Promise<void>;
+}): ReactElement {
+  const [editing, setEditing] = useState(false);
+  const name = entry?.name ?? 'this employee';
+  const line = issue.address_line ? ` (${ADDRESS_LINE_LABELS[issue.address_line].toLowerCase()})` : '';
+  const canAddSsaAddress = canEditInline && issue.field === 'ssa_address' && issue.employee_id !== undefined;
+
+  return (
+    <li>
+      <p className="[overflow-wrap:anywhere]">{issue.message}</p>
+      <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
+        {canAddSsaAddress && !editing && (
+          <Button size="sm" onClick={() => setEditing(true)} aria-label={`Add address for SSA filing${line} for ${name}`}>Add address for SSA filing</Button>
+        )}
+        {issue.employee_id && <Link to={employeeEditPath(companyId, issue.employee_id, { returnTo })}>Edit employee</Link>}
+      </div>
+      {editing && issue.employee_id !== undefined && (
+        <EmployeeSsaAddressForm
+          employeeId={issue.employee_id}
+          name={name}
+          initial={{ ssa_address_line1: entry?.ssa_address_line1 ?? null, ssa_address_line2: entry?.ssa_address_line2 ?? null }}
+          companyId={companyId}
+          onSaved={onSaved}
+          onCancel={() => setEditing(false)}
+        />
+      )}
+    </li>
+  );
+}
+
+function AddressChangeRow({ entry, companyId, canEditInline, returnTo, onSaved }: {
+  entry: YearEndEmployeeAddressChanges;
+  companyId: number;
+  /** False when the row's issue above already offers the form. */
+  canEditInline: boolean;
+  returnTo: string;
+  onSaved: (message: string) => Promise<void>;
+}): ReactElement {
+  const [editing, setEditing] = useState(false);
+  const hasSsaAddress = Boolean(entry.ssa_address_line1 || entry.ssa_address_line2);
+
+  return (
+    <li className="py-3">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 space-y-2">
+          <p className="font-medium text-neutral-950 [overflow-wrap:anywhere]">{entry.name}</p>
+          <AddressChangeList changes={entry.changes} />
+        </div>
+        <div className="flex flex-col gap-2 sm:flex-row sm:shrink-0">
+          {canEditInline && !editing && (
+            <Button size="sm" variant="outline" onClick={() => setEditing(true)} aria-label={`${hasSsaAddress ? 'Change' : 'Add'} address for SSA filing for ${entry.name}`}>
+              {hasSsaAddress ? 'Change' : 'Add'} address for SSA filing
+            </Button>
+          )}
+          <Link
+            to={employeeEditPath(companyId, entry.employee_id, { returnTo })}
+            aria-label={`Open ${entry.name}`}
+            className="inline-flex min-h-11 items-center justify-center gap-1 rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-800 hover:border-primary-300 hover:text-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-9"
+          >
+            Open employee<ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </Link>
+        </div>
+      </div>
+      {editing && (
+        <EmployeeSsaAddressForm employeeId={entry.employee_id} name={entry.name} initial={entry} companyId={companyId} onSaved={onSaved} onCancel={() => setEditing(false)} />
+      )}
+    </li>
+  );
+}
+
+/** Every W-2 employee whose e-file street lines differ from the stored address, for staff to check before filing. */
+function AddressChangesList({ entries, issueEmployeeIds, companyId, canEditInline, returnTo, onSaved }: {
+  entries: YearEndEmployeeAddressChanges[];
+  /** Employees whose too-long address issue already offers the form. */
+  issueEmployeeIds: Set<number>;
+  companyId: number;
+  canEditInline: boolean;
+  returnTo: string;
+  onSaved: (message: string) => Promise<void>;
+}): ReactElement | null {
+  const [shown, setShown] = useState(PAGE_SIZE);
+  if (entries.length === 0) return null;
+  return (
+    <div>
+      <h3 className="text-sm font-semibold text-neutral-900">Address lines for the SSA e-file ({entries.length})</h3>
+      <p className="text-sm text-neutral-600">
+        The SSA e-file allows {SSA_ADDRESS_WIDTH} characters per address line, so longer lines are written with USPS abbreviations. Check each one. Only the e-file changes.
+      </p>
+      <ul className="divide-y divide-neutral-200">
+        {entries.slice(0, shown).map((entry) => (
+          <AddressChangeRow key={entry.employee_id} entry={entry} companyId={companyId} canEditInline={canEditInline && !issueEmployeeIds.has(entry.employee_id)} returnTo={returnTo} onSaved={onSaved} />
+        ))}
+      </ul>
+      {entries.length > shown && (
+        <Button size="sm" variant="outline" className="mt-2" onClick={() => setShown(entries.length)}>Show all {entries.length}</Button>
+      )}
+    </div>
+  );
+}
+
 function PeopleList({ title, people, companyId, canEditInline, returnTo, onSaved }: {
   title: string;
   people: YearEndPerson[];
@@ -162,7 +294,18 @@ export function PeopleStep({ checklist, step, onSaved, onRefresh }: {
   const w9Missing = step.data.w9_missing ?? [];
   const candidates = step.data.link_candidates ?? [];
   const efileIssues = step.issues.filter((issue) => issue.code === 'EMPLOYEE_EFILE_INVALID');
+  const addressChanges = step.data.efile_address_changes ?? [];
   const canEditInline = !checklist.company.test_workspace;
+  const addressChangesList = (
+    <AddressChangesList
+      entries={addressChanges}
+      issueEmployeeIds={new Set(efileIssues.filter((issue) => issue.field === 'ssa_address').flatMap((issue) => issue.employee_id ?? []))}
+      companyId={checklist.company.id}
+      canEditInline={canEditInline}
+      returnTo={returnTo}
+      onSaved={onSaved}
+    />
+  );
 
   if (employees.length === 0 && contractors.length === 0 && oneOffPayees.length === 0 && efileIssues.length === 0 && duplicates.length === 0 && w9Missing.length === 0) {
     return (
@@ -170,6 +313,7 @@ export function PeopleStep({ checklist, step, onSaved, onRefresh }: {
         <p className="text-sm text-neutral-700">
           {step.data.contractor_error ?? `All ${step.data.w2_employee_count ?? 0} W-2 employees${checklist.files_1099 ? ` and ${step.data.contractor_count ?? 0} 1099 payees` : ''} have what the forms need.`}
         </p>
+        {addressChangesList}
         <SmallerOneOffPayeeList checklist={checklist} payees={smaller} candidates={candidates} onSaved={onSaved} onRefresh={onRefresh} />
         <LinkedChecksList checklist={checklist} groups={linked} onSaved={onSaved} />
       </div>
@@ -178,12 +322,20 @@ export function PeopleStep({ checklist, step, onSaved, onRefresh }: {
 
   return (
     <div className="space-y-5">
-      {efileIssues.length > 0 && <ul className="space-y-2 text-sm">{efileIssues.map((issue, index) => <li key={`${issue.employee_id}-${index}`}>
-        <p>{issue.message}</p>
-        {issue.employee_id && <Link to={employeeEditPath(checklist.company.id, issue.employee_id, { returnTo })}>Edit employee</Link>}
-      </li>)}</ul>}
+      {efileIssues.length > 0 && <ul className="space-y-3 text-sm">{efileIssues.map((issue, index) => (
+        <EfileIssueRow
+          key={`${issue.employee_id}-${index}`}
+          issue={issue}
+          entry={addressChanges.find((entry) => entry.employee_id === issue.employee_id)}
+          companyId={checklist.company.id}
+          canEditInline={canEditInline}
+          returnTo={returnTo}
+          onSaved={onSaved}
+        />
+      ))}</ul>}
       <PeopleList title="Employees" people={employees} companyId={checklist.company.id} canEditInline={canEditInline} returnTo={returnTo} onSaved={onSaved} />
       <PeopleList title="1099 payees" people={contractors} companyId={checklist.company.id} canEditInline={canEditInline} returnTo={returnTo} onSaved={onSaved} />
+      {addressChangesList}
       {w9Missing.length > 0 && (
         <div>
           <h3 className="text-sm font-semibold text-neutral-900">W-9 not on file ({w9Missing.length})</h3>

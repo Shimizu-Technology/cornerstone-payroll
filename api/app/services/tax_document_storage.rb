@@ -37,6 +37,7 @@ class TaxDocumentStorage
   MAX_URL_TTL = 15.minutes
   DISPOSITIONS = %w[inline attachment].freeze
   REQUIRED_ENV = %w[TAX_DOCUMENTS_BUCKET TAX_STORAGE_REGION TAX_STORAGE_ACCESS_KEY_ID TAX_STORAGE_SECRET_ACCESS_KEY].freeze
+  CONFIG_ENV = (REQUIRED_ENV + %w[TAX_QUARANTINE_BUCKET TAX_STORAGE_ENDPOINT]).freeze
   LOCAL_ROOT = if Rails.env.test? && ENV["TEST_STORAGE_ROOT"].present?
     Pathname(ENV.fetch("TEST_STORAGE_ROOT")).join("local_tax_storage")
   else
@@ -69,17 +70,21 @@ class TaxDocumentStorage
     end
   end
 
-  def self.local?(env = ENV)
+  def self.local?(env = ENV, environment: Rails.env)
     backend = env["TAX_STORAGE_BACKEND"].to_s
-    return Rails.env.local? if backend.empty?
+    return environment.local? if backend.empty?
 
-    backend == "local" && (Rails.env.local? || %w[staging local].include?(env["DEPLOYMENT_ENV"].to_s))
+    backend == "local" && (environment.local? || %w[staging local].include?(env["DEPLOYMENT_ENV"].to_s))
+  end
+
+  def self.configured_any?(env: ENV)
+    CONFIG_ENV.any? { |name| env[name].to_s.strip.present? }
   end
 
   # nil when Tax documents can be stored, otherwise why not (names settings,
   # never values).
-  def self.configuration_failure(env: ENV)
-    return nil if local?(env)
+  def self.configuration_failure(env: ENV, environment: Rails.env)
+    return nil if local?(env, environment: environment)
     return "Staging keeps Tax documents on local disk (TAX_STORAGE_BACKEND=local)" if StagingOutboundPolicy.staging?(env)
 
     missing = REQUIRED_ENV.reject { |name| env[name].to_s.strip.present? }
@@ -88,6 +93,9 @@ class TaxDocumentStorage
     payroll = [ env["R2_BUCKET_NAME"], env["R2_BUCKET"], env["BACKUP_S3_BUCKET"] ].map { |name| name.to_s.strip }.compact_blank
     tax = [ env["TAX_DOCUMENTS_BUCKET"], env["TAX_QUARANTINE_BUCKET"] ].map { |name| name.to_s.strip }.compact_blank
     return "Tax document storage must not share Payroll's storage or backup bucket" if payroll.intersect?(tax)
+
+    other_tax = [ env["TAX_BACKUP_S3_BUCKET"], env["UPLOAD_SCAN_BUCKET"] ].map { |name| name.to_s.strip }.compact_blank
+    return "Tax document storage must not share the Tax backup or malware scan bucket" if other_tax.intersect?(tax)
 
     nil
   end

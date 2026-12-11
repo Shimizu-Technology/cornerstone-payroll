@@ -210,6 +210,14 @@ it('says nothing needs attention when the count is zero', async () => {
   const card = await screen.findByRole('region', { name: 'Needs your attention' });
   expect(within(card).getByText('Nothing needs your attention right now.')).toBeTruthy();
   expect(within(card).getByText('0').parentElement?.textContent).toBe('0 pending items');
+  // A flex badge drops a leading space in its own text item ("0pending items").
+  expect(within(card).getByText('0').parentElement?.className).not.toContain('flex');
+});
+
+it('uses the singular for one pending item', async () => {
+  renderDashboard(enabled({ kind: 'none' }, { pending_changes: 1, attention_items: [{ kind: 'employee_change_requests', count: 1, can_act: true }] }));
+  const card = await screen.findByRole('region', { name: 'Needs your attention' });
+  expect(within(card).getByText('1', { selector: '.tabular-nums' }).parentElement?.textContent).toBe('1 pending item');
 });
 
 it.each([390, 1280])('keeps the same single next action and 44px targets at %ipx', async width => {

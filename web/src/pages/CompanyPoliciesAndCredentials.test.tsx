@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within, type RenderOptions } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,8 @@ import { confirmPayrollScopeChange } from '@/lib/payroll-scope-change';
 import api from '@/services/api';
 import { CompanyCredentials, UNSAVED_CREDENTIAL_TYPE_MESSAGE } from './CompanyCredentials';
 import { CompanyPolicies, UNSAVED_POLICY_MESSAGE } from './CompanyPolicies';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ isClient: false }),
@@ -161,6 +163,30 @@ describe('CompanyPolicies pre-activation setup and unsaved-changes guard', () =>
     expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
     await router.navigate('/companies/7/operating-profile');
     expect(await screen.findByText('Client modules page')).toBeTruthy();
+  });
+});
+
+describe('CompanyPolicies save confirmations', () => {
+  beforeEach(() => vi.resetAllMocks());
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+  it('confirms a repeated identical save again after the first toast was dismissed', async () => {
+    vi.mocked(api.get).mockResolvedValue({ turned_off_at: null, active: true, never_activated: false, can_manage: true, guam_today: '2026-11-30', policies: [] });
+    vi.mocked(api.post).mockResolvedValue({ id: 12, title: 'Safety Rules', owner_party: 'client', audience_rule: { scope: 'all_active' }, ack_due_days: 14, status: 'active', archived_at: null, latest_version: null, versions: [] });
+    const user = userEvent.setup();
+    renderPoliciesRoute();
+    for (const attempt of [1, 2]) {
+      await user.click(await screen.findByRole('button', { name: 'Add policy' }));
+      const form = within(screen.getByRole('form', { name: 'New policy' }));
+      await user.type(form.getByLabelText('Policy title'), 'Safety Rules');
+      await user.type(form.getByLabelText('Where the master policy copy is kept'), 'Safety binder');
+      await user.type(form.getByLabelText('Summary'), 'Shop floor safety policy');
+      await user.click(form.getByRole('button', { name: 'Publish policy' }));
+      expect(await screen.findByText('Published Safety Rules.')).toBeTruthy();
+      expect(api.post).toHaveBeenCalledTimes(attempt);
+      await user.click(screen.getByRole('button', { name: 'Dismiss notification', description: 'Published Safety Rules.' }));
+      expect(screen.queryByText('Published Safety Rules.')).toBeNull();
+    }
   });
 });
 

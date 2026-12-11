@@ -260,7 +260,8 @@ module PayrollImport
     # scheduled takes $0). It is a final payment only when the remaining
     # balance is what capped it.
     def final_payment?(loan, expected_payment)
-      return true unless LoanSchedules.applies?(loan)
+      # $0 due on this payday (not started yet) is not a capped final payment.
+      return expected_payment.positive? unless LoanSchedules.applies?(loan)
 
       balance = @pay_period ? loan.schedule_balance_before(@pay_period.pay_date) : loan.current_balance
       expected_payment.positive? && close?(expected_payment, balance)

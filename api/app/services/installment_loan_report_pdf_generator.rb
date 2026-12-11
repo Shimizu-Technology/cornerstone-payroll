@@ -103,7 +103,7 @@ class InstallmentLoanReportPdfGenerator
 
     rows = transactions.map do |txn|
       additions = txn.transaction_type == "addition" ? fmt(txn.amount) : "—"
-      payments = txn.transaction_type == "payment" ? "(#{fmt(txn.amount)})" : "—"
+      payments = payment_cell(txn)
 
       [
         { content: txn.transaction_date.strftime("%m/%d/%Y") },
@@ -118,7 +118,24 @@ class InstallmentLoanReportPdfGenerator
       width: pdf.bounds.width * 0.85,
       cell_style: { size: 7, padding: [ 3, 5 ], border_color: BORDER_GRAY }
     )
+    if transactions.any? { |txn| payment_reversal?(txn) }
+      pdf.move_down 2
+      pdf.font_size(7) { pdf.text "Reversed: a payroll payment added back to the loan when its payroll was voided.", color: TEXT_MUTED }
+    end
     pdf.move_down 6
+  end
+
+  # A voided payroll's payment stays in the history; its reversal shows
+  # beside it so the Payments column nets to what was actually repaid.
+  def payment_cell(txn)
+    return "(#{fmt(txn.amount)})" if txn.transaction_type == "payment"
+    return "#{fmt(txn.amount)} reversed" if payment_reversal?(txn)
+
+    "—"
+  end
+
+  def payment_reversal?(txn)
+    txn.transaction_type == "adjustment" && txn.reverses_transaction_id.present?
   end
 
   def fmt(value)

@@ -502,10 +502,10 @@ describe('ClientProfitability across the time change', () => {
     const save = within(panel).getByRole('button', { name: 'Save switch date' }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
     await userEvent.selectOptions(within(panel).getByLabelText('Who'), 'tax_user:12');
-    await userEvent.type(within(panel).getByLabelText('First day on Payroll time'), '2026-12-09');
+    await userEvent.type(within(panel).getByLabelText('First day on Payroll time'), '2099-12-09');
     await userEvent.type(within(panel).getByLabelText('Reason'), 'Moved early');
     await userEvent.click(save);
-    expect(state.setSwitchDate).toHaveBeenCalledWith({ subject_kind: 'tax_user', effective_on: '2026-12-09', reason: 'Moved early', tax_user_id: 12 });
+    expect(state.setSwitchDate).toHaveBeenCalledWith({ subject_kind: 'tax_user', effective_on: '2099-12-09', reason: 'Moved early', tax_user_id: 12 });
 
     await userEvent.click(within(panel).getByRole('button', { name: 'Retire' }));
     await userEvent.type(within(panel).getByLabelText('Why retire this date?'), 'Pushed back');

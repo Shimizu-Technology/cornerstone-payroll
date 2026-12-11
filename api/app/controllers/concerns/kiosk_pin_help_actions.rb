@@ -34,8 +34,14 @@ module KioskPinHelpActions
 
   def reset
     skip_default_audit_log!
+    input = request.request_parameters
     render json: pin_help.reset_worker_pin!(
-      company: current_company, employee_id: params[:employee_id], scope: pin_help_scope, authorize: pin_help_authorizer
+      company: current_company,
+      employee_id: params[:employee_id],
+      mode: input["mode"],
+      pin: input["pin"],
+      scope: pin_help_scope,
+      authorize: pin_help_authorizer
     )
   end
 

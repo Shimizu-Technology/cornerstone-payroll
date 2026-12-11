@@ -41,7 +41,9 @@ RSpec.describe "Payroll Clerk invitation administration", type: :request do
     expect(provider).to receive(:create_invitation) do |email:, redirect_url:, public_metadata:, ignore_existing:|
       user = User.find(public_metadata.fetch(:payroll_user_id))
       expect(user).to have_attributes(email: email, invitation_status: "pending", role: "manager")
-      expect(redirect_url).to end_with("/login")
+      # The landing page names the invited login so it can tell the invitee's
+      # own session from another account's.
+      expect(redirect_url).to end_with("/login/invite/#{user.id}")
       expect(ignore_existing).to be(false)
       expect(public_metadata.fetch(:payroll_invite_nonce)).to match(/\A[0-9a-f]{64}\z/)
       { success: true, invitation_id: "inv_new" }

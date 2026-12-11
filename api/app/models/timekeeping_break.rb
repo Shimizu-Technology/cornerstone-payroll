@@ -3,7 +3,7 @@
 class TimekeepingBreak < ApplicationRecord
   BREAK_TYPES = %w[paid_rest unpaid_meal on_duty_meal].freeze
   CAPTURE_CHANNELS = %w[phone manual_recovery kiosk].freeze
-  STATUSES = %w[active completed].freeze
+  STATUSES = %w[active completed undone].freeze
   QUALIFYING_UNPAID_MEAL_SECONDS = 30 * 60
 
   belongs_to :company
@@ -18,6 +18,7 @@ class TimekeepingBreak < ApplicationRecord
 
   scope :active, -> { where(status: "active") }
   scope :completed, -> { where(status: "completed") }
+  scope :not_undone, -> { where.not(status: "undone") }
   scope :chronological, -> { order(:started_at, :id) }
   scope :overlapping_interval, ->(starts_at, ends_at) do
     where("tsrange(started_at, ended_at, '[)') && tsrange(?, ?, '[)')", starts_at, ends_at)
@@ -82,6 +83,10 @@ class TimekeepingBreak < ApplicationRecord
 
   def completed?
     status == "completed"
+  end
+
+  def undone?
+    status == "undone"
   end
 
   def paid_rest?
@@ -157,11 +162,15 @@ class TimekeepingBreak < ApplicationRecord
       errors.add(:end_capture_channel, "must be blank while break is active") if end_capture_channel.present?
       errors.add(:qualifying_unpaid_meal, "must be false while break is active") if qualifying_unpaid_meal?
       errors.add(:fully_relieved, "cannot be true while break is active") if fully_relieved == true
+      errors.add(:undone_at, "must be blank while break is active") if undone_at.present?
+      errors.add(:undone_action_key, "must be blank while break is active") if undone_action_key.present?
     elsif completed?
       errors.add(:ended_at, "must be present when break is completed") if ended_at.blank?
       errors.add(:end_work_date, "must be present when break is completed") if end_work_date.blank?
       errors.add(:duration_seconds, "must be present when break is completed") if duration_seconds.nil?
       errors.add(:end_action_key, "must be present when break is completed") if end_action_key.blank?
+      errors.add(:undone_at, "must be blank when break is completed") if undone_at.present?
+      errors.add(:undone_action_key, "must be blank when break is completed") if undone_action_key.present?
       if started_at && ended_at && ended_at < started_at
         errors.add(:ended_at, "cannot be earlier than started_at")
       end
@@ -175,10 +184,23 @@ class TimekeepingBreak < ApplicationRecord
           duration_seconds != self.class.actual_interval_seconds(started_at, ended_at)
         errors.add(:duration_seconds, "must match the exact unrounded elapsed break interval in whole seconds")
       end
+    elsif undone?
+      errors.add(:ended_at, "must equal started_at when break is undone") if ended_at != started_at
+      errors.add(:end_work_date, "must equal start_work_date when break is undone") if end_work_date != start_work_date
+      errors.add(:duration_seconds, "must be 0 when break is undone") unless duration_seconds == 0
+      errors.add(:end_action_key, "must be blank when break is undone") if end_action_key.present?
+      errors.add(:end_capture_channel, "must be blank when break is undone") if end_capture_channel.present?
+      errors.add(:paid, "must be false when break is undone") if paid?
+      errors.add(:qualifying_unpaid_meal, "must be false when break is undone") if qualifying_unpaid_meal?
+      errors.add(:fully_relieved, "must be blank when break is undone") unless fully_relieved.nil?
+      errors.add(:undone_at, "must be present when break is undone") if undone_at.blank?
+      errors.add(:undone_action_key, "must be present when break is undone") if undone_action_key.blank?
     end
   end
 
   def compensation_fields_consistent
+    return if undone?
+
     if paid_rest? || on_duty_meal?
       errors.add(:paid, "must be true for paid rest and on-duty meal breaks") unless paid?
       errors.add(:qualifying_unpaid_meal, "must be false for paid rest and on-duty meal breaks") if qualifying_unpaid_meal?

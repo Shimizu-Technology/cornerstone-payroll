@@ -36,12 +36,7 @@ RSpec.describe Timekeeping::KioskPinLookup do
     expect(Timekeeping::KioskLookupKey.digest(purpose: "kiosk-code", company_id: company.id, value: "246810")).not_to eq(digest)
   end
 
-  it "treats all-same digits and straight runs up or down as weak" do
-    %w[000000 111111 999999 012345 123456 456789 987654 543210].each { |pin| expect(described_class.weak?(pin)).to be(true), pin }
-    %w[246810 135792 112233 901234 123465].each { |pin| expect(described_class.weak?(pin)).to be(false), pin }
-  end
-
-  it "never yields a weak PIN and redraws one already used under any live key version" do
+  it "never yields a simple PIN and redraws one already used under any live key version" do
     TenantScope.with_company(company.id) do
       credential!(pin: "246810", version: 2)
       # A disabled credential's PIN is dead and may be drawn again.

@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within, type RenderOptions } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EmployeeLoan, EmployeeLoanScheduleDetail } from '@/types';
 import EmployeeLoans from './EmployeeLoans';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 const apiMocks = vi.hoisted(() => ({
   listLoans: vi.fn(),
@@ -13,6 +15,7 @@ const apiMocks = vi.hoisted(() => ({
   recordPayment: vi.fn(),
   waiveScheduledCarry: vi.fn(),
   reactivate: vi.fn(),
+  suspend: vi.fn(),
   listEmployees: vi.fn(),
 }));
 
@@ -26,6 +29,7 @@ vi.mock('@/services/api', () => ({
     recordPayment: apiMocks.recordPayment,
     waiveScheduledCarry: apiMocks.waiveScheduledCarry,
     reactivate: apiMocks.reactivate,
+    suspend: apiMocks.suspend,
   },
   employeesApi: { list: apiMocks.listEmployees },
 }));
@@ -115,6 +119,11 @@ describe('EmployeeLoans scheduled deductions UI', () => {
       payment_amount: 100,
       deduction_schedule: 'second_payday_of_month',
     })));
+    // The toast names the loan, but its Dismiss button doesn't, so a lookup of the
+    // loan's row button by name (as the release lane does) can't hit the toast.
+    expect((await screen.findByRole('status')).textContent).toContain('Truck loan added.');
+    expect(screen.queryAllByRole('button', { name: /Truck loan/ })).toHaveLength(0);
+    expect(screen.getByRole('button', { name: 'Dismiss notification', description: 'Truck loan added.' })).toBeTruthy();
   });
 
   it('loads GET /loan_schedule, validates waive_scheduled_carry, and posts apply_to_carried_amount on record_payment', async () => {
@@ -201,7 +210,8 @@ describe('EmployeeLoans scheduled deductions UI', () => {
     fireEvent.change(within(panel).getByLabelText('Amount to waive'), { target: { value: '30.00' } });
     fireEvent.change(within(panel).getByLabelText(/Reason/), { target: { value: 'no' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Confirm waiver' }));
-    expect(await within(panel).findByText(/at least 5 characters/)).toBeTruthy();
+    // The waiver form's problem is an error toast over the page.
+    expect(await screen.findByText(/at least 5 characters/)).toBeTruthy();
     expect(apiMocks.waiveScheduledCarry).not.toHaveBeenCalled();
 
     fireEvent.change(within(panel).getByLabelText(/Reason/), { target: { value: 'Approved hardship waiver by admin' } });
@@ -395,6 +405,51 @@ describe('EmployeeLoans scheduled deductions UI', () => {
 
     expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Truck loan has $60.00 carried from earlier paydays. It is added to the next scheduled deduction.'));
     expect(apiMocks.reactivate).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+
+  it('confirms pausing and resuming a deduction', async () => {
+    const activeLoan = { id: 6, employee_id: 10, employee_name: 'Alex Rivera', name: 'Truck loan', tracking_mode: 'balance_tracked', status: 'active',
+      opening_balance: 1000, current_balance: 900, payment_amount: 100, scheduled: false, carried_amount: '0', transactions: [] } as unknown as EmployeeLoan;
+    const pausedLoan = { ...activeLoan, status: 'suspended' } as unknown as EmployeeLoan;
+    apiMocks.listLoans.mockResolvedValue({ loans: [activeLoan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: false, can_manage_loan_schedule_exceptions: true });
+    apiMocks.getLoan.mockResolvedValue({ loan: activeLoan });
+    apiMocks.suspend.mockResolvedValue({ loan: pausedLoan });
+    apiMocks.reactivate.mockResolvedValue({ loan: activeLoan });
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    render(<EmployeeLoans />);
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Rivera/ }));
+    await screen.findByRole('button', { name: 'Pause' });
+    apiMocks.getLoan.mockResolvedValue({ loan: pausedLoan });
+    apiMocks.listLoans.mockResolvedValue({ loans: [pausedLoan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: false, can_manage_loan_schedule_exceptions: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    expect(await screen.findByText("Truck loan paused. It won't be taken from paychecks until you resume it.")).toBeTruthy();
+
+    apiMocks.getLoan.mockResolvedValue({ loan: activeLoan });
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
+    expect(await screen.findByText('Truck loan resumed. It applies after the next recalculation.')).toBeTruthy();
+    expect(screen.queryByText('Failed to resume deduction')).toBeNull();
+    confirmSpy.mockRestore();
+  });
+
+  it('warns once when a pause is saved but the loan list does not reload', async () => {
+    const activeLoan = { id: 6, employee_id: 10, employee_name: 'Alex Rivera', name: 'Truck loan', tracking_mode: 'balance_tracked', status: 'active',
+      opening_balance: 1000, current_balance: 900, payment_amount: 100, scheduled: false, carried_amount: '0', transactions: [] } as unknown as EmployeeLoan;
+    apiMocks.listLoans.mockResolvedValue({ loans: [activeLoan], loan_schedules: [], setup_gaps: [], loan_schedules_enabled: false, can_manage_loan_schedule_exceptions: true });
+    apiMocks.getLoan.mockResolvedValue({ loan: activeLoan });
+    apiMocks.suspend.mockResolvedValue({ loan: { ...activeLoan, status: 'suspended' } });
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    render(<EmployeeLoans />);
+    fireEvent.click(await screen.findByRole('button', { name: /Alex Rivera/ }));
+    await screen.findByRole('button', { name: 'Pause' });
+    apiMocks.listLoans.mockRejectedValueOnce(new Error('Could not load employee loans'));
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+
+    expect(await screen.findByText("Truck loan paused. It won't be taken from paychecks until you resume it. The page couldn't refresh; reload to see the latest.")).toBeTruthy();
+    expect(screen.queryByText('Could not load employee loans')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
     confirmSpy.mockRestore();
   });
 });

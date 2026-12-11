@@ -12,6 +12,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   // Public routes
   { path: '/' },
   { path: '/login' },
+  { path: '/login/invite/:inviteUserId' },
   { path: '/invite' },
   { path: '/w9' },
   { path: '/assisted-w4' },
