@@ -5,7 +5,7 @@ export function TimecardOcrTool() {
   return (
     <div>
       <Header
-        title="Timecard OCR"
+        title="Scan timecards"
         description="Upload timecard images or PDFs. We'll read the punch times for you to review and correct."
       />
 

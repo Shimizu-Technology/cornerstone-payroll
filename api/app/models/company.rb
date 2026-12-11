@@ -17,6 +17,7 @@ class Company < ApplicationRecord
   validates :employment_code, inclusion: { in: %w[R F A M] }
   validates :establishment_number, length: { maximum: 4 }, format: { with: /\A[ -~]*\z/ }, allow_blank: true
   include TracksRecordCreation
+  include SsaFilingAddress
 
   belongs_to :created_by, class_name: "User", optional: true
   CHECK_STOCK_TYPES = %w[bottom_check top_check first_hawaiian_4up].freeze

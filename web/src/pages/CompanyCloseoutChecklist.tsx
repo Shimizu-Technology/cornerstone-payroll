@@ -158,7 +158,7 @@ function CompanyChecklistLoader({ companyId }: { companyId: number }) {
     setAttempt((value) => value + 1);
   }, []);
 
-  const header = <Header title="Close-out checklist" contextValue={data?.company_name ?? (activeCompany?.id === companyId ? activeCompany.name : undefined)} contextLabel="Client"
+  const header = <Header title="Pay-run checklist" contextValue={data?.company_name ?? (activeCompany?.id === companyId ? activeCompany.name : undefined)} contextLabel="Client"
     description="The core steps and custom items each committed pay run gets for this client." />;
 
   // Until the client list loads, whether this login may change the checklist isn't known yet.

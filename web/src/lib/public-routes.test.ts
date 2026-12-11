@@ -19,6 +19,14 @@ describe('isPublicPath', () => {
     expect(isPublicPath('/assisted-w4/extra')).toBe(false);
   });
 
+  it('allows the invitation landing page for one invited login and no other subpaths', () => {
+    expect(isPublicPath('/login/invite/42')).toBe(true);
+    expect(isPublicPath('/login/invite/')).toBe(false);
+    expect(isPublicPath('/login/invite/42/extra')).toBe(false);
+    expect(isPublicPath('/login/other')).toBe(false);
+    expect(['0', '042', 'abc', '-1', '1.5'].some((id) => isPublicPath(`/login/invite/${id}`))).toBe(false);
+  });
+
   it('keeps the existing public pages and nothing else', () => {
     expect(['/', '/login', '/invite'].every(isPublicPath)).toBe(true);
     expect(isPublicPath('/app')).toBe(false);

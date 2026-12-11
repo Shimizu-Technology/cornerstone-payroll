@@ -71,7 +71,7 @@ export default function OverridesReport() {
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <Link className="text-sm font-medium text-primary-700 underline" to="/reports">Reports</Link>
-          <h1 className="mt-1 text-2xl font-bold text-neutral-950">Overrides</h1>
+          <h1 className="mt-1 text-2xl font-bold text-neutral-950">Exceptions & approvals</h1>
           <p className="text-sm text-neutral-600">Exceptions and approvals across the clients you can access.</p>
         </div>
         <Button variant="outline" disabled={!data || exporting} onClick={() => void exportCsv()}>

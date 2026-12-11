@@ -55,6 +55,20 @@ RSpec.describe "Api::V1::Admin::Employees", type: :request do
     expect(response.parsed_body.dig("data", "open_pay_runs").pluck("action")).to eq(%w[check check check])
   end
 
+  it "saves an Address for SSA filing beside the stored address and refuses one over 22 characters" do
+    employee = create(:employee, company: company, department: department, address_line1: "777 Pale San Vitores Road #305")
+    path = "/api/v1/admin/employees/#{employee.id}"
+
+    patch path, params: { employee: { ssa_address_line1: "777 Pale San Vitores Rd #305" } }, as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.dig("details", "ssa_address_line1")).to include(/22 characters or fewer/)
+
+    patch path, params: { employee: { ssa_address_line1: " 777 PSV Rd  #305 " } }, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("data", "ssa_address_line1")).to eq("777 PSV Rd #305")
+    expect(employee.reload).to have_attributes(address_line1: "777 Pale San Vitores Road #305", ssa_address_line1: "777 PSV Rd #305")
+  end
+
   it "refuses a taxpayer ID in a direct staff address edit and saves a real address" do
     employee = create(:employee, company: company, department: department)
     path = "/api/v1/admin/employees/#{employee.id}"

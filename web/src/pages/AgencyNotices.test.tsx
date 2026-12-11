@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within, type RenderOptions } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,8 @@ import {
 } from '@/lib/agency-notice-routing';
 import type { AgencyNoticeDetail, AgencyNoticeQueueResponse } from '@/services/agency-notices';
 import { AgencyNotices } from './AgencyNotices';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 const apiMocks = vi.hoisted(() => ({
   list: vi.fn(),
@@ -341,6 +343,7 @@ describe('AgencyNotices page', () => {
     fireEvent.click(saveBtn);
 
     await waitFor(() => expect(apiMocks.create).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('Agency notice logged.')).toBeTruthy();
   });
 
   it('displays retained proof history including unlinked documents and downloads proof when switch is off', async () => {
@@ -373,6 +376,30 @@ describe('AgencyNotices page', () => {
     fireEvent.click(downloadUnlinkedBtn);
 
     await waitFor(() => expect(apiMocks.downloadDocument).toHaveBeenCalledWith(102, 900));
+  });
+
+  it('withdraws a failed proof download when the retry succeeds', async () => {
+    apiMocks.show.mockResolvedValue({ data: switchOffDetail });
+    apiMocks.downloadDocument
+      .mockRejectedValueOnce(new Error('Proof download failed.'))
+      .mockResolvedValueOnce({ blob: new Blob(['proof bytes'], { type: 'application/pdf' }), filename: 'initial-scan.pdf' });
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:proof');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+    render(
+      <MemoryRouter>
+        <AgencyNotices />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Guam W-1 income tax withheld inquiry' }));
+    const download = await screen.findByRole('button', { name: 'Download proof initial-scan.pdf' });
+    fireEvent.click(download);
+    expect(await screen.findByText('Proof download failed.')).toBeTruthy();
+
+    fireEvent.click(download);
+    await waitFor(() => expect(apiMocks.downloadDocument).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText('Proof download failed.')).toBeNull());
   });
 
   it('paginates the queue, resets to page 1 on filter changes, and gives each row a unique accessible button name', async () => {
@@ -1541,7 +1568,7 @@ describe('AgencyNotices page', () => {
     expect((screen.getByLabelText('Client', { selector: '#notice-filter-client' }) as HTMLSelectElement).value).toBe('10');
     expect((screen.getByLabelText('Status', { selector: '#notice-filter-status' }) as HTMLSelectElement).value).toBe('overdue');
 
-    const backLink = screen.getByRole('link', { name: 'Back to Client Inbox' });
+    const backLink = screen.getByRole('link', { name: 'Back to Inbox' });
     expect(backLink.getAttribute('href')).toBe('/app/client-inbox?view=runs');
 
     fireEvent.change(screen.getByLabelText('Client', { selector: '#notice-filter-client' }), { target: { value: '' } });

@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EmployeeContactCard } from './EmployeeContactCard';
 import { ApiError } from '@/services/api';
 import type { ContactEmployee } from '@/types';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 const apiMocks = vi.hoisted(() => ({
   adminUpdate: vi.fn(),
@@ -216,7 +218,8 @@ describe('EmployeeContactCard', () => {
     fireEvent.change(field('Email for Riley Santos'), { target: { value: 'not-an-email' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Riley Santos' }));
 
-    expect((await screen.findByRole('alert')).textContent).toContain("This isn't a complete email address. Check it for typos.");
+    // The field shows the message; the toast says the save did not go through.
+    await waitFor(() => expect(screen.getAllByRole('alert').filter(node => !node.closest('[data-feedback-portal]')).map(node => node.textContent).join(' ')).toContain("This isn't a complete email address. Check it for typos."));
     expect(field('Email for Riley Santos').value).toBe('not-an-email');
   });
 
@@ -314,7 +317,8 @@ describe('EmployeeContactCard', () => {
     type('Email', 'mine@example');
     clickSave();
     fireEvent.click(await screen.findByRole('button', { name: 'Keep yours' }));
-    expect((await screen.findByRole('alert')).textContent).toContain("This isn't a complete email address.");
+    // The field shows the message; the toast says the save did not go through.
+    await waitFor(() => expect(screen.getAllByRole('alert').filter(node => !node.closest('[data-feedback-portal]')).map(node => node.textContent).join(' ')).toContain("This isn't a complete email address."));
     expect(field('City for Riley Santos').value).toBe('Tamuning');
 
     type('Email', 'mine@example.net');

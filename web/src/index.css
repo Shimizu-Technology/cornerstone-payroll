@@ -5,6 +5,7 @@
 @source not "./employee";
 @source not "./EmployeeApp.tsx";
 @import "./theme.css";
+@import "./ios-date-inputs.css";
 
 /*
  * Tailwind v4 draws a bare `border` in the text colour, so dividers, cards and

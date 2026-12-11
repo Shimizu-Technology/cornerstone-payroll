@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -48,6 +49,7 @@ export function RequestFileDialog({ open, onOpenChange, threadId, threadSubject,
     return selected && !matches.includes(selected) ? [selected, ...matches] : matches;
   }, [employees, employeeSearch, form.employeeId]);
 
+  const { notify } = useFeedback();
   const set = (field: keyof typeof EMPTY, value: string): void => setForm(current => ({ ...current, [field]: value }));
 
   const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
@@ -70,8 +72,9 @@ export function RequestFileDialog({ open, onOpenChange, threadId, threadSubject,
       onOpenChange(false);
       window.dispatchEvent(new Event('portal-work-changed'));
       onCreated(response.thread);
+      notify({ tone: 'success', message: `File request sent: ${payload.title}.` });
     } catch (err) {
-      setError(`${err instanceof Error ? err.message : 'The request was not sent.'} Your details are kept, so you can try again.`);
+      notify({ tone: 'error', message: `${err instanceof Error ? err.message : 'The request was not sent.'} Your details are kept, so you can try again.` });
     } finally { setBusy(false); }
   };
 

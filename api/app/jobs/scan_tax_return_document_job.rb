@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
-# Scans one quarantined Tax document and settles it (#973). It fails closed:
-# without a verified isolated Tax runtime or a real malware scanner
+# Scans one quarantined Tax document and settles it (#973 / p2.06b). It fails
+# closed: without a verified isolated Tax runtime or a real malware scanner
 # (TaxDocumentScanner.ensure_ready!) it raises before reading anything, and
 # the document stays pending and undownloadable.
 #
@@ -9,9 +9,15 @@
 #   records the vault key and drops the quarantine key, then the quarantine
 #   object is removed.
 # - infected: the quarantine object is removed, then the row drops its key
-#   (kept if the removal failed, for a later cleanup).
-# - error, or a scanner exception: the row is marked error and the file stays
-#   in quarantine; it's never served.
+#   (kept if the removal failed, for a later cleanup), and a scrubbed security
+#   alert is reported via Rails.error.report (table + ID + status only, zero PII).
+# - pending / transient scanner outage: the row stays pending (blocked) and
+#   re-enqueues with bounded backoff (30s -> 2m -> 10m -> 30m -> 1h -> 2h).
+#   Emits a scrubbed stuck-pending alert once past 30 minutes, and settles to
+#   terminal "error" after the final attempt.
+# - error, or a non-transient scanner exception (e.g. ChecksumMismatch,
+#   ObjectTooLarge): the row is marked error, the file stays in quarantine
+#   (never served), and a scrubbed error alert is reported.
 #
 # Every read and write runs in an audited TenantScope.as_tax_system entry,
 # and a result is recorded only if the row is still pending and undeleted, so
@@ -19,7 +25,72 @@
 class ScanTaxReturnDocumentJob < ApplicationJob
   queue_as :default
 
-  def perform(document_id, organization_id)
+  POLL_DELAYS = [
+    30.seconds,
+    2.minutes,
+    10.minutes,
+    30.minutes,
+    1.hour,
+    2.hours
+  ].freeze
+  STUCK_ALERT_AFTER = 30.minutes
+  STUCK_ALERT_ATTEMPT = 4
+  POLL_LEASE_PREFIX = "tax_doc_scan_poll_lease:"
+  POLL_LEASE_BUFFER = 5.minutes
+  PENDING_SINCE_PREFIX = "tax_doc_scan_pending_since:"
+  PENDING_SINCE_TTL = 24.hours
+
+  def self.poll_lease_key(document_id)
+    "#{POLL_LEASE_PREFIX}#{Integer(document_id)}"
+  end
+
+  def self.pending_since_key(document_id)
+    "#{PENDING_SINCE_PREFIX}#{Integer(document_id)}"
+  end
+
+  def self.poll_lease_active?(document_id)
+    Rails.cache.read(poll_lease_key(document_id)).present?
+  rescue StandardError
+    false
+  end
+
+  def self.claim_poll_lease!(document_id, ttl:)
+    Rails.cache.write(poll_lease_key(document_id), Time.current.to_i, expires_in: ttl)
+  rescue StandardError
+    false
+  end
+
+  def self.clear_poll_lease!(document_id)
+    Rails.cache.delete(poll_lease_key(document_id))
+  rescue StandardError
+    false
+  end
+
+  def self.record_pending_since!(document_id, time = Time.current)
+    Rails.cache.write(pending_since_key(document_id), time.to_i, expires_in: PENDING_SINCE_TTL)
+  rescue StandardError
+    false
+  end
+
+  def self.pending_since(document_id)
+    epoch = Rails.cache.read(pending_since_key(document_id))
+    Time.zone.at(Integer(epoch)) if epoch.present?
+  rescue StandardError
+    nil
+  end
+
+  def self.clear_pending_since!(document_id)
+    Rails.cache.delete(pending_since_key(document_id))
+  rescue StandardError
+    false
+  end
+
+  def self.clear_scan_tracking!(document_id)
+    clear_poll_lease!(document_id)
+    clear_pending_since!(document_id)
+  end
+
+  def perform(document_id, organization_id, attempt: 0, force_upload: false)
     RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
     TaxDocumentScanner.ensure_ready!
     storage = TaxDocumentStorage.new
@@ -29,22 +100,70 @@ class ScanTaxReturnDocumentJob < ApplicationJob
     end
     return unless document
 
+    attempt_index = [ Integer(attempt), 0 ].max
     status = begin
-      TaxDocumentScanner.scan(document, storage: storage)
+      TaxDocumentScanner.scan(document, storage: storage, force_upload: force_upload)
+    rescue ClientDocumentScanner::TransientError => error
+      handle_pending_or_exhaust!(document, attempt: attempt_index, reason: "transient_error", error_class: error.class.name)
+      return
     rescue StandardError
-      settle!(document, "error")
+      settled = settle!(document, "error")
+      TaxDocumentScanner.cleanup(document)
+      self.class.clear_scan_tracking!(document.id)
+      report_scan_alert!(TaxDocumentScanner::ScanErrorAlert, document, status: "error") if settled
       raise
     end
 
     case status
-    when "clean" then promote!(document, storage)
-    when "infected" then discard!(document, storage)
-    when "pending" then nil
-    else settle!(document, status)
+    when "clean"
+      self.class.clear_scan_tracking!(document.id)
+      promote!(document, storage)
+    when "infected"
+      self.class.clear_scan_tracking!(document.id)
+      discard!(document, storage)
+    when "pending"
+      handle_pending_or_exhaust!(document, attempt: attempt_index, reason: "awaiting_verdict")
+    else
+      self.class.clear_scan_tracking!(document.id)
+      settled = settle!(document, status)
+      report_scan_alert!(TaxDocumentScanner::ScanErrorAlert, document, status: status) if settled && status == "error"
     end
   end
 
   private
+
+  def handle_pending_or_exhaust!(document, attempt:, reason:, error_class: nil)
+    if attempt >= POLL_DELAYS.length
+      TaxDocumentScanner.cleanup(document)
+      self.class.clear_scan_tracking!(document.id)
+      settled = settle!(document, "error")
+      report_scan_alert!(TaxDocumentScanner::ScanErrorAlert, document, status: "error") if settled
+      PayrollTelemetry.log(:warn, "tax_document_scan_exhausted",
+        tax_return_document_id: document.id,
+        organization_id: document.organization_id,
+        attempts: attempt,
+        reason: reason,
+        error_class: error_class)
+      return
+    end
+
+    pending_started_at = self.class.pending_since(document.id) || document.updated_at
+    if attempt >= STUCK_ALERT_ATTEMPT || pending_started_at <= STUCK_ALERT_AFTER.ago
+      report_scan_alert!(TaxDocumentScanner::StuckPendingAlert, document, status: "pending")
+    end
+
+    delay = POLL_DELAYS[attempt]
+    self.class.record_pending_since!(document.id, pending_started_at) if self.class.pending_since(document.id).nil?
+    self.class.claim_poll_lease!(document.id, ttl: delay + POLL_LEASE_BUFFER)
+    PayrollTelemetry.log(:info, "tax_document_scan_deferred",
+      tax_return_document_id: document.id,
+      organization_id: document.organization_id,
+      attempt: attempt + 1,
+      wait_seconds: delay.to_i,
+      reason: reason,
+      error_class: error_class)
+    self.class.set(wait: delay).perform_later(document.id, document.organization_id, attempt: attempt + 1)
+  end
 
   def promote!(document, storage)
     vault_key = TaxDocumentStorage.key_for(TaxDocumentStorage::VAULT_PREFIX, organization_id: document.organization_id,
@@ -53,7 +172,8 @@ class ScanTaxReturnDocumentJob < ApplicationJob
       storage.promote!(document.quarantine_key, vault_key, content_type: document.content_type,
         checksum: document.checksum_sha256, byte_size: document.byte_size)
     rescue TaxDocumentStorage::StorageError
-      settle!(document, "error")
+      settled = settle!(document, "error")
+      report_scan_alert!(TaxDocumentScanner::ScanErrorAlert, document, status: "error") if settled
       raise
     end
 
@@ -70,7 +190,8 @@ class ScanTaxReturnDocumentJob < ApplicationJob
 
   def discard!(document, storage)
     removed = remove(storage, document.quarantine_key, document)
-    settle!(document, "infected", **(removed ? { quarantine_key: nil } : {}))
+    settled = settle!(document, "infected", **(removed ? { quarantine_key: nil } : {}))
+    report_scan_alert!(TaxDocumentScanner::InfectedDocumentAlert, document, status: "infected") if settled
   end
 
   # Compare-and-set from pending, so only one result lands and a deleted
@@ -86,6 +207,22 @@ class ScanTaxReturnDocumentJob < ApplicationJob
   def tax_system(organization_id, document_id, action, **metadata, &)
     TenantScope.as_tax_system(reason: "Scan a quarantined Tax document", actor: self.class.name,
       organization_id: organization_id, action: action, metadata: { tax_return_document_id: document_id }.merge(metadata), &)
+  end
+
+  # Scrubbed operational/security alert: table, ID, and status only — never
+  # filenames, organization names, client names, or payloads.
+  def report_scan_alert!(alert_class, document, status:)
+    Rails.error.report(
+      alert_class.new("tax_return_documents id=#{document.id} status=#{status}"),
+      handled: true,
+      severity: :error,
+      context: { job_class: self.class.name },
+      source: "tax_document_scanner"
+    )
+  rescue StandardError => error
+    PayrollTelemetry.log(:warn, "tax_document_scan_alert_failed",
+      tax_return_document_id: document.id,
+      error_class: error.class.name)
   end
 
   # A leftover object is never served or backed up, so a failed removal is

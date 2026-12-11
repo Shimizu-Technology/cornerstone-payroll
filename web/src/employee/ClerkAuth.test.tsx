@@ -104,6 +104,10 @@ it('allows Clerk to show alternative factors while keeping sign-up invitation-on
     formFieldInputShowPasswordButton: { minWidth: '44px', minHeight: '44px' },
   });
   expect(provider?.localization?.signIn?.emailCodeMfa?.subtitle).toBe('to continue to Example Kitchen');
+  expect(provider?.localization?.unstable__errors).toMatchObject({
+    form_identifier_exists__phone_number: expect.stringContaining('Choose the authenticator app instead'),
+    phone_number_exists: expect.stringContaining('Choose the authenticator app instead'),
+  });
   expect(signIn).toMatchObject({ withSignUp: false, forceRedirectUrl: '/claim' });
   expect(signIn?.appearance?.elements).toEqual({ footerAction__signIn: { display: 'none' } });
 });

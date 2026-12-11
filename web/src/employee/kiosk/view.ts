@@ -3,8 +3,8 @@
 // the .tsx files so those export only components.
 
 import { useEffect, useRef, type RefObject } from 'react';
-import type { KioskBreakSummary, KioskBreakType } from '../kiosk-api';
-import { durationShort, durationWords, formatClock, formatWeekday, siteDateKey, t } from './i18n';
+import type { KioskBreakSummary, KioskBreakType, KioskWorker } from '../kiosk-api';
+import { durationLive, durationShort, durationWords, formatClock, formatWeekday, siteDateKey, t } from './i18n';
 import { PAGE_TILES, type ActionResult, type PendingAction, type Session, type WorkerState } from './state';
 
 function isoMs(iso: string | null | undefined): number | null {
@@ -13,27 +13,64 @@ function isoMs(iso: string | null | undefined): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
-/** Tiles per page (4.7): 6 / 3 / 2, one row fewer with "I'm going home now", and on phones one fewer with a notice. */
-export function tilesPerPage(params: { phone: boolean; shortPhone: boolean; leaving: boolean; notice: boolean }): number {
-  let size: number = params.phone ? (params.shortPhone ? PAGE_TILES.shortPhone : PAGE_TILES.phone) : PAGE_TILES.tablet;
-  if (params.leaving) size -= params.phone ? 1 : 2;
+/**
+ * Tiles per page (4.7): 6 / 3 / 2, and on a phone turned sideways 4 (two rows of two) or, under
+ * Safari's address bar, 2; one row fewer with "I'm going home now", and on phones one fewer with a notice.
+ * Always whole rows of the tile grid (one column on phones, two elsewhere), and at least one row.
+ */
+export function tilesPerPage(params: {
+  phone: boolean;
+  shortPhone: boolean;
+  compact?: 'short' | boolean;
+  leaving: boolean;
+  notice: boolean;
+}): number {
+  const sideways = params.compact === 'short' ? PAGE_TILES.shortPhone : PAGE_TILES.compact;
+  let size: number = params.phone
+    ? (params.shortPhone ? PAGE_TILES.shortPhone : PAGE_TILES.phone)
+    : params.compact ? sideways : PAGE_TILES.tablet;
+  const columns = params.phone ? 1 : 2;
+  if (params.leaving) size -= columns;
   if (params.notice && params.phone) size -= 1;
-  return Math.max(1, size);
+  return Math.max(columns, Math.floor(size / columns) * columns);
 }
 
 /**
- * "since 7:02 AM · 3 h 12 min", or "since Monday 10:00 PM · 4 h 0 min" when it started on an
- * earlier day (4.5). A day name alone is a neutral fact: no "yesterday", no warning.
+ * "since 7:02 AM · 3:12:04", or "since Monday 10:00 PM · 4:00:00" when it started on an
+ * earlier day (4.5). Seconds tick live while the worker screen is open.
  */
 export function sinceLine(startIso: string | null | undefined, serverNow: number | null, timeZone: string): string {
   const start = isoMs(startIso);
   if (start === null || serverNow === null) return '';
   const time = formatClock(start, timeZone);
-  const dur = durationShort((serverNow - start) / 1000);
+  const dur = durationLive((serverNow - start) / 1000);
   if (siteDateKey(start, timeZone) !== siteDateKey(serverNow, timeZone)) {
     return t('status.sinceDay', { day: formatWeekday(start, timeZone), time, dur });
   }
   return t('status.since', { time, dur });
+}
+
+/**
+ * Today and this-week totals from the server's completed hours_summary plus any active shift's
+ * live elapsed seconds (computed from the server clock offset, never the tablet's wall clock).
+ * An unpaid meal in progress doesn't count, as the server's worked_seconds leaves it out. Meals
+ * already ended on this shift still count: the worker payload carries no break history for them.
+ */
+export function workerHoursTotals(worker: KioskWorker, serverNow: number | null): { today: string; week: string } | null {
+  const summary = worker.hours_summary;
+  if (!summary) return null;
+  const activeShift = worker.status !== 'clocked_out' ? worker.active_shift : null;
+  const shiftStart = isoMs(activeShift?.clocked_in_at);
+  const brk = worker.status === 'on_break' && worker.active_break?.break_type === 'unpaid_meal' ? worker.active_break : null;
+  const mealStart = isoMs(brk?.started_at);
+  const mealSec = mealStart !== null && serverNow !== null ? Math.max(0, (serverNow - mealStart) / 1000) : 0;
+  const activeSec = shiftStart !== null && serverNow !== null ? Math.max(0, (serverNow - shiftStart) / 1000 - mealSec) : 0;
+  const activeCountsToday = !activeShift?.clock_in_work_date || activeShift.clock_in_work_date === summary.today_date;
+  const activeCountsWeek = !activeShift?.workweek_started_on || activeShift.workweek_started_on === summary.week_start_date;
+  return {
+    today: durationShort(Math.max(0, summary.today_completed_seconds) + (activeCountsToday ? activeSec : 0)),
+    week: durationShort(Math.max(0, summary.week_completed_seconds) + (activeCountsWeek ? activeSec : 0)),
+  };
 }
 
 /** The check's fact, by the server's clock: "You clocked in on Sunday at 7:02 AM. That was 26 hours 3 minutes ago." */

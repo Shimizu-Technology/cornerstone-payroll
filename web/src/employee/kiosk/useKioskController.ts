@@ -40,6 +40,7 @@ import {
   STILL_HERE_LEAD_MS,
   STILL_HERE_MS,
   stillKeyFor,
+  UNDO_OFFER_MS,
   type ActionKind,
   type ActionResult,
   type DeviceSnapshot,
@@ -98,6 +99,9 @@ function scheduleAt(target: number, onDue: () => void): () => void {
 export function commitIsLate(now: number, commitAt: number, lastTickAt: number): boolean {
   return now - commitAt > SLEEP_GAP_MS || now - lastTickAt > SLEEP_GAP_MS;
 }
+
+/** A no-answer Undo is sent again this many times while the session lives. */
+export const UNDO_RESENDS = 2;
 
 /** Try now ignores a repeat tap for 400 ms (5, "Touch handling"). */
 export const REPEAT_TAP_MS = 400;
@@ -318,8 +322,9 @@ export interface KioskController {
   /** Still here (4.13). */
   stillHereYes: () => void;
   stillHereExit: () => void;
-  /** Success (4.12): the forgotten clock-out's fresh session opens the job tiles. */
+  /** Success (4.12): the forgotten clock-out's fresh session opens the job tiles, or Undo reverses a just-saved punch. */
   newShift: () => void;
+  undo: () => void;
   /** The idle banners (4.2): still sending, saved, couldn't save. They name no one. */
   banners: IdleBanners;
   /** The server's current time in ms (last server time plus monotonic time), for clocks. */
@@ -444,6 +449,11 @@ export function useKioskController({
       }
       const snapshot = pairSnapshot(res);
       // Persist only after validating the response shape, so a captive-portal 200 never wipes a stored token.
+      const prevToken = tokenRef.current;
+      if (prevToken && prevToken !== res.device_token) {
+        queue.reset();
+        epochRef.current += 1;
+      }
       persistToken(res.device_token);
       tokenRef.current = res.device_token;
       setDeviceToken(res.device_token);
@@ -453,7 +463,7 @@ export function useKioskController({
     } catch (err) {
       send({ type: 'SETUP_FAILED', error: setupErrorFrom(err) });
     }
-  }, [persistToken, send]);
+  }, [persistToken, queue, send]);
 
   const setupEdit = useCallback(() => send({ type: 'SETUP_EDIT' }), [send]);
   const setupBack = useCallback(() => send({ type: 'SETUP_BACK', now: monotonicNow() }), [send]);
@@ -464,14 +474,17 @@ export function useKioskController({
   const checkStatus = useCallback((onRetryable: () => void, onOk?: () => void) => {
     const token = tokenRef.current;
     if (!token || statusInFlightRef.current) return;
+    const seq = bootSeqRef.current;
     statusInFlightRef.current = true;
     kioskApi.status(token)
       .then((res) => {
+        if (tokenRef.current !== token || bootSeqRef.current !== seq) return;
         heartbeatFailuresRef.current = 0;
         send({ type: 'STATUS_OK', snapshot: res, now: monotonicNow() });
         onOk?.();
       })
       .catch((err: unknown) => {
+        if (tokenRef.current !== token || bootSeqRef.current !== seq) return;
         if (handleDeviceError(err)) return;
         onRetryable();
       })
@@ -693,9 +706,9 @@ export function useKioskController({
 
   const done = useCallback(() => {
     const s = modelRef.current.state;
-    if (s.kind !== 'success') return;
-    // The success screen already ended its session; only a forgotten clock-out's fresh one is still open.
-    clearToIdle(null, s.nextSession !== null);
+    if (s.kind !== 'success' || s.undoing) return;
+    // End the session if it was kept open for Undo or a forgotten clock-out's fresh shift.
+    clearToIdle(null, s.keepSession);
   }, [clearToIdle]);
 
   const unconfirmedExit = useCallback(() => {
@@ -757,7 +770,8 @@ export function useKioskController({
         if (epochRef.current !== epoch) return;
         if (isSessionInvalidCode(classified.code)) {
           const kindNow = modelRef.current.state.kind;
-          // A count with no session left: drop it and send nothing (4.10).
+          // A count with no session left: drop it and send nothing (4.10). A save already on the wire
+          // keeps going: the queue falls back to the commit grant once the session token is refused.
           if (kindNow === 'countdown') dropCountdown(false);
           else if (kindNow === 'saveFailed') leaveFailed(false);
           else timeOut(false);
@@ -774,13 +788,12 @@ export function useKioskController({
     return run;
   }, [clearToIdle, dropCountdown, handleDeviceError, leaveFailed, queue, send, timeOut]);
 
-  // ----- Worker actions: every one starts a countdown, or its question step (4.6 to 4.10, 4.19 to 4.21) -----
-  const beginCountdown = useCallback((kind: ActionKind, body: ActionBody, detail?: PendingDetail) => {
+  // ----- Worker actions: every one saves immediately and durably at tap time, with audited Undo on Success -----
+  const beginImmediateSave = useCallback((kind: ActionKind, body: ActionBody, detail?: PendingDetail) => {
     const s = modelRef.current.state;
     if (s.kind !== 'worker' || s.stillHere) return;
     const now = monotonicNow();
     const session = s.session;
-    // Session cover (4.10): extend first when the count could outlive the session; the commit waits for it.
     const left = session.deadline - now;
     if (left < COVER_MS) {
       const canExtend = !session.atCap && (session.maxDeadline === null || session.deadline < session.maxDeadline - 1_000);
@@ -791,6 +804,7 @@ export function useKioskController({
         return;
       }
     }
+    const atServerMs = sessionServerNow(session, modelRef.current.config.serverClock, now);
     const pending: PendingAction = {
       epoch: epochRef.current,
       kind,
@@ -798,34 +812,49 @@ export function useKioskController({
       body,
       countdownStartedAt: now,
       detail,
+      atServerMs,
     };
-    send({ type: 'START_COUNTDOWN', pending, now });
-    // The intent notice: the server learns a count started. It writes no timecard row (4.15, 8.10).
-    // "I'm going home now" isn't an intent kind: it sends nothing until it commits.
+    send({ type: 'BEGIN_SAVE', pending, now, atServerMs });
+    // The intent notice: the server's record of the tap, so a punch lost with this tab still shows as
+    // "didn't save" at the next sign-in and on the manager's list (4.15, 8.10). One that lands after its
+    // punch, or races it, is a no-op. "I'm going home now" isn't an intent kind: it sends none.
     if (kind !== 'leaving') {
       queue.sendIntent({ actionKey: pending.actionKey, kind, sessionToken: session.token, sessionDeadline: session.deadline, countdownStartedAt: now });
     }
+    // Sent at once, even with an extend in flight: a punch that hits the clock subject lock fails
+    // retryably and the queue tries again, on the commit grant if the session token is refused.
+    queue.start({
+      actionKey: pending.actionKey,
+      kind: pending.kind,
+      body: pending.body,
+      workerId: session.data.worker.id ?? null,
+      sessionToken: session.token,
+      sessionDeadline: session.deadline,
+      grant: session.grant,
+      committedAt: now,
+      atServerMs,
+    });
   }, [extendSession, queue, send]);
 
   const clockIn = useCallback((categoryId: string | null, categoryName: string | null = null) => {
     const w = workerNow(modelRef.current);
     if (!w || w.worker.status !== 'clocked_out') return;
-    beginCountdown('clock_in', {
+    beginImmediateSave('clock_in', {
       workCategoryId: categoryId,
       assignmentVersion: w.worker.assignment_version,
     }, { categoryName });
-  }, [beginCountdown]);
+  }, [beginImmediateSave]);
 
   const clockOutNow = useCallback(() => {
     const w = workerNow(modelRef.current);
     if (!w || w.worker.status !== 'working') return;
-    beginCountdown('clock_out', { shiftId: w.worker.active_shift?.id ?? null, ...shiftCheckBody(w.s) });
-  }, [beginCountdown]);
+    beginImmediateSave('clock_out', { shiftId: w.worker.active_shift?.id ?? null, ...shiftCheckBody(w.s) });
+  }, [beginImmediateSave]);
 
   const clockOut = useCallback(() => {
     const w = workerNow(modelRef.current);
     if (!w || w.worker.status !== 'working') return;
-    // A shift under 1 hour gets its own step before the count (4.21); the server's clock-in time decides.
+    // A shift under 1 hour gets its own step before saving (4.21); the server's clock-in time decides.
     const inMs = isoMs(w.worker.active_shift?.clocked_in_at);
     if (!w.s.shiftCheck && inMs !== null && w.serverMs !== null && w.serverMs - inMs < SHORT_SHIFT_MS) {
       send({ type: 'SHOW_VIEW', view: 'shortCheck' });
@@ -837,19 +866,18 @@ export function useKioskController({
   const chooseBreakType = useCallback((type: KioskBreakType) => {
     const w = workerNow(modelRef.current);
     if (!w || w.worker.status !== 'working') return;
-    beginCountdown('break_start', {
+    beginImmediateSave('break_start', {
       breakType: type,
       shiftId: w.worker.active_shift?.id ?? null,
       ...(w.s.shiftCheck === 'still_working' ? { shiftCheck: 'still_working' as const } : {}),
     });
-  }, [beginCountdown]);
+  }, [beginImmediateSave]);
 
   const startBreak = useCallback(() => {
     const w = workerNow(modelRef.current);
     if (!w || w.worker.status !== 'working') return;
     const types = breakTypesFor(w.worker, modelRef.current.config.breakTypes);
     if (types.length === 0) return;
-    // One type allowed: straight to the countdown (4.8).
     if (types.length === 1) chooseBreakType(types[0]);
     else send({ type: 'SHOW_VIEW', view: 'breakType' });
   }, [chooseBreakType, send]);
@@ -869,14 +897,14 @@ export function useKioskController({
       send({ type: 'SHOW_VIEW', view: 'mealQuestion', mealKind: kind });
       return;
     }
-    beginCountdown(kind, endBreakBody(w.s, w.worker));
-  }, [beginCountdown, send]);
+    beginImmediateSave(kind, endBreakBody(w.s, w.worker));
+  }, [beginImmediateSave, send]);
 
   const answerMeal = useCallback((fullyRelieved: boolean) => {
     const w = workerNow(modelRef.current);
     if (!w || w.s.view !== 'mealQuestion' || w.worker.status !== 'on_break') return;
-    beginCountdown(w.s.mealKind ?? 'break_end', { ...endBreakBody(w.s, w.worker), fullyRelieved });
-  }, [beginCountdown]);
+    beginImmediateSave(w.s.mealKind ?? 'break_end', { ...endBreakBody(w.s, w.worker), fullyRelieved });
+  }, [beginImmediateSave]);
 
   const answerCheck = useCallback((answer: 'still_working' | 'forgot_clock_out' | 'still_on_break' | 'forgot_break_end') => {
     const w = workerNow(modelRef.current);
@@ -886,23 +914,23 @@ export function useKioskController({
       return;
     }
     if (w.s.view !== 'shiftCheck') return;
-    // "No, I forgot to clock out": straight to one countdown, working or on a break (4.20). No meal question.
+    // "No, I forgot to clock out": straight to one save, working or on a break (4.20). No meal question.
     if (w.worker.status === 'on_break') {
-      beginCountdown('break_end_clock_out', {
+      beginImmediateSave('break_end_clock_out', {
         shiftId: w.worker.active_shift?.id ?? null,
         breakId: w.worker.active_break?.id ?? null,
         shiftCheck: 'forgot_clock_out',
       });
     } else if (w.worker.status === 'working') {
-      beginCountdown('clock_out', { shiftId: w.worker.active_shift?.id ?? null, shiftCheck: 'forgot_clock_out' });
+      beginImmediateSave('clock_out', { shiftId: w.worker.active_shift?.id ?? null, shiftCheck: 'forgot_clock_out' });
     }
-  }, [beginCountdown, send]);
+  }, [beginImmediateSave, send]);
 
   const reportLeaving = useCallback(() => {
     const w = workerNow(modelRef.current);
     if (!w || !leavingOffered(w.worker)) return;
-    beginCountdown('leaving', {}, { lostAt: w.worker.last_action_problem?.at ?? null });
-  }, [beginCountdown]);
+    beginImmediateSave('leaving', {}, { lostAt: w.worker.last_action_problem?.at ?? null });
+  }, [beginImmediateSave]);
 
   const back = useCallback(() => send({ type: 'BACK' }), [send]);
   const page = useCallback((delta: 1 | -1) => send({ type: 'PAGE', delta }), [send]);
@@ -1016,13 +1044,27 @@ export function useKioskController({
         }
         const s = modelRef.current.state;
         const session = s.kind === 'saving' || s.kind === 'saveFailed' ? s.session : null;
+        const pending = s.kind === 'saving' || s.kind === 'saveFailed' ? s.pending : null;
         const nextSession = session ? buildNextSession(event.result, session, event.sentAt) : null;
+        const forgotFlow = pending?.body.shiftCheck === 'forgot_clock_out' || pending?.body.breakCheck === 'forgot_break_end';
+        const hasReviewExceptions = 'review_exceptions' in event.result && (event.result.review_exceptions?.length ?? 0) > 0;
+        const undoable = Boolean(
+          session
+          && !nextSession
+          && !forgotFlow
+          && pending?.body.breakCheck !== 'still_on_break'
+          && !hasReviewExceptions
+          && event.result.action !== 'leaving',
+        );
+        // Undo is offered only well inside the server's 15 s limit, counted from the tap.
+        const undoUntil = pending ? pending.countdownStartedAt + UNDO_OFFER_MS : null;
+        const canUndo = undoable && undoUntil !== null && monotonicNow() < undoUntil;
         epochRef.current += 1;
-        // The session ends as the success screen appears (4.12), unless the server already replaced it.
+        // Keep the session open during the 5 s Undo window; close it on Done or auto-return.
         // A leaving report ended its session in the same transaction (8.10): nothing to send.
-        if (session && !nextSession && event.result.action !== 'leaving') endServerSession(session);
-        else if (session) queue.endSession(session.token);
-        send({ type: 'SAVE_OK', actionKey: key, result: event.result, nextSession, now: monotonicNow() });
+        if (session && !nextSession && !canUndo && event.result.action !== 'leaving') endServerSession(session);
+        else if (session && !canUndo) queue.endSession(session.token);
+        send({ type: 'SAVE_OK', actionKey: key, result: event.result, nextSession, canUndo, undoUntil, now: monotonicNow() });
         return;
       }
       case 'gaveUp':
@@ -1179,10 +1221,12 @@ export function useKioskController({
   // Any touch on a worker screen is activity; with under 60 s left it also extends in the background (7.1).
   // On the success screen a touch restarts the 15 s, but not during its first second (4.12, R3-N3).
   useEffect(() => {
-    const onActivity = () => {
+    const onActivity = (event: Event) => {
       const s = modelRef.current.state;
       const now = monotonicNow();
       if (s.kind === 'success') {
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest('[data-kiosk-undo], [data-kiosk-done], [data-kiosk-new-shift]')) return;
         if (now - s.shownAt >= INPUT_LOCK_MS) send({ type: 'SUCCESS_TAP', now });
         return;
       }
@@ -1218,11 +1262,59 @@ export function useKioskController({
   }, [queue]);
 
   // ----- Success (4.12) -----
-  const successClearsAt = model.state.kind === 'success' ? model.state.clearsAt : null;
+  const successClearsAt = model.state.kind === 'success' && !model.state.undoing ? model.state.clearsAt : null;
   useEffect(() => {
     if (successClearsAt === null) return undefined;
     return scheduleAt(successClearsAt, done);
   }, [successClearsAt, done]);
+
+  // Undo's offer ends inside the server's limit, however long taps keep the screen up.
+  const undoUntil = model.state.kind === 'success' && model.state.canUndo && !model.state.undoing ? model.state.undoUntil : null;
+  useEffect(() => {
+    if (undoUntil === null) return undefined;
+    return scheduleAt(undoUntil, () => send({ type: 'UNDO_CLOSE', now: monotonicNow() }));
+  }, [undoUntil, send]);
+
+  const undo = useCallback(() => {
+    const s = modelRef.current.state;
+    const token = tokenRef.current;
+    if (s.kind !== 'success' || !s.canUndo || s.undoing || !s.session || !s.pending || !token) return;
+    if (s.undoUntil !== null && monotonicNow() >= s.undoUntil) return;
+    const actionKey = s.pending.actionKey;
+    const sessionToken = s.session.token;
+    const undoEpoch = epochRef.current;
+    const onUndoScreen = () => epochRef.current === undoEpoch && modelRef.current.state.kind === 'success';
+    send({ type: 'UNDO_START' });
+    // No answer may still mean it was undone. The server checks for a replay before its 15 s window,
+    // so the same request is safe to send again while the session lives.
+    const attempt = (resendsLeft: number) => {
+      kioskApi.undoAction(token, sessionToken, { actionKey })
+        .then((res) => {
+          if (!onUndoScreen()) return;
+          lastActivityRef.current = monotonicNow();
+          send({ type: 'UNDO_OK', worker: res.worker, serverNow: res.server_now, now: monotonicNow() });
+        })
+        .catch((err: unknown) => {
+          if (!onUndoScreen()) return;
+          if (handleDeviceError(err)) return;
+          if (classifyKioskError(err).type === 'retryable') {
+            const sNow = modelRef.current.state;
+            const live = sNow.kind === 'success' && sNow.session !== null && monotonicNow() < sNow.session.deadline;
+            if (resendsLeft > 0 && live) attempt(resendsLeft - 1);
+            else send({ type: 'UNDO_FAILED', errorKey: 'success.undoUnknown', now: monotonicNow() });
+            return;
+          }
+          const code = err instanceof KioskApiError ? err.code : '';
+          const expired = code === 'undo_window_expired'
+            || code === 'undo_not_available'
+            || code === 'undo_not_latest'
+            || code === 'action_not_found'
+            || isSessionInvalidCode(code);
+          send({ type: 'UNDO_FAILED', errorKey: expired ? 'success.undoExpired' : 'success.undoFailed', now: monotonicNow() });
+        });
+    };
+    attempt(UNDO_RESENDS);
+  }, [handleDeviceError, send]);
 
   const newShift = useCallback(() => {
     const s = modelRef.current.state;
@@ -1293,6 +1385,7 @@ export function useKioskController({
     stillHereYes,
     stillHereExit,
     newShift,
+    undo,
     banners,
     serverNow,
   };

@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render as rtlRender, screen, within, type RenderOptions } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import { closeoutChecklistsApi, type RunChecklist, type RunChecklistItem } from '@/services/closeout-checklists';
 import { PayRunCloseoutChecklist } from './PayRunCloseoutChecklist';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 vi.mock('@/services/closeout-checklists', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/services/closeout-checklists')>(),
@@ -103,7 +105,7 @@ describe('Pay-run close-out checklist', { timeout: 15_000 }, () => {
     expect(screen.queryByRole('button', { name: /Mark/ })).toBeNull();
   });
 
-  it('shows a refusal under the item and keeps it open', async () => {
+  it('reports a refusal as an error toast and keeps the item open', async () => {
     vi.mocked(closeoutChecklistsApi.getRun).mockResolvedValue(run([item({ proof_required: false })]));
     vi.mocked(closeoutChecklistsApi.updateRunItem).mockRejectedValue(new ApiError('This pay run was voided, so its checklist is read-only.', 422));
     open();
@@ -111,7 +113,7 @@ describe('Pay-run close-out checklist', { timeout: 15_000 }, () => {
     const row = await screen.findByRole('listitem', { name: 'Confirm EFTPS deposit' });
     await user.click(within(row).getByRole('button', { name: 'Mark Confirm EFTPS deposit done' }));
     await user.click(within(row).getByRole('button', { name: 'Confirm done' }));
-    expect((await within(row).findByRole('alert')).textContent).toBe('This pay run was voided, so its checklist is read-only. Nothing was saved.');
+    expect((await screen.findByRole('alert')).textContent).toContain('This pay run was voided, so its checklist is read-only. Nothing was saved.');
     expect(within(row).getByText('Open')).toBeTruthy();
   });
 
@@ -162,7 +164,7 @@ describe('Pay-run close-out checklist', { timeout: 15_000 }, () => {
       const row = await screen.findByRole('listitem', { name: 'Confirm EFTPS deposit' });
       await user.click(within(row).getByRole('button', { name: 'Mark Confirm EFTPS deposit done' }));
       await user.click(within(row).getByRole('button', { name: 'Confirm done' }));
-      expect((await within(row).findByRole('alert')).textContent).toBe('Payroll couldn’t confirm whether this saved. Reload the pay run to check before trying again.');
+      expect((await screen.findByRole('alert')).textContent).toContain('Payroll couldn’t confirm whether this saved. Reload the pay run to check before trying again.');
       cleanup();
     }
   });
