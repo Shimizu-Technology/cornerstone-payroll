@@ -5,8 +5,10 @@ import { expect, test, type Page } from '@playwright/test';
 
 const ANSWER_DELAY_MS = 150;
 
-async function fixture(page: Page) {
-  const requests: { path: string; query: string; at: number; answeredAt?: number }[] = [];
+type SeenRequest = { path: string; query: string; at: number; answeredAt?: number };
+
+async function fixture(page: Page): Promise<{ requests: SeenRequest[]; sockets: () => number }> {
+  const requests: SeenRequest[] = [];
   let sockets = 0;
   await page.routeWebSocket(/\/cable\?ticket=/, (socket) => {
     sockets += 1;
@@ -70,7 +72,7 @@ test('moving between pages keeps one live connection and asks for no new ticket 
   await expect.poll(sockets).toBe(1);
   await expect.poll(() => requests.filter((request) => request.path === '/cable_ticket').length).toBe(1);
   // Let the connected-refresh read land before counting page changes.
-  const badgeCounts = (list: typeof requests) => list.filter((request) => request.path === '/admin/client_inbox/counts' && request.query === '');
+  const badgeCounts = (list: SeenRequest[]): SeenRequest[] => list.filter((request) => request.path === '/admin/client_inbox/counts' && request.query === '');
   await expect.poll(() => badgeCounts(requests).length).toBe(2);
   await page.waitForTimeout(ANSWER_DELAY_MS * 2);
   const before = requests.length;

@@ -15,6 +15,13 @@ function notifyInboxConsumers(): void {
   }, 50);
 }
 
+// Re-reads the counts only. Unlike portal-work-changed, nothing reloads an open conversation,
+// so a mark-read can't cause another mark-read.
+const COUNTS_STALE = 'portal-counts-stale';
+export function refreshPortalCounts(): void {
+  globalThis.window?.dispatchEvent(new Event(COUNTS_STALE));
+}
+
 // B-04: live pending changes for a client company with payroll.firm_ops on.
 // Off, or if the lookup fails, the count stays 0 as before.
 async function clientPendingChanges(companyId: number | null): Promise<number> {
@@ -80,6 +87,7 @@ function startFeed(identity: string, role: string | undefined, companyId: number
   const timer = window.setInterval(() => void refresh(), 60_000);
   window.addEventListener('focus', scheduleRefresh);
   window.addEventListener('portal-work-changed', scheduleRefresh);
+  window.addEventListener(COUNTS_STALE, scheduleRefresh);
   document.addEventListener('visibilitychange', scheduleRefresh);
   // While connected, the server pushes every change. Without a connection,
   // a page change re-reads the counts as it always has.
@@ -98,6 +106,7 @@ function startFeed(identity: string, role: string | undefined, companyId: number
     clearTimeout(pendingRefresh);
     window.removeEventListener('focus', scheduleRefresh);
     window.removeEventListener('portal-work-changed', scheduleRefresh);
+    window.removeEventListener(COUNTS_STALE, scheduleRefresh);
     document.removeEventListener('visibilitychange', scheduleRefresh);
   };
   feeds.set(identity, feed);

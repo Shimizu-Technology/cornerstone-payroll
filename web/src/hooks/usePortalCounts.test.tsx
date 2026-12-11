@@ -2,7 +2,7 @@
 import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createMemoryRouter, MemoryRouter, RouterProvider, useNavigate } from 'react-router';
-import { usePortalCounts } from './usePortalCounts';
+import { refreshPortalCounts, usePortalCounts } from './usePortalCounts';
 const mocks = vi.hoisted(() => ({ role: 'manager', userId: 3 as number | null, companyId: 2, counts: vi.fn(), unreadCount: vi.fn(), summary: vi.fn(), subscribe: vi.fn() }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: mocks.userId === null ? null : { id: mocks.userId, role: mocks.role } }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: mocks.companyId }) }));
@@ -28,6 +28,21 @@ it('uses the personal unread-count endpoint for client Messages', async () => {
   await waitFor(() => expect(result.current?.unread_count).toBe(207));
   expect(result.current?.pending_changes).toBe(0);
   expect(mocks.counts).not.toHaveBeenCalled();
+});
+
+it('re-reads client Messages after the client reads a conversation, without a page change or portal-work-changed', async () => {
+  mocks.role = 'client';
+  mocks.unreadCount.mockResolvedValue({ data: { unread_count: 1 } });
+  const workChanged = vi.fn();
+  window.addEventListener('portal-work-changed', workChanged);
+  const { result } = renderHook(usePortalCounts, { wrapper: MemoryRouter });
+  await waitFor(() => expect(result.current?.unread_count).toBe(1));
+  mocks.unreadCount.mockResolvedValue({ data: { unread_count: 0 } });
+  await act(async () => { refreshPortalCounts(); });
+  await waitFor(() => expect(result.current?.unread_count).toBe(0));
+  // A conversation reloads on portal-work-changed, which could mark it read again.
+  expect(workChanged).not.toHaveBeenCalled();
+  window.removeEventListener('portal-work-changed', workChanged);
 });
 
 it('uses live client pending changes while payroll.firm_ops is on', async () => {
