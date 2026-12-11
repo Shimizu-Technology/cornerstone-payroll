@@ -1,0 +1,42 @@
+{
+  "_comment": "Shared Sentry text-redaction vectors. Read by api/spec/initializers/sentry_spec.rb (CornerstoneSentry.redact_string) and web/src/lib/sentry.test.tsx (redactSensitiveText); both must produce `expected` exactly. All values are synthetic.",
+  "redacted": [
+    { "input": "SSN 123-45-6789", "expected": "SSN [REDACTED]" },
+    { "input": "SSN 123 45 6789", "expected": "SSN [REDACTED]" },
+    { "input": "dotted SSN 123.45.6789 on file", "expected": "dotted SSN [REDACTED] on file" },
+    { "input": "ssn123456789", "expected": "ssn[REDACTED]" },
+    { "input": "EIN 12-3456789", "expected": "EIN [REDACTED]" },
+    { "input": "account 1234 5678 9012", "expected": "account [REDACTED]" },
+    { "input": "account 1234-5678-9012", "expected": "account [REDACTED]" },
+    { "input": "card 4111 1111 1111 1111 declined", "expected": "card [REDACTED] declined" },
+    { "input": "acct_123456789012", "expected": "acct_[REDACTED]" },
+    { "input": "routing 121000358", "expected": "routing [REDACTED]" },
+    { "input": "12345678901234567890", "expected": "[REDACTED]" },
+    { "input": "jane.doe+payroll@example.test", "expected": "[REDACTED]" },
+    {
+      "input": "redeem token 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 failed",
+      "expected": "redeem token [REDACTED] failed"
+    },
+    {
+      "input": "/api/v1/tax_portal/invitations/3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+      "expected": "/api/v1/tax_portal/invitations/[REDACTED]"
+    },
+    { "input": "digest=e3b0c44298fc1c149afbf4c8996fb924", "expected": "digest=[REDACTED]" },
+    { "input": "session aZ3_kQ9-mP2xL7vR4tY8wE1uI6oN5bC0dF", "expected": "session [REDACTED]" },
+    { "input": "Upload failed for Smith_2025_W-2.pdf", "expected": "Upload failed for [REDACTED].pdf" },
+    { "input": "Could not scan IMG_0042.HEIC or k1-statement.xlsx", "expected": "Could not scan [REDACTED].HEIC or [REDACTED].xlsx" }
+  ],
+  "preserved": [
+    "Failed to load pay run 42 (HTTP 502) for 2026-12",
+    "Gross pay 2,500.00 and net pay 1980.75 for period 2026-12-01 to 2026-12-15",
+    "Refund 1234.56 due 2027-04-15; balance 12,345.67",
+    "Tax years 2024 2025 2026 were filed",
+    "Version 1.2.3 at 203.0.113 retry 3 of 5",
+    "PayrollSubmissionDocumentsController#download",
+    "tax_portal_invitations_redeem_controller_action_name",
+    "Cannot read properties of undefined (reading 'filing_status')",
+    "TaxPanelErrorBoundary caught a render error in ReturnDocumentsPanel",
+    "Document 17 for return 2025 is still scanning",
+    "Unsupported file type: pdf"
+  ]
+}

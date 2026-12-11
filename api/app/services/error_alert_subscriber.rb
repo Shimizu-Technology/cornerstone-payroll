@@ -62,7 +62,10 @@ class ErrorAlertSubscriber
       environment = extract_environment
       release_sha = extract_release_sha
       request_id = extract_request_id(context)
-      scrubbed_message = ErrorAlertScrubber.scrub(error.message)
+      scrubbed_message = ErrorAlertScrubber.scrub(
+        error.message,
+        db_error: SensitiveTextPatterns.db_error_in_chain?(error)
+      )
       occurred_at = @now.call.utc.iso8601
 
       payload = {

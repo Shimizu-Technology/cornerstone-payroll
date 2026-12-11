@@ -28,13 +28,28 @@ export interface SentryHookOptions {
 
 const REDACTED = '[REDACTED]';
 
+// Keep these text patterns identical to api/lib/sensitive_text_patterns.rb.
+// Both sides' tests read api/spec/fixtures/files/sentry_redaction_vectors.json.
+//
 // Digit lookarounds catch prefixed/suffixed identifiers (ssn123456789,
-// emp_123456789, acct_123456789012), space-separated SSNs/EINs, URL-encoded
-// SSNs (aligned with backend SSN_SHAPED_PARAM_VALUE_PATTERN), 18+ digit runs,
-// and email addresses.
+// emp_123456789, acct_123456789012), space-separated or dotted SSNs/EINs,
+// 4-4-4 grouped account numbers, URL-encoded SSNs (aligned with backend
+// SSN_SHAPED_PARAM_VALUE_PATTERN), 8+ digit runs, and email addresses.
+// Hex runs of 32+ characters cover Tax Client Portal invite tokens and
+// SHA-256 digests; base64url runs of 32+ mixing upper case, lower case and
+// digits cover urlsafe tokens. Both run first so a digit run inside a token
+// can't split it. Document file names keep only their extension.
+const HEX_TOKEN_PATTERN = /(?<![0-9A-Za-z])[0-9A-Fa-f]{32,}(?![0-9A-Za-z])/g;
+const BASE64URL_TOKEN_PATTERN =
+  /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*[A-Z])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-])/g;
+const DOCUMENT_FILENAME_PATTERN =
+  /(?<![A-Za-z0-9._-])[A-Za-z0-9._-]+\.(pdf|jpe?g|png|gif|heic|heif|tiff?|webp|bmp|docx?|xlsx?|csv|txt|rtf|zip|qbo|qfx|ofx)(?![A-Za-z0-9])/gi;
 const URL_ENCODED_SSN_PATTERN = /(?<!\d)\d{3}(?:%20|%2D|\+)\d{2}(?:%20|%2D|\+)\d{4}(?!\d)/gi;
-const SSN_PATTERN = /(?<!\d)\d{3}[-\s]?\d{2}[-\s]?\d{4}(?!\d)/g;
+const SSN_PATTERN = /(?<!\d)(?:\d{3}[-\s]?\d{2}[-\s]?\d{4}|\d{3}\.\d{2}\.\d{4})(?!\d)/g;
 const EIN_PATTERN = /(?<!\d)\d{2}[-\s]?\d{7}(?!\d)/g;
+// Runs of years ("2024 2025 2026") stay readable.
+const GROUPED_ACCOUNT_PATTERN =
+  /(?<!\d)(?!(?:(?:19|20)\d{2}[-\s]){2,}(?:19|20)\d{2}(?!\d))\d{4}(?:[-\s]\d{4}){2,}(?!\d)/g;
 const LONG_DIGIT_PATTERN = /(?<!\d)\d{8,}(?!\d)/g;
 const EMAIL_PATTERN =
   /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
@@ -296,6 +311,29 @@ const SENSITIVE_EXACT_KEYS = new Set([
   'cookies',
   'set_cookie',
   'ip_address',
+  'location',
+  'latitude',
+  'longitude',
+  'accuracy_meters',
+  // Tax Practice and Tax Client Portal fields (#983-#985).
+  'filename',
+  'file_name',
+  'client_display_name',
+  'dependents',
+  'income_sources',
+  'other_income',
+  'balance_due',
+  'balance_due_cents',
+  'filing_status',
+  'irs_confirmation',
+  'drt_confirmation',
+  'notice_number',
+  'checksum_sha256',
+  'disclosure_text_sha256',
+  'digest',
+  'q',
+  'search',
+  'comments',
 ]);
 
 const SENSITIVE_KEY_SEGMENTS = new Set([
@@ -426,9 +464,13 @@ export function shouldEnableSentry(options: SentryGateOptions = {}): boolean {
 
 export function redactSensitiveText(value: string): string {
   return value
+    .replace(HEX_TOKEN_PATTERN, REDACTED)
+    .replace(BASE64URL_TOKEN_PATTERN, REDACTED)
+    .replace(DOCUMENT_FILENAME_PATTERN, `${REDACTED}.$1`)
     .replace(URL_ENCODED_SSN_PATTERN, REDACTED)
     .replace(SSN_PATTERN, REDACTED)
     .replace(EIN_PATTERN, REDACTED)
+    .replace(GROUPED_ACCOUNT_PATTERN, REDACTED)
     .replace(LONG_DIGIT_PATTERN, REDACTED)
     .replace(EMAIL_PATTERN, REDACTED);
 }
@@ -436,6 +478,52 @@ export function redactSensitiveText(value: string): string {
 export function stripUrlQuery(rawUrl: string): string {
   const withoutQuery = rawUrl.split(/[?#]/, 1)[0] ?? '';
   return redactSensitiveText(withoutQuery);
+}
+
+/**
+ * Keeps the path and query keys; every query value becomes [REDACTED] and the
+ * fragment (which can carry an invite #token=) is dropped.
+ */
+export function redactUrlQuery(rawUrl: string): string {
+  const withoutFragment = rawUrl.split('#', 1)[0] ?? '';
+  const queryStart = withoutFragment.indexOf('?');
+  if (queryStart === -1) return redactSensitiveText(withoutFragment);
+
+  const path = redactSensitiveText(withoutFragment.slice(0, queryStart));
+  const query = withoutFragment.slice(queryStart + 1);
+  if (!query) return path;
+
+  const redactedQuery = query
+    .split('&')
+    .map((pair) => {
+      const separator = pair.indexOf('=');
+      return separator === -1 ? REDACTED : `${redactSensitiveText(pair.slice(0, separator))}=${REDACTED}`;
+    })
+    .join('&');
+  return `${path}?${redactedQuery}`;
+}
+
+const TRACE_CONTEXT_ID_KEYS = ['trace_id', 'span_id', 'parent_span_id'] as const;
+const TRACE_CONTEXT_ID_PATTERN = /^(?:[0-9a-f]{16}|[0-9a-f]{32})$/;
+
+// Trace and span IDs are opaque hex that the token pattern would otherwise
+// redact; keep well-formed ones so Sentry can still link events.
+function restoreTraceIds(scrubbed: unknown, original: unknown): unknown {
+  if (!scrubbed || typeof scrubbed !== 'object' || !original || typeof original !== 'object') {
+    return scrubbed;
+  }
+  const originalTrace = (original as Record<string, unknown>).trace;
+  const scrubbedTrace = (scrubbed as Record<string, unknown>).trace;
+  if (!originalTrace || typeof originalTrace !== 'object' || !scrubbedTrace || typeof scrubbedTrace !== 'object') {
+    return scrubbed;
+  }
+  for (const key of TRACE_CONTEXT_ID_KEYS) {
+    const value = (originalTrace as Record<string, unknown>)[key];
+    if (typeof value === 'string' && TRACE_CONTEXT_ID_PATTERN.test(value)) {
+      (scrubbedTrace as Record<string, unknown>)[key] = value;
+    }
+  }
+  return scrubbed;
 }
 
 function scrubUnknown(value: unknown, depth = 0, ancestors = new Set<object>()): unknown {
@@ -561,7 +649,7 @@ export function createBeforeBreadcrumb(
           if (BREADCRUMB_DROPPED_KEYS.has(key.toLowerCase())) continue;
           if (BREADCRUMB_URL_KEYS.has(key) && typeof value === 'string') {
             if (isAssistedW4Url(value)) return null;
-            cleanedData[key] = stripUrlQuery(value);
+            cleanedData[key] = redactUrlQuery(value);
           } else if (isSensitiveKey(key)) {
             cleanedData[key] = REDACTED;
           } else {
@@ -694,7 +782,7 @@ export function createBeforeSend(
       if (next.request) {
         const cleanedRequest: NonNullable<ErrorEvent['request']> = {};
         if (typeof next.request.url === 'string') {
-          cleanedRequest.url = stripUrlQuery(next.request.url);
+          cleanedRequest.url = redactUrlQuery(next.request.url);
         }
         if (typeof next.request.method === 'string') {
           cleanedRequest.method = next.request.method;
@@ -714,7 +802,7 @@ export function createBeforeSend(
       }
 
       if (next.contexts) {
-        next.contexts = scrubUnknown(next.contexts) as ErrorEvent['contexts'];
+        next.contexts = restoreTraceIds(scrubUnknown(next.contexts), next.contexts) as ErrorEvent['contexts'];
       }
 
       if (Array.isArray(next.breadcrumbs)) {

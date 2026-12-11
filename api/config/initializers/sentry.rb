@@ -3,6 +3,7 @@
 require "set"
 require Rails.root.join("lib/local_deployment")
 require Rails.root.join("lib/process_role")
+require Rails.root.join("lib/sensitive_text_patterns")
 require Rails.root.join("lib/staging_outbound_policy")
 
 # Privacy-hardened Sentry error tracking configuration.
@@ -14,10 +15,10 @@ require Rails.root.join("lib/staging_outbound_policy")
 # never leave our servers.
 module CornerstoneSentry
   REDACTED = "[REDACTED]"
-  SSN_PATTERN = /(?<!\d)\d{3}[-\s]?\d{2}[-\s]?\d{4}(?!\d)/
-  EIN_PATTERN = /(?<!\d)\d{2}[-\s]?\d{7}(?!\d)/
-  LONG_DIGIT_PATTERN = /(?<!\d)\d{8,}(?!\d)/
-  EMAIL_PATTERN = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/
+  # Text patterns live in lib/sensitive_text_patterns.rb, shared with the
+  # error alert emails (ErrorAlertScrubber).
+  TRACE_CONTEXT_ID_KEYS = %w[trace_id span_id parent_span_id].freeze
+  TRACE_CONTEXT_ID_PATTERN = /\A(?:[0-9a-f]{16}|[0-9a-f]{32})\z/
   ALLOWED_USER_KEYS = %w[id role].freeze
   URL_DATA_KEYS = %w[url path from to].freeze
   BLOCKED_BREADCRUMB_CATEGORIES = /\A(?:sql\.active_record|.*\.active_job|active_job|db\.|redis)/i
@@ -90,50 +91,49 @@ module CornerstoneSentry
   def redact_string(value)
     return value unless value.is_a?(String)
 
+    patterns = SensitiveTextPatterns
     redacted = value
+      .gsub(patterns::HEX_TOKEN_PATTERN, REDACTED)
+      .gsub(patterns::BASE64URL_TOKEN_PATTERN, REDACTED)
+      .gsub(patterns::DOCUMENT_FILENAME_PATTERN) { "#{REDACTED}.#{Regexp.last_match(1)}" }
     redacted = redacted.gsub(SSN_SHAPED_PARAM_VALUE_PATTERN, REDACTED) if defined?(SSN_SHAPED_PARAM_VALUE_PATTERN)
-    redacted
-      .gsub(SSN_PATTERN, REDACTED)
-      .gsub(EIN_PATTERN, REDACTED)
-      .gsub(LONG_DIGIT_PATTERN, REDACTED)
-      .gsub(EMAIL_PATTERN, REDACTED)
+    redacted = redacted
+      .gsub(patterns::SSN_PATTERN, REDACTED)
+      .gsub(patterns::EIN_PATTERN, REDACTED)
+      .gsub(patterns::GROUPED_ACCOUNT_PATTERN, REDACTED)
+      .gsub(patterns::LONG_DIGIT_PATTERN, REDACTED)
+      .gsub(patterns::EMAIL_PATTERN, REDACTED)
+    patterns.redact_db_details(redacted, REDACTED)
   end
 
-  def first_line_only(value)
+  # A database error keeps only its first line, with echoed input values redacted.
+  def redact_db_message(value)
     return value unless value.is_a?(String)
 
-    value.split(/\r?\n/, 2).first.to_s
-  end
-
-  def db_statement_exception_type?(type_name)
-    name = type_name.to_s
-    return false if name.empty?
-    return true if name.start_with?("PG::")
-
-    klass = name.safe_constantize
-    return false unless klass.is_a?(Class)
-
-    (defined?(ActiveRecord::StatementInvalid) && klass <= ActiveRecord::StatementInvalid) ||
-      (defined?(PG::Error) && klass <= PG::Error)
-  end
-
-  def db_statement_exception_in_chain?(exception)
-    seen = Set.new
-    current = exception
-    while current && !seen.include?(current.object_id)
-      seen << current.object_id
-      return true if defined?(ActiveRecord::StatementInvalid) && current.is_a?(ActiveRecord::StatementInvalid)
-      return true if defined?(PG::Error) && current.is_a?(PG::Error)
-
-      current = current.respond_to?(:cause) ? current.cause : nil
-    end
-    false
+    SensitiveTextPatterns.redact_db_values(SensitiveTextPatterns.first_line(value), REDACTED)
   end
 
   def strip_url_query(url)
     return url unless url.is_a?(String)
 
     redact_string(url.split(/[?#]/, 2).first.to_s)
+  end
+
+  # Keeps the path and query keys; every query value becomes [REDACTED] and
+  # the fragment (which can carry an invite #token=) is dropped.
+  def redact_url_query(url)
+    return url unless url.is_a?(String)
+
+    without_fragment = url.split("#", 2).first.to_s
+    path, query = without_fragment.split("?", 2)
+    path = redact_string(path.to_s)
+    return path if query.nil? || query.empty?
+
+    redacted_query = query.split("&").map do |pair|
+      key, separator, = pair.partition("=")
+      separator.empty? ? REDACTED : "#{redact_string(key)}=#{REDACTED}"
+    end
+    "#{path}?#{redacted_query.join('&')}"
   end
 
   def scrub_hash(hash, filter: parameter_filter)
@@ -161,7 +161,7 @@ module CornerstoneSentry
 
     filter = parameter_filter
     hint_exception = hint.is_a?(Hash) ? hint[:exception] : nil
-    db_hint_exception = db_statement_exception_in_chain?(hint_exception)
+    db_hint_exception = SensitiveTextPatterns.db_error_in_chain?(hint_exception)
 
     event.server_name = nil if event.respond_to?(:server_name=)
 
@@ -183,7 +183,7 @@ module CornerstoneSentry
     end
 
     if event.message.is_a?(String) && !event.message.empty?
-      message = db_hint_exception ? first_line_only(event.message) : event.message
+      message = db_hint_exception ? redact_db_message(event.message) : event.message
       event.message = redact_string(message)
     end
 
@@ -192,9 +192,7 @@ module CornerstoneSentry
         next unless single_exception.value.is_a?(String)
 
         value = single_exception.value
-        if db_hint_exception || db_statement_exception_type?(single_exception.type)
-          value = first_line_only(value)
-        end
+        value = redact_db_message(value) if db_hint_exception || SensitiveTextPatterns.db_error_type?(single_exception.type)
         single_exception.value = redact_string(value)
       end
     end
@@ -204,7 +202,7 @@ module CornerstoneSentry
     end
 
     if event.contexts.is_a?(Hash) && !event.contexts.empty?
-      event.contexts = scrub_hash(event.contexts, filter: filter)
+      event.contexts = restore_trace_ids(scrub_hash(event.contexts, filter: filter), event.contexts)
     end
 
     scrub_request!(event.request, filter: filter) if event.respond_to?(:request) && event.request
@@ -230,7 +228,7 @@ module CornerstoneSentry
 
     if breadcrumb.data.is_a?(Hash) && !breadcrumb.data.empty?
       sanitized = breadcrumb.data.each_with_object({}) do |(key, value), memo|
-        memo[key] = URL_DATA_KEYS.include?(key.to_s) && value.is_a?(String) ? strip_url_query(value) : value
+        memo[key] = URL_DATA_KEYS.include?(key.to_s) && value.is_a?(String) ? redact_url_query(value) : value
       end
       breadcrumb.data = scrub_hash(sanitized)
     end
@@ -241,12 +239,31 @@ module CornerstoneSentry
   end
 
   def scrub_request!(request, filter: parameter_filter)
-    request.url = strip_url_query(request.url) if request.url.is_a?(String)
+    request.url = redact_url_query(request.url) if request.url.is_a?(String)
     request.query_string = nil
     request.data = scrub_value(request.data, filter: filter) if request.data
     request.headers = {} if request.headers
     request.cookies = {} if request.cookies
     request.env = {} if request.env
+  end
+
+  # Trace and span IDs are opaque hex that the token pattern would otherwise
+  # redact; keep well-formed ones so Sentry can still link events.
+  def restore_trace_ids(scrubbed, original)
+    return scrubbed unless scrubbed.is_a?(Hash) && original.is_a?(Hash)
+
+    trace_key = original.key?(:trace) ? :trace : "trace"
+    original_trace = original[trace_key]
+    scrubbed_trace = scrubbed[trace_key]
+    return scrubbed unless original_trace.is_a?(Hash) && scrubbed_trace.is_a?(Hash)
+
+    original_trace.each do |key, value|
+      next unless TRACE_CONTEXT_ID_KEYS.include?(key.to_s)
+      next unless value.is_a?(String) && value.match?(TRACE_CONTEXT_ID_PATTERN)
+
+      scrubbed_trace[key] = value
+    end
+    scrubbed
   end
 
   def deep_dup_strings(value)
