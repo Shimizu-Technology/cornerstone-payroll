@@ -1545,5 +1545,55 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect((within(row).getByRole('button', { name: 'Renew' }) as HTMLButtonElement).disabled).toBe(true);
       expect(within(row).getByText(/Setup already runs to the 90-day limit/)).toBeTruthy();
     });
+
+    it('hides Change site while the module is paused and updates an active pairing banner when a pending kiosk moves', async () => {
+      const secondSite = { id: '6', name: 'Hagatna Annex', code: 'HAG', timezone: 'Pacific/Guam', status: 'active' as const };
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValueOnce(workspace({
+        module_open: false,
+        sites: [workspace().sites[0], secondSite],
+      }));
+      const firstRender = renderPage();
+      const pausedRow = await screen.findByTestId('device-row-10');
+      expect(within(pausedRow).queryByRole('button', { name: 'Change site' })).toBeNull();
+      firstRender.unmount();
+
+      const pendingDevice: AdminKioskDevice = {
+        ...device,
+        id: '11',
+        name: 'Back Desk',
+        status: 'pending_pairing',
+        paired_at: null,
+        expires_at: null,
+        pairing_expires_at: iso(15 * 60_000),
+      };
+      const movedPending: AdminKioskDevice = {
+        ...pendingDevice,
+        id: '12',
+        site_id: '6',
+        site_name: 'Hagatna Annex',
+      };
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace')
+        .mockResolvedValueOnce(workspace({ sites: [workspace().sites[0], secondSite], devices: [] }))
+        .mockResolvedValueOnce(workspace({ sites: [workspace().sites[0], secondSite], devices: [pendingDevice] }))
+        .mockResolvedValue(workspace({ sites: [workspace().sites[0], secondSite], devices: [movedPending] }));
+      vi.spyOn(timekeepingKiosksApi, 'createDevice').mockResolvedValue({
+        device: pendingDevice,
+        pairing_code: 'M0V3-C0DE',
+        pairing_expires_at: iso(15 * 60_000),
+      });
+      vi.spyOn(timekeepingKiosksApi, 'changeDeviceSite').mockResolvedValue({ device: movedPending });
+
+      renderPage();
+      fireEvent.change(await screen.findByLabelText('Kiosk name'), { target: { value: 'Back Desk' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create pairing code' }));
+      expect(await screen.findByText(/Back Desk \(Tamuning Clinic\)/)).toBeTruthy();
+
+      const pendingRow = await screen.findByTestId('device-row-11');
+      fireEvent.click(within(pendingRow).getByRole('button', { name: 'Change site' }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Move time clock' }));
+
+      expect(await screen.findByText(/Back Desk \(Hagatna Annex\)/)).toBeTruthy();
+    });
   });
 });

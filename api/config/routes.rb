@@ -638,6 +638,7 @@ Rails.application.routes.draw do
           resource :entitlements, only: [ :show, :update ], controller: "organizations/entitlements"
           resource :config_defaults, only: [ :show, :update ], controller: "organizations/config_defaults"
           resource :checklist_defaults, only: [ :show, :update ], controller: "organizations/checklist_defaults"
+          resource :portal_host, only: [ :show, :update ], controller: "organizations/portal_host"
           resources :module_switches, only: [ :index, :update ], param: :key,
             constraints: { key: /[^\/]+/ }, format: false, controller: "organizations/module_switches"
           resources :compliance_clearances, only: [ :index, :create ], controller: "organizations/compliance_clearances" do
@@ -943,7 +944,9 @@ Rails.application.routes.draw do
         get "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#show_worker"
         put "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#assign_worker"
         post "timekeeping_assignments/sites", to: "timekeeping_assignments#create_site"
+        patch "timekeeping_assignments/sites/:id", to: "timekeeping_assignments#update_site"
         post "timekeeping_assignments/sites/:id/archive", to: "timekeeping_assignments#archive_site"
+        post "timekeeping_assignments/sites/:id/unarchive", to: "timekeeping_assignments#unarchive_site"
         post "timekeeping_assignments/review_groups", to: "timekeeping_assignments#create_review_group"
         post "timekeeping_assignments/review_groups/:id/archive", to: "timekeeping_assignments#archive_review_group"
         post "timekeeping_assignments/review_groups/:id/reviewers", to: "timekeeping_assignments#assign_reviewer"
@@ -960,6 +963,7 @@ Rails.application.routes.draw do
         post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"
         post "timekeeping_kiosks/:id/unlock", to: "timekeeping_kiosks#unlock"
         post "timekeeping_kiosks/:id/renew", to: "timekeeping_kiosks#renew"
+        patch "timekeeping_kiosks/devices/:id/site", to: "timekeeping_kiosks#change_site"
         post "timekeeping_kiosks/unlock_all", to: "timekeeping_kiosks#unlock_all"
         get "timekeeping_kiosks/unsaved_actions", to: "timekeeping_kiosks#unsaved_actions"
         post "timekeeping_kiosks/unsaved_actions/:id/handle", to: "timekeeping_kiosks#handle_unsaved_action"

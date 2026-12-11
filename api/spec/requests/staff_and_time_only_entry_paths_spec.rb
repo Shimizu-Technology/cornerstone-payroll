@@ -437,5 +437,36 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
         params: { reason: "Wrong company" }.to_json, headers: staff_headers(staff_only)
       expect(response).to have_http_status(:not_found)
     end
+
+    it "excludes tax_client logins from time-only grants, candidates, /auth/me entry links, and employee time-only routes" do
+      tax_client = create(:user, role: :tax_client, organization: organization, company: nil,
+        email: "tax.client@entry-demo.example", clerk_id: "user_entry_tax_client")
+
+      post "/api/v1/admin/timekeeping_time_only_grants",
+        params: { user_id: tax_client.id, reason: "Costing" }.to_json, headers: staff_headers(staff_only)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("code" => "invalid_user")
+
+      get "/api/v1/admin/timekeeping_time_only_grants", headers: staff_headers(staff_only)
+      expect(response).to have_http_status(:ok)
+      candidate_ids = response.parsed_body.fetch("candidates").map { |candidate| candidate.fetch("id") }
+      expect(candidate_ids).not_to include(tax_client.id.to_s)
+      expect(WorkspaceDestinations.time_entry_url(tax_client)).to be_nil
+
+      get "/api/v1/auth/me", headers: bearer(tax_client.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true)
+      expect(response).to have_http_status(:ok)
+      body = response.parsed_body
+      expect(body.fetch("roles")).to include("tax_client" => true, "employee_links_count" => 0, "tax_staff" => false)
+      expect(body.fetch("user")).not_to have_key("employee_app_url")
+      expect(body.fetch("user")).not_to have_key("time_entry_url")
+
+      get "/api/v1/employee/workspaces", headers: demo_headers(tax_client)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "tax_client_route_forbidden")
+
+      get "/api/v1/employee/time_only", headers: grant_headers(tax_client, 1)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "tax_client_route_forbidden")
+    end
   end
 end

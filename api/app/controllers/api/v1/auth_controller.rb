@@ -16,15 +16,15 @@ module Api
           current_company_id
         elsif current_user.client?
           company_ids.include?(current_user.company_id) ? current_user.company_id : nil
-        elsif current_user.tax_only? || current_user.time_supervisor?
+        elsif current_user.tax_only? || current_user.tax_client? || current_user.time_supervisor?
           nil
         else
           current_user.company_id
         end
-        links = (Current.view_as_grant || current_user.tax_only?) ? [] : openable_employee_links
+        links = (Current.view_as_grant || current_user.tax_only? || current_user.tax_client?) ? [] : openable_employee_links
         # Tax Practice refuses View-As and Clerk-impersonated (act claim) sessions,
         # so /auth/me never advertises the workspace for either.
-        tax_staff = !Current.view_as_grant && @clerk_token_payload&.key?("act") != true &&
+        tax_staff = !Current.view_as_grant && !current_user.tax_client? && @clerk_token_payload&.key?("act") != true &&
           current_user.active_tax_staff_access_grant?
         payload = {
           user: {
@@ -57,12 +57,14 @@ module Api
           entitlements: PlatformEntitlements::Presenter.auth_summary(user: current_user, company: current_company)
         }
         payload[:roles][:time_supervisor] = true if current_user.time_supervisor? && !Current.view_as_grant
+        payload[:roles][:tax_client] = true if current_user.tax_client? && !Current.view_as_grant
         # Menu switch for a login with more than one role (p2.01 / #874). Each
         # destination still checks its own permission on every request.
+        # Tax client logins stay strictly isolated to the Tax Client Portal.
         if current_user.tax_only? && !Current.view_as_grant
           url = TaxStaffAccess::EntranceUrl.resolve
           payload[:user][:tax_staff_entrance_url] = url if url
-        elsif !Current.view_as_grant
+        elsif !Current.view_as_grant && !current_user.tax_client?
           if current_user.portal_employee? || current_user.time_supervisor?
             url = employee_app_url
             payload[:user][:employee_app_url] = url if url
@@ -123,6 +125,14 @@ module Api
       end
 
       def allow_client_subdomain_token?
+        action_name == "me"
+      end
+
+      def allow_tax_portal_origin_token?
+        action_name == "me"
+      end
+
+      def allow_tax_client_route?
         action_name == "me"
       end
     end

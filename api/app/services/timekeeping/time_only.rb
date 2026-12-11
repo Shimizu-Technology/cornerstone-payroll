@@ -18,7 +18,7 @@ module Timekeeping
     MAX_MINUTES = 1440
     MAX_TEXT = 500
     RECENT_ENTRY_LIMIT = 50
-    REFUSED_ROLES = %w[client tax_only].freeze
+    REFUSED_ROLES = %w[client tax_only tax_client].freeze
 
     class Error < StandardError
       attr_reader :code, :status, :details
