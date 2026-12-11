@@ -409,6 +409,15 @@ export async function openKiosk(page: Page, options: KioskOptions = {}): Promise
   const existing = mocks.get(page);
   if (existing) {
     if (options.unpaired) throw new Error('openKiosk: reopen an unpaired time clock in a new page');
+    // Let the last run's kiosk calls (often the fire-and-forget sessions/end) finish before the
+    // reload. A reload cancels a cross-origin fetch still in its CORS preflight, and WebKit
+    // reports that cancel as "Fetch API cannot load … due to access control checks", which
+    // reaches `collectErrors` as a page error. Punches the old mock holds on purpose never answer.
+    const held = existing.state.held.length;
+    await expect.poll(() => page.evaluate(() => (window as KioskE2EWindow).__e2eKioskInFlight ?? 0), {
+      message: 'the last run\'s kiosk calls finished before the reload',
+      timeout: 5_000,
+    }).toBeLessThanOrEqual(held);
     existing.state = state;
   } else {
     const holder: Holder = { state, aborted: 0, statuses: new Map() };
@@ -453,7 +462,23 @@ async function installKiosk(context: BrowserContext, holder: Holder, options: Ki
   }
   await serveFonts(context);
   await context.route('**/api/v1/kiosk/**', (route) => handle(route, holder));
+  // Counts the page's unanswered kiosk calls, so `openKiosk` can wait for them before a reload.
+  await context.addInitScript(() => {
+    const w = window as KioskE2EWindow;
+    const send = window.fetch.bind(window);
+    w.__e2eKioskInFlight = 0;
+    window.fetch = (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (!url.includes('/api/v1/kiosk/')) return send(input, init);
+      w.__e2eKioskInFlight = (w.__e2eKioskInFlight ?? 0) + 1;
+      return send(input, init).finally(() => {
+        w.__e2eKioskInFlight = (w.__e2eKioskInFlight ?? 1) - 1;
+      });
+    };
+  });
 }
+
+type KioskE2EWindow = Window & { __e2eKioskInFlight?: number };
 
 /** Moves the fake clock, firing every timer on the way (the 250 ms ticks too, so no sleep is detected). */
 export async function advance(page: Page, ms: number): Promise<void> {
