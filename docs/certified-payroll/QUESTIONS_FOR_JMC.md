@@ -11,7 +11,7 @@
 Request redacted or representative copies of:
 1. **Two recent weekly certified payroll reports** (WH-347 PDFs and/or portal upload spreadsheets exported from QuickBooks Enterprise) — ideally one week with a worker splitting across two projects or trades.
 2. **One real daily field ticket** (completed or blank template) showing every field currently filled out and who signs it.
-3. **One or two active contract Wage Determinations** (for example, `GU20260001` vs. NDAA `GU20260002` / `GU20260010`) plus the list of trade classifications JMC actually uses on site.
+3. **One or two active contract Wage Determinations** (for example, `GU20260001` vs. NDAA `GU20260002` / `GU20260010`, or **USDOL WD `2015-5693`** attached to a GovGuam DOA Form 295 contract) plus the list of trade classifications JMC actually uses on site.
 
 ---
 
@@ -24,8 +24,8 @@ Request redacted or representative copies of:
   *Why it matters:* If yes, Guam H-2B rules (highest-of-DBA-or-CCPWR wage floor, `22 GCA § 3106` local wage parity, GDOL approved-site/trade locks, `$80/wk` board-and-lodging deduction gate, and the monthly GDOL Workplace Report due by the 7th) move up in priority. If no, `payroll.certified_payroll.h2b_guam` stays switched off for Phase 1.
 
 ### B. Prime Contractors, Agencies & Submission Portals
-- **Q3. What mix of projects do you run — federal military (e.g., NAVFAC Marianas / USACE), other federal/federally assisted, Government of Guam (`5 GCA Ch. 55` / DPW), and private commercial?**  
-  *Why it matters:* Confirms which `funding_regime` options and mixed federal/private week splits are needed on day one.
+- **Q3. `[Priority]` What mix of projects do you run — federal military (e.g., NAVFAC Marianas / USACE), other federal/federally assisted, Government of Guam construction (including GSA/DPW bids carrying DOA Form 295 / `5 GCA §§ 5801–5805` with USDOL WD `2015-5693`, `5 GCA Ch. 55`, or layered federal + GovGuam clauses), and private commercial?**  
+  *Why it matters:* Real GovGuam construction solicitations (for example, June 2026 GSA IFB `GSA-031-26`) use DOA Form 295 (`5 GCA §§ 5801–5805` + WD `2015-5693` + 10 paid holidays + invoice certifications) rather than a GDOL Chapter 55 schedule, and federally assisted GovGuam jobs can layer both federal and local rules. Confirms which layered project regimes and mixed public/private week splits are needed on day one.
 - **Q4. `[Priority]` For each prime contractor or agency, how must certified payrolls be submitted — paper/PDF Form WH-347, LCPtracker upload, eMars, RMS attachment, or a prime-specific spreadsheet?**  
   *Why it matters:* Decides whether Phase 1 requires only Form WH-347 PDF (Rev. Jan 2025, exp. `01/31/2028`), an LCPtracker code-mapped CSV/Excel export, or both — and whether primes require **"No Work Performed"** statements during idle weeks.
 - **Q5. Who is authorized to sign the weekly Statement of Compliance, and do your primes accept authenticated electronic signatures or require wet ink?**  
@@ -34,7 +34,7 @@ Request redacted or representative copies of:
 ### C. Projects, Wage Determinations & Trade Splits
 - **Q6. How many active prevailing-wage contracts do you run concurrently, and how often do new projects or option-year/modification WD updates arrive?**  
   *Why it matters:* Confirms how frequently operators add projects and mid-contract WD revisions (`29 CFR 1.6(c)(2)(iii)`).
-- **Q7. Have you ever needed a missing-trade conformance (`SF-1444`) or retroactive back-pay adjustment after award?**  
+- **Q7. Have you ever needed a missing-trade conformance (`SF-1444`) or retroactive back-pay adjustment after award (for example, Laborers on a non-NDAA `GU20260001` contract, which lists no Laborer classification)?**  
   *Why it matters:* Confirms whether retroactive conformance workflows belong in Phase 2 or later.
 - **Q8. `[Priority]` How often does one worker split a single week — or a single workday — across two projects, or across two trade classifications (for example, Laborer in the morning and Equipment Operator in the afternoon)?**  
   *Why it matters:* Determines how prominent mid-shift project/trade switching (`timekeeping_work_lines`) must be on the phone/kiosk clock, and confirms whether mixed-rate overtime uses the default **weighted-average regular rate** (`29 CFR 778.115`) or a documented advance **rate-in-effect** agreement (`29 U.S.C. 207(g)(2)`).
@@ -69,8 +69,8 @@ These settle the operating boundary between the **client** and the **Cornerstone
 
 - **B1. `[Priority]` Operating model split:** Which weekly steps will JMC's incoming payroll operator handle in the client portal versus what Cornerstone bureau staff will review, run, or file (timecard approval, WD setup/updates, pay run calculation, WH-347 generation, portal upload, tax deposits/quarterly returns)?
 - **B2. Statement of Compliance signing responsibility:** Confirm that an authorized officer or payroll supervisor **at JMC** (not an outside bureau staff member, unless explicitly authorized as an agent who pays/supervises payment under `29 CFR 5.5(a)(3)(ii)(C)`) will execute the Statement of Compliance e-signature, and that the service agreement spells out liability clearly.
-- **B3. Official WH-347 template verification:** Confirm the bureau's current reference WH-347 PDF matches **OMB 1235-0008, Rev. January 2025, exp. `01/31/2028`** (not older `09/30/2026` editions missing the `Final` checkbox, WD number/mod field, apprentice level, and split fringe credit vs. cash-in-lieu columns).
-- **B4. Wage Determination maintenance ownership:** When a contract receives a Friday SAM.gov modification, option exercise, or IDIQ anniversary update, who enters and verifies the new WD revision in Cornerstone (client project manager vs. bureau staff)?
+- **B3. Official WH-347 template verification:** Confirm the bureau's current reference WH-347 PDF matches **OMB 1235-0008, Rev. January 2025, exp. `01/31/2028`** (not older `09/30/2026` editions missing the `Final` checkbox, WD number/mod field, apprentice level, and Columns 6B/6C), and share a copy so engineering can verify exact printed column headers (6B/6C weekly totals) and Statement of Compliance Box 5 wording before locking PDF coordinates.
+- **B4. Wage Determination maintenance ownership:** When a contract receives a SAM.gov modification, option exercise, IDIQ anniversary update, or GovGuam renewal WD update, who enters and verifies the new WD revision in Cornerstone (client project manager vs. bureau staff)?
 - **B5. Parallel-run acceptance bar:** How many consecutive weekly parallel runs against QuickBooks Enterprise should match to the penny (gross, weighted OT, cash fringe, taxes, net pay, and WH-347 totals) before JMC cuts over?
 - **B6. Commercial packaging & pricing inputs:** Should Certified Payroll be offered as a standalone company add-on (`company.certified_payroll`) priced per company + active worker/project tier, and what bureau service fee (if any) applies for managed certified payroll review? *(Keep commercial pricing decisions out of code; track separately in firm pricing docs.)*
-- **B7. Broader Guam construction pipeline:** Beyond JMC, do other prospective construction clients (for example, through local contractor associations or trade schools) have immediate needs for GovGuam `5 GCA Ch. 55` reports, registered apprentices, funded fringe plans, or H-2B monthly reporting? That informs the sequencing of Phases 2–4 after Phase 1 launches.
+- **B7. Broader Guam construction pipeline:** Beyond JMC, do other prospective construction clients (for example, through local contractor associations or trade schools) have immediate needs for GovGuam DOA Form 295 (`5 GCA §§ 5801–5805` / WD `2015-5693`) or `5 GCA Ch. 55` reports, registered apprentices, funded fringe plans, or H-2B monthly reporting? That informs the sequencing of Phases 2–4 after Phase 1 launches.
