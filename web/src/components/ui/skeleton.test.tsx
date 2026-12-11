@@ -6,12 +6,16 @@ import { LoadingRegion, PageSkeleton, Skeleton, UpdatingIndicator } from './skel
 afterEach(cleanup);
 
 describe('loading placeholders', () => {
-  it('hides bars from screen readers and names the region once', () => {
+  it('hides bars from screen readers and announces the region once', () => {
     render(<LoadingRegion label="Loading employees"><Skeleton className="h-4" /><Skeleton className="h-4" /></LoadingRegion>);
     const status = screen.getByRole('status');
-    expect(status.getAttribute('aria-busy')).toBe('true');
     expect(status.textContent).toBe('Loading employees');
-    expect(status.querySelectorAll('[aria-hidden="true"]').length).toBeGreaterThan(0);
+    // A busy live region isn't announced, so the busy flag sits on the wrapper.
+    expect(status.hasAttribute('aria-busy')).toBe(false);
+    const region = status.parentElement!;
+    expect(region.getAttribute('aria-busy')).toBe('true');
+    expect(region.querySelector('[aria-hidden="true"]')?.contains(status)).toBe(false);
+    expect(region.querySelectorAll('[aria-hidden="true"] div').length).toBe(2);
   });
 
   it('stays still, so it costs nothing to draw and never moves for people who turn motion off', () => {

@@ -20,13 +20,14 @@ export function Skeleton({ className }: SkeletonProps) {
 }
 
 /**
- * Wraps placeholders shaped like the content on its way: one polite status with
- * the label for screen readers, and the bars hidden from them.
+ * Wraps placeholders shaped like the content on its way. The region is busy; the
+ * status inside it is not, so screen readers announce the label. The bars are
+ * hidden from them.
  */
 export function LoadingRegion({ label, children, className }: { label: string; children: ReactNode; className?: string }): ReactElement {
   return (
-    <div role="status" aria-busy="true" aria-live="polite" className={className}>
-      <span className="sr-only">{label}</span>
+    <div aria-busy="true" className={className}>
+      <span role="status" className="sr-only">{label}</span>
       <div aria-hidden="true">{children}</div>
     </div>
   );

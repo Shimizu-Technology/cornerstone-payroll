@@ -59,8 +59,8 @@ it('reserves the attention area while it checks, without showing either dashboar
   render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
   // Skeleton bars shaped like the card, with one status for screen readers.
   const status = screen.getAllByRole('status').find((node) => node.textContent === 'Checking for payroll approvals…');
-  expect(status?.getAttribute('aria-busy')).toBe('true');
-  expect(status?.parentElement?.className).toContain('min-h-24');
+  expect(status?.closest('[aria-busy="true"]')).not.toBeNull();
+  expect(status?.closest('[aria-busy="true"]')?.parentElement?.className).toContain('min-h-24');
   expect(screen.queryByText('Legacy pay period files card')).toBeNull();
 });
 

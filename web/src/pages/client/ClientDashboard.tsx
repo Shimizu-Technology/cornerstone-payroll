@@ -20,6 +20,8 @@ import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { ClientAttentionCard, ClientNextActionCard } from './ClientDashboardNextAction';
 
 type ClientDashboardStats = Awaited<ReturnType<typeof clientReportsApi.dashboard>>['stats'];
+/** Companies whose dashboard came back with no recent payrolls this session, so a return visit doesn't reserve the card. */
+const withoutRecentPayrolls = new Set<number | null>();
 
 interface ClientDashboardPayload {
   companyId: number | null;
@@ -113,6 +115,8 @@ export function ClientDashboard(): ReactElement {
           clientDocumentsApi.list({ per_page: 1 }),
         ]);
         if (cancelled) return;
+        if (dashboard.stats?.recent_payrolls?.length) withoutRecentPayrolls.delete(requestedCompanyId);
+        else withoutRecentPayrolls.add(requestedCompanyId);
         setDashboardPayload({
           companyId: requestedCompanyId,
           stats: dashboard.stats,
@@ -332,7 +336,7 @@ export function ClientDashboard(): ReactElement {
           />
         </div>
 
-        {loading ? (
+        {loading && !withoutRecentPayrolls.has(activeCompanyId) ? (
           <Card>
             <CardHeader>
               <CardTitle>Recent payrolls</CardTitle>

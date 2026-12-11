@@ -16,6 +16,8 @@ import { canWriteCompany } from '@/lib/company-write-access';
 import { employeesPath, importedPayRunPath, newEmployeePath, payRunPath, payRunsPath } from '@/lib/routes';
 
 interface DashboardPayload { companyId: number | null; stats: DashboardResponse['stats'] }
+/** Clients whose Home came back with no recent payrolls this session, so a return visit doesn't reserve the card. */
+const withoutRecentPayrolls = new Set<number | null>();
 function StatCard({ title, value, subtitle, loading }: { title: string; value: string | number; subtitle?: string; loading: boolean }): ReactElement {
   return <Card><CardContent className="pt-5">
     <p className="text-xs font-semibold text-neutral-600">{title}</p>
@@ -47,6 +49,8 @@ export function Dashboard(): ReactElement {
       try {
         const response = await reportsApi.dashboard();
         if (!cancelled) {
+          if (response.stats?.recent_payrolls?.length) withoutRecentPayrolls.delete(requestedCompanyId);
+          else withoutRecentPayrolls.add(requestedCompanyId);
           setDashboardPayload({ companyId: requestedCompanyId, stats: response.stats });
         }
       } catch (err) {
@@ -118,7 +122,7 @@ export function Dashboard(): ReactElement {
         <p className="mt-2 text-lg font-semibold tabular-nums text-neutral-950">{formatCurrency(lastAdjustment.total_net)}</p>
       </CardContent></Card>}
 
-      {loading && <Card><CardHeader><h2 className="font-display text-lg font-bold text-neutral-950">Recent payrolls</h2></CardHeader><CardContent>
+      {loading && !withoutRecentPayrolls.has(activeCompanyId) && <Card><CardHeader><h2 className="font-display text-lg font-bold text-neutral-950">Recent payrolls</h2></CardHeader><CardContent>
         <LoadingRegion label="Loading recent payrolls"><ListRowsSkeleton rows={3} /></LoadingRegion>
       </CardContent></Card>}
       {!!stats?.recent_payrolls?.length && <Card><CardHeader><h2 className="font-display text-lg font-bold text-neutral-950">Recent payrolls</h2></CardHeader><CardContent className="space-y-2">
