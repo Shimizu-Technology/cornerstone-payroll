@@ -31,7 +31,9 @@ module Api
         else
           current_user.company_id
         end
-        links = if Current.view_as_grant || current_user.tax_only? || current_user.tax_client? || tax_portal_only_session
+        impersonated = @clerk_token_payload&.key?("act") == true
+        links = if Current.view_as_grant || current_user.tax_client? || tax_portal_only_session ||
+            (current_user.tax_only? && impersonated)
           []
         else
           openable_employee_links
@@ -39,7 +41,7 @@ module Api
         # Tax Practice refuses View-As and Clerk-impersonated (act claim) sessions,
         # so /auth/me never advertises the workspace for either.
         tax_staff = !Current.view_as_grant && !current_user.tax_client? && !tax_portal_only_session &&
-          @clerk_token_payload&.key?("act") != true && current_user.active_tax_staff_access_grant?
+          !impersonated && current_user.active_tax_staff_access_grant?
         portal_links = tax_portal_switcher_links
         portal_workspaces = tax_portal_switcher_workspaces(portal_links)
         payload = {
@@ -77,13 +79,21 @@ module Api
         }
         payload[:roles][:time_supervisor] = true if current_user.time_supervisor? && !Current.view_as_grant && !tax_portal_only_session
         payload[:roles][:tax_client] = true if current_user.tax_client? && !Current.view_as_grant
-        # Menu switch for a login with more than one role (p2.01 / #874). Each
+        # Menu switch for a login with more than one role (p2.01 / #874 / p2.12). Each
         # destination still checks its own permission on every request.
         # Tax client logins and portal-origin sessions stay strictly isolated
         # to the Tax Client Portal.
         if current_user.tax_only? && !Current.view_as_grant && !tax_portal_only_session
           url = TaxStaffAccess::EntranceUrl.resolve
           payload[:user][:tax_staff_entrance_url] = url if url
+          unless impersonated
+            employee_url = WorkspaceDestinations.employee_app_url(current_user)
+            payload[:user][:employee_app_url] = employee_url if employee_url
+            views = EmployeeLinks::AppUrl.employee_views_for_login(current_user)
+            payload[:user][:employee_app_urls] = views if views.size > 1
+            time_entry_url = WorkspaceDestinations.time_entry_url(current_user)
+            payload[:user][:time_entry_url] = time_entry_url if time_entry_url
+          end
         elsif !Current.view_as_grant && !current_user.tax_client? && !tax_portal_only_session
           if current_user.portal_employee? || current_user.time_supervisor?
             url = employee_app_url

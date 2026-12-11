@@ -50,7 +50,7 @@ module Api
           granted = TimekeepingTimeOnlyGrant.active.where(company_id: current_company.id).pluck(:user_id)
           scope = User.active.where(organization_id: current_company.organization_id)
             .where.not(role: Timekeeping::TimeOnly::REFUSED_ROLES).where.not(id: granted)
-            .includes(:company).order(:name, :id)
+            .includes(:company, :organization).order(:name, :id)
 
           eligible = []
           offset = 0
