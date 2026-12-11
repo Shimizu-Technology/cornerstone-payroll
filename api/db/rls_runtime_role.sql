@@ -12,6 +12,8 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.tax_audit_logs FROM payr
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.tax_return_workflow_events FROM payroll_app;
 -- tax_return_consents are revoked, never deleted; payroll_app holds no DELETE (#974).
 REVOKE DELETE ON TABLE public.tax_return_consents FROM payroll_app;
+-- tax_client_account_links are revoked, never hard-deleted; payroll_app holds no DELETE (#983).
+REVOKE DELETE ON TABLE public.tax_client_account_links FROM payroll_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO payroll_app;
 -- The only cross-company read the runtime role gets: a decision, never rows.
 GRANT EXECUTE ON FUNCTION payroll_employee_login_link_decision(bigint, bigint, bigint[]) TO payroll_app;

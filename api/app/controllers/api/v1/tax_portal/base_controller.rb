@@ -284,7 +284,13 @@ module Api
         end
 
         def render_portal_mfa_required!(user)
-          body = MfaPolicy.denial_body(@clerk_token_payload)
+          raw_body = MfaPolicy.denial_body(@clerk_token_payload)
+          portal_error = if raw_body[:code] == MfaPolicy::ENROLLMENT_REQUIRED_CODE
+            "Set up two-step sign-in before accessing Tax Client Portal."
+          else
+            "Multi-factor authentication is required before accessing Tax Client Portal."
+          end
+          body = raw_body.merge(error: portal_error)
           record_tax_audit!(
             "security",
             action: "authentication#mfa_required_denied",

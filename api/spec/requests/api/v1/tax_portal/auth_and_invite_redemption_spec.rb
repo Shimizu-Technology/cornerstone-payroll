@@ -391,6 +391,28 @@ RSpec.describe "Tax Client Portal auth, cross-org links, MFA-gated redemption, a
       expect(response).to have_http_status(:not_found)
       expect(response.parsed_body).to eq({ "error" => "Not found" })
     end
+
+    it "returns 503 identity_service_unavailable on Clerk lookup failure and fails closed without an email claim" do
+      client_b = create_tax_client!(org_b, first_name: "LookupFail")
+      invite, raw_token = create_invite!(org: org_b, client: client_b, invited_email: "lookup.fail@example.test")
+
+      # Missing email claim outside production fails closed instead of trusting link.invited_email.
+      post "/api/v1/tax_portal/invitations/redeem",
+        params: { token: raw_token },
+        headers: jwt_headers(sub: "user_p302_no_email_claim", azp: org_b_portal_origin)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("verified_email_required")
+
+      # Clerk API lookup failure returns retryable 503 identity_service_unavailable.
+      clerk_stub = instance_double(ClerkInvitationService, configured?: true, fetch_user: nil)
+      allow(ClerkInvitationService).to receive(:new).and_return(clerk_stub)
+      post "/api/v1/tax_portal/invitations/redeem",
+        params: { token: raw_token },
+        headers: jwt_headers(sub: "user_p302_clerk_down", azp: org_b_portal_origin)
+      expect(response).to have_http_status(:service_unavailable)
+      expect(response.parsed_body["code"]).to eq("identity_service_unavailable")
+      expect(TenantScope.with_tax_staff(org_b.id) { invite.reload.status }).to eq("invited")
+    end
   end
 
   describe "TaxPortal::BaseController §1.5 security matrix & cross-org independence" do

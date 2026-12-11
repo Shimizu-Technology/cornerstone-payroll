@@ -266,7 +266,16 @@ RSpec.describe "Tax Client Portal links database guards", :rls do
           "VALUES (#{org_a.id}, #{client_a1.id}, 'self', 'invited', now(), now())"
         )
       end
-      expect(connection.exec_delete("DELETE FROM tax_client_account_links WHERE id = #{link_a1.id}")).to eq(0)
+      refused(/permission denied/) do
+        connection.exec_delete("DELETE FROM tax_client_account_links WHERE id = #{link_a1.id}")
+      end
+    end
+
+    # Even in Tax staff scope, payroll_app holds no DELETE on tax_client_account_links.
+    TenantScope.with_tax_staff(org_a.id) do
+      refused(/permission denied/) do
+        connection.exec_delete("DELETE FROM tax_client_account_links WHERE id = #{link_a1.id}")
+      end
     end
 
     # Payroll company scope sees zero rows from both direct query and tax_portal_links_for_user.

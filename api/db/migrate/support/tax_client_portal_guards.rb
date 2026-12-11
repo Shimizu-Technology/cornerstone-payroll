@@ -45,9 +45,23 @@ module TaxClientPortalGuards
   def self.schema_sql(schema)
     [
       trigger_sql,
+      table_grants_sql(schema),
       links_for_user_sql(schema),
       invite_by_digest_sql(schema)
     ].join("\n")
+  end
+
+  def self.table_grants_sql(schema)
+    target = PG::Connection.quote_ident(schema)
+    <<~SQL
+      DO $tax_client_account_links_table_grants$
+      BEGIN
+        IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'payroll_app') THEN
+          REVOKE DELETE ON TABLE #{target}.#{TABLE} FROM payroll_app;
+        END IF;
+      END;
+      $tax_client_account_links_table_grants$;
+    SQL
   end
 
   def self.trigger_sql

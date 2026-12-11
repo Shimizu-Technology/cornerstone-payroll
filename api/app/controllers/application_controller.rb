@@ -62,6 +62,11 @@ class ApplicationController < ActionController::API
   def track_authenticated_user_activity
     return if view_as_requested?
     return unless current_user.is_a?(User)
+    if !current_user.tax_client? &&
+        (@tax_portal_only_auth_session == true ||
+          TaxPortalOriginRegistry.portal_origin?(@clerk_token_payload&.fetch("azp", nil)))
+      return
+    end
 
     session_id = @clerk_token_payload&.fetch("sid", nil)
     return unless current_user.authenticated_activity_write_due?(session_id: session_id)

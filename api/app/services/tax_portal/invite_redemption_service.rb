@@ -73,110 +73,132 @@ module TaxPortal
       actor = @current_user || "tax_portal_invite_redemption"
       outcome = nil
 
-      TenantScope.as_tax_system(
-        reason: "Redeem Tax Client Portal invitation",
-        actor: actor,
-        organization_id: invite.organization_id,
-        action: "tax_portal_invitations#redeem"
-      ) do
-        ActiveRecord::Base.transaction do
-          link = TaxClientAccountLink.lock("FOR UPDATE").find_by(id: invite.id, organization_id: invite.organization_id)
-          unless valid_locked_invite?(link, digest)
-            outcome = not_found(
-              "Invite token invalid, expired, or already used",
-              organization_id: invite.organization_id,
-              tax_client_id: invite.tax_client_id
-            )
-            raise ActiveRecord::Rollback
-          end
+      begin
+        TenantScope.as_tax_system(
+          reason: "Redeem Tax Client Portal invitation",
+          actor: actor,
+          organization_id: invite.organization_id,
+          action: "tax_portal_invitations#redeem"
+        ) do
+          ActiveRecord::Base.transaction do
+            link = TaxClientAccountLink.lock("FOR UPDATE").find_by(id: invite.id, organization_id: invite.organization_id)
+            unless valid_locked_invite?(link, digest)
+              outcome = not_found(
+                "Invite token invalid, expired, or already used",
+                organization_id: invite.organization_id,
+                tax_client_id: invite.tax_client_id
+              )
+              raise ActiveRecord::Rollback
+            end
 
-          organization = Organization.find_by(id: link.organization_id)
-          tax_client = link.tax_client
-          unless organization&.active? && client_portal_switch_active?(organization.id) &&
-              tax_client.present? && tax_client.archived_at.nil? && tax_client.system_kind.nil?
-            outcome = not_found(
-              "Organization inactive, client archived, or org.tax_practice.client_portal is off",
+            organization = Organization.find_by(id: link.organization_id)
+            tax_client = link.tax_client
+            unless organization&.active? && client_portal_switch_active?(organization.id) &&
+                tax_client.present? && tax_client.archived_at.nil? && tax_client.system_kind.nil?
+              outcome = not_found(
+                "Organization inactive, client archived, or org.tax_practice.client_portal is off",
+                organization_id: link.organization_id,
+                tax_client_id: link.tax_client_id
+              )
+              raise ActiveRecord::Rollback
+            end
+
+            basis_failure = validate_non_self_authority(link)
+            if basis_failure
+              outcome = basis_failure
+              raise ActiveRecord::Rollback
+            end
+
+            user, created_user, user_failure = resolve_or_create_user!(link, organization)
+            if user_failure
+              outcome = user_failure
+              raise ActiveRecord::Rollback
+            end
+
+            if duplicate_active_link?(link, user)
+              outcome = refused(
+                :conflict,
+                code: "portal_link_already_active",
+                error: "This account is already linked to this tax client profile.",
+                audit_reason: "Duplicate active Tax Client Portal link refused",
+                organization_id: link.organization_id,
+                tax_client_id: link.tax_client_id
+              )
+              raise ActiveRecord::Rollback
+            end
+
+            now = Time.current
+            link.update!(
+              user_id: user.id,
+              status: "active",
+              accepted_at: now,
+              invite_token_digest: nil,
+              invite_expires_at: nil
+            )
+
+            append_redemption_audit!(link: link, user: user, created_user: created_user)
+
+            outcome = Result.new(
+              ok: true,
+              status: :ok,
+              payload: {
+                link: serialize_link(link, organization),
+                user: {
+                  id: user.id,
+                  email: user.email,
+                  name: user.name,
+                  role: user.role
+                }
+              },
+              error_code: nil,
+              audit_reason: nil,
               organization_id: link.organization_id,
               tax_client_id: link.tax_client_id
             )
-            raise ActiveRecord::Rollback
           end
-
-          basis_failure = validate_non_self_authority(link)
-          if basis_failure
-            outcome = basis_failure
-            raise ActiveRecord::Rollback
-          end
-
-          user, created_user, user_failure = resolve_or_create_user!(link, organization)
-          if user_failure
-            outcome = user_failure
-            raise ActiveRecord::Rollback
-          end
-
-          if duplicate_active_link?(link, user)
-            outcome = refused(
-              :conflict,
-              code: "portal_link_already_active",
-              error: "This account is already linked to this tax client profile.",
-              audit_reason: "Duplicate active Tax Client Portal link refused",
-              organization_id: link.organization_id,
-              tax_client_id: link.tax_client_id
-            )
-            raise ActiveRecord::Rollback
-          end
-
-          now = Time.current
-          link.update!(
-            user_id: user.id,
-            status: "active",
-            accepted_at: now,
-            invite_token_digest: nil,
-            invite_expires_at: nil
-          )
-
-          TaxAuditLog.append!(
-            organization_id: link.organization_id,
-            actor_type: "tax_client",
-            actor_user_id: user.id,
-            event_category: "mutation",
-            action: "tax_portal_invitations#redeem",
-            outcome: "success",
-            http_status: 200,
-            resource_type: "TaxClientAccountLink",
-            resource_id: link.id.to_s,
-            tax_client_id: link.tax_client_id,
-            ip_address: @request.remote_ip,
-            user_agent: @request.user_agent,
-            request_id: @request.request_id,
-            metadata: {
-              relationship: link.relationship,
-              authorization_basis: link.authorization_basis,
-              created_tax_client_user: created_user
-            }.compact
-          )
-
-          outcome = Result.new(
-            ok: true,
-            status: :ok,
-            payload: {
-              link: serialize_link(link, organization),
-              user: {
-                id: user.id,
-                email: user.email,
-                name: user.name,
-                role: user.role
-              }
-            },
-            error_code: nil,
-            audit_reason: nil,
-            organization_id: link.organization_id,
-            tax_client_id: link.tax_client_id
-          )
         end
+      rescue ActiveRecord::StatementInvalid => error
+        raise TaxAuditLog::AppendFailed, error.message if audit_append_statement_error?(error)
+
+        raise
       end
 
       outcome
+    rescue ActiveRecord::RecordInvalid => error
+      if error.record.is_a?(TaxClientAccountLink) && error.record.errors[:tax_return_consent].any?
+        return refused(
+          :unprocessable_content,
+          code: "authorization_consent_required",
+          error: "An active §7216 Disclosure consent is required before activating this portal link.",
+          audit_reason: "Non-self portal link §7216 disclosure consent expired during redemption",
+          organization_id: invite.organization_id,
+          tax_client_id: invite.tax_client_id
+        )
+      end
+
+      if error.record.is_a?(User) && error.record.errors.added?(:clerk_id, :taken)
+        return refused(
+          :conflict,
+          code: "account_already_bound",
+          error: "This sign-in is already linked to an account. Please retry your invitation.",
+          audit_reason: "Concurrent account binding refused portal invite redemption (account_already_bound)",
+          organization_id: invite.organization_id,
+          tax_client_id: invite.tax_client_id
+        )
+      end
+
+      if error.record.is_a?(User) && error.record.errors.added?(:email, :taken)
+        return refused(
+          :conflict,
+          code: "email_already_in_use",
+          error: "An account with this email already exists. Sign in with your existing account or contact your tax firm.",
+          audit_reason: "Duplicate email validation refused portal invite redemption (email_already_in_use)",
+          organization_id: invite.organization_id,
+          tax_client_id: invite.tax_client_id
+        )
+      end
+
+      raise
     rescue ActiveRecord::RecordNotUnique => error
       conflict_code, conflict_message =
         if error.message.include?("idx_tax_client_account_links_active_user_client")
@@ -253,7 +275,22 @@ module TaxPortal
         return [ @current_user, false, nil ]
       end
 
-      identity = resolve_clerk_identity(link)
+      identity = resolve_clerk_identity
+      if identity[:lookup_failed]
+        return [
+          nil,
+          false,
+          refused(
+            :service_unavailable,
+            code: "identity_service_unavailable",
+            error: "Could not verify your sign-in right now. Please try again shortly.",
+            audit_reason: "Clerk identity lookup failed during portal invite redemption",
+            organization_id: link.organization_id,
+            tax_client_id: link.tax_client_id
+          )
+        ]
+      end
+
       email = identity[:email]
       if email.blank?
         return [
@@ -306,23 +343,54 @@ module TaxPortal
       [ user, true, nil ]
     end
 
-    def resolve_clerk_identity(link)
+    def resolve_clerk_identity
       if @clerk.configured?
         clerk_user = @clerk.fetch_user(@clerk_user_id)
         if clerk_user.is_a?(Hash)
           summary = ClerkInvitationService.email_summary(clerk_user)
           email = summary[:primary_verified] ? summary[:primary_email].to_s.strip.downcase.presence : nil
           name = clerk_user.values_at("first_name", "last_name").compact_blank.join(" ").presence
-          return { email: email, name: name }
+          return { email: email, name: name, lookup_failed: false }
         end
-        return { email: nil, name: nil }
+        return { email: nil, name: nil, lookup_failed: true }
       end
 
-      return { email: nil, name: nil } if Rails.env.production?
+      return { email: nil, name: nil, lookup_failed: false } if Rails.env.production?
 
-      fallback_email = @token_payload["email"].to_s.strip.downcase.presence || link.invited_email.to_s.strip.downcase.presence
+      # Never fall back to link.invited_email: require an explicit email claim from the
+      # verified token outside production when Clerk's backend API is unconfigured.
+      fallback_email = @token_payload["email"].to_s.strip.downcase.presence
       fallback_name = @token_payload["name"].to_s.strip.presence
-      { email: fallback_email, name: fallback_name }
+      { email: fallback_email, name: fallback_name, lookup_failed: false }
+    end
+
+    def append_redemption_audit!(link:, user:, created_user:)
+      TaxAuditLog.append!(
+        organization_id: link.organization_id,
+        actor_type: "tax_client",
+        actor_user_id: user.id,
+        event_category: "mutation",
+        action: "tax_portal_invitations#redeem",
+        outcome: "success",
+        http_status: 200,
+        resource_type: "TaxClientAccountLink",
+        resource_id: link.id.to_s,
+        tax_client_id: link.tax_client_id,
+        ip_address: @request.remote_ip,
+        user_agent: @request.user_agent,
+        request_id: @request.request_id,
+        metadata: {
+          relationship: link.relationship,
+          authorization_basis: link.authorization_basis,
+          created_tax_client_user: created_user
+        }.compact
+      )
+    rescue ActiveRecord::StatementInvalid => error
+      raise TaxAuditLog::AppendFailed, error.message
+    end
+
+    def audit_append_statement_error?(error)
+      error.message.include?("tax_audit_log_append") || error.message.include?("tax_audit_logs")
     end
 
     def verify_invited_email_match(link, email)
