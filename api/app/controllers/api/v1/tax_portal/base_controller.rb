@@ -32,6 +32,7 @@ module Api
       # 11. Enter TenantScope.with_tax_portal(link.organization_id,
       #     link.tax_client_id, link_id: link.id) for profile-scoped actions.
       class BaseController < ActionController::API
+        include MfaEnforceable
         include TaxAuditable
 
         rescue_from TaxAuditLog::AppendFailed, with: :render_tax_audit_unavailable
@@ -46,7 +47,8 @@ module Api
         prepend_before_action :require_tax_isolation!
         prepend_before_action :set_portal_cache_control
         around_action :reset_current_context, prepend: true
-        before_action :authenticate_portal_user!
+        before_action :authenticate_portal_user!, :enforce_mfa!
+        before_action :verify_portal_user_session!
         before_action :resolve_portal_link!, if: :require_portal_link_scope?
         around_action :with_tax_portal_scope, if: :require_portal_link_scope?
 
@@ -175,7 +177,7 @@ module Api
           if @current_user && !StagingOutboundPolicy.tester?(user_id: @current_user.id, email: @current_user.email, id: subject)
             denied_user = @current_user
             @current_user = nil
-            return render_tax_denied(
+            render_tax_denied(
               :forbidden,
               reason: "Staging tester binding does not match",
               code: "staging_tester_mismatch",
@@ -183,14 +185,24 @@ module Api
               actor_user_id: denied_user.id
             )
           end
+        end
 
-          # Mandatory MFA on all Tax Client Portal sessions independent of REQUIRE_MFA.
-          # Checked BEFORE invite binding or standalone User creation.
-          if MfaPolicy.required_for?(user: @current_user || subject, surface: :tax_portal) &&
-              !MfaPolicy.verified_second_factor?(@clerk_token_payload)
-            return render_portal_mfa_required!(@current_user)
-          end
+        # Mandatory MFA on all Tax Client Portal sessions independent of REQUIRE_MFA,
+        # enforced via shared MfaEnforceable BEFORE invite binding or user checks.
+        def mfa_policy_surface
+          :tax_portal
+        end
 
+        def mfa_verification_required_for?(user)
+          MfaPolicy.required_for?(user: user || @clerk_user_id, surface: mfa_policy_surface) &&
+            !MfaPolicy.verified_second_factor?(@clerk_token_payload)
+        end
+
+        def deny_mfa!(user)
+          render_portal_mfa_required!(user)
+        end
+
+        def verify_portal_user_session!
           if @current_user && !@current_user.active?
             inactive_user = @current_user
             @current_user = nil
