@@ -1,7 +1,8 @@
 import { useCallback, useState, type ReactElement } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { ArrowRight } from 'lucide-react';
-import { Segmented } from '@/components/tax/TaxFormParts';
+import { ArrowRight, Info } from 'lucide-react';
+import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
+import { useIsTaxAdmin } from '@/components/tax/TaxPracticeContext';
 import { OperationAssignmentsView } from '@/components/tax/operations/OperationAssignmentsView';
 import { OperationCyclesView } from '@/components/tax/operations/OperationCyclesView';
 import { OperationTasksView } from '@/components/tax/operations/OperationTasksView';
@@ -10,11 +11,11 @@ import { useOptionalAuth } from '@/contexts/AuthContext';
 import { PAYROLL_RUN_BOARD_PATH, TAX_OPERATIONS_PATH } from '@/lib/tax-practice';
 
 type View = 'tasks' | 'checklists' | 'templates' | 'assignments';
-const VIEWS: { value: View; label: string }[] = [
+const VIEWS: { value: View; label: string; adminOnly?: boolean }[] = [
   { value: 'tasks', label: 'Tasks' },
   { value: 'checklists', label: 'Checklists' },
-  { value: 'templates', label: 'Templates' },
-  { value: 'assignments', label: 'Client assignments' },
+  { value: 'templates', label: 'Templates', adminOnly: true },
+  { value: 'assignments', label: 'Client assignments', adminOnly: true },
 ];
 
 const cyclePath = (cycleId: number) => `${TAX_OPERATIONS_PATH}?view=checklists&cycle=${cycleId}`;
@@ -34,14 +35,18 @@ export function OperationsUnavailable(): ReactElement {
 /**
  * Recurring non-payroll work (bookkeeping, compliance, general and custom):
  * each person's and the firm's tasks, generated checklists, the templates
- * behind them and which clients get them. Payroll runs stay on the Payroll
- * Run Board; migrated payroll checklists show here read-only.
+ * behind them and which clients get them (those two are for Tax admins
+ * only; other staff see just the daily work). Payroll runs stay on the
+ * Payroll Run Board; staff who can't open Payroll get a note instead of a
+ * link. Migrated payroll checklists show here read-only.
  */
 export function TaxOperations(): ReactElement {
   const auth = useOptionalAuth();
   const isTaxOnly = auth?.user?.role === 'tax_only';
+  const isAdmin = useIsTaxAdmin();
+  const views = VIEWS.filter((item) => isAdmin || !item.adminOnly);
   const [params, setParams] = useSearchParams();
-  const view = VIEWS.some((item) => item.value === params.get('view')) ? params.get('view') as View : 'tasks';
+  const view = views.some((item) => item.value === params.get('view')) ? params.get('view') as View : 'tasks';
   const [unavailable, setUnavailable] = useState(false);
   const markUnavailable = useCallback(() => setUnavailable(true), []);
 
@@ -53,7 +58,15 @@ export function TaxOperations(): ReactElement {
           Recurring client work like monthly bookkeeping and GRT filings, as checklists. All dates and times are Guam time.
         </p>
       </div>
-      {!isTaxOnly && (
+      {isTaxOnly ? (
+        <div role="note" className="flex gap-3 rounded-2xl border border-neutral-200 bg-white p-4">
+          <Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-primary-700" />
+          <p className="text-sm leading-6 text-neutral-700">
+            <span className="font-bold text-neutral-950">Looking for Payroll Checklists?</span>{' '}
+            Payroll runs are managed in Cornerstone Payroll by your payroll admin. Ask them if a payroll step needs you.
+          </p>
+        </div>
+      ) : (
         <div className="flex flex-col gap-3 rounded-2xl border border-primary-200 bg-primary-50/50 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
             <p className="text-sm font-bold text-neutral-950">Looking for Payroll Checklists?</p>
@@ -72,13 +85,18 @@ export function TaxOperations(): ReactElement {
       )}
       {unavailable ? <OperationsUnavailable /> : (
         <>
-          <Segmented<View>
-            label="Show"
-            hideLabel
-            value={view}
-            options={VIEWS}
-            onChange={(value) => setParams(value === 'tasks' ? new URLSearchParams() : new URLSearchParams({ view: value }))}
-          />
+          {views.length > 1 && (
+            <FilterChipRow ariaLabel="Recurring work views">
+              {views.map((item) => (
+                <FilterChip
+                  key={item.value}
+                  label={item.label}
+                  active={view === item.value}
+                  onClick={() => setParams(item.value === 'tasks' ? new URLSearchParams() : new URLSearchParams({ view: item.value }))}
+                />
+              ))}
+            </FilterChipRow>
+          )}
           {view === 'tasks' && <OperationTasksView onUnavailable={markUnavailable} cyclePath={cyclePath} />}
           {view === 'checklists' && <OperationCyclesView onUnavailable={markUnavailable} />}
           {view === 'templates' && <OperationTemplatesView onUnavailable={markUnavailable} />}

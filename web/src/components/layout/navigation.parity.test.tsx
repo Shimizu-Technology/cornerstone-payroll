@@ -500,6 +500,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
             item('Live activity', '/settings/activity', 'lucide-activity'),
             ...(demo ? [item('Demo access', '/settings/demo-access', 'lucide-mail-check')] : []),
             item('Release notes', '/settings/release-notes', 'lucide-megaphone'),
+            item('Employee app legal text', '/settings/employee-legal-text', 'lucide-scroll-text'),
           ]
         : []),
     ],
@@ -645,6 +646,8 @@ function surfacedHrefs(role: TestRole, clientKind: ClientKind): string[] {
     ...(clientKind === 'no_portals' ? [] : ['/companies/7/policies', '/companies/7/credentials']),
     // Exceptions & approvals: the overrides report capability (not accountants).
     ...(role === 'accountant' ? [] : ['/reports/overrides']),
+    // Employee app legal text (added Dec 2026): organization and platform admins.
+    ...(role === 'super_admin' || role === 'org_admin' ? ['/settings/employee-legal-text'] : []),
   ];
 }
 
@@ -783,7 +786,7 @@ describe('Folding: only setup and firm groups fold, with a count, remembered per
     const folds = screen.getAllByRole('button', { expanded: false }).filter((button) => button.hasAttribute('data-nav-fold'));
     expect(folds.map((button) => button.textContent)).toEqual([
       'Client setup 11 links',
-      'Your firm (all clients) 9 links',
+      'Your firm (all clients) 10 links',
       'Firm finances (all clients) 4 links',
       'Platform 1 link',
     ]);
@@ -1453,7 +1456,8 @@ describe('Behavior fix 1: Employee app links follow company.portals_and_hr in bo
       const input = screen.getByRole('textbox', { name: 'Find a page or client' });
       await userEvent.setup().type(input, 'Employee app');
       const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
-      expect(within(dialog).queryByRole('button', { name: /Employee app/i })).toBeNull();
+      // The firm-wide legal text page isn't a client's employee app page, so it stays.
+      expect(within(dialog).queryByRole('button', { name: /Employee app(?! legal text)/i })).toBeNull();
     },
   );
 });

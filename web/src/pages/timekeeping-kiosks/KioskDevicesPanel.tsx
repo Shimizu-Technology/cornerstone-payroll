@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { CalendarClock, LockOpen, ShieldAlert } from 'lucide-react';
 import { ArchivedListSection } from '@/components/ui/ArchivedListSection';
 import { Badge } from '@/components/ui/badge';
@@ -38,6 +38,7 @@ interface KioskDevicesPanelProps {
   onRevoke: (device: AdminKioskDevice) => void;
   onNewCode?: (device: AdminKioskDevice) => void;
   onDeviceMoved?: (previousDevice: AdminKioskDevice, movedDevice: AdminKioskDevice) => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 const ALERT_NOTE = 'Kiosk admins were emailed about possible PIN guessing. Each unlock is recorded.';
@@ -53,7 +54,7 @@ function formatRevokedAt(iso: string, timeZone?: string): string {
   });
 }
 
-export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRevoke, onNewCode, onDeviceMoved }: KioskDevicesPanelProps) {
+export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRevoke, onNewCode, onDeviceMoved, onBusyChange }: KioskDevicesPanelProps) {
   const now = new Date();
   const timeZoneBySite = new Map(workspace.sites.map((site) => [site.id, site.timezone]));
   const activeSites = workspace.sites.filter((site) => site.status === 'active');
@@ -71,6 +72,16 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
   const [moveSiteId, setMoveSiteId] = useState('');
   const [moveError, setMoveError] = useState('');
   const [moving, setMoving] = useState(false);
+
+  const isPanelBusy = moveTarget !== null || busy !== null || unlockingAll || moving;
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+  useEffect(() => {
+    onBusyChangeRef.current?.(isPanelBusy);
+  }, [isPanelBusy]);
+  useEffect(() => () => {
+    onBusyChangeRef.current?.(false);
+  }, []);
 
   function setRowError(deviceId: string, text: string | null) {
     setRowErrors((current) => {

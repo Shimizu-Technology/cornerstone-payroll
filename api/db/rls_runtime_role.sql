@@ -38,6 +38,9 @@ GRANT EXECUTE ON FUNCTION tax_intake_match_email_digest(bigint, text) TO payroll
 -- OrganizationCompanyTransfer asks only whether a company has tax client or Website
 -- links, never which (#971).
 GRANT EXECUTE ON FUNCTION company_has_tax_or_website_links(bigint) TO payroll_app;
+-- OrganizationModuleSwitchService reads only the five non-PII hosting region policy
+-- columns of tax_practice_settings across the Payroll/Tax scope boundary (p4.01).
+GRANT EXECUTE ON FUNCTION tax_practice_region_policy_lookup(bigint) TO payroll_app;
 -- companies_organization_move_guard refuses payroll_app's direct companies.organization_id
 -- changes, so this function is its only way to move a company (#950). No DELETE either, so a
 -- company can't be deleted and re-inserted under another organization; no runtime path deletes one.

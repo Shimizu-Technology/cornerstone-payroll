@@ -330,6 +330,23 @@ describe('Daily Task Board', () => {
     expect(mocks.api.previewDailyTaskImport).toHaveBeenCalledTimes(1);
   });
 
+  it('moves focus into the More menu, closes it on Escape back to the button, and on a tap outside', async () => {
+    renderBoard();
+    await screen.findByRole('list', { name: 'Daily tasks' });
+    const trigger = screen.getByRole('button', { name: 'More' });
+    await userEvent.click(trigger);
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Add several' }));
+    await userEvent.keyboard('{ArrowDown}');
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Import spreadsheet' }));
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    await userEvent.click(trigger);
+    expect(screen.getByRole('menu')).toBeTruthy();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
   it('says the board isn’t available yet when the server doesn’t have it', async () => {
     mocks.api.listDailyTasks.mockRejectedValue(new ApiError('Not Found', 404, undefined, {}));
     renderBoard();

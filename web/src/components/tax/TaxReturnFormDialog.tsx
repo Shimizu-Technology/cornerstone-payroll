@@ -6,7 +6,7 @@ import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import {
-  errorCode, guamToday, JURISDICTION_LABELS, newReturnDraftKey, NOTICE_CATEGORY_LABELS, PRIORITY_LABELS, readTaxSession,
+  defaultTaxYear, errorCode, JURISDICTION_LABELS, newReturnDraftKey, NOTICE_CATEGORY_LABELS, PRIORITY_LABELS, readTaxSession,
   RETURN_TYPE_LABELS, validationMessage, writeTaxSession,
 } from '@/lib/tax-practice';
 import {
@@ -38,12 +38,6 @@ interface ReturnDraft {
   notice_received_on: string;
   payroll_notice_reference: string;
   notes: string;
-}
-
-/** Returns for last year are prepared until autumn; from October the current year is the usual one. */
-function defaultTaxYear(): string {
-  const [year, month] = guamToday().split('-').map(Number);
-  return String(month >= 10 ? year : year - 1);
 }
 
 function emptyDraft(returnType: TaxReturnType = 'individual'): ReturnDraft {
@@ -147,6 +141,10 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
     if (stored && clientId && stored.tax_client_id !== clientId) {
       writeTaxSession(draftKey, null);
       stored = null;
+    }
+    // A saved draft keeps its details, but the button pressed decides return or notice response.
+    if (stored && startAsNotice !== (stored.return_type === 'notice')) {
+      stored = { ...stored, return_type: startAsNotice ? 'notice' : 'individual' };
     }
     const base = stored ?? emptyDraft(startAsNotice ? 'notice' : 'individual');
     setDraft(clientId && base.tax_client_id !== clientId ? { ...base, tax_client_id: clientId, client_name: '' } : base);

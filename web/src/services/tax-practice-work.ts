@@ -325,11 +325,38 @@ export interface TransmittalInput {
 
 export interface TransmittalFilters {
   q?: string;
-  status?: TransmittalStatus;
+  /** "open" lists drafts and sent transmittals (everything not yet acknowledged). */
+  status?: TransmittalStatus | 'open';
   tax_client_id?: number;
   tax_return_id?: number;
   page?: number;
   per_page?: number;
+}
+
+export type HostingRegionPolicy = 'us_only' | 'us_preferred_interim_apac' | 'custom';
+export type InfectedFilePolicy = 'delete_immediately' | 'quarantine_incident_hold';
+
+export interface TaxComplianceRegionComponent {
+  env_var: string;
+  actual: string | null;
+  expected: string | null;
+  classification: 'us' | 'non_us' | 'unset';
+  matches_expected: boolean | null;
+}
+
+export interface TaxComplianceRuntimeRegions {
+  policy: HostingRegionPolicy;
+  demo_exempt: boolean;
+  status: 'compliant' | 'mismatch' | 'exempt_demo';
+  passed: boolean;
+  mismatches: string[];
+  components: {
+    storage: TaxComplianceRegionComponent;
+    backup: TaxComplianceRegionComponent;
+    scan: TaxComplianceRegionComponent;
+    database: TaxComplianceRegionComponent;
+    compute: TaxComplianceRegionComponent;
+  };
 }
 
 export interface TaxPracticeSettings {
@@ -343,13 +370,77 @@ export interface TaxPracticeSettings {
   default_tax_year: number | null;
   notify_on_transmittal_sent: boolean;
   notify_on_transmittal_acknowledged: boolean;
+  hosting_region_policy?: HostingRegionPolicy;
+  expected_storage_region?: string;
+  expected_backup_region?: string;
+  expected_scan_region?: string;
+  expected_database_region?: string;
+  default_consent_expiry_days?: number;
+  return_retention_years?: number;
+  archive_retention_years?: number;
+  consent_retention_years?: number;
+  audit_log_retention_years?: number;
+  intake_unconverted_retention_days?: number;
+  intake_rejected_retention_days?: number;
+  public_intake_abandon_hours?: number;
+  backup_object_lock_days?: number;
+  infected_file_policy?: InfectedFilePolicy;
+  contractor_notice_version?: string | null;
+  contractor_notice_acknowledged_at?: string | null;
+  runtime_regions?: TaxComplianceRuntimeRegions;
   firm_display_name: string | null;
   saved: boolean;
   number_format: string;
   updated_at: string | null;
 }
 
-export type TaxPracticeSettingsInput = Partial<Omit<TaxPracticeSettings, 'firm_display_name' | 'saved' | 'number_format' | 'updated_at'>>;
+export type TaxPracticeSettingsInput = Partial<Omit<TaxPracticeSettings, 'firm_display_name' | 'saved' | 'number_format' | 'updated_at' | 'runtime_regions'>>;
+
+export type TaxComplianceTemplateKey =
+  | 'payroll_entity_link'
+  | 'advisory_cross_service'
+  | 'third_party_disclosure'
+  | 'portal_third_party_access'
+  | 'public_intake_notice'
+  | 'auxiliary_contractor_notice';
+
+export type TaxComplianceTemplateStatus = 'draft' | 'active' | 'superseded';
+
+export interface TaxComplianceTemplate {
+  id: number | null;
+  source: 'organization' | 'builtin_default';
+  template_key: TaxComplianceTemplateKey;
+  consent_kind: 'use' | 'disclosure' | null;
+  version: string;
+  status: TaxComplianceTemplateStatus;
+  title: string;
+  body_text: string;
+  body_sha256: string;
+  default_expiry_days: number | null;
+  change_note: string | null;
+  supersedes_id: number | null;
+  effective_at: string | null;
+  superseded_at: string | null;
+  created_by_id: number | null;
+  published_by_id: number | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface TaxComplianceTemplateInput {
+  template_key?: TaxComplianceTemplateKey;
+  version?: string;
+  title?: string;
+  body_text?: string;
+  default_expiry_days?: number | null;
+  change_note?: string | null;
+}
+
+export interface TaxComplianceTemplatesResponse {
+  effective_templates: TaxComplianceTemplate[];
+  templates: TaxComplianceTemplate[];
+  template_keys: TaxComplianceTemplateKey[];
+}
 
 export type PracticeNotificationKind =
   | 'general' | 'transmittal_sent' | 'transmittal_acknowledged' | 'return_update' | 'document_request' | 'reminder';
@@ -566,6 +657,18 @@ export const taxWorkApi = {
     api.get<{ settings: TaxPracticeSettings }>(`${base}/settings`, undefined, { signal }).then((response) => response.settings),
   updateSettings: (input: TaxPracticeSettingsInput) =>
     api.patch<{ settings: TaxPracticeSettings }>(`${base}/settings`, { settings: input }).then((response) => response.settings),
+  listComplianceTemplates: (templateKey?: TaxComplianceTemplateKey, signal?: AbortSignal) =>
+    api.get<TaxComplianceTemplatesResponse>(`${base}/compliance_templates`, query({ template_key: templateKey }), { signal }),
+  createComplianceTemplate: (input: TaxComplianceTemplateInput, publish = false) =>
+    api.post<{ compliance_template: TaxComplianceTemplate }>(`${base}/compliance_templates`, { compliance_template: input, publish })
+      .then((response) => response.compliance_template),
+  updateComplianceTemplate: (id: number, input: Omit<TaxComplianceTemplateInput, 'template_key'>) =>
+    api.patch<{ compliance_template: TaxComplianceTemplate }>(`${base}/compliance_templates/${id}`, { compliance_template: input })
+      .then((response) => response.compliance_template),
+  publishComplianceTemplate: (id: number, changeNote?: string) =>
+    api.post<{ compliance_template: TaxComplianceTemplate }>(`${base}/compliance_templates/${id}/publish`, query({ change_note: changeNote }))
+      .then((response) => response.compliance_template),
+  deleteComplianceTemplate: (id: number) => api.delete<void>(`${base}/compliance_templates/${id}`),
   listNotifications: async (filters: PracticeNotificationFilters = {}, signal?: AbortSignal): Promise<Paged<PracticeNotification>> => {
     const response = await api.get<{ notifications: PracticeNotification[]; meta: Meta }>(`${base}/notifications`, query(filters), { signal });
     return paged(response.notifications, response.meta);

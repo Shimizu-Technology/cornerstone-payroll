@@ -88,6 +88,7 @@ export function TaxDailyTasks(): ReactElement {
   const [pickedClientName, setPickedClientName] = useState('');
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const moreMenuId = useId();
   const [busy, run] = useSingleFlight();
   // Bumped on every board load, so a reorder answered after the date or
@@ -105,20 +106,45 @@ export function TaxDailyTasks(): ReactElement {
     }, { replace });
   }, [setParams]);
 
+  // The More menu: focus moves into it on open, arrows move between items,
+  // Escape (or Tab) closes it and a tap or click outside does too.
   useEffect(() => {
     if (!moreMenuOpen) return;
-    function onPointerDown(event: MouseEvent): void {
+    const menuItems = (): HTMLButtonElement[] => Array.from(
+      moreMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [],
+    );
+    menuItems()[0]?.focus();
+    function onPointerDown(event: PointerEvent): void {
       if (moreMenuRef.current && !moreMenuRef.current.contains(event.target as Node)) {
         setMoreMenuOpen(false);
       }
     }
     function onKeyDown(event: KeyboardEvent): void {
-      if (event.key === 'Escape') setMoreMenuOpen(false);
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setMoreMenuOpen(false);
+        moreTriggerRef.current?.focus();
+        return;
+      }
+      if (event.key === 'Tab') {
+        setMoreMenuOpen(false);
+        return;
+      }
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
+      const items = menuItems();
+      if (items.length === 0) return;
+      event.preventDefault();
+      const index = items.indexOf(document.activeElement as HTMLButtonElement);
+      const next = event.key === 'Home' ? 0
+        : event.key === 'End' ? items.length - 1
+          : event.key === 'ArrowDown' ? (index + 1) % items.length
+            : (index <= 0 ? items.length - 1 : index - 1);
+      items[next]?.focus();
     }
-    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
     return () => {
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [moreMenuOpen]);
@@ -280,6 +306,7 @@ export function TaxDailyTasks(): ReactElement {
           </span>
           <div ref={moreMenuRef} className="relative">
             <Button
+              ref={moreTriggerRef}
               type="button"
               variant="outline"
               aria-haspopup="menu"

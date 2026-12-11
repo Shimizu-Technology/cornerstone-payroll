@@ -299,6 +299,7 @@ for (const viewport of VIEWPORTS) {
         expect(sticky).toEqual({ head: 'sticky', first: 'sticky' });
       }
 
+      await page.getByRole('button', { name: /More filters/ }).click();
       await page.getByLabel('Type', { exact: true }).selectOption('individual');
       await expect(page).toHaveURL(/type=individual/);
       await page.getByRole('link', { name: /Sample Taxpayer/ }).first().click();
@@ -307,6 +308,8 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByRole('heading', { name: /2026 Individual/ })).toBeVisible();
       await page.getByRole('link', { name: 'All returns' }).click();
       await expect(page).toHaveURL(/\/tax\/returns\?type=individual$/);
+      await expect(page.getByRole('button', { name: /More filters.*1 active/ })).toBeVisible();
+      await page.getByRole('button', { name: /More filters/ }).click();
       await expect(page.getByLabel('Type', { exact: true })).toHaveValue('individual');
     });
 

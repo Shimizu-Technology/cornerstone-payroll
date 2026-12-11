@@ -27,6 +27,7 @@ interface KioskSettingsCardProps {
   onSaved: (response: UpdateKioskSettingsResponse) => Promise<void> | void;
   // Gives new PINs to workers with a missing or duplicate one and shows the slips.
   onGivePins: () => Promise<boolean>;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 type Blocker =
@@ -59,7 +60,7 @@ function sameBreaks(a: KioskBreakType[], b: KioskBreakType[]): boolean {
   return a.length === b.length && a.every((type) => b.includes(type));
 }
 
-export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSettingsCardProps) {
+export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange }: KioskSettingsCardProps) {
   const settings = workspace.settings;
   const moduleOpen = workspace.module_open;
   const [mode, setMode] = useState<KioskIdentificationMode>(settings?.identification_mode ?? 'pin_only');
@@ -104,6 +105,23 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
   const individualSetupCount = activeWorkers.filter((worker) => !worker.credential || worker.credential.status !== 'active').length;
   const pendingSelfSetCount = activeWorkers.filter((worker) => worker.credential?.status === 'active' && worker.credential.pin_self_set_pending).length;
 
+  const dirty = settings
+    ? (
+      mode !== settings.identification_mode
+      || !sameBreaks(breakTypes, settings.break_types)
+      || pairingDuration !== savedDuration
+    )
+    : false;
+  const isPanelBusy = dirty || saving || givingPins;
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+  useEffect(() => {
+    onBusyChangeRef.current?.(isPanelBusy);
+  }, [isPanelBusy]);
+  useEffect(() => () => {
+    onBusyChangeRef.current?.(false);
+  }, []);
+
   if (!settings) {
     return (
       <section aria-labelledby="kiosk-settings-heading" className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
@@ -114,10 +132,6 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins }: KioskSetti
       </section>
     );
   }
-
-  const dirty = mode !== settings.identification_mode
-    || !sameBreaks(breakTypes, settings.break_types)
-    || pairingDuration !== savedDuration;
 
   function toggleBreak(type: KioskBreakType, checked: boolean) {
     setBreakTypes((current) => (checked ? [...current.filter((value) => value !== type), type] : current.filter((value) => value !== type)));

@@ -28,7 +28,7 @@ import {
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
 import { WorkspaceTabs } from '@/components/records/WorkspaceTabs';
-import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
+import { WorkspaceSkeleton } from '@/components/ui/skeleton';
 import { RecordActivityTimeline } from '@/components/records/RecordActivityTimeline';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -66,6 +66,7 @@ import {
 import { employeesApi, payStubsApi, reportsApi, type EmployeeDocumentReadinessResponse } from '@/services/api';
 import type { Employee } from '@/types';
 import { ReadinessOverrideActions } from './ReadinessOverrideActions';
+import { prefetchEmployeeOverview, settleEmployeeOverviewPrefetch } from './prefetchEmployeeOverview';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { employeePaymentDelivery } from '@/lib/employee-payment-delivery';
 import { SavedHours } from '@/components/employees/SavedHours';
@@ -162,6 +163,11 @@ export function EmployeeWorkspace(): ReactElement {
 
   const loadRequestIdRef = useRef(0);
   const identityRef = useRef<HTMLElement>(null);
+  // Read by load() without making the tab or capability a reason to reload.
+  const overviewPrefetchRef = useRef({ overview: activeTab === 'overview', timekeeping: canManageTimekeeping });
+  useEffect(() => {
+    overviewPrefetchRef.current = { overview: activeTab === 'overview', timekeeping: canManageTimekeeping };
+  }, [activeTab, canManageTimekeeping]);
   const routeKey = `${companyId}:${employeeId}`;
   const hasValidRouteIds = [companyId, employeeId].every((value) => Number.isInteger(value) && value > 0);
   const employeeListFallback = companyId > 0 ? employeesPath(companyId) : '/employees';
@@ -204,11 +210,15 @@ export function EmployeeWorkspace(): ReactElement {
     }
     setError(null);
     setPayHistoryError(null);
+    const prefetched = !background && overviewPrefetchRef.current.overview;
+    if (prefetched) prefetchEmployeeOverview(companyId, employeeId, overviewPrefetchRef.current.timekeeping);
     try {
       const [employeeResult, historyResult] = await Promise.allSettled([
         getEmployeeProfile(employeeId),
         reportsApi.employeePayHistory(employeeId, { all_time: true }),
       ]);
+      // Before the panels mount: drop what they won't read, or everything if this load was replaced.
+      if (prefetched) settleEmployeeOverviewPrefetch(companyId, employeeId, isCurrentRequest() && employeeResult.status === 'fulfilled' ? employeeResult.value.data : null);
       if (!isCurrentRequest()) return;
       if (employeeResult.status === 'rejected') throw employeeResult.reason;
 
@@ -291,7 +301,7 @@ export function EmployeeWorkspace(): ReactElement {
   };
 
   if (loading || activeCompanyId !== companyId || resolvedRouteKey !== routeKey) {
-    return <WorkspaceLoader label="Loading employee workspace" />;
+    return <WorkspaceSkeleton label="Loading employee workspace" />;
   }
 
   if (!employee || error) {

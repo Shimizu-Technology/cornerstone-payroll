@@ -41,7 +41,7 @@ export type EmployeeApiErrorKind =
   | 'not_found' | 'resource_not_found' | 'unauthorized' | 'rate_limited' | 'offline' | 'network' | 'server' | 'invalid' | 'conflict'
   | 'mfa_enrollment_required' | 'mfa_required' | 'employee_app_unavailable'
   | 'email_code_daily_limit' | 'emergency_contact_limit' | 'personal_email_required' | 'address_on_file_changed'
-  | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated'
+  | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated' | 'terms_acceptance_required'
   | 'email_mismatch' | 'code_retired'
   | 'already_clocked_in' | 'not_clocked_in' | 'shift_on_break' | 'shift_mismatch' | 'overlapping_shift'
   | 'already_on_break' | 'not_on_break' | 'break_mismatch' | 'overlapping_break'
@@ -213,6 +213,7 @@ export function errorForStatus(
   if (status === 429) return new EmployeeApiError('rate_limited', status, retryAfter(retryAfterHeader));
   if (status === 409 && (
     code === 'terms_updated'
+    || code === 'terms_acceptance_required'
     || code === 'address_on_file_changed'
     || code === 'already_clocked_in'
     || code === 'not_clocked_in'
@@ -828,6 +829,10 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       return parseDeliveryConsents(await request<unknown>('/employee/delivery_consents/withdraw', { linkId, method: 'POST', body: { kind } }));
     },
     /** Records "keep paper" as the answer; delivery doesn't change. */
+    /** Agree to the Terms and Privacy Notice now in effect. A 409 terms_updated means a newer version took effect. */
+    async acceptTerms(linkId: string, termsVersion: string): Promise<void> {
+      await request<unknown>('/employee/terms_acceptance', { linkId, method: 'POST', body: { terms_version: termsVersion } });
+    },
     async keepPaperDelivery(linkId: string, kind: DeliveryConsentKind): Promise<DeliveryConsentsState> {
       return parseDeliveryConsents(await request<unknown>('/employee/delivery_consents/keep_paper', { linkId, method: 'POST', body: { kind } }));
     },

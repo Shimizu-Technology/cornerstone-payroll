@@ -10,7 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
-import { Segmented } from '@/components/tax/TaxFormParts';
+import { FilterChip, FilterChipDivider, FilterChipRow } from '@/components/tax/FilterChipRow';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
   errorCode, formatCents, guamDueLabel, guamToday, hasUnpaidBalance, isInReviewStage, isReadyForPickupStage,
@@ -27,6 +27,9 @@ import {
 } from '@/services/tax-practice';
 
 const PER_PAGE = 50;
+const STATE_CHOICES: { value: StateFilter; label: string }[] = [
+  { value: 'open', label: 'Open' }, { value: 'finished', label: 'Finished' }, { value: 'all', label: 'All' },
+];
 
 function positiveId(value: string | null): number | undefined {
   const id = Number(value);
@@ -283,6 +286,7 @@ export function TaxReturns(): ReactElement {
   }, []);
   const shownClient = clientId && clientName?.id === clientId ? clientName.name : result?.items[0]?.client_display_name;
 
+  const activeMoreCount = [year, stageId, reviewerParam, returnType, jurisdiction, payment].filter(Boolean).length;
   const clearFilters = () => {
     setSearchText('');
     setParams(new URLSearchParams(), { replace: true });
@@ -400,7 +404,66 @@ export function TaxReturns(): ReactElement {
           <Input aria-label="Search returns" type="search" placeholder="Search by client, form or notice number" className="pl-10" value={searchText} onChange={(event) => setSearchText(event.target.value)} />
         </div>
 
-        <div className="-m-1 flex items-center gap-2 overflow-x-auto p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" data-scroll-row aria-label="Quick return filters">
+        <FilterChipRow
+          ariaLabel="Quick return filters"
+          activeMoreCount={activeMoreCount}
+          moreFilters={(
+            <>
+              <div className="grid min-w-0 grid-cols-2 gap-3 sm:contents">
+                <div className="min-w-0 sm:w-36">
+                  <Select label="Tax year" value={year ? String(year) : ''} onChange={(event) => setParam({ year: event.target.value || null, page: null })}>
+                    <option value="">All years</option>
+                    {years.map((value) => <option key={value} value={value}>{value}</option>)}
+                  </Select>
+                </div>
+                <div className="min-w-0 sm:w-48">
+                  <Select label="Stage" value={stageId ? String(stageId) : ''} onChange={(event) => setParam({ stage: event.target.value || null, quick: null, page: null })}>
+                    <option value="">All stages</option>
+                    {stages.map((stage) => <option key={stage.id} value={stage.id}>{stage.name}{stage.is_active ? '' : ' (turned off)'}</option>)}
+                  </Select>
+                </div>
+                <div className="min-w-0 sm:w-48">
+                  <Select label="Reviewer" value={reviewerParam} onChange={(event) => setParam({ reviewer: event.target.value || null, page: null })}>
+                    <option value="">Any reviewer</option>
+                    <option value="me">{meName ? `${meName} (Me)` : 'Me'}</option>
+                    <option value="unassigned">Unassigned</option>
+                    {otherPeople.map((person) => <option key={person.id} value={String(person.id)}>{person.name}</option>)}
+                  </Select>
+                </div>
+                <div className="min-w-0 sm:w-44">
+                  <Select label="Type" value={returnType ?? ''} onChange={(event) => setParam({ type: event.target.value || null, page: null })}>
+                    <option value="">All types</option>
+                    {RETURN_TYPES.map((value) => <option key={value} value={value}>{RETURN_TYPE_LABELS[value]}</option>)}
+                  </Select>
+                </div>
+                <div className="min-w-0 sm:w-44">
+                  <Select label="Agency" value={jurisdiction ?? ''} onChange={(event) => setParam({ agency: event.target.value || null, page: null })}>
+                    <option value="">All agencies</option>
+                    {JURISDICTIONS.map((value) => <option key={value} value={value}>{JURISDICTION_LABELS[value]}</option>)}
+                  </Select>
+                </div>
+                <div className="min-w-0 sm:w-44">
+                  <Select label="Payment" value={payment ?? ''} onChange={(event) => setParam({ payment: event.target.value || null, page: null })}>
+                    <option value="">Any payment</option>
+                    {PAYMENT_STATUSES.map((value) => <option key={value} value={value}>{PAYMENT_STATUS_LABELS[value]}</option>)}
+                  </Select>
+                </div>
+              </div>
+              <Link to={TAX_STAGES_PATH} className="inline-flex min-h-11 items-center justify-center gap-2 self-start rounded-full px-4 text-sm font-semibold text-neutral-700 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-10 sm:self-end">
+                <Settings2 aria-hidden="true" className="h-4 w-4" />How stages work
+              </Link>
+            </>
+          )}
+        >
+          {STATE_CHOICES.map((choice) => (
+            <FilterChip
+              key={choice.value}
+              label={choice.label}
+              active={effectiveState === choice.value}
+              onClick={() => setParam({ state: choice.value === 'open' ? null : choice.value, page: null })}
+            />
+          ))}
+          <FilterChipDivider />
           <QuickChip
             active={reviewMine}
             onClick={() => setParam({ review: reviewMine ? null : 'me', page: null })}
@@ -416,6 +479,7 @@ export function TaxReturns(): ReactElement {
             <AlertTriangle aria-hidden="true" className="h-4 w-4" />
             <span>Late</span>
           </QuickChip>
+          <FilterChip label="Assigned to me" active={mine} onClick={() => setParam({ assigned: mine ? null : 'me', page: null })} />
           {dueFilter === 'week' && (
             <QuickChip active onClick={() => setParam({ due: null, page: null })}>
               <span>Due in 7 days</span>
@@ -434,65 +498,12 @@ export function TaxReturns(): ReactElement {
               <X aria-hidden="true" className="h-3.5 w-3.5" />
             </QuickChip>
           )}
-        </div>
-
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
-          <Select label="Tax year" value={year ? String(year) : ''} onChange={(event) => setParam({ year: event.target.value || null, page: null })}>
-            <option value="">All years</option>
-            {years.map((value) => <option key={value} value={value}>{value}</option>)}
-          </Select>
-          <Select label="Stage" value={stageId ? String(stageId) : ''} onChange={(event) => setParam({ stage: event.target.value || null, quick: null, page: null })}>
-            <option value="">All stages</option>
-            {stages.map((stage) => <option key={stage.id} value={stage.id}>{stage.name}{stage.is_active ? '' : ' (turned off)'}</option>)}
-          </Select>
-          <Select label="Reviewer" value={reviewerParam} onChange={(event) => setParam({ reviewer: event.target.value || null, page: null })}>
-            <option value="">Any reviewer</option>
-            <option value="me">{meName ? `${meName} (Me)` : 'Me'}</option>
-            <option value="unassigned">Unassigned</option>
-            {otherPeople.map((person) => <option key={person.id} value={String(person.id)}>{person.name}</option>)}
-          </Select>
-          <Select label="Type" value={returnType ?? ''} onChange={(event) => setParam({ type: event.target.value || null, page: null })}>
-            <option value="">All types</option>
-            {RETURN_TYPES.map((value) => <option key={value} value={value}>{RETURN_TYPE_LABELS[value]}</option>)}
-          </Select>
-          <Select label="Agency" value={jurisdiction ?? ''} onChange={(event) => setParam({ agency: event.target.value || null, page: null })}>
-            <option value="">All agencies</option>
-            {JURISDICTIONS.map((value) => <option key={value} value={value}>{JURISDICTION_LABELS[value]}</option>)}
-          </Select>
-          <Select label="Payment" value={payment ?? ''} onChange={(event) => setParam({ payment: event.target.value || null, page: null })}>
-            <option value="">Any payment</option>
-            {PAYMENT_STATUSES.map((value) => <option key={value} value={value}>{PAYMENT_STATUS_LABELS[value]}</option>)}
-          </Select>
-        </div>
-
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:gap-6">
-            <Segmented<StateFilter>
-              label="Show"
-              value={effectiveState}
-              options={[
-                { value: 'open', label: 'Open' },
-                { value: 'finished', label: 'Finished' },
-                { value: 'all', label: 'All' },
-              ]}
-              onChange={(value) => setParam({ state: value === 'open' ? null : value, page: null })}
-            />
-            <Segmented<'anyone' | 'me'>
-              label="Preparer"
-              value={mine ? 'me' : 'anyone'}
-              options={[{ value: 'anyone', label: 'Anyone' }, { value: 'me', label: 'Assigned to me' }]}
-              onChange={(value) => setParam({ assigned: value === 'me' ? 'me' : null, page: null })}
-            />
-          </div>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            {filtered && (
-              <Button type="button" variant="ghost" onClick={clearFilters}><X aria-hidden="true" className="mr-1.5 h-4 w-4" />Clear filters</Button>
-            )}
-            <Link to={TAX_STAGES_PATH} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-full px-4 text-sm font-semibold text-neutral-700 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-10">
-              <Settings2 aria-hidden="true" className="h-4 w-4" />How stages work
-            </Link>
-          </div>
-        </div>
+          {filtered && (
+            <button type="button" onClick={clearFilters} className="inline-flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 text-sm font-semibold text-neutral-700 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-10">
+              <X aria-hidden="true" className="h-4 w-4" />Clear filters
+            </button>
+          )}
+        </FilterChipRow>
       </div>
 
       <div aria-live="polite" className="space-y-2">

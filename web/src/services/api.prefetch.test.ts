@@ -53,6 +53,17 @@ describe('prefetched reads', (): void => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('never stores or reuses a silent read, so a later read keeps its second-step prompt', async () => {
+    prefetchReads(() => { void apiClient.get('/admin/pay_periods/42/payroll_liabilities', undefined, { notifyMfa: false }); });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    await expect(payPeriodsApi.liabilities(42)).resolves.toEqual({ served: 2 });
+    prefetchReads(() => { void payPeriodsApi.liabilities(42); });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    await expect(apiClient.get('/admin/pay_periods/42/payroll_liabilities', undefined, { notifyMfa: false })).resolves.toEqual({ served: 4 });
+    await expect(payPeriodsApi.liabilities(42)).resolves.toEqual({ served: 3 });
+  });
+
   it('does not ask twice when the same read is prefetched again while it is fresh', async () => {
     prefetchReads(() => { void payPeriodsApi.comparison(42); });
     prefetchReads(() => { void payPeriodsApi.comparison(42); });

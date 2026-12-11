@@ -9,6 +9,7 @@ import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
+import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
 import { CheckboxRow, TaxDialog } from '@/components/tax/TaxFormParts';
 import { useSingleFlight } from '@/components/tax/useSingleFlight';
 import { formatDateRange } from '@/lib/display-date';
@@ -286,16 +287,18 @@ export function OperationCyclesView({ onUnavailable }: { onUnavailable: () => vo
   return (
     <section aria-labelledby="operation-cycles-title" className="space-y-4">
       <h2 id="operation-cycles-title" className="sr-only">Checklists</h2>
-      <div className="flex flex-col gap-3 rounded-2xl border border-neutral-200 bg-white p-3 sm:flex-row sm:items-end sm:justify-between sm:p-4">
-        <div className="grid gap-3 sm:flex sm:items-end">
-          <div className="sm:w-48">
-            <Select label="Status" value={status ?? ''} onChange={(event) => setParam({ cstatus: event.target.value || null, page: null })}>
-              <option value="">Any status</option>
-              {CYCLE_STATUSES.map((value) => <option key={value} value={value}>{CYCLE_STATUS_LABELS[value]}</option>)}
-            </Select>
-          </div>
-          <CheckboxRow label="Hide migrated history" checked={hideHistory} onChange={(value) => setParam({ history: value ? 'hide' : null, page: null })} />
-        </div>
+      <div className="flex flex-col gap-3 rounded-2xl border border-neutral-200 bg-white p-3 sm:flex-row sm:items-start sm:justify-between sm:p-4">
+        <FilterChipRow
+          ariaLabel="Checklist status"
+          className="flex-1"
+          activeMoreCount={hideHistory ? 1 : 0}
+          moreFilters={<CheckboxRow label="Hide migrated history" checked={hideHistory} onChange={(value) => setParam({ history: value ? 'hide' : null, page: null })} />}
+        >
+          <FilterChip label="Any status" active={!status} onClick={() => setParam({ cstatus: null, page: null })} />
+          {CYCLE_STATUSES.map((value) => (
+            <FilterChip key={value} label={CYCLE_STATUS_LABELS[value]} active={status === value} onClick={() => setParam({ cstatus: value, page: null })} />
+          ))}
+        </FilterChipRow>
         <Button type="button" onClick={() => setGenerating(true)}><PlayCircle aria-hidden="true" className="mr-2 h-4 w-4" />Generate a checklist</Button>
       </div>
       <div aria-live="polite">{notice && <Alert tone="success">{notice}</Alert>}</div>

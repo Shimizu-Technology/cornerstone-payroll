@@ -85,10 +85,16 @@ describe('Returns pipeline', () => {
   it('changes a filter in the URL and clears back to page one', async () => {
     renderList('/tax/returns?state=all&page=3');
     await screen.findByRole('table', { name: 'Returns' });
+    // The six dropdowns sit behind More filters so the chip row stays one line on a phone.
+    expect(screen.queryByLabelText('Type')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /More filters/ }));
     await userEvent.selectOptions(screen.getByLabelText('Type'), 'notice');
     await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns?state=all&type=notice'));
-    await userEvent.click(screen.getByRole('radio', { name: 'Assigned to me' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Assigned to me' }));
     await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns?state=all&type=notice&assigned=me'));
+    await userEvent.click(screen.getByRole('button', { name: /More filters/ }));
+    expect(screen.getByLabelText('1 active')).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Quick return filters' }).className).toContain('flex-nowrap');
     await userEvent.click(screen.getByRole('button', { name: /Clear filters/ }));
     await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/tax/returns'));
   });
@@ -106,6 +112,14 @@ describe('Returns pipeline', () => {
     const dialog = await screen.findByRole('dialog', { name: 'New notice response' });
     expect(within(dialog).getByRole('region', { name: 'Where this notice belongs' })).toBeTruthy();
     expect(within(dialog).getByLabelText('Kind of notice')).toBeTruthy();
+  });
+
+  it('titles the dialog New notice response even when a saved return draft is restored', async () => {
+    sessionStorage.setItem('tax-practice:3:1:new-return-draft', JSON.stringify({ return_type: 'individual', form_type: '1040' }));
+    renderList('/tax/returns?new=notice');
+    const dialog = await screen.findByRole('dialog', { name: 'New notice response' });
+    expect(within(dialog).getByLabelText('Kind of notice')).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: 'New tax return' })).toBeNull();
   });
 
   it('keeps the new-return draft across a reload', async () => {
@@ -214,7 +228,7 @@ describe('Returns pipeline', () => {
 
     // Clear and show Finished
     await userEvent.click(screen.getByRole('button', { name: /Clear filters/ }));
-    await userEvent.click(screen.getByRole('radio', { name: 'Finished' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Finished' }));
     await waitFor(() => expect(within(screen.getByRole('table', { name: 'Returns' })).getByText('Complete Client')).toBeTruthy());
     expect(within(screen.getByRole('table', { name: 'Returns' })).queryByText('On Track Client')).toBeNull();
   });

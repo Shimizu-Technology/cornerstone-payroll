@@ -68,7 +68,7 @@ describe('Operations Boards', () => {
     mocks.api.listOperationTasks.mockRejectedValue(new ApiError('Not Found', 404, undefined, {}));
     renderPage('/tax/operations');
     expect(await screen.findByRole('heading', { name: 'Operations Boards aren’t available yet' })).toBeTruthy();
-    expect(screen.queryByRole('radio', { name: 'Checklists' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Checklists' })).toBeNull();
   });
 
   it('shows my tasks with their client and checklist, links to the Payroll Run Board, and asks for the firm’s on request', async () => {
@@ -80,7 +80,7 @@ describe('Operations Boards', () => {
     expect(within(list).getByRole('link', { name: 'Example Trading LLC' })).toBeTruthy();
     expect(within(list).getByRole('link', { name: 'December 2026 close' }).getAttribute('href')).toBe('/tax/operations?view=checklists&cycle=21');
     expect(mocks.api.listOperationTasks).toHaveBeenCalledWith(expect.objectContaining({ assignee: 'me', status: 'open' }), expect.anything());
-    await userEvent.click(screen.getByRole('radio', { name: 'Firm tasks' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Firm tasks' }));
     await waitFor(() => expect(mocks.api.listOperationTasks).toHaveBeenLastCalledWith(expect.objectContaining({ assignee: undefined }), expect.anything()));
   });
 
@@ -93,7 +93,8 @@ describe('Operations Boards', () => {
     const second = within(list).getAllByRole('listitem')[1];
     expect(within(second).getByText('Waits on: Reconcile bank accounts')).toBeTruthy();
     expect(within(second).getByText('Finish Reconcile bank accounts first; then this task can be completed.')).toBeTruthy();
-    expect((within(second).getByRole('button', { name: 'Complete' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(second).getByRole('option', { name: 'Done (finish earlier steps first)' }) as HTMLOptionElement).disabled).toBe(true);
+    expect(within(second).queryByRole('button', { name: 'Complete' })).toBeNull();
   });
 
   it('asks for proof before completing a task that needs it, then completes it', async () => {
@@ -103,7 +104,7 @@ describe('Operations Boards', () => {
       operation_task: { ...proofTask, status: 'done', evidence_note: 'Statement reconciled' }, cycle_status: 'completed',
     });
     renderPage('/tax/operations?view=checklists&cycle=21');
-    await userEvent.click(await screen.findByRole('button', { name: 'Complete' }));
+    await userEvent.selectOptions(await screen.findByLabelText('Status of Reconcile bank accounts'), 'done');
     const dialog = screen.getByRole('dialog', { name: 'Complete Reconcile bank accounts' });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Mark complete' }));
     expect(within(dialog).getByText('Add a note about the proof, or a link to it.')).toBeTruthy();
@@ -139,7 +140,7 @@ describe('Operations Boards', () => {
       legacy_readonly: false, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
     }]));
     mocks.api.generateOperationCycle.mockRejectedValue(new ApiError('Refused', 422, undefined, { code: 'payroll_category_refused' }));
-    renderPage('/tax/operations?view=assignments');
+    renderPage('/tax/operations?view=assignments', 'admin');
     await userEvent.click(await screen.findByRole('button', { name: 'Generate' }));
     expect(await screen.findByText(/Payroll runs stay on the Payroll Run Board, so a payroll checklist can’t be created, assigned or generated here/)).toBeTruthy();
   });
@@ -154,7 +155,7 @@ describe('Operations Boards', () => {
     cleanup();
 
     mocks.api.getOperationTemplate.mockRejectedValue(new ApiError('Not Found', 404, undefined, {}));
-    renderPage('/tax/operations?view=templates&template=777');
+    renderPage('/tax/operations?view=templates&template=777', 'admin');
     expect(await screen.findByRole('heading', { name: 'Template not found' })).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'Operations Boards aren’t available yet' })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'All templates' }));
@@ -165,7 +166,7 @@ describe('Operations Boards', () => {
     renderPage('/tax/operations?view=checklists&cycle=1.5');
     expect(await screen.findByRole('heading', { name: 'Checklist not found' })).toBeTruthy();
     cleanup();
-    renderPage('/tax/operations?view=templates&template=-4');
+    renderPage('/tax/operations?view=templates&template=-4', 'admin');
     expect(await screen.findByRole('heading', { name: 'Template not found' })).toBeTruthy();
     expect(mocks.api.getOperationCycle).not.toHaveBeenCalled();
     expect(mocks.api.getOperationTemplate).not.toHaveBeenCalled();
@@ -180,7 +181,7 @@ describe('Operations Boards', () => {
     mocks.api.listOperationAssignments
       .mockResolvedValueOnce({ items: [assignment(1), assignment(2)], page: 1, perPage: 200, total: 3 })
       .mockResolvedValueOnce({ items: [assignment(3)], page: 2, perPage: 200, total: 3 });
-    renderPage('/tax/operations?view=assignments');
+    renderPage('/tax/operations?view=assignments', 'admin');
     expect(await screen.findByText('Showing 2 of 3 assignments.')).toBeTruthy();
     expect(mocks.api.listOperationAssignments).toHaveBeenCalledWith(expect.objectContaining({ page: 1, per_page: 200 }), expect.anything());
     await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
@@ -199,29 +200,40 @@ describe('Operations Boards', () => {
     expect(await screen.findByText('Proof link (not opened, it isn’t https): javascript:alert(1)')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Open proof link' })).toBeNull();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Complete' }));
+    await userEvent.selectOptions(screen.getByLabelText('Status of Reconcile bank accounts'), 'done');
     let dialog = screen.getByRole('dialog', { name: 'Complete Reconcile bank accounts' });
     await userEvent.click(within(dialog).getByRole('button', { name: 'Mark complete' }));
     expect(within(dialog).getByText('Add a note about the proof, or a link to it.')).toBeTruthy();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    await userEvent.click(screen.getByRole('button', { name: 'Complete' }));
+    await userEvent.selectOptions(screen.getByLabelText('Status of Reconcile bank accounts'), 'done');
     dialog = screen.getByRole('dialog', { name: 'Complete Reconcile bank accounts' });
     expect(within(dialog).queryByText('Add a note about the proof, or a link to it.')).toBeNull();
   });
 
-  it('lets Tax employees read templates without any way to change them', async () => {
+  it('shows Tax employees only Tasks and Checklists, never the admin Templates or Client assignments', async () => {
     renderPage('/tax/operations?view=templates');
-    expect(await screen.findByText('Monthly GRT and bookkeeping')).toBeTruthy();
-    expect(screen.getByText(/Only Tax admins create and change templates/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'New template' })).toBeNull();
+    expect(await screen.findByRole('list', { name: 'Operations tasks' })).toBeTruthy();
+    const views = screen.getByRole('group', { name: 'Recurring work views' });
+    expect(within(views).getByRole('button', { name: 'Tasks' })).toBeTruthy();
+    expect(within(views).getByRole('button', { name: 'Checklists' })).toBeTruthy();
+    expect(within(views).queryByRole('button', { name: 'Templates' })).toBeNull();
+    expect(within(views).queryByRole('button', { name: 'Client assignments' })).toBeNull();
+    expect(mocks.api.listOperationTemplates).not.toHaveBeenCalled();
   });
 
-  it('hides the Payroll Run Board hand-off card from tax_only staff', async () => {
+  it('shows Tax admins the Templates and Client assignments views', async () => {
+    renderPage('/tax/operations?view=templates', 'admin');
+    expect(await screen.findByText('Monthly GRT and bookkeeping')).toBeTruthy();
+    const views = screen.getByRole('group', { name: 'Recurring work views' });
+    expect(within(views).getByRole('button', { name: 'Client assignments' })).toBeTruthy();
+  });
+
+  it('tells tax_only staff where payroll runs live instead of a link they can’t open', async () => {
     mocks.authUser.role = 'tax_only';
     renderPage('/tax/operations');
     await screen.findByRole('list', { name: 'Operations tasks' });
     expect(screen.queryByRole('link', { name: /Open Payroll Run Board/ })).toBeNull();
-    expect(screen.queryByText(/Looking for Payroll Checklists/)).toBeNull();
+    expect(screen.getByRole('note').textContent).toContain('Payroll runs are managed in Cornerstone Payroll by your payroll admin');
   });
 });

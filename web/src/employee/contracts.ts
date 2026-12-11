@@ -106,6 +106,11 @@ export interface EmployeeContextInfo {
   };
   /** Present only for a time supervisor who also works here: their team review, same sign-in (#874). */
   supervisorWorkspaceUrl?: string;
+  /**
+   * The Terms and Privacy Notice in effect, and whether this employee agreed to
+   * them. Absent in a support view and before any terms are published.
+   */
+  terms?: EmployeeTerms & { accepted: boolean };
 }
 
 export function parseContext(data: unknown): EmployeeContextInfo {
@@ -132,7 +137,36 @@ export function parseContext(data: unknown): EmployeeContextInfo {
       deliveryConsent: bool(features.delivery_consent),
     },
     ...(supervisorWorkspaceUrl ? { supervisorWorkspaceUrl } : {}),
+    ...termsStatus(body.terms),
   };
+}
+
+// GET /public/employee_terms (Public::EmployeeTermsController), and the
+// terms in GET /employee/context.
+export interface EmployeeTerms {
+  version: string;
+  title: string;
+  termsUrl: string;
+  privacyUrl: string;
+}
+
+function safeDocumentUrl(value: unknown): value is string {
+  return typeof value === 'string' && !/[\\\s]/.test(value) && /^(https:\/\/[^/]+|\/[^/])/.test(value);
+}
+
+export function parseEmployeeTerms(terms: unknown): EmployeeTerms | null {
+  const body = record(terms);
+  if (!body) return null;
+  const { version, title, terms_url: termsUrl, privacy_url: privacyUrl } = body;
+  if (typeof version !== 'string' || !version || typeof title !== 'string' ||
+      !safeDocumentUrl(termsUrl) || !safeDocumentUrl(privacyUrl)) return null;
+  return { version, title, termsUrl, privacyUrl };
+}
+
+function termsStatus(value: unknown): { terms?: EmployeeContextInfo['terms'] } {
+  const status = record(value);
+  const terms = status && parseEmployeeTerms(status);
+  return terms ? { terms: { ...terms, accepted: status.accepted === true } } : {};
 }
 
 function httpsOrLocalUrl(value: unknown): string | null {

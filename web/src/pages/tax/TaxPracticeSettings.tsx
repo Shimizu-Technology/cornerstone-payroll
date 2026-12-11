@@ -9,6 +9,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { CheckboxRow, FieldGroup, TaxDialog } from '@/components/tax/TaxFormParts';
+import { CompliancePolicyForm, ComplianceTemplatesPanel } from '@/components/tax/TaxComplianceSettingsPanels';
 import { useReturnDraft } from '@/components/tax/useReturnDraft';
 import { useSingleFlight } from '@/components/tax/useSingleFlight';
 import { transmittalProblem } from '@/components/tax/transmittals/transmittalCopy';
@@ -308,6 +309,8 @@ export function TaxPracticeSettings(): ReactElement {
         <>
           {!settings.saved && <Alert tone="info">These are the starting settings. Save them to keep your own.</Alert>}
           <SettingsForm settings={settings} onSaved={setSettings} />
+          <CompliancePolicyForm settings={settings} onSaved={setSettings} />
+          <ComplianceTemplatesPanel onUnavailable={markUnavailable} />
           <NotificationsPanel onUnavailable={markUnavailable} />
         </>
       )}
