@@ -13,7 +13,8 @@ RSpec.describe ModuleSwitch do
       "timekeeping.phone_clock",
       "payroll.firm_ops",
       "payroll.loan_deduction_schedules",
-      "company.website.publishing"
+      "company.website.publishing",
+      "payroll.certified_payroll"
     )
   end
 
