@@ -15,7 +15,7 @@
 **Version 2026-12-11 · Effective date December 11, 2026**
 
 #### Who is responsible for your information
-Your employer owns and controls your payroll records. Cornerstone Accounting and Business Management ("Cornerstone") processes payroll and prepares tax statements on your employer's behalf. Shimizu Technology builds and operates the Cornerstone Payroll platform as a service provider for Cornerstone and your employer. If you link more than one employer to your login, each employer controls access only to its own records.
+Your employer owns and controls your payroll records. Cornerstone Accounting and Business Management ("Cornerstone") processes payroll and prepares tax statements on your employer's behalf. Shimizu Technology builds and operates the Cornerstone Payroll platform as a service provider for Cornerstone and your employer. In this notice, "we" and "us" mean Shimizu Technology acting as platform operator for your employer and Cornerstone. If you link more than one employer to your login, each employer controls access only to its own records.
 
 #### Information we hold and collect
 **Payroll records supplied by your employer and Cornerstone:** your legal name, home mailing address, phone number, email address, date of birth, Social Security number, job and employment status, hours worked, pay rates, earnings, deductions, tax withholding elections, payment method (direct deposit or check), pay stubs (including earlier historical stubs uploaded by your employer), and Form W-2GU copies. Where your Social Security number appears in the employee app, only the last four digits are shown. Bank account numbers are not displayed or editable in the employee app.

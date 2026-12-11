@@ -1,13 +1,13 @@
-# Agency Inquiry Letters (Final — Ready for Dafne to Sign and Send)
+# Agency Inquiry Letters (Final — Ready for Cornerstone's CPA / Qualified Individual to Sign and Send)
 
-**Status:** **FINAL — ready for Dafne (Cornerstone Accounting and Business Management) to place on Cornerstone letterhead, sign, and send.** Nothing has been sent to any agency yet.
+**Status:** **FINAL — ready for Cornerstone's CPA / Qualified Individual to place on Cornerstone letterhead, sign, and send.** Nothing has been sent to any agency yet.
 **Date:** December 11, 2026 (replaces the December 6, 2026 drafts).
 **Rollout context:** Per December 11, 2026 decision, these agency inquiries run **in parallel** and do not block the MoSa's Hotbox Milestone 4 pilot (where paper pay stubs and paper 2026 Form W-2GUs continue for everyone). Written agency replies remain required before turning on **electronic-only** Form W-2GU delivery (earliest tax year 2027), electronic-only pay statements, or Milestone 5 electronic new-hire reporting. See [SPECIALIST_REVIEW_LIST.md](../SPECIALIST_REVIEW_LIST.md).
 **Sources:** [Guam Legal Compliance Research](../../GUAM_PAYROLL_HR_LEGAL_COMPLIANCE_RESEARCH_2026-11-19.md) (Parts 4B–4D) and [Researched Counsel Positions](../M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md).
 
-**Before sending (quick checklist for Dafne):**
+**Before sending (quick checklist for Cornerstone's CPA / Qualified Individual):**
 - Place Letters 1 and 3 on Cornerstone letterhead (or send by official email with Cornerstone's signature block) and request a **written reply** (letter or email) to archive in Cornerstone's compliance folder.
-- Fill in only the date, specific addressee name/title (if addressing a known contact), and Dafne's signature block; official agency addresses and Guam DOL's Wage & Hour email (`wage.questions@dol.guam.gov`) are verified and pre-filled below.
+- Fill in only the date, specific addressee name/title (if addressing a known contact), and Cornerstone's signature block; official agency addresses and Guam DOL's Wage & Hour email (`wage.questions@dol.guam.gov`) are verified and pre-filled below.
 - The letters refer generically to "an online employee portal" / "payroll platform" without naming Shimizu Technology or any client.
 - In Letter 1 (DRT), drop any Part 2 year-end items you have already confirmed directly with DRT.
 
@@ -34,8 +34,8 @@ For tax year 2026, every employee will continue to receive a paper Form W-2GU as
 
 ### Part 1: Electronic Form W-2GU Employee Copies & Truncated SSNs
 
-1. **Electronic furnishing with employee consent:** Does Guam DRT accept Forms W-2GU (Copies B, C, and 2) furnished to employees electronically—without a paper copy—when the employer obtains the employee's affirmative electronic consent and satisfies all federal requirements of **26 CFR § 31.6051-1(j)** (including required disclosures, demonstration of PDF access, email availability notice with subject line `IMPORTANT TAX RETURN DOCUMENT AVAILABLE`, 30-day paper fallback on bounced notices or consent withdrawal, and online availability through at least October 15 of the following year)?
-2. **Truncated SSNs on employee copies:** Consistent with federal **26 CFR § 301.6109-4** and IRS W-2 instructions, may employee copies of Form W-2GU (Copies B, C, and 2) display a truncated Social Security number showing only the last four digits (`XXX-XX-1234`), while DRT's Copy 1 and SSA's Copy A continue to show the employee's full nine-digit SSN?
+1. **Electronic furnishing with employee consent:** Does Guam DRT accept Forms W-2GU (**Copies B and C** — the employee copies on Form W-2GU) furnished to employees electronically—without a paper copy—when the employer obtains the employee's affirmative electronic consent and satisfies all federal requirements of **26 CFR § 31.6051-1(j)** (including required disclosures, demonstration of PDF access, email availability notice with subject line `IMPORTANT TAX RETURN DOCUMENT AVAILABLE`, 30-day paper fallback on bounced notices or consent withdrawal, and online availability through at least October 15 of the following year)?
+2. **Truncated SSNs on employee copies:** Consistent with federal **26 CFR § 301.6109-4** and IRS Form W-2GU instructions, may employee copies of Form W-2GU (**Copies B and C**) display a truncated Social Security number showing only the last four digits (`XXX-XX-1234`), while DRT's Copy 1 and SSA's Copy A continue to show the employee's full nine-digit SSN?
 
 ### Part 2: 2026 Year-End & Withholding Filing Questions *(omit any items already confirmed)*
 
@@ -52,7 +52,7 @@ Sincerely,
 
 `[Signature]`
 
-`[Dafne's Full Name]`
+`[Authorized Signer's Full Name]`
 `[Title]`, Cornerstone Accounting and Business Management
 `[Phone · Email · Mailing Address]`
 
@@ -88,7 +88,7 @@ A written reply by email or letter would be most helpful so we can configure our
 
 Sincerely,
 
-`[Dafne's Full Name]`
+`[Authorized Signer's Full Name]`
 `[Title]`, Cornerstone Accounting and Business Management
 `[Phone · Email · Mailing Address]`
 
@@ -127,6 +127,6 @@ Sincerely,
 
 `[Signature]`
 
-`[Dafne's Full Name]`
+`[Authorized Signer's Full Name]`
 `[Title]`, Cornerstone Accounting and Business Management
 `[Phone · Email · Mailing Address]`

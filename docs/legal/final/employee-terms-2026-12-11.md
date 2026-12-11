@@ -30,7 +30,7 @@ bundle exec rails employee_terms:publish
 **Version 2026-12-11 · Effective date December 11, 2026**
 
 #### Who can use the app
-The Cornerstone Payroll employee app is for employees whose employer invites them to view their own payroll records. Your employer owns and controls your payroll records. Cornerstone Accounting and Business Management ("Cornerstone") provides payroll services to your employer, and Shimizu Technology builds and operates the platform as a service provider.
+The Cornerstone Payroll employee app is for employees whose employer invites them to view their own payroll records. Your employer owns and controls your payroll records. Cornerstone Accounting and Business Management ("Cornerstone") provides payroll services to your employer, and Shimizu Technology builds and operates the platform as a service provider. In these terms, "we" and "us" mean Shimizu Technology acting as platform operator on behalf of your employer and Cornerstone; references to "your employer" or "Cornerstone" identify their respective responsibilities.
 
 These terms govern your use of the employee app. They do not create, change, or guarantee an employment contract, pay rate, or employment term.
 

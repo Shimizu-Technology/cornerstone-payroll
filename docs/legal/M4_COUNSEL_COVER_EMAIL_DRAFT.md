@@ -1,32 +1,32 @@
-# Cover email to [Firm]: draft
+# Cover email to [Firm]: template
 
-**Status: READY FOR PARALLEL REVIEW (non-blocking).** Leon reviews, picks the firm with Dafne, fills in the brackets, and sends it himself. Attach [M4_COUNSEL_REVIEW_PACKET_2026-12-06.md](M4_COUNSEL_REVIEW_PACKET_2026-12-06.md), [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md), [M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md](M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md), and its exported attachments (packet §9).
+**Status: READY FOR PARALLEL REVIEW (non-blocking).** Shimizu Technology's owner reviews, picks the firm with Cornerstone's CPA / Qualified Individual, fills in the brackets, and sends it. Attach [M4_COUNSEL_REVIEW_PACKET_2026-12-06.md](M4_COUNSEL_REVIEW_PACKET_2026-12-06.md), [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md), [M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md](M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md), and its exported attachments (packet §9).
 
 ---
 
 **To:** [Name], [Firm]
-**Cc:** Dafne [surname], Cornerstone Accounting and Business Management
-**Subject:** Quote request: legal review for a Guam payroll employee app
+**Cc:** [Cornerstone CPA / Qualified Individual], Cornerstone Accounting and Business Management
+**Subject:** Quote request: parallel legal review for a Guam payroll employee app
 
 Hi [Name],
 
-I'm Leon Shimizu with Shimizu Technology. We build and run the payroll software that Cornerstone Accounting uses for its Guam clients. Dafne and I are looking for a Guam firm to review our new employee app before we open it to client employees.
+I'm `[Shimizu Technology Owner]` with Shimizu Technology. We build and run the payroll software that Cornerstone Accounting uses for its Guam clients. Cornerstone's CPA / Qualified Individual and I are engaging a Guam firm for a prioritized parallel review of our Milestone 4 employee app and interim pilot agreements.
 
-The app lets a client's employees sign in (with mandatory two-step sign-in) to see their own pay stubs and a copy of their W-2GU, and to update their contact details. Our first pilot client is a local restaurant (MoSa's Hotbox). Paper pay stubs and paper W-2GUs continue as they do today, so the app is an extra copy during the pilot.
+The app lets a client's employees sign in (with mandatory two-step sign-in) to see their own pay stubs and supplemental copies of their W-2GU (Copies B and C), and to update their contact details. Our first pilot client is a local restaurant (MoSa's Hotbox). Paper pay stubs and paper W-2GUs continue as they do today, so the app is an extra copy during the pilot.
 
-The attached packet lays out what we need:
+The attached packet and [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md) lay out our researched positions and prioritized items:
 
-- answers to about a dozen questions — mainly Guam UETA and electronic pay stubs, the FTC Safeguards Rule (including our live SMS/passkey two-step sign-in), IRC § 7216, Guam's breach-notice law, and our view-only "Sign in as" support tool;
-- four documents drafted or finalized: a client service agreement with a data processing addendum, the Employee App Terms of Use and Privacy Notice (building on our current drafts), and the two electronic-delivery consents (pay statements and Form W-2GU);
-- a review of the written agency responses Cornerstone is requesting from DRT, Guam DOL, and the AG's Child Support Enforcement Division.
+- **HIGH-priority items first:** IRC § 7216 and Guam mirror-code (`48 U.S.C. § 1421i`) off-island hosting analysis, review of our interim Wave 0 pilot carve-out liability terms, drafting the long-form Client Service Agreement and Data Processing Addendum (including `9 GCA § 48.30` breach-notice allocation), and confirming firm-wide FTC Safeguards Rule WISP scope;
+- review of our finalized, versioned Employee App Terms of Use, Employee Privacy Notice, and electronic-delivery consents (`Version 2026-12-11`);
+- review of written agency responses Cornerstone is requesting from Guam DRT, Guam DOL, and the AG's Child Support Enforcement Division.
 
-Year-end 2026 filings (through February 1, 2027) come first for Cornerstone, so we're aiming to start the MoSa's pilot in February 2027 — beginning with MoSa's day-to-day admin first, then the two owners, then employees once everything is cleared.
+Year-end 2026 filings (through February 1, 2027) come first for Cornerstone, and we are targeting the MoSa's pilot in February 2027 — beginning with the pilot client's day-to-day admin first, then the pilot client owners, then one full admin pay period, then Wave 1 employees.
 
-Could you send a quote and rough timeline, including whether a short pilot carve-out for the first admin (packet question B2) could be turned around early? Happy to jump on a quick call with Dafne and me if that's easier.
+Could you send a quote and rough timeline prioritized around the HIGH-risk items in our specialist review list? Happy to jump on a quick call with Cornerstone's CPA / Qualified Individual and me if that's easier.
 
 Best,
-Leon
+`[Shimizu Technology Owner]`
 
-Leon Shimizu
+`[Shimizu Technology Owner]`
 Shimizu Technology
-[Phone]
+`[Phone]`

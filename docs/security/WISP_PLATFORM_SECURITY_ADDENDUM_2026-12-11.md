@@ -1,10 +1,10 @@
 # Shimizu Technology Platform Security Addendum to Cornerstone's WISP
 
-**Status:** **FINAL — ready for adoption and signature by Dafne (Cornerstone) and Leon (Shimizu Technology) in §13.** Becomes part of Cornerstone's Written Information Security Program (WISP) upon signature.
+**Status:** **FINAL — ready for adoption and signature by Cornerstone's CPA / Qualified Individual and Shimizu Technology's Owner / Qualified Individual in §13.** Becomes part of Cornerstone's Written Information Security Program (WISP) upon signature.
 **Version / Date:** `2026-12-11` (December 11, 2026; supersedes the December 6, 2026 draft).
 **Covers:** Cornerstone Payroll (`payroll.shimizu-technology.com`, its API web service, background worker, dedicated employee API, employee website, database, R2 file storage, and S3 document backups) and the Milestone 4 employee app.
 **Code baseline:** Every technical statement below was verified against `Shimizu-Technology/cornerstone-payroll` `origin/main` at `78df1e56d` on December 11, 2026, with cited file paths. Production rollout facts for MFA (December 5, 2026), RLS (December 1, 2026), and live-client drift gating (December 6, 2026) reflect the cited rollout records.
-**Regulatory alignment:** Mapped to the FTC Safeguards Rule (**16 CFR Part 314**, including full `§ 314.4` controls without relying on `§ 314.6` small-entity exemptions), IRS Publications 4557 and 5708, Guam Breach Notification Law (**9 GCA Chapter 48**), Guam Accountancy Act (**22 GCA § 35117** / AICPA ET § 1.700.040), and Guam recordkeeping rules (**17 GAR § 4104(b)**; **22 GCA § 3212(a)**).
+**Regulatory alignment:** Mapped to the FTC Safeguards Rule (**16 CFR Part 314**, with `§ 314.4` controls implemented or scheduled and `§ 314.6` small-entity scope noted in §2), IRS Publications 4557 and 5708, Guam Breach Notification Law (**9 GCA Chapter 48**), Guam Accountancy Act (**22 GCA § 35117** / AICPA ET §§ 1.150.040, 1.700.040), and Guam recordkeeping rules (**17 GAR § 4104(b)**; **22 GCA § 3212(a)**).
 **Parallel specialist review:** Outside legal and agency items run in parallel (non-blocking) and are tracked in [SPECIALIST_REVIEW_LIST.md](../legal/SPECIALIST_REVIEW_LIST.md) and [M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md](../legal/M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md). This document is an operational security addendum, not formal legal advice.
 
 **Status labels used below:**
@@ -12,7 +12,7 @@
 - **In place:** Verified in `origin/main` (`78df1e56d`) or live in production per the cited rollout record.
 - **Built, off:** Merged in `origin/main` but switched off per company or environment variable in production.
 - **Planned:** Scheduled operational task or future milestone control.
-- **Gap:** Open operational action with a named owner and target date in §12.
+- **Gap:** Open operational action with a named owner role and target date in §12.
 
 ---
 
@@ -20,14 +20,14 @@
 
 Under the FTC Safeguards Rule (`16 CFR 314.2(h)`, `314.4`) and IRS Publications 4557 and 5708, Cornerstone Accounting and Business Management ("Cornerstone") must maintain a firm-wide Written Information Security Program (WISP) covering its tax and accounting operations, including **Cornerstone Payroll** as a covered system operated by Shimizu Technology as a service provider (`16 CFR 314.2(r)`, `314.4(f)`).
 
-This addendum works under **either** of Cornerstone's current WISP postures (selected by Dafne in §13):
+This addendum works under **either** of Cornerstone's current WISP postures (selected by Cornerstone's CPA / Qualified Individual in §13):
 
-- **Option A (Existing Firm WISP):** Dafne attaches this addendum as the Cornerstone Payroll platform security schedule and records Shimizu Technology in Cornerstone's system inventory and service-provider oversight file (`16 CFR 314.4(f)`).
+- **Option A (Existing Firm WISP):** Cornerstone's CPA / Qualified Individual attaches this addendum as the Cornerstone Payroll platform security schedule and records Shimizu Technology in Cornerstone's system inventory and service-provider oversight file (`16 CFR 314.4(f)`).
 - **Option B (Companion Office WISP Adopted Together):** This addendum covers only the Cornerstone Payroll platform and **cannot stand alone** for Gate G2. Cornerstone simultaneously adopts a companion office WISP covering its office laptops, network, email, paper files, client EFTPS/GuamTax credentials, and Cornerstone Tax before Gate G2 closes.
 
-**Scope boundary & IRC § 7216 firewall:**
+**Scope boundary & IRC § 7216 / Guam mirror-code firewall:**
 - This addendum covers the **Cornerstone Payroll** platform built and operated by Shimizu Technology. It does **not** cover Cornerstone's office devices, paper records, client EFTPS or GuamTax logins, or AIRE Services' separate time app.
-- **Tax Practice isolation (`IRC § 7216`):** While the repository also contains an isolated Tax Practice module (`22` tables in `RlsTables::RLS_TAX_PROTECTED_TABLES`, separate `tax_audit_logs`, and dedicated AWS storage/GuardDuty malware-scanning infrastructure per `docs/runbooks/TAX_STORAGE_AND_MALWARE_SCANNING.md`), that module remains **inert/off** for live clients. Because Payroll servers and database run in **Singapore**, Cornerstone Payroll must be used strictly for employer payroll and W-2GU furnishing—not as a Chapter 1 income tax preparation repository—pending tax-counsel review of `Treas. Reg. §§ 301.7216-2(d)` and `301.7216-3` (tracked as HIGH priority in [SPECIALIST_REVIEW_LIST.md](../legal/SPECIALIST_REVIEW_LIST.md) #1).
+- **Tax Practice isolation (`IRC § 7216` / `48 U.S.C. § 1421i`):** While the repository also contains an isolated Tax Practice module (`22` tables in `RlsTables::RLS_TAX_PROTECTED_TABLES`, separate `tax_audit_logs`, and dedicated AWS storage/GuardDuty malware-scanning infrastructure per `docs/runbooks/TAX_STORAGE_AND_MALWARE_SCANNING.md`), that module remains **inert/off** for live clients. Because Payroll servers and database run in **Singapore** (and other sub-processors run on the U.S. mainland), Cornerstone Payroll must be used strictly for employer payroll and W-2GU furnishing—not as a Chapter 1 income tax preparation repository—pending tax-counsel review of federal `Treas. Reg. §§ 301.7216-2(d)`, `301.7216-3`, `301.7216-3(b)(4)`, and Guam mirror-code substitution under `48 U.S.C. § 1421i` (tracked as HIGH priority in [SPECIALIST_REVIEW_LIST.md](../legal/SPECIALIST_REVIEW_LIST.md) #1).
 
 ---
 
@@ -35,12 +35,12 @@ This addendum works under **either** of Cornerstone's current WISP postures (sel
 
 | Organization | Qualified Individual | Backup | Responsibility |
 |---|---|---|---|
-| **Shimizu Technology** | **Leon Shimizu** | Named backup recorded in §13 / private recovery binder | Platform security program: this addendum, quarterly access reviews, change management, vulnerability scanning, backup/restore drills, platform incident response, and annual written security report to Cornerstone. |
-| **Cornerstone Accounting and Business Management** | **Dafne** *(designated by Dafne in §13)* | Named backup recorded in §13 | Cornerstone's firm-wide WISP, contractual and periodic oversight of Shimizu Technology as service provider (`16 CFR 314.4(f)`), Cornerstone staff security training, and client/employee/FTC breach-notice decisions with counsel. |
+| **Shimizu Technology** | **Shimizu Technology Owner / Qualified Individual** *(named in §13)* | Named backup recorded in §13 / private recovery binder | Platform security program: this addendum, quarterly access reviews, change management, vulnerability scanning, backup/restore drills, platform incident response, and annual written security report to Cornerstone. |
+| **Cornerstone Accounting and Business Management** | **Cornerstone's CPA / Qualified Individual** *(designated in §13)* | Named backup recorded in §13 | Cornerstone's firm-wide WISP, contractual and periodic oversight of Shimizu Technology as service provider (`16 CFR 314.4(f)`), Cornerstone staff security training, and client/employee/FTC breach-notice decisions with counsel. |
 
-**Annual written report (`16 CFR 314.4(i)`):** Leon delivers a written security status and risk-assessment report to Cornerstone's Qualified Individual annually (and after any material security event), covering overall program compliance, risk assessment updates, service-provider status, scan/drill results, security events, and recommended changes.
+**Annual written report (`16 CFR 314.4(i)`):** Shimizu Technology's Qualified Individual delivers a written security status and risk-assessment report to Cornerstone's Qualified Individual annually (and after any material security event), covering overall program compliance, risk assessment updates, service-provider status, scan/drill results, security events, and recommended changes.
 
-**Small-entity exemption note (`16 CFR 314.6`):** Even if Cornerstone holds customer information on fewer than 5,000 consumers, `16 CFR 314.6` exempts only written risk assessments (`§ 314.4(b)(1)`), penetration testing/scanning (`§ 314.4(d)(2)`), written incident response plans (`§ 314.4(h)`), and board reports (`§ 314.4(i)`)—never Qualified Individual, MFA, encryption, disposal, service-provider contracts, or FTC breach notification. This addendum implements the **full `§ 314.4` control structure** regardless of consumer count.
+**Small-entity exemption note (`16 CFR 314.6`):** If Cornerstone holds customer information on fewer than 5,000 consumers, `16 CFR 314.6` exempts only written risk assessments (`§ 314.4(b)(1)`), penetration testing/scanning (`§ 314.4(d)(2)`), written incident response plans (`§ 314.4(h)`), and board reports (`§ 314.4(i)`)—never Qualified Individual, MFA, encryption, disposal, service-provider contracts, or FTC breach notification. This addendum maps the full `§ 314.4` control structure as **implemented or scheduled**; because the annual external penetration test (G-7), live passive production ZAP scan (G9), and first quarterly access review (G-9) are still scheduled rather than completed, Cornerstone effectively relies on `§ 314.6` for those scheduled items until each is completed.
 
 ---
 
@@ -144,7 +144,7 @@ Refreshed December 11, 2026 for Cornerstone Payroll and the Milestone 4 employee
 | R5 | Staff misuse of support access | Viewing client/employee data without cause | **In place:** Role capabilities (`api/app/policies/staff_role_policy.rb`); view-only "Sign in as" restricted to `super_admin` + `view_as_allowed` with fresh second factor, written reason, 30-min cap, write-blocking, audit attribution to `real_user_id`, analytics/Sentry disabled during session, and client-visible **Support access** log (`api/app/models/view_as_grant.rb`). | Verify `audit_logs` DB append-only `REVOKE` (`rls_runtime_role.sql:8`) is applied in live production Neon (G-8). |
 | R6 | Data loss or unrecoverable corruption | Provider outage, bad migration, or deletion | Managed Neon and R2; local synthetic recovery drills pass (`docs/LOCAL_RECOVERY_CERTIFICATION.md`); AWS S3 document backup (`cornerstone-payroll-backups`, `ap-southeast-1`, SSE-S3, versioning + 30-day Object Lock) live. | Run and time isolated Neon + document restore drill (G-2; target Jan 5–9, 2027). |
 | R7 | Encryption key loss or mismatch | Bad deploy or lost master key | `production:readiness` verifies key agreement and live decryption across all 13 encrypted models (`EncryptedDataReadiness`). | Finalize/adopt key backup & rotation procedure (`G3_KEY_AND_CREDENTIAL_PROCEDURE_DRAFT.md`, G-3). |
-| R8 | Sub-processor incident or § 7216 offshore boundary | Breach at vendor, or Chapter 1 tax data crossing into Singapore servers | Field encryption for SSNs/bank numbers; minimal data per vendor; PostHog & Sentry scrubbed and off by default; Tax Practice module inert/off with US-region option. | Archive vendor DPAs/terms (G-4); confirm OpenRouter prod state (G-12); specialist § 7216 tax-counsel review (parallel HIGH priority). |
+| R8 | Sub-processor incident or § 7216 off-island boundary | Breach at vendor, or Chapter 1 tax data crossing into Singapore/U.S.-mainland servers | Field encryption for SSNs/bank numbers; minimal data per vendor; PostHog & Sentry scrubbed and off by default; Tax Practice module inert/off. | Archive vendor DPAs/terms (G-4); confirm OpenRouter prod state (G-12); specialist § 7216 + Guam mirror-code tax-counsel review (parallel HIGH priority). |
 | R9 | Email sent to wrong person | Shared inbox or placeholder email on employee record | **In place:** Shared/placeholder email guards and cleanup tools (`api/app/services/employee_contact_hygiene/`, `employee_links/invite.rb`); email invites must match `employees.email`; demo emails allow-list gated (`DemoOutbound`). | Clean MoSa's remaining contact gaps before Wave 1 (G7). |
 | R10 | Brute force or shared-Wi-Fi lockout | Credential stuffing or a restaurant shift signing in together | **In place:** Session-keyed employee & tenant `/auth/me` throttles, per-token activation limits (5/15 min), shared-Wi-Fi backstops (3000/min, 150/15 min), and tenant CORS headers on 429/400 (`api/config/initializers/rack_attack.rb`). | Verify shared-Wi-Fi smoke test during G8/pilot. |
 | R11 | Vulnerable dependency ships | Advisory in Ruby gem or npm package | **In place:** CI gates Brakeman, `bundler-audit`, and `npm audit` (moderate+); daily scheduled advisory workflow opens GitHub issues at 06:00 ChST (`.github/workflows/dependency-advisories.yml`). | Enable automated dependency PRs and confirm GitHub secret scanning / push protection (G-6). |
@@ -184,7 +184,7 @@ Refreshed December 11, 2026 for Cornerstone Payroll and the Milestone 4 employee
 ### 6.5 Quarterly Access Review (Planned — First Review January 2027)
 
 1. **Cadence:** First week of January, April, July, and October, plus immediately upon any staff departure.
-2. **Owner & approver:** Leon executes the review using `docs/security/G9_PROVIDER_ACCESS_REVIEW_DRAFT.md`; Cornerstone's Qualified Individual signs off.
+2. **Owner & approver:** Shimizu Technology's Qualified Individual executes the review using `docs/security/G9_PROVIDER_ACCESS_REVIEW_DRAFT.md`; Cornerstone's CPA / Qualified Individual signs off.
 3. **Scope:** Active Payroll staff roles/`view_as_allowed` flags; active client `manager`/`viewer` accounts confirmed with each client; Clerk vs. Payroll user reconciliation and MFA enrollment; and console/secret access across Render, Neon, AWS, Cloudflare, Netlify, Clerk, Resend, Google, PostHog, Sentry, OpenRouter, and GitHub.
 4. **Record:** Archive date, reviewer, findings, removals, and QI sign-off in private WISP evidence storage (zero credentials).
 
@@ -192,7 +192,7 @@ Refreshed December 11, 2026 for Cornerstone Payroll and the Milestone 4 employee
 
 ## 7. Secure Development, CI, and Abuse Protection (16 CFR 314.4(c)(2), (7), (8))
 
-- **Branch protection & merge queue (in place):** `main` enforces a GitHub merge queue and required checks (`backend`, `frontend`, `browser`); direct pushes and branch deletion are blocked. Gap G-10 records Leon and Dafne's adoption of the solo-developer + automated/cross-family review compensating policy.
+- **Branch protection & merge queue (in place):** `main` enforces a GitHub merge queue and required checks (`backend`, `frontend`, `browser`); direct pushes and branch deletion are blocked. Gap G-10 records acceptance of the solo-developer + automated/cross-family review compensating policy.
 - **CI security gates (in place, `.github/workflows/quality.yml`, `security-zap-baseline.yml`, `dependency-advisories.yml`):**
   - Backend: full RSpec suite (including real-JWT employee isolation, enumeration, View-As, MFA coverage, and RLS specs), `db:integrity`, RuboCop, **Brakeman**, and **bundler-audit**.
   - Frontend: **npm audit gate** (`web/scripts/audit-gate.mjs`, fails on moderate+), TypeScript, ESLint (zero warnings), Vitest, production build.
@@ -217,9 +217,9 @@ Refreshed December 11, 2026 for Cornerstone Payroll and the Milestone 4 employee
 ## 9. Vulnerability Scanning, Penetration Testing, and Disaster Recovery (16 CFR 314.4(d))
 
 - **Static & dependency scanning (in place):** Every PR and daily via CI (§7).
-- **Automated web/API scanning (in place locally; prod required for G9):** Local CI OWASP ZAP baseline passed (`docs/security/M4_SECURITY_VERIFICATION.md`). Live passive ZAP baseline scan of `mosas.shimizu-technology.com` and the production employee API is required before inviting any real client user (Gate G9) and every 6 months thereafter.
-- **External penetration test (G-7):** Scheduled annually (starting before onboarding clients outside Cornerstone's current book, per `16 CFR 314.4(d)(2)`).
-- **Backups and disaster recovery (G-2):** Local synthetic database-restore and Solid Queue restart drills pass (`docs/LOCAL_RECOVERY_CERTIFICATION.md`); live R2 read/write/delete verified; AWS S3 document backup (`cornerstone-payroll-backups`, `ap-southeast-1`, SSE-S3, versioning, 30-day Object Lock governance retention, synced nightly by `StorageBackupJob`) is configured (`docs/runbooks/BACKUPS_AND_ALERTS.md`). Isolated Neon production restore + document recovery drill is scheduled **January 5–9, 2027**, followed by a backup-operator tabletop without Leon **February 2–6, 2027** (`docs/runbooks/RECOVERY_DRILL.md`).
+- **Automated web/API scanning (in place locally; prod scheduled for G9):** Local CI OWASP ZAP baseline passed (`docs/security/M4_SECURITY_VERIFICATION.md`). Live passive ZAP baseline scan of `mosas.shimizu-technology.com` and the production employee API is required before inviting any real client user (Gate G9) and every 6 months thereafter.
+- **External penetration test (scheduled — G-7):** Scheduled annually (starting before onboarding clients outside Cornerstone's current book, per `16 CFR 314.4(d)(2)`).
+- **Backups and disaster recovery (G-2):** Local synthetic database-restore and Solid Queue restart drills pass (`docs/LOCAL_RECOVERY_CERTIFICATION.md`); live R2 read/write/delete verified; AWS S3 document backup (`cornerstone-payroll-backups`, `ap-southeast-1`, SSE-S3, versioning, 30-day Object Lock governance retention, synced nightly by `StorageBackupJob`) is configured (`docs/runbooks/BACKUPS_AND_ALERTS.md`). Isolated Neon production restore + document recovery drill is scheduled **January 5–9, 2027**, followed by a backup-operator tabletop without Shimizu Technology's primary operator **February 2–6, 2027** (`docs/runbooks/RECOVERY_DRILL.md`).
 
 ---
 
@@ -227,8 +227,8 @@ Refreshed December 11, 2026 for Cornerstone Payroll and the Milestone 4 employee
 
 ### 10.1 Roles & Decision Authority
 
-- **Platform Incident Lead:** Leon Shimizu (Shimizu's Qualified Individual) + named backup in §13.
-- **Cornerstone Incident Coordinator:** Cornerstone's Qualified Individual (Dafne, §13) — coordinates client communication, resident-notice decisions with affected employers, and FTC reporting with outside counsel.
+- **Platform Incident Lead:** Shimizu Technology's Qualified Individual + named backup in §13.
+- **Cornerstone Incident Coordinator:** Cornerstone's CPA / Qualified Individual (§13) — coordinates client communication, resident-notice decisions with affected employers, and any FTC reporting with outside counsel.
 - **Outside Counsel:** Engaged in parallel per [SPECIALIST_REVIEW_LIST.md](../legal/SPECIALIST_REVIEW_LIST.md).
 
 ### 10.2 Response Steps
@@ -242,8 +242,8 @@ Refreshed December 11, 2026 for Cornerstone Payroll and the Milestone 4 employee
 3. **Assess:** Identify affected companies, consumer/employee counts, data classes, whether data was field-encrypted (and whether keys were exposed), and whether unauthorized acquisition occurred. Export counts and IDs only—never raw PII dumps.
 4. **Notify Cornerstone & Affected Employers (`9 GCA § 48.30(c)`):** As data maintainer, Shimizu notifies Cornerstone (and affected employers per contract) **as soon as practicable and no later than 24 hours after confirming an incident** (within 72 hours of discovery in all cases).
 5. **External Statutory Notices (decided by data owner / Cornerstone QI with counsel):**
-   - **Guam residents (`9 GCA § 48.30(a)–(b), (d)`):** Affected employer (owner) — or Cornerstone if authorized — notifies affected Guam residents **without unreasonable delay** (subject to law-enforcement delay) for unauthorized access and acquisition of unencrypted, unredacted SSN (>5 digits visible), Guam ID/driver's license, or financial account + access credentials (or encrypted data with compromised key) reasonably believed to cause identity theft or fraud. Guam law requires no territorial regulator filing; civil penalties run up to $150,000 per breach (`§ 48.50`).
-   - **FTC Safeguards Rule (`16 CFR 314.4(j)`):** If a notification event involves unencrypted customer information of **500 or more consumers**, Cornerstone's QI files the FTC electronic notice (`https://www.ftc.gov`) **as soon as possible and no later than 30 days after discovery** (including all required fields under `§ 314.4(j)(1)(i)–(vi)`).
+   - **Guam residents (`9 GCA § 48.30(a)–(b), (d)`) — primary payroll breach obligation:** Affected employer (owner) — or Cornerstone if authorized — notifies affected Guam residents **without unreasonable delay** (subject to law-enforcement delay) for unauthorized access and acquisition of unencrypted, unredacted SSN (>5 digits visible), Guam ID/driver's license, or financial account + access credentials (or encrypted data with compromised key) reasonably believed to cause identity theft or fraud. Guam law requires no territorial regulator filing; civil penalties run up to $150,000 per breach (`§ 48.50`).
+   - **FTC Safeguards Rule (`16 CFR 314.4(j)`):** Applies if a notification event involves unencrypted customer information of **500 or more covered consumers** (note: B2B payroll employees are likely not Cornerstone's "consumers" under `16 CFR 314.2(b)(1)` unless also individual tax clients). Where applicable, Cornerstone's QI files the FTC electronic notice (`https://www.ftc.gov`) **as soon as possible and no later than 30 days after discovery** (including all required fields under `§ 314.4(j)(1)(i)–(vi)`).
 6. **Recover:** Fix root cause, restore from verified backups if needed, and verify via test suite and `bundle exec rails production:readiness`.
 7. **Post-Incident Review:** Within 14 days, publish an incident report (timeline, root cause, notices sent, corrective actions; pattern: `docs/PRODUCTION_ENCRYPTION_INCIDENT_2026-08-24.md`), update §5 Risk Assessment, and revise this plan (`§ 314.4(h)(7)`).
 
@@ -255,7 +255,7 @@ Retain incident logs, non-PII scope counts, notices, and post-mortems for at lea
 
 ## 11. Security Training and Service-Provider Oversight (16 CFR 314.4(e), (f))
 
-- **Cornerstone staff training:** Annual training covering IRS Pubs 4557, 5708, 5709, and 5417, phishing, and the client password/email policy (`G11_CLIENT_PASSWORD_EMAIL_POLICY_AND_TRAINING_DRAFT.md`). Dafne records Cornerstone's March 2026 training completion and annual repeat month in §13.
+- **Cornerstone staff training:** Annual training covering IRS Pubs 4557, 5708, 5709, and 5417, phishing, and the client password/email policy (`G11_CLIENT_PASSWORD_EMAIL_POLICY_AND_TRAINING_DRAFT.md`). Cornerstone's CPA / Qualified Individual records Cornerstone's March 2026 training completion and annual repeat month in §13.
 - **Shimizu Technology training:** Annual developer security training and written policy adherence tracked in G-11.
 - **Service-provider oversight (`16 CFR 314.4(f)`):** Cornerstone oversees Shimizu through the executed Pilot Agreement / CSA & DPA (`§ 314.4(f)(2)`), this addendum, quarterly access reviews (§6.5), and the annual written security report (§2).
 
@@ -265,34 +265,34 @@ Retain incident logs, non-PII scope counts, notices, and post-mortems for at lea
 
 *Closed prior to December 11, 2026:* Mandatory global MFA (`REQUIRE_MFA=true`, Dec 5); in-app admin two-step reset (PR #905, Dec 6); PostgreSQL RLS enforced on all protected payroll tables (251/251, Dec 1); live-client fail-closed RLS/MFA drift guard + outage/timeout hardening (**G-20**, PR #937 & PR #966 `a5e1e4f28`); retirement of legacy `user_invitations` plaintext token table (**G-19**, `29e681cec`); `audit_logs` DB append-only `REVOKE` SQL (`rls_runtime_role.sql:8`, live application verified in G-8); employee isolation/enumeration suites & local ZAP scan; removal of former client `data/` files from Git.
 
-| # | Open Operational Gap | Owner | Target |
+| # | Open Operational Gap | Owner Role | Target |
 |---|---|---|---|
-| **G-1** | Archive provider at-rest encryption documentation/settings for Neon, Cloudflare R2, and AWS S3 lifecycle rules in private WISP evidence storage. | Leon | Before G2 sign-off |
-| **G-2** | Record Neon PITR retention settings and execute & time the isolated Neon production restore + S3 document recovery drill (`docs/runbooks/RECOVERY_DRILL.md`). | Leon | Jan 5–9, 2027 (before Wave 1 employees) |
-| **G-3** | Adopt finalized key and credential backup/rotation procedure (`docs/security/G3_KEY_AND_CREDENTIAL_PROCEDURE_DRAFT.md`). | Leon & Dafne | Before G2 sign-off |
-| **G-4** | Archive sub-processor security terms / DPAs (Render, Neon, AWS, Cloudflare, Netlify, Clerk, Resend, Google, PostHog, Sentry, OpenRouter). | Leon | Before G2 sign-off |
-| **G-5** | Adopt retention & disposal schedule (`docs/security/G5_RETENTION_AND_DISPOSAL_SCHEDULE_DRAFT.md`, updated for `17 GAR § 4104(b)`) and build automated end-of-retention disposal & `legal_hold` tooling. | Leon | Schedule before G2; automated purge before external book |
-| **G-6** | Enable automated dependency update PRs (e.g., Dependabot) and confirm GitHub secret scanning + push protection are enabled. | Leon | Before Wave 1 employees |
-| **G-7** | External annual penetration test; enable fail-closed upload malware scanning (GuardDuty/ClamAV) before M5 uploads or clients outside Cornerstone's current book. | Leon | Before M5 uploads / external book |
-| **G-8** | Confirm `REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_logs FROM payroll_app` (`api/db/rls_runtime_role.sql:8`) has been applied on live production Neon Postgres and archive proof. | Leon | Before Wave 1 employees |
-| **G-9** | Adopt quarterly provider access review procedure (`docs/security/G9_PROVIDER_ACCESS_REVIEW_DRAFT.md`) and execute the first quarterly review (§6.5). | Leon; sign-off by Cornerstone QI | January 2027 |
-| **G-10** | Confirm acceptance of solo-developer + automated (CodeRabbit/Greptile) + cross-family AI review compensating policy for `main` PR merges (or enable required human approval). | Leon & Dafne | Recorded in §13 at G2 sign-off |
-| **G-11** | Adopt client password/email policy and annual security training log (`docs/security/G11_CLIENT_PASSWORD_EMAIL_POLICY_AND_TRAINING_DRAFT.md`). | Dafne (Cornerstone) & Leon (Shimizu) | Before Wave 1 employees |
-| **G-12** | Record production `OPENROUTER_API_KEY` status and confirm employee-app data never reaches OpenRouter. | Leon | Before G2 sign-off |
-| **G-13** | Confirm whether any production-data staging clone exists, access list, and destruction date. | Leon | Before G2 sign-off |
-| **G-14** | Adopt developer-machine production-data rule (`docs/security/G14_PRODUCTION_DATA_ON_DEVELOPER_MACHINES_DRAFT.md`). | Leon | Before G2 sign-off |
-| **G-15** | Decide whether to field-encrypt `employees.date_of_birth` (half of employee sign-up identity check). | Leon | Before Wave 1 employees |
-| **G-16** | Run incident & recovery tabletop exercise (backup operator executing recovery without Leon). | Leon & Dafne | Feb 2–6, 2027 (before Wave 1 employees) |
-| **G-17** | Confirm Cornerstone's Qualified Individual, backup, and office WISP status in §13 below. | Dafne | At G2 sign-off |
-| **G-18** | Move GitHub repository `Shimizu-Technology/cornerstone-payroll` from PUBLIC to PRIVATE. | Leon | Before Jan 1, 2027 |
+| **G-1** | Archive provider at-rest encryption documentation/settings for Neon, Cloudflare R2, and AWS S3 lifecycle rules in private WISP evidence storage. | Shimizu Technology QI | Before G2 sign-off |
+| **G-2** | Record Neon PITR retention settings and execute & time the isolated Neon production restore + S3 document recovery drill (`docs/runbooks/RECOVERY_DRILL.md`). | Shimizu Technology QI | Jan 5–9, 2027 (before Wave 1 employees) |
+| **G-3** | Adopt finalized key and credential backup/rotation procedure (`docs/security/G3_KEY_AND_CREDENTIAL_PROCEDURE_DRAFT.md`). | Shimizu Technology QI & Cornerstone QI | Before G2 sign-off |
+| **G-4** | Archive sub-processor security terms / DPAs (Render, Neon, AWS, Cloudflare, Netlify, Clerk, Resend, Google, PostHog, Sentry, OpenRouter). | Shimizu Technology QI | Before G2 sign-off |
+| **G-5** | Adopt retention & disposal schedule (`docs/security/G5_RETENTION_AND_DISPOSAL_SCHEDULE_DRAFT.md`, updated for `17 GAR § 4104(b)`) and build automated end-of-retention disposal & `legal_hold` tooling. | Shimizu Technology QI | Schedule before G2; automated purge before external book |
+| **G-6** | Enable automated dependency update PRs (e.g., Dependabot) and confirm GitHub secret scanning + push protection are enabled. | Shimizu Technology QI | Before Wave 1 employees |
+| **G-7** | External annual penetration test; enable fail-closed upload malware scanning (GuardDuty/ClamAV) before M5 uploads or clients outside Cornerstone's current book. | Shimizu Technology QI | Before M5 uploads / external book |
+| **G-8** | Confirm `REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_logs FROM payroll_app` (`api/db/rls_runtime_role.sql:8`) has been applied on live production Neon Postgres and archive proof. | Shimizu Technology QI | Before Wave 1 employees |
+| **G-9** | Adopt quarterly provider access review procedure (`docs/security/G9_PROVIDER_ACCESS_REVIEW_DRAFT.md`) and execute the first quarterly review (§6.5). | Shimizu Technology QI; sign-off by Cornerstone QI | January 2027 |
+| **G-10** | Confirm acceptance of solo-developer + automated (CodeRabbit/Greptile) + cross-family AI review compensating policy for `main` PR merges (or enable required human approval). | Shimizu Technology QI & Cornerstone QI | Recorded in §13 at G2 sign-off |
+| **G-11** | Adopt client password/email policy and annual security training log (`docs/security/G11_CLIENT_PASSWORD_EMAIL_POLICY_AND_TRAINING_DRAFT.md`). | Cornerstone QI & Shimizu Technology QI | Before Wave 1 employees |
+| **G-12** | Record production `OPENROUTER_API_KEY` status and confirm employee-app data never reaches OpenRouter. | Shimizu Technology QI | Before G2 sign-off |
+| **G-13** | Confirm whether any production-data staging clone exists, access list, and destruction date. | Shimizu Technology QI | Before G2 sign-off |
+| **G-14** | Adopt developer-machine production-data rule (`docs/security/G14_PRODUCTION_DATA_ON_DEVELOPER_MACHINES_DRAFT.md`). | Shimizu Technology QI | Before G2 sign-off |
+| **G-15** | Decide whether to field-encrypt `employees.date_of_birth` (half of employee sign-up identity check). | Shimizu Technology QI | Before Wave 1 employees |
+| **G-16** | Run incident & recovery tabletop exercise (backup operator executing recovery independently). | Shimizu Technology QI & Cornerstone QI | Feb 2–6, 2027 (before Wave 1 employees) |
+| **G-17** | Confirm Cornerstone's Qualified Individual, backup, and office WISP status in §13 below. | Cornerstone QI | At G2 sign-off |
+| **G-18** | Move GitHub repository `Shimizu-Technology/cornerstone-payroll` from PUBLIC to PRIVATE. | Shimizu Technology QI | Before Jan 1, 2027 |
 
 ---
 
 ## 13. Adoption and Sign-Off (Gate G2)
 
-*Print or export this document for signature. Store the signed copy in private WISP evidence storage — never commit personal contact details, credentials, or signed files to Git.*
+*Print or export this document for signature. Store the signed copy in private WISP evidence storage — never commit personal names, contact details, credentials, or signed files to Git.*
 
-1. **Cornerstone Firm-Wide WISP Status (Dafne — check one):**
+1. **Cornerstone Firm-Wide WISP Status (Cornerstone's CPA / Qualified Individual — check one):**
    - [ ] **Option A:** Cornerstone already maintains a firm-wide WISP (dated `______________`). This Platform Security Addendum (`2026-12-11`) is adopted as its Cornerstone Payroll platform schedule and service-provider oversight record (`16 CFR 314.4(f)`).
    - [ ] **Option B:** Cornerstone is adopting its companion office/firm WISP (dated `______________`, covering office laptops, network, email, paper files, EFTPS/GuamTax logins, and Cornerstone Tax) simultaneously with this Platform Security Addendum before Gate G2 closes.
 2. **Cornerstone Qualified Individual (`16 CFR 314.4(a)`):**
@@ -301,13 +301,13 @@ Retain incident logs, non-PII scope counts, notices, and post-mortems for at lea
 3. **Cornerstone Staff Security Training (IRS Pubs 4557 / 5708 / 5709 / 5417):**
    - Last Completed Date: `______________` · Annual Repeat Month: `______________`
 4. **Shimizu Technology Qualified Individual:**
-   - Primary: `Leon Shimizu, Owner`
+   - Primary Name & Title: `____________________________________`
    - Named Backup: `____________________________________`
 5. **Solo-Developer Change-Management Policy (Gap G-10 — check one):**
    - [ ] Approved: `main` merge queue + required CI (`backend`, `frontend`, `browser`) + automated security/code review + cross-family AI review accepted as compensating change-management controls.
    - [ ] Require additional human PR approval before merge.
-6. **IRC § 7216 & Tax Hosting Boundary Acknowledged:**
-   - [ ] Confirmed: Cornerstone Payroll (Singapore-hosted) is restricted to employer payroll processing and W-2GU furnishing; live Chapter 1 Tax Practice workflows remain off until US-region hosting and/or tax-counsel § 7216 guidance are settled.
+6. **IRC § 7216 & Guam Mirror-Code Tax Hosting Boundary Acknowledged:**
+   - [ ] Confirmed: Cornerstone Payroll is restricted to employer payroll processing and W-2GU furnishing; live Chapter 1 Tax Practice workflows remain off until tax-counsel § 7216 / `48 U.S.C. § 1421i` hosting and consent requirements are settled.
 7. **Adoption Signatures:**
    - **Cornerstone Accounting and Business Management (Qualified Individual):** `____________________________________` · Date: `______________`
    - **Shimizu Technology (Qualified Individual):** `____________________________________` · Date: `______________`

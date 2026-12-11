@@ -1,9 +1,9 @@
-# Written Pilot Agreement & First-User Carve-Out (MoSa's Hotbox — Milestone 4)
+# Written Pilot Agreement & First-User Carve-Out (Pilot Client — Milestone 4)
 
 - **Document Version:** `2026-12-11` (aligned with `EmployeeTermsVersion` `2026-12-11`)
 - **Effective Date:** December 11, 2026
-- **Status:** Final — ready for signature by MoSa's Hotbox (owners), First Pilot User (Client Manager), Cornerstone Accounting and Business Management, and Shimizu Technology.
-- **Privacy note:** Store the completed, signed copy in Cornerstone's private compliance folder. **Never commit signed copies or personal emails/phone numbers to Git.**
+- **Status:** Final — ready for signature by MoSa's Hotbox (pilot client owners), pilot client's day-to-day admin (First Pilot User), Cornerstone Accounting and Business Management, and Shimizu Technology.
+- **Privacy note:** Store the completed, signed copy in Cornerstone's private compliance folder. **Never commit signed copies or personal names, emails, or phone numbers to Git.**
 
 ---
 
@@ -22,8 +22,8 @@ Employer, Cornerstone, and Shimizu are piloting the Milestone 4 Cornerstone Payr
 
 1. **Wave 0 — First Pilot User only (initial phase):** Access to the employee app is initially limited to the **First Pilot User** (who already manages payroll day-to-day for MoSa's) for:
    - testing and administering MoSa's client portal (`manager` role: reviewing contact details, viewing support-access logs, and preparing rollout settings); and
-   - viewing only the First Pilot User's **own** payroll records (pay stubs, historical 2026 QuickBooks pay history, and supplemental 2026 Form W-2GU copy once posted) and testing self-service contact updates and employer-reviewed home-address requests (which require approval by an Employer owner or Cornerstone—nobody can approve their own address change).
-2. **Optional Wave 0 expansion to Employer Owners:** If checked in Section 10 below, this Agreement also covers Employer's two owners joining Wave 0 to claim their own employee records and complete one full admin pay period alongside the First Pilot User. **No other MoSa's employee may be invited until Wave 1 readiness gates are complete.**
+   - viewing only the First Pilot User's **own** payroll records (pay stubs, historical 2026 QuickBooks pay history, and supplemental 2026 Form W-2GU Copies B and C once posted) and testing self-service contact updates and employer-reviewed home-address requests (which require approval by an Employer owner or Cornerstone—nobody can approve their own address change).
+2. **Optional Wave 0 expansion to Pilot Client Owners:** If checked in Section 11 below, this Agreement also covers Employer's two owners joining Wave 0 to claim their own employee records and complete one full admin pay period alongside the First Pilot User. **No other MoSa's employee may be invited until Wave 1 readiness gates are complete.**
 3. **Features intentionally OFF during this pilot:**
    - **No bank/direct-deposit changes** in the app (hard-locked off);
    - **No electronic-only delivery** (`delivery_consent` off);
@@ -32,7 +32,7 @@ Employer, Cornerstone, and Shimizu are piloting the Milestone 4 Cornerstone Payr
 
 ## 3. Paper Payroll Records Continue Unchanged
 
-**Paper pay stubs, paper checks/payment advices, and paper 2026 Form W-2GUs continue for every MoSa's employee (including the First Pilot User and Employer owners) throughout this pilot.** The employee app provides an additional digital copy only and does not replace any statutory paper statement under 22 GCA § 3212(a) or federal/Guam W-2GU furnishing rules.
+**Paper pay stubs, paper checks/payment advices, and paper 2026 Form W-2GUs continue for every MoSa's employee (including the First Pilot User and Employer owners) throughout this pilot.** The employee app provides an additional digital copy only and does not replace any statutory paper statement under `22 GCA § 3212(a)` or `26 CFR 31.6051-1(a)/(d)`.
 
 ## 4. Terms, Privacy Notice, and Parallel Specialist Review
 
@@ -40,26 +40,30 @@ Employer, Cornerstone, and Shimizu are piloting the Milestone 4 Cornerstone Payr
 2. **Parallel specialist review:** Outside legal and Guam agency reviews (tracked in `docs/legal/SPECIALIST_REVIEW_LIST.md`) are running in parallel rather than delaying this pilot. If specialist or agency feedback calls for updated wording, Shimizu and Cornerstone will publish a new immutable version of the Terms or Privacy Notice and notify Employer and pilot users.
 3. **Voluntary participation; no employment impact:** Participation by the First Pilot User is completely voluntary and does not create or modify any employment contract, compensation, or terms of employment. Either the First Pilot User or Employer may end pilot participation at any time with zero adverse employment consequence.
 
-## 5. Technical Safeguards Required Before Access Opens
+## 5. Technical and Operational Conditions Precedent (Required Before Invitations Are Sent)
 
-Shimizu and Cornerstone confirm that before any pilot invitation is sent, the following production controls are active:
+No pilot invitation may be issued to the First Pilot User (or to pilot client owners) until **all** of the following conditions are satisfied:
 
-- **Mandatory two-step sign-in (MFA)** enforced globally (`REQUIRE_MFA=true`) for staff, client admins, and employees (SMS verification codes via Clerk or authenticator app, plus backup codes);
-- **Database-level company separation (PostgreSQL RLS)** enforced across all protected payroll tables with the live-client fail-closed drift guard active;
-- **Field-level encryption** of SSNs and bank numbers in PostgreSQL, HTTPS in transit, and SSN truncation to the last 4 digits on pay stubs and employee W-2GU copies;
-- **Cornerstone WISP adoption (Gate G2)** including Shimizu's Platform Security Addendum (`2026-12-11`); and
-- **Cornerstone internal acceptance (Gate G8a)** and live passive security scan (Gate G9).
+1. **Controls already live in production as of signing (must remain active throughout the pilot):**
+   - Mandatory two-step sign-in (MFA) enforced globally (`REQUIRE_MFA=true`) for staff, client admins, and employees (SMS verification codes via Clerk or authenticator app, plus backup codes);
+   - Database-level company separation (PostgreSQL RLS) enforced across all protected payroll tables with the live-client fail-closed drift guard active; and
+   - Field-level encryption of SSNs and bank numbers in PostgreSQL, HTTPS in transit, and SSN truncation to the last 4 digits on pay stubs and employee W-2GU copies.
+2. **Pre-invitation gates to be completed before any pilot invitation is issued (not represented as complete on the signing date unless already signed off):**
+   - **Gate G2:** Cornerstone's Qualified Individual adopts Cornerstone's firm-wide WISP together with Shimizu's Platform Security Addendum (`2026-12-11`);
+   - **Gate G8a:** Cornerstone completes internal acceptance testing and signs off G8a;
+   - **Gate G9:** Shimizu completes and archives the live passive OWASP ZAP baseline security scan on `mosas.shimizu-technology.com` and the production employee API; and
+   - **Terms Activation:** `EmployeeTermsVersion` `2026-12-11` is published and active on the employee API.
 
 ## 6. Interim Confidentiality, Data Protection & CPA Third-Party Authorization
 
 Until a long-form Client Service Agreement (CSA) and Data Processing Addendum (DPA) are executed by Employer, Cornerstone, and Shimizu:
 
-1. **Ownership & CPA Confidentiality (`22 GCA § 35117`; `AICPA ET § 1.700.040`):** Employer owns its payroll records. Employer expressly authorizes Cornerstone to use Shimizu Technology and the Cornerstone Payroll platform (and the sub-processors listed in the Employee Privacy Notice, `Version 2026-12-11`) to process Employer's payroll and operate this pilot. Shimizu agrees to keep all Employer and employee payroll information strictly confidential and to use it solely to provide, secure, and support the platform—never to sell personal information, use it for advertising, or train AI models.
-2. **Safeguards Incorporation (`16 CFR 314.4(f)(2)`):** Shimizu's **Platform Security Addendum to Cornerstone's WISP (`2026-12-11`)** is incorporated into this Agreement by reference and binds Shimizu to maintain the technical and administrative safeguards described therein.
+1. **Ownership & CPA Confidentiality (`22 GCA § 35117`; `AICPA ET §§ 1.150.040, 1.700.040`):** Employer owns its payroll records. Employer expressly authorizes Cornerstone to use Shimizu Technology and the Cornerstone Payroll platform (and the sub-processors listed in the Employee Privacy Notice, `Version 2026-12-11`) to process Employer's payroll and operate this pilot. Shimizu agrees to keep all Employer and employee payroll information strictly confidential and to use it solely to provide, secure, and support the platform—never to sell personal information, use it for advertising, or train AI models.
+2. **Safeguards Incorporation (`16 CFR 314.4(f)(2)`):** Shimizu's **Platform Security Addendum to Cornerstone's WISP (`2026-12-11`)** is incorporated into this Agreement by reference and requires Shimizu to maintain the implemented safeguards and execute the scheduled operational items described therein.
 3. **Hosting Location Disclosure:** Employer acknowledges that Cornerstone Payroll's application servers (Render), primary database (Neon), and encrypted document backups (AWS S3) are hosted in **Singapore**, and other sub-processors (Cloudflare, Netlify, Clerk, Resend, Google, and optional scrubbed PostHog/Sentry when enabled) operate in the United States or other countries.
-4. **Payroll-Only Data Boundary (`IRC § 7216`):** Cornerstone Payroll is used solely for employer payroll processing and W-2GU furnishing during this pilot, not as a Chapter 1 income tax preparation repository.
+4. **Payroll-Only Data Boundary (`IRC § 7216` / `48 U.S.C. § 1421i`):** Cornerstone Payroll is used solely for employer payroll processing and W-2GU furnishing during this pilot, not as a Chapter 1 income tax preparation repository.
 5. **View-Only Support Access:** Employer authorizes designated Cornerstone `super_admin` staff (with support-view permission) to use time-limited (30-minute max), fresh-2FA, written-reason, strictly view-only "Sign in as" sessions to troubleshoot pilot issues. Every session is logged and visible in Employer's **Support access** page.
-6. **Breach Notification (`9 GCA § 48.30`; `16 CFR 314.4(j)`):** If Shimizu discovers unauthorized access to or acquisition of unencrypted Employer or employee personal information, Shimizu will contain the event and notify Cornerstone and Employer **as soon as practicable and no later than 24 hours after confirmation** (and in all cases within 72 hours of discovery), and will cooperate fully in investigation and any resident notices (`9 GCA § 48.30(a)`) or FTC notices (`16 CFR 314.4(j)`).
+6. **Breach Notification (`9 GCA § 48.30`; `16 CFR 314.4(j)`):** If Shimizu discovers unauthorized access to or acquisition of unencrypted Employer or employee personal information, Shimizu will contain the event and notify Cornerstone and Employer **as soon as practicable and no later than 24 hours after confirmation** (and in all cases within 72 hours of discovery), and will cooperate reasonably in investigation and any required Guam resident notices (`9 GCA § 48.30(a)`).
 
 ## 7. Employer Responsibilities
 
@@ -67,29 +71,40 @@ Until a long-form Client Service Agreement (CSA) and Data Processing Addendum (D
 2. **Client Manager Approvals:** Employer is responsible for the accuracy of employee contact records entered by its managers and for any employee home-address change approved by a MoSa's client manager.
 3. **Printed Codes:** Only Cornerstone staff may generate one-time printed sign-up codes; Employer managers send email invitations only to employees' own personal email addresses.
 
-## 8. Revocation & Immediate Off-Switch
+## 8. Warranty Disclaimer, Limitation of Liability, and Limited Mutual Indemnity
+
+1. **Pilot Warranty Disclaimer:** Because this is a limited Wave 0 pilot and paper payroll records continue unchanged as the authoritative copy, the employee app and pilot portal features are provided **"as is" and "as available."** To the maximum extent permitted by Guam law, Shimizu and Cornerstone disclaim all implied warranties regarding the pilot software, including implied warranties of merchantability, fitness for a particular purpose, and uninterrupted or error-free operation.
+2. **Exclusion of Indirect Damages:** To the maximum extent permitted by Guam law, no party is liable to another under this Agreement for indirect, incidental, special, consequential, or punitive damages, or lost profits or business interruption, even if advised of the possibility of such damages.
+3. **Mutual Liability Cap:** Except for (a) Employer's underlying statutory obligation for wages, payroll taxes, and employer-caused penalties, (b) a party's fraud or willful misconduct, or (c) liabilities that cannot be limited under Guam law, the aggregate cumulative liability of **Shimizu** or **Cornerstone** (and the reciprocal aggregate contractual liability of **Employer** under this Agreement, excluding unpaid service fees and statutory tax/wage obligations) arising out of or relating to this interim pilot Agreement—including confidentiality, security, and breach-notification obligations—is capped at the **greater of (i) total fees paid for Employer's payroll/platform services during the twelve (12) months preceding the event giving rise to the claim, or (ii) Twenty-Five Thousand U.S. Dollars ($25,000)** (or, if higher, the amount actually payable under applicable cyber or professional liability insurance for the covered claim).
+4. **Limited Mutual Indemnity:** Subject to the liability cap in Section 8.3:
+   - **Shimizu** agrees to defend and indemnify Cornerstone and Employer from third-party claims to the extent directly caused by Shimizu's gross negligence, willful misconduct, or material breach of its confidentiality or security obligations under Section 6;
+   - **Cornerstone** agrees to defend and indemnify Shimizu and Employer from third-party claims to the extent directly caused by Cornerstone's gross negligence, willful misconduct, or unauthorized disclosure of client data outside this Agreement; and
+   - **Employer** agrees to defend and indemnify Cornerstone and Shimizu from third-party claims (including employee wage, privacy, or tax claims) to the extent directly caused by inaccurate payroll/contact data supplied by Employer, unauthorized or erroneous client-manager approvals under Section 7.2, or Employer's violation of labor or tax law.
+5. **Interim Nature:** These risk-allocation terms apply during the Wave 0 pilot and will be superseded by the long-form Client Service Agreement and Data Processing Addendum reviewed by Guam counsel (tracked as a HIGH-priority item in `docs/legal/SPECIALIST_REVIEW_LIST.md`).
+
+## 9. Revocation & Immediate Off-Switch
 
 Any party may revoke this Agreement or pause the pilot **immediately at any time** by written notice (email is sufficient). Upon notice, Cornerstone or Shimizu will revoke the First Pilot User's employee link or switch off `employee_portal_enabled` for MoSa's (taking effect within approximately one minute). Revoking pilot access does not affect underlying payroll processing or Employer's access to its payroll records.
 
-## 9. Governing Law
+## 10. Governing Law
 
 This Agreement is governed by the laws of Guam.
 
 ---
 
-## 10. Wave 0 Scope Election & Signatures
+## 11. Wave 0 Scope Election & Signatures
 
-**Wave 0 scope (Employer owners check one):**
-- [ ] **First Pilot User only** (MoSa's Client Manager)
-- [ ] **First Pilot User + Employer Owners** (all three MoSa's client admins for one full admin pay period before Wave 1)
+**Wave 0 scope (pilot client owners check one):**
+- [ ] **First Pilot User only** (pilot client's day-to-day Client Manager)
+- [ ] **First Pilot User + Pilot Client Owners** (all three MoSa's client admins for one full admin pay period before Wave 1)
 
-**1. MoSa's Hotbox (Employer — Owner Authorization)**
+**1. MoSa's Hotbox (Employer — Pilot Client Owner Authorization)**
 - Printed Name & Title: `________________________________________`
 - Signature: `________________________________________` · Date: `______________`
 - Co-Owner Printed Name & Title (optional): `________________________________________`
 - Signature: `________________________________________` · Date: `______________`
 
-**2. First Pilot User (MoSa's Client Manager — Individual Employee Acknowledgment)**
+**2. First Pilot User (Pilot Client's Day-to-Day Admin — Individual Employee Acknowledgment)**
 *I have read this Pilot Agreement, the Employee App Terms of Use (Version 2026-12-11), and the Employee Privacy Notice (Version 2026-12-11). I understand my participation is voluntary, paper pay stubs and W-2GUs continue, and I may opt out at any time.*
 - Printed Name: `________________________________________`
 - Signature: `________________________________________` · Date: `______________`
@@ -99,5 +114,5 @@ This Agreement is governed by the laws of Guam.
 - Signature: `________________________________________` · Date: `______________`
 
 **4. Shimizu Technology**
-- Printed Name & Title: `Leon Shimizu, Owner`
+- Printed Name & Title: `________________________________________`
 - Signature: `________________________________________` · Date: `______________`

@@ -1,6 +1,6 @@
 # Record Retention and Disposal Schedule (WISP Gap G-5)
 
-**Status:** **DRAFT for Dafne and counsel review** (not yet adopted). Legal retention periods depend on counsel's answer to packet question A2 ([Counsel Review Packet](../legal/M4_COUNSEL_REVIEW_PACKET_2026-12-06.md) §5.1) and agency replies ([Agency Inquiry Drafts](../legal/final/agency-inquiry-letters-2026-12-11.md)).
+**Status:** **DRAFT for Cornerstone's CPA / Qualified Individual and parallel counsel review** (not yet adopted). Legal retention periods are researched in [M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md](../legal/M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md) (A2, identifying `17 GAR § 4104(b)`) with parallel agency inquiries in [agency-inquiry-letters-2026-12-11.md](../legal/final/agency-inquiry-letters-2026-12-11.md).
 **Date:** December 6, 2026.
 **Covers:** Cornerstone Payroll database records, uploaded/generated files in Cloudflare R2, audit logs, and database/document backups.
 **Related docs:** [WISP Platform Security Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) (§8, §12 G-5) · [Guam Legal Compliance Research](../GUAM_PAYROLL_HR_LEGAL_COMPLIANCE_RESEARCH_2026-11-19.md) (Q5, Q6, Q7, Q8) · [Document Backups and Error Alerts](../runbooks/BACKUPS_AND_ALERTS.md) · [Technical Recovery Drill Runbook](../runbooks/RECOVERY_DRILL.md) · [Production Data on Developer Machines (G-14)](G14_PRODUCTION_DATA_ON_DEVELOPER_MACHINES_DRAFT.md)
@@ -76,7 +76,7 @@ A legal hold immediately overrides all scheduled or manual disposal for covered 
 
 ---
 
-## 5. Open items for Dafne and counsel
+## 5. Open items for Cornerstone's CPA / Qualified Individual and counsel
 
 1. **Guam 6-year rule (packet A2):** Identify the GDOL regulation behind the 6-year handbook statement and reconcile it with the 3-year pay-stub retention in 22 GCA § 3212(a).
 2. **Guam tax records:** Confirm whether Guam DRT enforces the 4-year IRC § 6001 mirror period for withholding/W-2GU records.

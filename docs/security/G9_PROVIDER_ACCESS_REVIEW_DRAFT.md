@@ -1,6 +1,6 @@
 # Provider Console and Secret Access Review (WISP Gap G-9)
 
-**Status:** **DRAFT for Dafne and counsel review** (not yet adopted).
+**Status:** **DRAFT for Cornerstone's CPA / Qualified Individual and counsel review** (not yet adopted).
 **Date:** December 6, 2026.
 **Covers:** Quarterly and offboarding access reviews for Cornerstone Payroll application roles and all 11 platform infrastructure/sub-processor consoles.
 **Related docs:** [WISP Platform Security Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) (§3.2, §6.1, §6.5, §12 G-9) · [Key and Credential Procedure (G-3)](G3_KEY_AND_CREDENTIAL_PROCEDURE_DRAFT.md) · [Document Backups and Error Alerts](../runbooks/BACKUPS_AND_ALERTS.md) · [Technical Recovery Drill Runbook](../runbooks/RECOVERY_DRILL.md)
