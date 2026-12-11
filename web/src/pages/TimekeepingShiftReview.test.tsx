@@ -372,7 +372,7 @@ describe('TimekeepingShiftReview', () => {
     fireEvent.change(screen.getByLabelText('Overtime authorization status'), {
       target: { value: 'denied_unauthorized' },
     });
-    fireEvent.change(screen.getByLabelText('Decision reason'), {
+    fireEvent.change(screen.getByLabelText('Decision reason (required)'), {
       target: { value: 'Hours were worked; OT was not pre-approved.' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save decision' }));
@@ -473,7 +473,7 @@ describe('TimekeepingShiftReview', () => {
     fireEvent.change(screen.getByLabelText('Review decision status'), {
       target: { value: 'denied' },
     });
-    fireEvent.change(screen.getByLabelText('Decision reason'), {
+    fireEvent.change(screen.getByLabelText('Decision reason (required)'), {
       target: { value: 'Stale attempt' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save decision' }));
@@ -482,7 +482,7 @@ describe('TimekeepingShiftReview', () => {
     expect(await screen.findByText(/Approved by Nadia first/)).toBeTruthy();
 
     // Live form is rehydrated from the newer revision; stale text is NOT bound to the new token.
-    expect((screen.getByLabelText('Decision reason') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Decision note (optional)') as HTMLInputElement).value).toBe('');
     expect((screen.getByLabelText('Review decision status') as HTMLSelectElement).value).toBe('approved');
     const saveBtn = screen.getByRole('button', { name: 'Save decision' }) as HTMLButtonElement;
     expect(saveBtn.disabled).toBe(true);
@@ -494,7 +494,7 @@ describe('TimekeepingShiftReview', () => {
     // Stale draft is preserved separately and only reapplied after explicit operator action.
     expect(screen.getByText(/Preserved stale decision draft/i)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Reapply decision draft to latest revision' }));
-    expect((screen.getByLabelText('Decision reason') as HTMLInputElement).value).toBe('Stale attempt');
+    expect((screen.getByLabelText('Decision reason (required)') as HTMLInputElement).value).toBe('Stale attempt');
     expect((screen.getByLabelText('Review decision status') as HTMLSelectElement).value).toBe('denied');
 
     fireEvent.click(screen.getByRole('button', { name: 'Save decision' }));
@@ -640,7 +640,7 @@ describe('TimekeepingShiftReview', () => {
     expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
 
     // Trigger 409 on Shift 101 while its refresh stays in-flight
-    fireEvent.change(screen.getByLabelText('Decision reason'), { target: { value: 'Draft on A' } });
+    fireEvent.change(screen.getByLabelText('Decision note (optional)'), { target: { value: 'Draft on A' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save decision' }));
     await waitFor(() => expect(timekeepingReviewsApi.getShiftDetail).toHaveBeenCalledWith('101'));
 
@@ -654,7 +654,7 @@ describe('TimekeepingShiftReview', () => {
     expect(screen.queryByText(/Preserved stale decision draft/i)).toBeNull();
 
     // Now trigger 409 on Shift 102 whose refresh fails with 403 -> submission stays blocked
-    fireEvent.change(screen.getByLabelText('Decision reason'), { target: { value: 'Draft on B' } });
+    fireEvent.change(screen.getByLabelText('Decision note (optional)'), { target: { value: 'Draft on B' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save decision' }));
 
     expect(await screen.findByText(/no longer assigned to this review group/i)).toBeTruthy();
@@ -1180,5 +1180,129 @@ describe('TimekeepingShiftReview', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Ben Santos/ }));
     expect(await screen.findByText('Overtime review: Not required (Confirmed)')).toBeTruthy();
+  });
+
+  it('allows approving a shift without typing a reason and renders null decision reasons cleanly', async () => {
+    const initial = buildShift({
+      compensable_time: {
+        ...buildShift().compensable_time,
+        overtime_flagged: false,
+        overtime_authorization_status: 'not_applicable',
+      },
+    });
+    const approved = buildShift({
+      ...initial,
+      current_review_status: 'approved',
+      decisions: [
+        {
+          id: '601',
+          shift_id: '101',
+          decision_number: 1,
+          supersedes_decision_id: null,
+          shift_correction_id: null,
+          target_source_revision: 0,
+          review_group_id: 3,
+          actor_user_id: 7,
+          actor_name: 'Marco Manager',
+          review_status: 'approved',
+          overtime_authorization_status: 'not_applicable',
+          compensable_worked_seconds: 36000,
+          reason: null,
+          decided_at: '2026-12-05T19:00:00+10:00',
+          metadata: {},
+        },
+      ],
+      source_revision: {
+        ...initial.source_revision,
+        decision_number: 1,
+        latest_decision_id: '601',
+        target_source_revision: 0,
+        decision_covers_latest_correction: true,
+        revision_token: 's101:c0:d1',
+      },
+    });
+    approved.current_decision = approved.decisions[0];
+
+    vi.mocked(timekeepingReviewsApi.getWorkspace)
+      .mockResolvedValueOnce(buildWorkspace([initial]))
+      .mockResolvedValueOnce(buildWorkspace([approved]));
+    vi.mocked(timekeepingReviewsApi.createDecision).mockResolvedValueOnce({
+      action: 'decide_shift',
+      decision: approved.decisions[0],
+      shift: approved,
+    });
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+
+    // Default status on completed shift is Approved -> note is optional and Save decision is enabled immediately.
+    const noteInput = screen.getByLabelText('Decision note (optional)') as HTMLInputElement;
+    expect(noteInput.required).toBe(false);
+    expect(noteInput.value).toBe('');
+    const saveBtn = screen.getByRole('button', { name: 'Save decision' }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(false);
+
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(timekeepingReviewsApi.createDecision).toHaveBeenCalledWith(
+        '101',
+        expect.objectContaining({
+          review_status: 'approved',
+          overtime_authorization_status: 'not_applicable',
+          reason: null,
+          expected_correction_revision: 0,
+          expected_decision_number: 0,
+          expected_revision_token: 's101:c0:d0',
+        }),
+      );
+    });
+
+    expect(await screen.findByText(/Decision #1/)).toBeTruthy();
+    expect(screen.getByText(/By: Marco Manager at 2026-12-05T19:00:00\+10:00/)).toBeTruthy();
+    expect(screen.queryByText(/Reason:\s*(null|·)/i)).toBeNull();
+  });
+
+  it('requires a reason with plain-English helper text for needs_correction, denied, and denied_unauthorized OT', async () => {
+    const initial = buildShift();
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValueOnce(buildWorkspace([initial]));
+
+    render(<TimekeepingShiftReview />);
+    expect(await screen.findByText(/Ana Cruz — Shift #101/)).toBeTruthy();
+
+    const statusSelect = screen.getByLabelText('Review decision status');
+    const otSelect = screen.getByLabelText('Overtime authorization status');
+    const saveBtn = screen.getByRole('button', { name: 'Save decision' }) as HTMLButtonElement;
+
+    // Approved + pending OT -> optional
+    expect(screen.getByLabelText('Decision note (optional)')).toBeTruthy();
+    expect(saveBtn.disabled).toBe(false);
+
+    // Needs correction -> required + helper + disabled while empty or whitespace
+    fireEvent.change(statusSelect, { target: { value: 'needs_correction' } });
+    const reqInput = screen.getByLabelText('Decision reason (required)') as HTMLInputElement;
+    expect(reqInput.required).toBe(true);
+    expect(screen.getByText(/Required for Needs correction so the worker and payroll team know what to fix\./)).toBeTruthy();
+    expect(saveBtn.disabled).toBe(true);
+
+    fireEvent.change(reqInput, { target: { value: '   ' } });
+    expect(saveBtn.disabled).toBe(true);
+
+    fireEvent.change(reqInput, { target: { value: 'Missing unpaid meal punch' } });
+    expect(saveBtn.disabled).toBe(false);
+
+    // Clear reason, switch to Denied -> still required with denial helper
+    fireEvent.change(reqInput, { target: { value: '' } });
+    fireEvent.change(statusSelect, { target: { value: 'denied' } });
+    expect(screen.getByText(/Required when denying a shift so the audit record shows why\./)).toBeTruthy();
+    expect(saveBtn.disabled).toBe(true);
+
+    // Switch back to Approved, but deny OT -> still required with OT denial helper
+    fireEvent.change(statusSelect, { target: { value: 'approved' } });
+    expect(saveBtn.disabled).toBe(false);
+    fireEvent.change(otSelect, { target: { value: 'denied_unauthorized' } });
+    expect(screen.getByLabelText('Decision reason (required)')).toBeTruthy();
+    expect(screen.getByText(/Required when denying overtime authorization so the record shows why\./)).toBeTruthy();
+    expect(saveBtn.disabled).toBe(true);
   });
 });

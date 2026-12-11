@@ -94,19 +94,34 @@ function hasInvitationTicket(search: string): boolean {
  * same link, so the ticket isn't lost; a failure there is reported here,
  * since AuthContext reports only the plain sign-out's.
  */
-function useSignOutHere(): { signOutHere: () => void; signOutFailed: boolean } {
+// Shared by every sign-out control on the page, so a double click, or two
+// buttons on one screen, can't start a second sign-out while one runs.
+let signOutInFlight = false;
+
+function useSignOutHere(): { signOutHere: () => void; signingOut: boolean; signOutFailed: boolean; clearSignOutFailed: () => void } {
   const { signOut } = useAuth();
   const { pathname, search } = useLocation();
+  const [signingOut, setSigningOut] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
   const signOutHere = useCallback(() => {
+    if (signOutInFlight) return;
+    signOutInFlight = true;
     setSignOutFailed(false);
-    if (!hasInvitationTicket(search)) {
-      void signOut().catch(() => undefined);
-      return;
-    }
-    signOut({ redirectUrl: `${pathname}${search}` }).catch(() => setSignOutFailed(true));
+    const ticket = hasInvitationTicket(search);
+    if (ticket) setSigningOut(true);
+    void (async () => {
+      try {
+        await (ticket ? signOut({ redirectUrl: `${pathname}${search}` }) : signOut());
+      } catch {
+        if (ticket) setSignOutFailed(true);
+      } finally {
+        signOutInFlight = false;
+        setSigningOut(false);
+      }
+    })();
   }, [pathname, search, signOut]);
-  return { signOutHere, signOutFailed };
+  const clearSignOutFailed = useCallback(() => setSignOutFailed(false), []);
+  return { signOutHere, signingOut, signOutFailed, clearSignOutFailed };
 }
 
 /**
@@ -322,7 +337,7 @@ function SwitchAccountForInvitation({ returnTo }: { returnTo: string }): ReactEl
  */
 function InvitationAccountChoice({ invitedUserId }: { invitedUserId: number | null }): ReactElement | null {
   const { user } = useUser();
-  const { signOutHere, signOutFailed } = useSignOutHere();
+  const { signOutHere, signingOut, signOutFailed } = useSignOutHere();
   const email = user?.primaryEmailAddress?.emailAddress;
   if (invitedUserId !== null && user?.publicMetadata?.payroll_user_id === invitedUserId) return null;
 
@@ -332,7 +347,7 @@ function InvitationAccountChoice({ invitedUserId }: { invitedUserId: number | nu
         {email ? <>Signed in as {email}. </> : null}
         Not the account this invitation was sent to?
       </p>
-      <Button type="button" variant="outline" onClick={signOutHere} className="min-h-11">
+      <Button type="button" variant="outline" onClick={signOutHere} loading={signingOut} className="min-h-11">
         Use a different account
       </Button>
       {signOutFailed && <p role="alert" className="text-sm text-danger-900">Could not sign out. Try again.</p>}
@@ -357,9 +372,11 @@ function invitedUserIdFrom(value: string | undefined): number | null {
 
 export function Login() {
   const { user, isAuthenticated, isLoading, authProblem, refreshUser } = useAuth();
-  const { signOutHere } = useSignOutHere();
+  const { signOutHere, signingOut, signOutFailed, clearSignOutFailed } = useSignOutHere();
   const { pathname, search } = useLocation();
   const { inviteUserId } = useParams();
+  // A sign-out failure belongs to the notice it came from; a new one starts clean.
+  useEffect(() => { clearSignOutFailed(); }, [authProblem, clearSignOutFailed]);
   const params = new URLSearchParams(search);
   const hasTicket = hasInvitationTicket(search);
   const queryReturnTo = hasTicket ? null : sanitizeAuthReturnPath(params.get('return_to'));
@@ -423,9 +440,14 @@ export function Login() {
     <AccountAccessNotice
       className="mb-6"
       problem={authProblem}
-      onRetry={authProblem.status !== 401 || authProblem.signOutFailed ? () => { void refreshUser().catch(() => undefined); } : undefined}
+      onRetry={authProblem.status !== 401 || authProblem.signOutFailed ? () => { clearSignOutFailed(); void refreshUser().catch(() => undefined); } : undefined}
       onSignOut={authProblem.status === 401 ? undefined : signOutHere}
+      signingOut={signingOut}
     />
+  );
+  // The notice's own sign-out button stays put, so clicking it again retries.
+  const accessNoticeSignOutFailed = !mfaRequired && authProblem && authProblem.status !== 401 && signOutFailed && (
+    <p role="alert" className="mb-6 text-sm text-danger-900">Could not sign out. Try again.</p>
   );
 
   return (
@@ -468,6 +490,7 @@ export function Login() {
 
         <section className="cornerstone-sign-in order-1 min-w-0 overflow-hidden rounded-3xl border border-neutral-200/80 bg-white/90 px-3 py-4 shadow-xl shadow-neutral-200/50 backdrop-blur-sm sm:p-6 lg:order-2 lg:p-8">
           {accessNotice}
+          {accessNoticeSignOutFailed}
           <Show
             when="signed-out"
             fallback={hasTicket && (invitationForAnotherAccount

@@ -2986,4 +2986,190 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       expect(response.parsed_body.keys).to contain_exactly("code", "error")
     end
   end
+
+  describe "optional decision reason policy (p1.14)" do
+    it "allows approving without a reason, replays blank/nil idempotently, renders cleanly in activity history, and still requires reasons for needs_correction, denied, and denied_unauthorized OT" do
+      ctx = setup_groups_and_shifts!
+      token0 = fetch_shift_revision_token(ctx[:shift_a_id], manager_north)
+
+      # 1. Non-approved decisions and denied_unauthorized OT still reject blank/nil/whitespace reasons with clear 422 messages.
+      [
+        { review_status: "needs_correction", overtime_authorization_status: "not_applicable", reason: nil, expected_error: /Needs correction/ },
+        { review_status: "needs_correction", overtime_authorization_status: "not_applicable", reason: "   ", expected_error: /Needs correction/ },
+        { review_status: "denied", overtime_authorization_status: "not_applicable", reason: "", expected_error: /denying a shift/ },
+        { review_status: "approved", overtime_authorization_status: "denied_unauthorized", reason: nil, expected_error: /denying overtime authorization/ },
+        { review_status: "approved", overtime_authorization_status: "denied_unauthorized", reason: "   ", expected_error: /denying overtime authorization/ }
+      ].each_with_index do |scenario, idx|
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/decisions",
+          params: {
+            action_key: "req-reason-reject-#{idx}",
+            review_status: scenario[:review_status],
+            overtime_authorization_status: scenario[:overtime_authorization_status],
+            reason: scenario[:reason],
+            expected_correction_revision: 0,
+            expected_decision_number: 0,
+            expected_revision_token: token0
+          }.to_json,
+          headers: staff_headers(manager_north)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["code"]).to eq("invalid_reason")
+        expect(response.parsed_body["error"]).to match(scenario[:expected_error])
+      end
+
+      # 2. Approving with a note > 1000 chars is still rejected.
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/decisions",
+        params: {
+          action_key: "approve-too-long",
+          review_status: "approved",
+          reason: "x" * 1001,
+          expected_correction_revision: 0,
+          expected_decision_number: 0,
+          expected_revision_token: token0
+        }.to_json,
+        headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("invalid_reason")
+
+      # 3. Approving with reason omitted / nil succeeds (201) and stores NULL.
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/decisions",
+        params: {
+          action_key: "approve-no-reason-1",
+          review_status: "approved",
+          overtime_authorization_status: "not_applicable",
+          reason: nil,
+          expected_correction_revision: 0,
+          expected_decision_number: 0,
+          expected_revision_token: token0
+        }.to_json,
+        headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:created)
+      created_dec = response.parsed_body["decision"]
+      expect(created_dec["review_status"]).to eq("approved")
+      expect(created_dec["reason"]).to be_nil
+      token1 = response.parsed_body.dig("shift", "source_revision", "revision_token")
+
+      TenantScope.with_company(company.id) do
+        db_dec = TimekeepingShiftReviewDecision.find(created_dec["id"])
+        expect(db_dec.reason).to be_nil
+      end
+
+      # 4. Idempotent replay with "" or "   " matches the same normalized nil fingerprint (200 + replay header).
+      [ "", "   " ].each do |blank_reason|
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/decisions",
+          params: {
+            action_key: "approve-no-reason-1",
+            review_status: "approved",
+            overtime_authorization_status: "not_applicable",
+            reason: blank_reason,
+            expected_correction_revision: 0,
+            expected_decision_number: 0,
+            expected_revision_token: token0
+          }.to_json,
+          headers: staff_headers(manager_north)
+        expect(response).to have_http_status(:ok)
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        expect(response.parsed_body.dig("decision", "id")).to eq(created_dec["id"])
+        expect(response.parsed_body.dig("decision", "reason")).to be_nil
+      end
+
+      # Reusing the same action_key with a non-blank note conflicts (409).
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/decisions",
+        params: {
+          action_key: "approve-no-reason-1",
+          review_status: "approved",
+          overtime_authorization_status: "not_applicable",
+          reason: "Added a note later",
+          expected_correction_revision: 0,
+          expected_decision_number: 0,
+          expected_revision_token: token0
+        }.to_json,
+        headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("action_key_conflict")
+
+      # 5. Approving with blank string "" on a fresh action_key also succeeds and stores NULL,
+      # and approving with an optional note trims and saves the note.
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/decisions",
+        params: {
+          action_key: "approve-blank-string-2",
+          review_status: "approved",
+          overtime_authorization_status: "approved",
+          reason: "",
+          expected_correction_revision: 0,
+          expected_decision_number: 1,
+          expected_revision_token: token1
+        }.to_json,
+        headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:created)
+      expect(response.parsed_body.dig("decision", "reason")).to be_nil
+      token2 = response.parsed_body.dig("shift", "source_revision", "revision_token")
+
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/decisions",
+        params: {
+          action_key: "approve-optional-note-3",
+          review_status: "approved",
+          overtime_authorization_status: "approved",
+          reason: "  Verified with crew lead  ",
+          expected_correction_revision: 0,
+          expected_decision_number: 2,
+          expected_revision_token: token2
+        }.to_json,
+        headers: staff_headers(manager_north)
+      expect(response).to have_http_status(:created)
+      expect(response.parsed_body.dig("decision", "reason")).to eq("Verified with crew lead")
+
+      # 6. Activity history (JSON + CSV) renders nil-reason approvals cleanly without crashes or placeholder text.
+      get "/api/v1/admin/timekeeping_activity_history",
+        params: { from_date: ctx[:shift_date], to_date: ctx[:shift_date], category: "review" },
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok)
+      review_events = response.parsed_body["events"]
+      no_reason_event = review_events.find { |e| e["id"] == "decision:#{created_dec['id']}" }
+      expect(no_reason_event).to be_present
+      expect(no_reason_event["action"]).to eq("review_approved")
+      expect(no_reason_event["action_label"]).to eq("Shift approved")
+      expect(no_reason_event["detail"]).to be_nil
+
+      get "/api/v1/admin/timekeeping_activity_history/export",
+        params: { from_date: ctx[:shift_date], to_date: ctx[:shift_date], category: "review" },
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok)
+      expect(response.body).to include("Shift approved")
+      expect(response.body).to include("Verified with crew lead")
+
+      # 7. Database check constraint rejects whitespace-only reasons and NULL reasons when required,
+      # even when bypassing ActiveRecord validations.
+      TenantScope.with_company(company.id) do
+        latest = TimekeepingShiftReviewDecision.where(shift_id: ctx[:shift_a_id]).latest_first.first!
+        base_attrs = {
+          company_id: company.id,
+          clock_subject_id: latest.clock_subject_id,
+          employee_id: latest.employee_id,
+          shift_id: latest.shift_id,
+          module_switch_id: latest.module_switch_id,
+          review_group_id: latest.review_group_id,
+          actor_user_id: manager_north.id,
+          decision_number: latest.decision_number + 1,
+          supersedes_decision_id: latest.id,
+          target_source_revision: 0,
+          compensable_worked_seconds: 19_800,
+          request_fingerprint: "f" * 64,
+          decided_at: Time.current
+        }
+
+        [
+          { review_status: "approved", overtime_authorization_status: "not_applicable", reason: "   ", action_key: "db-chk-ws" },
+          { review_status: "denied", overtime_authorization_status: "not_applicable", reason: nil, action_key: "db-chk-denied" },
+          { review_status: "needs_correction", overtime_authorization_status: "not_applicable", reason: nil, action_key: "db-chk-corr" },
+          { review_status: "approved", overtime_authorization_status: "denied_unauthorized", reason: nil, action_key: "db-chk-ot" }
+        ].each do |bad|
+          expect do
+            TimekeepingShiftReviewDecision.transaction(requires_new: true) do
+              TimekeepingShiftReviewDecision.new(base_attrs.merge(bad)).save!(validate: false)
+            end
+          end.to raise_error(ActiveRecord::StatementInvalid, /tk_shift_review_decisions_reason_check/)
+        end
+      end
+    end
+  end
 end

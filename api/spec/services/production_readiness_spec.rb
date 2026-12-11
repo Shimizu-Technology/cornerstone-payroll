@@ -487,6 +487,8 @@ RSpec.describe ProductionReadiness do
     report = readiness.run(live: false)
     expect(report.warnings.map(&:name)).to include(name)
     expect(report.as_json[:checks]).to include(a_hash_including(name: name, passed: false, advisory: true, status: "WARN"))
+    detail = report.checks.find { |check| check.name == name }.detail
+    expect(detail).to include("employee_web on the employee service", "payroll_web or all on the payroll web service and worker")
 
     env["APP_PROCESS_ROLE"] = "payroll_web"
     expect(readiness.run(live: false).warnings.map(&:name)).not_to include(name)

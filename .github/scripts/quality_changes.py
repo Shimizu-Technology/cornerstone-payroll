@@ -75,6 +75,7 @@ KIOSK_EXACT_PATHS = frozenset({
     ".github/scripts/check-playwright-container-version.sh",
     ".node-version",
     "web/playwright.config.ts",
+    "web/e2e/helpers/google-fonts.ts",
     "web/e2e/helpers/refresh-session.ts",
     "web/vite.config.ts",
     "web/tsconfig.json",

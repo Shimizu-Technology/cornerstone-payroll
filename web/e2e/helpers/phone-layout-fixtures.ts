@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { serveFonts } from './google-fonts';
 import type { DailyTask } from '../../src/services/tax-practice-work';
 import type { ShiftReviewStatus, TimekeepingShiftReviewItem } from '../../src/services/timekeeping-reviews';
 import type { WorkforceHoursRow, WorkforceHoursTotals } from '../../src/services/timekeeping-workforce-exports';
@@ -119,6 +120,9 @@ const dailyTasks = [
 ];
 
 export async function mockPhoneLayoutApi(page: Page): Promise<void> {
+  // Google Fonts come from e2e/fonts, so the checks never wait on the network and measure
+  // the app's own fonts: the fallback system font is wider and changes what fits.
+  await serveFonts(page);
   await page.route('**/api/v1/**', async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname.replace(/^\/api\/v1/, '');

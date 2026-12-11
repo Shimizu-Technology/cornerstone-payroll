@@ -178,17 +178,19 @@ class ProductionReadiness
     checks
   end
 
-  # A process running the guard in raise mode is meant to serve employees.
-  # Left on the default role it also mounts payroll routes, and it could take
-  # the employee service's signed answer for a demo's app state
-  # (EmployeeAppSwitch::Enforcement.remote_attestation_allowed?).
+  # Any process can run the guard in raise mode. Left on the default role an
+  # employee process also mounts payroll routes, and it could take the
+  # employee service's signed answer for a demo's app state
+  # (EmployeeAppSwitch::Enforcement.remote_attestation_allowed?). The hint
+  # names a role per service because it may fire on Payroll web, where
+  # employee_web would unmount payroll routes.
   def process_role_check
     explicit = env["APP_PROCESS_ROLE"].present?
     Check.new(
       name: "APP_PROCESS_ROLE is set where the RLS guard runs in raise mode",
       passed: explicit,
       advisory: true,
-      detail: explicit ? env["APP_PROCESS_ROLE"] : "Set APP_PROCESS_ROLE=employee_web on the employee service"
+      detail: explicit ? env["APP_PROCESS_ROLE"] : "Set APP_PROCESS_ROLE on this service: employee_web on the employee service, payroll_web or all on the payroll web service and worker"
     )
   end
 
