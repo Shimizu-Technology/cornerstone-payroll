@@ -106,6 +106,37 @@ describe('new terms at sign-in', () => {
   });
 });
 
+describe('switching employers from the terms screen', () => {
+  async function openTermsWithTwoEmployers(discard: Route): Promise<ReturnType<typeof vi.fn<typeof fetch>>> {
+    signedIn();
+    const fetchMock = respond({
+      'GET /employee/links': () => Response.json([
+        { id: 3, company_name: 'Harbor Finch Kitchen', status: 'active' },
+        { id: 4, company_name: 'Reef Line Cafe', status: 'active' },
+      ]),
+      'GET /employee/context': () => Response.json({ features: { stubs: true, w4_drafts: true }, terms: terms(false) }),
+      'DELETE /employee/w4/draft': discard,
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: /Harbor Finch Kitchen/ }));
+    expect(await screen.findByRole('heading', { name: 'We updated our terms' })).toBeTruthy();
+    return fetchMock;
+  }
+
+  const linkOf = (init: RequestInit | undefined): string | null => new Headers(init?.headers).get('X-Employee-Link-Id');
+
+  it('switches cleanly with W-4 drafts on, without asking to discard a draft the API would refuse', async () => {
+    const fetchMock = await openTermsWithTwoEmployers(() => Response.json({ error: 'Agree', code: 'terms_acceptance_required' }, { status: 409 }));
+    await userEvent.click(screen.getByRole('button', { name: 'Switch to Reef Line Cafe' }));
+
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith('/employee/context') && linkOf(init) === '4')).toBe(true));
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+    expect(await screen.findByText('Reef Line Cafe')).toBeTruthy();
+    expect(screen.queryByText('Couldn’t switch employers. Check your connection and try again.')).toBeNull();
+  });
+});
+
 describe('published Terms and Privacy pages', () => {
   it('shows a published version to anyone, rendered as text', async () => {
     window.history.pushState({}, '', '/legal/terms/2');

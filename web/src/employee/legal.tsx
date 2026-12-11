@@ -71,7 +71,7 @@ export function LegalDocumentScreen(): ReactElement {
  * once for each; the screen names the employer and offers the others.
  */
 export function TermsUpdateScreen({ terms, onSignOut }: { terms: NonNullable<EmployeeContextInfo['terms']>; onSignOut: () => void }): ReactElement {
-  const { api, state, retry, chooseLink } = useEmployeeSession();
+  const { api, state, retry, chooseLink, switchFailure } = useEmployeeSession();
   const [agreed, setAgreed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -112,6 +112,7 @@ export function TermsUpdateScreen({ terms, onSignOut }: { terms: NonNullable<Emp
         <TermsCheckbox terms={terms} loadFailed={false} reload={retry} checked={agreed}
           onChange={(checked) => { setAgreed(checked); if (checked) setError(null); }} error={error} />
         <EmpButton type="submit" block disabled={saving} aria-busy={saving}>{saving ? 'Saving…' : 'Agree and continue'}</EmpButton>
+        {switchFailure && <FormMessage tone="bad">Couldn’t switch employers. Check your connection and try again.</FormMessage>}
         {otherEmployers.map((link) => (
           <EmpButton key={link.id} block variant="secondary" onClick={() => chooseLink(link.id)}>Switch to {link.companyName}</EmpButton>
         ))}

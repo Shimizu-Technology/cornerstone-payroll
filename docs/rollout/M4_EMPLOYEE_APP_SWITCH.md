@@ -66,6 +66,8 @@ VERSION=2026-12-01-draft STATUS=draft TERMS_URL=/legal/employee-terms-2026-12-01
   bin/rails employee_terms:publish
 ```
 
+The newest version in effect is the one employees are asked to accept, approved or not. A new row replaces the live one at once, and every signed-in employee is asked to agree again at their next sign-in. Because of that, the task refuses `STATUS=draft` while an approved version is in effect: a draft would replace the approved terms for everyone and mark them as awaiting counsel again. Set `FORCE=1` only when that is really intended. For wording changes, prefer Settings → Employee app legal text, which keeps the text, the effective date and the review notes with each version.
+
 Rows can't be edited or deleted. For counsel's approved release, add new versioned HTML files, set their version and effective date, set `data-status="approved"` on each document, and point the employee redirects at the new files. Keep the draft files at their original locations for audit. Deploy the approved pages before publishing a new row with `STATUS=approved` and the matching approved Terms file. Counsel must review both documents before any real employee is invited.
 
 ## Demo early access before database enforcement

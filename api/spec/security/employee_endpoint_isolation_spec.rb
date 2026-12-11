@@ -984,10 +984,14 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         expect(DeliveryPreference.where(employee_id: emp_a.id, kind: "w2gu").sole.employee_account_link_id).to eq(link_a.id)
       },
       [ "POST", "/api/v1/employee/terms_acceptance" ] => lambda {
-        # Links here count as having accepted already (spec/support/employee_terms_acceptance.rb),
-        # so the answer is acknowledged for link A and nothing is written for link B.
+        # Link A agreed to an earlier version just before this request (see the
+        # loop below), so this records exactly one new acceptance, on A only.
+        current = EmployeeTermsVersion.current.version
+        accepted = AuditLog.where(action: "employee_links#terms_accepted", record_type: EmployeeLinks::AUDIT_RECORD_TYPE)
         expect(response.parsed_body.dig("terms", "accepted")).to be(true)
-        expect(AuditLog.where(action: "employee_links#terms_accepted", record_id: link_b.id)).to be_empty
+        expect(accepted.map { |row| [ row.record_id, row.company_id, row.user_id, row.metadata["terms_version"] ] })
+          .to eq([ [ link_a.id, link_a.company_id, link_a.user_id, current ] ])
+        expect(accepted.where(record_id: link_b.id)).to be_empty
       },
       [ "POST", "/api/v1/employee/delivery_consents" ] => lambda {
         expect(DeliveryConsent.active.where(employee_id: emp_a.id, kind: "pay_statements").count).to eq(1)
@@ -1090,6 +1094,14 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         contractor_headers_a
       else
         headers_a
+      end
+      if route.last == "/api/v1/employee/terms_acceptance"
+        # A real earlier answer, so A hasn't accepted the version in effect and
+        # the request has to write one (the spec default only fills in links
+        # with no recorded answer at all).
+        TenantScope.with_company(link_a.company_id) do
+          EmployeeLinks.audit!(link_a, "sign_up_started", user: link_a.user, metadata: { terms_version: "isolation-prior-version" })
+        end
       end
       send_employee_request(route, path: route.last, headers: request_headers, body: body)
       expect([ 200, 201, 202 ]).to include(response.status), "#{route.join(' ')} returned #{response.status} (#{response.body})"
