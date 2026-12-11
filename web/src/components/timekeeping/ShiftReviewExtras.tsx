@@ -37,17 +37,18 @@ const CHANNEL_LABEL: Record<string, string> = {
 
 /** Everything that happened to a shift, oldest first, with who and why. */
 export function ShiftHistory({ events }: { events: TimekeepingShiftHistoryEvent[] }) {
+  const items = Array.isArray(events) ? events : [];
   return (
     <Card>
       <CardHeader>
         <CardTitle>Shift history</CardTitle>
       </CardHeader>
       <CardContent>
-        {events.length === 0 ? (
+        {items.length === 0 ? (
           <p className="text-sm text-muted-foreground">Nothing recorded yet.</p>
         ) : (
           <ol className="space-y-2 text-xs" aria-label="Shift history">
-            {events.map((event, index) => (
+            {items.map((event, index) => (
               <li key={`${event.kind}-${index}`} className="rounded border p-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium">{readableSummary(event.summary)}</span>
@@ -187,7 +188,7 @@ export function PeriodLocksPanel({ onChanged }: { onChanged: () => void }) {
     const seq = ++loadSeqRef.current;
     try {
       const next = await timekeepingPeriodLocksApi.list();
-      if (seq === loadSeqRef.current) setWorkspace(next);
+      if (seq === loadSeqRef.current) setWorkspace(next && Array.isArray(next.locks) ? next : null);
     } catch (err) {
       if (seq === loadSeqRef.current && err instanceof ApiError && (err.status === 403 || err.status === 404)) setHidden(true);
     }
@@ -240,7 +241,7 @@ export function PeriodLocksPanel({ onChanged }: { onChanged: () => void }) {
     }
   };
 
-  const active = workspace.locks.filter((lock) => lock.status === 'locked');
+  const active = (workspace.locks ?? []).filter((lock) => lock.status === 'locked');
   return (
     <Card>
       <CardHeader>

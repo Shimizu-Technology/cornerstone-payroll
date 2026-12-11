@@ -293,7 +293,7 @@ function OriginalShiftEvidence({ shift }: { shift: TimekeepingShiftReviewItem })
  * before anyone can approve it in bulk.
  */
 function isBulkEligible(shift: TimekeepingShiftReviewItem): boolean {
-  const uncorrectedAutoClose = Boolean(shift.auto_closure) && !shift.effective.corrected;
+  const uncorrectedAutoClose = Boolean(shift.auto_closure) && !shift.effective?.corrected;
   return !shift.self_review_blocked && shift.status === 'completed' && !shift.period_lock && !uncorrectedAutoClose;
 }
 
@@ -407,7 +407,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
     const stale = () => seq !== detailSeqRef.current || selectionAtStart !== selectionSeqRef.current || selectedShiftIdRef.current !== shiftId;
     try {
       const res = await timekeepingReviewsApi.getShiftDetail(shiftId);
-      if (stale()) return;
+      if (stale() || !res?.shift) return;
       setSelectedShift(res.shift);
       setCanCorrectLocked(res.can_correct_locked_time === true);
     } catch (err) {
@@ -439,13 +439,14 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
         ...(pageCursor ? { cursor: pageCursor } : {}),
       });
       if (reqSeq !== workspaceSeqRef.current) return;
+      const shifts = Array.isArray(data?.shifts) ? data.shifts : [];
       setWorkspace(data);
-      setCanCorrectLocked(data.can_correct_locked_time === true);
+      setCanCorrectLocked(data?.can_correct_locked_time === true);
       // A shift that stopped being eligible (locked, corrected away, closed by the system) leaves the selection.
-      setSelectedIds((current) => new Set(data.shifts.filter((shift) => current.has(shift.id) && isBulkEligible(shift)).map((shift) => shift.id)));
+      setSelectedIds((current) => new Set(shifts.filter((shift) => current.has(shift.id) && isBulkEligible(shift)).map((shift) => shift.id)));
       if (selectionAtStart !== selectionSeqRef.current) return;
       const currentId = opts?.preserveSelection ? selectedShiftIdRef.current : null;
-      const nextShift = (currentId ? data.shifts.find((s) => s.id === currentId) : null) ?? data.shifts[0] ?? null;
+      const nextShift = (currentId ? shifts.find((s) => s.id === currentId) : null) ?? shifts[0] ?? null;
       selectedShiftIdRef.current = nextShift?.id ?? null;
       setSelectedShift(nextShift);
       setStaleDecisionDraft(null);
@@ -567,7 +568,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
   const refreshLockState = async (shiftId: string, seq: number) => {
     try {
       const fresh = await timekeepingReviewsApi.getShiftDetail(shiftId);
-      if (seq !== selectionSeqRef.current || selectedShiftIdRef.current !== shiftId) return;
+      if (seq !== selectionSeqRef.current || selectedShiftIdRef.current !== shiftId || !fresh?.shift) return;
       detailSeqRef.current += 1;
       setSelectedShift(fresh.shift);
       setCanCorrectLocked(fresh.can_correct_locked_time === true);
@@ -1067,7 +1068,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
           </Card>
 
           <div className="grid gap-6 lg:grid-cols-12">
-            <Card className="lg:col-span-5">
+            <Card className="min-w-0 lg:col-span-5">
               <CardHeader className="space-y-2">
                 <CardTitle>Assigned review queue</CardTitle>
                 {canAttest && (
@@ -1186,7 +1187,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
               </CardContent>
             </Card>
 
-            <div className="space-y-4 lg:col-span-7">
+            <div className="min-w-0 space-y-4 lg:col-span-7">
               {detailLoading ? (
                 <Card>
                   <CardContent className="py-8 text-center text-sm text-muted-foreground">Loading shift evidence…</CardContent>
@@ -1232,8 +1233,8 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                             Open {selectedShift.auto_closure.threshold_hours} hours without a clock-out, so it was closed at {formatGuamInstant(selectedShift.auto_closure.closed_at)} (Guam time) for review.
                             Correct it to the time the worker actually stopped.
                           </p>
-                          {selectedShift.auto_closure.required_details_missing && (
-                            <p>It is missing its {selectedShift.auto_closure.missing_details.join(' and ')}, so it is also listed in Work details &amp; Unassigned.</p>
+                          {selectedShift.auto_closure.required_details_missing && (selectedShift.auto_closure.missing_details?.length ?? 0) > 0 && (
+                            <p>It is missing its {(selectedShift.auto_closure.missing_details ?? []).join(' and ')}, so it is also listed in Work details &amp; Unassigned.</p>
                           )}
                         </Alert>
                       )}

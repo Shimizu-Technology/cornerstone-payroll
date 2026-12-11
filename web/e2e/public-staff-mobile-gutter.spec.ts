@@ -89,7 +89,16 @@ async function mockStaffRoutes(page: Page) {
           overtime_flagged_count: 0,
         },
         shifts: [],
+        can_correct_locked_time: true,
         pagination: { next_cursor: null },
+      };
+    } else if (pathname.endsWith('/admin/timekeeping_period_locks')) {
+      body = {
+        company_id: 14,
+        timezone: 'Pacific/Guam',
+        can_lock: true,
+        can_unlock: true,
+        locks: [],
       };
     } else if (pathname.endsWith('/admin/timekeeping_workforce_exports')) {
       body = {

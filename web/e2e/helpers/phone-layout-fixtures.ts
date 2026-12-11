@@ -161,8 +161,14 @@ export async function mockPhoneLayoutApi(page: Page): Promise<void> {
         company_id: 1, timezone: 'Pacific/Guam', workweek_starts_on_weekday: 0,
         assigned_review_groups: [{ id: 3, name: 'North Operations', code: 'NORTH', status: 'active' }],
         summary: { total_shifts: 2, pending_count: 1, approved_count: 1, denied_count: 0, needs_correction_count: 0, exceptions_count: 2, overtime_flagged_count: 2 },
-        shifts, pagination: { next_cursor: null },
+        shifts, can_correct_locked_time: true, pagination: { next_cursor: null },
       };
+    } else if (path.startsWith('/admin/timekeeping_reviews/')) {
+      const shiftId = path.split('/').pop();
+      const shift = shifts.find((item) => item.id === shiftId) ?? shifts[0];
+      body = { shift: { ...shift, history: [] }, can_correct_locked_time: true };
+    } else if (path === '/admin/timekeeping_period_locks') {
+      body = { company_id: 1, timezone: 'Pacific/Guam', can_lock: true, can_unlock: true, locks: [] };
     } else if (path === '/admin/timekeeping_workforce_exports') {
       body = hoursPreview;
     } else if (path === '/tax_practice/context') {
