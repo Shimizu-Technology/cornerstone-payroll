@@ -120,6 +120,25 @@ describe('ApiClient company identity', (): void => {
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining(`?host=${host}`), { credentials: 'omit', cache: 'no-store', signal });
   });
 
+  it('asks for tax portal branding as a simple request: no token, cookies, headers or company (#990)', async () => {
+    const host = 'sample-firm.portal.portal-base.example.test';
+    const tokenProvider = vi.fn().mockResolvedValue('portal-token');
+    const signal = new AbortController().signal;
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ name: 'Sample Tax Firm', portal_host_label: 'sample-firm' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'tax_isolation_unavailable' }), { status: 503 }));
+    apiClient.setActiveCompanyId(7);
+    setAuthTokenProvider(tokenProvider);
+
+    await expect(apiClient.getTaxPortalBranding(host, signal)).resolves.toEqual({ name: 'Sample Tax Firm', portal_host_label: 'sample-firm' });
+    await expect(apiClient.getTaxPortalBranding(host, signal)).resolves.toBeNull();
+    await expect(apiClient.getTaxPortalBranding(host, signal)).rejects.toMatchObject({ status: 503 });
+    expect(tokenProvider).not.toHaveBeenCalled();
+    // No headers at all, so no Content-Type: a closed portal host needs no CORS preflight.
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining(`/public/tax_portal_branding?host=${host}`), { credentials: 'omit', cache: 'no-store', signal });
+  });
+
   it('keeps the initiating company while auth token resolution is pending', async (): Promise<void> => {
     let markTokenRequested: (() => void) | undefined;
     const tokenRequested = new Promise<void>((resolve): void => {

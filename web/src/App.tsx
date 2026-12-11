@@ -25,6 +25,7 @@ import { LegacyCompanyRedirect } from '@/components/routing/LegacyCompanyRedirec
 import { EmployeeAppAccessNotice } from '@/components/auth/EmployeeAppAccessNotice';
 import { SignOutScreen } from '@/components/auth/SignOutScreen';
 import { TaxOnlyEntry } from '@/components/tax/TaxOnlyEntry';
+import { taxPortalHost } from '@/lib/tax-portal-host';
 
 const ClientOperatingProfile = lazyPage(() => import('@/pages/ClientOperatingProfile').then(module => ({ default: module.ClientOperatingProfile })));
 const CompanyCloseoutChecklist = lazyPage(() => import('@/pages/CompanyCloseoutChecklist').then(module => ({ default: module.CompanyCloseoutChecklist })));
@@ -155,6 +156,11 @@ const PublicWebsitePreview = lazyPage(() => import('@/pages/website/PublicWebsit
 const PublicHome = lazyPage(() => import('@/pages/PublicHome').then((module) => ({ default: module.PublicHome })));
 const PrivacyPolicy = lazyPage(() => import('@/pages/legal/PrivacyPolicy').then((module) => ({ default: module.PrivacyPolicy })));
 const TermsOfService = lazyPage(() => import('@/pages/legal/TermsOfService').then((module) => ({ default: module.TermsOfService })));
+const TaxPortalApp = lazyPage(() => import('@/pages/tax-portal/TaxPortalApp'));
+
+// A branded Tax Client Portal host (<label>.portal.<base domain>, #990) serves
+// only the portal: never Payroll's workspace, sign-in or analytics.
+const portalHost = taxPortalHost(window.location, import.meta.env.DEV);
 
 function CallbackRedirect(): ReactElement {
   const destination = readStoredAuthReturnPath() ?? '/app';
@@ -610,6 +616,13 @@ function StaffWorkspace(): ReactElement {
 
 function AppContents() {
   const { pathname } = useLocation();
+  if (portalHost) {
+    return (
+      <RouteErrorBoundary>
+        <TaxPortalApp host={portalHost} />
+      </RouteErrorBoundary>
+    );
+  }
   // Isolate /assisted-w4 completely from Clerk, AuthProvider, CompanyProvider,
   // Layout, and PostHog so zero manager state or telemetry mounts on the shared device.
   if (isAssistedW4Path(pathname)) {

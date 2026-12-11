@@ -31,6 +31,8 @@ Rails.application.routes.draw do
         get "tenant_branding/manifest/:file", to: "tenant_branding#manifest", format: false,
             constraints: { file: /[a-z0-9-]+\.webmanifest/ }
         post :website_forms, to: "website_forms#create", format: false if payroll_routes
+        # Firm name for a branded Tax Client Portal host, before sign-in (#990).
+        get :tax_portal_branding, to: "tax_portal_branding#show", format: false if payroll_routes
         scope "w9_invites", controller: :w9_invites, format: false do
           get "/", action: :show
           post :send_otp

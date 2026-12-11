@@ -8,6 +8,7 @@ import { isAssistedW4Path } from './lib/analytics';
 import { isPublicWebsitePath } from './lib/public-routes';
 import { initSentry, Sentry } from './lib/sentry';
 import { clientSubdomainHost } from './lib/tenant-subdomain';
+import { taxPortalHost } from './lib/tax-portal-host';
 import { TenantComingSoon } from './pages/tenant/TenantComingSoon';
 import './index.css';
 
@@ -17,6 +18,8 @@ const tenantHost = clientSubdomainHost(window.location, import.meta.env.DEV);
 const assistedW4Route = isAssistedW4Path(window.location.pathname);
 // A client's public website never installs the staff app's service worker.
 const publicWebsiteRoute = isPublicWebsitePath(window.location.pathname);
+// A Tax Client Portal host keeps no offline cache of taxpayer pages.
+const portalHost = taxPortalHost(window.location, import.meta.env.DEV);
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -27,7 +30,7 @@ createRoot(document.getElementById('root')!).render(
   </StrictMode>
 );
 
-if (!tenantHost && !supportToken && !assistedW4Route && !publicWebsiteRoute && 'serviceWorker' in navigator && !import.meta.env.DEV) {
+if (!tenantHost && !portalHost && !supportToken && !assistedW4Route && !publicWebsiteRoute && 'serviceWorker' in navigator && !import.meta.env.DEV) {
   window.addEventListener('load', () => {
     navigator.serviceWorker
       .register('/sw.js')

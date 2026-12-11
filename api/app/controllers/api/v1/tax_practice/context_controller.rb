@@ -23,6 +23,16 @@ module Api
 
         private
 
+        # Read through organization_module_runtime_state, as PortalAccessController
+        # does, since the Tax staff scope can't read the switch rows.
+        def client_portal_active?
+          sql = ActiveRecord::Base.sanitize_sql_array([
+            "SELECT ? = ANY (active_switch_keys) FROM organization_module_runtime_state(?)",
+            OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY, tax_organization.id
+          ])
+          ActiveRecord::Base.uncached { ActiveRecord::Base.connection.select_value(sql) } == true
+        end
+
         def context_payload
           {
             organization_id: tax_organization.id,
@@ -30,7 +40,10 @@ module Api
             demo: tax_organization.demo?,
             user_id: current_user.id,
             grant_id: current_tax_grant.id,
-            tax_role: current_tax_grant.tax_role
+            tax_role: current_tax_grant.tax_role,
+            # Whether the Tax Client Portal is on, so Staff Portal Access stays
+            # dark until it is (#990).
+            client_portal_active: client_portal_active?
           }
         end
       end

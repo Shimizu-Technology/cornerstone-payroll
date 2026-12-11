@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router';
-import { Archive, ArchiveRestore, ArrowLeft, Building2, FilePlus2, FileSignature, FileText, Link2, Mail, Pencil, Tags, UserRound, Users } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, Building2, FilePlus2, FileSignature, FileText, KeyRound, Link2, Mail, Pencil, Tags, UserRound, Users } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -13,6 +13,7 @@ import { TaxClientServices } from '@/components/tax/TaxClientServices';
 import { TaxConsentManager } from '@/components/tax/TaxConsentManager';
 import { ConfirmDialog, DetailItem } from '@/components/tax/TaxFormParts';
 import { TaxPayrollLinkPanel } from '@/components/tax/TaxPayrollLinkPanel';
+import { TaxPortalAccessPanel } from '@/components/tax/TaxPortalAccessPanel';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
 import { TaxSensitivePanel } from '@/components/tax/TaxSensitivePanel';
@@ -25,7 +26,7 @@ import { formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import { taxPracticeApi, type TaxClientDetail as TaxClientRecord, type TaxReturnSummary } from '@/services/tax-practice';
 
-const TABS = ['overview', 'people', 'services', 'payroll', 'returns', 'consents'] as const;
+const TABS = ['overview', 'people', 'services', 'payroll', 'returns', 'consents', 'portal'] as const;
 type Tab = typeof TABS[number];
 
 function yesNo(value: boolean): string {
@@ -231,6 +232,9 @@ export function TaxClientDetail(): ReactElement {
 
   const business = client.client_type === 'business';
   if (tab === 'payroll' && !business) return <Navigate to={taxClientPath(client.id)} replace />;
+  // Staff Portal Access is for Tax admins, and stays dark until the portal is on (#990).
+  const portalActive = context.client_portal_active === true;
+  if (tab === 'portal' && !isAdmin) return <Navigate to={taxClientPath(client.id)} replace />;
   const tabs: WorkspaceTab[] = [
     { id: 'overview', label: 'Overview', href: taxClientPath(client.id), icon: FileText, end: true },
     { id: 'people', label: business ? 'Contacts' : 'Contacts & dependents', href: taxClientPath(client.id, 'people'), icon: Users },
@@ -238,6 +242,7 @@ export function TaxClientDetail(): ReactElement {
     ...(business ? [{ id: 'payroll', label: 'Payroll link', href: taxClientPath(client.id, 'payroll'), icon: Link2 }] : []),
     { id: 'returns', label: 'Returns', href: taxClientPath(client.id, 'returns'), icon: FileText },
     { id: 'consents', label: 'Client consents', href: taxClientPath(client.id, 'consents'), icon: FileSignature },
+    ...(isAdmin && (portalActive || tab === 'portal') ? [{ id: 'portal', label: 'Portal access', href: taxClientPath(client.id, 'portal'), icon: KeyRound }] : []),
   ];
 
   async function toggleArchive(): Promise<void> {
@@ -347,6 +352,8 @@ export function TaxClientDetail(): ReactElement {
       {tab === 'returns' && <ClientReturns key={client.id} clientId={client.id} />}
 
       {tab === 'consents' && <TaxConsentManager key={client.id} clientId={client.id} />}
+
+      {tab === 'portal' && <TaxPortalAccessPanel key={client.id} client={client} portalActive={portalActive} />}
       </TaxPanelErrorBoundary>
 
       <TaxClientFormDialog
