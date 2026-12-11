@@ -147,6 +147,51 @@ describe('curated public Website templates', () => {
     expect((screen.getByLabelText(/How can we help/) as HTMLTextAreaElement).value).toBe('Do you cater weddings?');
   });
 
+  it('keeps the answers and asks for a shorter message when the API answers 413', async () => {
+    fetchMock.mockResolvedValue(Response.json({ code: 'website_form_too_large' }, { status: 413 }));
+    const user = userEvent.setup();
+    renderSite('accounting_tax_firm', '/contact');
+
+    await user.type(screen.getByLabelText(/Your name/), 'Dana Synthetic');
+    await user.type(screen.getByRole('textbox', { name: /^Email/ }), 'dana@example.test');
+    await user.type(screen.getByLabelText(/How can we help/), 'A long question');
+    await user.click(screen.getByRole('button', { name: 'Send message' }));
+
+    const message = screen.getByLabelText(/How can we help/) as HTMLTextAreaElement;
+    await waitFor(() => expect(message.getAttribute('aria-invalid')).toBe('true'));
+    expect(screen.getByText('Your message is too long to send. Shorten it and try again.')).toBeTruthy();
+    expect(message.value).toBe('A long question');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('starts each page with a fresh form instead of carrying answers over', async () => {
+    const user = userEvent.setup();
+    renderSite('accounting_tax_firm', '/services');
+    await user.type(screen.getByLabelText(/Your name/), 'Dana Synthetic');
+    expect(screen.getByLabelText(/Business or organization name/)).toBeTruthy();
+
+    await user.click(within(screen.getAllByRole('navigation', { name: 'Main' })[0]).getByRole('link', { name: 'Contact' }));
+
+    await screen.findByRole('heading', { level: 1, name: 'Contact' });
+    expect((screen.getByLabelText(/Your name/) as HTMLInputElement).value).toBe('');
+  });
+
+  it('renders contact details as plain text when they are not safe link targets', () => {
+    const data = structuredClone(DEMO_SITES.employer_business);
+    data.site.branding.contact_email = 'hello@reef.example.test?bcc=everyone@example.test';
+    data.site.branding.contact_phone = 'Ask at the counter';
+    data.site.branding.logo_url = 'javascript:alert(1)';
+    render(
+      <MemoryRouter initialEntries={['/x/contact']}>
+        <Routes><Route path="/x/*" element={<PublicWebsite data={data} basePath="/x" />} /></Routes>
+      </MemoryRouter>,
+    );
+    const hrefs = screen.getAllByRole('link').map((link) => link.getAttribute('href') ?? '');
+    expect(hrefs.some((href) => href.startsWith('mailto:') || href.startsWith('tel:'))).toBe(false);
+    expect(screen.getAllByText('hello@reef.example.test?bcc=everyone@example.test').length).toBeGreaterThan(0);
+    expect(document.querySelector('img')).toBeNull();
+  });
+
   it('renders site content only as text: no raw HTML injection anywhere in the Website templates', () => {
     const dir = path.resolve(__dirname);
     const sources = readdirSync(dir).filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file));

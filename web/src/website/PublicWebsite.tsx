@@ -3,7 +3,7 @@ import { Link, NavLink, useLocation } from 'react-router';
 import { Menu, X } from 'lucide-react';
 import { FallbackContact } from './InquiryForm';
 import { FormSection, Section, type SectionContext } from './sections';
-import { BUSINESS_INQUIRY_PATH, findPage, formatTitle, pagePath, siteColors, visiblePages } from './site-data';
+import { BUSINESS_INQUIRY_PATH, findPage, formatTitle, pagePath, safeHttpsUrl, siteColors, visiblePages } from './site-data';
 import type { WebsiteSiteData, WebsiteTemplateKey } from './types';
 
 const TEMPLATE_DEFAULTS: Record<WebsiteTemplateKey, { primary: string; accent: string }> = {
@@ -75,7 +75,7 @@ export function PublicWebsite({ data, basePath }: PublicWebsiteProps): ReactElem
     content = (
       <>
         {!startsWithHero && <PageIntro title={page.title} colors={colors} />}
-        {page.sections.map((section, index) => <Section key={section.id ?? `${section.type}-${index}`} section={section} ctx={ctx} />)}
+        {page.sections.map((section, index) => <Section key={`${page.slug}-${section.id ?? `${section.type}-${index}`}`} section={section} ctx={ctx} />)}
       </>
     );
   } else {
@@ -131,7 +131,7 @@ function SiteHeader({ siteName, logoUrl, homePath, pages, colors, homeActive }: 
 }): ReactElement {
   const [open, setOpen] = useState(false);
   const menuId = useId();
-  const safeLogo = logoUrl?.startsWith('https://') ? logoUrl : undefined;
+  const safeLogo = safeHttpsUrl(logoUrl) ?? undefined;
   const linkClass = ({ isActive }: { isActive: boolean }): string =>
     `inline-flex min-h-11 items-center rounded-lg px-3 text-base font-medium ${isActive ? 'underline decoration-2 underline-offset-8' : 'hover:bg-slate-100'}`;
   const navLinks = pages.map((item) => (

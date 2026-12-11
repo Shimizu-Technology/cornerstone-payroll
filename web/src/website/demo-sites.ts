@@ -78,7 +78,7 @@ const taxFirm: WebsiteSiteData = {
       page_key: 'services', title: 'Services', slug: 'services', position: 2, visible: true,
       sections: [
         {
-          id: 'service-list', type: 'service_cards', heading: 'Services', intro: 'Every engagement starts with a free 15-minute call.',
+          id: 'service-list', type: 'service_cards', heading: 'What we help with', intro: 'Every engagement starts with a free 15-minute call.',
           items: [
             { title: 'Individual returns', description: 'Wages, self-employment, rental income, and retirement distributions.' },
             { title: 'Business returns', description: 'Forms 1065, 1120-S, 1120, and Schedule C.', cta_label: 'Start an inquiry', cta_url: '/intake/business' },

@@ -2,7 +2,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { Link } from 'react-router';
 import { ArrowRight, BadgeCheck, CheckCircle2, ChevronDown, Clock, ExternalLink, FileText, Mail, MapPin, Phone, Sparkles } from 'lucide-react';
 import { InquiryForm } from './InquiryForm';
-import { safeLink, type SiteColors } from './site-data';
+import { safeEmailHref, safeLink, safePhoneHref, type SiteColors } from './site-data';
 import type { WebsiteBranding, WebsiteSection, WebsiteTemplateKey } from './types';
 
 export interface SectionContext {
@@ -53,7 +53,7 @@ function Hero({ section, ctx }: { section: Extract<WebsiteSection, { type: 'hero
             </p>
           )}
           <h1 className="mt-4 text-3xl font-bold tracking-tight sm:text-5xl">{section.heading}</h1>
-          {section.subheading && <p className="mt-5 text-lg opacity-90 sm:text-xl">{section.subheading}</p>}
+          {section.subheading && <p className="mt-5 text-lg sm:text-xl">{section.subheading}</p>}
           <div className={`mt-8 flex flex-col gap-3 sm:flex-row ${taxFirm ? '' : 'sm:justify-center'}`}>
             {section.cta_label && (
               <SiteLink url={section.cta_url} ctx={ctx} className={buttonClass} style={primary}>
@@ -165,8 +165,11 @@ function ContactDetails({ section, ctx }: { section: Extract<WebsiteSection, { t
   const address = section.address || ctx.branding.address;
   const hours = section.hours || ctx.branding.business_hours;
   const rows: Array<[ReactElement, ReactNode]> = [];
-  if (phone) rows.push([<Phone key="i" aria-hidden="true" className="h-5 w-5" />, <a href={`tel:${phone.replace(/[^0-9+]/g, '')}`} className="inline-flex min-h-11 items-center font-semibold underline-offset-4 hover:underline">{phone}</a>]);
-  if (email) rows.push([<Mail key="i" aria-hidden="true" className="h-5 w-5" />, <a href={`mailto:${email}`} className="inline-flex min-h-11 items-center break-all font-semibold underline-offset-4 hover:underline">{email}</a>]);
+  const phoneHref = safePhoneHref(phone);
+  const emailHref = safeEmailHref(email);
+  const linkClass = 'inline-flex min-h-11 items-center break-all font-semibold underline-offset-4 hover:underline';
+  if (phone) rows.push([<Phone key="i" aria-hidden="true" className="h-5 w-5" />, phoneHref ? <a href={phoneHref} className={linkClass}>{phone}</a> : <span className="font-semibold">{phone}</span>]);
+  if (email) rows.push([<Mail key="i" aria-hidden="true" className="h-5 w-5" />, emailHref ? <a href={emailHref} className={linkClass}>{email}</a> : <span className="break-all font-semibold">{email}</span>]);
   if (address) rows.push([<MapPin key="i" aria-hidden="true" className="h-5 w-5" />, <span>{address}</span>]);
   if (hours) rows.push([<Clock key="i" aria-hidden="true" className="h-5 w-5" />, <span>{hours}</span>]);
   return (
@@ -193,7 +196,7 @@ function CtaBanner({ section, ctx }: { section: Extract<WebsiteSection, { type: 
       <div className="mx-auto flex max-w-6xl flex-col gap-6 rounded-3xl p-8 sm:p-12 lg:flex-row lg:items-center lg:justify-between" style={{ backgroundColor: ctx.colors.primary, color: ctx.colors.onPrimary }}>
         <div className="min-w-0 max-w-2xl">
           <h2 className="text-2xl font-semibold sm:text-3xl">{section.heading}</h2>
-          {section.body && <p className="mt-3 text-lg opacity-90">{section.body}</p>}
+          {section.body && <p className="mt-3 text-lg">{section.body}</p>}
         </div>
         {section.cta_label && (
           <SiteLink url={section.cta_url} ctx={ctx} className={`${buttonClass} shrink-0`} style={{ backgroundColor: ctx.colors.onPrimary, color: ctx.colors.primary }}>
@@ -213,6 +216,8 @@ export function FormSection({ ctx, formKind, heading, intro, submitLabel }: {
     <section className="px-4 py-14 sm:px-6">
       <div className="mx-auto max-w-3xl">
         <InquiryForm
+          key={`${ctx.pagePath}-${formKind}`}
+          template={ctx.template}
           formKind={formKind}
           heading={heading}
           intro={intro}

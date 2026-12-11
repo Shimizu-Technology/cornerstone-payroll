@@ -2,8 +2,10 @@ import { useId, useRef, useState, type FormEvent, type ReactElement } from 'reac
 import { CheckCircle2, Mail, MapPin, Phone, ShieldAlert, Clock, Loader2 } from 'lucide-react';
 import { DEFAULT_SUBMIT_LABELS, EMPTY_VALUES, ENTITY_TYPES, requiredFields, SERVICES, validateInquiry, type InquiryValues } from './inquiry-fields';
 import { submitWebsiteForm, type WebsiteFormValues } from './submit-website-form';
-import type { WebsiteBranding, WebsiteFormKind } from './types';
-import type { SiteColors } from './site-data';
+import type { WebsiteBranding, WebsiteFormKind, WebsiteTemplateKey } from './types';
+import { safeEmailHref, safePhoneHref, type SiteColors } from './site-data';
+
+const TOO_LONG = 'Your message is too long to send. Shorten it and try again.';
 
 type Status = 'idle' | 'sending' | 'received' | 'unavailable';
 
@@ -18,9 +20,10 @@ interface InquiryFormProps {
   siteName: string;
   colors: SiteColors;
   sourcePath: string;
+  template: WebsiteTemplateKey;
 }
 
-export function InquiryForm({ formKind, heading, intro, submitLabel, branding, siteName, colors, sourcePath }: InquiryFormProps): ReactElement {
+export function InquiryForm({ formKind, heading, intro, submitLabel, branding, siteName, colors, sourcePath, template }: InquiryFormProps): ReactElement {
   const formId = useId();
   const [values, setValues] = useState<InquiryValues>(EMPTY_VALUES);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -62,10 +65,11 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
       setSensitiveRemoved(result.sensitiveDataRemoved);
       setStatus('received');
       requestAnimationFrame(() => resultRef.current?.focus());
-    } else if (result.kind === 'invalid') {
-      setErrors(result.errors);
+    } else if (result.kind === 'invalid' || result.kind === 'too_large') {
+      const found = result.kind === 'invalid' ? result.errors : { message: TOO_LONG };
+      setErrors(found);
       setStatus('idle');
-      focusFirstError(result.errors);
+      focusFirstError(found);
     } else {
       setStatus('unavailable');
       requestAnimationFrame(() => resultRef.current?.focus());
@@ -133,6 +137,8 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
   );
 
   const reminderId = fieldId('reminder');
+  const businessNameLabel = formKind === 'business_tax_inquiry' ? 'Business name'
+    : template === 'employer_business' ? 'Business or event name' : 'Business or organization name';
   const messageLabel = formKind === 'contact' ? 'How can we help?' : formKind === 'interest' ? 'What are you interested in?' : 'Anything else we should know?';
 
   return (
@@ -160,7 +166,7 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
         {textField('name', 'Your name', 'text', 'name')}
         {textField('email', 'Email', 'email', 'email')}
         {textField('phone', 'Phone', 'tel', 'tel')}
-        {formKind !== 'contact' && textField('business_name', formKind === 'business_tax_inquiry' ? 'Business name' : 'Business or event name', 'text', 'organization')}
+        {formKind !== 'contact' && textField('business_name', businessNameLabel, 'text', 'organization')}
         {formKind === 'contact' && textField('subject', 'Subject')}
         {formKind === 'business_tax_inquiry' && (
           <div className="min-w-0">
@@ -171,11 +177,14 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
               name="entity_type"
               value={values.entity_type}
               onChange={(event) => update('entity_type', event.target.value)}
+              aria-invalid={errors.entity_type ? true : undefined}
+              aria-describedby={describedBy('entity_type')}
               className={input}
             >
               <option value="">Choose one</option>
               {ENTITY_TYPES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
             </select>
+            {errorText('entity_type')}
           </div>
         )}
         {formKind === 'business_tax_inquiry' && textField('tax_year', 'Tax year', 'text', 'off', undefined)}
@@ -227,7 +236,7 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
       </div>
 
       {formKind === 'business_tax_inquiry' && (
-        <fieldset className="mt-5 min-w-0">
+        <fieldset className="mt-5 min-w-0" aria-invalid={errors.preferred_contact ? true : undefined} aria-describedby={describedBy('preferred_contact')}>
           <legend className="text-sm font-medium text-slate-800">Best way to reach you <span className="font-normal text-slate-600">(optional)</span></legend>
           <div className="mt-2 flex flex-wrap gap-2">
             {[['email', 'Email'], ['phone', 'Phone']].map(([value, text]) => (
@@ -236,6 +245,7 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
                   type="radio"
                   name="preferred_contact"
                   value={value}
+                  data-field={value === 'email' ? 'preferred_contact' : undefined}
                   checked={values.preferred_contact === value}
                   onChange={() => update('preferred_contact', value)}
                   className="h-5 w-5"
@@ -245,6 +255,7 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
               </label>
             ))}
           </div>
+          {errorText('preferred_contact')}
         </fieldset>
       )}
 
@@ -279,21 +290,24 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
 }
 
 export function FallbackContact({ branding }: { branding: WebsiteBranding }): ReactElement {
-  const phoneHref = branding.contact_phone ? `tel:${branding.contact_phone.replace(/[^0-9+]/g, '')}` : undefined;
+  const phoneHref = safePhoneHref(branding.contact_phone);
+  const emailHref = safeEmailHref(branding.contact_email);
+  const linkClass = 'inline-flex min-h-11 min-w-0 items-center gap-2 break-all font-semibold text-slate-900 underline underline-offset-4';
+  const textClass = 'flex min-w-0 items-start gap-2 break-all py-1 font-semibold text-slate-900';
   return (
     <ul className="mt-3 space-y-1 text-sm">
       {branding.contact_phone && (
         <li>
-          <a href={phoneHref} className="inline-flex min-h-11 items-center gap-2 font-semibold text-slate-900 underline underline-offset-4">
-            <Phone aria-hidden="true" className="h-4 w-4 shrink-0" />Call {branding.contact_phone}
-          </a>
+          {phoneHref
+            ? <a href={phoneHref} className={linkClass}><Phone aria-hidden="true" className="h-4 w-4 shrink-0" />Call {branding.contact_phone}</a>
+            : <span className={textClass}><Phone aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />Call {branding.contact_phone}</span>}
         </li>
       )}
       {branding.contact_email && (
         <li>
-          <a href={`mailto:${branding.contact_email}`} className="inline-flex min-h-11 min-w-0 items-center gap-2 break-all font-semibold text-slate-900 underline underline-offset-4">
-            <Mail aria-hidden="true" className="h-4 w-4 shrink-0" />Email {branding.contact_email}
-          </a>
+          {emailHref
+            ? <a href={emailHref} className={linkClass}><Mail aria-hidden="true" className="h-4 w-4 shrink-0" />Email {branding.contact_email}</a>
+            : <span className={textClass}><Mail aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />Email {branding.contact_email}</span>}
         </li>
       )}
       {branding.address && (

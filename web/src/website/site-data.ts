@@ -47,20 +47,77 @@ export function pagePath(basePath: string, page: Pick<WebsitePage, 'slug'>): str
 export type SafeLink = { kind: 'internal'; to: string } | { kind: 'external'; href: string };
 
 /**
- * A section link the template can follow: a relative /path inside the site or
- * an https:// URL. Anything else (javascript:, data:, protocol-relative) is dropped.
+ * A relative /path resolved inside the site root. Dot segments (also when
+ * percent-encoded, like %2e%2e) are applied, and a path that would climb above
+ * the root, or hides a slash or backslash in a segment, is refused, so an
+ * authored link can never leave the site for the signed-in app.
+ */
+function containedPath(relative: string, basePath: string): string | null {
+  const suffixAt = relative.search(/[?#]/);
+  const path = suffixAt === -1 ? relative : relative.slice(0, suffixAt);
+  const suffix = suffixAt === -1 ? '' : relative.slice(suffixAt);
+  const segments: string[] = [];
+  for (const raw of path.split('/').slice(1)) {
+    let segment: string;
+    try {
+      segment = decodeURIComponent(raw);
+    } catch {
+      return null;
+    }
+    if (segment.includes('/') || segment.includes('\\')) return null;
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      if (segments.length === 0) return null;
+      segments.pop();
+      continue;
+    }
+    segments.push(raw);
+  }
+  const joined = segments.length > 0 ? `${basePath}/${segments.join('/')}` : basePath || '/';
+  return `${joined}${suffix}`;
+}
+
+/**
+ * A section link the template can follow: a relative /path kept inside the
+ * site or an https:// URL. Anything else (javascript:, data:, protocol-relative) is dropped.
  */
 export function safeLink(url: string | undefined, basePath: string): SafeLink | null {
   if (!url) return null;
   const trimmed = url.trim();
-  if (RELATIVE_URL.test(trimmed)) return { kind: 'internal', to: trimmed === '/' ? basePath || '/' : `${basePath}${trimmed}` };
+  if (RELATIVE_URL.test(trimmed)) {
+    const to = containedPath(trimmed, basePath);
+    return to ? { kind: 'internal', to } : null;
+  }
+  const href = safeHttpsUrl(trimmed);
+  return href ? { kind: 'external', href } : null;
+}
+
+/** An https:// URL with a host and no credentials, or null. */
+export function safeHttpsUrl(url: string | undefined): string | null {
+  if (!url) return null;
   try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) return { kind: 'external', href: parsed.toString() };
+    const parsed = new URL(url.trim());
+    if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password) return null;
+    return parsed.toString();
   } catch {
     return null;
   }
-  return null;
+}
+
+const EMAIL_ADDRESS = /^[^@\s<>?&#:/\\]{1,64}@[a-z0-9.-]{1,255}\.[a-z]{2,63}$/i;
+
+/** mailto: for a plain email address, or null (render the text without a link). */
+export function safeEmailHref(email: string | undefined): string | null {
+  const trimmed = email?.trim() ?? '';
+  return EMAIL_ADDRESS.test(trimmed) ? `mailto:${trimmed}` : null;
+}
+
+/** tel: for a phone number with 7 to 15 digits, or null. */
+export function safePhoneHref(phone: string | undefined): string | null {
+  const trimmed = phone?.trim() ?? '';
+  if (!/^\+?[0-9 ().-]+$/.test(trimmed)) return null;
+  const dial = trimmed.replace(/[^0-9+]/g, '');
+  return /^\+?\d{7,15}$/.test(dial) ? `tel:${dial}` : null;
 }
 
 function channel(value: number): number {

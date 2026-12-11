@@ -23,11 +23,16 @@ describe('submitWebsiteForm', () => {
     await expect(submitWebsiteForm(values)).resolves.toEqual({ kind: 'invalid', errors: { email: 'Enter an email address like name@example.com.' } });
   });
 
+  it('reports a 413 as a message that is too long, not an outage', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ code: 'website_form_too_large' }, { status: 413 }));
+    await expect(submitWebsiteForm(values)).resolves.toEqual({ kind: 'too_large' });
+  });
+
   it('treats network failures, outages, unknown sites, and rate limits as unavailable', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch');
     fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await expect(submitWebsiteForm(values)).resolves.toEqual({ kind: 'unavailable' });
-    for (const status of [404, 413, 429, 500, 503]) {
+    for (const status of [404, 429, 500, 503]) {
       fetchMock.mockResolvedValueOnce(Response.json({ code: 'x' }, { status }));
       await expect(submitWebsiteForm(values)).resolves.toEqual({ kind: 'unavailable' });
     }

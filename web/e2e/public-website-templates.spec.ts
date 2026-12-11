@@ -157,6 +157,32 @@ for (const width of [390, 1280]) {
       await expectAccessibleMain(page);
     });
 
+    test('offers both templates from an unknown preview key with a neutral title and no API calls', async ({ page }) => {
+      const calls = apiCalls(page);
+      await page.goto('/website-preview/not_a_template');
+      await expect(page.getByRole('heading', { level: 1, name: 'No website template here' })).toBeVisible();
+      await expect(page).toHaveTitle('Website template preview');
+      await expectNoSidewaysScroll(page);
+      await page.getByRole('link', { name: 'Small Business Employer' }).click();
+      await expect(page).toHaveURL(/\/website-preview\/employer_business$/);
+      await expect(page.getByRole('heading', { level: 1, name: 'Baked fresh before sunrise' })).toBeVisible();
+      expect(calls.map((request) => request.url())).toEqual([]);
+    });
+
+    test('asks for a shorter message on 413 and keeps the answers', async ({ page }) => {
+      await page.route(FORM_ENDPOINT, (route) => route.fulfill({ status: 413, json: { code: 'website_form_too_large' } }));
+      await page.goto('/website-preview/accounting_tax_firm/contact');
+
+      await page.getByRole('textbox', { name: /Your name/ }).fill('Dana Synthetic');
+      await page.getByRole('textbox', { name: /^Email/ }).fill('dana@example.test');
+      await page.getByRole('textbox', { name: /How can we help/ }).fill('A very long question');
+      await page.getByRole('button', { name: 'Send message' }).click();
+
+      await expect(page.getByText('Your message is too long to send. Shorten it and try again.')).toBeVisible();
+      await expect(page.getByRole('textbox', { name: /How can we help/ })).toBeFocused();
+      await expect(page.getByRole('textbox', { name: /How can we help/ })).toHaveValue('A very long question');
+    });
+
     test('shows the same fallback when the API answers 503', async ({ page }) => {
       await page.route(FORM_ENDPOINT, (route) => route.fulfill({ status: 503, json: { code: 'website_forms_unavailable' } }));
       await page.goto('/website-preview/accounting_tax_firm/contact');

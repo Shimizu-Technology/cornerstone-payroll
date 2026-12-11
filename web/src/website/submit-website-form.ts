@@ -24,12 +24,14 @@ export interface WebsiteFormValues {
 export type WebsiteFormResult =
   | { kind: 'received'; sensitiveDataRemoved: boolean }
   | { kind: 'invalid'; errors: Record<string, string> }
+  | { kind: 'too_large' }
   | { kind: 'unavailable' };
 
 /**
- * Sends one public form. Anything other than a stored submission or field
- * errors (network failure, 404, 413, 429, 503) comes back as unavailable,
- * so the page can show the office's phone and email instead.
+ * Sends one public form. A 413 means the message is too long to send. Anything
+ * else other than a stored submission or field errors (network failure, 404,
+ * 429, 503) comes back as unavailable, so the page can show the office's phone
+ * and email instead.
  */
 export async function submitWebsiteForm(values: WebsiteFormValues, apiBase: string = API_BASE): Promise<WebsiteFormResult> {
   let response: Response;
@@ -45,6 +47,7 @@ export async function submitWebsiteForm(values: WebsiteFormValues, apiBase: stri
   }
 
   const body = await response.json().catch(() => null) as { sensitive_data_removed?: unknown; errors?: unknown } | null;
+  if (response.status === 413) return { kind: 'too_large' };
   if (response.status === 201) return { kind: 'received', sensitiveDataRemoved: body?.sensitive_data_removed === true };
   if (response.status === 422 && body && typeof body.errors === 'object' && body.errors !== null) {
     const errors = Object.fromEntries(
