@@ -36,7 +36,7 @@ Redacted or sample copies are fine; we replace names and IDs before anything ent
 
 **Signing and pay schedule**
 - **Q5.** Who signs the weekly Statement of Compliance, and do your primes accept electronic signatures or require wet ink? *(Sets the default signing path; both are built.)*
-- **Q14.** What is your workweek (for example Monday–Sunday) and payday? *(Configuration.)*
+- **Q14.** What is your workweek (for example Monday–Sunday) and payday? Are any GovGuam-only jobs paid biweekly or semimonthly? *(Configuration; weekly pay is required on federal and Ch. 55 work.)*
 - **Q18** *(new)*. Do workers on prevailing-wage jobs get paid holidays or PTO, and at what rate? *(Holiday handling; SR-17.)*
 
 **Projects and rates**
@@ -44,12 +44,12 @@ Redacted or sample copies are fine; we replace names and IDs before anything ent
 - **Q7.** Have you needed a missing-trade conformance (SF-1444) or retroactive back pay after award? *(Reorders CP-2.5.)*
 
 **Deductions and apprentices**
-- **Q10.** What do you deduct besides taxes (health, 401(k), loans, uniforms, tools, housing, garnishments)? *(Classifies deductions for the Copeland Act check.)*
+- **Q10.** What do you deduct besides taxes (health, 401(k), loans or advances, uniforms, tools, housing, garnishments)? Do any loans or advances carry interest or fees, and do you hold signed authorizations? *(Classifies deductions for the Copeland Act check, CP-1.4b; unclassified deductions block covered paychecks until classified.)*
 - **Q11.** Do you employ registered apprentices? *(Reorders CP-3.4 and CP-3.5.)*
 
 **Today's process and size**
 - **Q1.** How many employees in a typical and a peak week, and how many sites or crews at once? *(Rollout size.)*
-- **Q15.** Walk through how payroll and certified payroll run today in QuickBooks Enterprise: add-ons used, what gets retyped, hours per week, yearly cost. *(Cutover plan and pricing inputs.)*
+- **Q15.** Walk through how payroll and certified payroll run today: which software and add-ons, what gets retyped, hours per week, yearly cost. *(Cutover plan and pricing inputs.)*
 
 ## For the bureau lead
 
