@@ -134,7 +134,8 @@ RSpec.describe "Kiosk renewal", type: :request do
       renew!(revoked[:id])
       expect_refused("revoked")
 
-      in_company { Timekeeping::Assignments.new.archive_site!(company: company, id: @site, authorize: auth) }
+      # archive_site! refuses sites with active kiosks; set archived directly to test defense-in-depth on renew.
+      in_company { TimekeepingSite.find(@site).update!(status: "archived", archived_at: Time.current, archived_by_user: admin) }
       renew!
       expect_refused("site_archived")
       expect(device_row.expires_at).to eq(paired_at + 30.days)
@@ -226,7 +227,8 @@ RSpec.describe "Kiosk renewal", type: :request do
     end
 
     it "skips a tablet at an archived site" do
-      in_company { Timekeeping::Assignments.new.archive_site!(company: company, id: @site, authorize: auth) }
+      # archive_site! refuses sites with active kiosks; set archived directly to test defense-in-depth on renew.
+      in_company { TimekeepingSite.find(@site).update!(status: "archived", archived_at: Time.current, archived_by_user: admin) }
       travel_to(paired_at + 23.days) { described_class.perform_now }
       expect(renewal_events).to be_empty
       expect(device_row.renewal_7d_reminded_at).to be_nil

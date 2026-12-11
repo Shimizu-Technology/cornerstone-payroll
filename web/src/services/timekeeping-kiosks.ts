@@ -213,6 +213,11 @@ export const timekeepingKiosksApi = {
   renewDevice: (deviceId: string) =>
     api.post<{ device: AdminKioskDevice }>(`/admin/timekeeping_kiosks/${deviceId}/renew`, {}),
 
+  changeDeviceSite: (deviceId: string, siteId: string) =>
+    api.patch<{ device: AdminKioskDevice }>(`/admin/timekeeping_kiosks/devices/${deviceId}/site`, {
+      site_id: siteId,
+    }),
+
   listUnsavedActions: (params: { state: KioskUnsavedState; cursor?: string | null }) =>
     api.get<KioskUnsavedActionsPage>('/admin/timekeeping_kiosks/unsaved_actions', {
       state: params.state,
