@@ -133,6 +133,41 @@ for (const viewport of MOBILE_VIEWPORTS) {
 
       await page.getByRole('button', { name: "Approve Ben Santos's shift" }).click();
       await expect(page.getByText(/Approved Ben Santos's shift/).first()).toBeVisible();
+
+      // Two-tab switcher stays single-line with data-scroll-row and switches cleanly to ?tab=report with zero sideways overflow
+      const tabRow = page.getByTestId('review-workspace-tabs');
+      await expect(tabRow).toBeVisible();
+      const tabMetrics = await tabRow.evaluate((row) => {
+        const tabs = Array.from(row.querySelectorAll('[role="tab"]'));
+        const tops = tabs.map((tab) => tab.getBoundingClientRect().top);
+        return {
+          hasDataScrollRow: row.hasAttribute('data-scroll-row'),
+          count: tabs.length,
+          spread: tops.length > 0 ? Math.max(...tops) - Math.min(...tops) : 0,
+        };
+      });
+      expect(tabMetrics.hasDataScrollRow).toBe(true);
+      expect(tabMetrics.count).toBe(2);
+      expect(tabMetrics.spread).toBeLessThanOrEqual(1.5);
+
+      await tabRow.getByRole('tab', { name: 'Hours report' }).click();
+      await expect(page).toHaveURL(/\/companies\/1\/timekeeping-review\?tab=report$/);
+      await expect(page.getByRole('heading', { level: 2, name: /Period hours & payroll readiness/ })).toBeVisible();
+      await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
+      await expect(page.getByRole('cell', { name: /Ana Cruz/ })).toBeVisible();
+
+      const reportOverflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+        mainScrollWidth: document.querySelector('main')?.scrollWidth ?? 0,
+        mainClientWidth: document.querySelector('main')?.clientWidth ?? 0,
+      }));
+      expect(reportOverflow.scrollWidth).toBeLessThanOrEqual(reportOverflow.innerWidth);
+      expect(reportOverflow.mainScrollWidth).toBeLessThanOrEqual(reportOverflow.mainClientWidth);
+
+      await tabRow.getByRole('tab', { name: /Review shifts/ }).click();
+      await expect(page).toHaveURL(/\/companies\/1\/timekeeping-review$/);
+      await expect(page.getByTestId('shift-row-101')).toBeVisible();
     });
   });
 }

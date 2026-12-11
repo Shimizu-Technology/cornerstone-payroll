@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { AlertCircle, Check, Clock, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useInRouterContext, useSearchParams } from 'react-router';
+import { AlertCircle, BarChart3, Check, ClipboardCheck, Clock, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -24,6 +25,11 @@ import {
   type TimekeepingReviewWorkspace,
   type TimekeepingShiftReviewItem,
 } from '@/services/timekeeping-reviews';
+import {
+  timekeepingWorkforceExportsApi,
+  type TimekeepingWorkforceExportsApi,
+} from '@/services/timekeeping-workforce-exports';
+import TimekeepingWorkforceExports from './TimekeepingWorkforceExports';
 import {
   ShiftFixDrawer,
   type StaleCorrectionDraft,
@@ -57,6 +63,18 @@ interface TimekeepingShiftReviewProps {
   /** A company-scoped time supervisor (#874) reviews through /supervisor and never records employer attestations. */
   audience?: 'staff' | 'supervisor';
   reviewsApi?: TimekeepingReviewsApi;
+  exportsApi?: TimekeepingWorkforceExportsApi;
+}
+
+type ReviewWorkspaceTab = 'review' | 'report';
+
+const WORKSPACE_TABS: ReadonlyArray<{ id: ReviewWorkspaceTab; label: string }> = [
+  { id: 'review', label: 'Review shifts' },
+  { id: 'report', label: 'Hours report' },
+];
+
+function resolveWorkspaceTab(tabParam: string | null, allowReportTab: boolean): ReviewWorkspaceTab {
+  return allowReportTab && tabParam === 'report' ? 'report' : 'review';
 }
 
 const STATUS_FILTER_CHIPS: ReadonlyArray<{ value: 'all' | ShiftReviewStatus; label: string }> = [
@@ -67,11 +85,68 @@ const STATUS_FILTER_CHIPS: ReadonlyArray<{ value: 'all' | ShiftReviewStatus; lab
   { value: 'denied', label: 'Denied' },
 ];
 
-export default function TimekeepingShiftReview({
+export default function TimekeepingShiftReview(props: TimekeepingShiftReviewProps = {}) {
+  const inRouter = useInRouterContext();
+  if (inRouter) {
+    return <TimekeepingShiftReviewWithRouter {...props} />;
+  }
+  return <TimekeepingShiftReviewStandalone {...props} />;
+}
+
+function TimekeepingShiftReviewWithRouter(props: TimekeepingShiftReviewProps) {
+  const allowReportTab = (props.audience ?? 'staff') === 'staff';
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = resolveWorkspaceTab(searchParams.get('tab'), allowReportTab);
+
+  const handleSelectTab = useCallback(
+    (nextTab: ReviewWorkspaceTab) => {
+      if (!allowReportTab || nextTab === activeTab) return;
+      setSearchParams((current) => {
+        const next = new URLSearchParams(current);
+        if (nextTab === 'report') {
+          next.set('tab', 'report');
+        } else {
+          next.delete('tab');
+        }
+        return next;
+      });
+    },
+    [activeTab, allowReportTab, setSearchParams],
+  );
+
+  return <TimekeepingShiftReviewContent {...props} activeTab={activeTab} onSelectTab={handleSelectTab} />;
+}
+
+function TimekeepingShiftReviewStandalone(props: TimekeepingShiftReviewProps) {
+  const allowReportTab = (props.audience ?? 'staff') === 'staff';
+  const [tab, setTab] = useState<ReviewWorkspaceTab>('review');
+  const activeTab: ReviewWorkspaceTab = allowReportTab ? tab : 'review';
+
+  const handleSelectTab = useCallback(
+    (nextTab: ReviewWorkspaceTab) => {
+      if (!allowReportTab || nextTab === activeTab) return;
+      setTab(nextTab);
+    },
+    [activeTab, allowReportTab],
+  );
+
+  return <TimekeepingShiftReviewContent {...props} activeTab={activeTab} onSelectTab={handleSelectTab} />;
+}
+
+interface TimekeepingShiftReviewContentProps extends TimekeepingShiftReviewProps {
+  activeTab: ReviewWorkspaceTab;
+  onSelectTab: (tab: ReviewWorkspaceTab) => void;
+}
+
+function TimekeepingShiftReviewContent({
   audience = 'staff',
   reviewsApi = timekeepingReviewsApi,
-}: TimekeepingShiftReviewProps = {}) {
+  exportsApi = timekeepingWorkforceExportsApi,
+  activeTab,
+  onSelectTab,
+}: TimekeepingShiftReviewContentProps) {
   const canAttest = audience === 'staff';
+  const showReportTab = audience === 'staff';
   const [workspace, setWorkspace] = useState<TimekeepingReviewWorkspace | null>(null);
   const [selectedShift, setSelectedShift] = useState<TimekeepingShiftReviewItem | null>(null);
   const [requestedShiftId, setRequestedShiftId] = useState<string | null>(null);
@@ -313,8 +388,9 @@ export default function TimekeepingShiftReview({
   loadWorkspaceRef.current = loadWorkspace;
 
   useEffect(() => {
+    if (activeTab !== 'review') return;
     void loadWorkspace({ preserveSelection: true });
-  }, [loadWorkspace]);
+  }, [activeTab, loadWorkspace]);
 
   const closeDrawer = useCallback((force = false) => {
     if (!force && savingRef.current) return;
@@ -330,6 +406,36 @@ export default function TimekeepingShiftReview({
     setStaleCorrectionDraft(null);
     setRefreshBlockedShiftId(null);
   }, []);
+
+  useEffect(() => {
+    if (activeTab === 'report' && drawerOpen) {
+      closeDrawer(true);
+    }
+  }, [activeTab, closeDrawer, drawerOpen]);
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const index = WORKSPACE_TABS.findIndex((item) => item.id === activeTab);
+    const last = WORKSPACE_TABS.length - 1;
+    const target =
+      event.key === 'ArrowLeft'
+        ? index === 0
+          ? last
+          : index - 1
+        : event.key === 'ArrowRight'
+          ? index === last
+            ? 0
+            : index + 1
+          : event.key === 'Home'
+            ? 0
+            : event.key === 'End'
+              ? last
+              : null;
+    if (target === null) return;
+    event.preventDefault();
+    const next = WORKSPACE_TABS[target];
+    onSelectTab(next.id);
+    document.getElementById(`timekeeping-tab-${next.id}`)?.focus();
+  };
 
   const changeQueuePage = (cursors: (string | undefined)[]) => {
     ++workspaceSeqRef.current;
@@ -934,7 +1040,7 @@ export default function TimekeepingShiftReview({
     }
   };
 
-  if (switchedOff) {
+  if (activeTab === 'review' && switchedOff) {
     return (
       <div className={canAttest ? 'space-y-4 p-4 sm:p-6 lg:p-8' : 'space-y-4'}>
         <h1 className="text-2xl font-semibold text-neutral-900">Review shifts</h1>
@@ -947,7 +1053,7 @@ export default function TimekeepingShiftReview({
     );
   }
 
-  if (unauthorizedMessage) {
+  if (activeTab === 'review' && unauthorizedMessage) {
     return (
       <div className={canAttest ? 'space-y-4 p-4 sm:p-6 lg:p-8' : 'space-y-4'}>
         <h1 className="text-2xl font-semibold text-neutral-900">Review shifts</h1>
@@ -979,19 +1085,92 @@ export default function TimekeepingShiftReview({
             <Clock className="h-3.5 w-3.5 text-neutral-400" aria-hidden="true" />
             Guam time (ChST)
           </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void loadWorkspace({ preserveSelection: true })}
-            disabled={loading || detailLoading || saving}
-          >
-            <RefreshCw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-            Refresh
-          </Button>
+          {activeTab === 'review' && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void loadWorkspace({ preserveSelection: true })}
+              disabled={loading || detailLoading || saving}
+            >
+              <RefreshCw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              Refresh
+            </Button>
+          )}
         </div>
       </div>
 
+      {/* Single-line two-tab switcher for staff: Review shifts (?tab=review / default) & Hours report (?tab=report) */}
+      {showReportTab && (
+        <div
+          data-scroll-row
+          role="tablist"
+          aria-label="Time review sections"
+          data-testid="review-workspace-tabs"
+          onKeyDown={handleTabKeyDown}
+          className="flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap border-b border-neutral-200 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {WORKSPACE_TABS.map((item) => {
+            const selected = activeTab === item.id;
+            const pendingBadge =
+              item.id === 'review' && workspace && workspace.summary.pending_count > 0
+                ? workspace.summary.pending_count
+                : null;
+            return (
+              <button
+                key={item.id}
+                id={`timekeeping-tab-${item.id}`}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                aria-controls={`timekeeping-panel-${item.id}`}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => onSelectTab(item.id)}
+                className={`inline-flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-t-lg border-b-2 px-4 py-2.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 ${
+                  selected
+                    ? 'border-primary-600 text-primary-700'
+                    : 'border-transparent text-neutral-600 hover:bg-neutral-900/5 hover:text-neutral-900'
+                }`}
+              >
+                {item.id === 'review' ? (
+                  <ClipboardCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <BarChart3 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                )}
+                <span>{item.label}</span>
+                {pendingBadge !== null && (
+                  <span
+                    className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                      selected
+                        ? 'bg-primary-100 text-primary-700'
+                        : 'bg-warning-100 text-warning-800'
+                    }`}
+                  >
+                    {pendingBadge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {activeTab === 'report' ? (
+        <section
+          id="timekeeping-panel-report"
+          role="tabpanel"
+          aria-labelledby="timekeeping-tab-report"
+          className="min-w-0"
+        >
+          <TimekeepingWorkforceExports embedded audience={audience} exportsApi={exportsApi} />
+        </section>
+      ) : (
+        <section
+          id="timekeeping-panel-review"
+          role={showReportTab ? 'tabpanel' : undefined}
+          aria-labelledby={showReportTab ? 'timekeeping-tab-review' : undefined}
+          className="space-y-5"
+        >
       {/* Page-level error/conflict alerts when drawer is closed */}
       {!drawerOpen && error && <Alert tone="error">{error}</Alert>}
       {!drawerOpen && conflictMessage && <Alert tone="warning">{conflictMessage}</Alert>}
@@ -1506,6 +1685,8 @@ export default function TimekeepingShiftReview({
         onAttestSubmit={(e) => void handleAttestSubmit(e)}
         isMutationBlocked={isMutationBlocked}
       />
+        </section>
+      )}
     </div>
   );
 }
