@@ -6,6 +6,7 @@ import { clearAllDrafts } from '@/components/client-portal/messageDrafts';
 import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
 import { resetAnalytics } from '@/lib/analytics';
 import { clearStoredAuthReturnPath } from '@/lib/auth-return-url';
+import { confirmEarlyCompanyList, dropEarlyCompanyList, startEarlyCompanyList } from '@/lib/company-list-bootstrap';
 import { isStaffEntitlements, type AuthEntitlements } from '@/services/platform-entitlements';
 
 interface User {
@@ -206,6 +207,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
       clearClientBrandLogoCache();
     }
     previousUserIdRef.current = nextUserId;
+    if (!nextUser) dropEarlyCompanyList();
     setUser(nextUser);
   }, []);
 
@@ -222,10 +224,13 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    // In dev mode, just fetch /auth/me without a token
+    // In dev mode, just fetch /auth/me without a token. The client list starts
+    // beside it and is used only once /auth/me confirms the user.
+    startEarlyCompanyList(null);
     authApi.me()
       .then((res) => {
         if (!res.user) throw new Error('Could not load your account');
+        confirmEarlyCompanyList(null, res.user.id);
         updateUser(mapAuthUser(res));
         applyEntitlements(res.entitlements, res.user);
         setAuthProblem(null);
@@ -317,6 +322,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
     previousUserIdRef.current = nextUserId;
     setUser(nextUser);
     if (!nextUser) {
+      dropEarlyCompanyList();
       applyEntitlements(null);
       setEntitlementsRefreshing(false);
     }
@@ -375,7 +381,12 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
         setAuthToken(token);
       }
 
-      const res = options?.skipTokenCache ? await authApi.me(token) : await authApi.me();
+      // Before any account has loaded, the client list starts with the same
+      // token so it doesn't wait a round trip behind /auth/me. It is used only
+      // for the user /auth/me confirms for that token (see company-list-bootstrap).
+      const startsCompanyList = Boolean(token) && !options?.skipTokenCache && previousUserIdRef.current === null;
+      if (startsCompanyList) startEarlyCompanyList(token);
+      const res = options?.skipTokenCache || startsCompanyList ? await authApi.me(token) : await authApi.me();
       if (res.mfa_required === true && res.mfa_verified === false) {
         // The bootstrap carries the same code as every MFA 403: set up a
         // second factor (mfa_enrollment_required) or finish it (mfa_required).
@@ -387,6 +398,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (!res.user) throw new Error('Could not load your account');
+      if (startsCompanyList) confirmEarlyCompanyList(token, res.user.id);
       updateUser(mapAuthUser(res));
       applyEntitlements(res.entitlements, res.user);
       setAuthProblem(null);

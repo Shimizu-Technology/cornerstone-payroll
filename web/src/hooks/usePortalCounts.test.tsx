@@ -1,16 +1,17 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { MemoryRouter } from 'react-router';
+import { createMemoryRouter, MemoryRouter, RouterProvider, useNavigate } from 'react-router';
 import { usePortalCounts } from './usePortalCounts';
-const mocks = vi.hoisted(() => ({ role: 'manager', counts: vi.fn(), unreadCount: vi.fn(), summary: vi.fn(), subscribe: vi.fn() }));
+const mocks = vi.hoisted(() => ({ role: 'manager', companyId: 2, counts: vi.fn(), unreadCount: vi.fn(), summary: vi.fn(), subscribe: vi.fn() }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 3, role: mocks.role } }) }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2 }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: mocks.companyId }) }));
 vi.mock('@/services/clientInbox', () => ({ clientInboxApi: { counts: mocks.counts } }));
 vi.mock('@/services/api', () => ({ clientPortalThreadsApi: { unreadCount: mocks.unreadCount }, clientDashboardApi: { summary: mocks.summary } }));
 vi.mock('@/services/clientPortalCable', () => ({ subscribeToClientPortalThreads: mocks.subscribe }));
-beforeEach(() => { vi.clearAllMocks(); mocks.role = 'manager'; mocks.subscribe.mockResolvedValue(vi.fn()); mocks.summary.mockResolvedValue({ data: { enabled: false } }); });
-afterEach(cleanup);
+beforeEach(() => { vi.clearAllMocks(); mocks.role = 'manager'; mocks.companyId = 2; mocks.subscribe.mockResolvedValue(vi.fn()); mocks.summary.mockResolvedValue({ data: { enabled: false } }); });
+// Unmounting the last badge closes the shared feed on the next microtask.
+afterEach(async () => { cleanup(); await act(async () => { await Promise.resolve(); }); });
 it('uses summary counts for staff and refreshes after live invalidation', async () => {
   mocks.counts.mockResolvedValue({ data: { unread_count: 210, waiting_count: 220 } });
   const { result } = renderHook(usePortalCounts, { wrapper: MemoryRouter });
@@ -47,12 +48,15 @@ it('keeps client unread counts when the pending changes lookup fails', async () 
   expect(result.current?.pending_changes).toBe(0);
 });
 
-it('coalesces duplicate org subscriptions and a thread/message event burst', async () => {
+it('shares one read and one live connection between badges, and coalesces an event burst', async () => {
   mocks.counts.mockResolvedValue({ data: { unread_count: 1, waiting_count: 1 } });
   const first = renderHook(usePortalCounts, { wrapper: MemoryRouter });
   const second = renderHook(usePortalCounts, { wrapper: MemoryRouter });
   await waitFor(() => expect(second.result.current?.unread_count).toBe(1));
   await waitFor(() => expect(first.result.current?.unread_count).toBe(1));
+  // The sidebar and Home both show the counts: one read, one connection (one cable ticket).
+  expect(mocks.counts).toHaveBeenCalledOnce();
+  expect(mocks.subscribe).toHaveBeenCalledOnce();
   const before = mocks.counts.mock.calls.length;
   const event = vi.fn();
   window.addEventListener('portal-work-changed', event);
@@ -62,6 +66,76 @@ it('coalesces duplicate org subscriptions and a thread/message event burst', asy
     await waitFor(() => expect(first.result.current?.unread_count).toBe(2));
     expect(second.result.current?.unread_count).toBe(2);
     expect(event).toHaveBeenCalledOnce();
-    expect(mocks.counts.mock.calls.length - before).toBe(2);
+    expect(mocks.counts.mock.calls.length - before).toBe(1);
   } finally { window.removeEventListener('portal-work-changed', event); }
+});
+
+function Badges() {
+  const counts = usePortalCounts();
+  const navigate = useNavigate();
+  return <>
+    <span data-testid="waiting">{counts?.waiting_count ?? '-'}</span>
+    <button onClick={() => navigate(`/page-${Math.random()}`)}>Next page</button>
+  </>;
+}
+function Home() {
+  const counts = usePortalCounts();
+  return <span data-testid="home">{counts?.waiting_count ?? '-'}</span>;
+}
+function renderApp() {
+  const router = createMemoryRouter([
+    { path: '/app', element: <><Badges /><Home /></> },
+    { path: '*', element: <Badges /> },
+  ], { initialEntries: ['/app'] });
+  render(<RouterProvider router={router} />);
+  return router;
+}
+async function connect() {
+  await act(async () => { mocks.subscribe.mock.calls.at(-1)![1].onConnected(); });
+}
+
+it('keeps the live connection and reads nothing when moving between pages while connected', async () => {
+  const unsubscribe = vi.fn();
+  mocks.subscribe.mockResolvedValue(unsubscribe);
+  mocks.counts.mockResolvedValue({ data: { unread_count: 1, waiting_count: 5 } });
+  const router = renderApp();
+  await waitFor(() => expect(screen.getByTestId('home').textContent).toBe('5'));
+  await connect();
+  await waitFor(() => expect(mocks.counts).toHaveBeenCalledTimes(2));
+  for (let page = 0; page < 3; page += 1) {
+    await act(async () => { screen.getByRole('button', { name: 'Next page' }).click(); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
+  }
+  expect(router.state.location.pathname).toMatch(/^\/page-/);
+  expect(screen.getByTestId('waiting').textContent).toBe('5');
+  // No new cable ticket, no reconnect, no extra count read.
+  expect(mocks.subscribe).toHaveBeenCalledOnce();
+  expect(unsubscribe).not.toHaveBeenCalled();
+  expect(mocks.counts).toHaveBeenCalledTimes(2);
+});
+
+it('reads the counts once per page change while the live connection is down', async () => {
+  mocks.counts.mockResolvedValue({ data: { unread_count: 1, waiting_count: 5 } });
+  renderApp();
+  await waitFor(() => expect(screen.getByTestId('home').textContent).toBe('5'));
+  await act(async () => { mocks.subscribe.mock.calls[0][1].onError(); });
+  expect(mocks.counts).toHaveBeenCalledOnce();
+  await act(async () => { screen.getByRole('button', { name: 'Next page' }).click(); });
+  await waitFor(() => expect(mocks.counts).toHaveBeenCalledTimes(2));
+  expect(mocks.subscribe).toHaveBeenCalledOnce();
+});
+
+it('reconnects only when the client changes', async () => {
+  const unsubscribe = vi.fn();
+  mocks.subscribe.mockResolvedValue(unsubscribe);
+  mocks.counts.mockResolvedValue({ data: { unread_count: 1, waiting_count: 5 } });
+  const { rerender } = renderHook(usePortalCounts, { wrapper: MemoryRouter });
+  await waitFor(() => expect(mocks.subscribe).toHaveBeenCalledOnce());
+  rerender();
+  expect(mocks.subscribe).toHaveBeenCalledOnce();
+  mocks.companyId = 7;
+  rerender();
+  await waitFor(() => expect(mocks.subscribe).toHaveBeenCalledTimes(2));
+  expect(mocks.subscribe.mock.calls[1][0]).toBe(7);
+  await waitFor(() => expect(unsubscribe).toHaveBeenCalledOnce());
 });

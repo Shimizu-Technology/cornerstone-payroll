@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { createContext, useEffect, useState } from 'react';
 import { remittanceQueueApi } from '@/services/remittance-queue';
 
 /** Waits before retrying a failed check: a dropped request shouldn't hide the link for the whole session. */
@@ -15,6 +15,12 @@ function isTransientFailure(error: unknown): boolean {
   if (typeof status !== 'number') return true;
   return status === 408 || status === 429 || status >= 500 || status === 0;
 }
+
+/**
+ * The signed-in layout's answer, shared with page links (the Inbox's "Withheld
+ * money") so a page doesn't ask the same question again. Null outside the layout.
+ */
+export const RemittanceQueueAvailabilityContext = createContext<boolean | null>(null);
 
 /**
  * True when at least one eligible live payroll client has the withheld-money queue

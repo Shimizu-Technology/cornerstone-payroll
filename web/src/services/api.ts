@@ -136,6 +136,8 @@ interface RequestOptions extends RequestInit {
   params?: Record<string, string | number | boolean | undefined>;
   companyId?: number | null;
   notifyMaintenance?: boolean;
+  /** False for a read whose refusal another request reports (the sign-in client list beside /auth/me). */
+  notifyMfa?: boolean;
 }
 
 export interface TenantBranding {
@@ -201,7 +203,7 @@ async function fetchWithFeedback(input: RequestInfo | URL, init?: RequestInit): 
   }
 }
 
-async function readApiError(response: Response, options?: { readOnly?: boolean; notifyMaintenance?: boolean }): Promise<ApiError> {
+async function readApiError(response: Response, options?: { readOnly?: boolean; notifyMaintenance?: boolean; notifyMfa?: boolean }): Promise<ApiError> {
   const data: unknown = await response.json().catch(() => ({}));
   const payload = record(data);
   const headerSeconds = Number(response.headers.get('Retry-After'));
@@ -209,7 +211,7 @@ async function readApiError(response: Response, options?: { readOnly?: boolean; 
   const retryAfterSeconds = [headerSeconds, payloadSeconds].find((value) => Number.isSafeInteger(value) && value > 0);
   const message = apiErrorMessage(data, response.status, { ...options, retryAfterSeconds });
   const error = new ApiError(message, response.status, payload.details as ApiError['details'], data);
-  if (response.status === 403 && isMfaRequiredCode(payload.code)) {
+  if (response.status === 403 && isMfaRequiredCode(payload.code) && options?.notifyMfa !== false) {
     globalThis.window?.dispatchEvent(new CustomEvent(MFA_REQUIRED_EVENT, { detail: { code: payload.code, message } }));
   }
   if (error.isWriteMaintenance) {
@@ -308,7 +310,7 @@ class ApiClient {
   }
 
   private async request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
-    const { params, companyId, notifyMaintenance, authToken, financeBookId, ...fetchOptions } = options;
+    const { params, companyId, notifyMaintenance, notifyMfa, authToken, financeBookId, ...fetchOptions } = options;
     const activeCompanyAtRequest = this.activeCompanyId;
     const initiatingCompanyId = companyId === undefined ? activeCompanyAtRequest : companyId;
     const financeHeaders = this.financeHeaders(endpoint, financeBookId);
@@ -366,7 +368,7 @@ class ApiClient {
       response = await resend();
     }
 
-    if (!response.ok) throw await readApiError(response, { notifyMaintenance });
+    if (!response.ok) throw await readApiError(response, { notifyMaintenance, notifyMfa });
 
     // Handle 204 No Content
     if (response.status === 204) {
@@ -391,7 +393,7 @@ class ApiClient {
   async get<T>(
     endpoint: string,
     params?: Record<string, string | number | boolean | undefined>,
-    options: Pick<RequestOptions, 'companyId' | 'signal' | 'notifyMaintenance' | 'authToken' | 'financeBookId'> = {},
+    options: Pick<RequestOptions, 'companyId' | 'signal' | 'notifyMaintenance' | 'notifyMfa' | 'authToken' | 'financeBookId'> = {},
   ): Promise<T> {
     return this.request<T>(endpoint, { method: 'GET', params, ...options });
   }
@@ -5147,7 +5149,7 @@ export interface CompanyFormData {
   client_payroll_approval_required?: boolean;
 }
 
-interface CompanyListResponse {
+export interface CompanyListResponse {
   companies: CompanyListItem[];
   can_manage_clients: boolean;
   can_view_client_management?: boolean;
@@ -5227,9 +5229,9 @@ export const yearEndApi = {
 };
 
 export const companiesApi = {
-  list: (params?: { active?: boolean }) => {
+  list: (params?: { active?: boolean }, options: Pick<RequestOptions, 'authToken' | 'notifyMaintenance' | 'notifyMfa'> = {}) => {
     const query = params?.active !== undefined ? `?active=${params.active}` : '';
-    return api.get<CompanyListResponse>(`/companies${query}`);
+    return api.get<CompanyListResponse>(`/companies${query}`, undefined, options);
   },
   get: (id: number, companyId?: number) =>
     api.get<{ company: CompanyDetail }>(`/admin/companies/${id}`, undefined, { companyId }),

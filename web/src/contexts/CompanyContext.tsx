@@ -4,7 +4,8 @@ import { useLocation } from 'react-router';
 import { confirmPayrollScopeChange } from '@/lib/payroll-scope-change';
 import { isBillingClient } from '@/lib/company-write-access';
 import { analytics } from '@/lib/analytics';
-import { companiesApi, type CompanyListItem } from '@/services/api';
+import { takeEarlyCompanyList } from '@/lib/company-list-bootstrap';
+import { companiesApi, type CompanyListItem, type CompanyListResponse } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { isStaffEntitlements } from '@/services/platform-entitlements';
 
@@ -113,9 +114,10 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     setLoading(false);
   }, []);
 
-  const refreshCompanies = useCallback(async () => {
+  const loadCompanies = useCallback(async (earlyList: Promise<CompanyListResponse> | null) => {
     try {
-      const res = await companiesApi.list();
+      // The sign-in read started beside /auth/me; if it failed, read again now as before.
+      const res = await (earlyList ? earlyList.catch(() => companiesApi.list()) : companiesApi.list());
       if (!mountedRef.current) return;
       applyCompanyResponse(res, setCompanies, setBillingCompanyIds, setCanManageClients, setCanViewClientManagement, setCanSwitchCompany, setActiveCompanyId, setFetched);
     } catch {
@@ -132,6 +134,8 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     }
     setLoading(false);
   }, []);
+
+  const refreshCompanies = useCallback(() => loadCompanies(null), [loadCompanies]);
 
   useEffect(() => {
     if (authLoading) {
@@ -159,11 +163,11 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     if (authLoading || !isAuthenticated || userId === null || fetched) return;
 
     const fetchTimer = window.setTimeout(() => {
-      void refreshCompanies();
+      void loadCompanies(takeEarlyCompanyList(userId));
     }, 0);
 
     return () => window.clearTimeout(fetchTimer);
-  }, [authLoading, isAuthenticated, userId, fetched, refreshCompanies]);
+  }, [authLoading, isAuthenticated, userId, fetched, loadCompanies]);
 
   const switchCompany = useCallback((companyId: number) => {
     const company = companies.find((candidate) => candidate.id === companyId);
@@ -220,11 +224,12 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     const previous = entitlementCompanyRef.current;
     entitlementCompanyRef.current = activeCompanyId;
     if (previous === activeCompanyId) return;
-    const summaryCompanyId = isStaffEntitlements(entitlements) ? entitlements.company_id : entitlementsCompanyId;
+    // /auth/me answered for user.company_id; a summary without a company of its own (none at all) describes that one.
+    const summaryCompanyId = isStaffEntitlements(entitlements) ? entitlements.company_id : entitlementsCompanyId ?? user?.company_id;
     // On first load the summary already describes this client unless it says otherwise.
     if (previous === null && (summaryCompanyId === undefined || summaryCompanyId === activeCompanyId)) return;
     runEntitlementRefresh(activeCompanyId);
-  }, [activeCompanyId, entitlements, entitlementsCompanyId, isAuthenticated, refreshEntitlements, runEntitlementRefresh]);
+  }, [activeCompanyId, entitlements, entitlementsCompanyId, isAuthenticated, refreshEntitlements, runEntitlementRefresh, user?.company_id]);
 
   // After a failed entitlement refresh, retry when connectivity or window focus returns.
   useEffect(() => {
