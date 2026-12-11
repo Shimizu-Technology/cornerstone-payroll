@@ -8130,10 +8130,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_235500) do
     t.bigint "updated_by_user_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.integer "pairing_duration_days", default: 90, null: false
     t.index ["company_id"], name: "idx_tk_kiosk_settings_company", unique: true
     t.index ["updated_by_user_id"], name: "idx_tk_kiosk_settings_updated_by", where: "(updated_by_user_id IS NOT NULL)"
     t.check_constraint "break_types <@ ARRAY['paid_rest'::character varying, 'unpaid_meal'::character varying]", name: "tk_kiosk_settings_break_types_check"
     t.check_constraint "identification_mode::text = ANY (ARRAY['pin_only'::character varying::text, 'worker_code_and_pin'::character varying::text])", name: "tk_kiosk_settings_mode_check"
+    t.check_constraint "pairing_duration_days = ANY (ARRAY[30, 90, 180, 365])", name: "tk_kiosk_settings_pairing_duration_days_check"
     t.check_constraint "pin_length = 6", name: "tk_kiosk_settings_pin_length_check"
   end
 
@@ -8594,6 +8596,49 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_235500) do
     t.check_constraint "latitude IS NULL AND longitude IS NULL AND geofence_radius_meters IS NULL AND location_label IS NULL AND location_set_at IS NULL AND location_set_by_user_id IS NULL OR latitude IS NOT NULL AND longitude IS NOT NULL AND geofence_radius_meters IS NOT NULL AND location_set_at IS NOT NULL AND location_set_by_user_id IS NOT NULL AND latitude >= '-90'::integer::numeric AND latitude <= 90::numeric AND longitude >= '-180'::integer::numeric AND longitude <= 180::numeric AND geofence_radius_meters >= 25 AND geofence_radius_meters <= 3000 AND (location_label IS NULL OR char_length(btrim(location_label::text)) >= 1 AND char_length(btrim(location_label::text)) <= 255)", name: "timekeeping_sites_location_check"
     t.check_constraint "status::text = 'active'::text AND archived_at IS NULL AND archived_by_user_id IS NULL OR status::text = 'archived'::text AND archived_at IS NOT NULL AND archived_by_user_id IS NOT NULL", name: "timekeeping_sites_archival_check"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'archived'::character varying::text])", name: "timekeeping_sites_status_check"
+  end
+
+  create_table "timekeeping_time_only_entries", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "grant_id", null: false
+    t.bigint "user_id", null: false
+    t.date "work_date", null: false
+    t.integer "minutes", null: false
+    t.text "description", null: false
+    t.string "action_key", null: false
+    t.string "request_fingerprint", null: false
+    t.datetime "submitted_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "grant_id", "work_date"], name: "idx_tk_time_only_entries_grant_date"
+    t.index ["company_id", "user_id", "action_key"], name: "idx_tk_time_only_entries_scoped_key", unique: true
+    t.index ["grant_id", "company_id", "user_id"], name: "idx_tk_time_only_entries_grant"
+    t.check_constraint "action_key::text ~ '^[A-Za-z0-9._:-]{1,128}$'::text", name: "tk_time_only_entries_action_key_check"
+    t.check_constraint "char_length(btrim(description)) >= 1 AND char_length(btrim(description)) <= 500", name: "tk_time_only_entries_description_check"
+    t.check_constraint "minutes >= 1 AND minutes <= 1440", name: "tk_time_only_entries_minutes_check"
+    t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_time_only_entries_fingerprint_check"
+  end
+
+  create_table "timekeeping_time_only_grants", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "user_id", null: false
+    t.string "status", default: "active", null: false
+    t.text "grant_reason", null: false
+    t.bigint "granted_by_user_id", null: false
+    t.datetime "granted_at", null: false
+    t.bigint "revoked_by_user_id"
+    t.datetime "revoked_at"
+    t.text "revocation_reason"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "user_id"], name: "idx_tk_time_only_grants_one_active_per_user", unique: true, where: "((status)::text = 'active'::text)"
+    t.index ["granted_by_user_id"], name: "index_timekeeping_time_only_grants_on_granted_by_user_id"
+    t.index ["id", "company_id", "user_id"], name: "idx_tk_time_only_grants_tenant_key", unique: true
+    t.index ["revoked_by_user_id"], name: "index_timekeeping_time_only_grants_on_revoked_by_user_id"
+    t.index ["user_id", "status"], name: "idx_tk_time_only_grants_user_status"
+    t.check_constraint "char_length(btrim(grant_reason)) >= 1 AND char_length(btrim(grant_reason)) <= 500", name: "tk_time_only_grants_reason_check"
+    t.check_constraint "status::text = 'active'::text AND revoked_at IS NULL AND revoked_by_user_id IS NULL AND revocation_reason IS NULL OR status::text = 'revoked'::text AND revoked_at IS NOT NULL AND revoked_by_user_id IS NOT NULL AND revocation_reason IS NOT NULL AND char_length(btrim(revocation_reason)) >= 1 AND char_length(btrim(revocation_reason)) <= 500", name: "tk_time_only_grants_lifecycle_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'revoked'::character varying]::text[])", name: "tk_time_only_grants_status_check"
   end
 
   create_table "timekeeping_work_categories", force: :cascade do |t|
@@ -10344,6 +10389,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_235500) do
   add_foreign_key "timekeeping_sites", "users", column: "archived_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_sites", "users", column: "created_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_sites", "users", column: "location_set_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_time_only_entries", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_time_only_entries", "timekeeping_time_only_grants", column: ["grant_id", "company_id", "user_id"], primary_key: ["id", "company_id", "user_id"], name: "fk_tk_time_only_entries_grant", on_delete: :restrict
+  add_foreign_key "timekeeping_time_only_entries", "users", on_delete: :restrict
+  add_foreign_key "timekeeping_time_only_grants", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_time_only_grants", "users", column: "granted_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_time_only_grants", "users", column: "revoked_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_time_only_grants", "users", on_delete: :restrict
   add_foreign_key "timekeeping_work_categories", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_work_categories", "users", column: "archived_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_work_categories", "users", column: "created_by_user_id", on_delete: :restrict

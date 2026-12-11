@@ -79,6 +79,8 @@ async function renderWorkspace(): Promise<WorkspaceSpies> {
   const { useSignOutToLogin } = await import('@/hooks/useSignOutToLogin');
   const assign = vi.spyOn(auth.signOutNavigation, 'assign').mockImplementation(() => {});
   const reload = vi.spyOn(auth.signOutNavigation, 'reload').mockImplementation(() => {});
+  // A return page left from before sign-in, which ProtectedRoute clears once the account loads.
+  rememberAuthReturnPath('/app/reports');
   function Workspace(): ReactElement {
     const signOutToLogin = useSignOutToLogin();
     return (
@@ -104,8 +106,9 @@ async function renderWorkspace(): Promise<WorkspaceSpies> {
     </MemoryRouter>,
   );
   await screen.findByRole('button', { name: 'Log out' });
-  // ProtectedRoute clears a stored return page once the account loads, so
-  // one stored now is this tab's own, made after sign-in.
+  // ProtectedRoute clears it in an effect that can run after the button shows; wait for that,
+  // so a page stored now is this tab's own, made after sign-in, and nothing clears it later.
+  await waitFor(() => expect(readStoredAuthReturnPath()).toBeNull());
   rememberAuthReturnPath('/app/payroll');
   expect(readStoredAuthReturnPath()).toBe('/app/payroll');
   return { assign, reload, logout: vi.spyOn(authApi, 'logout') };

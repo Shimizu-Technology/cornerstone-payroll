@@ -58,16 +58,24 @@ module Api
         }
         payload[:roles][:time_supervisor] = true if current_user.time_supervisor? && !Current.view_as_grant
         payload[:roles][:tax_client] = true if current_user.tax_client? && !Current.view_as_grant
-        # A time supervisor who also works opens their own employee view with
-        # the same sign-in (#874).
-        if (current_user.portal_employee? || current_user.time_supervisor?) && !Current.view_as_grant
-          url = employee_app_url
-          payload[:user][:employee_app_url] = url if url
-          views = EmployeeLinks::AppUrl.employee_views_for_login(current_user)
-          payload[:user][:employee_app_urls] = views if views.size > 1
-        elsif current_user.tax_only? && !Current.view_as_grant
+        # Menu switch for a login with more than one role (p2.01 / #874). Each
+        # destination still checks its own permission on every request.
+        # Tax client logins stay strictly isolated to the Tax Client Portal.
+        if current_user.tax_only? && !Current.view_as_grant
           url = TaxStaffAccess::EntranceUrl.resolve
           payload[:user][:tax_staff_entrance_url] = url if url
+        elsif !Current.view_as_grant && !current_user.tax_client?
+          if current_user.portal_employee? || current_user.time_supervisor?
+            url = employee_app_url
+            payload[:user][:employee_app_url] = url if url
+            views = EmployeeLinks::AppUrl.employee_views_for_login(current_user)
+            payload[:user][:employee_app_urls] = views if views.size > 1
+          else
+            url = WorkspaceDestinations.employee_app_url(current_user)
+            payload[:user][:employee_app_url] = url if url
+          end
+          time_entry_url = WorkspaceDestinations.time_entry_url(current_user)
+          payload[:user][:time_entry_url] = time_entry_url if time_entry_url
         end
         if @clerk_token_payload && MfaPolicy.required_for?(user: current_user)
           payload[:mfa_required] = true

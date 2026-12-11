@@ -31,6 +31,8 @@ import { SignInScreen, WelcomeScreen } from './employee/screens';
 import { ActivateScreen, FinishSignUpScreen, LinkCheckScreen, SignedInInvite, SignInFirst, SignUpAccountScreen } from './employee/signup';
 import { arrivedAt, signInReturn } from './employee/signupState';
 import { SECURITY_PATH, SecurityScreen } from './employee/security';
+import { TIME_ONLY_PATH, TimeOnlyScreen } from './employee/time-only';
+import { NoEmployeeLinkScreen } from './employee/NoEmployeeLinkScreen';
 import { TaxesTab } from './employee/taxes';
 import { WithholdingScreen } from './employee/withholding';
 import { W4FormScreen } from './employee/w4-form';
@@ -92,8 +94,17 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
           : <ErrorState onRetry={retry} onSignOut={signOut} />}
     </EmployeeShell>
   );
-  if (state.status === 'problem' && state.problem === 'unavailable') return <UnavailableScreen onRetry={retry} onSignOut={signOut} />;
-  if (state.status === 'problem' && state.problem === 'unlinked') return <UnlinkedAccountScreen onRetry={retry} onSignOut={signOut} />;
+  // No link here: time-only contributors go to time entry, and staff see the way to their console.
+  if (state.status === 'problem' && state.problem === 'unavailable') return <NoEmployeeLinkScreen onRetry={retry} onSignOut={signOut} />;
+  if (state.status === 'problem' && state.problem === 'unlinked') {
+    return (
+      <NoEmployeeLinkScreen
+        onRetry={retry}
+        onSignOut={signOut}
+        fallback={(staffConsoleUrl) => <UnlinkedAccountScreen onRetry={retry} onSignOut={signOut} staffConsoleUrl={staffConsoleUrl} />}
+      />
+    );
+  }
   if (state.status === 'problem' && state.problem === 'ended') return <AccessEndedScreen onSignOut={signOut} />;
   if (state.status === 'problem' && state.problem === 'signed_out') return <BootScreen />;
   if (state.status === 'problem' && state.problem === 'mfa_setup') return <TwoStepScreen kind="setup" onRetry={retry} onSignOut={signOut} auto={twoStepAuto.current} />;
@@ -177,6 +188,8 @@ function AppRoutes({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactElement 
   // is set up once REQUIRE_MFA is on. Never in a view-only support view: those
   // would be the staff member's own account settings.
   if (path === SECURITY_PATH) return viewAs ? <Navigate to="/" replace /> : <SecurityScreen />;
+  // Time for costing needs a time-only grant, never an employee link (p2.01).
+  if (path === TIME_ONLY_PATH) return viewAs ? <Navigate to="/" replace /> : <TimeOnlyScreen />;
   // Signed in, before the employee session: sign-up's last step, and invites for a login that already exists.
   if (path === '/activate') return <SignedInInvite />;
   if (path === '/sign-up') return <Navigate to="/sign-up/done" replace />;

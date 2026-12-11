@@ -7,6 +7,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { stepUpErrorMessage, useStepUpRequest } from '@/lib/useStepUpRequest';
 import api, { getApiBaseUrl } from '@/services/api';
 import type { SupportGrant } from './grant';
+import { trackedFetch } from '@/lib/tracked-fetch';
 
 interface Target { id: string; name: string }
 interface Targets { clients: Target[]; employees: Target[]; employee_site_enabled: boolean }
@@ -40,7 +41,7 @@ function SupportForm({ companyId, companyName }: { companyId: number; companyNam
     return () => { abort.abort(); window.clearTimeout(timer); };
   }, [companyId, query, loadAttempt]);
 
-  const request = useStepUpRequest((token: string) => fetch(`${getApiBaseUrl()}/auth/view_as`, {
+  const request = useStepUpRequest((token: string) => trackedFetch(`${getApiBaseUrl()}/auth/view_as`, {
     method: 'POST', cache: 'no-store', redirect: 'error',
     headers: { Authorization: `Bearer ${token}`, 'X-Company-Id': String(companyId), 'Content-Type': 'application/json' },
     body: JSON.stringify({ target_type: type, target_id: target, reason }),

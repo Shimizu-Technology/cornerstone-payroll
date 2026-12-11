@@ -57,9 +57,10 @@ it('falls back to the existing dashboard when the summary cannot load', async ()
 it('reserves the attention area while it checks, without showing either dashboard early', () => {
   vi.mocked(clientDashboardApi.summary).mockReturnValue(new Promise(() => {}));
   render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
-  const status = screen.getByRole('status');
-  expect(status.textContent).toBe('Checking for payroll approvals…');
-  expect(status.parentElement?.className).toContain('min-h-24');
+  // Skeleton bars shaped like the card, with one status for screen readers.
+  const status = screen.getAllByRole('status').find((node) => node.textContent === 'Checking for payroll approvals…');
+  expect(status?.closest('[aria-busy="true"]')).not.toBeNull();
+  expect(status?.closest('[aria-busy="true"]')?.parentElement?.className).toContain('min-h-24');
   expect(screen.queryByText('Legacy pay period files card')).toBeNull();
 });
 

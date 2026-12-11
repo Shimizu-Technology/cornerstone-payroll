@@ -1,6 +1,7 @@
 // Client for /api/v1/employee/*. Every call carries the Clerk session token
 // (except sign-up's activation, made before any session); every call except
-// links, claim and reactivate also carries X-Employee-Link-Id.
+// links, claim, reactivate, workspaces and time entry also carries
+// X-Employee-Link-Id. Time entry carries X-Time-Only-Grant-Id instead.
 // The API answers every employee failure with a bare 404 so it never reveals
 // whether a person or record exists. Recheck the link before using a scoped
 // 404 to close the session. The client still never distinguishes inaccessible
@@ -9,6 +10,10 @@
 import { W4ApiProblem, type W4Confirmation, type W4Draft, type W4DraftState, type W4Entries, type W4History,
   type W4PaperCopy, type W4Receipt, type W4Step } from './w4-contracts';
 import { SUPPORT_HEADER } from '@/support/grant';
+import {
+  parseTimeOnlyEntryResult, parseTimeOnlyState, parseWorkspaces,
+  type TimeOnlyEntry, type TimeOnlyState, type WorkspaceDestinations,
+} from './time-only-contracts';
 import {
   parseWorkerScheduleState,
   type WorkerScheduleState,
@@ -50,6 +55,7 @@ export type EmployeeApiErrorKind =
   | 'assignment_changed' | 'site_not_assigned' | 'site_archived'
   | 'work_category_not_assigned' | 'work_category_archived' | 'no_active_assignment'
   | 'incomplete_work_choice'
+  | 'invalid_minutes' | 'invalid_description' | 'time_entry_key_reused'
   | 'location_outside_site' | 'location_refused' | 'location_unavailable' | 'invalid_location' | 'location_rules_off';
 
 export class EmployeeApiError extends Error {
@@ -119,6 +125,8 @@ export interface EmployeeApiOptions {
 
 interface RequestOptions {
   linkId?: string;
+  /** A time-only contributor's grant (p2.01), sent in place of a link. */
+  timeOnlyGrantId?: string;
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   body?: unknown;
   signal?: AbortSignal;
@@ -176,6 +184,8 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'work_category_archived'
     || code === 'no_active_assignment'
     || code === 'incomplete_work_choice'
+    || code === 'invalid_minutes'
+    || code === 'invalid_description'
     || code === 'invalid_location'
     || code === 'location_rules_off'
   )) {
@@ -210,6 +220,7 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'work_date_not_covered_by_shift'
     || code === 'clock_action_key_reused'
     || code === 'assignment_changed'
+    || code === 'time_entry_key_reused'
     || code === 'location_outside_site'
     || code === 'location_refused'
     || code === 'location_unavailable'
@@ -328,14 +339,16 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     return token;
   }
 
-  async function send(url: URL, { linkId, method = 'GET', body, signal, stepUp = false, anonymous = false }: RequestOptions, accept: string): Promise<Response> {
+  async function send(url: URL, { linkId, timeOnlyGrantId, method = 'GET', body, signal, stepUp = false, anonymous = false }: RequestOptions, accept: string): Promise<Response> {
     if (linkId !== undefined && !isLinkId(linkId)) throw new EmployeeApiError('not_found');
+    if (timeOnlyGrantId !== undefined && !isLinkId(timeOnlyGrantId)) throw new EmployeeApiError('not_found');
     if (!isOnline()) throw new EmployeeApiError('offline');
 
     const headers: Record<string, string> = { Accept: accept };
     if (!anonymous) headers.Authorization = `Bearer ${await sessionToken(stepUp)}`;
     if (grantToken) headers[SUPPORT_HEADER] = grantToken;
     else if (linkId !== undefined) headers['X-Employee-Link-Id'] = linkId;
+    else if (timeOnlyGrantId !== undefined) headers['X-Time-Only-Grant-Id'] = timeOnlyGrantId;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
 
     let response: Response;
@@ -409,6 +422,33 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     request,
     async links(signal?: AbortSignal): Promise<EmployeeLink[]> {
       return parseLinks(await request<unknown>('/employee/links', { signal }));
+    },
+    /** Other destinations for this login (staff console, time entry). Never stops the employee app from opening. */
+    async workspaces(signal?: AbortSignal): Promise<WorkspaceDestinations> {
+      return parseWorkspaces(await request<unknown>('/employee/workspaces', { signal }));
+    },
+    async timeOnly(grantId: string, signal?: AbortSignal): Promise<TimeOnlyState> {
+      const parsed = parseTimeOnlyState(await request<unknown>('/employee/time_only', { timeOnlyGrantId: grantId, signal }));
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async submitTimeOnlyEntry(
+      grantId: string,
+      actionKey: string,
+      entry: { workDate: string; minutes: number; description: string },
+    ): Promise<{ entry: TimeOnlyEntry; replayed: boolean }> {
+      const response = await send(
+        employeeUrl(base, '/employee/time_only/entries'),
+        {
+          timeOnlyGrantId: grantId,
+          method: 'POST',
+          body: { action_key: actionKey, work_date: entry.workDate, minutes: entry.minutes, description: entry.description },
+        },
+        'application/json',
+      );
+      const parsed = parseTimeOnlyEntryResult(await readJson<unknown>(response));
+      if (!parsed) throw new EmployeeApiError('server');
+      return { entry: parsed, replayed: response.headers.get('X-Idempotent-Replay') === 'true' };
     },
     async context(linkId: string, signal?: AbortSignal): Promise<EmployeeContextInfo> {
       return parseContext(await request<unknown>('/employee/context', { linkId, signal }));

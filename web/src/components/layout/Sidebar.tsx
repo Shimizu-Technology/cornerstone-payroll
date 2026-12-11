@@ -8,6 +8,8 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   LogOut,
+  Smartphone,
+  Timer,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
@@ -24,6 +26,7 @@ import { CompanySwitcher } from './CompanySwitcher';
 import { OrganizationSwitcher } from './OrganizationSwitcher';
 import { roleLabel } from '@/lib/role-labels';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
+import { safeExternalUrl } from '@/lib/safe-url';
 import {
   buildNavigationContext,
   getVisibleNavigationGroups,
@@ -321,6 +324,8 @@ function NavGroup({
 export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette, w2cCorrectionsAvailable: w2cCorrectionsAvailableProp, accountingHandoffAvailable: accountingHandoffAvailableProp, remittanceQueueAvailable: remittanceQueueAvailableProp }: SidebarProps) {
   const counts = usePortalCounts();
   const { user, isAccountant, hasCapability } = useAuth();
+  const employeeAppUrl = safeExternalUrl(user?.employee_app_url);
+  const timeEntryUrl = safeExternalUrl(user?.time_entry_url);
   const { activeCompany, activeCompanyId, activeOrganizationId, canViewClientManagement, companies } = useCompany();
   const location = useLocation();
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
@@ -602,6 +607,29 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                   </NavLink>
                 );
               })}
+              {/* View switch for a login with more than one role (p2.01). Each destination checks its own access. */}
+              {employeeAppUrl && (
+                <a
+                  href={employeeAppUrl}
+                  className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-800 hover:bg-neutral-50"
+                >
+                  <Smartphone className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  My employee app
+                </a>
+              )}
+              {timeEntryUrl && (
+                <a
+                  href={timeEntryUrl}
+                  title="Record time for client costing. It isn't paid time."
+                  className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-800 hover:bg-neutral-50"
+                >
+                  <Timer className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="flex min-w-0 flex-col">
+                    <span>Time for costing</span>
+                    <span className="text-xs text-neutral-600">Not paid time</span>
+                  </span>
+                </a>
+              )}
               <button
                 type="button"
                 className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-danger-600 hover:bg-danger-50"

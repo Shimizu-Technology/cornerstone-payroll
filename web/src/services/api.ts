@@ -121,6 +121,7 @@ export function isMfaRequiredCode(code: unknown): code is 'mfa_required' | 'mfa_
 }
 
 import { SUPPORT_HEADER, supportToken } from '@/support/grant';
+import { currentReadGeneration, invalidateReads, isReadRequest, trackedFetch, writeInFlight } from '@/lib/tracked-fetch';
 import type { AuthEntitlements } from './platform-entitlements';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1';
@@ -163,9 +164,7 @@ function parseContentDispositionFilename(header: string | null): string | undefi
   return undefined;
 }
 
-function isReadOnlyRequest(init?: RequestInit): boolean {
-  return ['GET', 'HEAD'].includes((init?.method || 'GET').toUpperCase());
-}
+const isReadOnlyRequest = isReadRequest;
 
 // Imports and item edits that overlap saved draft edits, and deleting a run
 // that has them, prompt and retry. Other draft conflicts go to the caller.
@@ -173,6 +172,26 @@ function worksheetDraftPromptCode(payload: Record<string, unknown>, method?: str
   return payload.code === 'worksheet_draft_overlap'
     || (payload.code === 'worksheet_draft_pending' && (method || '').toUpperCase() === 'DELETE');
 }
+
+// A prefetched read is handed to the first identical read that follows within
+// this window. Each round trip to the API costs 100-200 ms from Guam, so a
+// screen that knows what it will ask for next can ask at the same time.
+export const PREFETCH_TTL_MS = 10_000;
+interface PrefetchedRead { promise: Promise<unknown>; expiresAt: number; generation: number }
+const prefetchedReads = new Map<string, PrefetchedRead>();
+
+function servable(entry: PrefetchedRead, now = Date.now()): boolean {
+  return entry.generation === currentReadGeneration() && entry.expiresAt > now;
+}
+
+/** Forgets every prefetched read: identity, scope or permissions changed. */
+function forgetPrefetchedReads(): void {
+  invalidateReads();
+  prefetchedReads.clear();
+}
+
+// A step-up prompt means the server now wants more proof; nothing read before it is reused.
+globalThis.window?.addEventListener?.(MFA_REQUIRED_EVENT, forgetPrefetchedReads);
 
 async function fetchWithFeedback(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   if (supportToken) {
@@ -188,7 +207,7 @@ async function fetchWithFeedback(input: RequestInfo | URL, init?: RequestInit): 
     init = { ...init, headers, cache: 'no-store', redirect: 'error' };
   }
   try {
-    return await fetch(input, init);
+    return await trackedFetch(input, init);
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error;
     // A read or download changes nothing, so don't ask the user to check for saved changes.
@@ -210,6 +229,7 @@ async function readApiError(response: Response, options?: { readOnly?: boolean; 
   const message = apiErrorMessage(data, response.status, { ...options, retryAfterSeconds });
   const error = new ApiError(message, response.status, payload.details as ApiError['details'], data);
   if (response.status === 403 && isMfaRequiredCode(payload.code)) {
+    forgetPrefetchedReads();
     globalThis.window?.dispatchEvent(new CustomEvent(MFA_REQUIRED_EVENT, { detail: { code: payload.code, message } }));
   }
   if (error.isWriteMaintenance) {
@@ -230,13 +250,74 @@ class ApiClient {
   private activeCompanyId: number | null = null;
   private activeOrganizationId: number | null = null;
   private activeFinanceBookId: number | null = null;
+  private userId: number | null = null;
+  private prefetchDepth = 0;
 
   constructor(baseUrl: string) {
     this.baseUrl = baseUrl;
   }
 
   setAuthToken(token: string | null) {
+    if (token !== this.authToken) forgetPrefetchedReads();
     this.authToken = token;
+  }
+
+  /** The signed-in user /auth/me last answered with; part of every prefetch key. */
+  setUserId(userId: number | null) {
+    if (userId !== this.userId) forgetPrefetchedReads();
+    this.userId = userId;
+  }
+
+  /**
+   * Starts the GET reads that `reads` makes without waiting for them. The next
+   * identical GET (same user, URL, client and finance scope) within
+   * PREFETCH_TTL_MS receives that response once; any later read asks the
+   * server again. A prefetched read is never served once a write has started
+   * after it (see tracked-fetch.ts), none starts while a write is in flight,
+   * and a failed one is dropped so the screen asks again.
+   */
+  prefetch(reads: () => unknown): void {
+    this.prefetchDepth += 1;
+    try {
+      const pending = reads();
+      if (pending instanceof Promise) pending.catch(() => {});
+    } catch {
+      // A prefetch is only a head start; the screen's own read reports errors.
+    } finally {
+      this.prefetchDepth -= 1;
+    }
+  }
+
+  private prefetchKey(endpoint: string, params: Record<string, string | number | boolean | undefined> | undefined, options: Pick<RequestOptions, 'companyId' | 'signal' | 'authToken' | 'financeBookId'>): string | null {
+    if (options.signal || options.authToken !== undefined || options.financeBookId !== undefined) return null;
+    const companyId = options.companyId === undefined ? this.activeCompanyId : options.companyId;
+    return JSON.stringify([this.userId, supportToken, companyId, this.financeHeaders(endpoint), this.buildUrl(endpoint, params)]);
+  }
+
+  private takePrefetched<T>(key: string): Promise<T> | null {
+    const entry = prefetchedReads.get(key);
+    if (!entry) return null;
+    prefetchedReads.delete(key);
+    return servable(entry) ? entry.promise as Promise<T> : null;
+  }
+
+  private startPrefetch<T>(key: string, read: () => Promise<T>): Promise<T> {
+    const existing = prefetchedReads.get(key);
+    if (existing && servable(existing)) return existing.promise as Promise<T>;
+    const promise = read();
+    // A write in flight could change what this read returns: start it, but never share it.
+    if (writeInFlight()) {
+      promise.catch(() => {});
+      return promise;
+    }
+    const now = Date.now();
+    for (const [staleKey, stale] of prefetchedReads) if (!servable(stale, now)) prefetchedReads.delete(staleKey);
+    const entry: PrefetchedRead = { promise, expiresAt: now + PREFETCH_TTL_MS, generation: currentReadGeneration() };
+    prefetchedReads.set(key, entry);
+    promise.catch(() => {
+      if (prefetchedReads.get(key) === entry) prefetchedReads.delete(key);
+    });
+    return promise;
   }
 
   setAuthTokenProvider(provider: (() => Promise<string | null>) | null) {
@@ -244,6 +325,7 @@ class ApiClient {
   }
 
   setActiveCompanyId(companyId: number | null) {
+    if (companyId !== this.activeCompanyId) forgetPrefetchedReads();
     this.activeCompanyId = companyId;
   }
 
@@ -252,11 +334,15 @@ class ApiClient {
   }
 
   setActiveOrganizationId(organizationId: number | null) {
-    if (this.activeOrganizationId !== organizationId) this.activeFinanceBookId = null;
+    if (this.activeOrganizationId !== organizationId) {
+      this.activeFinanceBookId = null;
+      forgetPrefetchedReads();
+    }
     this.activeOrganizationId = organizationId;
   }
 
   setActiveFinanceBookId(financeBookId: number | null) {
+    if (financeBookId !== this.activeFinanceBookId) forgetPrefetchedReads();
     this.activeFinanceBookId = financeBookId;
   }
 
@@ -287,7 +373,7 @@ class ApiClient {
     try {
       const freshToken = await this.authTokenProvider();
       if (freshToken) {
-        this.authToken = freshToken;
+        this.setAuthToken(freshToken);
       }
       return freshToken || this.authToken;
     } catch {
@@ -388,12 +474,22 @@ class ApiClient {
     return response.json();
   }
 
-  async get<T>(
+  // Not async: a prefetch must hand back the very promise it stored, so the
+  // caller's discarded copy carries the same catch handler.
+  get<T>(
     endpoint: string,
     params?: Record<string, string | number | boolean | undefined>,
     options: Pick<RequestOptions, 'companyId' | 'signal' | 'notifyMaintenance' | 'authToken' | 'financeBookId'> = {},
   ): Promise<T> {
-    return this.request<T>(endpoint, { method: 'GET', params, ...options });
+    let key: string | null = null;
+    try {
+      key = this.prefetchKey(endpoint, params, options);
+    } catch {
+      // An unbuildable URL is reported by the read itself.
+    }
+    const read = () => this.request<T>(endpoint, { method: 'GET', params, ...options });
+    if (key && this.prefetchDepth > 0) return this.startPrefetch(key, read);
+    return (key && this.takePrefetched<T>(key)) || read();
   }
 
   async post<T>(endpoint: string, data?: unknown, options: Pick<RequestOptions, 'companyId' | 'notifyMaintenance' | 'signal'> = {}): Promise<T> {
@@ -601,6 +697,9 @@ export const setAuthTokenProvider = (provider: (() => Promise<string | null>) | 
   api.setAuthTokenProvider(provider);
 export const getAuthToken = () => api.getResolvedAuthToken();
 export const getActiveCompanyId = () => api.getActiveCompanyId();
+export const prefetchReads = (reads: () => unknown) => api.prefetch(reads);
+/** Drops every prefetched read, for a screen that learns it won't use what it started. */
+export const dropPrefetchedReads = () => forgetPrefetchedReads();
 export const setActiveFinanceBookId = (financeBookId: number | null) => api.setActiveFinanceBookId(financeBookId);
 export const getApiBaseUrl = () => API_BASE_URL;
 
@@ -1019,7 +1118,7 @@ function sendUserWriteWithToken(
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
-  return fetch(`${getApiBaseUrl()}${path}`, {
+  return trackedFetch(`${getApiBaseUrl()}${path}`, {
     method,
     cache: 'no-store',
     redirect: 'error',
@@ -5168,6 +5267,7 @@ interface AuthApiUser {
   company_id: number | null;
   company_name: string | null;
   employee_app_url?: string | null;
+  time_entry_url?: string | null;
   employee_app_urls?: { company_id: number; company_name: string; url: string }[];
   tax_staff_entrance_url?: string | null;
   home_company_id: number | null;
@@ -8037,17 +8137,26 @@ type AuthMeResponse =
   /** The 200 bootstrap for a session MFA turns away: code says what to do next, as on every MFA 403. */
   | { user?: never; mfa_required: true; mfa_verified: false; code?: 'mfa_required' | 'mfa_enrollment_required'; error?: string };
 
+// Prefetched reads are keyed by the user /auth/me names, so a different person never receives them.
+function rememberSignedInUser(response: AuthMeResponse): AuthMeResponse {
+  const user = (response as { user?: { id?: number } | null } | null)?.user;
+  api.setUserId(typeof user?.id === 'number' ? user.id : null);
+  return response;
+}
+
 export const authApi = {
   me: (authToken?: string | null, companyId?: number) =>
-    api.get<AuthMeResponse>('/auth/me', undefined, { notifyMaintenance: false, authToken, ...(companyId === undefined ? {} : { companyId }) }),
+    api.get<AuthMeResponse>('/auth/me', undefined, { notifyMaintenance: false, authToken, ...(companyId === undefined ? {} : { companyId }) })
+      .then(rememberSignedInUser),
   createCableTicket: (companyId: number) => api.post<{ ticket: string; expires_in: number }>('/cable_ticket', undefined, { companyId, notifyMaintenance: false }),
   login: (token: string) => {
     api.setAuthToken(token);
-    return api.get<AuthMeResponse>('/auth/me', undefined, { notifyMaintenance: false });
+    return api.get<AuthMeResponse>('/auth/me', undefined, { notifyMaintenance: false }).then(rememberSignedInUser);
   },
   logout: () => {
     clearPriorProviderDrafts();
     api.setAuthToken(null);
+    api.setUserId(null);
     companiesApi.clearActiveCompanyId();
   },
 };

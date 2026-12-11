@@ -18,6 +18,8 @@ const actor = vi.hoisted(() => ({
   firmOpsEnabled: false,
   practicePortal: false,
   accountingHandoff: false,
+  employeeAppUrl: null as string | null,
+  timeEntryUrl: null as string | null,
   demo: false,
 }));
 const getBlobMock = vi.hoisted(() => vi.fn());
@@ -39,7 +41,15 @@ vi.mock('@/hooks/useReleaseNotesUnread', async (importOriginal) => {
   };
 });
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
-  user: { role: actor.role, organization_id: 1, client_access_level: actor.access, name: 'Assigned accountant', email: 'accountant@example.test' },
+  user: {
+    role: actor.role,
+    organization_id: 1,
+    client_access_level: actor.access,
+    name: 'Assigned accountant',
+    email: 'accountant@example.test',
+    employee_app_url: actor.employeeAppUrl,
+    time_entry_url: actor.timeEntryUrl,
+  },
   isAccountant: true, signOut: signOutMock,
   hasCapability: (capability: string) => actor.allowed && ['manage_own_aire_account_link', 'payroll_operations'].includes(capability),
 }) }));
@@ -83,6 +93,8 @@ beforeEach(() => {
   actor.firmOpsEnabled = false;
   actor.practicePortal = false;
   actor.accountingHandoff = false;
+  actor.employeeAppUrl = null;
+  actor.timeEntryUrl = null;
   actor.demo = false;
   releaseNotesUnread.hasUnread = false;
 });
@@ -160,6 +172,35 @@ describe('Re-keying log navigation', () => {
 });
 
 describe('Account menu', () => {
+  it('switches a dual-role login to its employee app and time entry only when the server names them', () => {
+    const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    expect(screen.queryByRole('link', { name: 'My employee app' })).toBeNull();
+    expect(screen.queryByRole('link', { name: /^Time for costing/ })).toBeNull();
+
+    actor.employeeAppUrl = 'https://employees.example.test';
+    actor.timeEntryUrl = 'https://employees.example.test/time';
+    view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.getByRole('link', { name: 'My employee app' }).getAttribute('href')).toBe('https://employees.example.test');
+    const timeLink = screen.getByRole('link', { name: /^Time for costing/ });
+    expect(timeLink.getAttribute('href')).toBe('https://employees.example.test/time');
+    expect(timeLink.textContent).toContain('Not paid time');
+    expect(timeLink.getAttribute('title')).toMatch(/isn't paid time/);
+    for (const name of ['Account & security', 'My employee app', /^Time for costing/, 'Notifications']) {
+      expect(screen.getByRole('link', { name }).className).toContain('min-h-11');
+    }
+    expect(screen.getByRole('button', { name: 'Log out' }).className).toContain('min-h-11');
+  });
+
+  it('never turns an unsafe server link into a menu entry', () => {
+    actor.employeeAppUrl = 'javascript:alert(1)';
+    actor.timeEntryUrl = 'http://employees.example.test/time';
+    render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    expect(screen.queryByRole('link', { name: 'My employee app' })).toBeNull();
+    expect(screen.queryByRole('link', { name: /^Time for costing/ })).toBeNull();
+  });
+
   it('hands Log out to Clerk and never routes to the lazy /login page in place', async () => {
     vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
     let finishSignOut!: () => void;
