@@ -3433,7 +3433,7 @@ CREATE TRIGGER pay_period_fulfillment_step_events_no_truncate
   BEFORE TRUNCATE ON pay_period_fulfillment_step_events
   FOR EACH STATEMENT EXECUTE FUNCTION prevent_pay_period_fulfillment_step_event_mutation();
 
--- 20261212100000_create_employee_legal_texts.rb
+-- 20261212000000_create_employee_legal_texts.rb
 CREATE OR REPLACE FUNCTION prevent_published_employee_legal_text_mutation() RETURNS trigger AS $$
 BEGIN
   IF TG_OP = 'TRUNCATE' THEN

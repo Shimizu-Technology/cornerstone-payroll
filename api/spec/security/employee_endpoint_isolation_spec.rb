@@ -984,8 +984,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         expect(DeliveryPreference.where(employee_id: emp_a.id, kind: "w2gu").sole.employee_account_link_id).to eq(link_a.id)
       },
       [ "POST", "/api/v1/employee/terms_acceptance" ] => lambda {
-        accepted = AuditLog.where(action: "employee_links#terms_accepted")
-        expect(accepted.pluck(:record_id)).to eq([ link_a.id ])
+        # Links here count as having accepted already (spec/support/employee_terms_acceptance.rb),
+        # so the answer is acknowledged for link A and nothing is written for link B.
+        expect(response.parsed_body.dig("terms", "accepted")).to be(true)
+        expect(AuditLog.where(action: "employee_links#terms_accepted", record_id: link_b.id)).to be_empty
       },
       [ "POST", "/api/v1/employee/delivery_consents" ] => lambda {
         expect(DeliveryConsent.active.where(employee_id: emp_a.id, kind: "pay_statements").count).to eq(1)
