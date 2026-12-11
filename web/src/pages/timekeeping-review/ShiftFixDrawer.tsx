@@ -1107,10 +1107,16 @@ export function ShiftFixDrawer({
         {/* Sticky Footer */}
         {shift && !detailLoading && (
           <div className="shrink-0 space-y-2 border-t border-neutral-200 bg-neutral-50 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
-            {isDecisionReasonRequired && !decisionReason.trim() && (
+            {staleCorrectionDraft && staleCorrectionDraft.shiftId === shift.id ? (
               <p className="text-xs font-medium text-warning-800">
-                Add a note for the employee above before saving.
+                Reapply or dismiss your pending time edit above before saving a review decision.
               </p>
+            ) : (
+              isDecisionReasonRequired && !decisionReason.trim() && (
+                <p className="text-xs font-medium text-warning-800">
+                  Add a note for the employee above before saving.
+                </p>
+              )
             )}
             <div className="flex items-center justify-end gap-2">
               <Button type="button" variant="outline" onClick={onClose} disabled={saving}>

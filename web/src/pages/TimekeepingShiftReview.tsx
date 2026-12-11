@@ -133,6 +133,7 @@ export default function TimekeepingShiftReview({
     dirty: boolean;
     hasTimeEdits: boolean;
     hasDecisionEdits: boolean;
+    hasAttestEdits: boolean;
     selectedShift: TimekeepingShiftReviewItem | null;
     decisionStatus: ShiftDecisionStatus;
     otStatus: OvertimeAuthorizationStatus;
@@ -146,11 +147,17 @@ export default function TimekeepingShiftReview({
     corrPaidBreakEdited: boolean;
     corrUnpaidBreakEdited: boolean;
     realBreakDrafts: RealBreakDrafts;
+    attestType: 'meal_waiver' | 'split_shift_emergency';
+    attestWorkDate: string;
+    attestRelatedShiftId: string;
+    attestReason: string;
+    attestEvidence: string;
   }>({
     open: false,
     dirty: false,
     hasTimeEdits: false,
     hasDecisionEdits: false,
+    hasAttestEdits: false,
     selectedShift: null,
     decisionStatus: 'approved',
     otStatus: 'not_applicable',
@@ -164,6 +171,11 @@ export default function TimekeepingShiftReview({
     corrPaidBreakEdited: false,
     corrUnpaidBreakEdited: false,
     realBreakDrafts: {},
+    attestType: 'meal_waiver',
+    attestWorkDate: '',
+    attestRelatedShiftId: '',
+    attestReason: '',
+    attestEvidence: '',
   });
 
   const hydrateFormsFromShift = useCallback((shift: TimekeepingShiftReviewItem) => {
@@ -245,7 +257,8 @@ export default function TimekeepingShiftReview({
                   realBreaks: draft.realBreakDrafts,
                   reason: draft.decisionReason.trim(),
                 });
-              } else if (draft.hasDecisionEdits) {
+              }
+              if (draft.hasDecisionEdits) {
                 setStaleDecisionDraft({
                   shiftId: priorShift.id,
                   staleRevisionToken: priorShift.source_revision.revision_token,
@@ -253,6 +266,13 @@ export default function TimekeepingShiftReview({
                   otStatus: draft.otStatus,
                   reason: draft.decisionReason.trim(),
                 });
+              }
+              if (draft.hasAttestEdits) {
+                setAttestType(draft.attestType);
+                setAttestWorkDate(draft.attestWorkDate);
+                setAttestRelatedShiftId(draft.attestRelatedShiftId);
+                setAttestReason(draft.attestReason);
+                setAttestEvidence(draft.attestEvidence);
               }
               return;
             }
@@ -461,6 +481,7 @@ export default function TimekeepingShiftReview({
     dirty: isDrawerDirty,
     hasTimeEdits,
     hasDecisionEdits,
+    hasAttestEdits,
     selectedShift,
     decisionStatus,
     otStatus,
@@ -474,6 +495,11 @@ export default function TimekeepingShiftReview({
     corrPaidBreakEdited,
     corrUnpaidBreakEdited,
     realBreakDrafts,
+    attestType,
+    attestWorkDate,
+    attestRelatedShiftId,
+    attestReason,
+    attestEvidence,
   };
 
   const submitCorrection = async (
@@ -587,6 +613,7 @@ export default function TimekeepingShiftReview({
     if (!selectedShift) return;
     if (refreshBlockedShiftId === selectedShift.id) return;
     if (staleDecisionDraft && staleDecisionDraft.shiftId === selectedShift.id) return;
+    if (staleCorrectionDraft && staleCorrectionDraft.shiftId === selectedShift.id) return;
 
     const shouldApplyTimeEdits = hasTimeEdits && selectedShift.status === 'completed';
     const trimmedReason = decisionReason.trim();
@@ -620,14 +647,11 @@ export default function TimekeepingShiftReview({
         correctionCommitted = true;
         shiftForDecision = correctedShift;
 
-        // Recompute overtime authorization from the newly saved corrected shift so we never send stale not_applicable.
+        // Recompute overtime authorization from the newly saved corrected shift.
+        // Never carry over an earlier decision's OT 'approved' across changed hours unless
+        // the reviewer explicitly selected an OT status in this drawer session.
         if (!otWasEdited) {
-          resolvedOtStatus = shiftForDecision.compensable_time.overtime_flagged
-            ? (shiftForDecision.current_decision?.overtime_authorization_status
-              && shiftForDecision.current_decision.overtime_authorization_status !== 'not_applicable'
-                ? shiftForDecision.current_decision.overtime_authorization_status
-                : 'pending')
-            : 'not_applicable';
+          resolvedOtStatus = shiftForDecision.compensable_time.overtime_flagged ? 'pending' : 'not_applicable';
         } else if (shiftForDecision.compensable_time.overtime_flagged && resolvedOtStatus === 'not_applicable') {
           resolvedOtStatus = 'pending';
         }
@@ -785,7 +809,15 @@ export default function TimekeepingShiftReview({
     setConflictMessage('');
   };
 
+  const resetPriorOtApprovalOnTimeEdit = () => {
+    // Changing shift times invalidates an earlier decision's OT approval until explicitly re-selected in this session.
+    if (!otStatusEdited && otStatus === 'approved') {
+      setOtStatus('pending');
+    }
+  };
+
   const updateRealBreak = (sourceBreakId: string, change: Partial<RealBreakDrafts[string]>) => {
+    resetPriorOtApprovalOnTimeEdit();
     setRealBreakDrafts((current) => ({
       ...current,
       [sourceBreakId]: {
@@ -804,12 +836,16 @@ export default function TimekeepingShiftReview({
   const isDecisionBlockedByStaleDraft = Boolean(
     selectedShift && staleDecisionDraft && staleDecisionDraft.shiftId === selectedShift.id,
   );
+  const isBlockedByStaleCorrection = Boolean(
+    selectedShift && staleCorrectionDraft && staleCorrectionDraft.shiftId === selectedShift.id,
+  );
   const correctionPreview = selectedShift ? buildCorrectionPreview(selectedShift) : null;
   const effectiveTimeEdits = Boolean(selectedShift && selectedShift.status === 'completed' && hasTimeEdits);
   const isDecisionReasonRequired = decisionReasonRequired(decisionStatus, otStatus, effectiveTimeEdits);
   const isDecisionSubmitDisabled =
     isMutationBlocked
     || isDecisionBlockedByStaleDraft
+    || isBlockedByStaleCorrection
     || (isDecisionReasonRequired && !decisionReason.trim())
     || (effectiveTimeEdits && (!corrClockIn || !corrClockOut || correctionPreview?.valid === false));
 
@@ -1366,18 +1402,22 @@ export default function TimekeepingShiftReview({
         corrUnpaidBreakEdited={corrUnpaidBreakEdited}
         hasTimeEdits={hasTimeEdits}
         onCorrClockInChange={(value) => {
+          resetPriorOtApprovalOnTimeEdit();
           setCorrClockIn(value);
           setCorrClockInEdited(true);
         }}
         onCorrClockOutChange={(value) => {
+          resetPriorOtApprovalOnTimeEdit();
           setCorrClockOut(value);
           setCorrClockOutEdited(true);
         }}
         onCorrPaidBreakChange={(value) => {
+          resetPriorOtApprovalOnTimeEdit();
           setCorrPaidBreakMins(value);
           setCorrPaidBreakEdited(true);
         }}
         onCorrUnpaidBreakChange={(value) => {
+          resetPriorOtApprovalOnTimeEdit();
           setCorrUnpaidBreakMins(value);
           setCorrUnpaidBreakEdited(true);
         }}
