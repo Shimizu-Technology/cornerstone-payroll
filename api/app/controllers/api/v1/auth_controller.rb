@@ -16,15 +16,15 @@ module Api
           current_company_id
         elsif current_user.client?
           company_ids.include?(current_user.company_id) ? current_user.company_id : nil
-        elsif current_user.tax_only? || current_user.time_supervisor?
+        elsif current_user.tax_only? || current_user.tax_client? || current_user.time_supervisor?
           nil
         else
           current_user.company_id
         end
-        links = (Current.view_as_grant || current_user.tax_only?) ? [] : openable_employee_links
+        links = (Current.view_as_grant || current_user.tax_only? || current_user.tax_client?) ? [] : openable_employee_links
         # Tax Practice refuses View-As and Clerk-impersonated (act claim) sessions,
         # so /auth/me never advertises the workspace for either.
-        tax_staff = !Current.view_as_grant && @clerk_token_payload&.key?("act") != true &&
+        tax_staff = !Current.view_as_grant && !current_user.tax_client? && @clerk_token_payload&.key?("act") != true &&
           current_user.active_tax_staff_access_grant?
         payload = {
           user: {
@@ -57,6 +57,7 @@ module Api
           entitlements: PlatformEntitlements::Presenter.auth_summary(user: current_user, company: current_company)
         }
         payload[:roles][:time_supervisor] = true if current_user.time_supervisor? && !Current.view_as_grant
+        payload[:roles][:tax_client] = true if current_user.tax_client? && !Current.view_as_grant
         # A time supervisor who also works opens their own employee view with
         # the same sign-in (#874).
         if (current_user.portal_employee? || current_user.time_supervisor?) && !Current.view_as_grant
@@ -116,6 +117,14 @@ module Api
       end
 
       def allow_client_subdomain_token?
+        action_name == "me"
+      end
+
+      def allow_tax_portal_origin_token?
+        action_name == "me"
+      end
+
+      def allow_tax_client_route?
         action_name == "me"
       end
     end

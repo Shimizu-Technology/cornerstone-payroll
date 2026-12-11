@@ -103,7 +103,7 @@ async function expectNoSidewaysScroll(page: Page, where: string): Promise<void> 
 /** The day arrows and the date field are one row of equal-height controls that don't overlap and fit the screen. */
 async function expectStepperRow(page: Page, width: number): Promise<void> {
   const boxes = await Promise.all(['Previous day', 'Next day'].map((name) => page.getByRole('button', { name }).boundingBox())
-    .concat(page.getByLabel('Board date (Guam, ChST)').boundingBox()));
+    .concat(page.getByLabel('Board date').boundingBox()));
   const [before, after, input] = boxes.map((box) => box!);
   const where = `stepper at ${width}px`;
   for (const arrow of [before, after]) {
@@ -238,7 +238,7 @@ for (const viewport of VIEWPORTS) {
 
       const task = 'Collect signed engagement letter and W-2s for the household return before Friday';
       await openDialog(page, page.getByRole('button', { name: `Edit ${task}` }).filter({ visible: true }).first(), `Edit ${task}`);
-      await expect(page.getByRole('dialog').getByLabel('Board date (Guam, ChST)')).toBeVisible();
+      await expect(page.getByRole('dialog').getByLabel('Board date')).toBeVisible();
       await expectNoSidewaysScroll(page, 'Edit task');
     });
   });

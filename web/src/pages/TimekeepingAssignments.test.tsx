@@ -376,4 +376,113 @@ describe('TimekeepingAssignments', () => {
     render(<TimekeepingAssignments />);
     expect(await screen.findByText(/Phone clock is switched off for this company/i)).toBeTruthy();
   });
+
+  it('renames an active site with inline validation and server error handling', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace')
+      .mockResolvedValueOnce(workspaceFixture)
+      .mockResolvedValue({
+        ...workspaceFixture,
+        sites: [
+          { ...workspaceFixture.sites[0], name: 'North Yard Main', code: 'NYM' },
+          workspaceFixture.sites[1],
+        ],
+      });
+    const updateSpy = vi.spyOn(timekeepingAssignmentsApi, 'updateSite')
+      .mockRejectedValueOnce(new ApiError('An active site with that name or code already exists.', 409))
+      .mockResolvedValueOnce({
+        site: { ...workspaceFixture.sites[0], name: 'North Yard Main', code: 'NYM' },
+      });
+
+    render(<TimekeepingAssignments />);
+    const row = await screen.findByTestId('site-row-1');
+    const renameButton = row.querySelector('button');
+    expect(renameButton?.textContent).toBe('Rename');
+    await user.click(renameButton!);
+
+    const dialog = await screen.findByRole('dialog');
+    const nameInput = dialog.querySelector<HTMLInputElement>('#rename-site-name')!;
+    const codeInput = dialog.querySelector<HTMLInputElement>('#rename-site-code')!;
+    expect(nameInput.value).toBe('North Yard');
+    expect(codeInput.value).toBe('NY');
+
+    // Blank name shows inline validation error without calling API.
+    await user.clear(nameInput);
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Enter a site name.');
+    expect(updateSpy).not.toHaveBeenCalled();
+
+    // Server conflict error stays inline in the dialog.
+    await user.type(nameInput, 'South Depot');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('An active site with that name or code already exists.');
+    });
+
+    // Valid rename closes dialog, shows toast, and reloads list.
+    await user.clear(nameInput);
+    await user.type(nameInput, 'North Yard Main');
+    await user.clear(codeInput);
+    await user.type(codeInput, 'NYM');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenLastCalledWith(1, { name: 'North Yard Main', code: 'NYM' });
+    });
+    expect(await screen.findByText('Renamed site to "North Yard Main".')).toBeTruthy();
+    expect(await screen.findByText('North Yard Main (NYM)')).toBeTruthy();
+  });
+
+  it('collapses archived sites in ArchivedListSection by default and restores them on click', async () => {
+    const user = userEvent.setup();
+    const archivedSite = {
+      id: 22,
+      name: 'Old Warehouse',
+      code: 'OW',
+      timezone: 'Pacific/Guam',
+      status: 'archived' as const,
+      archived_at: '2026-12-01T00:00:00Z',
+    };
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace')
+      .mockResolvedValueOnce({
+        ...workspaceFixture,
+        sites: [...workspaceFixture.sites, archivedSite],
+      })
+      .mockResolvedValue({
+        ...workspaceFixture,
+        sites: [...workspaceFixture.sites, { ...archivedSite, status: 'active', archived_at: null }],
+      });
+    const unarchiveSpy = vi.spyOn(timekeepingAssignmentsApi, 'unarchiveSite').mockResolvedValue({
+      site: { ...archivedSite, status: 'active', archived_at: null },
+    });
+
+    render(<TimekeepingAssignments />);
+    await screen.findByTestId('site-row-1');
+
+    // Archived site is collapsed by default.
+    expect(screen.queryByTestId('site-row-22')).toBeNull();
+    const toggle = screen.getByTestId('archived-sites-section-toggle');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toContain('Archived');
+    expect(toggle.textContent).toContain('(1)');
+    expect(toggle.textContent).toContain('Kept for audit history');
+
+    await user.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const archivedRow = screen.getByTestId('site-row-22');
+    expect(archivedRow.textContent).toContain('Old Warehouse (OW)');
+
+    const restoreBtn = archivedRow.querySelector('button')!;
+    expect(restoreBtn.textContent).toBe('Restore');
+    await user.click(restoreBtn);
+
+    await waitFor(() => {
+      expect(unarchiveSpy).toHaveBeenCalledWith(22);
+    });
+    expect(await screen.findByText('Restored site Old Warehouse.')).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.queryByTestId('archived-sites-section')).toBeNull();
+    });
+  });
 });

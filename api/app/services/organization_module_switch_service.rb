@@ -126,6 +126,15 @@ module OrganizationModuleSwitchService
       end
 
       checks.concat(tax_practice_readiness(organization, label, memo)) if OrganizationModuleSwitch::TAX_PRACTICE_KEYS.include?(key)
+      if key == OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY
+        checks << readiness_check(
+          "portal_host_label_configured",
+          "Branded portal host label is configured",
+          organization.portal_host_label.present?,
+          passed: "Branded portal host label is configured.",
+          failed: "Configure a portal host label before turning on #{label}."
+        )
+      end
       checks
     end
 

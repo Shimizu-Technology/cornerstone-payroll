@@ -691,7 +691,8 @@ RSpec.describe "Kiosk delivery", type: :request do
         sign_in!
         intent!("arch-live")
       end
-      in_company { Timekeeping::Assignments.new.archive_site!(company: company, id: @site, authorize: auth) }
+      # archive_site! refuses sites with active kiosks; set archived directly to test defense-in-depth on in-flight grants.
+      in_company { TimekeepingSite.find(@site).update!(status: "archived", archived_at: Time.current, archived_by_user: admin) }
       at("2026-12-07 07:01") do
         expect(kiosk_post("clock/in", { action_key: "arch-live" }, attended: false)).to have_http_status(:forbidden)
         expect(response.parsed_body["code"]).to eq("site_archived")
